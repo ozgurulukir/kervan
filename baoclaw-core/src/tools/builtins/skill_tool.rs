@@ -237,4 +237,37 @@ mod tests {
         let result = tool.find_skill("zzz-nonexistent-skill-12345").await;
         assert!(result.is_none());
     }
+
+    #[tokio::test]
+    async fn test_team_orchestration_skill_discovery_and_loading() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let tool = SkillTool::new(repo_root.clone());
+        let result = tool.find_skill("team-orchestration").await;
+        assert!(
+            result.is_some(),
+            "team-orchestration skill should be found in repo root"
+        );
+        let (content, source) = result.unwrap();
+        assert_eq!(source, "project");
+        assert!(content.contains("name: team-orchestration"));
+        assert!(content.contains("Multi-Agent Team Orchestration"));
+        assert!(content.contains("software_audit"));
+        assert!(content.contains("refactor_analysis"));
+
+        // Also verify discovery::skills discovers it
+        let discovered = crate::discovery::skills::discover_skills(&repo_root).await;
+        let skill_info = discovered
+            .iter()
+            .find(|s| s.name == "team-orchestration")
+            .expect("team-orchestration should be discovered");
+        assert_eq!(skill_info.source, "project");
+        assert!(skill_info
+            .description
+            .as_ref()
+            .map(|d| d.contains("DAG teams"))
+            .unwrap_or(false));
+    }
 }

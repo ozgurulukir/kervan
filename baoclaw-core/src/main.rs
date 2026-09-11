@@ -1134,7 +1134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load skill prompt + long-term memory, combine into append_system_prompt
     let (combined_append_prompt, memory_store, user_profile) =
-        startup::load_prompts_and_memory(&opts.cwd_str).await;
+        startup::load_prompts_and_memory(&opts.cwd_str, baoclaw_config.teams.enabled).await;
 
     // Reuse existing project session or create a new one
     let session_id = startup::resolve_session_id(&opts.cwd_str);

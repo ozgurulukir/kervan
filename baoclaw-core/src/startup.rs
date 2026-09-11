@@ -462,6 +462,29 @@ pub(super) async fn build_engine_registry(
 }
 
 /// Load skill prompt and the user profile; combine them into the
+/// Team orchestration and sub-agent delegation decision rubric for the system prompt.
+pub(super) fn build_team_guidance_prompt() -> String {
+    "# Autonomous Teams & Sub-Agent Orchestration\n\n\
+     You have access to `TeamTool` (also accessible via aliases `Team`, `AgentTool`, `Agent`). \
+     Use this decision rubric to choose between execution strategies:\n\n\
+     1. **Direct Tool Calls (Single Context):**\n\
+        - Targeted file reads, edits, greps, tests, and individual shell commands.\n\
+        - Direct user Q&A and iterative dialogue within the current turn.\n\n\
+     2. **Single Sub-Agent (`TeamTool` or `AgentTool` with `task` / `prompt`):**\n\
+        - Offloading isolated scratchpad investigations, exploratory scans, deep web research, or noisy tasks that would pollute context window.\n\n\
+     3. **Multi-Agent Teams (`TeamTool` with `mode: parallel | sequence | dag`):**\n\
+        - **Parallel Mode (`mode: \"parallel\"`):** Concurrent independent investigations (e.g. scanning multiple unrelated submodules or auditing separate concerns simultaneously).\n\
+        - **Sequential Mode (`mode: \"sequence\"`):** Chained multi-stage pipelines where each agent builds directly on the previous agent's output.\n\
+        - **DAG Mode (`mode: \"dag\"`):** Topological dependency waves with explicit `dependencies`. Ideal for: Analysis waves (Sec + Perf + QA in parallel) followed by a Synthesis / Planning wave.\n\
+        - **Pre-configured Templates:** You can set `template: \"software_audit\"` or `template: \"refactor_analysis\"` for instant standard workflows.\n\n\
+     ### Best Practices for Teams:\n\
+     - **Least Privilege:** Specify `allowed_tools` when appropriate (e.g. read-only tools for auditors, edit/bash tools for implementers).\n\
+     - **Inter-Agent Blackboard:** Agents automatically pass intermediate structured data via `SharedState`. Upstream agents should write structured summaries, and downstream agents receive them in context.\n\
+     - **Anti-Forkbomb Guarantee:** Sub-agents execute in sandboxed isolation and cannot recursively spawn nested teams.\n\
+     - **Full Guidelines:** For advanced patterns, see the `team-orchestration` skill (`Skill(skill: \"team-orchestration\")`)."
+        .to_string()
+}
+
 /// append_system_prompt fragment. Long-term memory is deliberately NOT part
 /// of this frozen string — the engine rebuilds the memory fragment per query
 /// (QueryEngineConfig.memory_store) so mid-session MemoryTool writes reach
@@ -469,6 +492,7 @@ pub(super) async fn build_engine_registry(
 /// profile manager).
 pub(super) async fn load_prompts_and_memory(
     cwd_str: &str,
+    teams_enabled: bool,
 ) -> (
     Option<String>,
     Arc<engine::memory::MemoryStore>,
@@ -495,7 +519,7 @@ pub(super) async fn load_prompts_and_memory(
         );
     }
 
-    // Combine skill + profile into append_system_prompt (memory rides in
+    // Combine skill + profile + team guidance into append_system_prompt (memory rides in
     // live per query)
     let combined_append_prompt = {
         let mut parts = Vec::new();
@@ -504,6 +528,9 @@ pub(super) async fn load_prompts_and_memory(
         }
         if let Some(pp) = profile_prompt {
             parts.push(pp);
+        }
+        if teams_enabled {
+            parts.push(build_team_guidance_prompt());
         }
         if parts.is_empty() {
             None
@@ -1017,5 +1044,23 @@ mod resolve_session_tests {
         assert_eq!(resolved, format!("{}-main", hash));
         // And nothing was read or copied from the surface session.
         assert!(!dir.path().join(format!("{}-main.jsonl", hash)).exists());
+    }
+
+    #[tokio::test]
+    async fn test_system_prompt_contains_team_guidance() {
+        let dir = tempfile::tempdir().unwrap();
+        let (prompt_enabled, _, _) =
+            load_prompts_and_memory(dir.path().to_str().unwrap(), true).await;
+        let prompt_str = prompt_enabled.expect("should have prompt when teams enabled");
+        assert!(prompt_str.contains("Autonomous Teams & Sub-Agent Orchestration"));
+        assert!(prompt_str.contains("TeamTool"));
+        assert!(prompt_str.contains("mode: parallel | sequence | dag"));
+        assert!(prompt_str.contains("template: \"software_audit\""));
+
+        let (prompt_disabled, _, _) =
+            load_prompts_and_memory(dir.path().to_str().unwrap(), false).await;
+        if let Some(p) = prompt_disabled {
+            assert!(!p.contains("Autonomous Teams & Sub-Agent Orchestration"));
+        }
     }
 }
