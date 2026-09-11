@@ -107,6 +107,15 @@ impl Drop for IpcServer {
 }
 
 impl IpcConnection {
+    /// Create an IpcConnection wrapping an existing UnixStream.
+    pub fn from_stream(stream: tokio::net::UnixStream) -> Self {
+        let (read_half, write_half) = stream.into_split();
+        Self {
+            reader: BufReader::new(read_half),
+            writer: BufWriter::new(write_half),
+        }
+    }
+
     /// Split into an exclusively-owned reader and a shared, mutex-guarded
     /// writer: request reading then never blocks event writers (the reader
     /// parks while a turn streams, writers keep flowing).

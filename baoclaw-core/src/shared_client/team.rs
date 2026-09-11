@@ -246,7 +246,7 @@ pub(super) async fn scm_team_execute(
                 team_id: team_id.clone(),
                 event_tx: event_tx.clone(),
                 checkpoint_gate: checkpoint_gate.clone(),
-                abort_tx,
+                abort_tx: abort_tx.clone(),
             };
             shared.team_executor.register_active(handle).await;
 
@@ -258,7 +258,8 @@ pub(super) async fn scm_team_execute(
                 shared.headless_kit.clone(),
             )
             .with_event_sender(event_tx)
-            .with_checkpoint_gate(checkpoint_gate);
+            .with_checkpoint_gate(checkpoint_gate)
+            .with_abort_sender(abort_tx);
 
             let task_writer = writer.clone();
             let stream_task = tokio::spawn(async move {
@@ -357,7 +358,8 @@ pub(super) async fn scm_team_spawn_and_run(
         shared.headless_kit.clone(),
     )
     .with_event_sender(event_tx.clone())
-    .with_checkpoint_gate(checkpoint_gate.clone());
+    .with_checkpoint_gate(checkpoint_gate.clone())
+    .with_abort_sender(abort_tx.clone());
 
     match executor.create_team(task.clone(), config).await {
         Ok(mut team) => {
