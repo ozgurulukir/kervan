@@ -565,6 +565,7 @@ intact.
 
 ## See also
 
+- [Multi-agent teams](TEAMS.md)
 - [Permission system](PERMISSIONS.md)
 - [Important files tour](IMPORTANT_FILES.md)
 - [Configuration reference](CONFIGURATION.md)

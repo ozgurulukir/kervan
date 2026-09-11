@@ -49,11 +49,19 @@ fi
 # 3. Create install dirs
 mkdir -p "$INSTALL_DIR/bin" "$BIN_DIR"
 
-# 4. Copy Rust binary (unlink first to avoid ETXTBUSY if daemon is running)
+# 4. Copy Rust binaries (unlink first to avoid ETXTBUSY if daemon is running)
 rm -f "$INSTALL_DIR/bin/baoclaw-core"
 cp "$SCRIPT_DIR/baoclaw-core/target/release/baoclaw-core" "$INSTALL_DIR/bin/baoclaw-core"
 chmod +x "$INSTALL_DIR/bin/baoclaw-core"
-echo "✓ Rust binary → $INSTALL_DIR/bin/"
+echo "✓ Rust binary baoclaw-core → $INSTALL_DIR/bin/"
+
+if [ -f "$SCRIPT_DIR/baoclaw-core/target/release/bao-team" ]; then
+  rm -f "$INSTALL_DIR/bin/bao-team"
+  cp "$SCRIPT_DIR/baoclaw-core/target/release/bao-team" "$INSTALL_DIR/bin/bao-team"
+  chmod +x "$INSTALL_DIR/bin/bao-team"
+  ln -sf "$INSTALL_DIR/bin/bao-team" "$BIN_DIR/bao-team"
+  echo "✓ Rust binary bao-team → $INSTALL_DIR/bin/ & $BIN_DIR/bao-team"
+fi
 
 # 5. Copy each gateway source
 copy_gateway() {
@@ -137,7 +145,19 @@ if [ -d "$INSTALL_DIR/baoclaw-whatsapp" ]; then
     || echo "⚠️  crypto patch probe failed in $INSTALL_DIR — WhatsApp gateway may hit broken AES"
 fi
 
-# 7. Launcher functions
+# 7. Built-in Skills & Templates
+if [ -d "$SCRIPT_DIR/.baoclaw/skills" ]; then
+  mkdir -p "$INSTALL_DIR/skills"
+  cp -r "$SCRIPT_DIR/.baoclaw/skills/." "$INSTALL_DIR/skills/"
+  echo "✓ Built-in skills → $INSTALL_DIR/skills/"
+fi
+if [ -d "$SCRIPT_DIR/baoclaw-core/tests/fixtures" ]; then
+  mkdir -p "$INSTALL_DIR/fixtures"
+  cp -r "$SCRIPT_DIR/baoclaw-core/tests/fixtures/." "$INSTALL_DIR/fixtures/"
+  echo "✓ DAG templates & fixtures → $INSTALL_DIR/fixtures/"
+fi
+
+# 8. Launcher functions
 make_launcher() {
   local name="$1" target_subpath="$2" help="$3"
   cat > "$BIN_DIR/$name" << EOF
@@ -177,8 +197,10 @@ make_launcher "baoclaw-whatsapp"  "baoclaw-whatsapp/src/gateway.ts" "WhatsApp ga
 
 # 9. Docs
 mkdir -p "$INSTALL_DIR/docs"
-[ -f "$SCRIPT_DIR/docs/USAGE.md" ] && cp "$SCRIPT_DIR/docs/USAGE.md" "$INSTALL_DIR/docs/" && echo "✓ docs/USAGE.md → $INSTALL_DIR/docs/"
-[ -f "$SCRIPT_DIR/docs/DAEMON_MIGRATION.md" ] && cp "$SCRIPT_DIR/docs/DAEMON_MIGRATION.md" "$INSTALL_DIR/docs/" && echo "✓ docs/DAEMON_MIGRATION.md → $INSTALL_DIR/docs/"
+if [ -d "$SCRIPT_DIR/docs" ]; then
+  cp "$SCRIPT_DIR/docs/"*.md "$INSTALL_DIR/docs/" 2>/dev/null || true
+  echo "✓ docs/*.md → $INSTALL_DIR/docs/"
+fi
 
 # 10. Systemd service cleanup: MCP servers are now managed by the daemon
 # itself; remove any leftover launcher hook and stale binary so the unit
@@ -202,6 +224,7 @@ echo "  Installation complete!"
 echo ""
 echo "  Quick start:"
 echo "    baoclaw              # terminal chat (auto-starts daemon)"
+echo "    bao-team             # multi-agent team workbench & live cockpit"
 echo "    baoclaw-tui          # rich terminal UI"
 echo "    baoclaw-web          # browser chat (http://localhost:8080)"
 echo ""
@@ -218,5 +241,5 @@ echo "    macOS:   cp deploy/launchd/com.baoclaw.daemon.plist ~/Library/LaunchAg
 echo "             launchctl load ~/Library/LaunchAgents/com.baoclaw.daemon.plist"
 echo "    Windows: PowerShell -File deploy/windows/install.ps1"
 echo ""
-echo "  Docs: ~/.baoclaw/docs/USAGE.md"
+echo "  Docs: ~/.baoclaw/docs/USAGE.md | ~/.baoclaw/docs/TEAMS.md"
 echo "═══════════════════════════════════════"

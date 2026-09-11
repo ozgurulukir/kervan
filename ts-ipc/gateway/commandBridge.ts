@@ -491,7 +491,14 @@ export class GatewayCommandBridge {
         "/skills",
         "/plugins",
       ],
-      "⚙️ Automation": ["/task", "/tasks", "/cron", "/memory", "/spec"],
+      "⚙️ Automation": [
+        "/task",
+        "/tasks",
+        "/cron",
+        "/memory",
+        "/spec",
+        "/team",
+      ],
       "🔌 Session": [
         "/help",
         "/status",

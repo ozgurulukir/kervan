@@ -375,14 +375,60 @@ pub(super) async fn scm_team_spawn_and_run(
                 return ScmFlow::Continue;
             }
         },
-        None => match executor.create_team(task.clone(), config).await {
-            Ok(t) => (t, false),
-            Err(e) => {
-                let mut conn_guard = writer.lock().await;
-                let _ = conn_guard.send_error(Some(id), -32000, e.message).await;
-                return ScmFlow::Continue;
+        None => {
+            let mut resolved_dag: Option<AgentTeam> = None;
+            if team_mode == EngineTeamMode::Dag {
+                let trimmed = task.trim();
+                let mut candidates = vec![
+                    work_cwd.join(trimmed),
+                    work_cwd.join("tests/fixtures").join(trimmed),
+                    work_cwd.join("baoclaw-core/tests/fixtures").join(trimmed),
+                ];
+                if let Ok(baoclaw_home) = std::env::var("BAOCLAW_HOME") {
+                    candidates.push(std::path::PathBuf::from(format!(
+                        "{}/fixtures/{}",
+                        baoclaw_home, trimmed
+                    )));
+                    candidates.push(std::path::PathBuf::from(format!(
+                        "{}/templates/{}",
+                        baoclaw_home, trimmed
+                    )));
+                }
+                if let Ok(home) = std::env::var("HOME") {
+                    candidates.push(std::path::PathBuf::from(format!(
+                        "{}/.baoclaw/fixtures/{}",
+                        home, trimmed
+                    )));
+                    candidates.push(std::path::PathBuf::from(format!(
+                        "{}/.baoclaw/templates/{}",
+                        home, trimmed
+                    )));
+                }
+                for c in &candidates {
+                    if c.exists() {
+                        if let Ok(content) = tokio::fs::read_to_string(c).await {
+                            if let Ok(t) = serde_json::from_str::<AgentTeam>(&content) {
+                                resolved_dag = Some(t);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
-        },
+
+            if let Some(t) = resolved_dag {
+                (t, true)
+            } else {
+                match executor.create_team(task.clone(), config).await {
+                    Ok(t) => (t, false),
+                    Err(e) => {
+                        let mut conn_guard = writer.lock().await;
+                        let _ = conn_guard.send_error(Some(id), -32000, e.message).await;
+                        return ScmFlow::Continue;
+                    }
+                }
+            }
+        }
     };
 
     if !is_preconfigured && team_mode == EngineTeamMode::Parallel {
