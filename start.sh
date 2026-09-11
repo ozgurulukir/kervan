@@ -75,15 +75,18 @@ if [ ! -f "$BINARY" ]; then
   echo "✓ Build complete"
 fi
 
-# Install TS deps if needed
-if [ ! -d "$SCRIPT_DIR/ts-ipc/node_modules" ]; then
-  echo "📦 Installing dependencies..."
-  cd "$SCRIPT_DIR/ts-ipc"
-  npm install --silent
+# Install TS workspace deps if needed
+if [ ! -d "$SCRIPT_DIR/node_modules" ]; then
+  echo "📦 Installing workspace dependencies..."
   cd "$SCRIPT_DIR"
+  npm install --silent
 fi
 
 # Launch
 export BAOCLAW_CORE_BIN="$BINARY"
 cd "$SCRIPT_DIR"
-npx --prefix ts-ipc tsx ts-ipc/cli.ts
+if [ -f "$SCRIPT_DIR/ts-ipc/dist/baoclaw.mjs" ]; then
+  exec node "$SCRIPT_DIR/ts-ipc/dist/baoclaw.mjs" "$@"
+else
+  exec npx tsx "$SCRIPT_DIR/ts-ipc/cli.ts" "$@"
+fi

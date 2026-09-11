@@ -38,7 +38,7 @@ fmt-fix: ## Auto-fix formatting
 	cd baoclaw-core && cargo fmt
 
 check-js: ## Type-check + syntax-check all baoclaw-web sources
-	cd baoclaw-web && npm run check
+	cd gateways/web && npm run check
 
 check-web: check-js ## Alias for baoclaw-web checks
 

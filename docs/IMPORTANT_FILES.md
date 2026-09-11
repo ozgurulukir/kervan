@@ -27,12 +27,12 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **ts-ipc/logger.ts** — logging with redaction and rotation.
 - **ts-ipc/tui/** — Ink-based terminal UI app.
 
-### Gateways
+### Gateways (`gateways/`)
 
-- **baoclaw-telegram/** — Telegram gateway backed by Gateway SDK; `src/gateway.ts` is the entry.
-- **baoclaw-feishu/** — Feishu/Lark gateway backed by Gateway SDK; `src/gateway.ts` is the entry. Depends on `lark-cli`; see its own README.
-- **baoclaw-whatsapp/** — WhatsApp gateway backed by Gateway SDK; `src/gateway.ts` is the entry. Uses patch-package for crypto patches (see `patches/`).
-- **baoclaw-web/** — web gateway; `src/server.ts` is the entry.
+- **gateways/telegram/** — Telegram gateway (`baoclaw-telegram`) backed by Gateway SDK; `src/gateway.ts` is the entry.
+- **gateways/feishu/** — Feishu/Lark gateway (`baoclaw-feishu`) backed by Gateway SDK; `src/gateway.ts` is the entry. Depends on `lark-cli`; see its own README.
+- **gateways/whatsapp/** — WhatsApp gateway (`baoclaw-whatsapp`) backed by Gateway SDK; `src/gateway.ts` is the entry. Uses patch-package for crypto patches (see `patches/`).
+- **gateways/web/** — Web gateway (`baoclaw-web`); `src/server.ts` is the entry.
 
 ### Repo root
 

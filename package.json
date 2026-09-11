@@ -5,10 +5,7 @@
   "type": "module",
   "workspaces": [
     "ts-ipc",
-    "baoclaw-telegram",
-    "baoclaw-web",
-    "baoclaw-feishu",
-    "baoclaw-whatsapp"
+    "gateways/*"
   ],
   "engines": {
     "node": ">=22"
