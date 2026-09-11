@@ -136,6 +136,8 @@ pub struct TeamExecutor {
     event_tx: Option<broadcast::Sender<TeamEvent>>,
     /// Optional checkpoint gate for interactive pausing and state injection.
     checkpoint_gate: Option<CheckpointGate>,
+    /// Optional external abort sender.
+    abort_tx: Option<watch::Sender<bool>>,
 }
 
 impl TeamExecutor {
@@ -158,6 +160,7 @@ impl TeamExecutor {
             default_policy: crate::engine::team::policy::TeamPolicy::default(),
             event_tx: None,
             checkpoint_gate: None,
+            abort_tx: None,
         }
     }
 
@@ -170,6 +173,12 @@ impl TeamExecutor {
     /// Set a checkpoint gate for step-by-step and interactive control.
     pub fn with_checkpoint_gate(mut self, gate: CheckpointGate) -> Self {
         self.checkpoint_gate = Some(gate);
+        self
+    }
+
+    /// Set an external abort sender handle.
+    pub fn with_abort_sender(mut self, tx: watch::Sender<bool>) -> Self {
+        self.abort_tx = Some(tx);
         self
     }
 
@@ -192,6 +201,7 @@ impl TeamExecutor {
             default_policy: crate::engine::team::policy::TeamPolicy::default(),
             event_tx: None,
             checkpoint_gate: None,
+            abort_tx: None,
         }
     }
 
@@ -215,6 +225,7 @@ impl TeamExecutor {
             kit,
             event_tx: None,
             checkpoint_gate: None,
+            abort_tx: None,
         }
     }
 
@@ -355,8 +366,12 @@ impl TeamExecutor {
             };
         }
 
-        // Create abort handle
-        let (abort_tx, abort_rx) = watch::channel(false);
+        // Create or reuse abort handle
+        let (abort_tx, abort_rx) = if let Some(ref tx) = self.abort_tx {
+            (tx.clone(), tx.subscribe())
+        } else {
+            watch::channel(false)
+        };
         self.abort_handles
             .write()
             .await
@@ -573,6 +588,7 @@ impl TeamExecutor {
         // Checkpoint gate after wave 0
         if let Some(ref gate) = self.checkpoint_gate {
             if gate.should_pause() {
+                gate.enter_pause();
                 if let Some(ref tx) = self.event_tx {
                     let intermediate =
                         serde_json::to_value(&*shared_state.read().await).unwrap_or_default();
@@ -748,6 +764,7 @@ impl TeamExecutor {
             // Checkpoint gate between sequence waves
             if let Some(ref gate) = self.checkpoint_gate {
                 if gate.should_pause() {
+                    gate.enter_pause();
                     if let Some(ref tx) = self.event_tx {
                         let intermediate =
                             serde_json::to_value(&*shared_state.read().await).unwrap_or_default();
@@ -944,6 +961,7 @@ impl TeamExecutor {
                     crate::engine::team::policy::AgentPolicy::from_team_policy(&team_policy);
                 let agent_id_for_result = agent_id.clone();
                 let kit = self.kit.clone();
+                let agent_abort_rx = abort_rx.clone();
 
                 join_set.spawn(async move {
                     let result = Self::execute_single_agent(
@@ -952,7 +970,7 @@ impl TeamExecutor {
                         cwd_clone,
                         model,
                         prompt,
-                        watch::channel(false).1, // No abort for individual agent
+                        agent_abort_rx,
                         Some(agent_policy),
                         agent_id_for_result.clone(),
                         kit,
@@ -1110,6 +1128,7 @@ impl TeamExecutor {
                     // Checkpoint pause
                     if let Some(ref gate) = self.checkpoint_gate {
                         if gate.should_pause() && !scheduler.is_complete() {
+                            gate.enter_pause();
                             if let Some(ref tx) = self.event_tx {
                                 let intermediate =
                                     serde_json::to_value(&*shared_state.read().await)

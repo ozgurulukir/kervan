@@ -102,3 +102,84 @@ impl TeamManager {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::team::types::TeamStatus;
+
+    #[tokio::test]
+    async fn test_manager_active_handle_and_subscribe() {
+        let manager = TeamManager::new();
+        let (event_tx, _rx) = broadcast::channel(16);
+        let gate = CheckpointGate::new(false);
+        let (abort_tx, _abort_rx) = watch::channel(false);
+
+        let handle = ActiveTeamHandle {
+            team_id: "team-123".to_string(),
+            event_tx: event_tx.clone(),
+            checkpoint_gate: gate,
+            abort_tx,
+        };
+
+        manager.register_active(handle).await;
+
+        let active = manager.get_active("team-123").await;
+        assert!(active.is_some());
+        assert_eq!(active.unwrap().team_id, "team-123");
+
+        let mut sub_rx = manager
+            .subscribe("team-123")
+            .await
+            .expect("should subscribe");
+        let ev = TeamEvent::Started {
+            team_id: "team-123".to_string(),
+            mode: "parallel".to_string(),
+            agent_count: 2,
+            wave_count: 1,
+        };
+        event_tx.send(ev.clone()).unwrap();
+
+        let received = sub_rx.recv().await.unwrap();
+        assert_eq!(received, ev);
+
+        manager.unregister_active("team-123").await;
+        assert!(manager.get_active("team-123").await.is_none());
+        assert!(manager.subscribe("team-123").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_manager_abort_signals_active_team() {
+        let manager = TeamManager::new();
+        let (event_tx, _rx) = broadcast::channel(16);
+        let gate = CheckpointGate::new(true);
+        gate.enter_pause();
+        assert!(gate.is_paused());
+
+        let (abort_tx, abort_rx) = watch::channel(false);
+
+        let handle = ActiveTeamHandle {
+            team_id: "team-abort-test".to_string(),
+            event_tx,
+            checkpoint_gate: gate.clone(),
+            abort_tx,
+        };
+
+        manager.register_active(handle).await;
+
+        // Also store the team so abort_team returns it
+        let mut team = AgentTeam::new("team-abort-test", "Abort task");
+        team.start();
+        manager.store_team(team).await;
+
+        let aborted = manager.abort_team("team-abort-test").await;
+        assert!(aborted.is_some());
+        assert_eq!(aborted.unwrap().status, TeamStatus::Aborted);
+
+        // Verify abort_rx received true
+        assert!(*abort_rx.borrow());
+
+        // Verify checkpoint gate was resumed from pause
+        assert!(!gate.is_paused());
+    }
+}
