@@ -69,7 +69,7 @@ A 2-stage sequential pipeline:
 
 When custom workflows are needed, specify the exact team topology using `mode: "dag"` and the `agents` array.
 
-### Schema Fields for Agents:
+### Schema Fields for Agents
 
 - `id` (string, required): Unique identifier within the team (e.g. `"backend_scanner"`).
 - `role` (string, optional): Descriptive human-readable role (e.g. `"Backend Security Scanner"`).
@@ -142,7 +142,7 @@ To prevent sub-agents from damaging the workspace or runaway resource usage:
 
 The repository includes a dedicated CLI tool, `bao-team`, for validating, visualizing, and executing team DAGs from the terminal or shell scripts.
 
-### Common Commands:
+### Common Commands
 
 ```bash
 # Validate a team DAG JSON definition:

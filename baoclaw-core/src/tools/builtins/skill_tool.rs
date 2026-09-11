@@ -240,15 +240,28 @@ mod tests {
 
     #[tokio::test]
     async fn test_team_orchestration_skill_discovery_and_loading() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        let tool = SkillTool::new(repo_root.clone());
+        // Compile-time assertion that SKILL.md exists and is valid UTF-8:
+        let skill_raw = include_str!("../../../../.baoclaw/skills/team-orchestration/SKILL.md");
+        assert!(skill_raw.contains("name: team-orchestration"));
+        assert!(skill_raw.contains("Multi-Agent Team Orchestration"));
+
+        // Hermetic tempdir test seam:
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp
+            .path()
+            .join(".baoclaw")
+            .join("skills")
+            .join("team-orchestration");
+        tokio::fs::create_dir_all(&skill_dir).await.unwrap();
+        tokio::fs::write(skill_dir.join("SKILL.md"), skill_raw)
+            .await
+            .unwrap();
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
         let result = tool.find_skill("team-orchestration").await;
         assert!(
             result.is_some(),
-            "team-orchestration skill should be found in repo root"
+            "team-orchestration skill should be found in hermetic tempdir"
         );
         let (content, source) = result.unwrap();
         assert_eq!(source, "project");
@@ -257,8 +270,8 @@ mod tests {
         assert!(content.contains("software_audit"));
         assert!(content.contains("refactor_analysis"));
 
-        // Also verify discovery::skills discovers it
-        let discovered = crate::discovery::skills::discover_skills(&repo_root).await;
+        // Also verify discovery::skills discovers it in tempdir
+        let discovered = crate::discovery::skills::discover_skills(tmp.path()).await;
         let skill_info = discovered
             .iter()
             .find(|s| s.name == "team-orchestration")
