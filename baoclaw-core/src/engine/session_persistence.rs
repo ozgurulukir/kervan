@@ -111,6 +111,30 @@ fn default_schema_version() -> u32 {
     CURRENT_SCHEMA_VERSION
 }
 
+/// Type of session in the registry index.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionType {
+    #[default]
+    User,
+    TeamAgent,
+    Home,
+}
+
+impl std::fmt::Display for SessionType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::User => write!(f, "user"),
+            Self::TeamAgent => write!(f, "team_agent"),
+            Self::Home => write!(f, "home"),
+        }
+    }
+}
+
+fn default_session_type() -> SessionType {
+    SessionType::User
+}
+
 /// One entry in the registry index.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RegistryEntry {
@@ -118,12 +142,44 @@ pub struct RegistryEntry {
     pub cwd: String,
     pub created_at: String,
     pub last_active: String,
+    #[serde(default = "default_session_type")]
+    pub session_type: SessionType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 /// The full registry index (serialized as registry.json).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SessionRegistryIndex {
     pub sessions: Vec<RegistryEntry>,
+}
+
+impl SessionRegistryIndex {
+    /// Return user-visible sessions (`SessionType::User` and `SessionType::Home`).
+    /// Ephemeral `TeamAgent` sessions are filtered out from default listings.
+    pub fn list_sessions(&self) -> Vec<&RegistryEntry> {
+        self.sessions
+            .iter()
+            .filter(|e| matches!(e.session_type, SessionType::User | SessionType::Home))
+            .collect()
+    }
+
+    /// Return all sessions regardless of type.
+    pub fn list_all_sessions(&self) -> Vec<&RegistryEntry> {
+        self.sessions.iter().collect()
+    }
+
+    /// Return sub-agent sessions belonging to a specific team.
+    pub fn list_team_agent_sessions(&self, team_id: &str) -> Vec<&RegistryEntry> {
+        self.sessions
+            .iter()
+            .filter(|e| {
+                e.session_type == SessionType::TeamAgent
+                    && (e.parent_id.as_deref() == Some(team_id)
+                        || e.session_id.starts_with(&format!("team-{}-", team_id)))
+            })
+            .collect()
+    }
 }
 
 /// The persisted state of a single session.
@@ -141,6 +197,10 @@ pub struct PersistedSession {
     /// Session memory summary text (if available).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_summary: Option<String>,
+    #[serde(default = "default_session_type")]
+    pub session_type: SessionType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 /// Compute the default sessions directory: `~/.baoclaw/sessions/`.
@@ -346,6 +406,8 @@ fn rebuild_registry(sessions_dir: &Path) -> SessionRegistryIndex {
             cwd: state.cwd,
             created_at: state.created_at,
             last_active: state.last_active,
+            session_type: state.session_type,
+            parent_id: state.parent_id,
         })
         .collect::<Vec<_>>();
     sessions.sort_by(|left, right| left.session_id.cmp(&right.session_id));
@@ -376,7 +438,38 @@ pub fn upsert_registry_entry(
 ) -> io::Result<()> {
     validate_session_id(session_id)?;
     let _guard = persistence_lock().lock().unwrap_or_else(|e| e.into_inner());
-    upsert_registry_entry_unlocked(sessions_dir, session_id, cwd, created_at, last_active)
+    upsert_registry_entry_unlocked(
+        sessions_dir,
+        session_id,
+        cwd,
+        created_at,
+        last_active,
+        None,
+        None,
+    )
+}
+
+/// Update or insert a registry entry with explicit session type and parent ID.
+pub fn upsert_registry_entry_with_type(
+    sessions_dir: &Path,
+    session_id: &str,
+    cwd: &str,
+    created_at: &str,
+    last_active: &str,
+    session_type: SessionType,
+    parent_id: Option<String>,
+) -> io::Result<()> {
+    validate_session_id(session_id)?;
+    let _guard = persistence_lock().lock().unwrap_or_else(|e| e.into_inner());
+    upsert_registry_entry_unlocked(
+        sessions_dir,
+        session_id,
+        cwd,
+        created_at,
+        last_active,
+        Some(session_type),
+        parent_id,
+    )
 }
 
 fn upsert_registry_entry_unlocked(
@@ -385,6 +478,8 @@ fn upsert_registry_entry_unlocked(
     cwd: &str,
     created_at: &str,
     last_active: &str,
+    session_type: Option<SessionType>,
+    parent_id: Option<String>,
 ) -> io::Result<()> {
     ensure_dir(sessions_dir)?;
     let mut index = load_registry_unlocked(sessions_dir);
@@ -397,12 +492,20 @@ fn upsert_registry_entry_unlocked(
     {
         entry.cwd = cwd.to_string();
         entry.last_active = now;
+        if let Some(st) = session_type {
+            entry.session_type = st;
+        }
+        if parent_id.is_some() {
+            entry.parent_id = parent_id;
+        }
     } else {
         index.sessions.push(RegistryEntry {
             session_id: session_id.to_string(),
             cwd: cwd.to_string(),
             created_at: created_at.to_string(),
             last_active: now,
+            session_type: session_type.unwrap_or(SessionType::User),
+            parent_id,
         });
     }
 
@@ -433,6 +536,8 @@ pub fn persist_session_state(sessions_dir: &Path, state: &PersistedSession) -> i
         &state.cwd,
         &state.created_at,
         &state.last_active,
+        Some(state.session_type),
+        state.parent_id.clone(),
     ) {
         return Err(io::Error::new(
             error.kind(),
@@ -646,7 +751,10 @@ fn archive_stale_sessions_unlocked(
                     continue;
                 }
             };
-            if src.exists() {
+            let jsonl_src = session_artifact_path(sessions_dir, &entry.session_id, "jsonl").ok();
+            let has_artifacts =
+                src.exists() || jsonl_src.as_ref().map(|p| p.exists()).unwrap_or(false);
+            if has_artifacts {
                 match archive_session_artifacts(sessions_dir, &archive, &entry.session_id) {
                     Ok(mut moved) => {
                         moved_artifacts.append(&mut moved);
@@ -657,6 +765,8 @@ fn archive_stale_sessions_unlocked(
                         entry.session_id, error
                     ),
                 }
+            } else {
+                archived.push(entry.session_id.clone());
             }
         }
     }
@@ -745,6 +855,42 @@ fn rollback_moved_artifacts(moved: &mut Vec<(PathBuf, PathBuf)>) {
 /// Convenience: archive sessions with the default 7-day threshold.
 pub fn archive_stale_default(sessions_dir: &Path) -> io::Result<Vec<String>> {
     archive_stale_sessions(sessions_dir, DEFAULT_ARCHIVE_AGE_DAYS)
+}
+
+/// Archive all sub-agent sessions belonging to a specific team.
+pub fn archive_team_sessions(sessions_dir: &Path, team_id: &str) -> io::Result<Vec<String>> {
+    let _guard = persistence_lock().lock().unwrap_or_else(|e| e.into_inner());
+    archive_team_sessions_unlocked(sessions_dir, team_id)
+}
+
+fn archive_team_sessions_unlocked(sessions_dir: &Path, team_id: &str) -> io::Result<Vec<String>> {
+    let mut index = load_registry_unlocked(sessions_dir);
+    let archive = archive_dir(sessions_dir);
+    let mut archived = Vec::new();
+
+    let team_agent_ids: Vec<String> = index
+        .sessions
+        .iter()
+        .filter(|e| {
+            e.session_type == SessionType::TeamAgent
+                && (e.parent_id.as_deref() == Some(team_id)
+                    || e.session_id.starts_with(&format!("team-{}-", team_id)))
+        })
+        .map(|e| e.session_id.clone())
+        .collect();
+
+    for sid in &team_agent_ids {
+        if archive_session_artifacts(sessions_dir, &archive, sid).is_ok() {
+            archived.push(sid.clone());
+        }
+    }
+
+    if !archived.is_empty() {
+        index.sessions.retain(|e| !archived.contains(&e.session_id));
+        save_registry_unlocked(sessions_dir, &index)?;
+    }
+
+    Ok(archived)
 }
 
 // ── Remove a session from disk ──
@@ -869,6 +1015,16 @@ pub async fn archive_stale_sessions_async(
     tokio::task::spawn_blocking(move || archive_stale_sessions(&sessions_dir, max_age_days))
         .await
         .map_err(|e| io::Error::other(format!("archive task panicked: {}", e)))?
+}
+
+/// Asynchronously archive all sub-agent sessions belonging to a specific team.
+pub async fn archive_team_sessions_async(
+    sessions_dir: PathBuf,
+    team_id: String,
+) -> io::Result<Vec<String>> {
+    tokio::task::spawn_blocking(move || archive_team_sessions(&sessions_dir, &team_id))
+        .await
+        .map_err(|e| io::Error::other(format!("archive team sessions task panicked: {}", e)))?
 }
 
 /// Asynchronously delete a session's state file and artifacts.
@@ -1033,6 +1189,8 @@ mod tests {
             last_active: "2025-01-01T00:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
         };
         persist_session_state(&sessions_dir, &state).unwrap();
         for suffix in ["jsonl", "memory.md", "baseline.json"] {
@@ -1096,6 +1254,8 @@ mod tests {
             last_active: "2025-01-01T00:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
         };
         persist_session_state(&sessions_dir, &state).unwrap();
         ensure_dir(&sessions_dir.join("legacy-session")).unwrap();
@@ -1134,6 +1294,8 @@ mod tests {
                     last_active: "2025-01-01T00:00:00Z".to_string(),
                     messages: Vec::new(),
                     memory_summary: None,
+                    session_type: SessionType::User,
+                    parent_id: None,
                 };
                 persist_session_state(&sessions_dir, &state).unwrap();
             }));
@@ -1159,6 +1321,8 @@ mod tests {
             last_active: "2025-01-01T00:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
         };
         persist_session_state(&sessions_dir, &state).unwrap();
         fs::write(sessions_dir.join("registry.json"), "not-json").unwrap();
@@ -1210,6 +1374,8 @@ mod tests {
             last_active: "2025-01-02T00:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: Some("Test summary".to_string()),
+            session_type: SessionType::User,
+            parent_id: None,
         };
 
         persist_session_state(&sessions_dir, &state).expect("persist failed");
@@ -1296,6 +1462,8 @@ mod tests {
             last_active: "2025-01-01T00:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
         };
         persist_session_state(&sessions_dir, &state).unwrap();
 
@@ -1325,6 +1493,8 @@ mod tests {
             last_active: "2025-01-01T00:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
         };
         persist_session_state(&sessions_dir, &state).unwrap();
         let transcript = session_artifact_path(&sessions_dir, "clear-1", "jsonl").unwrap();
@@ -1364,6 +1534,8 @@ mod tests {
             last_active: "2025-01-01T00:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
         };
         persist_session_state(&sessions_dir, &old_state).unwrap();
         for suffix in ["jsonl", "memory.md", "baseline.json"] {
@@ -1385,6 +1557,8 @@ mod tests {
             last_active: now_iso,
             messages: Vec::new(),
             memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
         };
         persist_session_state(&sessions_dir, &recent_state).unwrap();
 
@@ -1424,6 +1598,8 @@ mod tests {
             last_active: "2025-01-01T00:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: None,
+            session_type: SessionType::User,
+            parent_id: None,
         };
         persist_session_state(&sessions_dir, &state).unwrap();
 
@@ -1454,6 +1630,8 @@ mod tests {
             last_active: "2026-09-11T01:00:00Z".to_string(),
             messages: Vec::new(),
             memory_summary: Some("Summary".to_string()),
+            session_type: SessionType::User,
+            parent_id: None,
         };
 
         // Async persist
@@ -1485,5 +1663,206 @@ mod tests {
         let loaded_after =
             load_session_state_async(sessions_dir.clone(), "async-test-1".to_string()).await;
         assert!(loaded_after.is_none());
+    }
+
+    #[test]
+    fn test_registry_namespacing_filters_team_agents() {
+        let dir = make_test_dir();
+        let sessions_dir = dir.path().join("sessions");
+
+        // 1. Upsert a regular user session
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "user-session-1",
+            "/projects/alpha",
+            "2026-09-12T00:00:00Z",
+            "2026-09-12T01:00:00Z",
+            SessionType::User,
+            None,
+        )
+        .unwrap();
+
+        // 2. Upsert a home session
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "home-main",
+            "/home/user",
+            "2026-09-12T00:00:00Z",
+            "2026-09-12T01:30:00Z",
+            SessionType::Home,
+            None,
+        )
+        .unwrap();
+
+        // 3. Upsert team agent sessions
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "team-t1-worker-0",
+            "/projects/alpha",
+            "2026-09-12T00:10:00Z",
+            "2026-09-12T00:20:00Z",
+            SessionType::TeamAgent,
+            Some("t1".to_string()),
+        )
+        .unwrap();
+
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "team-t1-worker-1",
+            "/projects/alpha",
+            "2026-09-12T00:10:00Z",
+            "2026-09-12T00:20:00Z",
+            SessionType::TeamAgent,
+            Some("t1".to_string()),
+        )
+        .unwrap();
+
+        let index = load_registry(&sessions_dir);
+
+        // list_all_sessions returns all 4
+        assert_eq!(index.list_all_sessions().len(), 4);
+
+        // list_sessions filters out TeamAgent sessions, only returning User and Home
+        let user_visible = index.list_sessions();
+        assert_eq!(user_visible.len(), 2);
+        let ids: Vec<&str> = user_visible.iter().map(|e| e.session_id.as_str()).collect();
+        assert!(ids.contains(&"user-session-1"));
+        assert!(ids.contains(&"home-main"));
+        assert!(!ids.contains(&"team-t1-worker-0"));
+        assert!(!ids.contains(&"team-t1-worker-1"));
+
+        // list_team_agent_sessions returns only sub-agents for team t1
+        let team_agents = index.list_team_agent_sessions("t1");
+        assert_eq!(team_agents.len(), 2);
+        let team_ids: Vec<&str> = team_agents.iter().map(|e| e.session_id.as_str()).collect();
+        assert!(team_ids.contains(&"team-t1-worker-0"));
+        assert!(team_ids.contains(&"team-t1-worker-1"));
+
+        // list_team_agent_sessions for another team returns empty
+        assert!(index.list_team_agent_sessions("t2").is_empty());
+    }
+
+    #[test]
+    fn test_archive_team_sessions() {
+        let dir = make_test_dir();
+        let sessions_dir = dir.path().join("sessions");
+
+        // Seed user session and 2 team agent sessions
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "user-1",
+            "/tmp",
+            "2026-09-12T00:00:00Z",
+            "2026-09-12T01:00:00Z",
+            SessionType::User,
+            None,
+        )
+        .unwrap();
+
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "team-alpha-a0",
+            "/tmp",
+            "2026-09-12T00:00:00Z",
+            "2026-09-12T01:00:00Z",
+            SessionType::TeamAgent,
+            Some("alpha".to_string()),
+        )
+        .unwrap();
+        fs::write(sessions_dir.join("team-alpha-a0.json"), "{}").unwrap();
+        fs::write(sessions_dir.join("team-alpha-a0.jsonl"), "line\n").unwrap();
+
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "team-alpha-a1",
+            "/tmp",
+            "2026-09-12T00:00:00Z",
+            "2026-09-12T01:00:00Z",
+            SessionType::TeamAgent,
+            Some("alpha".to_string()),
+        )
+        .unwrap();
+        fs::write(sessions_dir.join("team-alpha-a1.json"), "{}").unwrap();
+
+        // Archive team alpha sessions
+        let archived = archive_team_sessions(&sessions_dir, "alpha").unwrap();
+        assert_eq!(archived.len(), 2);
+        assert!(archived.contains(&"team-alpha-a0".to_string()));
+        assert!(archived.contains(&"team-alpha-a1".to_string()));
+
+        // Check registry only has user-1 remaining
+        let index = load_registry(&sessions_dir);
+        assert_eq!(index.list_all_sessions().len(), 1);
+        assert_eq!(index.sessions[0].session_id, "user-1");
+
+        // Check archive folder contains the team files
+        let archive = sessions_dir.join("archive");
+        assert!(archive.join("team-alpha-a0.json").exists());
+        assert!(archive.join("team-alpha-a0.jsonl").exists());
+        assert!(archive.join("team-alpha-a1.json").exists());
+    }
+
+    #[test]
+    fn test_archive_stale_with_transcript_only_and_ghost_entries() {
+        let dir = make_test_dir();
+        let sessions_dir = dir.path().join("sessions");
+
+        // 1. Old session with only a .jsonl transcript (no .json snapshot)
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "stale-transcript-only",
+            "/tmp",
+            "2025-01-01T00:00:00Z",
+            "2025-01-01T00:00:00Z",
+            SessionType::TeamAgent,
+            None,
+        )
+        .unwrap();
+        fs::write(
+            sessions_dir.join("stale-transcript-only.jsonl"),
+            "{\"event\":\"chunk\"}\n",
+        )
+        .unwrap();
+
+        // 2. Old ghost session in registry with no files on disk
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "stale-ghost",
+            "/tmp",
+            "2025-01-01T00:00:00Z",
+            "2025-01-01T00:00:00Z",
+            SessionType::User,
+            None,
+        )
+        .unwrap();
+
+        // 3. Recent session that shouldn't be archived
+        let now_iso = Utc::now().to_rfc3339();
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "active-session",
+            "/tmp",
+            &now_iso,
+            &now_iso,
+            SessionType::User,
+            None,
+        )
+        .unwrap();
+        fs::write(sessions_dir.join("active-session.json"), "{}").unwrap();
+
+        // Archive stale sessions with 7-day threshold
+        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        assert_eq!(archived.len(), 2);
+        assert!(archived.contains(&"stale-transcript-only".to_string()));
+        assert!(archived.contains(&"stale-ghost".to_string()));
+
+        // Check transcript was archived
+        let archive = sessions_dir.join("archive");
+        assert!(archive.join("stale-transcript-only.jsonl").exists());
+
+        // Registry only contains the active session
+        let index = load_registry(&sessions_dir);
+        assert_eq!(index.list_all_sessions().len(), 1);
+        assert_eq!(index.sessions[0].session_id, "active-session");
     }
 }

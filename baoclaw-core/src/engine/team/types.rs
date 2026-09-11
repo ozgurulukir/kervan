@@ -142,6 +142,10 @@ pub struct SubAgent {
     /// Additional metadata.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub metadata: HashMap<String, String>,
+
+    /// First-class unique session identifier: team-{team_id}-{agent_id}
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 impl SubAgent {
@@ -160,12 +164,19 @@ impl SubAgent {
             tokens_used: 0,
             cost_usd: 0.0,
             metadata: HashMap::new(),
+            session_id: None,
         }
     }
 
     /// Set the name for this agent.
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+        self
+    }
+
+    /// Set a custom session ID for this agent.
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
         self
     }
 
@@ -398,8 +409,11 @@ impl AgentTeam {
         self
     }
 
-    /// Add a sub-agent to the team.
-    pub fn add_agent(&mut self, agent: SubAgent) {
+    /// Add a sub-agent to the team, assigning a deterministic session ID if not set.
+    pub fn add_agent(&mut self, mut agent: SubAgent) {
+        if agent.session_id.is_none() {
+            agent.session_id = Some(format!("team-{}-{}", self.id, agent.id));
+        }
         self.agents.push(agent);
     }
 
@@ -410,7 +424,16 @@ impl AgentTeam {
                 format!("agent-{}", i),
                 format!("{} (part {})", prompt_prefix, i + 1),
             );
-            self.agents.push(agent);
+            self.add_agent(agent);
+        }
+    }
+
+    /// Bind deterministic session IDs (`team-{team_id}-{agent_id}`) to all sub-agents that lack one.
+    pub fn bind_agent_sessions(&mut self) {
+        for agent in &mut self.agents {
+            if agent.session_id.is_none() {
+                agent.session_id = Some(format!("team-{}-{}", self.id, agent.id));
+            }
         }
     }
 
@@ -781,5 +804,37 @@ mod tests {
         assert_eq!(deserialized.id, "agent-1");
         assert_eq!(deserialized.prompt, "Test prompt");
         assert_eq!(deserialized.dependencies, vec!["agent-0"]);
+    }
+
+    #[test]
+    fn test_subagent_session_id_assignment() {
+        let mut team = AgentTeam::new("alpha", "Collaborative task");
+        let agent1 = SubAgent::new("agent-1", "Task 1");
+        let agent2 = SubAgent::new("agent-2", "Task 2").with_session_id("custom-session-id");
+        team.add_agent(agent1);
+        team.add_agent(agent2);
+
+        // agent1 was assigned team-alpha-agent-1 by add_agent
+        assert_eq!(
+            team.agents[0].session_id,
+            Some("team-alpha-agent-1".to_string())
+        );
+        // agent2 preserved its custom session id
+        assert_eq!(
+            team.agents[1].session_id,
+            Some("custom-session-id".to_string())
+        );
+
+        // Also test bind_agent_sessions on an agent with None session_id
+        let mut agent3 = SubAgent::new("agent-3", "Task 3");
+        agent3.session_id = None;
+        team.agents.push(agent3);
+        assert_eq!(team.agents[2].session_id, None);
+
+        team.bind_agent_sessions();
+        assert_eq!(
+            team.agents[2].session_id,
+            Some("team-alpha-agent-3".to_string())
+        );
     }
 }

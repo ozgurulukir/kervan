@@ -144,6 +144,7 @@ impl TaskManager {
                 telemetry: kit.telemetry.clone(),
                 evolution: kit.evolution.clone(),
                 memory_store: kit.memory_store.clone(),
+                sessions_dir: kit.sessions_dir.clone(),
             };
 
             let mut engine = QueryEngine::new(config);

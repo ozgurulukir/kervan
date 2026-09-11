@@ -87,6 +87,8 @@ pub struct QueryEngineConfig {
     /// Micro-compact thresholds for clearing old large tool results before
     /// each API call. Defaults to the historical 24h / 8KB backstop.
     pub micro_compact: MicroCompactConfig,
+    /// Optional custom sessions directory (defaults to ~/.baoclaw/sessions).
+    pub sessions_dir: Option<PathBuf>,
 }
 
 /// Thresholds governing `micro_compact`: a tool result is replaced with a
@@ -1204,6 +1206,7 @@ impl QueryEngine {
             micro_compact: self.config.micro_compact,
             telemetry: self.config.telemetry.clone(),
             evolution: self.config.evolution.clone(),
+            sessions_dir: self.config.sessions_dir.clone(),
         };
 
         let messages_shared = Arc::new(tokio::sync::Mutex::new(self.messages.clone()));
@@ -1293,6 +1296,8 @@ pub struct QueryLoopConfig {
     pub telemetry: Option<Arc<crate::engine::telemetry::collector::TelemetryCollector>>,
     /// Evolution engine for trajectory recording.
     pub evolution: Option<Arc<crate::engine::evolution::EvolutionEngine>>,
+    /// Custom sessions directory for transcripts and index persistence.
+    pub sessions_dir: Option<PathBuf>,
 }
 
 impl QueryLoopConfig {
@@ -1473,6 +1478,7 @@ mod tests {
             memory_store: None,
             tool_health: None,
             micro_compact: MicroCompactConfig::default(),
+            sessions_dir: None,
         }
     }
 
@@ -2311,6 +2317,7 @@ mod tests {
             micro_compact: MicroCompactConfig::default(),
             context_window: 200_000,
             auto_compact_threshold_ratio: 0.7,
+            sessions_dir: None,
         }
     }
 
@@ -2566,6 +2573,7 @@ mod cleanup_pass0_tests {
             evolution: None,
             memory_store: None,
             tool_health: None,
+            sessions_dir: None,
         };
         let mut engine = QueryEngine::new(config);
         engine.set_messages(messages);

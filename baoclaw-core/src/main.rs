@@ -288,6 +288,7 @@ fn build_shared_engine(
             granted_dirs: Arc::clone(&shared.granted_dirs),
             granted_write_dirs: Arc::clone(&shared.granted_write_dirs),
         }),
+        sessions_dir: None,
     })
 }
 
@@ -1199,6 +1200,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         file_cache: Some(Arc::clone(&file_cache)),
         tool_result_store: tool_result_store.clone(),
         tool_health: Arc::clone(&tool_health),
+        sessions_dir: None,
     };
 
     // MCP eager boot connect. Each handshake RPC is bounded by

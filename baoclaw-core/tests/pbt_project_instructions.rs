@@ -79,6 +79,7 @@ proptest! {
             max_tokens_budget: None,
             max_tokens: 16_384,
             micro_compact: baoclaw_core::engine::query_engine::MicroCompactConfig::default(),
+            sessions_dir: None,
         };
 
         let system = build_system_prompt(&config);
