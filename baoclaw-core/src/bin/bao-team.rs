@@ -126,7 +126,7 @@ fn resolve_dag_path(dag_file: &str) -> Result<String, String> {
         candidates.push(format!("{}/fixtures/{}", baoclaw_home, dag_file));
         candidates.push(format!("{}/templates/{}", baoclaw_home, dag_file));
     }
-    if let Ok(home) = std::env::var("HOME") {
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
         candidates.push(format!("{}/.baoclaw/fixtures/{}", home, dag_file));
         candidates.push(format!("{}/.baoclaw/templates/{}", home, dag_file));
     }

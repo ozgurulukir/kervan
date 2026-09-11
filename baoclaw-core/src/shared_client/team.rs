@@ -376,9 +376,9 @@ pub(super) async fn scm_team_spawn_and_run(
             }
         },
         None => {
+            let trimmed = task.trim();
             let mut resolved_dag: Option<AgentTeam> = None;
             if team_mode == EngineTeamMode::Dag {
-                let trimmed = task.trim();
                 let mut candidates = vec![
                     work_cwd.join(trimmed),
                     work_cwd.join("tests/fixtures").join(trimmed),
@@ -394,7 +394,7 @@ pub(super) async fn scm_team_spawn_and_run(
                         baoclaw_home, trimmed
                     )));
                 }
-                if let Ok(home) = std::env::var("HOME") {
+                if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
                     candidates.push(std::path::PathBuf::from(format!(
                         "{}/.baoclaw/fixtures/{}",
                         home, trimmed
@@ -418,6 +418,19 @@ pub(super) async fn scm_team_spawn_and_run(
 
             if let Some(t) = resolved_dag {
                 (t, true)
+            } else if team_mode == EngineTeamMode::Dag {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_error(
+                        Some(id),
+                        -32602,
+                        format!(
+                            "Cannot resolve DAG workflow '{}'. Provide a valid DAG JSON file path or ensure it is installed in ~/.baoclaw/fixtures/.",
+                            trimmed
+                        ),
+                    )
+                    .await;
+                return ScmFlow::Continue;
             } else {
                 match executor.create_team(task.clone(), config).await {
                     Ok(t) => (t, false),
@@ -431,9 +444,16 @@ pub(super) async fn scm_team_spawn_and_run(
         }
     };
 
-    if !is_preconfigured && team_mode == EngineTeamMode::Parallel {
+    if !is_preconfigured
+        && (team_mode == EngineTeamMode::Parallel || team_mode == EngineTeamMode::Sequence)
+    {
+        let default_count = if team_mode == EngineTeamMode::Sequence {
+            2
+        } else {
+            1
+        };
         if let Err(e) = executor
-            .add_parallel_agents(&mut team, count.unwrap_or(1), &task)
+            .add_parallel_agents(&mut team, count.unwrap_or(default_count), &task)
             .await
         {
             let mut conn_guard = writer.lock().await;
