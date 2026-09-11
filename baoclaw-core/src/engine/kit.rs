@@ -56,6 +56,8 @@ pub struct HeadlessEngineKit {
     /// Daemon-wide tool-health tracker: failure stats accumulate across
     /// every engine, and Disabled tools are blocked everywhere.
     pub tool_health: Arc<ToolHealthTracker>,
+    /// Optional sessions directory override (defaults to ~/.baoclaw/sessions).
+    pub sessions_dir: Option<std::path::PathBuf>,
 }
 
 #[cfg(test)]
@@ -77,6 +79,7 @@ impl HeadlessEngineKit {
             file_cache: None,
             tool_result_store: None,
             tool_health: Arc::new(ToolHealthTracker::new()),
+            sessions_dir: None,
         }
     }
 }

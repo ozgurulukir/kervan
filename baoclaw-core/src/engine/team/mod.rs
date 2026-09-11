@@ -81,4 +81,4 @@ pub use events::TeamEvent;
 pub use executor::{TeamConfig, TeamExecutor};
 pub use manager::TeamManager;
 pub use policy::TeamPolicy;
-pub use types::{AgentTeam, TeamMode};
+pub use types::{AgentTeam, SubAgent, TeamMode};

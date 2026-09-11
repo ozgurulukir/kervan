@@ -59,6 +59,20 @@ impl std::fmt::Display for TeamError {
 
 impl std::error::Error for TeamError {}
 
+/// Tools strictly excluded from sub-agent toolsets.
+///
+/// Sub-agents inherit project Long-Term Memory as read-only and communicate findings
+/// via `SharedState` (Blackboard). Mutating tools (`MemoryTool`, `EvolveTool`) as well
+/// as orchestration-level tools (`TeamTool`, `AgentTool`, `ToolSearchTool`) are filtered out
+/// to enforce anti-tamper single-writer integrity (`memory.jsonl`).
+pub const SUBAGENT_EXCLUDED_TOOLS: &[&str] = &[
+    "TeamTool",
+    "AgentTool",
+    "ToolSearchTool",
+    "MemoryTool",
+    "EvolveTool",
+];
+
 /// Result of a team execution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeamResult {
@@ -344,6 +358,7 @@ impl TeamExecutor {
     /// The execution mode (parallel, sequence, dag) is determined by `team.mode`.
     pub async fn execute(&self, mut team: AgentTeam) -> TeamResult {
         let start_time = std::time::Instant::now();
+        team.bind_agent_sessions();
 
         // Validate team has agents
         if team.agents.is_empty() {
@@ -417,6 +432,32 @@ impl TeamExecutor {
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
 
+        // Team completion hook: tag agent sessions with terminal timestamp and upsert to registry
+        let now = chrono::Utc::now().to_rfc3339();
+        let sessions_dir = self
+            .kit
+            .sessions_dir
+            .clone()
+            .unwrap_or_else(crate::engine::session_persistence::default_sessions_dir);
+        let cwd_str = result
+            .team
+            .cwd
+            .clone()
+            .unwrap_or_else(|| self.default_cwd.to_string_lossy().to_string());
+        for agent in &result.team.agents {
+            if let Some(ref sid) = agent.session_id {
+                let _ = crate::engine::session_persistence::upsert_registry_entry_with_type(
+                    &sessions_dir,
+                    sid,
+                    &cwd_str,
+                    &result.team.created_at,
+                    &now,
+                    crate::engine::session_persistence::SessionType::TeamAgent,
+                    Some(result.team.id.clone()),
+                );
+            }
+        }
+
         // Emit team/completed event
         if let Some(ref tx) = self.event_tx {
             let summary = result.team.summary();
@@ -457,7 +498,7 @@ impl TeamExecutor {
         let team_policy = self.get_team_policy(&team);
 
         // Collect agent info for parallel execution
-        let agent_info: Vec<(String, String, Option<String>)> = team
+        let agent_info: Vec<(String, String, Option<String>, String)> = team
             .agents
             .iter()
             .map(|a| {
@@ -466,13 +507,17 @@ impl TeamExecutor {
                     .get("role")
                     .cloned()
                     .or_else(|| Some(a.name.clone()));
-                (a.id.clone(), a.prompt.clone(), role)
+                let sid = a
+                    .session_id
+                    .clone()
+                    .unwrap_or_else(|| format!("team-{}-{}", team.id, a.id));
+                (a.id.clone(), a.prompt.clone(), role, sid)
             })
             .collect();
         let team_task = Some(team.task.clone());
 
         // Emit wave started (wave 0)
-        let agent_ids: Vec<String> = agent_info.iter().map(|(id, _, _)| id.clone()).collect();
+        let agent_ids: Vec<String> = agent_info.iter().map(|(id, _, _, _)| id.clone()).collect();
         if let Some(ref tx) = self.event_tx {
             let _ = tx.send(TeamEvent::WaveStarted {
                 team_id: team.id.clone(),
@@ -485,11 +530,9 @@ impl TeamExecutor {
         // Use JoinSet for concurrent execution
         let mut join_set = JoinSet::new();
 
-        for (agent_id, prompt, role) in agent_info {
+        for (agent_id, prompt, role, sid) in agent_info {
             let api_client = Arc::clone(&self.api_client);
-            let tools = self
-                .tools
-                .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
+            let tools = self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS);
             let cwd_clone = cwd.clone();
             let model = self.default_model.clone();
             let abort_rx_clone = abort_rx.clone();
@@ -512,6 +555,7 @@ impl TeamExecutor {
                     kit,
                     role,
                     team_task_clone,
+                    Some(sid),
                 )
                 .await;
 
@@ -699,12 +743,15 @@ impl TeamExecutor {
                 .cloned()
                 .or_else(|| Some(agent.name.clone()));
             let team_task = Some(team.task.clone());
+            let session_id = agent
+                .session_id
+                .clone()
+                .unwrap_or_else(|| format!("team-{}-{}", team.id, agent.id));
 
             // Execute the agent
             let result = Self::execute_single_agent(
                 Arc::clone(&self.api_client),
-                self.tools
-                    .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]),
+                self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS),
                 cwd.clone(),
                 self.default_model.clone(),
                 prompt,
@@ -714,6 +761,7 @@ impl TeamExecutor {
                 self.kit.clone(),
                 role,
                 team_task,
+                Some(session_id),
             )
             .await;
 
@@ -948,12 +996,14 @@ impl TeamExecutor {
                         .cloned()
                         .or_else(|| Some(a.name.clone()))
                 });
+                let session_id = team
+                    .get_agent(&agent_id)
+                    .and_then(|a| a.session_id.clone())
+                    .unwrap_or_else(|| format!("team-{}-{}", team.id, agent_id));
                 let team_task = Some(team.task.clone());
 
                 let api_client = Arc::clone(&self.api_client);
-                let tools =
-                    self.tools
-                        .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
+                let tools = self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS);
                 let cwd_clone = cwd.clone();
                 let model = self.default_model.clone();
                 let shared_state_clone = Arc::clone(&shared_state);
@@ -976,6 +1026,7 @@ impl TeamExecutor {
                         kit,
                         role,
                         team_task,
+                        Some(session_id),
                     )
                     .await;
 
@@ -1200,6 +1251,7 @@ impl TeamExecutor {
         kit: crate::engine::kit::HeadlessEngineKit,
         role: Option<String>,
         team_task: Option<String>,
+        session_id: Option<String>,
     ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
         use crate::engine::team::policy::{AgentResult, AgentUsage};
 
@@ -1211,20 +1263,25 @@ impl TeamExecutor {
         let max_tokens_budget = agent_policy.as_ref().and_then(|p| p.max_tokens);
         let agent_timeout_secs = agent_policy.as_ref().map(|p| p.timeout_secs);
 
-        // Filter tools based on policy
-        let filtered_tools = if let Some(ref policy) = agent_policy {
-            let tool_names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-            let allowed_names: HashSet<String> = tool_names
-                .iter()
-                .filter(|name| policy.is_tool_allowed(name))
-                .map(|s| s.to_string())
-                .collect();
-            tools
-                .into_iter()
-                .filter(|t| allowed_names.contains(t.name()))
+        // Filter tools based on policy and enforce anti-tamper exclusions
+        let filtered_tools = {
+            let base: Vec<Arc<dyn Tool>> = if let Some(ref policy) = agent_policy {
+                let tool_names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
+                let allowed_names: HashSet<String> = tool_names
+                    .iter()
+                    .filter(|name| policy.is_tool_allowed(name))
+                    .map(|s| s.to_string())
+                    .collect();
+                tools
+                    .into_iter()
+                    .filter(|t| allowed_names.contains(t.name()))
+                    .collect()
+            } else {
+                tools
+            };
+            base.into_iter()
+                .filter(|t| !SUBAGENT_EXCLUDED_TOOLS.contains(&t.name()))
                 .collect()
-        } else {
-            tools
         };
 
         let role_label = role.unwrap_or_else(|| agent_id.clone());
@@ -1239,6 +1296,8 @@ impl TeamExecutor {
             role_label, task_header, role_label
         );
 
+        let resolved_session_id = session_id.unwrap_or_else(|| format!("team-{}", agent_id));
+
         let config = QueryEngineConfig {
             tool_registry: None,
             tool_health: Some(std::sync::Arc::clone(&kit.tool_health)),
@@ -1252,7 +1311,7 @@ impl TeamExecutor {
             verbose: false,
             custom_system_prompt: Some(custom_system_prompt),
             append_system_prompt: kit.append_system_prompt.clone(),
-            session_id: None,
+            session_id: Some(resolved_session_id.clone()),
             fallback_models: kit.fallback_models.clone(),
             max_retries_per_model: kit.max_retries_per_model,
             context_window: kit.context_window,
@@ -1269,6 +1328,7 @@ impl TeamExecutor {
             telemetry: kit.telemetry.clone(),
             evolution: kit.evolution.clone(),
             memory_store: kit.memory_store.clone(),
+            sessions_dir: kit.sessions_dir.clone(),
         };
 
         let mut engine = QueryEngine::new(config);
@@ -1335,22 +1395,54 @@ impl TeamExecutor {
             Ok(())
         };
 
-        if let Some(secs) = agent_timeout_secs {
-            let timeout = tokio::time::timeout(std::time::Duration::from_secs(secs), pump).await;
-            if timeout.is_err() {
-                // The dropped pump no longer drains events; stop the engine
-                // so the spawned query loop winds down too.
-                engine.abort();
-                return Err(TeamError {
-                    code: "agent_timeout".to_string(),
-                    message: format!("Agent exceeded its {}s timeout", secs),
-                    agent_id: Some(agent_id),
-                });
+        let pump_result = if let Some(secs) = agent_timeout_secs {
+            match tokio::time::timeout(std::time::Duration::from_secs(secs), pump).await {
+                Ok(res) => res,
+                Err(_) => {
+                    // The dropped pump no longer drains events; stop the engine
+                    // so the spawned query loop winds down too.
+                    engine.abort();
+                    Err(TeamError {
+                        code: "agent_timeout".to_string(),
+                        message: format!("Agent exceeded its {}s timeout", secs),
+                        agent_id: Some(agent_id.clone()),
+                    })
+                }
             }
-            timeout.unwrap()?;
         } else {
-            pump.await?;
-        }
+            pump.await
+        };
+
+        // Always sync messages back and persist snapshot even on failure/timeout for post-mortem auditability
+        engine.sync_messages().await;
+
+        let sessions_dir = kit
+            .sessions_dir
+            .clone()
+            .unwrap_or_else(crate::engine::session_persistence::default_sessions_dir);
+        let now = chrono::Utc::now().to_rfc3339();
+        let parent_id = resolved_session_id
+            .strip_prefix("team-")
+            .and_then(|s| s.split_once('-'))
+            .map(|(tid, _)| tid.to_string());
+        let state = crate::engine::session_persistence::PersistedSession {
+            schema_version: crate::engine::session_persistence::CURRENT_SCHEMA_VERSION,
+            session_id: resolved_session_id.clone(),
+            cwd: engine.get_cwd().to_string_lossy().to_string(),
+            model: engine.get_model().to_string(),
+            created_at: now.clone(),
+            last_active: now,
+            messages: engine.get_messages().to_vec(),
+            memory_summary: None,
+            session_type: crate::engine::session_persistence::SessionType::TeamAgent,
+            parent_id,
+        };
+        let _ =
+            crate::engine::session_persistence::persist_session_state_async(sessions_dir, state)
+                .await;
+
+        // Propagate execution error if the agent failed, timed out, or aborted
+        pump_result?;
 
         // Build result
         let usage = AgentUsage::new(total_input_tokens, total_output_tokens);
@@ -1361,9 +1453,6 @@ impl TeamExecutor {
             .with_cost(total_cost)
             .with_duration(duration_ms)
             .with_turns(turns);
-
-        // Note: In a real implementation, we would track tools_used, files_read, files_written
-        // by observing tool execution events from the engine. For now, we return the basic result.
 
         Ok(result)
     }
@@ -1882,5 +1971,125 @@ mod tests {
             result.team.shared_state.get("injected_key"),
             Some(&serde_json::json!("injected_val"))
         );
+    }
+
+    #[derive(Clone)]
+    struct NamedMockTool(&'static str);
+
+    #[async_trait::async_trait]
+    impl Tool for NamedMockTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn prompt(&self) -> String {
+            format!("Mock tool {}", self.0)
+        }
+        fn input_schema(&self) -> crate::tools::trait_def::JsonSchema {
+            crate::tools::trait_def::JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            }
+        }
+        async fn call(
+            &self,
+            _input: serde_json::Value,
+            _ctx: &crate::tools::trait_def::ToolContext,
+            _progress: &dyn crate::tools::trait_def::ProgressSender,
+        ) -> Result<crate::tools::trait_def::ToolResult, crate::tools::trait_def::ToolError>
+        {
+            Ok(crate::tools::trait_def::ToolResult {
+                data: serde_json::json!("ok"),
+                is_error: false,
+            })
+        }
+    }
+
+    #[test]
+    fn test_subagent_toolset_excludes_memory_and_evolve() {
+        let tools: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(NamedMockTool("BashTool")),
+            Arc::new(NamedMockTool("MemoryTool")),
+            Arc::new(NamedMockTool("EvolveTool")),
+            Arc::new(NamedMockTool("TeamTool")),
+            Arc::new(NamedMockTool("AgentTool")),
+            Arc::new(NamedMockTool("ToolSearchTool")),
+            Arc::new(NamedMockTool("CustomTool")),
+        ];
+
+        let tool_source = crate::tools::registry::ToolSource::Static(tools.clone());
+        let resolved = tool_source.resolve_without(SUBAGENT_EXCLUDED_TOOLS);
+        let names: Vec<&str> = resolved.iter().map(|t| t.name()).collect();
+
+        assert_eq!(names, vec!["BashTool", "CustomTool"]);
+        assert!(!names.contains(&"MemoryTool"));
+        assert!(!names.contains(&"EvolveTool"));
+        assert!(!names.contains(&"TeamTool"));
+        assert!(!names.contains(&"AgentTool"));
+        assert!(!names.contains(&"ToolSearchTool"));
+    }
+
+    #[tokio::test]
+    async fn test_execute_single_agent_writes_scoped_transcript() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let sessions_dir = temp_dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.sessions_dir = Some(sessions_dir.clone());
+
+        let api_client = make_api_client();
+        let (_abort_tx, abort_rx) = watch::channel(false);
+
+        // Execute single agent with a deterministic session_id
+        let session_id = "team-test1-worker0".to_string();
+        let _ = TeamExecutor::execute_single_agent(
+            api_client,
+            vec![],
+            temp_dir.path().to_path_buf(),
+            "test-model".to_string(),
+            "Analyze project structure thoroughly".to_string(),
+            abort_rx,
+            None,
+            "worker0".to_string(),
+            kit,
+            Some("Researcher".to_string()),
+            Some("Overall task".to_string()),
+            Some(session_id.clone()),
+        )
+        .await;
+
+        // Verify transcript file was written at sessions_dir/team-test1-worker0.jsonl
+        let transcript_path = sessions_dir.join(format!("{}.jsonl", session_id));
+        assert!(
+            transcript_path.exists(),
+            "Transcript file must exist at {}",
+            transcript_path.display()
+        );
+
+        // Read and verify transcript contents contain the submitted prompt
+        let content = std::fs::read_to_string(&transcript_path).unwrap();
+        assert!(!content.is_empty(), "Transcript must not be empty");
+        assert!(content.contains("Analyze project structure thoroughly"));
+
+        // Verify session state snapshot file was written at sessions_dir/team-test1-worker0.json
+        let state_path = sessions_dir.join(format!("{}.json", session_id));
+        assert!(
+            state_path.exists(),
+            "Session snapshot file must exist at {}",
+            state_path.display()
+        );
+
+        // Verify load_session_state succeeds and contains the agent metadata
+        let loaded =
+            crate::engine::session_persistence::load_session_state(&sessions_dir, &session_id)
+                .expect("Session state must load successfully");
+        assert_eq!(loaded.session_id, session_id);
+        assert_eq!(
+            loaded.session_type,
+            crate::engine::session_persistence::SessionType::TeamAgent
+        );
+        assert_eq!(loaded.parent_id, Some("test1".to_string()));
     }
 }

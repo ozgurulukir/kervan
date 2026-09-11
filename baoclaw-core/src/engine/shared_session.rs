@@ -477,22 +477,29 @@ impl SessionRegistry {
         let now = Utc::now().to_rfc3339();
         // Use created_at from existing registry entry, or now for new sessions
         let registry = session_persistence::load_registry_async(self.persistence_dir.clone()).await;
-        let created_at = registry
+        let existing = registry
             .sessions
             .iter()
-            .find(|e| e.session_id == session_id)
+            .find(|e| e.session_id == session_id);
+        let created_at = existing
             .map(|e| e.created_at.clone())
             .unwrap_or_else(|| now.clone());
+        let session_type = existing
+            .map(|e| e.session_type)
+            .unwrap_or(session_persistence::SessionType::User);
+        let parent_id = existing.and_then(|e| e.parent_id.clone());
 
         let state = PersistedSession {
             schema_version: session_persistence::CURRENT_SCHEMA_VERSION,
             session_id: session_id.to_string(),
             cwd,
             model,
-            created_at: created_at.clone(),
+            created_at,
             last_active: now,
             messages,
             memory_summary,
+            session_type,
+            parent_id,
         };
 
         // Keep the read lock through the disk write so a concurrent turn cannot
@@ -579,12 +586,13 @@ impl SessionRegistry {
         self.archive_stale(7)
     }
 
-    /// Get all session IDs from the registry index (on disk).
+    /// Get user/home session IDs from the registry index (on disk).
+    /// Ephemeral TeamAgent sessions are filtered out from default listings.
     pub fn list_persisted_sessions(&self) -> Vec<(String, String)> {
         let index = session_persistence::load_registry(&self.persistence_dir);
         index
-            .sessions
-            .iter()
+            .list_sessions()
+            .into_iter()
             .map(|e| (e.session_id.clone(), e.cwd.clone()))
             .collect()
     }
@@ -720,6 +728,7 @@ mod tests {
             evolution: None,
             memory_store: None,
             tool_health: None,
+            sessions_dir: None,
         }
     }
 
@@ -755,6 +764,8 @@ mod tests {
             last_active: chrono::Utc::now().to_rfc3339(),
             messages: Vec::new(),
             memory_summary,
+            session_type: session_persistence::SessionType::User,
+            parent_id: None,
         }
     }
 

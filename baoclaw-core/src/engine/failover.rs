@@ -77,6 +77,7 @@ pub async fn call_api_with_fallback(
         max_tokens_budget: config.max_tokens_budget,
         max_tokens: config.max_tokens,
         micro_compact: config.micro_compact,
+        sessions_dir: config.sessions_dir.clone(),
     };
     let request = build_api_request(messages, &current_config);
 

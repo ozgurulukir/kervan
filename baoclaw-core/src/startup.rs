@@ -795,6 +795,7 @@ pub(super) async fn start_cron_scheduler(shared: &SharedState) {
                     telemetry: headless_kit.telemetry.clone(),
                     evolution: headless_kit.evolution.clone(),
                     memory_store: headless_kit.memory_store.clone(),
+                    sessions_dir: headless_kit.sessions_dir.clone(),
                 });
 
                 let mut rx = engine.submit_message(prompt).await;
@@ -1012,6 +1013,8 @@ mod resolve_session_tests {
             last_active: chrono::Utc::now().to_rfc3339(),
             messages: Vec::new(),
             memory_summary: None,
+            session_type: session_persistence::SessionType::User,
+            parent_id: None,
         };
         session_persistence::persist_session_state(dir.path(), &state).unwrap();
         std::fs::write(

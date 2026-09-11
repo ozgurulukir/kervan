@@ -102,13 +102,19 @@ pub async fn run_query_loop(
 
     // Open transcript writer if session_id is available
     let mut transcript_writer = match config.session_id.as_ref() {
-        Some(sid) => match TranscriptWriter::open(sid).await {
-            Ok(w) => Some(w),
-            Err(e) => {
-                eprintln!("[transcript] WARNING: could not open transcript for session {}: {} — transcript will be missing", sid, e);
-                None
+        Some(sid) => {
+            let res = match config.sessions_dir.as_ref() {
+                Some(dir) => TranscriptWriter::open_in_dir(sid, dir).await,
+                None => TranscriptWriter::open(sid).await,
+            };
+            match res {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    eprintln!("[transcript] WARNING: could not open transcript for session {}: {} — transcript will be missing", sid, e);
+                    None
+                }
             }
-        },
+        }
         None => None,
     };
 
