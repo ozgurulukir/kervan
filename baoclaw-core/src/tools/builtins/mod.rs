@@ -1,6 +1,5 @@
 // Built-in tool implementations
 
-pub mod agent_tool;
 pub mod backup;
 pub mod bash_tool;
 pub mod file_edit_tool;
@@ -14,12 +13,12 @@ pub mod notebook_edit_tool;
 pub mod path_utils;
 pub mod project_note_tool;
 pub mod skill_tool;
+pub mod team_tool;
 pub mod todo_write_tool;
 pub mod tool_search_tool;
 pub mod web_fetch_tool;
 pub mod web_search_tool;
 
-pub use agent_tool::AgentTool;
 pub use bash_tool::BashTool;
 pub use file_edit_tool::FileEditTool;
 pub use file_read_tool::FileReadTool;
@@ -31,6 +30,7 @@ pub use memory_tool::MemoryTool;
 pub use notebook_edit_tool::NotebookEditTool;
 pub use project_note_tool::ProjectNoteTool;
 pub use skill_tool::SkillTool;
+pub use team_tool::TeamTool;
 pub use todo_write_tool::TodoWriteTool;
 pub use tool_search_tool::ToolSearchTool;
 pub use web_fetch_tool::WebFetchTool;

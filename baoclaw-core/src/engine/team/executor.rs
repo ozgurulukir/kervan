@@ -383,19 +383,29 @@ impl TeamExecutor {
         // Get team policy
         let team_policy = self.get_team_policy(&team);
 
-        // Collect agent prompts for parallel execution
-        let agent_prompts: Vec<(String, String)> = team
+        // Collect agent info for parallel execution
+        let agent_info: Vec<(String, String, Option<String>)> = team
             .agents
             .iter()
-            .map(|a| (a.id.clone(), a.prompt.clone()))
+            .map(|a| {
+                let role = a
+                    .metadata
+                    .get("role")
+                    .cloned()
+                    .or_else(|| Some(a.name.clone()));
+                (a.id.clone(), a.prompt.clone(), role)
+            })
             .collect();
+        let team_task = Some(team.task.clone());
 
         // Use JoinSet for concurrent execution
         let mut join_set = JoinSet::new();
 
-        for (agent_id, prompt) in agent_prompts {
+        for (agent_id, prompt, role) in agent_info {
             let api_client = Arc::clone(&self.api_client);
-            let tools = self.tools.resolve();
+            let tools = self
+                .tools
+                .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
             let cwd_clone = cwd.clone();
             let model = self.default_model.clone();
             let abort_rx_clone = abort_rx.clone();
@@ -403,6 +413,7 @@ impl TeamExecutor {
             let agent_policy =
                 crate::engine::team::policy::AgentPolicy::from_team_policy(&team_policy);
             let kit = self.kit.clone();
+            let team_task_clone = team_task.clone();
 
             join_set.spawn(async move {
                 let result = Self::execute_single_agent(
@@ -415,6 +426,8 @@ impl TeamExecutor {
                     Some(agent_policy),
                     agent_id_clone.clone(),
                     kit,
+                    role,
+                    team_task_clone,
                 )
                 .await;
 
@@ -534,10 +547,18 @@ impl TeamExecutor {
             let agent_policy =
                 crate::engine::team::policy::AgentPolicy::from_team_policy(&team_policy);
 
+            let role = agent
+                .metadata
+                .get("role")
+                .cloned()
+                .or_else(|| Some(agent.name.clone()));
+            let team_task = Some(team.task.clone());
+
             // Execute the agent
             let result = Self::execute_single_agent(
                 Arc::clone(&self.api_client),
-                self.tools.resolve(),
+                self.tools
+                    .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]),
                 cwd.clone(),
                 self.default_model.clone(),
                 prompt,
@@ -545,6 +566,8 @@ impl TeamExecutor {
                 Some(agent_policy),
                 agent.id.clone(),
                 self.kit.clone(),
+                role,
+                team_task,
             )
             .await;
 
@@ -713,8 +736,18 @@ impl TeamExecutor {
                     agent.start();
                 }
 
+                let role = team.get_agent(&agent_id).and_then(|a| {
+                    a.metadata
+                        .get("role")
+                        .cloned()
+                        .or_else(|| Some(a.name.clone()))
+                });
+                let team_task = Some(team.task.clone());
+
                 let api_client = Arc::clone(&self.api_client);
-                let tools = self.tools.resolve();
+                let tools =
+                    self.tools
+                        .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
                 let cwd_clone = cwd.clone();
                 let model = self.default_model.clone();
                 let shared_state_clone = Arc::clone(&shared_state);
@@ -734,6 +767,8 @@ impl TeamExecutor {
                         Some(agent_policy),
                         agent_id_for_result.clone(),
                         kit,
+                        role,
+                        team_task,
                     )
                     .await;
 
@@ -883,6 +918,8 @@ impl TeamExecutor {
         agent_policy: Option<crate::engine::team::policy::AgentPolicy>,
         agent_id: String,
         kit: crate::engine::kit::HeadlessEngineKit,
+        role: Option<String>,
+        team_task: Option<String>,
     ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
         use crate::engine::team::policy::{AgentResult, AgentUsage};
 
@@ -910,6 +947,18 @@ impl TeamExecutor {
             tools
         };
 
+        let role_label = role.unwrap_or_else(|| agent_id.clone());
+        let task_header = match team_task {
+            Some(ref t) if !t.is_empty() => format!("\nOverall Team Task: {}\n", t),
+            _ => String::new(),
+        };
+        let custom_system_prompt = format!(
+            "You are a specialized sub-agent ({}) working as part of an autonomous team.{}Your Role: {}\n\
+             Complete your assigned task thoroughly. Use available tools as needed.\n\
+             Report your findings and results clearly.",
+            role_label, task_header, role_label
+        );
+
         let config = QueryEngineConfig {
             tool_registry: None,
             tool_health: Some(std::sync::Arc::clone(&kit.tool_health)),
@@ -921,10 +970,7 @@ impl TeamExecutor {
             max_turns: Some(max_turns),
             max_budget_usd: max_budget,
             verbose: false,
-            custom_system_prompt: Some(
-                "You are a sub-agent. Complete the given task efficiently and report results."
-                    .to_string(),
-            ),
+            custom_system_prompt: Some(custom_system_prompt),
             append_system_prompt: kit.append_system_prompt.clone(),
             session_id: None,
             fallback_models: kit.fallback_models.clone(),
@@ -935,7 +981,7 @@ impl TeamExecutor {
             micro_compact: kit.micro_compact,
             max_tokens_budget,
             parent_turn_id: None,
-            agent_label: Some("sub-agent".to_string()),
+            agent_label: Some(format!("sub-agent:{}", role_label)),
             session_memory: None,
             file_cache: kit.file_cache.clone(),
             tool_result_store: kit.tool_result_store.clone(),

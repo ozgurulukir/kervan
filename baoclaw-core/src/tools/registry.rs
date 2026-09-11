@@ -192,14 +192,14 @@ mod tests {
     #[test]
     fn snapshot_without_excludes_named_tools() {
         let registry = ToolRegistry::new(vec![tool("A")]);
-        registry.install_tail(vec![tool("AgentTool"), tool("ToolSearchTool")]);
-        let agent_snapshot = registry.snapshot_without(&["AgentTool", "ToolSearchTool"]);
+        registry.install_tail(vec![tool("TeamTool"), tool("ToolSearchTool")]);
+        let agent_snapshot = registry.snapshot_without(&["TeamTool", "ToolSearchTool"]);
         let agent_view: Vec<&str> = agent_snapshot.iter().map(|t| t.name()).collect();
 
         assert_eq!(agent_view, vec!["A"]);
         let search_snapshot = registry.snapshot_without(&["ToolSearchTool"]);
         let search_view: Vec<&str> = search_snapshot.iter().map(|t| t.name()).collect();
-        assert_eq!(search_view, vec!["A", "AgentTool"]);
+        assert_eq!(search_view, vec!["A", "TeamTool"]);
     }
 
     #[test]
