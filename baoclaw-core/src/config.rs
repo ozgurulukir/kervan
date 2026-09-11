@@ -204,10 +204,56 @@ pub struct BaoclawConfig {
     /// Fallback profile names (if using profiles format).
     #[serde(default)]
     pub fallback_profiles: Vec<String>,
+    /// Multi-agent teams and DAG orchestration configuration.
+    #[serde(default)]
+    pub teams: TeamsConfig,
 
     /// Preserve unknown fields for forward compatibility.
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_teams_max_subagents() -> usize {
+    8
+}
+
+fn default_teams_max_budget() -> f64 {
+    2.0
+}
+
+fn default_teams_turn_limit() -> u32 {
+    10
+}
+
+/// Teams and multi-agent DAG configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TeamsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_teams_max_subagents")]
+    pub max_subagents_per_team: usize,
+    #[serde(default = "default_teams_max_budget")]
+    pub max_total_budget_usd: f64,
+    #[serde(default = "default_teams_turn_limit")]
+    pub default_turn_limit: u32,
+    #[serde(default)]
+    pub step_by_step_default: bool,
+}
+
+impl Default for TeamsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_true(),
+            max_subagents_per_team: default_teams_max_subagents(),
+            max_total_budget_usd: default_teams_max_budget(),
+            default_turn_limit: default_teams_turn_limit(),
+            step_by_step_default: false,
+        }
+    }
 }
 
 fn default_api_type() -> String {
@@ -300,6 +346,7 @@ impl Default for BaoclawConfig {
             model_profiles: HashMap::new(),
             primary_profile: None,
             fallback_profiles: Vec::new(),
+            teams: TeamsConfig::default(),
             extra: HashMap::new(),
         }
     }
@@ -512,7 +559,30 @@ mod tests {
         assert_eq!(config.model, "claude-sonnet-4-20250514");
         assert!(config.fallback_models.is_empty());
         assert_eq!(config.max_retries_per_model, 2);
+        assert_eq!(config.teams, TeamsConfig::default());
+        assert!(config.teams.enabled);
+        assert_eq!(config.teams.max_subagents_per_team, 8);
+        assert_eq!(config.teams.default_turn_limit, 10);
         assert!(config.extra.is_empty());
+    }
+
+    #[test]
+    fn test_teams_config_custom_json() {
+        let json_data = r#"{
+            "teams": {
+                "enabled": false,
+                "max_subagents_per_team": 16,
+                "max_total_budget_usd": 5.0,
+                "default_turn_limit": 20,
+                "step_by_step_default": true
+            }
+        }"#;
+        let config: BaoclawConfig = serde_json::from_str(json_data).unwrap();
+        assert!(!config.teams.enabled);
+        assert_eq!(config.teams.max_subagents_per_team, 16);
+        assert_eq!(config.teams.max_total_budget_usd, 5.0);
+        assert_eq!(config.teams.default_turn_limit, 20);
+        assert!(config.teams.step_by_step_default);
     }
 
     #[test]
@@ -642,6 +712,7 @@ mod tests {
             model_profiles: HashMap::new(),
             primary_profile: None,
             fallback_profiles: Vec::new(),
+            teams: TeamsConfig::default(),
             extra: {
                 let mut m = HashMap::new();
                 m.insert(

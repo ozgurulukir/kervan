@@ -1231,6 +1231,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &headless_kit,
         &memory_store,
         &mcp_manager,
+        &baoclaw_config.teams,
     )
     .await;
 

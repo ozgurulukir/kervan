@@ -29,9 +29,9 @@ use ipc::server::IpcServer;
 use permissions::gate::PermissionGate;
 use state::manager::{CoreState, StateManager};
 use tools::builtins::{
-    AgentTool, BashTool, FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, ImageGenTool,
-    MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, TodoWriteTool, ToolSearchTool,
-    WebFetchTool, WebSearchTool,
+    BashTool, FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, ImageGenTool,
+    MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, TeamTool, TodoWriteTool,
+    ToolSearchTool, WebFetchTool, WebSearchTool,
 };
 
 use crate::{resolve_daemon_socket, SharedState};
@@ -387,6 +387,7 @@ pub(super) async fn build_engine_registry(
     kit: &engine::kit::HeadlessEngineKit,
     memory_store: &Arc<engine::memory::MemoryStore>,
     mcp_manager: &Arc<baoclaw_core::mcp::ConnectionManager>,
+    teams_config: &crate::config::TeamsConfig,
 ) -> (
     tools::registry::ToolRegistryHandle,
     permissions::GrantedSearchDirs,
@@ -449,11 +450,10 @@ pub(super) async fn build_engine_registry(
     }
 
     registry.install_tail(vec![
-        Arc::new(AgentTool::new_with_registry(
-            Arc::clone(api_client),
-            registry.clone(),
-            kit.clone(),
-        )),
+        Arc::new(
+            TeamTool::new_with_registry(Arc::clone(api_client), registry.clone(), kit.clone())
+                .with_teams_config(teams_config.clone()),
+        ),
         Arc::new(ToolSearchTool::with_registry(registry.clone())),
     ]);
     eprintln!("Total tools registered: {}", registry.len());
