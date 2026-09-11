@@ -1,27 +1,38 @@
-#![allow(dead_code)]
-//! bao-team — BaoClaw Multi-Agent Team Runner
+//! bao-team — BaoClaw Multi-Agent Team Runner & Cockpit
 //!
-//! CLI for validating and executing DAG-based multi-agent workflows,
-//! with natural-language intent matching.
+//! CLI for validating and executing multi-agent workflows,
+//! with natural-language intent matching, offline DAG tooling,
+//! and live daemon cockpit streaming with interactive checkpoint gates.
 //!
 //! ## Usage
 //!
 //! ```bash
-//! # Natural language — just say what you want
+//! # Natural language intent matching (offline)
 //! ./target/release/bao-team match "帮我代码审查"
 //!
-//! # Interactive REPL
+//! # Interactive REPL (offline)
 //! ./target/release/bao-team repl
 //!
-//! # Direct commands
+//! # Direct DAG tools (offline)
 //! ./target/release/bao-team validate my_workflow.json
 //! ./target/release/bao-team dot my_workflow.json | dot -Tpng -o graph.png
+//!
+//! # Live Cockpit execution via daemon (with fallback)
+//! ./target/release/bao-team run my_workflow.json --step
+//!
+//! # Attach to ongoing team on daemon
+//! ./target/release/bao-team attach <team-id>
 //! ```
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
+use baoclaw_core::engine::team::events::TeamEvent;
 use baoclaw_core::engine::team::scheduler::DagScheduler;
 use baoclaw_core::engine::team::types::{AgentTeam, TeamMode};
+use baoclaw_core::ipc::protocol::{JsonRpcMessage, RequestId};
+use baoclaw_core::ipc::server::IpcConnection;
 
 // ── DAG Registry Types ─────────────────────────────────────────
 
@@ -37,11 +48,6 @@ struct DagRegistryEntry {
     estimated_cost: String,
 }
 
-#[derive(serde::Deserialize)]
-struct DagRegistry {
-    entries: Vec<DagRegistryEntry>,
-}
-
 /// Match result with confidence score
 struct MatchResult {
     entry: DagRegistryEntry,
@@ -50,7 +56,6 @@ struct MatchResult {
 }
 
 fn load_registry() -> Result<Vec<DagRegistryEntry>, String> {
-    // Try to find dag_registry.json next to the DAG fixtures
     let candidates = [
         "tests/fixtures/dag_registry.json",
         "baoclaw-core/tests/fixtures/dag_registry.json",
@@ -65,7 +70,6 @@ fn load_registry() -> Result<Vec<DagRegistryEntry>, String> {
 }
 
 /// Match natural language input against the DAG registry.
-/// Returns results sorted by score (highest first).
 fn match_intent(input: &str, registry: &[DagRegistryEntry]) -> Vec<MatchResult> {
     let input_lower = input.to_lowercase();
     let mut results: Vec<MatchResult> = Vec::new();
@@ -74,7 +78,6 @@ fn match_intent(input: &str, registry: &[DagRegistryEntry]) -> Vec<MatchResult> 
         let mut score = 0.0_f64;
         let mut matched_phrases: Vec<String> = Vec::new();
 
-        // 1. Exact trigger phrase match (high weight)
         for phrase in &entry.trigger_phrases {
             if input_lower.contains(&phrase.to_lowercase()) {
                 score += 3.0;
@@ -82,7 +85,6 @@ fn match_intent(input: &str, registry: &[DagRegistryEntry]) -> Vec<MatchResult> 
             }
         }
 
-        // 2. Keyword match (medium weight)
         for kw in &entry.keywords {
             if input_lower.contains(&kw.to_lowercase()) {
                 score += 1.0;
@@ -90,7 +92,6 @@ fn match_intent(input: &str, registry: &[DagRegistryEntry]) -> Vec<MatchResult> 
             }
         }
 
-        // 3. Description fuzzy match — bonus for intent words in description
         let desc_lower = entry.description.to_lowercase();
         for word in input_lower.split_whitespace() {
             if word.len() >= 2 && desc_lower.contains(word) {
@@ -132,8 +133,6 @@ fn resolve_dag_path(dag_file: &str) -> Result<String, String> {
     ))
 }
 
-// ── Commands ───────────────────────────────────────────────────
-
 fn load_dag(path: &str) -> Result<AgentTeam, String> {
     let content =
         std::fs::read_to_string(path).map_err(|e| format!("Cannot read '{}': {}", path, e))?;
@@ -141,12 +140,407 @@ fn load_dag(path: &str) -> Result<AgentTeam, String> {
         serde_json::from_str(&content).map_err(|e| format!("Invalid DAG JSON: {}", e))?;
     if team.mode != TeamMode::Dag {
         return Err(format!(
-            "Expected mode 'dag', got '{}'. This CLI only supports DAG mode.",
+            "Expected mode 'dag', got '{}'. This DAG loader only supports DAG mode.",
             team.mode
         ));
     }
     Ok(team)
 }
+
+// ── Socket Resolution & Daemon Connection ──────────────────────
+
+/// Resolve the fixed daemon socket path.
+pub fn resolve_daemon_socket() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+            if !xdg.is_empty() {
+                let p = PathBuf::from(xdg).join("baoclaw.sock");
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+        let legacy = std::env::temp_dir()
+            .join("baoclaw-sockets")
+            .join("baoclaw.sock");
+        if legacy.exists() {
+            return Some(legacy);
+        }
+        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
+            if !xdg.is_empty() {
+                return Some(PathBuf::from(xdg).join("baoclaw.sock"));
+            }
+        }
+        Some(legacy)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let dir = std::env::temp_dir().join("baoclaw-sockets");
+        Some(dir.join("baoclaw.sock"))
+    }
+}
+
+/// Connect to the running BaoClaw daemon and complete initialization handshake.
+async fn connect_to_daemon() -> Result<IpcConnection, String> {
+    let socket_path = resolve_daemon_socket()
+        .ok_or_else(|| "Could not resolve daemon socket path".to_string())?;
+
+    if !socket_path.exists() {
+        return Err(format!(
+            "Daemon socket not found at {}",
+            socket_path.display()
+        ));
+    }
+
+    let stream = tokio::net::UnixStream::connect(&socket_path)
+        .await
+        .map_err(|e| {
+            format!(
+                "Failed to connect to socket {}: {}",
+                socket_path.display(),
+                e
+            )
+        })?;
+
+    let mut conn = IpcConnection::from_stream(stream);
+
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".to_string());
+
+    let init_params = serde_json::json!({
+        "cwd": cwd,
+        "protocol_version": "1",
+        "shared_session_id": "bao-team-cockpit"
+    });
+
+    conn.send_request("initialize", init_params, RequestId::Number(1))
+        .await
+        .map_err(|e| format!("Failed to send initialize request: {}", e))?;
+
+    let init_resp = conn
+        .recv_message()
+        .await
+        .map_err(|e| format!("Failed to receive initialize response: {}", e))?;
+
+    match init_resp {
+        JsonRpcMessage::Response(_) => Ok(conn),
+        JsonRpcMessage::ErrorResponse(err) => Err(format!(
+            "Daemon initialization rejected: {}",
+            err.error.message
+        )),
+        _ => Err("Unexpected response from daemon during handshake".to_string()),
+    }
+}
+
+// ── Live Stream Cockpit Renderer ───────────────────────────────
+
+const SPINNERS: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+#[derive(Default)]
+pub struct CockpitRenderer {
+    pub team_id: Option<String>,
+    spinner_idx: usize,
+}
+
+impl CockpitRenderer {
+    pub fn new() -> Self {
+        Self {
+            team_id: None,
+            spinner_idx: 0,
+        }
+    }
+
+    pub fn next_spinner(&mut self) -> &'static str {
+        let s = SPINNERS[self.spinner_idx % SPINNERS.len()];
+        self.spinner_idx = (self.spinner_idx + 1) % SPINNERS.len();
+        s
+    }
+
+    pub fn render_event(&mut self, event: &TeamEvent) {
+        match event {
+            TeamEvent::Started {
+                team_id,
+                mode,
+                agent_count,
+                wave_count,
+            } => {
+                self.team_id = Some(team_id.clone());
+                println!("╔══════════════════════════════════════════════════════════════╗");
+                println!("║  🚀 BaoClaw Team Cockpit: {} ({})", team_id, mode);
+                println!("║  Agents: {} | Total Waves: {}", agent_count, wave_count);
+                println!("╚══════════════════════════════════════════════════════════════╝\n");
+            }
+            TeamEvent::WaveStarted {
+                wave_index,
+                agent_ids,
+                ..
+            } => {
+                let spin = self.next_spinner();
+                println!(
+                    "🌊 Wave {} started {} [{}]",
+                    wave_index,
+                    spin,
+                    agent_ids.join(", ")
+                );
+            }
+            TeamEvent::AgentProgress {
+                agent_id,
+                status,
+                current_tool,
+                turns,
+                ..
+            } => {
+                let spin = self.next_spinner();
+                let tool_str = current_tool
+                    .as_deref()
+                    .map(|t| format!(" | tool: {}", t))
+                    .unwrap_or_default();
+                println!(
+                    "  ├─ [{}] {} {} (turn {}{})",
+                    agent_id, spin, status, turns, tool_str
+                );
+            }
+            TeamEvent::AgentCompleted {
+                agent_id,
+                success,
+                tokens,
+                duration_ms,
+                ..
+            } => {
+                let badge = if *success { "✅ Done" } else { "❌ Failed" };
+                println!(
+                    "  ├─ [{}] {} ({} tokens, {}ms)",
+                    agent_id, badge, tokens, duration_ms
+                );
+            }
+            TeamEvent::WavePaused {
+                wave_index, prompt, ..
+            } => {
+                println!("\n⏸️  Wave {} completed. Paused for review.", wave_index);
+                if let Some(p) = prompt {
+                    println!("   Review prompt: {}", p);
+                }
+            }
+            TeamEvent::WaveCompleted {
+                wave_index,
+                duration_ms,
+                ..
+            } => {
+                println!("🏁 Wave {} finished ({}ms)\n", wave_index, duration_ms);
+            }
+            TeamEvent::Completed {
+                success,
+                total_tokens,
+                total_cost_usd,
+                summary,
+                ..
+            } => {
+                let badge = if *success {
+                    "✅ Succeeded"
+                } else {
+                    "❌ Failed"
+                };
+                println!("\n══════════════════════════════════════════════════════════════");
+                println!("🎉 Team Execution: {}", badge);
+                println!("   Total Tokens:  {}", total_tokens);
+                println!("   Total Cost:    ${:.4}", total_cost_usd);
+                if let Some(sum) = summary {
+                    println!("   Summary:       {}", sum);
+                }
+                println!("══════════════════════════════════════════════════════════════\n");
+            }
+        }
+    }
+
+    pub fn render_summary(&self, success: bool, tokens: u64, cost: f64, duration_ms: u64) {
+        let badge = if success {
+            "✅ Succeeded"
+        } else {
+            "❌ Failed"
+        };
+        println!("\n══════════════════════════════════════════════════════════════");
+        println!("🎉 Team Execution: {} ({}ms)", badge, duration_ms);
+        println!("   Total Tokens:  {}", tokens);
+        println!("   Total Cost:    ${:.4}", cost);
+        println!("══════════════════════════════════════════════════════════════\n");
+    }
+}
+
+// ── Interactive Checkpoint Handling ────────────────────────────
+
+async fn read_user_line() -> Result<String, String> {
+    tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .map(|_| line)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn handle_checkpoint(
+    conn: &mut IpcConnection,
+    team_id: &str,
+    params: &serde_json::Value,
+) -> Result<(), String> {
+    let intermediate = params
+        .get("intermediate_state")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+
+    loop {
+        println!("\n[C] Continue | [I] Inspect agent outputs | [S] Inject SharedState | [A] Abort");
+        print!("Choice > ");
+        std::io::stdout().flush().map_err(|e| e.to_string())?;
+
+        let line = read_user_line().await?;
+        let choice = line.trim().to_uppercase();
+
+        match choice.as_str() {
+            "C" | "" => {
+                println!("▶️  Resuming execution...");
+                let resume_params = serde_json::json!({
+                    "team_id": team_id
+                });
+                conn.send_request("teamResume", resume_params, RequestId::Number(100))
+                    .await
+                    .map_err(|e| format!("Failed to send teamResume: {}", e))?;
+                break;
+            }
+            "I" => {
+                println!("\n🔍 --- Intermediate State & Outputs ---");
+                if let Ok(pretty) = serde_json::to_string_pretty(&intermediate) {
+                    println!("{}", pretty);
+                } else {
+                    println!("{:?}", intermediate);
+                }
+                println!("---------------------------------------");
+            }
+            "S" => {
+                print!("State JSON (e.g. {{\"key\": \"val\"}}) > ");
+                std::io::stdout().flush().map_err(|e| e.to_string())?;
+                let state_line = read_user_line().await?;
+                let trimmed = state_line.trim();
+                match serde_json::from_str::<HashMap<String, serde_json::Value>>(trimmed) {
+                    Ok(state_map) => {
+                        let inject_params = serde_json::json!({
+                            "team_id": team_id,
+                            "injected_state": state_map
+                        });
+                        conn.send_request("teamResume", inject_params, RequestId::Number(101))
+                            .await
+                            .map_err(|e| format!("Failed to inject state and resume: {}", e))?;
+                        println!("💉 State injected. Resuming...");
+                        break;
+                    }
+                    Err(e) => {
+                        println!("❌ Invalid JSON: {}. Please try again.", e);
+                    }
+                }
+            }
+            "A" => {
+                println!("🛑 Aborting team execution...");
+                let abort_params = serde_json::json!({
+                    "team_id": team_id
+                });
+                conn.send_request("teamAbort", abort_params, RequestId::Number(102))
+                    .await
+                    .map_err(|e| format!("Failed to send teamAbort: {}", e))?;
+                println!("Team execution aborted.");
+                break;
+            }
+            other => {
+                println!(
+                    "Unrecognized choice '{}'. Please enter C, I, S, or A.",
+                    other
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn run_event_loop(
+    conn: &mut IpcConnection,
+    renderer: &mut CockpitRenderer,
+    fallback_team_id: &str,
+) -> Result<(), String> {
+    loop {
+        let msg = match conn.recv_message().await {
+            Ok(m) => m,
+            Err(_) => {
+                break;
+            }
+        };
+
+        match msg {
+            JsonRpcMessage::Notification(notif) => {
+                if let Ok(event) = serde_json::from_value::<TeamEvent>(notif.params.clone()) {
+                    let team_id = match &event {
+                        TeamEvent::Started { team_id, .. } => team_id.clone(),
+                        TeamEvent::WaveStarted { team_id, .. } => team_id.clone(),
+                        TeamEvent::AgentProgress { team_id, .. } => team_id.clone(),
+                        TeamEvent::AgentCompleted { team_id, .. } => team_id.clone(),
+                        TeamEvent::WavePaused { team_id, .. } => team_id.clone(),
+                        TeamEvent::WaveCompleted { team_id, .. } => team_id.clone(),
+                        TeamEvent::Completed { team_id, .. } => team_id.clone(),
+                    };
+                    if renderer.team_id.is_none() && !team_id.is_empty() {
+                        renderer.team_id = Some(team_id.clone());
+                    }
+
+                    let is_paused = matches!(event, TeamEvent::WavePaused { .. });
+                    let is_completed = matches!(event, TeamEvent::Completed { .. });
+
+                    renderer.render_event(&event);
+
+                    if is_paused {
+                        let active_id = renderer.team_id.as_deref().unwrap_or(fallback_team_id);
+                        handle_checkpoint(conn, active_id, &notif.params).await?;
+                    }
+
+                    if is_completed {
+                        break;
+                    }
+                }
+            }
+            JsonRpcMessage::Response(resp) => {
+                if let Some(success) = resp.result.get("success") {
+                    let is_success = success.as_bool().unwrap_or(false);
+                    let duration = resp
+                        .result
+                        .get("duration_ms")
+                        .and_then(|d| d.as_u64())
+                        .unwrap_or(0);
+                    let tokens = resp
+                        .result
+                        .get("total_tokens")
+                        .and_then(|t| t.as_u64())
+                        .unwrap_or(0);
+                    let cost = resp
+                        .result
+                        .get("total_cost_usd")
+                        .and_then(|c| c.as_f64())
+                        .unwrap_or(0.0);
+                    renderer.render_summary(is_success, tokens, cost, duration);
+                    break;
+                }
+            }
+            JsonRpcMessage::ErrorResponse(err) => {
+                eprintln!("\n❌ RPC Error [{}]: {}", err.error.code, err.error.message);
+                return Err(err.error.message);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+// ── Commands ───────────────────────────────────────────────────
 
 fn cmd_match(input: &str) -> Result<(), String> {
     let registry = load_registry()?;
@@ -187,7 +581,6 @@ fn cmd_match(input: &str) -> Result<(), String> {
     println!("╚══════════════════════════════════════════════╝");
     println!();
 
-    // If there are other good matches, show them too
     if results.len() > 1 && results[1].score >= best.score * 0.5 {
         println!("Other possibilities:");
         for r in &results[1..results.len().min(3)] {
@@ -198,7 +591,6 @@ fn cmd_match(input: &str) -> Result<(), String> {
         println!();
     }
 
-    // Validate the DAG
     let dag_path = resolve_dag_path(&best.entry.dag_file)?;
     let team = load_dag(&dag_path)?;
     let mut scheduler =
@@ -245,11 +637,10 @@ fn cmd_repl() -> Result<(), String> {
     loop {
         line.clear();
         print!("baoclaw> ");
-        use std::io::Write;
         std::io::stdout().flush().unwrap();
 
         match stdin.read_line(&mut line) {
-            Ok(0) => break, // EOF
+            Ok(0) => break,
             Ok(_) => {}
             Err(e) => {
                 eprintln!("Read error: {}", e);
@@ -285,13 +676,10 @@ fn cmd_repl() -> Result<(), String> {
                 println!();
                 continue;
             }
-            _ => {
-                // Treat as natural language intent
-                match cmd_match(input) {
-                    Ok(()) => println!(),
-                    Err(e) => eprintln!("Error: {}\n", e),
-                }
-            }
+            _ => match cmd_match(input) {
+                Ok(()) => println!(),
+                Err(e) => eprintln!("Error: {}\n", e),
+            },
         }
     }
 
@@ -380,60 +768,131 @@ fn cmd_dot(dag_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_run(dag_path: &str) -> Result<(), String> {
-    let team = load_dag(dag_path)?;
-    let mut scheduler =
-        DagScheduler::from_team(&team).map_err(|e| format!("Scheduler error: {}", e))?;
-    scheduler
-        .build()
-        .map_err(|e| format!("Invalid DAG: {}", e))?;
+async fn cmd_run(target: &str, step_by_step: bool) -> Result<(), String> {
+    let (team_opt, is_file) = if Path::new(target).exists() {
+        let team = load_dag(target)?;
+        (Some(team), true)
+    } else if let Ok(path) = resolve_dag_path(target) {
+        let team = load_dag(&path)?;
+        (Some(team), true)
+    } else {
+        (None, false)
+    };
 
-    let waves = scheduler.execution_waves().map_err(|e| e.to_string())?;
-    let dag_name = team.name.as_deref().unwrap_or(&team.id);
+    match connect_to_daemon().await {
+        Ok(mut conn) => {
+            println!("⚡ Connected to BaoClaw daemon. Launching team execution...\n");
 
-    println!("═══ Executing DAG: {} ═══", dag_name);
-    println!(
-        "  Agents: {} | Waves: {} | Budget: {:?}",
-        team.agents.len(),
-        waves.len(),
-        team.budget
-    );
+            let (mode, task, count, team_payload) = if let Some(ref team) = team_opt {
+                (
+                    "dag".to_string(),
+                    team.task.clone(),
+                    None,
+                    Some(serde_json::to_value(team).map_err(|e| e.to_string())?),
+                )
+            } else {
+                ("parallel".to_string(), target.to_string(), Some(2), None)
+            };
 
-    println!("\n⚠️  'bao-team run' requires the full BaoClaw daemon.");
-    println!("    For production execution, connect to the running daemon via IPC.");
-    println!();
-    println!("✅ DAG validation passed. Workflow is ready for execution.");
-    Ok(())
+            let spawn_params = serde_json::json!({
+                "mode": mode,
+                "task": task,
+                "count": count,
+                "step_by_step": step_by_step,
+                "team": team_payload,
+            });
+
+            conn.send_request("teamSpawnAndRun", spawn_params, RequestId::Number(10))
+                .await
+                .map_err(|e| format!("Failed to send teamSpawnAndRun: {}", e))?;
+
+            let mut renderer = CockpitRenderer::new();
+            run_event_loop(&mut conn, &mut renderer, "").await
+        }
+        Err(err) => {
+            println!("⚠️  Daemon is not running ({}).", err);
+            println!("    Falling back to offline DAG validation:\n");
+
+            if is_file {
+                let path = if Path::new(target).exists() {
+                    target.to_string()
+                } else {
+                    resolve_dag_path(target)?
+                };
+                cmd_validate(&path)
+            } else {
+                cmd_match(target)
+            }
+        }
+    }
+}
+
+async fn cmd_attach(team_id: &str) -> Result<(), String> {
+    let mut conn = connect_to_daemon().await?;
+
+    println!("🔗 Attaching to active team: {}\n", team_id);
+
+    let sub_params = serde_json::json!({ "team_id": team_id });
+    conn.send_request("teamSubscribe", sub_params, RequestId::Number(2))
+        .await
+        .map_err(|e| format!("Failed to subscribe to team: {}", e))?;
+
+    let status_params = serde_json::json!({ "team_id": team_id });
+    conn.send_request("teamStatus", status_params, RequestId::Number(3))
+        .await
+        .map_err(|e| format!("Failed to request status: {}", e))?;
+
+    let mut renderer = CockpitRenderer::new();
+    renderer.team_id = Some(team_id.to_string());
+
+    run_event_loop(&mut conn, &mut renderer, team_id).await
 }
 
 // ── Main ───────────────────────────────────────────────────────
 
 const USAGE: &str = r#"
-bao-team — BaoClaw Multi-Agent Team Runner
+bao-team — BaoClaw Multi-Agent Team Runner & Cockpit
 
 USAGE:
     bao-team <command> [args...]
 
 COMMANDS:
-    match <text>    Match natural language to DAG workflow
-    repl            Interactive REPL (natural language → DAG)
-    validate <file> Validate DAG JSON and print execution plan
-    dot <file>      Generate DOT graph (for Graphviz)
-    run <file>      Execute DAG (requires daemon)
+    match <text>        Match natural language to DAG workflow (offline)
+    repl                Interactive REPL (natural language → DAG) (offline)
+    validate <file>     Validate DAG JSON and print execution plan (offline)
+    dot <file>          Generate DOT graph for Graphviz (offline)
+    run <file|task>     Execute team workflow via daemon (falls back to offline)
+    attach <team-id>    Attach to an actively running team on daemon
+
+FLAGS:
+    --step              Enable wave checkpoints (step-by-step interactive mode)
 
 EXAMPLES:
     bao-team match "帮我代码审查"
     bao-team repl
     bao-team validate my_workflow.json
     bao-team dot my_workflow.json | dot -Tpng -o graph.png
+    bao-team run my_workflow.json --step
+    bao-team attach team-7f1c8b3e
 "#;
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
+#[tokio::main]
+async fn main() {
+    let raw_args: Vec<String> = std::env::args().collect();
 
-    if args.len() < 2 {
+    if raw_args.len() < 2 {
         println!("{}", USAGE);
         std::process::exit(1);
+    }
+
+    let mut step_by_step = false;
+    let mut args: Vec<String> = Vec::new();
+    for arg in &raw_args {
+        if arg == "--step" || arg == "-s" {
+            step_by_step = true;
+        } else {
+            args.push(arg.clone());
+        }
     }
 
     let command = &args[1];
@@ -447,22 +906,37 @@ fn main() {
             cmd_match(&args[2..].join(" "))
         }
         "repl" => cmd_repl(),
-        "validate" | "dot" | "run" => {
+        "validate" | "dot" => {
             if args.len() < 3 {
                 eprintln!("Usage: bao-team {} <dag-file.json>", command);
                 std::process::exit(1);
             }
             let dag_path = &args[2];
-            if !Path::new(dag_path).exists() && command != "run" {
+            if !Path::new(dag_path).exists() {
                 eprintln!("Error: file '{}' not found.", dag_path);
                 std::process::exit(1);
             }
             match command.as_str() {
                 "validate" => cmd_validate(dag_path),
                 "dot" => cmd_dot(dag_path),
-                "run" => cmd_run(dag_path),
                 _ => unreachable!(),
             }
+        }
+        "run" => {
+            if args.len() < 3 {
+                eprintln!("Usage: bao-team run <dag-file.json | task-prompt> [--step]");
+                std::process::exit(1);
+            }
+            let target = &args[2..].join(" ");
+            cmd_run(target, step_by_step).await
+        }
+        "attach" => {
+            if args.len() < 3 {
+                eprintln!("Usage: bao-team attach <team-id>");
+                std::process::exit(1);
+            }
+            let team_id = &args[2];
+            cmd_attach(team_id).await
         }
         _ => {
             eprintln!("Unknown command: '{}'\n{}", command, USAGE);
@@ -578,10 +1052,10 @@ mod tests {
         assert!(res.is_ok());
     }
 
-    #[test]
-    fn test_cmd_run_success() {
+    #[tokio::test]
+    async fn test_cmd_run_fallback_success() {
         let path = resolve_dag_path("software_audit_dag.json").unwrap();
-        let res = cmd_run(&path);
+        let res = cmd_run(&path, false).await;
         assert!(res.is_ok());
     }
 
@@ -597,5 +1071,46 @@ mod tests {
             err.unwrap_err(),
             "Agent 'missing-agent-id' not found in team"
         );
+    }
+
+    #[test]
+    fn test_resolve_daemon_socket_returns_path() {
+        let p = resolve_daemon_socket();
+        assert!(p.is_some());
+        let path = p.unwrap();
+        assert!(path.to_string_lossy().contains("baoclaw.sock"));
+    }
+
+    #[test]
+    fn test_cockpit_renderer_event_formatting() {
+        let mut renderer = CockpitRenderer::new();
+        assert_eq!(renderer.team_id, None);
+
+        let event = TeamEvent::Started {
+            team_id: "team-test-1".to_string(),
+            mode: "dag".to_string(),
+            agent_count: 3,
+            wave_count: 2,
+        };
+        renderer.render_event(&event);
+        assert_eq!(renderer.team_id, Some("team-test-1".to_string()));
+
+        let progress = TeamEvent::AgentProgress {
+            team_id: "team-test-1".to_string(),
+            agent_id: "auditor".to_string(),
+            status: "running".to_string(),
+            current_tool: Some("bash".to_string()),
+            turns: 1,
+        };
+        renderer.render_event(&progress);
+
+        let completed = TeamEvent::AgentCompleted {
+            team_id: "team-test-1".to_string(),
+            agent_id: "auditor".to_string(),
+            success: true,
+            tokens: 150,
+            duration_ms: 500,
+        };
+        renderer.render_event(&completed);
     }
 }

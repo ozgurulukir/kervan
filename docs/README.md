@@ -1,0 +1,23 @@
+# BaoClaw Documentation Index
+
+This directory contains the user manuals, architectural references, and operational guides for BaoClaw.
+
+## Guides & Reference
+
+- [Usage Guide](USAGE.md) — Installation, first-run tutorial, and daily workflows
+- [Features & Commands](FEATURES.md) — Comprehensive command reference and capabilities walkthrough
+- [Multi-Agent Teams](TEAMS.md) — DAG workflows, multi-agent teams, hybrid cockpit, and `/team` slash commands
+- [Configuration Reference](CONFIGURATION.md) — Configuration schema, model profiles, and environment variables
+- [Permission System](PERMISSIONS.md) — Fine-grained tool permissions, auto-allow rules, and channels
+- [Engine Internals](INTERNALS.md) — Architecture, query loop, tool execution, and memory persistence
+- [Important Files Tour](IMPORTANT_FILES.md) — Annotated map of the codebase
+- [Daemon Architecture & Migration](DAEMON_MIGRATION.md) — Socket conventions, daemon discovery, and upgrade paths
+- [Operations Runbook](OPERATIONS_RUNBOOK.md) — Deployment, health monitoring, and troubleshooting
+- [Release Process](RELEASE.md) — Versioning, tag automation, and release checklist
+
+---
+
+## See also
+
+- [Root README](../README.md)
+- [Chinese Documentation](README.zh-CN.md)

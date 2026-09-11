@@ -311,8 +311,11 @@ pub(super) async fn scm_team_spawn_and_run(
     task: String,
     policy: Option<serde_json::Value>,
     step_by_step: bool,
+    team_override: Option<serde_json::Value>,
 ) -> ScmFlow {
-    use engine::team::{TeamConfig, TeamExecutor, TeamMode as EngineTeamMode, TeamPolicy};
+    use engine::team::{
+        AgentTeam, TeamConfig, TeamExecutor, TeamMode as EngineTeamMode, TeamPolicy,
+    };
     use std::str::FromStr;
 
     let team_mode = match EngineTeamMode::from_str(&mode) {
@@ -361,71 +364,83 @@ pub(super) async fn scm_team_spawn_and_run(
     .with_checkpoint_gate(checkpoint_gate.clone())
     .with_abort_sender(abort_tx.clone());
 
-    match executor.create_team(task.clone(), config).await {
-        Ok(mut team) => {
-            if team_mode == EngineTeamMode::Parallel {
-                if let Err(e) = executor
-                    .add_parallel_agents(&mut team, count.unwrap_or(1), &task)
-                    .await
-                {
-                    let mut conn_guard = writer.lock().await;
-                    let _ = conn_guard
-                        .send_error(
-                            Some(id),
-                            -32000,
-                            format!("Failed to add agents: {}", e.message),
-                        )
-                        .await;
-                    return ScmFlow::Continue;
-                }
+    let (mut team, is_preconfigured) = match team_override {
+        Some(team_val) => match serde_json::from_value::<AgentTeam>(team_val) {
+            Ok(t) => (t, true),
+            Err(e) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_error(Some(id), -32602, format!("Invalid team payload: {}", e))
+                    .await;
+                return ScmFlow::Continue;
             }
+        },
+        None => match executor.create_team(task.clone(), config).await {
+            Ok(t) => (t, false),
+            Err(e) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard.send_error(Some(id), -32000, e.message).await;
+                return ScmFlow::Continue;
+            }
+        },
+    };
 
-            let team_id = team.id.clone();
-            shared.team_executor.store_team(team.clone()).await;
-
-            let handle = engine::team::manager::ActiveTeamHandle {
-                team_id: team_id.clone(),
-                event_tx,
-                checkpoint_gate,
-                abort_tx,
-            };
-            shared.team_executor.register_active(handle).await;
-
-            let task_writer = writer.clone();
-            let stream_task = tokio::spawn(async move {
-                while let Ok(event) = event_rx.recv().await {
-                    let mut conn_guard = task_writer.lock().await;
-                    let _ =
-                        baoclaw_core::ipc::events::send_team_event(&mut conn_guard, &event).await;
-                }
-            });
-
-            let result = executor.execute(team).await;
-            drop(executor);
-            shared.team_executor.unregister_active(&team_id).await;
-            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stream_task).await;
-
+    if !is_preconfigured && team_mode == EngineTeamMode::Parallel {
+        if let Err(e) = executor
+            .add_parallel_agents(&mut team, count.unwrap_or(1), &task)
+            .await
+        {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "team_id": result.team.id,
-                        "success": result.success,
-                        "error": result.error,
-                        "duration_ms": result.duration_ms,
-                        "status": result.team.status.to_string(),
-                        "total_tokens": result.team.total_tokens,
-                        "total_cost_usd": result.team.total_cost_usd,
-                    }),
+                .send_error(
+                    Some(id),
+                    -32000,
+                    format!("Failed to add agents: {}", e.message),
                 )
                 .await;
-        }
-        Err(e) => {
-            let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32000, e.message).await;
+            return ScmFlow::Continue;
         }
     }
+
+    let team_id = team.id.clone();
+    shared.team_executor.store_team(team.clone()).await;
+
+    let handle = engine::team::manager::ActiveTeamHandle {
+        team_id: team_id.clone(),
+        event_tx,
+        checkpoint_gate,
+        abort_tx,
+    };
+    shared.team_executor.register_active(handle).await;
+
+    let task_writer = writer.clone();
+    let stream_task = tokio::spawn(async move {
+        while let Ok(event) = event_rx.recv().await {
+            let mut conn_guard = task_writer.lock().await;
+            let _ = baoclaw_core::ipc::events::send_team_event(&mut conn_guard, &event).await;
+        }
+    });
+
+    let result = executor.execute(team).await;
+    drop(executor);
+    shared.team_executor.unregister_active(&team_id).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stream_task).await;
+
+    let mut conn_guard = writer.lock().await;
+    let _ = conn_guard
+        .send_response(
+            id,
+            serde_json::json!({
+                "team_id": result.team.id,
+                "success": result.success,
+                "error": result.error,
+                "duration_ms": result.duration_ms,
+                "status": result.team.status.to_string(),
+                "total_tokens": result.team.total_tokens,
+                "total_cost_usd": result.team.total_cost_usd,
+            }),
+        )
+        .await;
     ScmFlow::Continue
 }
 

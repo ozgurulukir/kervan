@@ -151,3 +151,38 @@ export interface DaemonMetrics {
   reconnectCount: number;
   lastConnectAt: Date | null;
 }
+
+export interface TeamSummary {
+  id: string;
+  name?: string;
+  mode: string;
+  status: string;
+  task: string;
+  total_agents: number;
+  completed_agents: number;
+  failed_agents: number;
+  total_tokens?: number;
+  total_cost_usd?: number;
+  created_at?: string;
+}
+
+export interface TeamDetail {
+  id: string;
+  name?: string;
+  mode: string;
+  status: string;
+  task: string;
+  agents?: Array<{
+    id: string;
+    role?: string;
+    status: string;
+    dependencies?: string[];
+  }>;
+  waves?: Array<{
+    wave: number;
+    nodes: string[];
+    parallel: boolean;
+  }>;
+  total_tokens?: number;
+  total_cost_usd?: number;
+}
