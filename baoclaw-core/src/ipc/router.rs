@@ -209,6 +209,8 @@ pub enum ClientMethod {
         policy: Option<Value>,
         #[serde(default)]
         step_by_step: bool,
+        #[serde(default)]
+        team: Option<Value>,
     },
     #[serde(rename = "teamPause")]
     TeamPause { team_id: String },

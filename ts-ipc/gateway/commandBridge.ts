@@ -25,6 +25,8 @@ import type {
   SpecInfo,
   SpecProgress,
   TaskInfo,
+  TeamDetail,
+  TeamSummary,
   ToolInfo,
 } from "./types.js";
 import {
@@ -111,6 +113,11 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/spec": {
     description: "Spec-driven development workflow",
     usage: "/spec list|new|show|status|run",
+  },
+  "/team": {
+    description: "Multi-agent team workflow orchestration",
+    usage:
+      "/team list | /team run <template|task> | /team status <id> | /team abort <id>",
   },
   "/rate": {
     description: "Rate the last assistant response",
@@ -215,6 +222,8 @@ export class GatewayCommandBridge {
         return this.handleMemory(args);
       case "/rate":
         return this.handleRate(args);
+      case "/team":
+        return this.handleTeam(args);
       case "/shutdown":
         return this.handleShutdown();
       case "/clear":
@@ -1021,6 +1030,208 @@ export class GatewayCommandBridge {
     }
     await this.client.request("evolution.rateTrajectory", { rating });
     return `⭐ Rating ${this.formatter.bold(rating)} recorded. Thank you!`;
+  }
+
+  async handleTeam(args = ""): Promise<string> {
+    const trimmed = args.trim();
+    const parts = trimmed.split(/\s+/);
+    const sub = parts[0]?.toLowerCase() || "";
+    const rest = parts.slice(1).join(" ").trim();
+
+    try {
+      switch (sub) {
+        case "list":
+        case "ls": {
+          const result = await this.client.request<{
+            teams: TeamSummary[];
+            count: number;
+          }>("teamList");
+          return this.formatTeamList(result.teams || []);
+        }
+        case "run": {
+          if (!rest) {
+            return `Usage: ${this.formatter.code("/team run <template | task prompt>")}`;
+          }
+          let mode = "parallel";
+          let count = 2;
+          let task = rest;
+
+          if (rest.endsWith(".json") || rest.endsWith(".dag")) {
+            mode = "dag";
+          }
+
+          const modeMatch = rest.match(/^(parallel|sequence|dag)\s+(.*)$/i);
+          if (modeMatch) {
+            mode = modeMatch[1].toLowerCase();
+            const afterMode = modeMatch[2].trim();
+            const countMatch = afterMode.match(/^(\d+)\s+(.*)$/);
+            if (countMatch) {
+              count = parseInt(countMatch[1], 10);
+              task = countMatch[2].trim();
+            } else {
+              task = afterMode;
+            }
+          }
+          const result = await this.client.request<{
+            team_id: string;
+            status: string;
+            success: boolean;
+            total_tokens?: number;
+            total_cost_usd?: number;
+            duration_ms?: number;
+          }>("teamSpawnAndRun", {
+            mode,
+            task,
+            count: mode === "parallel" ? count : undefined,
+          });
+          return this.formatTeamRunResult(result, mode, task);
+        }
+        case "status": {
+          if (!rest) {
+            return `Usage: ${this.formatter.code("/team status <team-id>")}`;
+          }
+          const result = await this.client.request<{
+            team: TeamDetail;
+            summary: TeamSummary;
+          }>("teamStatus", { team_id: rest });
+          return this.formatTeamCard(result.team, result.summary);
+        }
+        case "abort":
+        case "stop": {
+          if (!rest) {
+            return `Usage: ${this.formatter.code("/team abort <team-id>")}`;
+          }
+          const result = await this.client.request<{
+            team_id: string;
+            aborted: boolean;
+          }>("teamAbort", { team_id: rest });
+          return `🛑 ${this.formatter.bold("Team Aborted")}: ${this.formatter.code(result.team_id)}`;
+        }
+        default:
+          return (
+            `👥 ${this.formatter.bold("BaoClaw Multi-Agent Teams")}\n\n` +
+            `Usage:\n` +
+            `• ${this.formatter.code("/team list")} — List recent and active teams\n` +
+            `• ${this.formatter.code("/team run <task>")} — Spawn and execute a team\n` +
+            `• ${this.formatter.code("/team status <id>")} — View status and progress card\n` +
+            `• ${this.formatter.code("/team abort <id>")} — Stop an active team`
+          );
+      }
+    } catch (err: any) {
+      return this.formatError(
+        "Team command failed",
+        err?.message || String(err),
+      );
+    }
+  }
+
+  formatTeamList(teams: TeamSummary[]): string {
+    if (teams.length === 0) return "No teams found.";
+    let out = `👥 ${this.formatter.bold("Teams")} (${teams.length})\n\n`;
+    for (const t of teams) {
+      const statusIcon =
+        t.status === "completed"
+          ? "✅"
+          : t.status === "failed"
+            ? "❌"
+            : t.status === "running"
+              ? "⏳"
+              : "⏸️";
+      out += `• ${this.formatter.bold(t.id)} [${t.mode}] ${statusIcon} ${t.status}\n`;
+      out += `  Task: ${this.formatter.truncate(t.task, 60)}\n`;
+      out += `  Agents: ${t.completed_agents}/${t.total_agents}`;
+      if (t.total_tokens) {
+        out += ` | Tokens: ${t.total_tokens.toLocaleString()}`;
+      }
+      if (t.total_cost_usd) {
+        out += ` | Cost: $${t.total_cost_usd.toFixed(4)}`;
+      }
+      out += "\n\n";
+    }
+    return this.formatter.truncate(out.trimEnd());
+  }
+
+  formatTeamCard(team: TeamDetail, summary?: TeamSummary): string {
+    const status = summary?.status || team.status;
+    const statusIcon =
+      status === "completed"
+        ? "✅"
+        : status === "failed"
+          ? "❌"
+          : status === "running"
+            ? "⏳"
+            : "⏸️";
+    let out = `👥 ${this.formatter.bold(`Team: ${team.id}`)} [${team.mode.toUpperCase()}] ${statusIcon} ${status}\n\n`;
+    out += `Task: ${team.task}\n`;
+
+    if (summary) {
+      out += `Agents: ${summary.completed_agents}/${summary.total_agents} completed`;
+      if (summary.failed_agents > 0) {
+        out += ` (${summary.failed_agents} failed)`;
+      }
+      out += "\n";
+    }
+
+    if (team.agents && team.agents.length > 0) {
+      out += `\n${this.formatter.bold("Agents:")}\n`;
+      for (const a of team.agents) {
+        const aIcon =
+          a.status === "completed"
+            ? "✅"
+            : a.status === "failed"
+              ? "❌"
+              : a.status === "running"
+                ? "⏳"
+                : "⚪";
+        const role = a.role ? ` (${a.role})` : "";
+        const deps =
+          a.dependencies && a.dependencies.length > 0
+            ? ` ← [${a.dependencies.join(", ")}]`
+            : "";
+        out += `  ${aIcon} ${this.formatter.code(a.id)}${role}${deps}: ${a.status}\n`;
+      }
+    }
+
+    if (team.total_tokens || summary?.total_tokens) {
+      const tokens = team.total_tokens || summary?.total_tokens || 0;
+      out += `\nTotal Tokens: ${tokens.toLocaleString()}`;
+    }
+    if (team.total_cost_usd || summary?.total_cost_usd) {
+      const cost = team.total_cost_usd || summary?.total_cost_usd || 0;
+      out += ` | Total Cost: $${cost.toFixed(4)}`;
+    }
+
+    return this.formatter.truncate(out.trimEnd());
+  }
+
+  formatTeamRunResult(
+    result: {
+      team_id: string;
+      status: string;
+      success: boolean;
+      total_tokens?: number;
+      total_cost_usd?: number;
+      duration_ms?: number;
+    },
+    mode: string,
+    task: string,
+  ): string {
+    const badge = result.success ? "✅ Succeeded" : "❌ Failed";
+    let out = `🚀 ${this.formatter.bold("Team Execution Started")}\n\n`;
+    out += `• ${this.formatter.bold("ID")}: ${this.formatter.code(result.team_id)}\n`;
+    out += `• ${this.formatter.bold("Mode")}: ${mode}\n`;
+    out += `• ${this.formatter.bold("Task")}: ${this.formatter.truncate(task, 80)}\n`;
+    out += `• ${this.formatter.bold("Result")}: ${badge} (${result.status})\n`;
+    if (result.duration_ms) {
+      out += `• ${this.formatter.bold("Duration")}: ${(result.duration_ms / 1000).toFixed(1)}s\n`;
+    }
+    if (result.total_tokens) {
+      out += `• ${this.formatter.bold("Tokens")}: ${result.total_tokens.toLocaleString()}\n`;
+    }
+    if (result.total_cost_usd) {
+      out += `• ${this.formatter.bold("Cost")}: $${result.total_cost_usd.toFixed(4)}\n`;
+    }
+    return this.formatter.truncate(out.trimEnd());
   }
 
   async handleShutdown(): Promise<string> {

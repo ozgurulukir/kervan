@@ -6,6 +6,7 @@ import {
   clearCommand,
   CommandRegistry,
   debugCommand,
+  teamCommand,
   thinkCommand,
   toolsCommand,
   verboseCommand,
@@ -159,6 +160,8 @@ describe("CommandRegistry", () => {
     assert.ok(registry.find("/status"));
     assert.ok(registry.find("/export"));
     assert.ok(registry.find("/search"));
+    assert.ok(registry.find("/team"));
+    assert.ok(registry.find("/teams"));
   });
 
   test("verboseCommand updates global log level", () => {
@@ -277,6 +280,40 @@ describe("CommandRegistry", () => {
     });
 
     await toolsCommand.execute("", ctx);
+    assert.equal(queried, true);
+    assert.equal(prompted, true);
+  });
+
+  test("teamCommand queries team.list and prompts", async () => {
+    let queried = false;
+    let prompted = false;
+
+    const handleTeamList = async (method: string) => {
+      if (method === "teamList") {
+        queried = true;
+        return {
+          teams: [
+            {
+              team_id: "team_1",
+              name: "Review Team",
+              status: "running",
+              agent_count: 2,
+            },
+          ],
+        };
+      }
+      return {};
+    };
+
+    const ctx = createMockContext({
+      client: {
+        request: handleTeamList,
+        call: async (method: string) => handleTeamList(method),
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await teamCommand.execute("list", ctx);
     assert.equal(queried, true);
     assert.equal(prompted, true);
   });

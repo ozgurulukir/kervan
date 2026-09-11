@@ -127,6 +127,22 @@ impl IpcConnection {
         )
     }
 
+    /// Send a JSON-RPC request as NDJSON.
+    pub async fn send_request(
+        &mut self,
+        method: &str,
+        params: Value,
+        id: RequestId,
+    ) -> std::io::Result<()> {
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            method: method.to_string(),
+            params,
+            id,
+        };
+        send_json(&mut self.writer, &request).await
+    }
+
     /// Send a JSON-RPC success response as NDJSON.
     pub async fn send_response(&mut self, id: RequestId, result: Value) -> std::io::Result<()> {
         let response = JsonRpcResponse::success(id, result);
@@ -176,6 +192,22 @@ impl IpcReader {
 }
 
 impl IpcWriter {
+    /// Send a JSON-RPC request as NDJSON.
+    pub async fn send_request(
+        &mut self,
+        method: &str,
+        params: Value,
+        id: RequestId,
+    ) -> std::io::Result<()> {
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            method: method.to_string(),
+            params,
+            id,
+        };
+        send_json(&mut self.writer, &request).await
+    }
+
     /// Send a JSON-RPC success response as NDJSON.
     pub async fn send_response(&mut self, id: RequestId, result: Value) -> std::io::Result<()> {
         let response = JsonRpcResponse::success(id, result);

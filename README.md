@@ -14,6 +14,7 @@
 - [Features & command reference](docs/FEATURES.md) — feature walkthrough, CLI/Telegram commands, cron examples
 - [Configuration reference](docs/CONFIGURATION.md) — `config.json`, model profiles, knobs
 - [Permission system](docs/PERMISSIONS.md) — tool permissions, channels, ask timeout, grants
+- [Multi-agent teams](docs/TEAMS.md) — DAG workflows, multi-agent teams, hybrid cockpit, slash commands
 
 **How it works**
 

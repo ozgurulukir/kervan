@@ -426,6 +426,7 @@ pub(super) async fn handle_shared_client(
                             task,
                             policy,
                             step_by_step,
+                            team,
                         } => {
                             match scm_team_spawn_and_run(
                                 &shared,
@@ -437,6 +438,7 @@ pub(super) async fn handle_shared_client(
                                 task,
                                 policy,
                                 step_by_step,
+                                team,
                             )
                             .await
                             {
