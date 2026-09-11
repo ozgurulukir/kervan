@@ -238,17 +238,42 @@ pub(super) async fn scm_team_execute(
 ) {
     match shared.team_executor.get_team(&team_id).await {
         Some(team) => {
-            // Spawn execution in background
+            let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(256);
+            let checkpoint_gate = engine::team::CheckpointGate::new(false);
+            let (abort_tx, _abort_rx) = tokio::sync::watch::channel(false);
+
+            let handle = engine::team::manager::ActiveTeamHandle {
+                team_id: team_id.clone(),
+                event_tx: event_tx.clone(),
+                checkpoint_gate: checkpoint_gate.clone(),
+                abort_tx,
+            };
+            shared.team_executor.register_active(handle).await;
+
             let executor = engine::team::TeamExecutor::with_registry(
                 Arc::clone(&shared.api_client),
                 Arc::clone(&shared.tool_registry),
                 work_cwd.clone(),
                 shared.state_manager.get().model.clone(),
                 shared.headless_kit.clone(),
-            );
+            )
+            .with_event_sender(event_tx)
+            .with_checkpoint_gate(checkpoint_gate);
+
+            let task_writer = writer.clone();
+            let stream_task = tokio::spawn(async move {
+                while let Ok(event) = event_rx.recv().await {
+                    let mut conn_guard = task_writer.lock().await;
+                    let _ =
+                        baoclaw_core::ipc::events::send_team_event(&mut conn_guard, &event).await;
+                }
+            });
 
             // Execute the team
             let result = executor.execute(team).await;
+            drop(executor);
+            shared.team_executor.unregister_active(&team_id).await;
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stream_task).await;
 
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
@@ -270,6 +295,282 @@ pub(super) async fn scm_team_execute(
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
                 .send_error(Some(id), -32000, format!("Team not found: {}", team_id))
+                .await;
+        }
+    }
+}
+
+pub(super) async fn scm_team_spawn_and_run(
+    shared: &SharedState,
+    work_cwd: &PathBuf,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    count: Option<usize>,
+    mode: String,
+    task: String,
+    policy: Option<serde_json::Value>,
+    step_by_step: bool,
+) -> ScmFlow {
+    use engine::team::{TeamConfig, TeamExecutor, TeamMode as EngineTeamMode, TeamPolicy};
+    use std::str::FromStr;
+
+    let team_mode = match EngineTeamMode::from_str(&mode) {
+        Ok(m) => m,
+        Err(e) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32602, e).await;
+            return ScmFlow::Continue;
+        }
+    };
+
+    let team_policy: Option<TeamPolicy> = match policy {
+        Some(p) => match serde_json::from_value(p) {
+            Ok(policy) => Some(policy),
+            Err(e) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_error(Some(id), -32602, format!("Invalid policy: {}", e))
+                    .await;
+                return ScmFlow::Continue;
+            }
+        },
+        None => None,
+    };
+
+    let config = TeamConfig {
+        mode: team_mode.clone(),
+        policy: team_policy,
+        cwd: Some(work_cwd.to_string_lossy().to_string()),
+        model: Some(shared.state_manager.get().model.clone()),
+        ..Default::default()
+    };
+
+    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(256);
+    let checkpoint_gate = engine::team::CheckpointGate::new(step_by_step);
+    let (abort_tx, _abort_rx) = tokio::sync::watch::channel(false);
+
+    let executor = TeamExecutor::with_registry(
+        Arc::clone(&shared.api_client),
+        Arc::clone(&shared.tool_registry),
+        work_cwd.clone(),
+        shared.state_manager.get().model.clone(),
+        shared.headless_kit.clone(),
+    )
+    .with_event_sender(event_tx.clone())
+    .with_checkpoint_gate(checkpoint_gate.clone());
+
+    match executor.create_team(task.clone(), config).await {
+        Ok(mut team) => {
+            if team_mode == EngineTeamMode::Parallel {
+                if let Err(e) = executor
+                    .add_parallel_agents(&mut team, count.unwrap_or(1), &task)
+                    .await
+                {
+                    let mut conn_guard = writer.lock().await;
+                    let _ = conn_guard
+                        .send_error(
+                            Some(id),
+                            -32000,
+                            format!("Failed to add agents: {}", e.message),
+                        )
+                        .await;
+                    return ScmFlow::Continue;
+                }
+            }
+
+            let team_id = team.id.clone();
+            shared.team_executor.store_team(team.clone()).await;
+
+            let handle = engine::team::manager::ActiveTeamHandle {
+                team_id: team_id.clone(),
+                event_tx,
+                checkpoint_gate,
+                abort_tx,
+            };
+            shared.team_executor.register_active(handle).await;
+
+            let task_writer = writer.clone();
+            let stream_task = tokio::spawn(async move {
+                while let Ok(event) = event_rx.recv().await {
+                    let mut conn_guard = task_writer.lock().await;
+                    let _ =
+                        baoclaw_core::ipc::events::send_team_event(&mut conn_guard, &event).await;
+                }
+            });
+
+            let result = executor.execute(team).await;
+            drop(executor);
+            shared.team_executor.unregister_active(&team_id).await;
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stream_task).await;
+
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "team_id": result.team.id,
+                        "success": result.success,
+                        "error": result.error,
+                        "duration_ms": result.duration_ms,
+                        "status": result.team.status.to_string(),
+                        "total_tokens": result.team.total_tokens,
+                        "total_cost_usd": result.team.total_cost_usd,
+                    }),
+                )
+                .await;
+        }
+        Err(e) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32000, e.message).await;
+        }
+    }
+    ScmFlow::Continue
+}
+
+pub(super) async fn scm_team_pause(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    team_id: String,
+) {
+    match shared.team_executor.get_active(&team_id).await {
+        Some(handle) => {
+            handle.checkpoint_gate.request_pause();
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "team_id": team_id,
+                        "paused": true,
+                        "message": "Pause requested for next checkpoint"
+                    }),
+                )
+                .await;
+        }
+        None => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(
+                    Some(id),
+                    -32000,
+                    format!("Team {} is not actively running", team_id),
+                )
+                .await;
+        }
+    }
+}
+
+pub(super) async fn scm_team_resume(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    team_id: String,
+    injected_state: Option<std::collections::HashMap<String, serde_json::Value>>,
+) {
+    match shared.team_executor.get_active(&team_id).await {
+        Some(handle) => {
+            if let Some(state) = injected_state {
+                handle.checkpoint_gate.inject_states(state).await;
+            }
+            handle.checkpoint_gate.resume();
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "team_id": team_id,
+                        "resumed": true,
+                        "message": "Team resumed"
+                    }),
+                )
+                .await;
+        }
+        None => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(
+                    Some(id),
+                    -32000,
+                    format!("Team {} is not actively running", team_id),
+                )
+                .await;
+        }
+    }
+}
+
+pub(super) async fn scm_team_inject_state(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    team_id: String,
+    state: std::collections::HashMap<String, serde_json::Value>,
+) {
+    match shared.team_executor.get_active(&team_id).await {
+        Some(handle) => {
+            handle.checkpoint_gate.inject_states(state).await;
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "team_id": team_id,
+                        "injected": true,
+                        "message": "State injected"
+                    }),
+                )
+                .await;
+        }
+        None => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(
+                    Some(id),
+                    -32000,
+                    format!("Team {} is not actively running", team_id),
+                )
+                .await;
+        }
+    }
+}
+
+pub(super) async fn scm_team_subscribe(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    team_id: String,
+) {
+    match shared.team_executor.subscribe(&team_id).await {
+        Some(mut rx) => {
+            let task_writer = writer.clone();
+            tokio::spawn(async move {
+                while let Ok(event) = rx.recv().await {
+                    let mut conn_guard = task_writer.lock().await;
+                    let _ =
+                        baoclaw_core::ipc::events::send_team_event(&mut conn_guard, &event).await;
+                }
+            });
+
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "team_id": team_id,
+                        "subscribed": true,
+                        "message": "Subscribed to team events"
+                    }),
+                )
+                .await;
+        }
+        None => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(
+                    Some(id),
+                    -32000,
+                    format!("Team {} is not actively running", team_id),
+                )
                 .await;
         }
     }

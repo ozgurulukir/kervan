@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::protocol::JsonRpcRequest;
@@ -198,6 +199,32 @@ pub enum ClientMethod {
     TeamAbort { team_id: String },
     #[serde(rename = "teamExecute")]
     TeamExecute { team_id: String },
+    #[serde(rename = "teamSpawnAndRun")]
+    TeamSpawnAndRun {
+        #[serde(default)]
+        count: Option<usize>,
+        mode: String,
+        task: String,
+        #[serde(default)]
+        policy: Option<Value>,
+        #[serde(default)]
+        step_by_step: bool,
+    },
+    #[serde(rename = "teamPause")]
+    TeamPause { team_id: String },
+    #[serde(rename = "teamResume")]
+    TeamResume {
+        team_id: String,
+        #[serde(default)]
+        injected_state: Option<HashMap<String, Value>>,
+    },
+    #[serde(rename = "teamInjectState")]
+    TeamInjectState {
+        team_id: String,
+        state: HashMap<String, Value>,
+    },
+    #[serde(rename = "teamSubscribe")]
+    TeamSubscribe { team_id: String },
 
     // ── Template Engine RPC ──
     #[serde(rename = "templateList")]
@@ -959,6 +986,91 @@ mod tests {
             }
             _ => panic!("Expected TeamExecute, got {:?}", method),
         }
+    }
+
+    #[test]
+    fn test_parse_team_spawn_and_run() {
+        let req = make_request(
+            "teamSpawnAndRun",
+            json!({
+                "mode": "sequence",
+                "task": "Build feature",
+                "step_by_step": true
+            }),
+        );
+        let method = parse_client_method(&req).unwrap();
+        match method {
+            ClientMethod::TeamSpawnAndRun {
+                mode,
+                task,
+                step_by_step,
+                ..
+            } => {
+                assert_eq!(mode, "sequence");
+                assert_eq!(task, "Build feature");
+                assert!(step_by_step);
+            }
+            _ => panic!("Expected TeamSpawnAndRun, got {:?}", method),
+        }
+    }
+
+    #[test]
+    fn test_parse_team_checkpoint_methods() {
+        let req_pause = make_request("teamPause", json!({ "team_id": "team-1" }));
+        let method = parse_client_method(&req_pause).unwrap();
+        assert_eq!(
+            method,
+            ClientMethod::TeamPause {
+                team_id: "team-1".into()
+            }
+        );
+
+        let req_resume = make_request(
+            "teamResume",
+            json!({
+                "team_id": "team-1",
+                "injected_state": {"foo": "bar"}
+            }),
+        );
+        let method = parse_client_method(&req_resume).unwrap();
+        match method {
+            ClientMethod::TeamResume {
+                team_id,
+                injected_state,
+            } => {
+                assert_eq!(team_id, "team-1");
+                assert_eq!(
+                    injected_state.unwrap().get("foo"),
+                    Some(&serde_json::json!("bar"))
+                );
+            }
+            _ => panic!("Expected TeamResume"),
+        }
+
+        let req_inject = make_request(
+            "teamInjectState",
+            json!({
+                "team_id": "team-1",
+                "state": {"k": 123}
+            }),
+        );
+        let method = parse_client_method(&req_inject).unwrap();
+        match method {
+            ClientMethod::TeamInjectState { team_id, state } => {
+                assert_eq!(team_id, "team-1");
+                assert_eq!(state.get("k"), Some(&serde_json::json!(123)));
+            }
+            _ => panic!("Expected TeamInjectState"),
+        }
+
+        let req_sub = make_request("teamSubscribe", json!({ "team_id": "team-1" }));
+        let method = parse_client_method(&req_sub).unwrap();
+        assert_eq!(
+            method,
+            ClientMethod::TeamSubscribe {
+                team_id: "team-1".into()
+            }
+        );
     }
 
     #[test]

@@ -1,0 +1,119 @@
+//! Team lifecycle and streaming events.
+//!
+//! This module defines events emitted during team execution across waves and
+//! agents, suitable for streaming over IPC to connected clients.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// An event emitted during team execution.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TeamEvent {
+    /// Team execution has started.
+    Started {
+        team_id: String,
+        mode: String,
+        agent_count: usize,
+        wave_count: usize,
+    },
+    /// A new execution wave has started.
+    WaveStarted {
+        team_id: String,
+        wave_index: usize,
+        agent_ids: Vec<String>,
+    },
+    /// A sub-agent made progress or reported turn/tool activity.
+    AgentProgress {
+        team_id: String,
+        agent_id: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current_tool: Option<String>,
+        turns: u32,
+    },
+    /// A sub-agent has completed execution.
+    AgentCompleted {
+        team_id: String,
+        agent_id: String,
+        success: bool,
+        tokens: u64,
+        duration_ms: u64,
+    },
+    /// Execution paused at a wave checkpoint (interactive / step-by-step).
+    WavePaused {
+        team_id: String,
+        wave_index: usize,
+        intermediate_state: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
+    /// A wave has finished executing all its agents.
+    WaveCompleted {
+        team_id: String,
+        wave_index: usize,
+        duration_ms: u64,
+    },
+    /// Entire team execution has finished.
+    Completed {
+        team_id: String,
+        success: bool,
+        total_tokens: u64,
+        total_cost_usd: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+}
+
+impl TeamEvent {
+    /// Return the JSON-RPC notification method name for this event.
+    pub fn method_name(&self) -> &'static str {
+        match self {
+            TeamEvent::Started { .. } => "team/started",
+            TeamEvent::WaveStarted { .. } => "team/wave_started",
+            TeamEvent::AgentProgress { .. } => "team/agent_progress",
+            TeamEvent::AgentCompleted { .. } => "team/agent_completed",
+            TeamEvent::WavePaused { .. } => "team/wave_paused",
+            TeamEvent::WaveCompleted { .. } => "team/wave_completed",
+            TeamEvent::Completed { .. } => "team/completed",
+        }
+    }
+
+    /// Serialize event data to params Value for JSON-RPC notification.
+    pub fn to_params(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_team_event_serialization_and_methods() {
+        let ev_start = TeamEvent::Started {
+            team_id: "t1".into(),
+            mode: "parallel".into(),
+            agent_count: 3,
+            wave_count: 1,
+        };
+        assert_eq!(ev_start.method_name(), "team/started");
+        let v = ev_start.to_params();
+        assert_eq!(v["type"], "started");
+        assert_eq!(v["team_id"], "t1");
+        assert_eq!(v["agent_count"], 3);
+
+        let ev_paused = TeamEvent::WavePaused {
+            team_id: "t1".into(),
+            wave_index: 0,
+            intermediate_state: json!({"step1": "done"}),
+            prompt: Some("Continue?".into()),
+        };
+        assert_eq!(ev_paused.method_name(), "team/wave_paused");
+        let v = ev_paused.to_params();
+        assert_eq!(v["type"], "wave_paused");
+        assert_eq!(v["wave_index"], 0);
+        assert_eq!(v["intermediate_state"]["step1"], "done");
+    }
+}

@@ -84,13 +84,18 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "specRun",
   "specEdit",
 
-  // Team Collaboration
+  // Sub-Agents & Team Orchestration
   "teamSpawn",
   "teamList",
   "teamStatus",
   "teamResults",
   "teamAbort",
   "teamExecute",
+  "teamSpawnAndRun",
+  "teamPause",
+  "teamResume",
+  "teamInjectState",
+  "teamSubscribe",
 
   // Prompt & Flow Templates
   "templateList",

@@ -420,6 +420,45 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::TeamExecute { team_id } => {
                             scm_team_execute(&shared, &work_cwd, &writer, id, team_id).await;
                         }
+                        ClientMethod::TeamSpawnAndRun {
+                            count,
+                            mode,
+                            task,
+                            policy,
+                            step_by_step,
+                        } => {
+                            match scm_team_spawn_and_run(
+                                &shared,
+                                &work_cwd,
+                                &writer,
+                                id,
+                                count,
+                                mode,
+                                task,
+                                policy,
+                                step_by_step,
+                            )
+                            .await
+                            {
+                                ScmFlow::Break => break,
+                                ScmFlow::Continue => continue,
+                            }
+                        }
+                        ClientMethod::TeamPause { team_id } => {
+                            scm_team_pause(&shared, &writer, id, team_id).await;
+                        }
+                        ClientMethod::TeamResume {
+                            team_id,
+                            injected_state,
+                        } => {
+                            scm_team_resume(&shared, &writer, id, team_id, injected_state).await;
+                        }
+                        ClientMethod::TeamInjectState { team_id, state } => {
+                            scm_team_inject_state(&shared, &writer, id, team_id, state).await;
+                        }
+                        ClientMethod::TeamSubscribe { team_id } => {
+                            scm_team_subscribe(&shared, &writer, id, team_id).await;
+                        }
 
                         // ── Template Engine handlers ──
                         ClientMethod::TemplateList => {

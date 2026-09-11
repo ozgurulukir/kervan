@@ -21,6 +21,23 @@ pub async fn send_engine_event(
     writer.send_notification(&notif.method, params).await
 }
 
+/// Convert a TeamEvent to a JSON-RPC notification.
+pub fn team_event_to_notification(
+    event: &crate::engine::team::events::TeamEvent,
+) -> JsonRpcNotification {
+    JsonRpcNotification::new(event.method_name(), event.to_params())
+}
+
+/// Helper to send a TeamEvent over a connection's write half.
+pub async fn send_team_event(
+    writer: &mut crate::ipc::server::IpcWriter,
+    event: &crate::engine::team::events::TeamEvent,
+) -> std::io::Result<()> {
+    writer
+        .send_notification(event.method_name(), event.to_params())
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +190,19 @@ mod tests {
         };
         let notif = engine_event_to_notification(&event);
         assert_eq!(notif.params["tool_use_id"], "tu_100");
+    }
+
+    #[test]
+    fn test_team_event_notification() {
+        let event = crate::engine::team::events::TeamEvent::WaveStarted {
+            team_id: "team_1".to_string(),
+            wave_index: 1,
+            agent_ids: vec!["agent_1".to_string(), "agent_2".to_string()],
+        };
+        let notif = team_event_to_notification(&event);
+        assert_eq!(notif.method, "team/wave_started");
+        assert_eq!(notif.params["type"], "wave_started");
+        assert_eq!(notif.params["team_id"], "team_1");
+        assert_eq!(notif.params["wave_index"], 1);
     }
 }
