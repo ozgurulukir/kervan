@@ -66,6 +66,8 @@
 //! let mut progress_rx = shared_state.subscribe_progress();
 //! ```
 
+pub mod checkpoint;
+pub mod events;
 pub mod executor;
 pub mod manager;
 pub mod policy;
@@ -74,6 +76,8 @@ pub mod shared_state;
 pub mod types;
 
 // Re-export main types for convenience
+pub use checkpoint::CheckpointGate;
+pub use events::TeamEvent;
 pub use executor::{TeamConfig, TeamExecutor};
 pub use manager::TeamManager;
 pub use policy::TeamPolicy;

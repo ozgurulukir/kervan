@@ -47,7 +47,10 @@ import type {
   TaskStatusParams,
   TaskStopParams,
   TaskStopResult,
+  TeamInjectStateParams,
   TeamParams,
+  TeamResumeParams,
+  TeamSpawnAndRunParams,
   TeamSpawnParams,
 } from "./types.js";
 import type { McpRefreshResult, McpServerList } from "../mcp.js";
@@ -147,6 +150,11 @@ export interface IpcMethodMap {
   teamResults: { params: TeamParams; result: unknown };
   teamAbort: { params: TeamParams; result: unknown };
   teamExecute: { params: TeamParams; result: unknown };
+  teamSpawnAndRun: { params: TeamSpawnAndRunParams; result: unknown };
+  teamPause: { params: TeamParams; result: unknown };
+  teamResume: { params: TeamResumeParams; result: unknown };
+  teamInjectState: { params: TeamInjectStateParams; result: unknown };
+  teamSubscribe: { params: TeamParams; result: unknown };
 
   // ── Prompt & Flow Templates ──
   templateList: { params: void; result: { templates: unknown[] } };

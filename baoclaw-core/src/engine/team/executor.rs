@@ -22,10 +22,12 @@
 //! let result = executor.execute(team).await;
 //! ```
 
+use crate::engine::team::checkpoint::CheckpointGate;
+use crate::engine::team::events::TeamEvent;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{broadcast, watch, RwLock};
 use tokio::task::JoinSet;
 
 use crate::api::unified::UnifiedClient;
@@ -130,6 +132,10 @@ pub struct TeamExecutor {
     kit: crate::engine::kit::HeadlessEngineKit,
     /// Default policy for team execution.
     default_policy: crate::engine::team::policy::TeamPolicy,
+    /// Optional event broadcaster for streaming lifecycle events.
+    event_tx: Option<broadcast::Sender<TeamEvent>>,
+    /// Optional checkpoint gate for interactive pausing and state injection.
+    checkpoint_gate: Option<CheckpointGate>,
 }
 
 impl TeamExecutor {
@@ -150,7 +156,21 @@ impl TeamExecutor {
             default_model,
             kit,
             default_policy: crate::engine::team::policy::TeamPolicy::default(),
+            event_tx: None,
+            checkpoint_gate: None,
         }
+    }
+
+    /// Set an event sender for streaming lifecycle events.
+    pub fn with_event_sender(mut self, tx: broadcast::Sender<TeamEvent>) -> Self {
+        self.event_tx = Some(tx);
+        self
+    }
+
+    /// Set a checkpoint gate for step-by-step and interactive control.
+    pub fn with_checkpoint_gate(mut self, gate: CheckpointGate) -> Self {
+        self.checkpoint_gate = Some(gate);
+        self
     }
 
     /// Live-catalog variant: each spawned agent snapshots the registry.
@@ -170,6 +190,8 @@ impl TeamExecutor {
             default_model,
             kit,
             default_policy: crate::engine::team::policy::TeamPolicy::default(),
+            event_tx: None,
+            checkpoint_gate: None,
         }
     }
 
@@ -191,6 +213,8 @@ impl TeamExecutor {
             default_model,
             default_policy,
             kit,
+            event_tx: None,
+            checkpoint_gate: None,
         }
     }
 
@@ -345,6 +369,27 @@ impl TeamExecutor {
             .await
             .insert(team.id.clone(), team.clone());
 
+        // Emit team/started event
+        let wave_count = match team.mode {
+            TeamMode::Parallel => 1,
+            TeamMode::Sequence => team.agents.len(),
+            TeamMode::Dag => crate::engine::team::scheduler::DagScheduler::from_team(&team)
+                .and_then(|mut s| {
+                    s.build()?;
+                    s.execution_waves()
+                })
+                .map(|w| w.len())
+                .unwrap_or(1),
+        };
+        if let Some(ref tx) = self.event_tx {
+            let _ = tx.send(TeamEvent::Started {
+                team_id: team.id.clone(),
+                mode: team.mode.to_string(),
+                agent_count: team.agents.len(),
+                wave_count,
+            });
+        }
+
         // Execute based on mode
         let result = match team.mode {
             TeamMode::Parallel => self.execute_parallel(team, abort_rx).await,
@@ -356,6 +401,19 @@ impl TeamExecutor {
         self.abort_handles.write().await.remove(&result.team.id);
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
+
+        // Emit team/completed event
+        if let Some(ref tx) = self.event_tx {
+            let summary = result.team.summary();
+            let _ = tx.send(TeamEvent::Completed {
+                team_id: result.team.id.clone(),
+                success: result.success,
+                total_tokens: result.team.total_tokens,
+                total_cost_usd: result.team.total_cost_usd,
+                summary: Some(serde_json::to_string(&summary).unwrap_or_default()),
+            });
+        }
+
         TeamResult {
             team: result.team,
             success: result.success,
@@ -397,6 +455,17 @@ impl TeamExecutor {
             })
             .collect();
         let team_task = Some(team.task.clone());
+
+        // Emit wave started (wave 0)
+        let agent_ids: Vec<String> = agent_info.iter().map(|(id, _, _)| id.clone()).collect();
+        if let Some(ref tx) = self.event_tx {
+            let _ = tx.send(TeamEvent::WaveStarted {
+                team_id: team.id.clone(),
+                wave_index: 0,
+                agent_ids: agent_ids.clone(),
+            });
+        }
+        let wave_start_time = std::time::Instant::now();
 
         // Use JoinSet for concurrent execution
         let mut join_set = JoinSet::new();
@@ -440,26 +509,43 @@ impl TeamExecutor {
         while let Some(result) = join_set.join_next().await {
             match result {
                 Ok((agent_id, agent_result)) => {
-                    if let Some(agent) = team.get_agent_mut(&agent_id) {
-                        match agent_result {
-                            Ok(result) => {
-                                // result is AgentResult
-                                if result.success {
-                                    agent.complete(
-                                        result.text.clone().unwrap_or_default(),
-                                        result.usage.as_ref().map(|u| u.total()).unwrap_or(0),
-                                        result.cost_usd,
-                                    );
-                                } else {
-                                    agent.fail(result.error.clone().unwrap_or_default());
+                    let (success, tokens, duration) =
+                        if let Some(agent) = team.get_agent_mut(&agent_id) {
+                            match agent_result {
+                                Ok(result) => {
+                                    if result.success {
+                                        let tokens =
+                                            result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
+                                        agent.complete(
+                                            result.text.clone().unwrap_or_default(),
+                                            tokens,
+                                            result.cost_usd,
+                                        );
+                                        (true, tokens, result.duration_ms)
+                                    } else {
+                                        agent.fail(result.error.clone().unwrap_or_default());
+                                        any_failed = true;
+                                        (false, 0, result.duration_ms)
+                                    }
+                                }
+                                Err(e) => {
+                                    agent.fail(e.message.clone());
                                     any_failed = true;
+                                    (false, 0, 0)
                                 }
                             }
-                            Err(e) => {
-                                agent.fail(e.message.clone());
-                                any_failed = true;
-                            }
-                        }
+                        } else {
+                            (false, 0, 0)
+                        };
+
+                    if let Some(ref tx) = self.event_tx {
+                        let _ = tx.send(TeamEvent::AgentCompleted {
+                            team_id: team.id.clone(),
+                            agent_id: agent_id.clone(),
+                            success,
+                            tokens,
+                            duration_ms: duration,
+                        });
                     }
 
                     // Update shared state
@@ -471,6 +557,41 @@ impl TeamExecutor {
                 Err(_e) => {
                     // Task panicked
                     any_failed = true;
+                }
+            }
+        }
+
+        let wave_duration_ms = wave_start_time.elapsed().as_millis() as u64;
+        if let Some(ref tx) = self.event_tx {
+            let _ = tx.send(TeamEvent::WaveCompleted {
+                team_id: team.id.clone(),
+                wave_index: 0,
+                duration_ms: wave_duration_ms,
+            });
+        }
+
+        // Checkpoint gate after wave 0
+        if let Some(ref gate) = self.checkpoint_gate {
+            if gate.should_pause() {
+                if let Some(ref tx) = self.event_tx {
+                    let intermediate =
+                        serde_json::to_value(&*shared_state.read().await).unwrap_or_default();
+                    let _ = tx.send(TeamEvent::WavePaused {
+                        team_id: team.id.clone(),
+                        wave_index: 0,
+                        intermediate_state: intermediate,
+                        prompt: Some(
+                            "Wave 0 completed. Ready for review or state injection.".into(),
+                        ),
+                    });
+                }
+                gate.wait_for_resume().await;
+                let injected = gate.drain_injected_state().await;
+                if !injected.is_empty() {
+                    let mut lock = shared_state.write().await;
+                    for (k, v) in injected {
+                        lock.set(k, v);
+                    }
                 }
             }
         }
@@ -525,13 +646,22 @@ impl TeamExecutor {
         let mut previous_result: Option<String> = None;
         let mut any_failed = false;
 
-        for agent in &mut team.agents {
+        for (wave_idx, agent) in team.agents.iter_mut().enumerate() {
             // Check for abort
             if *abort_rx.borrow() {
                 agent.skip("Team aborted".to_string());
                 any_failed = true;
                 continue;
             }
+
+            if let Some(ref tx) = self.event_tx {
+                let _ = tx.send(TeamEvent::WaveStarted {
+                    team_id: team.id.clone(),
+                    wave_index: wave_idx,
+                    agent_ids: vec![agent.id.clone()],
+                });
+            }
+            let wave_start_time = std::time::Instant::now();
 
             // Build prompt with context from previous agent
             let prompt = if let Some(ref prev) = previous_result {
@@ -571,15 +701,12 @@ impl TeamExecutor {
             )
             .await;
 
-            match result {
+            let (success, tokens, duration) = match result {
                 Ok(agent_result) => {
                     if agent_result.success {
                         let text = agent_result.text.clone().unwrap_or_default();
-                        agent.complete(
-                            text.clone(),
-                            agent_result.usage.as_ref().map(|u| u.total()).unwrap_or(0),
-                            agent_result.cost_usd,
-                        );
+                        let tokens = agent_result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
+                        agent.complete(text.clone(), tokens, agent_result.cost_usd);
                         previous_result = Some(text.clone());
 
                         // Store result in shared state
@@ -587,16 +714,61 @@ impl TeamExecutor {
                             format!("agent_{}_result", agent.id),
                             serde_json::json!(text),
                         );
+                        (true, tokens, agent_result.duration_ms)
                     } else {
                         agent.fail(agent_result.error.clone().unwrap_or_default());
                         any_failed = true;
                         previous_result = None;
+                        (false, 0, agent_result.duration_ms)
                     }
                 }
                 Err(e) => {
                     agent.fail(e.message.clone());
                     any_failed = true;
                     previous_result = None;
+                    (false, 0, 0)
+                }
+            };
+
+            if let Some(ref tx) = self.event_tx {
+                let _ = tx.send(TeamEvent::AgentCompleted {
+                    team_id: team.id.clone(),
+                    agent_id: agent.id.clone(),
+                    success,
+                    tokens,
+                    duration_ms: duration,
+                });
+                let _ = tx.send(TeamEvent::WaveCompleted {
+                    team_id: team.id.clone(),
+                    wave_index: wave_idx,
+                    duration_ms: wave_start_time.elapsed().as_millis() as u64,
+                });
+            }
+
+            // Checkpoint gate between sequence waves
+            if let Some(ref gate) = self.checkpoint_gate {
+                if gate.should_pause() {
+                    if let Some(ref tx) = self.event_tx {
+                        let intermediate =
+                            serde_json::to_value(&*shared_state.read().await).unwrap_or_default();
+                        let _ = tx.send(TeamEvent::WavePaused {
+                            team_id: team.id.clone(),
+                            wave_index: wave_idx,
+                            intermediate_state: intermediate,
+                            prompt: Some(format!(
+                                "Wave {} completed. Ready for review or state injection.",
+                                wave_idx
+                            )),
+                        });
+                    }
+                    gate.wait_for_resume().await;
+                    let injected = gate.drain_injected_state().await;
+                    if !injected.is_empty() {
+                        let mut lock = shared_state.write().await;
+                        for (k, v) in injected {
+                            lock.set(k, v);
+                        }
+                    }
                 }
             }
         }
@@ -675,6 +847,11 @@ impl TeamExecutor {
             };
         }
 
+        // Get precalculated waves for tracking wave indices and progress
+        let _execution_waves = scheduler.execution_waves().unwrap_or_default();
+        let mut current_wave_idx = 0;
+        let mut wave_start_time = std::time::Instant::now();
+
         // Track running tasks
         let mut join_set = JoinSet::new();
         let mut any_failed = false;
@@ -719,6 +896,18 @@ impl TeamExecutor {
                 &completed_ids.iter().map(|s| s.as_str()).collect(),
                 running_count,
             );
+
+            // If starting ready agents and join_set is empty, emit wave started
+            if join_set.is_empty() && !ready_nodes.is_empty() {
+                if let Some(ref tx) = self.event_tx {
+                    let _ = tx.send(TeamEvent::WaveStarted {
+                        team_id: team.id.clone(),
+                        wave_index: current_wave_idx,
+                        agent_ids: ready_nodes.clone(),
+                    });
+                }
+                wave_start_time = std::time::Instant::now();
+            }
 
             // Start ready agents
             for agent_id in ready_nodes {
@@ -794,18 +983,22 @@ impl TeamExecutor {
                                         // Mark as completed in scheduler
                                         let _ = scheduler.complete_node(&agent_id);
 
-                                        // Update agent status
-                                        if let Some(agent) = team.get_agent_mut(&agent_id) {
-                                            agent.complete(
-                                                result.text.clone().unwrap_or_default(),
-                                                result
+                                        let (tokens, duration) =
+                                            if let Some(agent) = team.get_agent_mut(&agent_id) {
+                                                let tok = result
                                                     .usage
                                                     .as_ref()
                                                     .map(|u| u.total())
-                                                    .unwrap_or(0),
-                                                result.cost_usd,
-                                            );
-                                        }
+                                                    .unwrap_or(0);
+                                                agent.complete(
+                                                    result.text.clone().unwrap_or_default(),
+                                                    tok,
+                                                    result.cost_usd,
+                                                );
+                                                (tok, result.duration_ms)
+                                            } else {
+                                                (0, 0)
+                                            };
 
                                         // Store result in shared state
                                         if let Some(text) = &result.text {
@@ -813,6 +1006,16 @@ impl TeamExecutor {
                                                 format!("agent_{}_result", agent_id),
                                                 serde_json::json!(text),
                                             );
+                                        }
+
+                                        if let Some(ref tx) = self.event_tx {
+                                            let _ = tx.send(TeamEvent::AgentCompleted {
+                                                team_id: team.id.clone(),
+                                                agent_id: agent_id.clone(),
+                                                success: true,
+                                                tokens,
+                                                duration_ms: duration,
+                                            });
                                         }
                                     } else {
                                         // Mark as failed in scheduler
@@ -826,6 +1029,16 @@ impl TeamExecutor {
                                         // Update agent status
                                         if let Some(agent) = team.get_agent_mut(&agent_id) {
                                             agent.fail(result.error.clone().unwrap_or_default());
+                                        }
+
+                                        if let Some(ref tx) = self.event_tx {
+                                            let _ = tx.send(TeamEvent::AgentCompleted {
+                                                team_id: team.id.clone(),
+                                                agent_id: agent_id.clone(),
+                                                success: false,
+                                                tokens: 0,
+                                                duration_ms: result.duration_ms,
+                                            });
                                         }
 
                                         // Update skipped agents in team
@@ -854,6 +1067,16 @@ impl TeamExecutor {
                                         agent.fail(e.message.clone());
                                     }
 
+                                    if let Some(ref tx) = self.event_tx {
+                                        let _ = tx.send(TeamEvent::AgentCompleted {
+                                            team_id: team.id.clone(),
+                                            agent_id: agent_id.clone(),
+                                            success: false,
+                                            tokens: 0,
+                                            duration_ms: 0,
+                                        });
+                                    }
+
                                     // Update skipped agents in team
                                     for team_agent in &mut team.agents {
                                         if let Some(node) = scheduler.get_node(&team_agent.id) {
@@ -871,6 +1094,44 @@ impl TeamExecutor {
                             any_failed = true;
                         }
                     }
+                }
+
+                // If join_set just drained all running tasks for this wave
+                if join_set.is_empty() {
+                    let wave_dur = wave_start_time.elapsed().as_millis() as u64;
+                    if let Some(ref tx) = self.event_tx {
+                        let _ = tx.send(TeamEvent::WaveCompleted {
+                            team_id: team.id.clone(),
+                            wave_index: current_wave_idx,
+                            duration_ms: wave_dur,
+                        });
+                    }
+
+                    // Checkpoint pause
+                    if let Some(ref gate) = self.checkpoint_gate {
+                        if gate.should_pause() && !scheduler.is_complete() {
+                            if let Some(ref tx) = self.event_tx {
+                                let intermediate =
+                                    serde_json::to_value(&*shared_state.read().await)
+                                        .unwrap_or_default();
+                                let _ = tx.send(TeamEvent::WavePaused {
+                                    team_id: team.id.clone(),
+                                    wave_index: current_wave_idx,
+                                    intermediate_state: intermediate,
+                                    prompt: Some(format!("DAG Wave {} completed. Ready for review or state injection.", current_wave_idx)),
+                                });
+                            }
+                            gate.wait_for_resume().await;
+                            let injected = gate.drain_injected_state().await;
+                            if !injected.is_empty() {
+                                let mut lock = shared_state.write().await;
+                                for (k, v) in injected {
+                                    lock.set(k, v);
+                                }
+                            }
+                        }
+                    }
+                    current_wave_idx += 1;
                 }
             }
         }
@@ -1456,5 +1717,151 @@ mod tests {
         // Team is pending, not running, so abort should return false
         let aborted = executor.abort_team(&team_id).await;
         assert!(!aborted);
+    }
+
+    #[tokio::test]
+    async fn test_team_streaming_events_emission() {
+        let (tx, mut rx) = broadcast::channel(128);
+        let executor = make_executor().with_event_sender(tx);
+
+        let mut team = executor
+            .create_team("Streaming Task".to_string(), TeamConfig::default())
+            .await
+            .unwrap();
+        executor
+            .add_parallel_agents(&mut team, 2, "worker")
+            .await
+            .unwrap();
+
+        let team_id = team.id.clone();
+        let exec_handle = tokio::spawn(async move { executor.execute(team).await });
+
+        // Collect emitted events
+        let mut events = Vec::new();
+        while let Ok(event) = rx.recv().await {
+            events.push(event.clone());
+            if matches!(event, TeamEvent::Completed { .. }) {
+                break;
+            }
+        }
+
+        let _ = exec_handle.await.unwrap();
+
+        // Verify events were emitted in proper sequence
+        assert!(!events.is_empty());
+        assert!(
+            matches!(&events[0], TeamEvent::Started { team_id: tid, mode, agent_count, wave_count }
+            if tid == &team_id && mode == "parallel" && *agent_count == 2 && *wave_count == 1)
+        );
+
+        let has_wave_started = events
+            .iter()
+            .any(|e| matches!(e, TeamEvent::WaveStarted { wave_index: 0, .. }));
+        assert!(has_wave_started);
+
+        let has_wave_completed = events
+            .iter()
+            .any(|e| matches!(e, TeamEvent::WaveCompleted { wave_index: 0, .. }));
+        assert!(has_wave_completed);
+
+        let has_team_completed = events
+            .iter()
+            .any(|e| matches!(e, TeamEvent::Completed { team_id: tid, .. } if tid == &team_id));
+        assert!(has_team_completed);
+    }
+
+    #[tokio::test]
+    async fn test_team_checkpoint_pause_and_resume() {
+        let gate = CheckpointGate::new(true); // step_by_step pauses after wave
+        let (tx, mut rx) = broadcast::channel(128);
+        let executor = make_executor()
+            .with_event_sender(tx)
+            .with_checkpoint_gate(gate.clone());
+
+        let mut team = executor
+            .create_team("Checkpoint Task".to_string(), TeamConfig::default())
+            .await
+            .unwrap();
+        executor
+            .add_parallel_agents(&mut team, 1, "worker")
+            .await
+            .unwrap();
+
+        let exec_handle = tokio::spawn(async move { executor.execute(team).await });
+
+        // Wait for wave paused event
+        let mut paused = false;
+        while let Ok(event) = rx.recv().await {
+            if let TeamEvent::WavePaused { wave_index, .. } = event {
+                assert_eq!(wave_index, 0);
+                paused = true;
+                break;
+            }
+        }
+        assert!(paused);
+        assert!(gate.is_paused());
+
+        // Resume execution
+        gate.resume();
+
+        let result = exec_handle.await.unwrap();
+        assert!(!gate.is_paused());
+        // Agents without live API key fail execution hermetically, so team finishes in Failed
+        assert!(matches!(
+            result.team.status,
+            TeamStatus::Completed | TeamStatus::Failed
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_team_checkpoint_state_injection() {
+        let gate = CheckpointGate::new(true);
+        let (tx, mut rx) = broadcast::channel(128);
+        let executor = make_executor()
+            .with_event_sender(tx)
+            .with_checkpoint_gate(gate.clone());
+
+        let mut team = executor
+            .create_team(
+                "Injection Task".to_string(),
+                TeamConfig {
+                    mode: TeamMode::Sequence,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let a1 = SubAgent::new("agent-1", "Step 1");
+        let a2 = SubAgent::new("agent-2", "Step 2");
+        executor.add_agent(&mut team, a1).await.unwrap();
+        executor.add_agent(&mut team, a2).await.unwrap();
+
+        let exec_handle = tokio::spawn(async move { executor.execute(team).await });
+
+        // Wait for wave 0 paused event
+        while let Ok(event) = rx.recv().await {
+            if let TeamEvent::WavePaused { wave_index: 0, .. } = event {
+                break;
+            }
+        }
+
+        // Inject state during wave 0 pause
+        gate.inject_state("injected_key", serde_json::json!("injected_val"))
+            .await;
+        gate.resume();
+
+        // Wait for wave 1 pause or completed
+        while let Ok(event) = rx.recv().await {
+            if matches!(event, TeamEvent::WavePaused { wave_index: 1, .. }) {
+                gate.resume();
+                break;
+            }
+        }
+
+        let result = exec_handle.await.unwrap();
+        assert_eq!(
+            result.team.shared_state.get("injected_key"),
+            Some(&serde_json::json!("injected_val"))
+        );
     }
 }

@@ -300,3 +300,21 @@ export interface TeamSpawnParams {
 export interface TeamParams {
   team_id: string;
 }
+
+export interface TeamSpawnAndRunParams {
+  count?: number;
+  mode: string;
+  task: string;
+  policy?: unknown;
+  step_by_step?: boolean;
+}
+
+export interface TeamResumeParams {
+  team_id: string;
+  injected_state?: Record<string, unknown>;
+}
+
+export interface TeamInjectStateParams {
+  team_id: string;
+  state: Record<string, unknown>;
+}
