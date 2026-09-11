@@ -117,11 +117,19 @@ fn match_intent(input: &str, registry: &[DagRegistryEntry]) -> Vec<MatchResult> 
 }
 
 fn resolve_dag_path(dag_file: &str) -> Result<String, String> {
-    let candidates = vec![
+    let mut candidates = vec![
+        dag_file.to_string(),
         format!("tests/fixtures/{}", dag_file),
         format!("baoclaw-core/tests/fixtures/{}", dag_file),
-        dag_file.to_string(),
     ];
+    if let Ok(baoclaw_home) = std::env::var("BAOCLAW_HOME") {
+        candidates.push(format!("{}/fixtures/{}", baoclaw_home, dag_file));
+        candidates.push(format!("{}/templates/{}", baoclaw_home, dag_file));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(format!("{}/.baoclaw/fixtures/{}", home, dag_file));
+        candidates.push(format!("{}/.baoclaw/templates/{}", home, dag_file));
+    }
     for p in &candidates {
         if Path::new(p).exists() {
             return Ok(p.clone());

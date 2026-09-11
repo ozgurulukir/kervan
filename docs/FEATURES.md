@@ -276,6 +276,7 @@ loop — each carries an inline status note and a tracking issue.
 | `/git`                    | Git status (branch, changes)                    |
 | `/task`                   | Background tasks: run, list, status, stop       |
 | `/tasks`                  | Full alias of `/task`                           |
+| `/team`, `/teams`         | Multi-agent team orchestration: list, run, etc. |
 | `/spec`                   | Spec workflow: list, new, show, status, run     |
 | `/search`                 | Search conversation history: /search <query>    |
 | `/export [p]`             | Export transcript to Markdown                   |
@@ -303,6 +304,7 @@ The following CLI commands are also available in Telegram:
 | `/compact`                    | Compress context                            |
 | `/memory`                     | Manage memories                             |
 | `/cron`                       | Manage scheduled tasks                      |
+| `/team`                       | Multi-agent team workflow orchestration     |
 | `/projects`                   | Project management: list, switch, new, desc |
 | `/task`                       | Manage background tasks                     |
 | `/diff` `/commit` `/git`      | Git operations                              |
@@ -323,40 +325,56 @@ Upload documents and images directly in Telegram chat — the bot extracts text 
 ### Cron Examples
 
 ```
-/cron add "Daily git summary" "daily 09:00" Summarize yesterday's git commits
-/cron add "Dep check" "weekly mon 10:00" Check for dependency security updates
-/cron add "Evolution review" "every 2h" Review pending skill candidates and improve
-/cron list
-/cron toggle abc123
-/cron remove abc123
+0 9 * * 1-5  "Review PRs and summarize top issues"
+0 0 * * *    "Run security scan and report vulnerabilities"
+*/30 * * * * "Check server health"
 ```
 
-Results are pushed to all connected clients (CLI shows ⏰ notification, Telegram receives a message).
-
-### Self-Evolution: How It Works
+### Self-Evolution Loop
 
 ```
- Use BaoClaw ──→ Trajectories recorded
-                        │
-                        ▼
-              Complex task succeeds?
-                   │          │
-                  Yes         No
-                   │          │
-                   ▼          ▼
-           Extract skill    (skip)
-           candidate
-                   │
-                   ▼
-          Every 15 tasks ──→ Self-evaluation nudge
-                   │
-                   ▼
-          Agent creates/improves skills
-                   │
-                   ▼
-          Skills loaded in next session
-                   │
-                   ▼
+                     ┌──────────────────┐
+                     │   Daily Usage    │
+                     └────────┬─────────┘
+                              │
+                              ▼
+                     ┌──────────────────┐
+                     │  Auto Evaluation │
+                     └────────┬─────────┘
+                              │
+               ┌──────────────┴──────────────┐
+               ▼                             ▼
+       Lower performance             High performance
+               │                             │
+               ▼                             ▼
+    Suggest tool/prompt fix          Save as good example
+               │                             │
+               ▼                             ▼
+          Human review                Training dataset
+               │                             │
+               ▼                             ▼
+          Apply change                 Model fine-tune
+```
+
+The self-evolution engine continuously observes session trajectories:
+
+1. **Auto Evaluation**: Each completed task is scored on duration, token efficiency, tool call accuracy, and error rate.
+2. **Failure Analysis**: When a task fails or requires >5 tool calls, the engine identifies root causes (tool failure, ambiguous prompt, model limitation).
+3. **Targeted Evolution**: Suggests concrete improvements — either creating a new tool via the Evolve tool, refining an existing tool, or updating model instructions.
+4. **Dataset Export**: Collects high-quality trajectories and exports them in standard DPO / SFT formats for fine-tuning smaller models.
+
+#### Evolutionary Pipeline
+
+```
+Collect trajectories ──→ Filter & score ──→ Identify failure patterns
+                                                  │
+                                                  ▼
+                                       Evolve tool/skill/prompt
+                                                  │
+                                                  ▼
+                                            A/B benchmark
+                                                  │
+                                                  ▼
           Better performance ──→ Loop continues
                    │
                    ▼
@@ -379,6 +397,7 @@ Each trajectory contains: prompt, tool actions, outcome, user rating (good/bad/n
 
 ## See also
 
+- [Multi-agent teams](TEAMS.md)
 - [Usage guide](USAGE.md)
 - [Configuration reference](CONFIGURATION.md)
 - [Engine internals](INTERNALS.md)
