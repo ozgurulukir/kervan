@@ -57,9 +57,10 @@ echo "✓ Rust binary → $INSTALL_DIR/bin/"
 
 # 5. Copy each gateway source
 copy_gateway() {
-  local name="$1"
-  local src="$SCRIPT_DIR/$name"
-  local dst="$INSTALL_DIR/$name"
+  local src_rel="$1"
+  local dst_name="${2:-$1}"
+  local src="$SCRIPT_DIR/$src_rel"
+  local dst="$INSTALL_DIR/$dst_name"
   [ ! -d "$src" ] && return 0
   mkdir -p "$dst"
 
@@ -102,10 +103,10 @@ copy_gateway() {
   echo "✓ $name → $dst"
 }
 copy_gateway ts-ipc
-copy_gateway baoclaw-telegram
-copy_gateway baoclaw-web
-copy_gateway baoclaw-feishu
-copy_gateway baoclaw-whatsapp
+copy_gateway gateways/telegram baoclaw-telegram
+copy_gateway gateways/web baoclaw-web
+copy_gateway gateways/feishu baoclaw-feishu
+copy_gateway gateways/whatsapp baoclaw-whatsapp
 
 # 6. Turn the destination into a mini workspace root and install its
 # dependencies. cp -RP preserves the relative workspace symlinks inside

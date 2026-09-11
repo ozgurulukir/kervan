@@ -8,10 +8,10 @@ export default {
     const lintCmds = filenames.map((f) => `eslint --fix ${f}`);
 
     const packages = [
-      "baoclaw-web",
-      "baoclaw-feishu",
-      "baoclaw-whatsapp",
-      "baoclaw-telegram",
+      "gateways/web",
+      "gateways/feishu",
+      "gateways/whatsapp",
+      "gateways/telegram",
       "ts-ipc",
     ];
     const typecheckCmds = [];

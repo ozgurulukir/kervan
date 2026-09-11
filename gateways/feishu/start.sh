@@ -76,11 +76,12 @@ if ! command -v lark-cli >/dev/null 2>&1; then
   exit 1
 fi
 
-# Check daemon
-if ! ls /tmp/baoclaw-sockets/*.json 2>/dev/null | head -1 | grep -q .; then
+# Check daemon socket
+RUNTIME_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/baoclaw.sock"
+if [ ! -S "$RUNTIME_SOCKET" ] && [ ! -S "/tmp/baoclaw-sockets/baoclaw.sock" ] && [ ! -S "/tmp/baoclaw.sock" ]; then
   echo "[feishu] ❌ No BaoClaw daemon found"
-  echo "[feishu]    Start one with: baoclaw daemon &"
-  echo "[feishu]    Or: cd ~/BaoClaw/baoclaw-core && cargo run -- daemon &"
+  echo "[feishu]    Start one with: baoclaw"
+  echo "[feishu]    Or: cd baoclaw-core && cargo run -- --daemon"
   exit 1
 fi
 

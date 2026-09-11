@@ -4,8 +4,8 @@ Guidance for coding agents working in this repository.
 
 BaoClaw is a personal-fork coding-agent monorepo: a Rust daemon
 (`baoclaw-core`) plus TypeScript surfaces sharing one npm workspace root
-(`ts-ipc` = CLI/TUI + shared IPC library; `baoclaw-telegram`,
-`baoclaw-feishu`, `baoclaw-whatsapp`, `baoclaw-web` gateways). Forked from
+(`ts-ipc` = CLI/TUI + shared IPC library; `gateways/telegram`,
+`gateways/feishu`, `gateways/whatsapp`, `gateways/web` gateways). Forked from
 [baohx/BaoClaw](https://github.com/baohx/BaoClaw) (MIT — see root `LICENSE`
 and `ATTRIBUTION.md`).
 

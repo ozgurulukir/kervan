@@ -32,7 +32,17 @@ if (nativeAesWorks() && process.env.BAOCLAW_FORCE_PATCH !== "1") {
 // (baileys, libsignal) are hoisted to the workspace root, so we must run
 // with cwd = workspace root and a patch dir relative to that root.
 // Set BAOCLAW_FORCE_PATCH=1 to exercise this path on healthy hardware.
-const workspaceRoot = path.resolve(__dirname, "..", "..");
+let workspaceRoot = path.resolve(__dirname, "..");
+while (workspaceRoot !== path.dirname(workspaceRoot)) {
+  const rootPkg = path.join(workspaceRoot, "package.json");
+  if (fs.existsSync(rootPkg)) {
+    try {
+      const p = JSON.parse(fs.readFileSync(rootPkg, "utf8"));
+      if (p.workspaces) break;
+    } catch {}
+  }
+  workspaceRoot = path.dirname(workspaceRoot);
+}
 const pkgDir = path.resolve(__dirname, "..");
 const patchDir = path.join(path.relative(workspaceRoot, pkgDir), "patches");
 
