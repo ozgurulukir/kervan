@@ -59,6 +59,7 @@ if [ -f "$SCRIPT_DIR/baoclaw-core/target/release/bao-team" ]; then
   rm -f "$INSTALL_DIR/bin/bao-team"
   cp "$SCRIPT_DIR/baoclaw-core/target/release/bao-team" "$INSTALL_DIR/bin/bao-team"
   chmod +x "$INSTALL_DIR/bin/bao-team"
+  rm -f "$BIN_DIR/bao-team"
   ln -sf "$INSTALL_DIR/bin/bao-team" "$BIN_DIR/bao-team"
   echo "✓ Rust binary bao-team → $INSTALL_DIR/bin/ & $BIN_DIR/bao-team"
 fi
