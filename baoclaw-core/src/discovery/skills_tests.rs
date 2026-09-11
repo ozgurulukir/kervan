@@ -35,4 +35,32 @@ mod tests {
         let sk = s.unwrap();
         assert_eq!(sk.source, "project");
     }
+
+    #[tokio::test]
+    async fn test_discover_skills_directory_format() {
+        let dir = tempdir().unwrap();
+        let skill_dir = dir
+            .path()
+            .join(".baoclaw")
+            .join("skills")
+            .join("team-orchestration");
+        fs::create_dir_all(&skill_dir).await.unwrap();
+
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: team-orchestration\ndescription: Multi-agent DAG orchestration\n---\n# Guide",
+        )
+        .await
+        .unwrap();
+
+        let skills = discover_skills(dir.path()).await;
+        let s = skills.iter().find(|s| s.name == "team-orchestration");
+        assert!(s.is_some());
+        let sk = s.unwrap();
+        assert_eq!(sk.source, "project");
+        assert_eq!(
+            sk.description.as_deref(),
+            Some("Multi-agent DAG orchestration")
+        );
+    }
 }
