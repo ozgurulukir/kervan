@@ -461,7 +461,6 @@ pub(super) async fn build_engine_registry(
     (registry, granted_search_dirs, granted_write_dirs)
 }
 
-/// Load skill prompt and the user profile; combine them into the
 /// Team orchestration and sub-agent delegation decision rubric for the system prompt.
 pub(super) fn build_team_guidance_prompt() -> String {
     "# Autonomous Teams & Sub-Agent Orchestration\n\n\
@@ -485,6 +484,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
         .to_string()
 }
 
+/// Load skill prompt and the user profile; combine them into the
 /// append_system_prompt fragment. Long-term memory is deliberately NOT part
 /// of this frozen string — the engine rebuilds the memory fragment per query
 /// (QueryEngineConfig.memory_store) so mid-session MemoryTool writes reach
