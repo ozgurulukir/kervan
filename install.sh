@@ -64,13 +64,13 @@ if [ -f "$SCRIPT_DIR/baoclaw-core/target/release/bao-team" ]; then
   echo "✓ Rust binary bao-team → $INSTALL_DIR/bin/ & $BIN_DIR/bao-team"
 fi
 
-# 5. Copy each gateway source
-copy_gateway() {
-  local src_rel="$1"
-  local dst_name="${2:-$1}"
-  local src="$SCRIPT_DIR/$src_rel"
-  local dst="$INSTALL_DIR/$dst_name"
+# 5. Copy workspace packages (ts-ipc and gateways)
+copy_workspace_pkg() {
+  local rel="$1"
+  local src="$SCRIPT_DIR/$rel"
+  local dst="$INSTALL_DIR/$rel"
   [ ! -d "$src" ] && return 0
+  [ -L "$dst" ] && rm -f "$dst"
   mkdir -p "$dst"
 
   # Copy all TS/TSX sources while preserving subdirectories (cli, gateway,
@@ -79,9 +79,9 @@ copy_gateway() {
     cd "$src"
     find . -type f \( -name "*.ts" -o -name "*.tsx" -o -name "*.d.ts" \) \
       ! -name "*.test.ts" ! -name "*.test.tsx" \
-      ! -path "*/node_modules/*" ! -path "*/dist/*" | while IFS= read -r rel; do
-        mkdir -p "$dst/$(dirname "$rel")"
-        cp "$rel" "$dst/$rel"
+      ! -path "*/node_modules/*" ! -path "*/dist/*" | while IFS= read -r f; do
+        mkdir -p "$dst/$(dirname "$f")"
+        cp "$f" "$dst/$f"
       done
   )
   # public static assets (web)
@@ -100,29 +100,32 @@ copy_gateway() {
     mkdir -p "$dst/dist" && cp -r "$src/dist/." "$dst/dist/"
   fi
   # package metadata
-  cp "$src/package.json" "$dst/" 2>/dev/null
-  cp "$src/tsconfig.json" "$dst/" 2>/dev/null
+  cp "$src/package.json" "$dst/" 2>/dev/null || true
+  cp "$src/tsconfig.json" "$dst/" 2>/dev/null || true
 
   # Dependencies are NOT installed per package: the destination is a mini
   # workspace root and shares one hoisted node_modules (installed below).
-  # Remove stale per-package node_modules from pre-workspaces installs so
-  # old copies can never shadow the hoisted tree.
   rm -rf "$dst/node_modules"
 
-  echo "✓ $dst_name → $dst"
+  echo "✓ $rel → $dst"
 }
-copy_gateway ts-ipc
-copy_gateway gateways/telegram baoclaw-telegram
-copy_gateway gateways/web baoclaw-web
-copy_gateway gateways/feishu baoclaw-feishu
-copy_gateway gateways/whatsapp baoclaw-whatsapp
+
+# Clean up legacy flat baoclaw-* directories or symlinks from earlier installs
+rm -rf "$INSTALL_DIR/baoclaw-telegram" "$INSTALL_DIR/baoclaw-web" "$INSTALL_DIR/baoclaw-feishu" "$INSTALL_DIR/baoclaw-whatsapp"
+if [ -d "$INSTALL_DIR/gateways" ]; then
+  find "$INSTALL_DIR/gateways" -maxdepth 1 -type l -exec rm -f {} +
+fi
+
+copy_workspace_pkg "ts-ipc"
+copy_workspace_pkg "gateways/telegram"
+copy_workspace_pkg "gateways/web"
+copy_workspace_pkg "gateways/feishu"
+copy_workspace_pkg "gateways/whatsapp"
 
 # 6. Turn the destination into a mini workspace root and install its
-# dependencies. cp -RP preserves the relative workspace symlinks inside
-# node_modules (node_modules/baoclaw-ipc -> ../ts-ipc), which resolve
-# correctly against the copied sibling package dirs.
-# Refresh destination deps when missing, forced, or when the lockfile moved
-# (compared BEFORE the new lockfile is copied over it).
+# dependencies. cp -RP preserves relative workspace symlinks inside
+# node_modules (node_modules/baoclaw-web -> ../gateways/web, etc.), which
+# resolve directly against the matching layout in INSTALL_DIR.
 DEST_DEPS_STALE=0
 if [ ! -d "$INSTALL_DIR/node_modules" ]; then
   DEST_DEPS_STALE=1
@@ -140,28 +143,19 @@ if [ "$DEST_DEPS_STALE" -eq 1 ]; then
     || (cd "$INSTALL_DIR" && npm ci --include=dev --prefer-offline --no-audit --no-fund --silent)
 fi
 
-# Ensure workspace package symlinks resolve regardless of gateways/ or baoclaw-* layout.
-# In the source repo gateways live in gateways/*; in INSTALL_DIR they are installed
-# as baoclaw-* directories. Both layouts are wired here so inter-package imports
-# (e.g. baoclaw-telegram importing baoclaw-web/export) resolve deterministically.
-mkdir -p "$INSTALL_DIR/gateways"
-ln -sfn "../baoclaw-telegram" "$INSTALL_DIR/gateways/telegram"
-ln -sfn "../baoclaw-web" "$INSTALL_DIR/gateways/web"
-ln -sfn "../baoclaw-feishu" "$INSTALL_DIR/gateways/feishu"
-ln -sfn "../baoclaw-whatsapp" "$INSTALL_DIR/gateways/whatsapp"
-
+# Ensure node_modules workspace symlinks point to relative sibling paths
 if [ -d "$INSTALL_DIR/node_modules" ]; then
   ln -sfn "../ts-ipc" "$INSTALL_DIR/node_modules/baoclaw-ipc"
-  ln -sfn "../baoclaw-telegram" "$INSTALL_DIR/node_modules/baoclaw-telegram"
-  ln -sfn "../baoclaw-web" "$INSTALL_DIR/node_modules/baoclaw-web"
-  ln -sfn "../baoclaw-feishu" "$INSTALL_DIR/node_modules/baoclaw-feishu"
-  ln -sfn "../baoclaw-whatsapp" "$INSTALL_DIR/node_modules/baoclaw-whatsapp"
+  ln -sfn "../gateways/telegram" "$INSTALL_DIR/node_modules/baoclaw-telegram"
+  ln -sfn "../gateways/web" "$INSTALL_DIR/node_modules/baoclaw-web"
+  ln -sfn "../gateways/feishu" "$INSTALL_DIR/node_modules/baoclaw-feishu"
+  ln -sfn "../gateways/whatsapp" "$INSTALL_DIR/node_modules/baoclaw-whatsapp"
 fi
 
 # Lifecycle scripts did not run during the copy — probe the destination's
 # native AES and apply the Baileys/libsignal patches there if needed.
-if [ -d "$INSTALL_DIR/baoclaw-whatsapp" ]; then
-  (cd "$INSTALL_DIR" && node baoclaw-whatsapp/scripts/apply-crypto-patch.cjs) \
+if [ -d "$INSTALL_DIR/gateways/whatsapp" ]; then
+  (cd "$INSTALL_DIR" && node gateways/whatsapp/scripts/apply-crypto-patch.cjs) \
     || echo "⚠️  crypto patch probe failed in $INSTALL_DIR — WhatsApp gateway may hit broken AES"
 fi
 
@@ -209,11 +203,11 @@ chmod +x "$BIN_DIR/baoclaw"
 echo "✓ baoclaw → $BIN_DIR/baoclaw"
 
 # Other gateway launchers
-make_launcher "baoclaw-tui"       "ts-ipc/tui/index.tsx"           "Rich terminal UI (ink)"
-make_launcher "baoclaw-web"       "baoclaw-web/src/server.ts"      "Web browser chat"
-make_launcher "baoclaw-telegram"  "baoclaw-telegram/src/gateway.ts" "Telegram bot gateway"
-make_launcher "baoclaw-feishu"    "baoclaw-feishu/src/gateway.ts"  "Feishu bot gateway"
-make_launcher "baoclaw-whatsapp"  "baoclaw-whatsapp/src/gateway.ts" "WhatsApp gateway"
+make_launcher "baoclaw-tui"       "ts-ipc/tui/index.tsx"             "Rich terminal UI (ink)"
+make_launcher "baoclaw-web"       "gateways/web/src/server.ts"       "Web browser chat"
+make_launcher "baoclaw-telegram"  "gateways/telegram/src/gateway.ts" "Telegram bot gateway"
+make_launcher "baoclaw-feishu"    "gateways/feishu/src/gateway.ts"   "Feishu bot gateway"
+make_launcher "baoclaw-whatsapp"  "gateways/whatsapp/src/gateway.ts" "WhatsApp gateway"
 
 # 9. Docs
 mkdir -p "$INSTALL_DIR/docs"
