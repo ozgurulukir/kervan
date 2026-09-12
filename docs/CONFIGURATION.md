@@ -210,6 +210,7 @@ This is a Python web app using FastAPI + SQLAlchemy.
 
 ## See also
 
+- [Multi-agent teams](TEAMS.md)
 - [Usage guide](USAGE.md)
 - [Permission system](PERMISSIONS.md)
 - [Features & command reference](FEATURES.md)

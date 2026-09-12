@@ -564,6 +564,7 @@ Non-CLI channels answer Ask prompts in-channel, all via the
 
 ## See also
 
+- [Multi-agent teams](TEAMS.md)
 - [Configuration reference](CONFIGURATION.md)
 - [Engine internals](INTERNALS.md)
 - [Usage guide](USAGE.md)

@@ -422,6 +422,7 @@ rm ~/.local/bin/baoclaw*
 
 ## See also
 
+- [Multi-agent teams](TEAMS.md)
 - [Configuration reference](CONFIGURATION.md)
 - [Features & command reference](FEATURES.md)
 - [Permission system](PERMISSIONS.md)

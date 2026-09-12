@@ -109,7 +109,7 @@ copy_gateway() {
   # old copies can never shadow the hoisted tree.
   rm -rf "$dst/node_modules"
 
-  echo "✓ $name → $dst"
+  echo "✓ $dst_name → $dst"
 }
 copy_gateway ts-ipc
 copy_gateway gateways/telegram baoclaw-telegram
@@ -224,7 +224,7 @@ echo "════════════════════════�
 echo "  Installation complete!"
 echo ""
 echo "  Quick start:"
-echo "    baoclaw              # terminal chat (auto-starts daemon)"
+echo "    baoclaw              # terminal chat & fleet manager (/project, /team)"
 echo "    bao-team             # multi-agent team workbench & live cockpit"
 echo "    baoclaw-tui          # rich terminal UI"
 echo "    baoclaw-web          # browser chat (http://localhost:8080)"
