@@ -8,6 +8,7 @@ export type { DaemonInfo, DaemonConnectorOptions } from "./daemon.js";
 export {
   DaemonConnector,
   buildDaemonInitParams,
+  discoverDaemons,
   discoverLegacyDaemons,
   selectNewestDaemon,
   getSocketDir,

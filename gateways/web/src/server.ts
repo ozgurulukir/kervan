@@ -13,7 +13,7 @@ import {
   IpcClient,
   attachControlChannel,
   type DaemonInfo,
-  discoverLegacyDaemons,
+  discoverDaemons as discoverDaemonsFromIpc,
   resolveFixedSocket,
   selectNewestDaemon,
 } from "baoclaw-ipc";
@@ -86,7 +86,7 @@ function discoverDaemons(): DaemonInfo[] {
       ];
     }
   }
-  return discoverLegacyDaemons();
+  return discoverDaemonsFromIpc();
 }
 
 // ═══════════════════════════════════════════════════════════════
