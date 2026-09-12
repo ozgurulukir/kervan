@@ -120,7 +120,7 @@ export class DaemonConnector {
   }
 
   constructor(options: DaemonConnectorOptions = {}) {
-    this.sessionTag = options.sessionTag ?? "default";
+    this.sessionTag = options.sessionTag ?? "home";
   }
 
   /**

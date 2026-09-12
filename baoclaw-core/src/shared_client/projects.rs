@@ -40,8 +40,72 @@ pub(super) async fn scm_projects_switch(
     id: RequestId,
     id_prefix: String,
 ) {
+    if id_prefix == "home" {
+        let abs_cwd = crate::startup::home_directory();
+        match switch_shared_client(
+            shared,
+            writer,
+            session,
+            client_id,
+            broadcast_handle,
+            session_id,
+            work_cwd,
+            abs_cwd.clone(),
+        )
+        .await
+        {
+            Ok(message_count) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "project": {
+                                "id": "home",
+                                "name": "Home HQ",
+                                "cwd": abs_cwd.to_string_lossy(),
+                                "description": "Global Command HQ",
+                            },
+                            "message_count": message_count,
+                            "session_id": session_id,
+                        }),
+                    )
+                    .await;
+            }
+            Err(error) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard.send_error(Some(id), -32003, error).await;
+            }
+        }
+        return;
+    }
+
     let mut conn_guard = writer.lock().await;
-    match shared.project_registry.find_by_prefix(&id_prefix).await {
+    let project_res = match shared.project_registry.find_by_prefix(&id_prefix).await {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            let prefix_hash = id_prefix
+                .split_once('-')
+                .map(|(h, _)| h)
+                .unwrap_or(&id_prefix);
+            let projects = shared.project_registry.list().await;
+            let matches: Vec<_> = projects
+                .into_iter()
+                .filter(|p| {
+                    p.cwd == id_prefix || {
+                        let h = cwd_hash(&p.cwd);
+                        h.starts_with(prefix_hash) || prefix_hash.starts_with(&h)
+                    }
+                })
+                .collect();
+            if matches.len() == 1 {
+                Ok(matches.into_iter().next().unwrap())
+            } else {
+                Err(e)
+            }
+        }
+    };
+    match project_res {
         Ok(project) => {
             let abs_cwd = std::path::PathBuf::from(&project.cwd);
             if !abs_cwd.is_dir() {
