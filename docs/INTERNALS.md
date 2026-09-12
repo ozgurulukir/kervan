@@ -565,6 +565,18 @@ truncates the JSONL transcript and writes a fresh snapshot, while
 long-term memory files (`{id}.memory.md`, the shared memory store) stay
 intact.
 
+### 7. ⚡ Tool Execution Pipeline & Resolution Performance
+
+The tool execution engine (`baoclaw-core/src/tools/executor.rs`) routes and runs tool invocations across turns:
+
+| Mechanism                  | Implementation                                                          | Benefit                                                                                    |
+| :------------------------- | :---------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
+| **Bounded Concurrency**    | Semaphore-gated `execute_tools` (`crate::config::max_parallel_tools()`) | Runs read-only / concurrency-safe tools in parallel without overwhelming daemon resources. |
+| **Sequential Gating**      | Mutating tools execute strictly sequentially after parallel batches     | Eliminates filesystem race conditions between writes and edits.                            |
+| **Zero-Alloc Tool Lookup** | `find_tool` using `eq_ignore_ascii_case`                                | Eliminates heap allocations and string lowercasing on tool dispatch.                       |
+| **Batch Resolution Index** | `ToolMap` hash index for multiple requests (`requests.len() > 1`)       | Replaces $O(N \times M)$ linear scans with $O(1)$ hash map lookups.                        |
+| **Search Boundary Cache**  | Fast-path empty checks and slice comparisons in `dir_granted`           | Minimizes lock holding time on `GrantedSearchDirs` during parallel tool execution.         |
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)
