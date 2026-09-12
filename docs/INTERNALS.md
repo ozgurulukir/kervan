@@ -581,7 +581,7 @@ The tool execution engine (`baoclaw-core/src/tools/executor.rs`) routes and runs
 
 To maintain strict permission isolation without preventing autonomous teams from producing deliverables, `TeamExecutor` implements orchestrator-mediated artifact persistence:
 
-````
+```
 [Agent Completes Turn]
          │
          ▼
@@ -589,21 +589,21 @@ To maintain strict permission isolation without preventing autonomous teams from
          │ Yes
          ▼
 [extract_artifact_content]
-  ├─ Matches target extension (*.html, *.md, *.json, etc.)
-  ├─ Strips markdown fences (```html ... ```)
+  ├─ Matches target extension with language aliases (md/markdown, html/htm, py, rs, etc.)
+  ├─ Tracks fence depth to preserve nested code blocks inside markdown
   └─ Extracts raw HTML/JSON blocks if present
          │
          ▼
 [Path Traversal Validation]
-  ├─ Normalized path: cwd.join(output_file)
-  └─ Gate: normalized.starts_with(cwd) (rejects ../ escapes)
+  ├─ resolve_and_validate_path (normalizes and checks cwd boundaries)
+  └─ Gate: rejects ../ escapes, absolute outside paths, and symlink escapes
          │ Valid
          ▼
 [tokio::fs::write] ──► Disk Persistence inside team.cwd
          │
          ▼
 [TeamEvent::ArtifactSaved] ──► IPC Broadcast to Cockpit & Gateways
-````
+```
 
 This guarantees that headless sub-agents never require broad mutating permissions or filesystem write privileges to emit clean reports, documentation, or code deliverables.
 

@@ -163,23 +163,12 @@ pub fn resolve_daemon_socket() -> Option<PathBuf> {
     {
         if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
             if !xdg.is_empty() {
-                let p = PathBuf::from(xdg).join("baoclaw.sock");
-                if p.exists() {
-                    return Some(p);
-                }
+                return Some(PathBuf::from(xdg).join("baoclaw.sock"));
             }
         }
         let legacy = std::env::temp_dir()
             .join("baoclaw-sockets")
             .join("baoclaw.sock");
-        if legacy.exists() {
-            return Some(legacy);
-        }
-        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
-            if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("baoclaw.sock"));
-            }
-        }
         Some(legacy)
     }
     #[cfg(not(target_os = "linux"))]

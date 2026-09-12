@@ -1300,7 +1300,7 @@ impl TeamExecutor {
     }
 
     /// Extract artifact content from the agent's textual response.
-    /// If target_file has a specific extension (.html, .json, etc.) and the text contains
+    /// If target_file has a specific extension (.html, .md, .json, etc.) and the text contains
     /// a matching fenced code block, extracts the code. If HTML tags are present, extracts
     /// the full HTML document. Otherwise returns the trimmed text.
     pub fn extract_artifact_content(text: &str, target_file: &Path) -> String {
@@ -1311,19 +1311,27 @@ impl TeamExecutor {
             .to_lowercase();
 
         let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
 
-        // 1. Try language-specific fenced block: ```<ext>\n...\n```
+        // 1. Try language-specific fenced block with alias matching
         if !ext.is_empty() {
-            let marker = format!("```{}", ext);
-            if let Some(start_idx) = trimmed.find(&marker) {
-                let after_marker = &trimmed[start_idx + marker.len()..];
-                let code_start = after_marker
-                    .strip_prefix("\r\n")
-                    .or_else(|| after_marker.strip_prefix('\n'))
-                    .unwrap_or(after_marker);
-                if let Some(end_idx) = code_start.find("```") {
-                    return code_start[..end_idx].trim().to_string();
-                }
+            let candidate_tags: &[&str] = match ext.as_str() {
+                "md" | "markdown" => &["markdown", "md"],
+                "html" | "htm" => &["html", "htm"],
+                "js" | "javascript" => &["javascript", "js"],
+                "ts" | "typescript" => &["typescript", "ts"],
+                "py" | "python" => &["python", "py"],
+                "rs" | "rust" => &["rust", "rs"],
+                "sh" | "bash" => &["bash", "sh", "shell"],
+                "yml" | "yaml" => &["yaml", "yml"],
+                "json" | "jsonl" => &["json", "jsonl"],
+                _ => &[ext.as_str()],
+            };
+
+            if let Some(content) = Self::extract_fenced_block(trimmed, candidate_tags) {
+                return content;
             }
         }
 
@@ -1352,6 +1360,67 @@ impl TeamExecutor {
         trimmed.to_string()
     }
 
+    /// Helper to extract content from a fenced code block matching candidate language tags.
+    /// Handles nested code blocks within markdown cleanly by tracking fence depth.
+    fn extract_fenced_block(text: &str, candidate_tags: &[&str]) -> Option<String> {
+        let mut in_block = false;
+        let mut min_backticks = 3;
+        let mut inner_depth = 0usize;
+        let mut collected = Vec::new();
+
+        for line in text.lines() {
+            let trimmed_line = line.trim();
+            if !in_block {
+                let backtick_count = trimmed_line.chars().take_while(|&c| c == '`').count();
+                if backtick_count >= 3 {
+                    let info_str = trimmed_line[backtick_count..].trim();
+                    let first_word = info_str
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if candidate_tags
+                        .iter()
+                        .any(|&tag| tag.eq_ignore_ascii_case(&first_word))
+                    {
+                        in_block = true;
+                        min_backticks = backtick_count;
+                        inner_depth = 0;
+                        collected.clear();
+                    }
+                }
+            } else {
+                let backtick_count = trimmed_line.chars().take_while(|&c| c == '`').count();
+                if backtick_count >= 3 {
+                    let rest = trimmed_line[backtick_count..].trim();
+                    if rest.is_empty() {
+                        // Potential closing fence
+                        if backtick_count >= min_backticks && inner_depth == 0 {
+                            return Some(collected.join("\n").trim().to_string());
+                        } else if inner_depth > 0 {
+                            inner_depth -= 1;
+                            collected.push(line);
+                        } else {
+                            collected.push(line);
+                        }
+                    } else {
+                        // Opening of nested code block (e.g. ```bash inside ```markdown)
+                        inner_depth += 1;
+                        collected.push(line);
+                    }
+                } else {
+                    collected.push(line);
+                }
+            }
+        }
+
+        if in_block && !collected.is_empty() {
+            Some(collected.join("\n").trim().to_string())
+        } else {
+            None
+        }
+    }
+
     /// Automatically persist an agent's deliverable to disk if output_file (or metadata) is specified.
     pub async fn maybe_persist_agent_artifact(
         cwd: &Path,
@@ -1371,17 +1440,21 @@ impl TeamExecutor {
             _ => return,
         };
 
-        let target_path = cwd.join(&output_rel);
-        let normalized = crate::tools::builtins::path_utils::normalize_path(&target_path);
-
-        // Security check: ensure target_path is strictly within cwd
-        if !normalized.starts_with(cwd) {
-            eprintln!(
-                "[team] Security: rejected out-of-cwd artifact target '{:?}' for agent '{}'",
-                output_rel, agent.id
-            );
-            return;
-        }
+        // Security check: validate path and ensure it stays strictly within cwd
+        let normalized = match crate::tools::builtins::path_utils::resolve_and_validate_path(
+            &output_rel,
+            cwd,
+            &[],
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "[team] Security: rejected invalid or out-of-cwd artifact target '{:?}' for agent '{}': {}",
+                    output_rel, agent.id, e
+                );
+                return;
+            }
+        };
 
         let content = Self::extract_artifact_content(text, &normalized);
         if content.is_empty() {
@@ -2396,6 +2469,25 @@ mod tests {
         let target = Path::new("report.md");
         let content = TeamExecutor::extract_artifact_content(text, target);
         assert_eq!(content, "# Audit Summary\n\nAll clear.");
+    }
+
+    #[test]
+    fn test_extract_artifact_content_markdown_alias_and_nested_code() {
+        let text = "Here is the deliverable report:\n```markdown\n# Audit Report\n\n```bash\ncargo test\n```\n\nAll tests passed.\n```\nHope that helps!";
+        let target = Path::new("report.md");
+        let content = TeamExecutor::extract_artifact_content(text, target);
+        assert_eq!(
+            content,
+            "# Audit Report\n\n```bash\ncargo test\n```\n\nAll tests passed."
+        );
+    }
+
+    #[test]
+    fn test_extract_artifact_content_code_alias() {
+        let text = "Implementation:\n```rust\npub fn calculate() -> u64 {\n    42\n}\n```\nDone.";
+        let target = Path::new("src/calc.rs");
+        let content = TeamExecutor::extract_artifact_content(text, target);
+        assert_eq!(content, "pub fn calculate() -> u64 {\n    42\n}");
     }
 
     #[tokio::test]
