@@ -139,6 +139,25 @@ if [ "$DEST_DEPS_STALE" -eq 1 ]; then
   cp -RP "$SCRIPT_DIR/node_modules" "$INSTALL_DIR/node_modules" 2>/dev/null \
     || (cd "$INSTALL_DIR" && npm ci --include=dev --prefer-offline --no-audit --no-fund --silent)
 fi
+
+# Ensure workspace package symlinks resolve regardless of gateways/ or baoclaw-* layout.
+# In the source repo gateways live in gateways/*; in INSTALL_DIR they are installed
+# as baoclaw-* directories. Both layouts are wired here so inter-package imports
+# (e.g. baoclaw-telegram importing baoclaw-web/export) resolve deterministically.
+mkdir -p "$INSTALL_DIR/gateways"
+ln -sfn "../baoclaw-telegram" "$INSTALL_DIR/gateways/telegram"
+ln -sfn "../baoclaw-web" "$INSTALL_DIR/gateways/web"
+ln -sfn "../baoclaw-feishu" "$INSTALL_DIR/gateways/feishu"
+ln -sfn "../baoclaw-whatsapp" "$INSTALL_DIR/gateways/whatsapp"
+
+if [ -d "$INSTALL_DIR/node_modules" ]; then
+  ln -sfn "../ts-ipc" "$INSTALL_DIR/node_modules/baoclaw-ipc"
+  ln -sfn "../baoclaw-telegram" "$INSTALL_DIR/node_modules/baoclaw-telegram"
+  ln -sfn "../baoclaw-web" "$INSTALL_DIR/node_modules/baoclaw-web"
+  ln -sfn "../baoclaw-feishu" "$INSTALL_DIR/node_modules/baoclaw-feishu"
+  ln -sfn "../baoclaw-whatsapp" "$INSTALL_DIR/node_modules/baoclaw-whatsapp"
+fi
+
 # Lifecycle scripts did not run during the copy — probe the destination's
 # native AES and apply the Baileys/libsignal patches there if needed.
 if [ -d "$INSTALL_DIR/baoclaw-whatsapp" ]; then
