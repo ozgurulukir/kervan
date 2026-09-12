@@ -16,6 +16,24 @@ Execution operates in one of three modes:
 - **Sequence**: Chains sub-agents in a strict linear pipeline where each agent consumes output from the previous one.
 - **DAG**: Schedules sub-agents according to dependency graphs, executing agents in topological waves with parallel branch execution.
 
+### 1.1 Upstream Context Propagation
+
+In **DAG mode**, whenever an agent declares dependencies on upstream agents (`"dependencies": ["dep1", "dep2"]`), the execution engine automatically collects the completed upstream agents' textual reports and prepends them to the dependent agent's prompt under an `# Upstream Agent Results` section:
+
+```markdown
+# Upstream Agent Results
+
+## [dep1] (Static Analyzer)
+
+<Structured findings from dep1>
+
+## [dep2] (Dependency Auditor)
+
+<Structured findings from dep2>
+```
+
+This guarantees that downstream synthesis, triage, or verification agents receive direct, structured context from preceding waves without manual message piping.
+
 ```mermaid
 flowchart TD
     subgraph W0["Wave 0 (Parallel Roots)"]
@@ -214,6 +232,8 @@ DAG workflows are defined in JSON files matching the `AgentTeam` schema:
       "role": "Linter & Style Inspector",
       "prompt": "Run cargo clippy and report style violations.",
       "tools": ["Bash", "Read"],
+      "allowed_tools": ["Bash", "Read"],
+      "max_turns": 10,
       "dependencies": []
     },
     {
@@ -221,6 +241,8 @@ DAG workflows are defined in JSON files matching the `AgentTeam` schema:
       "role": "Hermetic Test Verifier",
       "prompt": "Run the test suite and check for flaky tests.",
       "tools": ["Bash"],
+      "allowed_tools": ["Bash"],
+      "max_turns": 15,
       "dependencies": []
     },
     {
@@ -228,11 +250,31 @@ DAG workflows are defined in JSON files matching the `AgentTeam` schema:
       "role": "Lead Reviewer",
       "prompt": "Synthesize results from linter and test-runner into a PR review.",
       "tools": ["Read"],
+      "allowed_tools": ["Read"],
+      "max_turns": 5,
       "dependencies": ["linter", "test-runner"]
     }
   ]
 }
 ```
+
+### 5.1 Per-Agent Policy Controls
+
+Each agent within a team can independently declare execution boundaries:
+
+- `allowed_tools`: An array of tool names or aliases allowed for this sub-agent (all unlisted tools are blocked).
+- `max_turns`: Cap on the maximum query loop turns allocated to this specific sub-agent.
+
+### 5.2 Pre-Built Team Templates
+
+When invoking teams via `TeamTool` (or `/team run`), several specialized templates are available out-of-the-box:
+
+| Template        |   Mode   | Sub-Agents                       | Description                                                                       |
+| :-------------- | :------: | :------------------------------- | :-------------------------------------------------------------------------------- |
+| `code_review`   | Sequence | `scanner` → `reviewer`           | Static analysis followed by architectural and security review.                    |
+| `audit`         | Sequence | `auditor` → `reporter`           | Security boundary vulnerability audit and executive report synthesis.             |
+| `feature_impl`  | Sequence | `architect` → `coder` → `tester` | Architectural design, code implementation, and hermetic verification.             |
+| `test_coverage` | Sequence | `runner` → `author`              | Test gap analysis followed by test case authoring and regression suite expansion. |
 
 ---
 
