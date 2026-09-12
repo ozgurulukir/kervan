@@ -26,6 +26,10 @@ pub enum CatalogEvent {
     EntryRemoved {
         urn: String,
     },
+    EntryInvalidated {
+        urn: String,
+        reason: String,
+    },
 }
 
 /// Query parameters for filtering catalog entries.
@@ -285,6 +289,102 @@ impl CatalogStore {
         Ok(removed)
     }
 
+    /// Recursively invalidate all catalog entries that depend on `root_urn`.
+    /// Updates in-memory entries and broadcasts `CatalogEvent::EntryInvalidated`.
+    pub async fn invalidate_recursive(&self, root_urn: &str) -> Vec<String> {
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(root_urn.to_string());
+
+        let mut invalidated_urns = Vec::new();
+
+        while let Some(current_urn) = queue.pop_front() {
+            let mut entries_guard = self.entries.write().await;
+            let mut dependent_urns = Vec::new();
+
+            for (urn, entry) in entries_guard.iter_mut() {
+                if urn == &current_urn {
+                    continue;
+                }
+
+                let is_dependent = entry
+                    .metadata
+                    .get("dependencies")
+                    .and_then(|v| v.as_array())
+                    .map(|deps| {
+                        deps.iter().any(|d| {
+                            d.as_str() == Some(&current_urn)
+                                || current_urn.contains(d.as_str().unwrap_or(""))
+                        })
+                    })
+                    .unwrap_or(false);
+
+                if is_dependent {
+                    // Flag entry as dirty in metadata
+                    if let Some(obj) = entry.metadata.as_object_mut() {
+                        let dirty_by_arr = obj
+                            .entry("dirty_by".to_string())
+                            .or_insert_with(|| serde_json::json!([]));
+                        if let Some(arr) = dirty_by_arr.as_array_mut() {
+                            let val = serde_json::json!(current_urn.clone());
+                            if !arr.contains(&val) {
+                                arr.push(val);
+                            }
+                        }
+                        obj.insert("is_dirty".to_string(), serde_json::json!(true));
+                    }
+                    dependent_urns.push(urn.clone());
+                }
+            }
+
+            drop(entries_guard);
+
+            for dep_urn in dependent_urns {
+                if !invalidated_urns.contains(&dep_urn) {
+                    invalidated_urns.push(dep_urn.clone());
+                    queue.push_back(dep_urn.clone());
+                    let _ = self.event_tx.send(CatalogEvent::EntryInvalidated {
+                        urn: dep_urn,
+                        reason: format!("Upstream dependency '{}' was invalidated", current_urn),
+                    });
+                }
+            }
+        }
+
+        if !invalidated_urns.is_empty() {
+            let _ = self.compact().await;
+        }
+
+        invalidated_urns
+    }
+
+    /// Check freshness of a catalog entry by URN.
+    pub async fn check_freshness(
+        &self,
+        urn: &str,
+        cwd: &Path,
+        custom_policy: Option<&super::policy::FreshnessPolicy>,
+    ) -> Option<super::policy::FreshnessStatus> {
+        let entry = self.get(urn).await?;
+        let default_policy = super::policy::FreshnessPolicy::default_for_category(entry.category);
+        let policy = custom_policy.unwrap_or(&default_policy);
+        let engine = super::freshness::FreshnessEngine::new();
+        Some(engine.check_freshness(&entry, cwd, policy).await)
+    }
+
+    /// Check freshness of a catalog entry by relative file path.
+    pub async fn find_freshness_by_path(
+        &self,
+        path: &Path,
+        cwd: &Path,
+        custom_policy: Option<&super::policy::FreshnessPolicy>,
+    ) -> Option<super::policy::FreshnessStatus> {
+        let entry = self.find_by_path(path).await?;
+        let default_policy = super::policy::FreshnessPolicy::default_for_category(entry.category);
+        let policy = custom_policy.unwrap_or(&default_policy);
+        let engine = super::freshness::FreshnessEngine::new();
+        Some(engine.check_freshness(&entry, cwd, policy).await)
+    }
+
     /// Append a single line to the JSONL persistence file.
     async fn append_entry_to_disk(&self, entry: &IndexEntry) -> Result<(), CatalogError> {
         // Skip disk write if using in-memory path
@@ -450,5 +550,78 @@ mod tests {
             let count = store2.compact().await.unwrap();
             assert_eq!(count, 1);
         }
+    }
+
+    #[tokio::test]
+    async fn test_cascading_invalidation() {
+        let store = CatalogStore::new_in_memory();
+
+        // 1. Root deliverable: security-scan
+        let scan_urn = "urn:baoclaw:artifact:test:security-scan".to_string();
+        let scan_entry = IndexEntry {
+            urn: scan_urn.clone(),
+            category: IndexCategory::Artifact,
+            name: "Security Scan".to_string(),
+            relative_path: PathBuf::from("reports/scan.json"),
+            content_hash: "scan123".to_string(),
+            size_bytes: 100,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({ "dependencies": [] }),
+        };
+        store.insert(scan_entry).await.unwrap();
+
+        // 2. Intermediate deliverable: merge-report (depends on security-scan)
+        let merge_urn = "urn:baoclaw:artifact:test:merge-report".to_string();
+        let merge_entry = IndexEntry {
+            urn: merge_urn.clone(),
+            category: IndexCategory::Artifact,
+            name: "Merge Report".to_string(),
+            relative_path: PathBuf::from("reports/merged.json"),
+            content_hash: "merge456".to_string(),
+            size_bytes: 200,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({ "dependencies": [scan_urn.clone()] }),
+        };
+        store.insert(merge_entry).await.unwrap();
+
+        // 3. Final deliverable: final-doc (depends on merge-report)
+        let final_urn = "urn:baoclaw:artifact:test:final-doc".to_string();
+        let final_entry = IndexEntry {
+            urn: final_urn.clone(),
+            category: IndexCategory::Artifact,
+            name: "Final Document".to_string(),
+            relative_path: PathBuf::from("reports/final.html"),
+            content_hash: "final789".to_string(),
+            size_bytes: 300,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({ "dependencies": [merge_urn.clone()] }),
+        };
+        store.insert(final_entry).await.unwrap();
+
+        // Recursively invalidate starting from root scan_urn
+        let invalidated = store.invalidate_recursive(&scan_urn).await;
+
+        assert_eq!(invalidated.len(), 2);
+        assert!(invalidated.contains(&merge_urn));
+        assert!(invalidated.contains(&final_urn));
+
+        // Check updated metadata in store
+        let retrieved_merge = store.get(&merge_urn).await.unwrap();
+        assert_eq!(
+            retrieved_merge.metadata.get("is_dirty"),
+            Some(&serde_json::json!(true))
+        );
+
+        let retrieved_final = store.get(&final_urn).await.unwrap();
+        assert_eq!(
+            retrieved_final.metadata.get("is_dirty"),
+            Some(&serde_json::json!(true))
+        );
     }
 }

@@ -34,8 +34,8 @@ impl Tool for CatalogTool {
             properties: Some(json!({
                 "action": {
                     "type": "string",
-                    "enum": ["search", "get", "list"],
-                    "description": "Action: 'search' (keyword search), 'get' (by URN/path), or 'list' (all in category)"
+                    "enum": ["search", "get", "list", "status", "freshness"],
+                    "description": "Action: 'search' (keyword search), 'get' (by URN/path), 'list' (all in category), or 'status'/'freshness' (inspect freshness and staleness details)"
                 },
                 "query": {
                     "type": "string",
@@ -139,6 +139,49 @@ impl Tool for CatalogTool {
                     data: serde_json::to_value(&entries).unwrap_or_default(),
                     is_error: false,
                 })
+            }
+            "status" | "freshness" => {
+                let urn = input.get("urn").and_then(|v| v.as_str());
+                let path = input.get("path").and_then(|v| v.as_str());
+
+                let status = if let Some(urn_str) = urn {
+                    self.catalog
+                        .check_freshness(urn_str, &_context.cwd, None)
+                        .await
+                } else if let Some(p) = path {
+                    let path_obj = Path::new(p);
+                    let clean_p = path_obj.strip_prefix("./").unwrap_or(path_obj);
+                    match self
+                        .catalog
+                        .find_freshness_by_path(clean_p, &_context.cwd, None)
+                        .await
+                    {
+                        Some(s) => Some(s),
+                        None => {
+                            self.catalog
+                                .find_freshness_by_path(path_obj, &_context.cwd, None)
+                                .await
+                        }
+                    }
+                } else {
+                    return Err(ToolError::ExecutionFailed(
+                        "Action 'status' requires either 'urn' or 'path' argument".to_string(),
+                    ));
+                };
+
+                match status {
+                    Some(st) => Ok(ToolResult {
+                        data: json!({
+                            "status": st,
+                            "is_fresh": st.is_fresh()
+                        }),
+                        is_error: false,
+                    }),
+                    None => Err(ToolError::ExecutionFailed(format!(
+                        "Catalog item not found (urn: {:?}, path: {:?})",
+                        urn, path
+                    ))),
+                }
             }
             _ => {
                 let query_kw = input
@@ -276,5 +319,26 @@ mod tests {
             get_path_res.data.get("name").and_then(|v| v.as_str()),
             Some("Audit Deliverable")
         );
+
+        // Test status / freshness action
+        let status_res = tool
+            .call(
+                json!({
+                    "action": "status",
+                    "urn": "urn:baoclaw:artifact:test:audit"
+                }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!status_res.is_error);
+        // File does not physically exist in ctx.cwd (/tmp), so it reports Missing
+        assert_eq!(
+            status_res.data.get("is_fresh").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        let status_val = status_res.data.get("status").unwrap().to_string();
+        assert!(status_val.contains("missing"));
     }
 }

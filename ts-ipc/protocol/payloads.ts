@@ -325,3 +325,65 @@ export interface TeamInjectStateParams {
   team_id: string;
   state: Record<string, unknown>;
 }
+
+// ── Central Catalog & Freshness ──
+
+export interface CatalogListParams {
+  category?: string;
+  project?: string;
+  limit?: number;
+}
+
+export interface CatalogGetParams {
+  urn_or_path: string;
+}
+
+export interface CatalogQueryParams {
+  query?: string;
+  category?: string;
+  project?: string;
+  limit?: number;
+}
+
+export interface CatalogFreshnessParams {
+  urn_or_path: string;
+  cwd?: string;
+}
+
+export interface CatalogProvenance {
+  project_slug: string;
+  git_commit?: string;
+  git_branch?: string;
+  git_dirty?: boolean;
+  team_id?: string;
+  agent_id?: string;
+  generator_model?: string;
+  run_id?: string;
+}
+
+export interface CatalogEntry {
+  urn: string;
+  category: "artifact" | "skill" | "prompt" | "plugin" | "memory";
+  name: string;
+  relative_path: string;
+  content_hash: string;
+  size_bytes: number;
+  created_at: string;
+  updated_at: string;
+  provenance: CatalogProvenance;
+  metadata: Record<string, unknown>;
+}
+
+export interface FreshnessReport {
+  urn: string;
+  status:
+    | { status: "fresh" }
+    | { status: "stale"; details: Record<string, unknown> }
+    | { status: "expired"; details: { elapsed_secs: number; ttl_secs: number } }
+    | { status: "dirty"; details: { upstream_urns: string[] } }
+    | { status: "missing" }
+    | string;
+  checked_at: string;
+  message?: string;
+  [key: string]: unknown;
+}

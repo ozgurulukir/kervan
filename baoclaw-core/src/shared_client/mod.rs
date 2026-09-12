@@ -668,6 +668,17 @@ pub(super) async fn handle_shared_client(
                             )
                             .await;
                         }
+                        ClientMethod::CatalogFreshness { urn_or_path, cwd } => {
+                            scm_catalog_freshness(
+                                &shared,
+                                &writer,
+                                id,
+                                urn_or_path,
+                                cwd,
+                                &work_cwd,
+                            )
+                            .await;
+                        }
                     }
                 }
                 Err(e) => {

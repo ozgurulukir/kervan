@@ -2,7 +2,7 @@
 
 > **Scope:** Multi-axis staleness checking (Git delta, uncommitted tree, DAG dependencies, TTL, content hashing) and smart rebuild gates (`--if-stale`).  
 > **Target Date:** 2026-09-12  
-> **Status:** Ready for Implementation
+> **Status:** Completed
 
 ---
 
@@ -99,9 +99,9 @@ pub struct FreshnessPolicy {
 
 ### Task 2.1: Implement Freshness Models & Policies
 
-- [ ] Create `baoclaw-core/src/engine/catalog/policy.rs`.
-- [ ] Define `FreshnessPolicy`, `FreshnessStatus`, and `StalenessReason`.
-- [ ] Implement default policies per `IndexCategory`:
+- [x] Create `baoclaw-core/src/engine/catalog/policy.rs`.
+- [x] Define `FreshnessPolicy`, `FreshnessStatus`, and `StalenessReason`.
+- [x] Implement default policies per `IndexCategory`:
   - `Artifact`: Invalidate on Git commit delta or uncommitted changes within project scope paths, TTL 7 days.
   - `Skill`: Invalidate on `SKILL.md` content hash change or file deletion.
   - `Prompt`: Invalidate on DAG JSON template hash change.
@@ -110,8 +110,8 @@ pub struct FreshnessPolicy {
 
 ### Task 2.2: Git Delta & Working Tree Staleness Checker
 
-- [ ] Create `baoclaw-core/src/engine/catalog/freshness.rs`.
-- [ ] Implement `GitDeltaChecker`:
+- [x] Create `baoclaw-core/src/engine/catalog/freshness.rs`.
+- [x] Implement `GitDeltaChecker`:
   - Inspect repository `HEAD` via `git rev-parse HEAD`.
   - Check uncommitted working tree if `policy.check_working_tree`:
     `git status --porcelain -- <scoped_paths>`.
@@ -121,32 +121,32 @@ pub struct FreshnessPolicy {
     `git diff --name-only <base_sha>..<head_sha>`.
   - Filter changed paths against `policy.scope_paths`.
   - If matching files exist, return `FreshnessStatus::Stale(StalenessReason::GitDelta { ... })`.
-- [ ] Non-Git fallback: If `.git` does not exist in workspace, recursively inspect file modification times (`mtime`) in scope against `entry.created_at`.
-- [ ] Implement fast-path caching: Memoize `git diff` results per `(base_sha, head_sha)` pair during a single daemon session.
+- [x] Non-Git fallback: If `.git` does not exist in workspace, recursively inspect file modification times (`mtime`) in scope against `entry.created_at`.
+- [x] Implement fast-path caching: Memoize `git diff` results per `(base_sha, head_sha)` pair during a single daemon session.
 
 ### Task 2.3: Upstream DAG Dirtiness Propagation
 
-- [ ] Implement dependency tracking in `CatalogStore`:
+- [x] Implement dependency tracking in `CatalogStore`:
   - Store dependency links (`IndexEntry.metadata["dependencies"] = ["urn:..."]`).
   - Store input hashes: each artifact records the hashes of its input deliverables.
   - When an artifact is updated or invalidated, recursively invalidate all dependents:
     ```rust
     pub async fn invalidate_recursive(&self, root_urn: &str) -> Vec<String>;
     ```
-- [ ] Broadcast invalidation event over IPC:
+- [x] Broadcast invalidation event over IPC:
       `CatalogEvent::EntryInvalidated { urn, reason }`.
-- [ ] Add unit test verifying cascading invalidation from `security-scan` $\rightarrow$ `merge-report` $\rightarrow$ `final-doc`.
+- [x] Add unit test verifying cascading invalidation from `security-scan` $\rightarrow$ `merge-report` $\rightarrow$ `final-doc`.
 
 ### Task 2.4: Content Hash & Physical Integrity Checker
 
-- [ ] Implement `verify_physical_integrity(entry: &IndexEntry, cwd: &Path)`:
+- [x] Implement `verify_physical_integrity(entry: &IndexEntry, cwd: &Path)`:
   - If file does not exist on disk $\rightarrow$ `FreshnessStatus::Missing`.
   - Read bytes and verify SHA-256 matches `entry.content_hash`.
   - If modified outside BaoClaw $\rightarrow$ `FreshnessStatus::Stale(ContentMismatch)`.
 
 ### Task 2.5: Smart Rebuild CLI Gate (`--if-stale`) & Subgraph Skipping
 
-- [ ] Update `baoclaw-core/src/bin/bao-team.rs`:
+- [x] Update `baoclaw-core/src/bin/bao-team.rs`:
   - Add `--if-stale` flag to `bao-team run`.
   - Before spawning team on daemon, resolve target leaf artifacts from DAG.
   - Query `kit.catalog.check_freshness(&leaf_urn)`.
@@ -172,3 +172,15 @@ pub struct FreshnessPolicy {
 4. **CLI End-to-End Test**:
    - Run `bao-team run software_audit_dag.json --if-stale` twice in succession.
    - First run completes full execution; second run immediately succeeds via cache.
+
+---
+
+## 6. Execution Log
+
+- **Policy & Status Models**: Implemented `FreshnessStatus` (`Fresh`, `Stale`, `Expired`, `Dirty`, `Missing`), `StalenessReason`, `FreshnessPolicy`, and per-category default policies in `baoclaw-core/src/engine/catalog/policy.rs`.
+- **Multi-Axis FreshnessEngine**: Created `FreshnessEngine` in `baoclaw-core/src/engine/catalog/freshness.rs` featuring memoized git diff analysis, git status dirty working tree check, non-git filesystem mtime comparison, file content SHA-256 integrity check, and branch invalidation.
+- **Upstream DAG Cascading Invalidation**: Added `invalidate_recursive(root_urn)` to `CatalogStore` in `baoclaw-core/src/engine/catalog/store.rs`, broadcasting `CatalogEvent::EntryInvalidated` across subscribers and updating metadata flags.
+- **IPC Protocol & Surface Parity**: Added `catalogFreshness` method to `baoclaw-core/src/ipc/router.rs`, `baoclaw-core/src/shared_client/catalog.rs`, and updated TypeScript IPC contract in `ts-ipc/protocol.ts` and `ts-ipc/protocol.test.ts`.
+- **Built-in CatalogTool Actions**: Extended `CatalogTool` in `baoclaw-core/src/tools/builtins/catalog_tool.rs` with `"status"` and `"freshness"` actions for headless engine discovery and inspection.
+- **Smart Rebuild CLI Gate**: Implemented `--if-stale` flag for `bao-team run` and `bao-team catalog status <urn|path>` in `baoclaw-core/src/bin/bao-team.rs`, supporting instant cached execution bypass when all target deliverables remain fresh.
+- **Quality Gates**: All 1,192 library tests, 16 `bao-team` binary tests, 11 daemon binary tests, and 101 TypeScript IPC workspace tests pass with zero clippy or compiler warnings.
