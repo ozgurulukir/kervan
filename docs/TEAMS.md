@@ -236,6 +236,70 @@ DAG workflows are defined in JSON files matching the `AgentTeam` schema:
 
 ---
 
+## 6. Multi-Project Fleet Orchestration & Natural Language Dispatch
+
+BaoClaw allows autonomous teams to be dispatched across registered projects from any session — including the central **Home HQ** session (`session: home`).
+
+### 6.1 Dispatch Targeting via `TeamTool`
+
+The built-in `TeamTool` exposes an optional `project` parameter that accepts:
+
+- A registered project ID (or prefix, e.g. `p1`, `a1b2`)
+- A repository directory basename (e.g. `backend`, `web`)
+- An absolute or canonical filesystem path (e.g. `/home/user/code/backend`)
+- A project description substring (case-insensitive)
+
+When `project` is provided, `TeamTool` resolves the repository via `ProjectRegistry`:
+
+1. Sets `target_cwd` for all sub-agents in the team.
+2. Isolates sub-agent tool execution within that repository's directory and git boundary.
+3. Automatically attaches a project-local `MemoryStore` (`<repo>/.baoclaw/memory.jsonl`) so project knowledge remains hermetically partitioned.
+
+### 6.2 Concurrent Polyrepo Execution
+
+Multiple teams can run concurrently across different repositories:
+
+```text
+Team team-8a1c: Running in /home/user/backend (mode: parallel, 3 agents)
+Team team-3f9d: Running in /home/user/web (mode: dag, 2 agents)
+```
+
+Each team operates with:
+
+- Independent working directory contexts
+- Non-interfering git indexes and branch states
+- Independent token, cost, and lifecycle event streams
+- Isolated project memory partitions
+
+### 6.3 Chat Surface Fleet Oversight
+
+Use `/projects` (or `/project`) to monitor background teams across the entire fleet:
+
+```text
+/project list
+```
+
+Output:
+
+```text
+📂 Registered Projects (2)
+
+1. backend (/home/user/backend) — ⏳ Active Team (team-8a1c)
+   Core API server
+2. web (/home/user/web) — 🟢 Idle
+   Web frontend
+
+Use /project focus <id|index> to switch, or /project status <id|index> for details.
+```
+
+To deeply inspect a project and its active/recent teams:
+
+```text
+/project status backend
+```
+
+---
+
 ## See also
 
 - [Features & command reference](FEATURES.md)

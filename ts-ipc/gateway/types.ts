@@ -123,12 +123,25 @@ export interface CronJob {
   last_run?: string;
 }
 
+export interface ActiveTeamSummary {
+  id: string;
+  task: string;
+  mode: string;
+  agent_count: number;
+  total_tokens?: number;
+  total_cost_usd?: number;
+}
+
 export interface ProjectInfo {
   id: string;
   name?: string;
   path?: string;
   description?: string;
   cwd?: string;
+  created_at?: string;
+  last_accessed?: string;
+  session_id?: string;
+  active_teams?: ActiveTeamSummary[];
 }
 
 export interface CommandDefinition {

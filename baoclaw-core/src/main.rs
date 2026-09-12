@@ -1222,6 +1222,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Headless engine kit: cron jobs, background tasks, team agents and
     // sub-agents run with full interactive parity minus the permission
     // bridge (they must never hang on a prompt).
+    let project_registry = Arc::new(engine::projects::ProjectRegistry::new());
     let headless_kit = engine::kit::HeadlessEngineKit {
         append_system_prompt: combined_append_prompt.clone(),
         fallback_models: baoclaw_config.fallback_models.clone(),
@@ -1238,6 +1239,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_result_store: tool_result_store.clone(),
         tool_health: Arc::clone(&tool_health),
         sessions_dir: None,
+        project_registry: Some(Arc::clone(&project_registry)),
     };
 
     // MCP eager boot connect. Each handshake RPC is bounded by

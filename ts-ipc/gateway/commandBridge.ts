@@ -8,6 +8,7 @@
 import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
 import type {
+  ActiveTeamSummary,
   CommandDefinition,
   CompactResult,
   CronJob,
@@ -86,8 +87,14 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     usage: "/cron list|add|remove|toggle",
   },
   "/projects": {
-    description: "Manage projects",
-    usage: "/projects list|<id>|new <path> [desc]",
+    description: "Manage projects and background fleet",
+    usage:
+      "/projects [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
+  },
+  "/project": {
+    description: "Manage projects and background fleet",
+    usage:
+      "/project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
   },
   "/home": {
     description: "Switch to Home HQ orchestrator session",
@@ -221,6 +228,7 @@ export class GatewayCommandBridge {
         return this.handleSkills();
       case "/plugins":
         return this.handlePlugins();
+      case "/project":
       case "/projects":
         return this.handleProjects(args);
       case "/home":
@@ -416,20 +424,80 @@ export class GatewayCommandBridge {
   }
 
   formatProjects(projects: ProjectInfo[], current?: string): string {
-    if (projects.length === 0) return "No projects registered.";
-    let out = `📁 ${this.formatter.bold("Projects")} (${projects.length})\n\n`;
-    for (const p of projects) {
+    if (projects.length === 0)
+      return "No projects registered. Use /projects new <path> [desc] to register one.";
+    let out = `📁 ${this.formatter.bold("Registered Projects")} (${projects.length})\n\n`;
+    for (let i = 0; i < projects.length; i++) {
+      const p = projects[i];
       const isCurrent =
         current &&
-        (p.id === current || p.cwd === current || p.name === current);
+        (p.id === current ||
+          p.cwd === current ||
+          p.name === current ||
+          p.session_id === current);
       const marker = isCurrent ? " ⭐ (active)" : "";
-      out += `• ${this.formatter.bold(p.name ?? p.id)}${marker}\n`;
-      out += `  ID: ${this.formatter.code(p.id)}\n`;
-      if (p.cwd || p.path)
-        out += `  Path: ${this.formatter.code(p.cwd ?? p.path ?? "")}\n`;
-      if (p.description) out += `  Desc: ${p.description}\n`;
-      out += "\n";
+      const name = p.name ?? p.id;
+      const targetPath = p.cwd ?? p.path ?? "";
+
+      let statusBadge = "🟢 Idle";
+      if (p.active_teams && p.active_teams.length > 0) {
+        const teamIds = p.active_teams.map((t) => t.id).join(", ");
+        statusBadge = `⏳ Active Team (${teamIds})`;
+      }
+
+      out += `${i + 1}. ${this.formatter.bold(name)} (${this.formatter.code(targetPath)}) — ${statusBadge}${marker}\n`;
+      if (p.description) out += `   ${p.description}\n`;
     }
+    out += `\nUse ${this.formatter.code("/project focus <id|index>")} to switch, or ${this.formatter.code("/project status <id|index>")} for details.`;
+    return this.formatter.truncate(out.trimEnd());
+  }
+
+  formatProjectStatus(statusData: {
+    project: ProjectInfo;
+    active_teams?: ActiveTeamSummary[];
+    recent_teams?: Array<{
+      id: string;
+      status: string;
+      task: string;
+      mode?: string;
+      agent_count?: number;
+    }>;
+  }): string {
+    const { project } = statusData;
+    const active_teams = statusData.active_teams ?? [];
+    const recent_teams = statusData.recent_teams ?? [];
+    const name = project.name ?? project.id;
+    let out = `📁 ${this.formatter.bold("Project Details")}: ${this.formatter.bold(name)}\n\n`;
+    out += `ID: ${this.formatter.code(project.id)}\n`;
+    if (project.cwd || project.path) {
+      out += `Path: ${this.formatter.code(project.cwd ?? project.path ?? "")}\n`;
+    }
+    if (project.description) {
+      out += `Description: ${project.description}\n`;
+    }
+    if (project.session_id) {
+      out += `Session: ${this.formatter.code(project.session_id)}\n`;
+    }
+    if (project.last_accessed) {
+      out += `Last Active: ${project.last_accessed}\n`;
+    }
+
+    out += `\n${this.formatter.bold("Active Teams")} (${active_teams.length}):\n`;
+    if (active_teams.length === 0) {
+      out += `• 🟢 Idle (no active background teams)\n`;
+    } else {
+      for (const t of active_teams) {
+        out += `• [${this.formatter.code(t.id)}] (${t.mode}) — ${t.task} (${t.agent_count} agents)\n`;
+      }
+    }
+
+    if (recent_teams.length > 0) {
+      out += `\n${this.formatter.bold("Recent Teams")}:\n`;
+      for (const t of recent_teams) {
+        out += `• [${this.formatter.code(t.id)}] (${t.status}) — ${t.task}\n`;
+      }
+    }
+
     return this.formatter.truncate(out.trimEnd());
   }
 
@@ -748,7 +816,8 @@ export class GatewayCommandBridge {
   }
 
   async handleProjects(args = ""): Promise<string> {
-    const parts = args.trim().split(/\s+/).filter(Boolean);
+    const trimmed = args.trim();
+    const parts = trimmed.split(/\s+/).filter(Boolean);
     const sub = parts[0]?.toLowerCase() || "list";
 
     if (sub === "list" || parts.length === 0) {
@@ -756,7 +825,60 @@ export class GatewayCommandBridge {
         { projects: ProjectInfo[] } | ProjectInfo[]
       >("projectsList");
       const projects = Array.isArray(res) ? res : (res?.projects ?? []);
-      return this.formatProjects(projects);
+      return this.formatProjects(projects, this.currentSessionId);
+    }
+
+    if (sub === "status") {
+      let target = parts.slice(1).join(" ").trim();
+      if (!target) {
+        target =
+          this.lastProjectId ||
+          (this.currentSessionId !== "home" ? this.currentSessionId : "");
+      }
+      if (!target) {
+        return this.formatError(
+          "Missing target project",
+          `Usage: ${this.formatter.code("/project status <id|index>")}`,
+        );
+      }
+      try {
+        const res = await this.client.request<{
+          project: ProjectInfo;
+          active_teams?: ActiveTeamSummary[];
+          recent_teams?: any[];
+        }>("projectsStatus", { id_prefix: target });
+        return this.formatProjectStatus(res);
+      } catch (err: any) {
+        return this.formatError("Failed to fetch project status", String(err));
+      }
+    }
+
+    if (sub === "focus") {
+      const target = parts.slice(1).join(" ").trim();
+      if (!target) {
+        return this.formatError(
+          "Missing target project",
+          `Usage: ${this.formatter.code("/project focus <id|index>")}`,
+        );
+      }
+      if (this.currentSessionId !== "home") {
+        this.lastProjectSession = this.currentSessionId;
+      }
+      const res = await this.client.request<{
+        project?: {
+          id: string;
+          name?: string;
+          description?: string;
+          cwd?: string;
+        };
+        project_id?: string;
+        session_id: string;
+      }>("projectsSwitch", { id_prefix: target });
+      const resolvedProjId = res.project?.id ?? res.project_id ?? target;
+      this.lastProjectId = resolvedProjId;
+      this.lastProjectSession = res.session_id;
+      this.currentSessionId = res.session_id;
+      return `📁 ${this.formatter.bold("Switched Project")}\n\nProject ID: ${this.formatter.code(resolvedProjId)}\nSession: ${this.formatter.code(res.session_id)}`;
     }
 
     if (sub === "new") {
@@ -781,7 +903,23 @@ export class GatewayCommandBridge {
       return `📁 ${this.formatter.bold("Project Created & Switched")}\n\nProject ID: ${this.formatter.code(res.project_id)}\nSession: ${this.formatter.code(res.session_id)}`;
     }
 
-    // Otherwise treat as switch prefix
+    if (sub === "desc") {
+      const idPrefix = parts[1];
+      const desc = parts.slice(2).join(" ");
+      if (!idPrefix || !desc) {
+        return this.formatError(
+          "Missing arguments",
+          `Usage: ${this.formatter.code("/projects desc <id> <description>")}`,
+        );
+      }
+      await this.client.request("projectsUpdateDesc", {
+        id_prefix: idPrefix,
+        description: desc,
+      });
+      return `📁 ${this.formatter.bold("Description Updated")}\n\nProject ${this.formatter.code(idPrefix)} updated.`;
+    }
+
+    // Otherwise treat as direct switch prefix
     if (this.currentSessionId !== "home") {
       this.lastProjectSession = this.currentSessionId;
     }
@@ -1133,13 +1271,31 @@ export class GatewayCommandBridge {
           }
           let mode = "parallel";
           let count = 2;
-          let task = rest;
+          let project: string | undefined = undefined;
+          let workingStr = rest;
 
-          if (rest.endsWith(".json") || rest.endsWith(".dag")) {
+          // Check for project targeting: in <project> or --project <project>
+          const projectMatch = workingStr.match(
+            /(?:^|\s)(?:in|--project)\s+([^\s]+)(?:\s+|$)/i,
+          );
+          if (projectMatch) {
+            project = projectMatch[1];
+            workingStr = (
+              workingStr.slice(0, projectMatch.index) +
+              " " +
+              workingStr.slice(projectMatch.index! + projectMatch[0].length)
+            ).trim();
+          }
+
+          let task = workingStr;
+
+          if (workingStr.endsWith(".json") || workingStr.endsWith(".dag")) {
             mode = "dag";
           }
 
-          const modeMatch = rest.match(/^(parallel|sequence|dag)\s+(.*)$/i);
+          const modeMatch = workingStr.match(
+            /^(parallel|sequence|dag)\s+(.*)$/i,
+          );
           if (modeMatch) {
             mode = modeMatch[1].toLowerCase();
             const afterMode = modeMatch[2].trim();
@@ -1158,12 +1314,15 @@ export class GatewayCommandBridge {
             total_tokens?: number;
             total_cost_usd?: number;
             duration_ms?: number;
+            cwd?: string;
+            project?: string;
           }>("teamSpawnAndRun", {
             mode,
             task,
             count: mode === "parallel" ? count : undefined,
+            project,
           });
-          return this.formatTeamRunResult(result, mode, task);
+          return this.formatTeamRunResult(result, mode, task, project);
         }
         case "status": {
           if (!rest) {
@@ -1291,13 +1450,19 @@ export class GatewayCommandBridge {
       total_tokens?: number;
       total_cost_usd?: number;
       duration_ms?: number;
+      cwd?: string;
+      project?: string;
     },
     mode: string,
     task: string,
+    project?: string,
   ): string {
     const badge = result.success ? "✅ Succeeded" : "❌ Failed";
     let out = `🚀 ${this.formatter.bold("Team Execution Started")}\n\n`;
     out += `• ${this.formatter.bold("ID")}: ${this.formatter.code(result.team_id)}\n`;
+    if (project || result.project) {
+      out += `• ${this.formatter.bold("Project")}: ${this.formatter.code(project || result.project || "")}\n`;
+    }
     out += `• ${this.formatter.bold("Mode")}: ${mode}\n`;
     out += `• ${this.formatter.bold("Task")}: ${this.formatter.truncate(task, 80)}\n`;
     out += `• ${this.formatter.bold("Result")}: ${badge} (${result.status})\n`;

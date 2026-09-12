@@ -789,7 +789,10 @@ pub(super) async fn assemble_shared_state(
         memory_cleanup,
         evolution_engine,
         cron_manager: Arc::new(engine::cron::CronManager::new()),
-        project_registry: Arc::new(engine::projects::ProjectRegistry::new()),
+        project_registry: headless_kit
+            .project_registry
+            .clone()
+            .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new())),
         file_cache,
         tool_result_store,
         headless_kit,

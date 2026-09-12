@@ -25,6 +25,7 @@ pub struct TeamTool {
     tools: ToolSource,
     kit: crate::engine::kit::HeadlessEngineKit,
     config: TeamsConfig,
+    project_registry: Option<Arc<crate::engine::projects::ProjectRegistry>>,
 }
 
 impl TeamTool {
@@ -39,6 +40,7 @@ impl TeamTool {
             tools: ToolSource::Static(available_tools),
             kit,
             config: TeamsConfig::default(),
+            project_registry: None,
         }
     }
 
@@ -53,6 +55,7 @@ impl TeamTool {
             tools: ToolSource::Registry(registry),
             kit,
             config: TeamsConfig::default(),
+            project_registry: None,
         }
     }
 
@@ -66,6 +69,89 @@ impl TeamTool {
     pub fn with_default_max_turns(mut self, turns: u32) -> Self {
         self.config.default_turn_limit = turns;
         self
+    }
+
+    /// Attach a workspace project registry for cross-project team dispatch.
+    pub fn with_project_registry(
+        mut self,
+        registry: Arc<crate::engine::projects::ProjectRegistry>,
+    ) -> Self {
+        self.project_registry = Some(registry);
+        self
+    }
+
+    /// Helper to resolve target project cwd and memory store for execution or testing.
+    pub async fn resolve_target_project(
+        &self,
+        target_project_name: Option<&str>,
+        caller_cwd: &std::path::Path,
+    ) -> Result<
+        (
+            PathBuf,
+            Option<String>,
+            Option<Arc<crate::engine::memory::MemoryStore>>,
+        ),
+        ToolError,
+    > {
+        if let Some(proj_query) = target_project_name {
+            if proj_query.trim().eq_ignore_ascii_case("home") {
+                let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+                let home_path = PathBuf::from(&home);
+                let mem_path = home_path.join(".baoclaw").join("memory.jsonl");
+                let store = Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+                return Ok((home_path, Some("Home HQ".to_string()), Some(store)));
+            }
+
+            let registry_opt = self
+                .project_registry
+                .as_ref()
+                .or(self.kit.project_registry.as_ref());
+            let resolved = if let Some(reg) = registry_opt {
+                match reg.find_project(proj_query).await {
+                    Ok(entry) => Ok((PathBuf::from(&entry.cwd), Some(entry.description.clone()))),
+                    Err(e) => {
+                        let p = PathBuf::from(proj_query);
+                        if p.is_dir() {
+                            let label = p.file_name().map(|n| n.to_string_lossy().to_string());
+                            Ok((p, label))
+                        } else {
+                            Err(e)
+                        }
+                    }
+                }
+            } else {
+                let p = PathBuf::from(proj_query);
+                if p.is_dir() {
+                    let label = p.file_name().map(|n| n.to_string_lossy().to_string());
+                    Ok((p, label))
+                } else {
+                    Err(format!(
+                        "Project registry unavailable and path '{}' does not exist",
+                        proj_query
+                    ))
+                }
+            };
+
+            match resolved {
+                Ok((cwd, label)) => {
+                    let mem_path = if cwd.join(".baoclaw").exists() {
+                        cwd.join(".baoclaw").join("memory.jsonl")
+                    } else {
+                        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+                        PathBuf::from(&home).join(".baoclaw").join("memory.jsonl")
+                    };
+                    let store =
+                        Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+                    Ok((cwd, label, Some(store)))
+                }
+                Err(err_msg) => Err(ToolError::ExecutionFailed(format!(
+                    "Cannot resolve target project '{}': {}",
+                    proj_query, err_msg
+                ))),
+            }
+        } else {
+            Ok((caller_cwd.to_path_buf(), None, None))
+        }
     }
 }
 
@@ -143,6 +229,10 @@ impl Tool for TeamTool {
                     "type": "integer",
                     "description": "For parallel mode without explicit agent definitions, number of parallel workers to spawn (default 1)."
                 },
+                "project": {
+                    "type": "string",
+                    "description": "Optional: target project name, ID prefix, or directory path to execute the sub-agent team in. When provided, the team runs isolated in the target project workspace."
+                },
                 "max_turns": {
                     "type": "integer",
                     "description": "Default maximum turns per sub-agent (default 10)."
@@ -169,6 +259,7 @@ impl Tool for TeamTool {
         "Orchestrate an independent team of specialized sub-agents to solve complex tasks. \
          Supports parallel execution (broad scans), sequential execution (chained stages), \
          and DAG dependency graphs (analysis waves followed by synthesis). \
+         Specify 'project' to dispatch the team directly into another registered project repository. \
          Sub-agents share a blackboard state (SharedState) for passing structured findings. \
          For simple single-agent tasks, supply 'prompt' to run an isolated sub-agent."
             .to_string()
@@ -270,13 +361,22 @@ impl Tool for TeamTool {
             .unwrap_or(self.config.default_turn_limit as u64) as u32;
 
         let model = context.model.clone();
-        let cwd_path = PathBuf::from(&context.cwd);
+
+        let target_project_name = input
+            .get("project")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let (cwd_path, effective_project_label, custom_memory_store) = self
+            .resolve_target_project(target_project_name.as_deref(), &context.cwd)
+            .await?;
 
         // Build TeamConfig
         let team_id = format!("team-{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let mut team = AgentTeam::new(team_id.clone(), task.clone())
             .with_mode(mode)
-            .with_cwd(context.cwd.to_string_lossy().to_string());
+            .with_cwd(cwd_path.to_string_lossy().to_string());
 
         let budget_usd = self
             .kit
@@ -361,13 +461,18 @@ impl Tool for TeamTool {
             ..Default::default()
         };
 
+        let mut team_kit = self.kit.clone();
+        if let Some(store) = custom_memory_store {
+            team_kit.memory_store = Some(store);
+        }
+
         let executor = TeamExecutor::with_policy(
             Arc::clone(&self.api_client),
             subagent_tools,
-            cwd_path,
+            cwd_path.clone(),
             model,
             policy,
-            self.kit.clone(),
+            team_kit,
         );
 
         // Execute team
@@ -375,8 +480,15 @@ impl Tool for TeamTool {
 
         // Format user-facing output
         let status_emoji = if result.success { "✅" } else { "❌" };
+        let proj_badge = if let Some(ref lbl) = effective_project_label {
+            format!(" [{}]", lbl)
+        } else if let Some(ref p) = target_project_name {
+            format!(" [{}]", p)
+        } else {
+            String::new()
+        };
         let mut output = format!(
-            "### {} Team Execution Result [{}]\n\n\
+            "### {} Team Execution Result [{}{}]\n\n\
              - **Status:** {}\n\
              - **Mode:** {}\n\
              - **Duration:** {:.2}s\n\
@@ -385,6 +497,7 @@ impl Tool for TeamTool {
              #### Agent Outcomes:\n",
             status_emoji,
             result.team.id,
+            proj_badge,
             result.team.status,
             result.team.mode,
             result.duration_ms as f64 / 1000.0,
@@ -423,16 +536,25 @@ impl Tool for TeamTool {
             output.push_str(&format!("\n⚠️ **Team Error:** {}\n", err));
         }
 
+        let mut data_obj = json!({
+            "content": output,
+            "team_id": result.team.id,
+            "success": result.success,
+            "duration_ms": result.duration_ms,
+            "total_tokens": result.team.total_tokens,
+            "total_cost_usd": result.team.total_cost_usd,
+            "status": result.team.status.to_string(),
+            "target_cwd": cwd_path.to_string_lossy(),
+        });
+        if let Some(ref p) = effective_project_label
+            .as_ref()
+            .or(target_project_name.as_ref())
+        {
+            data_obj["project"] = json!(p);
+        }
+
         Ok(ToolResult {
-            data: json!({
-                "content": output,
-                "team_id": result.team.id,
-                "success": result.success,
-                "duration_ms": result.duration_ms,
-                "total_tokens": result.team.total_tokens,
-                "total_cost_usd": result.team.total_cost_usd,
-                "status": result.team.status.to_string(),
-            }),
+            data: data_obj,
             is_error: !result.success,
         })
     }
@@ -704,5 +826,144 @@ mod tests {
         assert_eq!(team.agents[2].id, "qa_auditor");
         assert_eq!(team.agents[3].id, "synthesizer");
         assert_eq!(team.agents[3].dependencies.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_resolves_target_project_cwd() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("projects.json");
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new_with_path(
+            file,
+        ));
+
+        let mock_backend = temp.path().join("mock_backend");
+        std::fs::create_dir_all(&mock_backend).unwrap();
+
+        reg.register(
+            mock_backend.to_string_lossy().to_string(),
+            "Backend API".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit).with_project_registry(reg);
+
+        let caller_cwd = std::path::PathBuf::from("/caller/cwd");
+
+        // 1. Target project resolves to registered project cwd
+        let (resolved_cwd, label, store) = tool
+            .resolve_target_project(Some("Backend API"), &caller_cwd)
+            .await
+            .unwrap();
+
+        assert_eq!(resolved_cwd, mock_backend);
+        assert_eq!(label, Some("Backend API".to_string()));
+        assert!(store.is_some());
+
+        // 2. Target project resolves by basename
+        let (resolved_cwd2, _, _) = tool
+            .resolve_target_project(Some("mock_backend"), &caller_cwd)
+            .await
+            .unwrap();
+        assert_eq!(resolved_cwd2, mock_backend);
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_defaults_to_caller_cwd() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+
+        let caller_cwd = std::path::PathBuf::from("/workspace/default-app");
+        let (resolved_cwd, label, store) = tool
+            .resolve_target_project(None, &caller_cwd)
+            .await
+            .unwrap();
+
+        assert_eq!(resolved_cwd, caller_cwd);
+        assert!(label.is_none());
+        assert!(store.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_resolves_home_target() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+
+        let caller_cwd = std::path::PathBuf::from("/workspace/default-app");
+        let (resolved_cwd, label, store) = tool
+            .resolve_target_project(Some("home"), &caller_cwd)
+            .await
+            .unwrap();
+
+        let expected_home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        assert_eq!(resolved_cwd, std::path::PathBuf::from(expected_home));
+        assert_eq!(label, Some("Home HQ".to_string()));
+        assert!(store.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_multiproject_concurrent_teams_hermetic_isolation() {
+        let temp_root = tempfile::tempdir().unwrap();
+        let dir_a = temp_root.path().join("project_a");
+        let dir_b = temp_root.path().join("project_b");
+        std::fs::create_dir_all(dir_a.join(".baoclaw")).unwrap();
+        std::fs::create_dir_all(dir_b.join(".baoclaw")).unwrap();
+
+        let mem_path_a = dir_a.join(".baoclaw").join("memory.jsonl");
+        let mem_path_b = dir_b.join(".baoclaw").join("memory.jsonl");
+
+        let store_a = Arc::new(crate::engine::memory::MemoryStore::load_with_path(
+            mem_path_a.clone(),
+        ));
+        let store_b = Arc::new(crate::engine::memory::MemoryStore::load_with_path(
+            mem_path_b.clone(),
+        ));
+
+        // Concurrently append memory in both projects
+        let store_a_clone = store_a.clone();
+        let handle_a = tokio::spawn(async move {
+            store_a_clone
+                .add(
+                    "Auth module migrated to v2".to_string(),
+                    crate::engine::memory::store::MemoryCategory::Fact,
+                    "test".to_string(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let store_b_clone = store_b.clone();
+        let handle_b = tokio::spawn(async move {
+            store_b_clone
+                .add(
+                    "Frontend login form redesign".to_string(),
+                    crate::engine::memory::store::MemoryCategory::Fact,
+                    "test".to_string(),
+                )
+                .await
+                .unwrap();
+        });
+
+        let _ = tokio::join!(handle_a, handle_b);
+
+        // Verify Project A has only its own memory
+        let entries_a = store_a.list().await;
+        assert_eq!(entries_a.len(), 1);
+        assert_eq!(entries_a[0].content, "Auth module migrated to v2");
+
+        // Verify Project B has only its own memory
+        let entries_b = store_b.list().await;
+        assert_eq!(entries_b.len(), 1);
+        assert_eq!(entries_b[0].content, "Frontend login form redesign");
+
+        // Assert zero file cross-talk
+        let content_a = std::fs::read_to_string(&mem_path_a).unwrap();
+        let content_b = std::fs::read_to_string(&mem_path_b).unwrap();
+        assert!(!content_a.contains("Frontend login form"));
+        assert!(!content_b.contains("Auth module migrated"));
     }
 }

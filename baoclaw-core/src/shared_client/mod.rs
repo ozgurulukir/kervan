@@ -341,6 +341,9 @@ pub(super) async fn handle_shared_client(
                             scm_projects_update_desc(&shared, &writer, id, id_prefix, description)
                                 .await;
                         }
+                        ClientMethod::ProjectsStatus { id_prefix } => {
+                            scm_projects_status(&shared, &writer, id, id_prefix).await;
+                        }
                         ClientMethod::TalkTail { count } => {
                             scm_talk_tail(&session, &writer, id, count).await;
                         }
@@ -395,9 +398,10 @@ pub(super) async fn handle_shared_client(
                             mode,
                             task,
                             policy,
+                            project,
                         } => {
                             match scm_team_spawn(
-                                &shared, &work_cwd, &writer, id, count, mode, task, policy,
+                                &shared, &work_cwd, &writer, id, count, mode, task, policy, project,
                             )
                             .await
                             {
@@ -427,6 +431,7 @@ pub(super) async fn handle_shared_client(
                             policy,
                             step_by_step,
                             team,
+                            project,
                         } => {
                             match scm_team_spawn_and_run(
                                 &shared,
@@ -439,6 +444,7 @@ pub(super) async fn handle_shared_client(
                                 policy,
                                 step_by_step,
                                 team,
+                                project,
                             )
                             .await
                             {

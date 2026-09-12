@@ -14,7 +14,7 @@
 - [Features & command reference](docs/FEATURES.md) — feature walkthrough, CLI/Telegram commands, cron examples
 - [Configuration reference](docs/CONFIGURATION.md) — `config.json`, model profiles, knobs
 - [Permission system](docs/PERMISSIONS.md) — tool permissions, channels, ask timeout, grants
-- [Multi-agent teams](docs/TEAMS.md) — DAG workflows, multi-agent teams, hybrid cockpit, slash commands
+- [Multi-agent teams](docs/TEAMS.md) — DAG workflows, multi-agent teams, multi-project fleet dispatch, hybrid cockpit, slash commands
 
 **How it works**
 
@@ -41,7 +41,7 @@ Chinese translation may lag behind it.
 
 ## What is BaoClaw?
 
-BaoClaw is an open-source AI coding agent with a Rust core engine, persistent memory, local multi-client session sharing, a cron scheduler, and experimental self-improvement features. It runs as a single global daemon on your machine, managing multiple project sessions simultaneously. Your terminal, Telegram, WhatsApp, and Feishu can connect to this daemon — each routed to a project session by working directory.
+BaoClaw is an open-source AI coding agent with a Rust core engine, persistent memory, local multi-client session sharing, multi-project fleet management, a cron scheduler, and experimental self-improvement features. It runs as a single global daemon on your machine, managing multiple project sessions simultaneously. Your terminal, Telegram, WhatsApp, and Feishu can connect to this daemon — each routed to a project session or central Home HQ, orchestrating background teams and natural language dispatch across repositories.
 
 BaoClaw can retain selected knowledge about you and your projects over time. Self-improvement features are heuristic and should be reviewed by the user.
 

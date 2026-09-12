@@ -49,9 +49,11 @@ A closed learning loop:
 - **Image understanding** — photos analyzed via multimodal API (both Anthropic and OpenAI compatible)
 - **Tab completion** — `@` triggers file path completion in CLI
 
-### 🗂️ Project-Scoped Everything
+### 🗂️ Project-Scoped Everything & Fleet Manager
 
-- **`/projects` command** — switch working directory at runtime (`list`, select, `new`), like changing projects
+- **`/projects` & `/project` command** — Workspace Fleet Manager: list registered projects with active background team badges (`🟢 Idle`, `⏳ Active Team`), switch (`focus <id|index>`), inspect (`status <id|index>`), and register (`new <path> [desc]`)
+- **Central Home Base Dispatch** — dispatch autonomous teams directly into any registered project repository via `TeamTool(project="...")` from Home HQ without leaving context
+- **Multi-Project Concurrency & Isolation** — concurrent teams run with independent working directories, git boundaries, and project-local memories (`.baoclaw/memory.jsonl`)
 - **Auto-scaffold** — `.baoclaw/` directory with config files created automatically
 - **Session per project** — each directory maps to its own persistent session file
 - **Auto-resume** — reconnecting to a project automatically restores conversation history
@@ -259,60 +261,60 @@ loop — each carries an inline status note and a tracking issue.
 
 ### CLI Commands
 
-| Command                   | Description                                     |
-| ------------------------- | ----------------------------------------------- |
-| `/projects`               | Project management: list, switch, new, desc     |
-| `/tools`                  | List registered tools                           |
-| `/mcp [refresh [server]]` | List MCP servers · refresh/reconnect one or all |
-| `/skills`                 | List loaded skills                              |
-| `/plugins`                | List installed plugins                          |
-| `/model [name]`           | Show or switch model                            |
-| `/think`                  | Toggle extended thinking mode                   |
-| `/compact`                | Compress conversation context                   |
-| `/memory`                 | Long-term memory: list, add, delete, clear      |
-| `/cron`                   | Scheduled tasks: add, list, remove, toggle      |
-| `/diff`                   | Git diff summary                                |
-| `/commit <msg>`           | Stage all and commit                            |
-| `/git`                    | Git status (branch, changes)                    |
-| `/task`                   | Background tasks: run, list, status, stop       |
-| `/tasks`                  | Full alias of `/task`                           |
-| `/team`, `/teams`         | Multi-agent team orchestration: list, run, etc. |
-| `/spec`                   | Spec workflow: list, new, show, status, run     |
-| `/search`                 | Search conversation history: /search <query>    |
-| `/export [p]`             | Export transcript to Markdown                   |
-| `/status`                 | Daemon connection & session overview            |
-| `/voice`                  | Voice input (requires whisper.cpp)              |
-| `/telegram`               | Manage Telegram gateway: start, stop, status    |
-| `/telemetry`              | Telemetry: status, on/off, stats, trends        |
-| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)         |
-| `/abort`                  | Cancel current request (or press Ctrl+C)        |
-| `/clear`                  | Clear screen                                    |
-| `/help`                   | Show all commands                               |
-| `/quit`                   | Disconnect (daemon keeps running)               |
-| `/shutdown`               | Stop the daemon process                         |
+| Command                   | Description                                      |
+| ------------------------- | ------------------------------------------------ |
+| `/projects`, `/project`   | Fleet management: list, focus, status, new, desc |
+| `/tools`                  | List registered tools                            |
+| `/mcp [refresh [server]]` | List MCP servers · refresh/reconnect one or all  |
+| `/skills`                 | List loaded skills                               |
+| `/plugins`                | List installed plugins                           |
+| `/model [name]`           | Show or switch model                             |
+| `/think`                  | Toggle extended thinking mode                    |
+| `/compact`                | Compress conversation context                    |
+| `/memory`                 | Long-term memory: list, add, delete, clear       |
+| `/cron`                   | Scheduled tasks: add, list, remove, toggle       |
+| `/diff`                   | Git diff summary                                 |
+| `/commit <msg>`           | Stage all and commit                             |
+| `/git`                    | Git status (branch, changes)                     |
+| `/task`                   | Background tasks: run, list, status, stop        |
+| `/tasks`                  | Full alias of `/task`                            |
+| `/team`, `/teams`         | Multi-agent team orchestration: list, run, etc.  |
+| `/spec`                   | Spec workflow: list, new, show, status, run      |
+| `/search`                 | Search conversation history: /search <query>     |
+| `/export [p]`             | Export transcript to Markdown                    |
+| `/status`                 | Daemon connection & session overview             |
+| `/voice`                  | Voice input (requires whisper.cpp)               |
+| `/telegram`               | Manage Telegram gateway: start, stop, status     |
+| `/telemetry`              | Telemetry: status, on/off, stats, trends         |
+| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)          |
+| `/abort`                  | Cancel current request (or press Ctrl+C)         |
+| `/clear`                  | Clear screen                                     |
+| `/help`                   | Show all commands                                |
+| `/quit`                   | Disconnect (daemon keeps running)                |
+| `/shutdown`               | Stop the daemon process                          |
 
 ### Telegram Commands
 
 The following CLI commands are also available in Telegram:
 
-| Command                       | Description                                 |
-| ----------------------------- | ------------------------------------------- |
-| `/tools` `/skills` `/plugins` | List resources                              |
-| `/mcp [refresh [server]]`     | MCP servers with live state · refresh       |
-| `/model [name]`               | Show or switch model                        |
-| `/think`                      | Toggle extended thinking                    |
-| `/compact`                    | Compress context                            |
-| `/memory`                     | Manage memories                             |
-| `/cron`                       | Manage scheduled tasks                      |
-| `/team`                       | Multi-agent team workflow orchestration     |
-| `/projects`                   | Project management: list, switch, new, desc |
-| `/task`                       | Manage background tasks                     |
-| `/diff` `/commit` `/git`      | Git operations                              |
-| `/clear`                      | Clear the conversation history              |
-| `/abort`                      | Cancel current task                         |
-| `/status`                     | Gateway status                              |
-| `/help`                       | Show all commands                           |
-| 📎 Upload file                | Send PDF/DOCX/image for Q&A                 |
+| Command                       | Description                                      |
+| ----------------------------- | ------------------------------------------------ |
+| `/tools` `/skills` `/plugins` | List resources                                   |
+| `/mcp [refresh [server]]`     | MCP servers with live state · refresh            |
+| `/model [name]`               | Show or switch model                             |
+| `/think`                      | Toggle extended thinking                         |
+| `/compact`                    | Compress context                                 |
+| `/memory`                     | Manage memories                                  |
+| `/cron`                       | Manage scheduled tasks                           |
+| `/team`                       | Multi-agent team workflow orchestration          |
+| `/projects` `/project`        | Fleet management: list, focus, status, new, desc |
+| `/task`                       | Manage background tasks                          |
+| `/diff` `/commit` `/git`      | Git operations                                   |
+| `/clear`                      | Clear the conversation history                   |
+| `/abort`                      | Cancel current task                              |
+| `/status`                     | Gateway status                                   |
+| `/help`                       | Show all commands                                |
+| 📎 Upload file                | Send PDF/DOCX/image for Q&A                      |
 
 ### Telegram Setup
 

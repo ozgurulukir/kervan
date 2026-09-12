@@ -9,13 +9,34 @@ use crate::{cwd_hash, switch_shared_client, SharedState};
 
 pub(super) async fn scm_projects_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     let projects = shared.project_registry.list().await;
-    // Enrich each project with its session_id (derived from cwd hash)
+    let all_teams = shared.team_executor.list_teams().await;
+
+    // Enrich each project with its session_id and active background teams
     let enriched: Vec<serde_json::Value> = projects
         .iter()
         .map(|p| {
             let session_key = cwd_hash(&p.cwd);
+            let active_teams: Vec<_> = all_teams
+                .iter()
+                .filter(|t| {
+                    t.status == baoclaw_core::engine::team::types::TeamStatus::Running
+                        && t.cwd
+                            .as_ref()
+                            .map(|c| std::path::Path::new(c) == std::path::Path::new(&p.cwd))
+                            .unwrap_or(false)
+                })
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.id,
+                        "task": t.task,
+                        "mode": t.mode.to_string(),
+                        "agent_count": t.agents.len(),
+                    })
+                })
+                .collect();
             let mut v = serde_json::to_value(p).unwrap_or_default();
             v["session_id"] = serde_json::json!(session_key);
+            v["active_teams"] = serde_json::json!(active_teams);
             v
         })
         .collect();
@@ -29,6 +50,171 @@ pub(super) async fn scm_projects_list(shared: &SharedState, writer: WriterRef<'_
         .await;
 }
 
+pub(super) async fn scm_projects_status(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    id_prefix: String,
+) {
+    let prefix = id_prefix.trim();
+    let clean_prefix = if let Some(stripped) = prefix.strip_prefix("status ") {
+        stripped.trim()
+    } else {
+        prefix
+    };
+
+    if clean_prefix.eq_ignore_ascii_case("home") {
+        let abs_cwd = crate::startup::home_directory();
+        let all_teams = shared.team_executor.list_teams().await;
+        let home_teams: Vec<_> = all_teams
+            .into_iter()
+            .filter(|t| {
+                t.cwd
+                    .as_ref()
+                    .map(|c| std::path::Path::new(c) == abs_cwd)
+                    .unwrap_or(false)
+            })
+            .collect();
+
+        let active_teams: Vec<_> = home_teams
+            .iter()
+            .filter(|t| t.status == baoclaw_core::engine::team::types::TeamStatus::Running)
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id,
+                    "task": t.task,
+                    "mode": t.mode.to_string(),
+                    "agent_count": t.agents.len(),
+                    "total_tokens": t.total_tokens,
+                    "total_cost_usd": t.total_cost_usd,
+                })
+            })
+            .collect();
+
+        let recent_teams: Vec<_> = home_teams
+            .iter()
+            .filter(|t| t.status != baoclaw_core::engine::team::types::TeamStatus::Running)
+            .take(5)
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id,
+                    "status": t.status.to_string(),
+                    "task": t.task,
+                    "mode": t.mode.to_string(),
+                    "agent_count": t.agents.len(),
+                })
+            })
+            .collect();
+
+        let mut conn_guard = writer.lock().await;
+        let _ = conn_guard
+            .send_response(
+                id,
+                serde_json::json!({
+                    "project": {
+                        "id": "home",
+                        "name": "Home HQ",
+                        "cwd": abs_cwd.to_string_lossy(),
+                        "description": "Global Command HQ",
+                        "created_at": 0,
+                        "last_accessed": 0,
+                        "session_id": "home",
+                    },
+                    "active_teams": active_teams,
+                    "recent_teams": recent_teams,
+                }),
+            )
+            .await;
+        return;
+    }
+
+    let project_res = match shared.project_registry.find_project(clean_prefix).await {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            if let Ok(idx) = clean_prefix.parse::<usize>() {
+                let projects = shared.project_registry.list().await;
+                if idx >= 1 && idx <= projects.len() {
+                    Ok(projects[idx - 1].clone())
+                } else {
+                    Err(e)
+                }
+            } else {
+                Err(e)
+            }
+        }
+    };
+
+    match project_res {
+        Ok(project) => {
+            let all_teams = shared.team_executor.list_teams().await;
+            let project_teams: Vec<_> = all_teams
+                .into_iter()
+                .filter(|t| {
+                    t.cwd
+                        .as_ref()
+                        .map(|c| std::path::Path::new(c) == std::path::Path::new(&project.cwd))
+                        .unwrap_or(false)
+                })
+                .collect();
+
+            let active_teams: Vec<_> = project_teams
+                .iter()
+                .filter(|t| t.status == baoclaw_core::engine::team::types::TeamStatus::Running)
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.id,
+                        "task": t.task,
+                        "mode": t.mode.to_string(),
+                        "agent_count": t.agents.len(),
+                        "total_tokens": t.total_tokens,
+                        "total_cost_usd": t.total_cost_usd,
+                    })
+                })
+                .collect();
+
+            let recent_teams: Vec<_> = project_teams
+                .iter()
+                .filter(|t| t.status != baoclaw_core::engine::team::types::TeamStatus::Running)
+                .take(5)
+                .map(|t| {
+                    serde_json::json!({
+                        "id": t.id,
+                        "status": t.status.to_string(),
+                        "task": t.task,
+                        "mode": t.mode.to_string(),
+                        "agent_count": t.agents.len(),
+                    })
+                })
+                .collect();
+
+            let session_key = cwd_hash(&project.cwd);
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "project": {
+                            "id": project.id,
+                            "name": std::path::Path::new(&project.cwd).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| project.id.clone()),
+                            "cwd": project.cwd,
+                            "description": project.description,
+                            "created_at": project.created_at,
+                            "last_accessed": project.last_accessed,
+                            "session_id": session_key,
+                        },
+                        "active_teams": active_teams,
+                        "recent_teams": recent_teams,
+                    }),
+                )
+                .await;
+        }
+        Err(err) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32000, err).await;
+        }
+    }
+}
+
 pub(super) async fn scm_projects_switch(
     shared: &SharedState,
     writer: WriterRef<'_>,
@@ -40,7 +226,16 @@ pub(super) async fn scm_projects_switch(
     id: RequestId,
     id_prefix: String,
 ) {
-    if id_prefix == "home" {
+    let prefix = id_prefix.trim();
+    let clean_query = if let Some(stripped) = prefix.strip_prefix("focus ") {
+        stripped.trim()
+    } else if let Some(stripped) = prefix.strip_prefix("switch ") {
+        stripped.trim()
+    } else {
+        prefix
+    };
+
+    if clean_query.eq_ignore_ascii_case("home") {
         let abs_cwd = crate::startup::home_directory();
         match switch_shared_client(
             shared,
@@ -81,27 +276,37 @@ pub(super) async fn scm_projects_switch(
     }
 
     let mut conn_guard = writer.lock().await;
-    let project_res = match shared.project_registry.find_by_prefix(&id_prefix).await {
+    let project_res = match shared.project_registry.find_project(clean_query).await {
         Ok(p) => Ok(p),
         Err(e) => {
-            let prefix_hash = id_prefix
-                .split_once('-')
-                .map(|(h, _)| h)
-                .unwrap_or(&id_prefix);
-            let projects = shared.project_registry.list().await;
-            let matches: Vec<_> = projects
-                .into_iter()
-                .filter(|p| {
-                    p.cwd == id_prefix || {
-                        let h = cwd_hash(&p.cwd);
-                        h.starts_with(prefix_hash) || prefix_hash.starts_with(&h)
-                    }
-                })
-                .collect();
-            if matches.len() == 1 {
-                Ok(matches.into_iter().next().unwrap())
+            // Check numeric 1-based index
+            if let Ok(idx) = clean_query.parse::<usize>() {
+                let projects = shared.project_registry.list().await;
+                if idx >= 1 && idx <= projects.len() {
+                    Ok(projects[idx - 1].clone())
+                } else {
+                    Err(e)
+                }
             } else {
-                Err(e)
+                let prefix_hash = clean_query
+                    .split_once('-')
+                    .map(|(h, _)| h)
+                    .unwrap_or(clean_query);
+                let projects = shared.project_registry.list().await;
+                let matches: Vec<_> = projects
+                    .into_iter()
+                    .filter(|p| {
+                        p.cwd == clean_query || {
+                            let h = cwd_hash(&p.cwd);
+                            h.starts_with(prefix_hash) || prefix_hash.starts_with(&h)
+                        }
+                    })
+                    .collect();
+                if matches.len() == 1 {
+                    Ok(matches.into_iter().next().unwrap())
+                } else {
+                    Err(e)
+                }
             }
         }
     };

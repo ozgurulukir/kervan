@@ -890,6 +890,7 @@ const COMMANDS = [
   "/memory",
   "/debug",
   "/projects",
+  "/project",
   "/home",
   "/back",
   "/cron",
@@ -2929,10 +2930,14 @@ async function main() {
       return;
     };
 
+    let lastProjectPrefix: string | null = null;
+
     const cmd_projects = async (args: string): Promise<void> => {
       const projArgs = args.trim();
+      const parts = projArgs.split(/\s+/).filter(Boolean);
+      const sub = parts[0]?.toLowerCase() || "list";
 
-      if (!projArgs || projArgs === "list") {
+      if (sub === "list" || parts.length === 0) {
         try {
           const result = await client.request<{
             projects: any[];
@@ -2940,43 +2945,129 @@ async function main() {
           }>("projectsList");
           if (result.count === 0) {
             console.log(
-              `\n${DIM}No projects registered. Use /projects new <path> [description]${RESET}\n`,
+              `\n${DIM}No projects registered. Use /project new <path> [description]${RESET}\n`,
             );
           } else {
             console.log(
-              `\n${FG_ORANGE}${BOLD}Projects${RESET} ${DIM}(${result.count})${RESET}\n`,
+              `\n${FG_ORANGE}${BOLD}Registered Projects & Fleet${RESET} ${DIM}(${result.count})${RESET}\n`,
             );
-            // Calculate column widths
-            const idWidth = Math.max(
-              4,
-              ...result.projects.map((p: any) => (p.id || "").length),
-            );
-            const descWidth = Math.max(
-              8,
-              ...result.projects.map((p: any) => (p.description || "").length),
-            );
-            const clampedDesc = Math.min(descWidth, 30);
 
-            for (const p of result.projects) {
-              const id = (p.id || "").padEnd(idWidth);
-              const desc = (p.description || "")
-                .slice(0, 30)
-                .padEnd(clampedDesc);
+            result.projects.forEach((p: any, idx: number) => {
+              const num = `${idx + 1}.`;
+              const name = p.name || p.description || p.id;
               const last = p.last_accessed
                 ? timeSince(p.last_accessed)
                 : "never";
-              const sid = p.session_id
-                ? `${DIM}session:${p.session_id}${RESET}`
-                : "";
+              const activeTeams = p.active_teams || [];
+
+              let badge = `${FG_GREEN}🟢 Idle${RESET}`;
+              if (activeTeams.length > 0) {
+                const teamIds = activeTeams.map((t: any) => t.id).join(", ");
+                badge = `${FG_CYAN}${BOLD}⏳ Active Team (${teamIds})${RESET}`;
+              }
+
               console.log(
-                `  ${FG_CYAN}${id}${RESET}  ${FG_WHITE}${BOLD}${desc}${RESET}  ${DIM}${last}${RESET}  ${sid}`,
+                `  ${FG_YELLOW}${num.padEnd(3)}${RESET} ${FG_WHITE}${BOLD}${name}${RESET} — ${badge} ${DIM}(${last})${RESET}`,
               );
-              console.log(`  ${" ".repeat(idWidth)}  ${DIM}${p.cwd}${RESET}`);
-            }
+              console.log(
+                `      ${DIM}ID:${RESET}   ${FG_CYAN}${p.id}${RESET}`,
+              );
+              console.log(`      ${DIM}Path:${RESET} ${DIM}${p.cwd}${RESET}`);
+              if (p.description && p.name && p.description !== p.name) {
+                console.log(`      ${DIM}Desc:${RESET} ${p.description}`);
+              }
+              console.log();
+            });
+
             console.log(
-              `\n  ${DIM}Switch: /projects <id>  ·  New: /projects new <path> [desc]${RESET}\n`,
+              `  ${DIM}Focus: /project focus <id|idx>  ·  Status: /project status <id|idx>  ·  New: /project new <path> [desc]${RESET}\n`,
             );
           }
+        } catch (err) {
+          console.error(`${FG_RED}${err}${RESET}`);
+        }
+        rl.prompt();
+        return;
+      }
+
+      if (sub === "status") {
+        let target = parts.slice(1).join(" ").trim();
+        if (!target) {
+          if (lastProjectPrefix) {
+            target = lastProjectPrefix;
+          } else {
+            console.log(
+              `\n${FG_YELLOW}Usage: /project status <id | index | name>${RESET}\n`,
+            );
+            rl.prompt();
+            return;
+          }
+        }
+        try {
+          const result = await client.request<{
+            project: any;
+            active_teams: any[];
+            recent_teams: any[];
+          }>("projectsStatus", { id_prefix: target });
+
+          const p = result.project;
+          console.log(
+            `\n${FG_ORANGE}${BOLD}Project Inspection:${RESET} ${FG_WHITE}${BOLD}${p.name || p.id}${RESET}\n`,
+          );
+          console.log(
+            `  ${DIM}ID:${RESET}           ${FG_CYAN}${p.id}${RESET}`,
+          );
+          console.log(`  ${DIM}Path:${RESET}         ${p.cwd}`);
+          if (p.description) {
+            console.log(`  ${DIM}Description:${RESET}  ${p.description}`);
+          }
+          if (p.session_id) {
+            console.log(`  ${DIM}Session ID:${RESET}   ${p.session_id}`);
+          }
+          if (p.last_accessed) {
+            console.log(
+              `  ${DIM}Last Active:${RESET}  ${timeSince(p.last_accessed)} (${p.last_accessed})`,
+            );
+          }
+
+          console.log(
+            `\n  ${FG_WHITE}${BOLD}Active Teams (${result.active_teams.length}):${RESET}`,
+          );
+          if (result.active_teams.length === 0) {
+            console.log(
+              `    ${FG_GREEN}🟢 Idle — no active teams running${RESET}`,
+            );
+          } else {
+            for (const t of result.active_teams) {
+              console.log(
+                `    ${FG_CYAN}${BOLD}[${t.id}]${RESET} ${DIM}(${t.mode})${RESET} — ${t.task} (${t.agent_count} agents)`,
+              );
+              if (t.total_tokens) {
+                const cost = t.total_cost_usd
+                  ? ` | $${t.total_cost_usd.toFixed(4)}`
+                  : "";
+                console.log(
+                  `      ${DIM}${t.total_tokens.toLocaleString()} tokens${cost}${RESET}`,
+                );
+              }
+            }
+          }
+
+          if (result.recent_teams.length > 0) {
+            console.log(`\n  ${FG_WHITE}${BOLD}Recent Teams:${RESET}`);
+            for (const t of result.recent_teams) {
+              const statusColor =
+                t.status === "Completed"
+                  ? FG_GREEN
+                  : t.status === "Failed"
+                    ? FG_RED
+                    : FG_YELLOW;
+              console.log(
+                `    ${FG_GRAY}[${t.id}]${RESET} ${statusColor}${t.status}${RESET} — ${t.task}`,
+              );
+            }
+          }
+          console.log();
         } catch (err) {
           console.error(`${FG_RED}${err}${RESET}`);
         }
@@ -3012,8 +3103,9 @@ async function main() {
           try {
             process.chdir(result.project.cwd);
           } catch {}
+          lastProjectPrefix = result.project.id;
           console.log(
-            `\n${FG_GREEN}${BOLD}Created & switched to${RESET} ${result.project.description}`,
+            `\n${FG_GREEN}${BOLD}Created & switched to${RESET} ${result.project.description || result.project.id}`,
           );
           console.log(
             `${DIM}  [${result.project.id}] ${result.project.cwd}${RESET}`,
@@ -3053,8 +3145,16 @@ async function main() {
         return;
       }
 
-      // /projects <id_prefix> — switch
-      const idPrefix = projArgs;
+      // /projects focus <id_prefix> or /projects <id_prefix> — switch
+      const idPrefix =
+        sub === "focus" ? parts.slice(1).join(" ").trim() : projArgs;
+      if (!idPrefix) {
+        console.log(
+          `\n${FG_YELLOW}Usage: /project focus <id | index | name>${RESET}\n`,
+        );
+        rl.prompt();
+        return;
+      }
       try {
         const result = await client.request<{
           project: any;
@@ -3065,7 +3165,7 @@ async function main() {
           process.chdir(result.project.cwd);
         } catch {}
         console.log(
-          `\n${FG_GREEN}${BOLD}Switched to${RESET} ${result.project.description}`,
+          `\n${FG_GREEN}${BOLD}Switched to${RESET} ${result.project.description || result.project.name || result.project.id}`,
         );
         console.log(
           `${DIM}  [${result.project.id}] ${result.project.cwd}${RESET}`,
@@ -3087,8 +3187,6 @@ async function main() {
       rl.prompt();
       return;
     };
-
-    let lastProjectPrefix: string | null = null;
 
     const cmd_home = async (): Promise<void> => {
       try {
@@ -6071,9 +6169,9 @@ async function main() {
 
       // ── Projects & Git ──
       {
-        names: ["/projects"],
+        names: ["/projects", "/project"],
         section: "Projects & Git",
-        help: "List, switch, create: /projects [list|new <path> [desc]|desc <id> <desc>|<id>]",
+        help: "List, switch, inspect projects & fleet: /project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
         handler: cmd_projects,
       },
       {

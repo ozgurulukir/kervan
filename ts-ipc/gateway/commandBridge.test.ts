@@ -257,4 +257,159 @@ describe("Gateway CommandBridge", () => {
     const backRes = await bridge.dispatch("/back");
     assert.match(backRes!, /No previous project session/);
   });
+
+  it("test_projects_command_fleet_formatting renders fleet list and status cards", async () => {
+    let requestedMethod = "";
+    let requestedParams: any = null;
+
+    const mockClient = {
+      async request(method: string, params: any) {
+        requestedMethod = method;
+        requestedParams = params;
+        if (method === "projectsList") {
+          return {
+            projects: [
+              {
+                id: "p1",
+                name: "backend",
+                cwd: "/home/user/backend",
+                description: "API server",
+                active_teams: [],
+              },
+              {
+                id: "p2",
+                name: "web",
+                cwd: "/home/user/web",
+                description: "Web frontend",
+                active_teams: [
+                  {
+                    id: "team-8a1c",
+                    task: "Build dashboard",
+                    mode: "parallel",
+                    agent_count: 3,
+                  },
+                ],
+              },
+            ],
+            count: 2,
+          };
+        }
+        if (method === "projectsStatus") {
+          return {
+            project: {
+              id: "p2",
+              name: "web",
+              cwd: "/home/user/web",
+              description: "Web frontend",
+              session_id: "web-session",
+              last_accessed: "2026-09-12T01:00:00Z",
+            },
+            active_teams: [
+              {
+                id: "team-8a1c",
+                task: "Build dashboard",
+                mode: "parallel",
+                agent_count: 3,
+                total_tokens: 1500,
+                total_cost_usd: 0.05,
+              },
+            ],
+            recent_teams: [
+              {
+                id: "team-old1",
+                status: "Completed",
+                task: "Setup Tailwind",
+              },
+            ],
+          };
+        }
+        if (method === "projectsSwitch") {
+          return {
+            project: { id: params.id_prefix, name: "switched-proj" },
+            session_id: `sess-${params.id_prefix}`,
+          };
+        }
+        return {};
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+
+    // Verify /project and /projects are registered
+    assert.equal(isRegisteredCommand("/project"), true);
+    assert.equal(isRegisteredCommand("/projects"), true);
+
+    // Test fleet list formatting
+    const listRes = await bridge.dispatch("/project", "list");
+    assert.match(listRes!, /Registered Projects/);
+    assert.match(
+      listRes!,
+      /1\. \*\*backend\*\* \(`\/home\/user\/backend`\) — 🟢 Idle/,
+    );
+    assert.match(
+      listRes!,
+      /2\. \*\*web\*\* \(`\/home\/user\/web`\) — ⏳ Active Team \(team-8a1c\)/,
+    );
+    assert.match(listRes!, /\/project focus <id\|index>/);
+
+    // Test /project status
+    const statusRes = await bridge.dispatch("/project", "status p2");
+    assert.equal(requestedMethod, "projectsStatus");
+    assert.deepEqual(requestedParams, { id_prefix: "p2" });
+    assert.match(statusRes!, /Project Details/);
+    assert.match(statusRes!, /ID: `p2`/);
+    assert.match(statusRes!, /\*\*Active Teams\*\* \(1\)/);
+    assert.match(
+      statusRes!,
+      /\[`team-8a1c`\] \(parallel\) — Build dashboard \(3 agents\)/,
+    );
+    assert.match(statusRes!, /Recent Teams/);
+    assert.match(statusRes!, /\[`team-old1`\] \(Completed\) — Setup Tailwind/);
+
+    // Test /project focus
+    const focusRes = await bridge.dispatch("/project", "focus p2");
+    assert.equal(requestedMethod, "projectsSwitch");
+    assert.deepEqual(requestedParams, { id_prefix: "p2" });
+    assert.match(focusRes!, /Switched Project/);
+    assert.equal(bridge.currentSessionId, "sess-p2");
+
+    // Test bare /project status defaults to active project (p2)
+    const bareStatusRes = await bridge.dispatch("/project", "status");
+    assert.equal(requestedMethod, "projectsStatus");
+    assert.deepEqual(requestedParams, { id_prefix: "p2" });
+    assert.match(bareStatusRes!, /Project Details/);
+  });
+
+  it("dispatches /team run with target project", async () => {
+    let requestedMethod = "";
+    let requestedParams: any = null;
+
+    const mockClient = {
+      async request(method: string, params: any) {
+        requestedMethod = method;
+        requestedParams = params;
+        return {
+          team_id: "team-xyz",
+          status: "completed",
+          success: true,
+          duration_ms: 1200,
+          total_tokens: 340,
+          total_cost_usd: 0.0012,
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const runRes = await bridge.dispatch(
+      "/team",
+      "run in backend parallel 3 Security audit",
+    );
+    assert.equal(requestedMethod, "teamSpawnAndRun");
+    assert.equal(requestedParams.project, "backend");
+    assert.equal(requestedParams.mode, "parallel");
+    assert.equal(requestedParams.count, 3);
+    assert.equal(requestedParams.task, "Security audit");
+    assert.match(runRes!, /Team Execution Started/);
+    assert.match(runRes!, /\*\*Project\*\*:\s*`backend`/);
+  });
 });
