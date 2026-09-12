@@ -487,10 +487,14 @@ fn dir_granted(
     granted_dirs: &crate::permissions::GrantedSearchDirs,
     target: &std::path::Path,
 ) -> bool {
-    granted_dirs
-        .read()
-        .map(|dirs| dirs.iter().any(|d| target.starts_with(d)))
-        .unwrap_or(false)
+    let guard = match granted_dirs.read() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    if guard.is_empty() {
+        return false;
+    }
+    guard.iter().any(|d| d == target || target.starts_with(d))
 }
 
 fn push_granted_dir(granted_dirs: &crate::permissions::GrantedSearchDirs, dir: std::path::PathBuf) {
@@ -668,8 +672,19 @@ pub async fn execute_tools(
     let mut sequential: Vec<(usize, &ToolUseRequest, &Arc<dyn Tool>)> = Vec::with_capacity(total);
     let mut not_found: Vec<(usize, &ToolUseRequest)> = Vec::with_capacity(total);
 
+    // Fast O(1) indexed lookup when executing multiple tool requests in a batch
+    let tool_map = if requests.len() > 1 {
+        Some(ToolMap::new(tools))
+    } else {
+        None
+    };
+
     for (idx, req) in requests.iter().enumerate() {
-        match find_tool(tools, &req.name) {
+        let tool = match &tool_map {
+            Some(map) => map.get(&req.name),
+            None => find_tool(tools, &req.name),
+        };
+        match tool {
             Some(tool) => {
                 if tool.is_concurrency_safe(&req.input) {
                     concurrent.push((idx, req, tool));
@@ -764,16 +779,43 @@ pub async fn execute_tools(
         .collect()
 }
 
-/// Find a tool by name (case-insensitive, also checks aliases)
+/// Pre-indexed tool lookup map providing O(1) resolution by tool name or alias (case-insensitive).
+pub struct ToolMap<'a> {
+    tools: &'a [Arc<dyn Tool>],
+    index: std::collections::HashMap<String, usize>,
+}
+
+impl<'a> ToolMap<'a> {
+    pub fn new(tools: &'a [Arc<dyn Tool>]) -> Self {
+        let mut index = std::collections::HashMap::with_capacity(tools.len() * 2);
+        for (i, tool) in tools.iter().enumerate() {
+            let primary = tool.name().to_ascii_lowercase();
+            index.entry(primary).or_insert(i);
+            for alias in tool.aliases() {
+                index.entry(alias.to_ascii_lowercase()).or_insert(i);
+            }
+        }
+        Self { tools, index }
+    }
+
+    #[inline]
+    pub fn get(&self, name: &str) -> Option<&'a Arc<dyn Tool>> {
+        let lower = name.to_ascii_lowercase();
+        self.index.get(&lower).and_then(|&idx| self.tools.get(idx))
+    }
+}
+
+/// Find a tool by name (case-insensitive, also checks aliases).
+///
+/// Zero heap allocations: compares names and aliases using `eq_ignore_ascii_case`.
 pub fn find_tool<'a>(tools: &'a [Arc<dyn Tool>], name: &str) -> Option<&'a Arc<dyn Tool>> {
-    let name_lower = name.to_ascii_lowercase();
     tools.iter().find(|t| {
-        if t.name().to_ascii_lowercase() == name_lower {
+        if t.name().eq_ignore_ascii_case(name) {
             return true;
         }
         t.aliases()
             .iter()
-            .any(|alias| alias.to_ascii_lowercase() == name_lower)
+            .any(|alias| alias.eq_ignore_ascii_case(name))
     })
 }
 
@@ -1143,6 +1185,39 @@ mod tests {
         assert!(find_tool(&tools, "NonExistent").is_none());
     }
 
+    // --- ToolMap tests ---
+
+    #[test]
+    fn test_tool_map_lookup_name_and_aliases() {
+        let tools: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(MockTool::new("Bash").with_aliases(vec!["sh", "shell"])),
+            Arc::new(MockTool::new("FileRead").with_aliases(vec!["Read", "FR"])),
+        ];
+        let map = ToolMap::new(&tools);
+
+        // Case-insensitive primary name
+        assert!(map.get("bash").is_some());
+        assert!(map.get("BASH").is_some());
+        assert_eq!(map.get("Bash").unwrap().name(), "Bash");
+
+        // Case-insensitive aliases
+        assert!(map.get("sh").is_some());
+        assert!(map.get("SHELL").is_some());
+        assert!(map.get("read").is_some());
+        assert!(map.get("FR").is_some());
+        assert_eq!(map.get("fr").unwrap().name(), "FileRead");
+
+        // Non-existent
+        assert!(map.get("unknown").is_none());
+    }
+
+    #[test]
+    fn test_tool_map_empty() {
+        let tools: Vec<Arc<dyn Tool>> = vec![];
+        let map = ToolMap::new(&tools);
+        assert!(map.get("bash").is_none());
+    }
+
     // --- execute_tools tests ---
 
     #[tokio::test]
@@ -1488,6 +1563,37 @@ mod tests {
         assert_eq!(granted.read().unwrap().as_slice(), [PathBuf::from("/a")]);
         drop(g1); // g1 dropped: /a removed
         assert!(granted.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_dir_granted_empty_returns_false() {
+        let granted: crate::permissions::GrantedSearchDirs =
+            std::sync::Arc::new(std::sync::RwLock::new(Vec::new()));
+        assert!(!dir_granted(&granted, std::path::Path::new("/tmp/test")));
+    }
+
+    #[test]
+    fn test_dir_granted_exact_and_prefix_match() {
+        let granted: crate::permissions::GrantedSearchDirs =
+            std::sync::Arc::new(std::sync::RwLock::new(vec![
+                PathBuf::from("/var/log"),
+                PathBuf::from("/tmp/work"),
+            ]));
+
+        // Exact match
+        assert!(dir_granted(&granted, std::path::Path::new("/var/log")));
+        // Child path match
+        assert!(dir_granted(
+            &granted,
+            std::path::Path::new("/var/log/syslog")
+        ));
+        assert!(dir_granted(
+            &granted,
+            std::path::Path::new("/tmp/work/subdir/file.txt")
+        ));
+        // Non-matching paths
+        assert!(!dir_granted(&granted, std::path::Path::new("/var/data")));
+        assert!(!dir_granted(&granted, std::path::Path::new("/tmp/other")));
     }
 
     #[tokio::test]
