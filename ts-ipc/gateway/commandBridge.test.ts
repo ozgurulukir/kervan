@@ -182,4 +182,79 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /Team Aborted/);
     assert.match(output, /team-789/);
   });
+
+  it("test_gateway_defaults_to_home_session verifies default session is home", () => {
+    const mockClient = {
+      async request() {
+        return {};
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    assert.equal(bridge.currentSessionId, "home");
+  });
+
+  it("isRegisteredCommand detects /home and /back", () => {
+    assert.equal(isRegisteredCommand("/home"), true);
+    assert.equal(isRegisteredCommand("/back"), true);
+  });
+
+  it("navigates between home and projects via /home and /back", async () => {
+    let lastSwitchPrefix = "";
+    const mockClient = {
+      async request(method: string, params: any) {
+        if (method === "projectsSwitch") {
+          lastSwitchPrefix = params.id_prefix;
+          if (params.id_prefix === "home") {
+            return {
+              project: { id: "home", name: "Home HQ" },
+              session_id: "home",
+            };
+          }
+          return {
+            project: { id: "p1", name: "Project One" },
+            session_id: "cwd12345-main",
+          };
+        }
+        return {};
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    assert.equal(bridge.currentSessionId, "home");
+
+    // Switching to project 'p1'
+    const projRes = await bridge.dispatch("/projects", "p1");
+    assert.match(projRes!, /Switched Project/);
+    assert.equal(lastSwitchPrefix, "p1");
+    assert.equal(bridge.currentSessionId, "cwd12345-main");
+    assert.equal(bridge.lastProjectId, "p1");
+
+    // Calling /home switches to home HQ
+    const homeRes = await bridge.dispatch("/home");
+    assert.match(homeRes!, /Switched to Home HQ/);
+    assert.equal(lastSwitchPrefix, "home");
+    assert.equal(bridge.currentSessionId, "home");
+    assert.equal(bridge.lastProjectSession, "cwd12345-main");
+
+    // Calling /home again while at home
+    const alreadyHomeRes = await bridge.dispatch("/home");
+    assert.match(alreadyHomeRes!, /Already at Home HQ/);
+
+    // Calling /back switches back to project 'p1'
+    const backRes = await bridge.dispatch("/back");
+    assert.match(backRes!, /Switched Back/);
+    assert.equal(lastSwitchPrefix, "p1");
+    assert.equal(bridge.currentSessionId, "cwd12345-main");
+  });
+
+  it("handles /back when no previous project exists", async () => {
+    const mockClient = {
+      async request() {
+        return {};
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const backRes = await bridge.dispatch("/back");
+    assert.match(backRes!, /No previous project session/);
+  });
 });

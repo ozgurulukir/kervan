@@ -37,10 +37,11 @@ export async function connectToDaemon(
   while (Date.now() < deadline) {
     const fixedSocket = resolveFixedSocket();
     if (fixedSocket && fs.existsSync(fixedSocket)) {
+      const telegramSession = process.env.BAOCLAW_TELEGRAM_SESSION || "home";
       const fixedInfo: DaemonInfo = {
         pid: 0,
         cwd: process.cwd(),
-        session_id: "telegram",
+        session_id: telegramSession,
         socket: fixedSocket,
         started_at: new Date().toISOString(),
       };
@@ -51,7 +52,7 @@ export async function connectToDaemon(
         const initParams = {
           cwd: telegramCwd,
           settings: {},
-          shared_session_id: "telegram",
+          shared_session_id: telegramSession,
         };
         const result = await client.request<InitializeResult>(
           "initialize",
@@ -60,7 +61,7 @@ export async function connectToDaemon(
         const sessionState: SessionState = {
           resumed: Boolean(result?.resumed),
           messageCount: result?.message_count ?? 0,
-          sessionId: result?.session_id ?? "telegram",
+          sessionId: result?.session_id ?? telegramSession,
           shared: Boolean(result?.shared),
         };
         return { client, info: fixedInfo, sessionState, connector, initParams };
@@ -78,10 +79,11 @@ export async function connectToDaemon(
         await client.connect(best.socket);
         // Use CLI's cwd if available (from /telegram start), else daemon's cwd
         const telegramCwd = process.env.BAOCLAW_TELEGRAM_CWD || best.cwd;
+        const telegramSession = process.env.BAOCLAW_TELEGRAM_SESSION || "home";
         const initParams = {
           cwd: telegramCwd,
           settings: {},
-          shared_session_id: "telegram",
+          shared_session_id: telegramSession,
         };
         const result = await client.request<InitializeResult>(
           "initialize",
@@ -90,7 +92,7 @@ export async function connectToDaemon(
         let sessionState: SessionState = {
           resumed: false,
           messageCount: 0,
-          sessionId: result?.session_id ?? best.session_id,
+          sessionId: result?.session_id ?? telegramSession,
           shared: result?.shared ?? false,
         };
         try {

@@ -8,5 +8,7 @@ export { DaemonConnector } from "baoclaw-ipc/daemon";
 
 /** Preconfigured for the WhatsApp gateway's session tag. */
 export function createDaemonConnector(): DaemonConnector {
-  return new DaemonConnector({ sessionTag: "whatsapp" });
+  return new DaemonConnector({
+    sessionTag: process.env.BAOCLAW_WHATSAPP_SESSION || "home",
+  });
 }

@@ -263,7 +263,10 @@ fn build_shared_engine(
         max_budget_usd: shared.baoclaw_config.max_budget_usd,
         verbose: false,
         custom_system_prompt: None,
-        append_system_prompt: shared.skill_prompt.clone(),
+        append_system_prompt: startup::resolve_append_prompt(
+            shared.skill_prompt.as_deref(),
+            &session_id,
+        ),
         session_id: Some(session_id.clone()),
         fallback_models: shared.baoclaw_config.fallback_models.clone(),
         max_retries_per_model: shared.baoclaw_config.max_retries_per_model,
@@ -352,15 +355,20 @@ async fn switch_shared_client(
     if session.has_active_submitter().await {
         return Err("session busy: cannot switch cwd while a message is being processed".into());
     }
-    let session_tag = session_id
-        .split_once('-')
-        .map(|(_, tag)| tag.to_string())
-        .ok_or_else(|| "session tag is unavailable".to_string())?;
-    let target_id = format!(
-        "{}-{}",
-        cwd_hash(&target_cwd.to_string_lossy()),
-        session_tag
-    );
+    let is_target_home = target_cwd == startup::home_directory();
+    let target_id = if is_target_home {
+        "home".to_string()
+    } else {
+        let session_tag = session_id
+            .split_once('-')
+            .map(|(_, tag)| tag.to_string())
+            .unwrap_or_else(|| "main".to_string());
+        format!(
+            "{}-{}",
+            cwd_hash(&target_cwd.to_string_lossy()),
+            session_tag
+        )
+    };
     let target_model = session.engine_read().await.get_model().to_string();
     let old_session = session.clone();
     let old_session_id = session_id.clone();
@@ -399,10 +407,12 @@ async fn switch_shared_client(
         new_broadcast_rx,
     );
     shared.memory_store.switch_project(&target_cwd).await;
-    shared
-        .project_registry
-        .ensure_registered(&target_cwd.to_string_lossy(), None)
-        .await;
+    if !is_target_home {
+        shared
+            .project_registry
+            .ensure_registered(&target_cwd.to_string_lossy(), None)
+            .await;
+    }
     Ok(session.engine_read().await.get_messages().len())
 }
 
@@ -456,10 +466,14 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 .await;
             return;
         }
-        // Session key = cwd_hash + client_type, so different clients (web/telegram/cli)
-        // on the same cwd get independent sessions and don't block each other.
-        let cwd_key = cwd_hash(&work_cwd.to_string_lossy());
-        let session_id_clone = format!("{}-{}", cwd_key, shared_session_id);
+        let (session_id_clone, work_cwd) = if shared_session_id == "home" {
+            ("home".to_string(), startup::home_directory())
+        } else {
+            // Session key = cwd_hash + client_type, so different clients (web/telegram/cli)
+            // on the same cwd get independent sessions and don't block each other.
+            let cwd_key = cwd_hash(&work_cwd.to_string_lossy());
+            (format!("{}-{}", cwd_key, shared_session_id), work_cwd)
+        };
         if !engine::session_persistence::is_valid_session_id(&session_id_clone) {
             let _ = conn
                 .send_error(
@@ -471,21 +485,23 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 .await;
             return;
         }
-        let legacy_session_id = format!(
-            "{}-{}",
-            legacy_cwd_hash(&work_cwd.to_string_lossy()),
-            shared_session_id
-        );
-        if let Err(error) = engine::session_persistence::migrate_legacy_session(
-            &shared.session_registry.persistence_dir().clone(),
-            &legacy_session_id,
-            &session_id_clone,
-            &work_cwd.to_string_lossy(),
-        ) {
-            eprintln!(
-                "[session-registry] WARNING: legacy migration skipped: {}",
-                error
+        if session_id_clone != "home" {
+            let legacy_session_id = format!(
+                "{}-{}",
+                legacy_cwd_hash(&work_cwd.to_string_lossy()),
+                shared_session_id
             );
+            if let Err(error) = engine::session_persistence::migrate_legacy_session(
+                &shared.session_registry.persistence_dir().clone(),
+                &legacy_session_id,
+                &session_id_clone,
+                &work_cwd.to_string_lossy(),
+            ) {
+                eprintln!(
+                    "[session-registry] WARNING: legacy migration skipped: {}",
+                    error
+                );
+            }
         }
         eprintln!(
             "Client connecting to session '{}' (cwd: {})",
@@ -508,11 +524,13 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             })
             .await;
 
-        // Auto-register this project in the registry
-        shared
-            .project_registry
-            .ensure_registered(&work_cwd.to_string_lossy(), None)
-            .await;
+        // Auto-register this project in the registry (skip home HQ)
+        if session_id_clone != "home" {
+            shared
+                .project_registry
+                .ensure_registered(&work_cwd.to_string_lossy(), None)
+                .await;
+        }
 
         // ── Resume session history: snapshot-first, legacy transcript fallback ──
         let resumed =
@@ -989,14 +1007,20 @@ async fn lc_session_close(
 
         match shared.session_registry.persist_session(session_id).await {
             Ok(()) => {
-                shared
-                    .session_registry
-                    .remove_after_last_client_cleanup(session_id)
-                    .await;
-                eprintln!(
-                    "Shared session '{}' removed (last client disconnected)",
-                    session_id
-                );
+                if session_id != "home" {
+                    shared
+                        .session_registry
+                        .remove_after_last_client_cleanup(session_id)
+                        .await;
+                    eprintln!(
+                        "Shared session '{}' removed (last client disconnected)",
+                        session_id
+                    );
+                } else {
+                    eprintln!(
+                        "Home session 'home' persisted and kept resident in memory (persistent)",
+                    );
+                }
             }
             Err(error) => eprintln!(
                 "[daemon] WARNING: keeping session '{}' in memory because final persistence failed: {}",
@@ -1140,6 +1164,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Reuse existing project session or create a new one
     let session_id = startup::resolve_session_id(&opts.cwd_str);
 
+    // Bootstrap permanent home base session
+    let home_dir = startup::home_directory();
+    if let Err(e) = startup::bootstrap_home_session_in(
+        &engine::session_persistence::default_sessions_dir(),
+        &home_dir,
+        &baoclaw_config.model,
+    ) {
+        eprintln!(
+            "[session-registry] WARNING: failed to bootstrap home session: {}",
+            e
+        );
+    }
+
     // Backfill historical session snapshots into the cross-session search
     // index. Idempotent (already-indexed sessions are skipped) and runs in
     // the background so startup never waits on it; daemon mode only —
@@ -1263,6 +1300,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mcp_manager,
     )
     .await;
+
+    // Pre-seed the resident home base session in the registry so it remains
+    // permanently in memory across client disconnects and project switches.
+    {
+        let shared_for_home = shared.clone();
+        let home_cwd = startup::home_directory();
+        let home_model = shared.baoclaw_config.model.clone();
+        let (home_session, is_new, resumed) = shared
+            .session_registry
+            .get_or_create_with_restore("home", || {
+                build_shared_engine(
+                    &shared_for_home,
+                    home_cwd.clone(),
+                    "home".to_string(),
+                    home_model,
+                )
+            })
+            .await;
+        let _ = lc_restore_session_history(&home_session, is_new, resumed, &home_cwd, "home").await;
+    }
 
     // Start cron scheduler, memory cleanup, and shutdown signal handlers
     startup::start_cron_scheduler(&shared).await;

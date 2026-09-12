@@ -89,6 +89,14 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     description: "Manage projects",
     usage: "/projects list|<id>|new <path> [desc]",
   },
+  "/home": {
+    description: "Switch to Home HQ orchestrator session",
+    usage: "/home",
+  },
+  "/back": {
+    description: "Switch back to the previous project session",
+    usage: "/back",
+  },
   "/task": {
     description: "Create or stop a background task",
     usage: "/task <description> | /task stop <id>",
@@ -161,10 +169,17 @@ export function isRegisteredCommand(
  * Core command bridge implementing business logic for all slash commands.
  */
 export class GatewayCommandBridge {
+  public lastProjectSession: string | null = null;
+  public lastProjectId: string | null = null;
+  public currentSessionId: string = "home";
+
   constructor(
     protected client: IpcTarget,
     public formatter: ChannelFormatter = plainFormatter,
-  ) {}
+    initialSessionId: string = "home",
+  ) {
+    this.currentSessionId = initialSessionId;
+  }
 
   /**
    * Dispatch a slash command to its corresponding handler.
@@ -208,6 +223,10 @@ export class GatewayCommandBridge {
         return this.handlePlugins();
       case "/projects":
         return this.handleProjects(args);
+      case "/home":
+        return this.handleHome();
+      case "/back":
+        return this.handleBack();
       case "/task":
         return this.handleTask(args);
       case "/tasks":
@@ -483,7 +502,14 @@ export class GatewayCommandBridge {
         "/export",
         "/abort",
       ],
-      "📂 Projects & Git": ["/projects", "/git", "/diff", "/commit"],
+      "📂 Projects & Git": [
+        "/projects",
+        "/home",
+        "/back",
+        "/git",
+        "/diff",
+        "/commit",
+      ],
       "🔧 Tools & Extensions": [
         "/tools",
         "/health",
@@ -742,19 +768,65 @@ export class GatewayCommandBridge {
         );
       }
       const desc = parts.slice(2).join(" ") || undefined;
+      if (this.currentSessionId !== "home") {
+        this.lastProjectSession = this.currentSessionId;
+      }
       const res = await this.client.request<{
         project_id: string;
         session_id: string;
       }>("projectsNew", { cwd, description: desc });
+      this.lastProjectId = res.project_id;
+      this.lastProjectSession = res.session_id;
+      this.currentSessionId = res.session_id;
       return `📁 ${this.formatter.bold("Project Created & Switched")}\n\nProject ID: ${this.formatter.code(res.project_id)}\nSession: ${this.formatter.code(res.session_id)}`;
     }
 
     // Otherwise treat as switch prefix
+    if (this.currentSessionId !== "home") {
+      this.lastProjectSession = this.currentSessionId;
+    }
     const res = await this.client.request<{
-      project_id: string;
+      project?: { id: string };
+      project_id?: string;
       session_id: string;
     }>("projectsSwitch", { id_prefix: parts[0] });
-    return `📁 ${this.formatter.bold("Switched Project")}\n\nProject ID: ${this.formatter.code(res.project_id)}\nSession: ${this.formatter.code(res.session_id)}`;
+    const resolvedProjId = res.project?.id ?? res.project_id ?? parts[0];
+    this.lastProjectId = resolvedProjId;
+    this.lastProjectSession = res.session_id;
+    this.currentSessionId = res.session_id;
+    return `📁 ${this.formatter.bold("Switched Project")}\n\nProject ID: ${this.formatter.code(resolvedProjId)}\nSession: ${this.formatter.code(res.session_id)}`;
+  }
+
+  async handleHome(): Promise<string> {
+    if (this.currentSessionId === "home") {
+      return `🏠 ${this.formatter.bold("Already at Home HQ")}\n\nYou are in the central orchestrator session.`;
+    }
+    this.lastProjectSession = this.currentSessionId;
+    await this.client.request("projectsSwitch", { id_prefix: "home" });
+    this.currentSessionId = "home";
+    const returnTarget =
+      this.lastProjectId ?? this.lastProjectSession ?? "previous project";
+    return `🏠 ${this.formatter.bold("Switched to Home HQ")}\n\nSession: ${this.formatter.code("home")}\nUse ${this.formatter.code("/back")} to return to ${this.formatter.code(returnTarget)}.`;
+  }
+
+  async handleBack(): Promise<string> {
+    const target = this.lastProjectId ?? this.lastProjectSession;
+    if (!target || target === "home") {
+      return this.formatError(
+        "No previous project session",
+        `Use ${this.formatter.code("/projects list")} to view and select a project.`,
+      );
+    }
+    const res = await this.client.request<{
+      project?: { id: string };
+      project_id?: string;
+      session_id: string;
+    }>("projectsSwitch", { id_prefix: target });
+    const resolvedProjId = res.project?.id ?? res.project_id ?? target;
+    this.lastProjectSession = this.currentSessionId;
+    this.lastProjectId = resolvedProjId;
+    this.currentSessionId = res.session_id ?? target;
+    return `🔙 ${this.formatter.bold("Switched Back")}\n\nSession: ${this.formatter.code(this.currentSessionId)}`;
   }
 
   async handleTask(args: string): Promise<string> {

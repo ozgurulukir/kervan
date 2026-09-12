@@ -408,22 +408,27 @@ impl SessionRegistry {
         };
 
         let mut sessions = self.sessions.lock().await;
-        if no_clients {
+        if no_clients && current_id != "home" {
             sessions.remove(current_id);
         }
         let (new_client_id, broadcast_rx) = target_session.add_client().await;
         Ok((target_session, new_client_id, broadcast_rx))
     }
 
-    /// Remove a session from the registry.
+    /// Remove a session from the registry. The permanent "home" session is never evicted.
     pub async fn remove(&self, session_id: &str) {
-        let _lifecycle_guard = self.lifecycle.lock().await;
-        self.sessions.lock().await.remove(session_id);
+        if session_id != "home" {
+            let _lifecycle_guard = self.lifecycle.lock().await;
+            self.sessions.lock().await.remove(session_id);
+        }
     }
 
     /// Remove a session while the caller holds the last-client cleanup guard.
+    /// The permanent "home" session is never evicted.
     pub async fn remove_after_last_client_cleanup(&self, session_id: &str) {
-        self.sessions.lock().await.remove(session_id);
+        if session_id != "home" {
+            self.sessions.lock().await.remove(session_id);
+        }
     }
 
     /// Serialize last-client cleanup with new session acquisition.
@@ -945,6 +950,38 @@ mod tests {
             .0;
         assert_eq!(target.client_count().await, 1);
     }
+
+    #[tokio::test]
+    async fn test_home_session_survives_project_switch() {
+        let (_dir, registry, home_cwd, target_cwd) = make_registry();
+        let home = registry
+            .get_or_create("home", || make_engine(home_cwd.clone(), "home"))
+            .await
+            .0;
+        let (client_id, _rx) = home.add_client().await;
+        assert_eq!(home.client_count().await, 1);
+
+        let (target, new_client_id, _rx) = registry
+            .switch_client("home", &home, client_id, "target", &target_cwd, || {
+                make_engine(target_cwd.clone(), "target")
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(home.client_count().await, 0);
+        assert_eq!(target.client_count().await, 1);
+        assert_eq!(new_client_id, 1);
+        // Home session must remain in memory even when it has 0 clients attached!
+        assert!(registry.contains("home").await);
+        assert!(registry.contains("target").await);
+
+        // Even an explicit remove or last_client_cleanup call will not evict "home"
+        registry.remove("home").await;
+        assert!(registry.contains("home").await);
+        registry.remove_after_last_client_cleanup("home").await;
+        assert!(registry.contains("home").await);
+    }
+
     #[tokio::test]
     async fn persist_all_persists_multiple_sessions_in_parallel() {
         let (_dir, registry, current_cwd, target_cwd) = make_registry();

@@ -574,6 +574,76 @@ fn resolve_session_id_in(sessions_dir: &std::path::Path, cwd_str: &str) -> Strin
     session_id
 }
 
+/// Default home directory for the persistent home session.
+pub(super) fn home_directory() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+}
+
+/// High-level Orchestrator prompt guidance injected when `session_id == "home"`.
+pub(super) fn build_home_orchestrator_prompt() -> &'static str {
+    "# Engineering Director & Orchestrator Mode (Home HQ)\n\
+     You are operating from the user's central Home Base. You oversee all registered projects.\n\
+     - Your role is strategic planning, cross-project triage, and dispatching tasks/teams to projects.\n\
+     - Keep your direct conversation clean, synthesized, and executive-ready.\n\
+     - Never dump massive raw compiler outputs or linter traces into Home; dispatch sub-agents or teams to project workspaces and summarize results back here."
+}
+
+/// Resolve the append system prompt, injecting the Orchestrator prompt only when session is 'home'.
+pub(super) fn resolve_append_prompt(base_prompt: Option<&str>, session_id: &str) -> Option<String> {
+    if session_id == "home" {
+        let orch = build_home_orchestrator_prompt();
+        match base_prompt {
+            Some(base) if !base.trim().is_empty() => Some(format!("{}\n\n{}", base, orch)),
+            _ => Some(orch.to_string()),
+        }
+    } else {
+        base_prompt.map(|s| s.to_string())
+    }
+}
+
+/// Bootstrap the persistent home session ("home") in `sessions_dir`.
+/// If home.json exists, ensures it is loaded and its type is SessionType::Home.
+/// If not, creates and persists a new SessionType::Home session.
+pub(super) fn bootstrap_home_session_in(
+    sessions_dir: &std::path::Path,
+    home_cwd: &std::path::Path,
+    default_model: &str,
+) -> std::io::Result<engine::session_persistence::PersistedSession> {
+    use engine::session_persistence::{
+        self, PersistedSession, SessionType, CURRENT_SCHEMA_VERSION,
+    };
+
+    if let Some(mut existing) = session_persistence::load_session_state(sessions_dir, "home") {
+        if existing.session_type != SessionType::Home {
+            existing.session_type = SessionType::Home;
+            session_persistence::persist_session_state(sessions_dir, &existing)?;
+        }
+        Ok(existing)
+    } else {
+        let now = chrono::Utc::now().to_rfc3339();
+        let state = PersistedSession {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            session_id: "home".to_string(),
+            cwd: home_cwd.to_string_lossy().to_string(),
+            model: default_model.to_string(),
+            created_at: now.clone(),
+            last_active: now,
+            messages: Vec::new(),
+            memory_summary: None,
+            session_type: SessionType::Home,
+            parent_id: None,
+        };
+        session_persistence::persist_session_state(sessions_dir, &state)?;
+        eprintln!(
+            "[session-registry] bootstrapped home base session 'home' (cwd: {})",
+            home_cwd.display()
+        );
+        Ok(state)
+    }
+}
+
 /// Assemble the daemon [`SharedState`]: state manager, permission
 /// gate/manager, task manager, team executor, memory archive/cleanup, and all
 /// shared engine resources.
@@ -1065,5 +1135,54 @@ mod resolve_session_tests {
         if let Some(p) = prompt_disabled {
             assert!(!p.contains("Autonomous Teams & Sub-Agent Orchestration"));
         }
+    }
+
+    #[test]
+    fn test_home_session_bootstrap() {
+        use engine::session_persistence::{self, SessionType};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home_cwd = std::path::PathBuf::from("/test/home");
+
+        // First bootstrap creates the session
+        let state = bootstrap_home_session_in(dir.path(), &home_cwd, "test-model").unwrap();
+        assert_eq!(state.session_id, "home");
+        assert_eq!(state.cwd, "/test/home");
+        assert_eq!(state.session_type, SessionType::Home);
+
+        let file = dir.path().join("home.json");
+        assert!(file.exists());
+
+        let loaded = session_persistence::load_session_state(dir.path(), "home").unwrap();
+        assert_eq!(loaded.session_id, "home");
+        assert_eq!(loaded.session_type, SessionType::Home);
+
+        // Second bootstrap reuses the existing session without error
+        let state2 = bootstrap_home_session_in(dir.path(), &home_cwd, "test-model").unwrap();
+        assert_eq!(state2.session_id, "home");
+        assert_eq!(state2.session_type, SessionType::Home);
+    }
+
+    #[test]
+    fn test_orchestrator_prompt_injected_only_in_home() {
+        let base = "You are a helpful assistant.";
+
+        // Session "home" receives the orchestrator prompt
+        let home_prompt = resolve_append_prompt(Some(base), "home").unwrap();
+        assert!(home_prompt.contains("Engineering Director & Orchestrator Mode (Home HQ)"));
+        assert!(home_prompt.contains("You are operating from the user's central Home Base"));
+        assert!(home_prompt.contains("You are a helpful assistant."));
+
+        // When base is None, "home" still receives the orchestrator prompt
+        let home_none_prompt = resolve_append_prompt(None, "home").unwrap();
+        assert!(home_none_prompt.contains("Engineering Director & Orchestrator Mode (Home HQ)"));
+
+        // Regular project sessions do not receive orchestrator prompt
+        let proj_prompt = resolve_append_prompt(Some(base), "abcd1234-main").unwrap();
+        assert!(!proj_prompt.contains("Engineering Director & Orchestrator Mode (Home HQ)"));
+        assert_eq!(proj_prompt, base);
+
+        let proj_none_prompt = resolve_append_prompt(None, "abcd1234-main");
+        assert!(proj_none_prompt.is_none());
     }
 }

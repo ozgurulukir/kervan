@@ -277,8 +277,15 @@ async function main() {
   wss.on("connection", async (ws: WebSocket, req: http.IncomingMessage) => {
     // Extract cwd from query parameter: ws://host/?cwd=/path/to/project
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host}`);
-    const wsCwd = reqUrl.searchParams.get("cwd") || cwd;
-    console.log(`WebSocket client connected (cwd: ${wsCwd})`);
+    const queryCwd = reqUrl.searchParams.get("cwd");
+    const requestedSession = reqUrl.searchParams.get("session");
+    const isHome =
+      requestedSession === "home" || (!queryCwd && !requestedSession);
+    const wsCwd = queryCwd || cwd;
+    const sharedSessionId = requestedSession || (isHome ? "home" : "web");
+    console.log(
+      `WebSocket client connected (cwd: ${wsCwd}, session: ${sharedSessionId})`,
+    );
 
     // Both connections must initialize with identical params: the daemon
     // derives the shared session key from cwd + shared_session_id, so the
@@ -286,7 +293,7 @@ async function main() {
     const initParams = {
       cwd: wsCwd,
       settings: {},
-      shared_session_id: "web",
+      shared_session_id: sharedSessionId,
     };
 
     // Each WS connection gets its own IPC client to the daemon

@@ -890,6 +890,8 @@ const COMMANDS = [
   "/memory",
   "/debug",
   "/projects",
+  "/home",
+  "/back",
   "/cron",
   "/history",
   "/health",
@@ -3058,6 +3060,7 @@ async function main() {
           project: any;
           message_count: number;
         }>("projectsSwitch", { id_prefix: idPrefix });
+        lastProjectPrefix = idPrefix;
         try {
           process.chdir(result.project.cwd);
         } catch {}
@@ -3083,6 +3086,74 @@ async function main() {
       }
       rl.prompt();
       return;
+    };
+
+    let lastProjectPrefix: string | null = null;
+
+    const cmd_home = async (): Promise<void> => {
+      try {
+        const result = await client.request<{
+          project: any;
+          message_count: number;
+          session_id: string;
+        }>("projectsSwitch", { id_prefix: "home" });
+        console.log(`\n${FG_GREEN}${BOLD}Switched to Home HQ${RESET}`);
+        console.log(`${DIM}  Session: home (Central Orchestrator)${RESET}`);
+        if (result.message_count > 0) {
+          console.log(
+            `${DIM}  Resumed session (${result.message_count} messages)${RESET}`,
+          );
+        } else {
+          console.log(`${DIM}  Fresh session${RESET}`);
+        }
+        currentText = "";
+        isStreaming = false;
+        toolCount = 0;
+        console.log();
+      } catch (err) {
+        console.error(`${FG_RED}${err}${RESET}`);
+      }
+      rl.prompt();
+    };
+
+    const cmd_back = async (): Promise<void> => {
+      if (!lastProjectPrefix) {
+        console.log(
+          `\n${FG_YELLOW}No previous project to switch back to. Use /projects list${RESET}\n`,
+        );
+        rl.prompt();
+        return;
+      }
+      try {
+        const result = await client.request<{
+          project: any;
+          message_count: number;
+          session_id: string;
+        }>("projectsSwitch", { id_prefix: lastProjectPrefix });
+        try {
+          process.chdir(result.project.cwd);
+        } catch {}
+        console.log(
+          `\n${FG_GREEN}${BOLD}Switched back to${RESET} ${result.project.description || result.project.name || result.project.id}`,
+        );
+        console.log(
+          `${DIM}  [${result.project.id}] ${result.project.cwd}${RESET}`,
+        );
+        if (result.message_count > 0) {
+          console.log(
+            `${DIM}  Resumed session (${result.message_count} messages)${RESET}`,
+          );
+        } else {
+          console.log(`${DIM}  Fresh session${RESET}`);
+        }
+        currentText = "";
+        isStreaming = false;
+        toolCount = 0;
+        console.log();
+      } catch (err) {
+        console.error(`${FG_RED}${err}${RESET}`);
+      }
+      rl.prompt();
     };
 
     const cmd_cron = async (args: string): Promise<void> => {
@@ -6004,6 +6075,18 @@ async function main() {
         section: "Projects & Git",
         help: "List, switch, create: /projects [list|new <path> [desc]|desc <id> <desc>|<id>]",
         handler: cmd_projects,
+      },
+      {
+        names: ["/home"],
+        section: "Projects & Git",
+        help: "Switch to Home HQ orchestrator session",
+        handler: cmd_home,
+      },
+      {
+        names: ["/back"],
+        section: "Projects & Git",
+        help: "Switch back to the previous project session",
+        handler: cmd_back,
       },
       {
         names: ["/git"],

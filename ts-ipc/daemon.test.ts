@@ -48,3 +48,45 @@ test("DaemonConnector uses its configured session tag by default", async () => {
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test("DaemonConnector defaults to home session tag when omitted", async () => {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "baoclaw-daemon-test-"));
+  const socketPath = path.join(tempDir, "daemon.sock");
+  let initializeParams: Record<string, unknown> | undefined;
+  const server = net.createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString();
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      const request = JSON.parse(buffer.slice(0, newline));
+      initializeParams = request.params;
+      socket.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: request.id,
+          result: { session_id: "home" },
+        }) + "\n",
+      );
+    });
+  });
+
+  try {
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const connector = new DaemonConnector();
+    const info: DaemonInfo = {
+      pid: process.pid,
+      cwd: process.cwd(),
+      session_id: "home",
+      socket: socketPath,
+      started_at: new Date().toISOString(),
+    };
+    const client = await connector.connect(info);
+
+    assert.equal(initializeParams?.shared_session_id, "home");
+    await client.disconnect();
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});

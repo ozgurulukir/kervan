@@ -8,5 +8,7 @@ export { DaemonConnector } from "baoclaw-ipc";
 
 /** Preconfigured for the Feishu gateway's session tag. */
 export function createDaemonConnector(): DaemonConnector {
-  return new DaemonConnector({ sessionTag: "feishu" });
+  return new DaemonConnector({
+    sessionTag: process.env.BAOCLAW_FEISHU_SESSION || "home",
+  });
 }

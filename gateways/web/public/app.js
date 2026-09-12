@@ -125,11 +125,15 @@ function createTab(cwd, label) {
 }
 
 function updateSessionInfo(tab, cwd) {
+  const isHome =
+    cwd === "__home__" ||
+    cwd === "__default__" ||
+    tab.state.sessionId === "home";
   sessionInfoEl.innerHTML =
     "Session: <span>" +
     (tab.state.sessionId || "?") +
     "</span><br>CWD: <span>" +
-    esc(cwd) +
+    esc(isHome ? "🏠 Home Base (~)" : cwd) +
     "</span><br>Messages: <span>" +
     (tab.state.msgCount || 0) +
     "</span><br>Context: <span>" +
@@ -150,9 +154,14 @@ function activateTab(cwd) {
   });
   tab.msgEl.style.display = "block";
   activeTab = cwd;
+  const isHome =
+    cwd === "__home__" ||
+    cwd === "__default__" ||
+    tab.state.sessionId === "home";
   // Update session info
   updateSessionInfo(tab, cwd);
-  document.title = "BaoClaw - " + (cwd.split("/").pop() || cwd);
+  document.title =
+    "BaoClaw - " + (isHome ? "Home HQ" : cwd.split("/").pop() || cwd);
   setStatus(
     tab.ws?.readyState === 1 ? "Connected" : "Connecting…",
     tab.ws?.readyState === 1 ? "connected" : "",
@@ -160,7 +169,11 @@ function activateTab(cwd) {
   renderTabBar();
   // Update project list active state
   projectListEl.querySelectorAll(".project-item").forEach((el) => {
-    el.classList.toggle("active", el.dataset.cwd === cwd);
+    if (el.dataset.cwd === "__home__") {
+      el.classList.toggle("active", isHome);
+    } else {
+      el.classList.toggle("active", !isHome && el.dataset.cwd === cwd);
+    }
   });
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
@@ -618,7 +631,21 @@ function loadProjects() {
 
 function renderProjects(projects) {
   projectListEl.innerHTML = "";
+  // Pinned Home HQ entry
+  const homeDiv = document.createElement("div");
+  const isHomeActive =
+    activeTab === "__home__" ||
+    activeTab === "__default__" ||
+    tabs.get(activeTab)?.state?.sessionId === "home";
+  homeDiv.className = "project-item" + (isHomeActive ? " active" : "");
+  homeDiv.dataset.cwd = "__home__";
+  homeDiv.innerHTML =
+    '<div class="proj-name">🏠 Home HQ</div><div class="proj-path">Central Orchestrator</div>';
+  homeDiv.onclick = () => openHome();
+  projectListEl.appendChild(homeDiv);
+
   for (const p of projects) {
+    if (p.id === "home") continue;
     const div = document.createElement("div");
     div.className = "project-item" + (p.cwd === activeTab ? " active" : "");
     div.dataset.cwd = p.cwd;
@@ -632,6 +659,22 @@ function renderProjects(projects) {
     div.onclick = () => openProject(p);
     projectListEl.appendChild(div);
   }
+}
+
+function openHome() {
+  for (const [tCwd, t] of tabs.entries()) {
+    if (
+      t.state.sessionId === "home" ||
+      tCwd === "__default__" ||
+      tCwd === "__home__"
+    ) {
+      activateTab(tCwd);
+      return;
+    }
+  }
+  createTab("__home__", "🏠 Home HQ");
+  activateTab("__home__");
+  connectTab("__home__");
 }
 
 function openProject(p) {
@@ -713,6 +756,7 @@ function connectTab(cwd) {
   clearTimeout(tab.reconnectTimer);
 
   const isDefault = cwd === "__default__";
+  const isHome = cwd === "__home__";
   const urlParams = new URLSearchParams(window.location.search);
   let token = urlParams.get("token") || "";
   if (!token) {
@@ -735,7 +779,11 @@ function connectTab(cwd) {
   }
 
   const wsParams = new URLSearchParams();
-  if (!isDefault) wsParams.set("cwd", cwd);
+  if (isHome) {
+    wsParams.set("session", "home");
+  } else if (!isDefault) {
+    wsParams.set("cwd", cwd);
+  }
   if (token) wsParams.set("token", token);
   const qs = wsParams.toString();
   const wsUrl =
@@ -748,19 +796,31 @@ function connectTab(cwd) {
   tab.ws = w;
   w.onopen = () => {
     tab.reconnectAttempts = 0;
-    if (activeTab === cwd || isDefault) setStatus("Connected", "connected");
+    if (activeTab === cwd || isDefault || isHome)
+      setStatus("Connected", "connected");
   };
   w.onmessage = (evt) => {
     const msg = JSON.parse(evt.data);
-    if (isDefault && msg.type === "init") {
-      const realCwd = msg.cwd || cwd;
-      if (realCwd !== cwd) {
-        tabs.delete(cwd);
-        tab.cwd = realCwd;
-        tabs.set(realCwd, tab);
-        activeTab = realCwd;
+    if ((isDefault || isHome) && msg.type === "init") {
+      const isHomeSession = msg.data?.session_id === "home";
+      if (isHomeSession) {
+        if (cwd === "__default__") {
+          tabs.delete("__default__");
+          tab.cwd = "__home__";
+          tabs.set("__home__", tab);
+          activeTab = "__home__";
+        }
+        tab.label = "🏠 Home HQ";
+      } else {
+        const realCwd = msg.cwd || cwd;
+        if (realCwd !== cwd) {
+          tabs.delete(cwd);
+          tab.cwd = realCwd;
+          tabs.set(realCwd, tab);
+          activeTab = realCwd;
+        }
+        tab.label = realCwd.split("/").pop() || realCwd;
       }
-      tab.label = realCwd.split("/").pop() || realCwd;
       renderTabBar();
     }
     handleTabMessage(tab, msg);
