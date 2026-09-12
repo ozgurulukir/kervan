@@ -642,9 +642,24 @@ When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned 
 
 #### Tooling & IPC
 
-- **`CatalogTool`**: Built-in discovery tool for sub-agents with `is_read_only = true` and `is_concurrency_safe = true`.
-- **IPC JSON-RPC**: `catalogList`, `catalogGet`, and `catalogQuery` endpoints wired into `baoclaw-core` daemon.
-- **CLI Commands**: `bao-team catalog list [--category <cat>]` and `bao-team catalog inspect <urn|path>` with live daemon streaming and offline JSONL fallback.
+- **`CatalogTool`**: Built-in discovery tool for sub-agents with `is_read_only = true` and `is_concurrency_safe = true`. Supports `search`, `get`, `list`, and `status`/`freshness` actions.
+- **IPC JSON-RPC**: `catalogList`, `catalogGet`, `catalogQuery`, and `catalogFreshness` endpoints wired into `baoclaw-core` daemon.
+- **CLI Commands**: `bao-team catalog list`, `bao-team catalog inspect <urn|path>`, and `bao-team catalog status <urn|path>` with live daemon streaming and offline JSONL fallback.
+
+#### Freshness Engine & Staleness Detection
+
+The `FreshnessEngine` (`baoclaw-core/src/engine/catalog/freshness.rs`) provides multi-axis staleness evaluation:
+
+1. **Multi-Axis Staleness Rules**:
+   - **Git Commit Delta**: Compares generation commit SHA with current `HEAD`. If files matching `scope_paths` glob patterns changed, returns `Stale(CommitDelta)`. Uses an in-memory memoized `diff_cache` to avoid repeated `git diff` process invocations.
+   - **Working Tree Dirtiness**: Checks `git status --porcelain` for uncommitted changes affecting scoped files, returning `Stale(WorkingTreeDirty)`.
+   - **Non-Git Mtime Fallback**: For projects outside git, verifies disk `mtime` against the artifact's `created_at` timestamp.
+   - **Physical Integrity & Hash Check**: Verifies the physical file exists on disk and computes its SHA-256 to detect out-of-band file modifications.
+   - **Temporal TTL**: Evaluates artifact age against configurable category TTLs.
+2. **Cascading DAG Invalidation**:
+   - Upstream asset changes trigger `CatalogStore::invalidate_recursive`, walking dependent entries, marking metadata `is_dirty = true`, and broadcasting `CatalogEvent::EntryInvalidated`.
+3. **Smart Rebuild Execution Gate (`--if-stale`)**:
+   - `bao-team run <workflow.json> --if-stale` inspects target leaf deliverables before spawning agent waves. If all deliverables are `Fresh`, the run is skipped immediately without consuming tokens or spawning LLM turns.
 
 ## See also
 

@@ -92,16 +92,17 @@ flowchart LR
 
 ### 3.1 Command Reference
 
-| Command                                                          | Mode          | Description                                                                                                          |
-| ---------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `bao-team match "<query>"`                                       | Offline       | Matches natural language queries to pre-registered DAG templates                                                     |
-| `bao-team repl`                                                  | Offline       | Launches an interactive natural language intent matching REPL                                                        |
-| `bao-team validate <dag.json>`                                   | Offline       | Verifies DAG cycles, prints topological order, waves, and critical path                                              |
-| `bao-team dot <dag.json>`                                        | Offline       | Exports the DAG in Graphviz DOT format                                                                               |
-| `bao-team run <dag.json\|prompt> [--step] [-o\|--output <path>]` | Live / Hybrid | Spawns and executes a team on the daemon with optional artifact output routing; falls back to offline DAG validation |
-| `bao-team attach <team-id>`                                      | Live          | Attaches the live cockpit to an actively running team on the daemon                                                  |
-| `bao-team catalog list [--category <cat>]`                       | Live / Hybrid | Lists indexed artifacts, skills, prompts, plugins, and memories from central catalog                                 |
-| `bao-team catalog inspect <urn\|path>`                           | Live / Hybrid | Inspects full provenance, hashes, and metadata for a specific catalog entry                                          |
+| Command                                                                       | Mode          | Description                                                                                                    |
+| ----------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------- |
+| `bao-team match "<query>"`                                                    | Offline       | Matches natural language queries to pre-registered DAG templates                                               |
+| `bao-team repl`                                                               | Offline       | Launches an interactive natural language intent matching REPL                                                  |
+| `bao-team validate <dag.json>`                                                | Offline       | Verifies DAG cycles, prints topological order, waves, and critical path                                        |
+| `bao-team dot <dag.json>`                                                     | Offline       | Exports the DAG in Graphviz DOT format                                                                         |
+| `bao-team run <dag.json\|prompt> [--step] [-o\|--output <path>] [--if-stale]` | Live / Hybrid | Spawns and executes a team on the daemon; with `--if-stale`, skips execution if deliverables are already fresh |
+| `bao-team attach <team-id>`                                                   | Live          | Attaches the live cockpit to an actively running team on the daemon                                            |
+| `bao-team catalog list [--category <cat>]`                                    | Live / Hybrid | Lists indexed artifacts, skills, prompts, plugins, and memories from central catalog                           |
+| `bao-team catalog inspect <urn\|path>`                                        | Live / Hybrid | Inspects full provenance, hashes, and metadata for a specific catalog entry                                    |
+| `bao-team catalog status <urn\|path>`                                         | Live / Hybrid | Evaluates real-time staleness status (Git commit deltas, dirty files, TTL, hash integrity)                     |
 
 ### 3.2 Offline DAG Validation Example
 
@@ -171,6 +172,27 @@ Choice >
 - `I`: Pretty-prints the intermediate state and agent outputs produced so far.
 - `S`: Prompts for JSON state to inject into `SharedState` before continuing.
 - `A`: Aborts execution immediately.
+
+### 3.5 Smart Rebuild & Freshness Gates (`--if-stale`)
+
+BaoClaw includes a multi-axis Freshness Engine that prevents redundant execution of expensive agent workflows:
+
+```bash
+bao-team run tests/fixtures/software_audit_dag.json --if-stale
+```
+
+If the target deliverables (e.g. `docs/history/AUDIT_REPORT.html`) are already up-to-date with current Git commits, working tree state, and SHA-256 hashes, execution is bypassed immediately without consuming tokens:
+
+```text
+⚡ Deliverable is fresh. Skipping execution.
+   Cached deliverable: docs/history/AUDIT_REPORT.html
+```
+
+To inspect an artifact or URN's staleness details directly:
+
+```bash
+bao-team catalog status docs/history/AUDIT_REPORT.html
+```
 
 ---
 

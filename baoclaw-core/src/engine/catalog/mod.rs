@@ -1,9 +1,13 @@
 pub mod entry;
+pub mod freshness;
 pub mod naming;
+pub mod policy;
 pub mod store;
 
 pub use entry::{IndexCategory, IndexEntry, Provenance};
+pub use freshness::FreshnessEngine;
 pub use naming::NamingTemplateEngine;
+pub use policy::{FreshnessPolicy, FreshnessStatus, StalenessReason};
 pub use store::{CatalogEvent, CatalogQuery, CatalogStore};
 
 /// Errors encountered in catalog operations.

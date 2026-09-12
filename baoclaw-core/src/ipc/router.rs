@@ -365,6 +365,12 @@ pub enum ClientMethod {
         #[serde(default = "default_catalog_limit")]
         limit: usize,
     },
+    #[serde(rename = "catalogFreshness")]
+    CatalogFreshness {
+        urn_or_path: String,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
 }
 
 fn default_catalog_limit() -> usize {
@@ -1213,6 +1219,19 @@ mod tests {
                 assert_eq!(limit, 50);
             }
             _ => panic!("Expected CatalogQuery"),
+        }
+
+        let req_freshness = make_request(
+            "catalogFreshness",
+            json!({ "urn_or_path": "urn:baoclaw:artifact:myproj:abc" }),
+        );
+        let method = parse_client_method(&req_freshness).unwrap();
+        match method {
+            ClientMethod::CatalogFreshness { urn_or_path, cwd } => {
+                assert_eq!(urn_or_path, "urn:baoclaw:artifact:myproj:abc");
+                assert_eq!(cwd, None);
+            }
+            _ => panic!("Expected CatalogFreshness"),
         }
     }
 }

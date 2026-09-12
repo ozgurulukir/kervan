@@ -4,6 +4,11 @@
  */
 
 import type {
+  CatalogEntry,
+  CatalogFreshnessParams,
+  CatalogGetParams,
+  CatalogListParams,
+  CatalogQueryParams,
   CompactResult,
   CronAddParams,
   CronParams,
@@ -11,6 +16,7 @@ import type {
   DocUploadResult,
   ExportParams,
   ExportResult,
+  FreshnessReport,
   GitCommitParams,
   GitCommitResult,
   GitDiffResult,
@@ -224,6 +230,12 @@ export interface IpcMethodMap {
     result: { model: string; [key: string]: unknown };
   };
   "config.show": { params: void; result: Record<string, unknown> };
+
+  // ── Central Catalog & Freshness ──
+  catalogList: { params: CatalogListParams; result: CatalogEntry[] };
+  catalogGet: { params: CatalogGetParams; result: CatalogEntry };
+  catalogQuery: { params: CatalogQueryParams; result: CatalogEntry[] };
+  catalogFreshness: { params: CatalogFreshnessParams; result: FreshnessReport };
 }
 
 export type IpcMethodName = keyof IpcMethodMap;

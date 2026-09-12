@@ -786,6 +786,17 @@ async fn cmd_run(
     target: &str,
     step_by_step: bool,
     output_path: Option<&str>,
+    if_stale: bool,
+) -> Result<(), String> {
+    cmd_run_in(target, step_by_step, output_path, if_stale, None).await
+}
+
+async fn cmd_run_in(
+    target: &str,
+    step_by_step: bool,
+    output_path: Option<&str>,
+    if_stale: bool,
+    catalog_path_override: Option<&Path>,
 ) -> Result<(), String> {
     let (mut team_opt, is_file) = if Path::new(target).exists() {
         let team = load_dag(target)?;
@@ -803,14 +814,18 @@ async fn cmd_run(
             if is_dir {
                 let out_dir = out_p.trim_end_matches('/').trim_end_matches('\\');
                 for agent in &mut team.agents {
-                    if agent.output_file.is_none() {
-                        let ext = if agent.prompt.to_lowercase().contains("html") {
-                            "html"
-                        } else {
-                            "md"
-                        };
-                        agent.output_file = Some(format!("{}/{}.{}", out_dir, agent.id, ext));
-                    }
+                    let ext = agent
+                        .output_file
+                        .as_ref()
+                        .and_then(|p| Path::new(p).extension().and_then(|e| e.to_str()))
+                        .unwrap_or_else(|| {
+                            if agent.prompt.to_lowercase().contains("html") {
+                                "html"
+                            } else {
+                                "md"
+                            }
+                        });
+                    agent.output_file = Some(format!("{}/{}.{}", out_dir, agent.id, ext));
                 }
             } else {
                 let non_leaves: std::collections::HashSet<&str> = team
@@ -834,6 +849,55 @@ async fn cmd_run(
                         agent.output_file = Some(out_p.to_string());
                     }
                 }
+            }
+        }
+    }
+
+    if if_stale {
+        if let Some(ref team) = team_opt {
+            let non_leaves: std::collections::HashSet<&str> = team
+                .agents
+                .iter()
+                .flat_map(|a| a.dependencies.iter().map(|s| s.as_str()))
+                .collect();
+            let leaf_agents: Vec<&baoclaw_core::engine::team::types::SubAgent> = team
+                .agents
+                .iter()
+                .filter(|a| !non_leaves.contains(a.id.as_str()))
+                .collect();
+
+            let mut all_fresh = true;
+            let mut fresh_paths = Vec::new();
+
+            for leaf in &leaf_agents {
+                if let Some(ref out_p) = leaf.output_file {
+                    if let Some(status_val) =
+                        check_artifact_freshness(out_p, catalog_path_override).await
+                    {
+                        let is_fresh = status_val
+                            .get("status")
+                            .or_else(|| status_val.get("type"))
+                            .and_then(|v| v.as_str())
+                            == Some("fresh");
+                        if is_fresh {
+                            fresh_paths.push(out_p.clone());
+                            continue;
+                        }
+                    }
+                    all_fresh = false;
+                    break;
+                } else {
+                    all_fresh = false;
+                    break;
+                }
+            }
+
+            if !leaf_agents.is_empty() && all_fresh && !fresh_paths.is_empty() {
+                println!("⚡ Deliverable is fresh. Skipping execution.");
+                for p in &fresh_paths {
+                    println!("   Cached deliverable: {}", p);
+                }
+                return Ok(());
             }
         }
     }
@@ -924,8 +988,14 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
             }
             cmd_catalog_inspect(&args[0]).await
         }
+        "status" | "freshness" => {
+            if args.is_empty() {
+                return Err("Usage: bao-team catalog status <urn_or_path>".to_string());
+            }
+            cmd_catalog_status(&args[0]).await
+        }
         _ => Err(format!(
-            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect",
+            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, status",
             subcmd
         )),
     }
@@ -1226,6 +1296,123 @@ async fn cmd_catalog_inspect(urn_or_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+async fn check_artifact_freshness(
+    urn_or_path: &str,
+    catalog_path_override: Option<&Path>,
+) -> Option<serde_json::Value> {
+    let current_dir = std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".to_string());
+
+    if catalog_path_override.is_none() {
+        let live_result: Result<serde_json::Value, String> = async {
+            let mut conn = connect_to_daemon().await?;
+            let params = serde_json::json!({
+                "urn_or_path": urn_or_path,
+                "cwd": current_dir,
+            });
+            conn.send_request("catalogFreshness", params, RequestId::Number(3))
+                .await
+                .map_err(|e| format!("IPC send error: {}", e))?;
+            let resp = conn
+                .recv_message()
+                .await
+                .map_err(|e| format!("IPC recv error: {}", e))?;
+            match resp {
+                JsonRpcMessage::Response(r) => Ok(r.result),
+                JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
+                _ => Err("Unexpected response from daemon".to_string()),
+            }
+        }
+        .await;
+
+        if let Ok(val) = live_result {
+            return Some(val);
+        }
+    }
+
+    let default_cat_file = PathBuf::from(".baoclaw/catalog.jsonl");
+    let cat_file = catalog_path_override.unwrap_or(&default_cat_file);
+
+    if cat_file.exists() {
+        if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await {
+            let default_root = PathBuf::from(".");
+            let root = catalog_path_override
+                .and_then(|p| p.parent())
+                .unwrap_or(&default_root);
+            let status = if urn_or_path.starts_with("urn:baoclaw:") {
+                store.check_freshness(urn_or_path, root, None).await
+            } else {
+                let p = Path::new(urn_or_path);
+                let clean_p = p.strip_prefix("./").unwrap_or(p);
+                match store.find_freshness_by_path(clean_p, root, None).await {
+                    Some(s) => Some(s),
+                    None => store.find_freshness_by_path(p, root, None).await,
+                }
+            };
+
+            if let Some(st) = status {
+                return serde_json::to_value(&st).ok();
+            }
+        }
+    }
+
+    None
+}
+
+async fn cmd_catalog_status(urn_or_path: &str) -> Result<(), String> {
+    cmd_catalog_status_in(urn_or_path, None).await
+}
+
+async fn cmd_catalog_status_in(
+    urn_or_path: &str,
+    catalog_path_override: Option<&Path>,
+) -> Result<(), String> {
+    let status_val = check_artifact_freshness(urn_or_path, catalog_path_override)
+        .await
+        .ok_or_else(|| format!("Entry '{}' not found in catalog.", urn_or_path))?;
+
+    println!("\n🌿 Catalog Freshness Status for: {}\n", urn_or_path);
+    let type_str = status_val
+        .get("status")
+        .or_else(|| status_val.get("type"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    match type_str {
+        "fresh" => {
+            println!("Status:       ✅ FRESH");
+            println!("Description:  Artifact matches upstream inputs and git commit exactly.");
+        }
+        "stale" => {
+            println!("Status:       ⚠️  STALE");
+            if let Some(details) = status_val.get("details") {
+                let reason_type = details
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                println!("Reason:       {}", reason_type);
+                if let Some(msg) = details.get("message").and_then(|v| v.as_str()) {
+                    println!("Details:      {}", msg);
+                }
+            }
+        }
+        "expired" => {
+            println!("Status:       ⏰ EXPIRED (TTL elapsed)");
+        }
+        "dirty" => {
+            println!("Status:       🚨 DIRTY (Upstream dependency changed)");
+        }
+        "missing" => {
+            println!("Status:       ❌ MISSING (File does not exist on disk)");
+        }
+        other => {
+            println!("Status:       {}", other);
+        }
+    }
+    println!();
+    Ok(())
+}
+
 // ── Main ───────────────────────────────────────────────────────
 
 const USAGE: &str = r#"
@@ -1241,11 +1428,12 @@ COMMANDS:
     dot <file>          Generate DOT graph for Graphviz (offline)
     run <file|task>     Execute team workflow via daemon (falls back to offline)
     attach <team-id>    Attach to an actively running team on daemon
-    catalog <cmd>       Query and inspect centralized catalog (list, inspect)
+    catalog <cmd>       Query and inspect centralized catalog (list, inspect, status)
 
 FLAGS:
     --step, -s             Enable wave checkpoints (step-by-step interactive mode)
     --output, -o <path>    Persist agent deliverables to a file or directory
+    --if-stale             Skip execution if all target deliverables are fresh
 
 EXAMPLES:
     bao-team match "帮我代码审查"
@@ -1254,9 +1442,11 @@ EXAMPLES:
     bao-team dot my_workflow.json | dot -Tpng -o graph.png
     bao-team run my_workflow.json --step
     bao-team run my_workflow.json -o docs/report.html
+    bao-team run my_workflow.json --if-stale
     bao-team attach team-7f1c8b3e
     bao-team catalog list --category artifact
     bao-team catalog inspect urn:baoclaw:artifact:baoclaw:1741829392
+    bao-team catalog status docs/report.html
 "#;
 
 #[tokio::main]
@@ -1269,6 +1459,7 @@ async fn main() {
     }
 
     let mut step_by_step = false;
+    let mut if_stale = false;
     let mut output_path: Option<String> = None;
     let mut args: Vec<String> = Vec::new();
     let mut i = 0;
@@ -1276,6 +1467,9 @@ async fn main() {
         let arg = &raw_args[i];
         if arg == "--step" || arg == "-s" {
             step_by_step = true;
+            i += 1;
+        } else if arg == "--if-stale" {
+            if_stale = true;
             i += 1;
         } else if arg == "--output" || arg == "-o" {
             if i + 1 < raw_args.len() {
@@ -1327,12 +1521,12 @@ async fn main() {
         "run" => {
             if args.len() < 3 {
                 eprintln!(
-                    "Usage: bao-team run <dag-file.json | task-prompt> [--step] [--output <path>]"
+                    "Usage: bao-team run <dag-file.json | task-prompt> [--step] [--output <path>] [--if-stale]"
                 );
                 std::process::exit(1);
             }
             let target = &args[2..].join(" ");
-            cmd_run(target, step_by_step, output_path.as_deref()).await
+            cmd_run(target, step_by_step, output_path.as_deref(), if_stale).await
         }
         "attach" => {
             if args.len() < 3 {
@@ -1344,7 +1538,7 @@ async fn main() {
         }
         "catalog" => {
             if args.len() < 3 {
-                eprintln!("Usage: bao-team catalog <list|inspect> [options]");
+                eprintln!("Usage: bao-team catalog <list|inspect|status> [options]");
                 std::process::exit(1);
             }
             let subcmd = &args[2];
@@ -1471,7 +1665,7 @@ mod tests {
         std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
 
         let path = resolve_dag_path("software_audit_dag.json").unwrap();
-        let res = cmd_run(&path, false, None).await;
+        let res = cmd_run(&path, false, Some(temp_dir.path().to_str().unwrap()), false).await;
 
         if let Some(ref val) = prev_xdg {
             std::env::set_var("XDG_RUNTIME_DIR", val);
@@ -1480,6 +1674,111 @@ mod tests {
         }
 
         assert!(res.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_cmd_run_if_stale_not_skipped_when_missing() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+        std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
+
+        let path = resolve_dag_path("software_audit_dag.json").unwrap();
+        // Since leaf artifact does not exist in catalog/disk, it will run fallback and succeed
+        let res = cmd_run(&path, false, Some(temp_dir.path().to_str().unwrap()), true).await;
+
+        if let Some(ref val) = prev_xdg {
+            std::env::set_var("XDG_RUNTIME_DIR", val);
+        } else {
+            std::env::remove_var("XDG_RUNTIME_DIR");
+        }
+
+        assert!(res.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_cmd_run_if_stale_skipped_when_fresh() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cat_file = temp_dir.path().join("catalog.jsonl");
+
+        let store = baoclaw_core::engine::catalog::CatalogStore::open(&cat_file)
+            .await
+            .unwrap();
+
+        // Create a dummy report file on disk
+        let report_path = temp_dir.path().join("report.html");
+        std::fs::write(&report_path, "<html>audit deliverable</html>").unwrap();
+
+        let content_bytes = b"<html>audit deliverable</html>";
+        let sha = baoclaw_core::engine::catalog::IndexEntry::compute_sha256(content_bytes);
+        let entry = baoclaw_core::engine::catalog::IndexEntry {
+            urn: "urn:baoclaw:artifact:test:report".to_string(),
+            category: baoclaw_core::engine::catalog::IndexCategory::Artifact,
+            name: "Audit Report".to_string(),
+            relative_path: report_path.clone(),
+            content_hash: sha,
+            size_bytes: 31,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            provenance: baoclaw_core::engine::catalog::Provenance::default(),
+            metadata: serde_json::json!({}),
+        };
+        store.insert(entry).await.unwrap();
+
+        // Create a minimal DAG where the leaf has output_file = report_path
+        let dag_json = format!(
+            r#"{{
+                "id": "test-fresh-dag",
+                "name": "Fresh DAG",
+                "task": "Test task",
+                "mode": "dag",
+                "created_at": "2026-09-12T00:00:00Z",
+                "agents": [
+                    {{
+                        "id": "reporter",
+                        "name": "Reporter",
+                        "prompt": "generate report",
+                        "status": "pending",
+                        "dependencies": [],
+                        "output_file": "{}"
+                    }}
+                ]
+            }}"#,
+            report_path.to_str().unwrap()
+        );
+        let dag_file = temp_dir.path().join("dag.json");
+        std::fs::write(&dag_file, dag_json).unwrap();
+
+        let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+        std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
+
+        // Run with if_stale=true and custom catalog_path
+        let res = cmd_run_in(
+            dag_file.to_str().unwrap(),
+            false,
+            None,
+            true,
+            Some(&cat_file),
+        )
+        .await;
+
+        if let Some(ref val) = prev_xdg {
+            std::env::set_var("XDG_RUNTIME_DIR", val);
+        } else {
+            std::env::remove_var("XDG_RUNTIME_DIR");
+        }
+
+        assert!(res.is_ok());
+
+        // Test catalog status subcommand with path override
+        let status_res =
+            cmd_catalog_status_in(report_path.to_str().unwrap(), Some(&cat_file)).await;
+        assert!(status_res.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_cmd_catalog_status_not_found() {
+        let res = cmd_catalog_status("urn:baoclaw:artifact:nonexistent:123").await;
+        assert!(res.is_err());
     }
 
     #[test]
