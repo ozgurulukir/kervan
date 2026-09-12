@@ -200,6 +200,8 @@ implementation reused the newest transcript for the cwd, letting a busy
 gateway surface hijack the main session's snapshot and memory). Legacy
 8-char-hash `-main` sessions are migrated forward on boot.
 
+**Home HQ session & Multi-Project Routing:** when the daemon boots or a client connects without an explicit project working directory, it adopts `home` (`session: home`), where the system prompt acts as a central fleet orchestrator. Clients can switch contexts across registered projects at runtime via `projectsSwitch` (`switch_shared_client`), dynamically swapping the active directory, transcript snapshot, and project-isolated memory without dropping the IPC connection. Registered projects are tracked in `~/.baoclaw/projects.json` via `ProjectRegistry`.
+
 **Background summary generation** ensures Tier 1 is always available:
 
 - First update at 6 messages, then every 10 messages (`tokio::spawn`, non-blocking)
