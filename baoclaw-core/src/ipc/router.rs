@@ -22,6 +22,7 @@ pub enum ClientMethod {
     Initialize {
         cwd: PathBuf,
         model: Option<String>,
+        #[serde(default)]
         settings: Value,
         #[serde(default)]
         protocol_version: Option<String>,

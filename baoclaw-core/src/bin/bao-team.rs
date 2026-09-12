@@ -219,6 +219,7 @@ async fn connect_to_daemon() -> Result<IpcConnection, String> {
 
     let init_params = serde_json::json!({
         "cwd": cwd,
+        "settings": {},
         "protocol_version": "1",
         "shared_session_id": "bao-team-cockpit"
     });
