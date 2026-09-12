@@ -54,6 +54,13 @@ pub enum TeamEvent {
         wave_index: usize,
         duration_ms: u64,
     },
+    /// An artifact produced by an agent was persisted to disk.
+    ArtifactSaved {
+        team_id: String,
+        agent_id: String,
+        path: String,
+        bytes: usize,
+    },
     /// Entire team execution has finished.
     Completed {
         team_id: String,
@@ -75,6 +82,7 @@ impl TeamEvent {
             TeamEvent::AgentCompleted { .. } => "team/agent_completed",
             TeamEvent::WavePaused { .. } => "team/wave_paused",
             TeamEvent::WaveCompleted { .. } => "team/wave_completed",
+            TeamEvent::ArtifactSaved { .. } => "team/artifact_saved",
             TeamEvent::Completed { .. } => "team/completed",
         }
     }
@@ -115,5 +123,18 @@ mod tests {
         assert_eq!(v["type"], "wave_paused");
         assert_eq!(v["wave_index"], 0);
         assert_eq!(v["intermediate_state"]["step1"], "done");
+
+        let ev_artifact = TeamEvent::ArtifactSaved {
+            team_id: "t1".into(),
+            agent_id: "final-doc".into(),
+            path: "docs/report.html".into(),
+            bytes: 1024,
+        };
+        assert_eq!(ev_artifact.method_name(), "team/artifact_saved");
+        let v = ev_artifact.to_params();
+        assert_eq!(v["type"], "artifact_saved");
+        assert_eq!(v["agent_id"], "final-doc");
+        assert_eq!(v["path"], "docs/report.html");
+        assert_eq!(v["bytes"], 1024);
     }
 }

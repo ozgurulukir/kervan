@@ -577,6 +577,36 @@ The tool execution engine (`baoclaw-core/src/tools/executor.rs`) routes and runs
 | **Batch Resolution Index** | `ToolMap` hash index for multiple requests (`requests.len() > 1`)       | Replaces $O(N \times M)$ linear scans with $O(1)$ hash map lookups.                        |
 | **Search Boundary Cache**  | Fast-path empty checks and slice comparisons in `dir_granted`           | Minimizes lock holding time on `GrantedSearchDirs` during parallel tool execution.         |
 
+### 8. 📦 Team Artifact Deliverables & Persistence Pipeline
+
+To maintain strict permission isolation without preventing autonomous teams from producing deliverables, `TeamExecutor` implements orchestrator-mediated artifact persistence:
+
+````
+[Agent Completes Turn]
+         │
+         ▼
+[output_file declared?] ── No ──► [Normal Completion]
+         │ Yes
+         ▼
+[extract_artifact_content]
+  ├─ Matches target extension (*.html, *.md, *.json, etc.)
+  ├─ Strips markdown fences (```html ... ```)
+  └─ Extracts raw HTML/JSON blocks if present
+         │
+         ▼
+[Path Traversal Validation]
+  ├─ Normalized path: cwd.join(output_file)
+  └─ Gate: normalized.starts_with(cwd) (rejects ../ escapes)
+         │ Valid
+         ▼
+[tokio::fs::write] ──► Disk Persistence inside team.cwd
+         │
+         ▼
+[TeamEvent::ArtifactSaved] ──► IPC Broadcast to Cockpit & Gateways
+````
+
+This guarantees that headless sub-agents never require broad mutating permissions or filesystem write privileges to emit clean reports, documentation, or code deliverables.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

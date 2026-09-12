@@ -51,14 +51,16 @@
         "arch-review",
         "perf-bench",
         "dep-scan"
-      ]
+      ],
+      "output_file": "docs/history/AUDIT_REPORT.md"
     },
     {
       "id": "final-doc",
       "name": "Final Documentation",
       "prompt": "Generate the final PDF/HTML audit report with executive summary, detailed findings by category, remediation recommendations, and an appendix with raw data. Format professionally.",
       "status": "pending",
-      "dependencies": ["merge-report"]
+      "dependencies": ["merge-report"],
+      "output_file": "docs/history/AUDIT_REPORT.html"
     }
   ],
   "budget": {

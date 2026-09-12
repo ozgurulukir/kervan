@@ -436,6 +436,10 @@ impl Tool for TeamTool {
                         .insert("max_turns".to_string(), turns.to_string());
                 }
 
+                if let Some(out_file) = agent_val.get("output_file").and_then(|v| v.as_str()) {
+                    sub_agent.output_file = Some(out_file.to_string());
+                }
+
                 team.add_agent(sub_agent);
             }
         } else {

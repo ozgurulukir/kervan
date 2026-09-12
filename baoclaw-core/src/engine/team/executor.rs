@@ -25,7 +25,7 @@
 use crate::engine::team::checkpoint::CheckpointGate;
 use crate::engine::team::events::TeamEvent;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{broadcast, watch, RwLock};
 use tokio::task::JoinSet;
@@ -488,6 +488,7 @@ impl TeamExecutor {
         abort_rx: watch::Receiver<bool>,
     ) -> TeamResult {
         let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
+        let team_id = team.id.clone();
         let cwd = team
             .cwd
             .clone()
@@ -574,11 +575,16 @@ impl TeamExecutor {
                                     if result.success {
                                         let tokens =
                                             result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
-                                        agent.complete(
-                                            result.text.clone().unwrap_or_default(),
-                                            tokens,
-                                            result.cost_usd,
-                                        );
+                                        let text = result.text.clone().unwrap_or_default();
+                                        Self::maybe_persist_agent_artifact(
+                                            &cwd,
+                                            agent,
+                                            &text,
+                                            &self.event_tx,
+                                            &team_id,
+                                        )
+                                        .await;
+                                        agent.complete(text, tokens, result.cost_usd);
                                         (true, tokens, result.duration_ms)
                                     } else {
                                         agent.fail(result.error.clone().unwrap_or_default());
@@ -693,6 +699,7 @@ impl TeamExecutor {
         abort_rx: watch::Receiver<bool>,
     ) -> TeamResult {
         let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
+        let team_id = team.id.clone();
         let cwd = team
             .cwd
             .clone()
@@ -767,6 +774,14 @@ impl TeamExecutor {
                 Ok(agent_result) => {
                     if agent_result.success {
                         let text = agent_result.text.clone().unwrap_or_default();
+                        Self::maybe_persist_agent_artifact(
+                            &cwd,
+                            agent,
+                            &text,
+                            &self.event_tx,
+                            &team_id,
+                        )
+                        .await;
                         let tokens = agent_result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
                         agent.complete(text.clone(), tokens, agent_result.cost_usd);
                         previous_result = Some(text.clone());
@@ -878,6 +893,7 @@ impl TeamExecutor {
         use crate::engine::team::scheduler::{DagScheduler, NodeStatus};
 
         let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
+        let team_id = team.id.clone();
         let cwd = team
             .cwd
             .clone()
@@ -1082,11 +1098,16 @@ impl TeamExecutor {
                                                     .as_ref()
                                                     .map(|u| u.total())
                                                     .unwrap_or(0);
-                                                agent.complete(
-                                                    result.text.clone().unwrap_or_default(),
-                                                    tok,
-                                                    result.cost_usd,
-                                                );
+                                                let text = result.text.clone().unwrap_or_default();
+                                                Self::maybe_persist_agent_artifact(
+                                                    &cwd,
+                                                    agent,
+                                                    &text,
+                                                    &self.event_tx,
+                                                    &team_id,
+                                                )
+                                                .await;
+                                                agent.complete(text, tok, result.cost_usd);
                                                 (tok, result.duration_ms)
                                             } else {
                                                 (0, 0)
@@ -1275,6 +1296,132 @@ impl TeamExecutor {
             success: !any_failed,
             error: if any_failed { Some(err_msg) } else { None },
             duration_ms: 0,
+        }
+    }
+
+    /// Extract artifact content from the agent's textual response.
+    /// If target_file has a specific extension (.html, .json, etc.) and the text contains
+    /// a matching fenced code block, extracts the code. If HTML tags are present, extracts
+    /// the full HTML document. Otherwise returns the trimmed text.
+    pub fn extract_artifact_content(text: &str, target_file: &Path) -> String {
+        let ext = target_file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        let trimmed = text.trim();
+
+        // 1. Try language-specific fenced block: ```<ext>\n...\n```
+        if !ext.is_empty() {
+            let marker = format!("```{}", ext);
+            if let Some(start_idx) = trimmed.find(&marker) {
+                let after_marker = &trimmed[start_idx + marker.len()..];
+                let code_start = after_marker
+                    .strip_prefix("\r\n")
+                    .or_else(|| after_marker.strip_prefix('\n'))
+                    .unwrap_or(after_marker);
+                if let Some(end_idx) = code_start.find("```") {
+                    return code_start[..end_idx].trim().to_string();
+                }
+            }
+        }
+
+        // 2. Special case for HTML: <!DOCTYPE html> ... </html> or <html> ... </html>
+        if ext == "html" || ext == "htm" {
+            let lower = trimmed.to_lowercase();
+            let start_pos = lower.find("<!doctype html").or_else(|| lower.find("<html"));
+            let end_pos = lower.rfind("</html>").map(|p| p + "</html>".len());
+            if let (Some(s), Some(e)) = (start_pos, end_pos) {
+                if e > s {
+                    return trimmed[s..e].trim().to_string();
+                }
+            }
+        }
+
+        // 3. Fallback: if entire text is wrapped in generic ```...```, unwrap it
+        if trimmed.starts_with("```") && trimmed.ends_with("```") && trimmed.len() >= 6 {
+            let inner = &trimmed[3..trimmed.len() - 3];
+            let after_first_line = inner
+                .split_once('\n')
+                .map(|(_, rest)| rest)
+                .unwrap_or(inner);
+            return after_first_line.trim().to_string();
+        }
+
+        trimmed.to_string()
+    }
+
+    /// Automatically persist an agent's deliverable to disk if output_file (or metadata) is specified.
+    pub async fn maybe_persist_agent_artifact(
+        cwd: &Path,
+        agent: &mut SubAgent,
+        text: &str,
+        event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
+        team_id: &str,
+    ) {
+        let output_rel = agent
+            .output_file
+            .clone()
+            .or_else(|| agent.metadata.get("output_file").cloned())
+            .or_else(|| agent.metadata.get("artifact_path").cloned());
+
+        let output_rel = match output_rel {
+            Some(p) if !p.trim().is_empty() => p.trim().to_string(),
+            _ => return,
+        };
+
+        let target_path = cwd.join(&output_rel);
+        let normalized = crate::tools::builtins::path_utils::normalize_path(&target_path);
+
+        // Security check: ensure target_path is strictly within cwd
+        if !normalized.starts_with(cwd) {
+            eprintln!(
+                "[team] Security: rejected out-of-cwd artifact target '{:?}' for agent '{}'",
+                output_rel, agent.id
+            );
+            return;
+        }
+
+        let content = Self::extract_artifact_content(text, &normalized);
+        if content.is_empty() {
+            return;
+        }
+
+        // Ensure parent directory exists
+        if let Some(parent) = normalized.parent() {
+            if let Err(e) = tokio::fs::create_dir_all(parent).await {
+                eprintln!(
+                    "[team] Failed to create artifact parent dir '{:?}': {}",
+                    parent, e
+                );
+                return;
+            }
+        }
+
+        let bytes_len = content.len();
+        match tokio::fs::write(&normalized, content.as_bytes()).await {
+            Ok(_) => {
+                let path_display = normalized.display().to_string();
+                agent
+                    .metadata
+                    .insert("saved_artifact".to_string(), path_display.clone());
+
+                if let Some(ref tx) = event_tx {
+                    let _ = tx.send(TeamEvent::ArtifactSaved {
+                        team_id: team_id.to_string(),
+                        agent_id: agent.id.clone(),
+                        path: path_display,
+                        bytes: bytes_len,
+                    });
+                }
+            }
+            Err(e) => {
+                eprintln!(
+                    "[team] Failed to write artifact to '{:?}': {}",
+                    normalized, e
+                );
+            }
         }
     }
 
@@ -2222,5 +2369,92 @@ mod tests {
         assert!(policy.is_tool_allowed("FileReadTool"));
         assert!(policy.is_tool_allowed("GrepTool"));
         assert!(!policy.is_tool_allowed("BashTool"));
+    }
+
+    #[test]
+    fn test_extract_artifact_content_fenced_code_block() {
+        let text = "Here is the resulting HTML:\n```html\n<!DOCTYPE html><html><body>Audit</body></html>\n```\nDone!";
+        let target = Path::new("report.html");
+        let content = TeamExecutor::extract_artifact_content(text, target);
+        assert_eq!(content, "<!DOCTYPE html><html><body>Audit</body></html>");
+    }
+
+    #[test]
+    fn test_extract_artifact_content_html_tag_fallback() {
+        let text = "The final document:\n<!DOCTYPE html>\n<html><head><title>Test</title></head><body>OK</body></html>\nEnjoy!";
+        let target = Path::new("report.html");
+        let content = TeamExecutor::extract_artifact_content(text, target);
+        assert_eq!(
+            content,
+            "<!DOCTYPE html>\n<html><head><title>Test</title></head><body>OK</body></html>"
+        );
+    }
+
+    #[test]
+    fn test_extract_artifact_content_plain_markdown() {
+        let text = "# Audit Summary\n\nAll clear.";
+        let target = Path::new("report.md");
+        let content = TeamExecutor::extract_artifact_content(text, target);
+        assert_eq!(content, "# Audit Summary\n\nAll clear.");
+    }
+
+    #[tokio::test]
+    async fn test_maybe_persist_agent_artifact_hermetic() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cwd = temp_dir.path();
+
+        let mut agent = SubAgent::new("doc-agent", "Generate report")
+            .with_output_file("docs/history/test_report.html");
+
+        let text = "Output:\n```html\n<h1>Report Title</h1>\n```";
+        let (tx, mut rx) = tokio::sync::broadcast::channel(10);
+
+        TeamExecutor::maybe_persist_agent_artifact(cwd, &mut agent, text, &Some(tx), "team-test")
+            .await;
+
+        let expected_file = cwd.join("docs/history/test_report.html");
+        assert!(expected_file.exists());
+        let saved_text = tokio::fs::read_to_string(&expected_file).await.unwrap();
+        assert_eq!(saved_text, "<h1>Report Title</h1>");
+        assert_eq!(
+            agent.metadata.get("saved_artifact"),
+            Some(&expected_file.display().to_string())
+        );
+
+        let event = rx.try_recv().unwrap();
+        match event {
+            TeamEvent::ArtifactSaved {
+                team_id,
+                agent_id,
+                path,
+                bytes,
+            } => {
+                assert_eq!(team_id, "team-test");
+                assert_eq!(agent_id, "doc-agent");
+                assert_eq!(path, expected_file.display().to_string());
+                assert_eq!(bytes, "<h1>Report Title</h1>".len());
+            }
+            _ => panic!("Expected ArtifactSaved event, got {:?}", event),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_maybe_persist_agent_artifact_rejects_path_traversal() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cwd = temp_dir.path();
+
+        let mut agent =
+            SubAgent::new("evil-agent", "Escape cwd").with_output_file("../../escape.txt");
+
+        let text = "malicious payload";
+        let (tx, mut rx) = tokio::sync::broadcast::channel(10);
+
+        TeamExecutor::maybe_persist_agent_artifact(cwd, &mut agent, text, &Some(tx), "team-test")
+            .await;
+
+        let escaped_file = cwd.parent().unwrap().join("escape.txt");
+        assert!(!escaped_file.exists());
+        assert!(!agent.metadata.contains_key("saved_artifact"));
+        assert!(rx.try_recv().is_err());
     }
 }
