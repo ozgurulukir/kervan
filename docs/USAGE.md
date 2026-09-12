@@ -262,16 +262,18 @@ ls $env:TEMP\baoclaw-sockets\baoclaw.sock
 ```
 ~/.baoclaw/
 ├── bin/
-│   └── baoclaw-core              # Rust daemon binary
+│   ├── baoclaw-core              # Rust daemon binary
+│   └── bao-team                  # Multi-agent team workbench & live cockpit
 ├── package.json                  # mini npm workspace root
 ├── package-lock.json
 ├── tsconfig.base.json
 ├── node_modules/                 # single hoisted dependency tree
 ├── ts-ipc/                       # CLI + TUI source
-├── baoclaw-web/                  # Web gateway
-├── baoclaw-telegram/             # Telegram gateway
-├── baoclaw-feishu/               # Feishu gateway
-├── baoclaw-whatsapp/             # WhatsApp gateway
+├── gateways/                     # Gateway surfaces
+│   ├── web/                      # Web gateway
+│   ├── telegram/                 # Telegram gateway
+│   ├── feishu/                   # Feishu gateway
+│   └── whatsapp/                 # WhatsApp gateway
 ├── docs/                         # Documentation (USAGE.md / DAEMON_MIGRATION.md)
 ├── config.json                   # Configuration file (model_profiles)
 ├── memory.jsonl                  # Global long-term memory (single JSONL file)
@@ -388,8 +390,8 @@ cat ~/.baoclaw/sessions/registry.json | python3 -m json.tool
 ### Remove clients only (keep the daemon and configuration)
 
 ```bash
-rm ~/.local/bin/baoclaw*
-rm -rf ~/.baoclaw/ts-ipc ~/.baoclaw/baoclaw-*
+rm ~/.local/bin/baoclaw* ~/.local/bin/bao-team
+rm -rf ~/.baoclaw/ts-ipc ~/.baoclaw/gateways
 ```
 
 ### Full uninstall
