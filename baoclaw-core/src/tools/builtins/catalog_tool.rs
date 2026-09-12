@@ -48,11 +48,11 @@ impl Tool for CatalogTool {
                 },
                 "urn": {
                     "type": "string",
-                    "description": "Specific URN to retrieve (required when action is 'get')"
+                    "description": "Specific URN to inspect (for 'get', 'status', or 'freshness')"
                 },
                 "path": {
                     "type": "string",
-                    "description": "Specific relative path to look up (alternative to URN for 'get')"
+                    "description": "Specific relative or workspace path to look up (for 'get', 'status', or 'freshness')"
                 },
                 "limit": {
                     "type": "integer",
@@ -70,7 +70,8 @@ impl Tool for CatalogTool {
     fn prompt(&self) -> String {
         "Search and discover artifacts, skills, prompts, plugins, and memory in the BaoClaw catalog. \
          Use action 'search' to find items by keyword, 'get' to inspect an entry by URN or relative path, \
-         or 'list' to view all registered items within a category."
+         'list' to view all registered items within a category, or 'status' / 'freshness' to check real-time \
+         freshness and staleness before re-running expensive workflows."
             .to_string()
     }
 
@@ -102,7 +103,8 @@ impl Tool for CatalogTool {
                     self.catalog.get(urn_str).await
                 } else if let Some(p) = path {
                     let path_obj = Path::new(p);
-                    let clean_p = path_obj.strip_prefix("./").unwrap_or(path_obj);
+                    let p1 = path_obj.strip_prefix(&_context.cwd).unwrap_or(path_obj);
+                    let clean_p = p1.strip_prefix("./").unwrap_or(p1);
                     match self.catalog.find_by_path(clean_p).await {
                         Some(e) => Some(e),
                         None => self.catalog.find_by_path(path_obj).await,
@@ -150,7 +152,8 @@ impl Tool for CatalogTool {
                         .await
                 } else if let Some(p) = path {
                     let path_obj = Path::new(p);
-                    let clean_p = path_obj.strip_prefix("./").unwrap_or(path_obj);
+                    let p1 = path_obj.strip_prefix(&_context.cwd).unwrap_or(path_obj);
+                    let clean_p = p1.strip_prefix("./").unwrap_or(p1);
                     match self
                         .catalog
                         .find_freshness_by_path(clean_p, &_context.cwd, None)
@@ -340,5 +343,74 @@ mod tests {
         );
         let status_val = status_res.data.get("status").unwrap().to_string();
         assert!(status_val.contains("missing"));
+    }
+
+    #[tokio::test]
+    async fn test_catalog_tool_status_fresh_by_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let report_path = temp.path().join("docs").join("report.md");
+        tokio::fs::create_dir_all(report_path.parent().unwrap())
+            .await
+            .unwrap();
+        let content = b"# Fresh Audit Deliverable";
+        tokio::fs::write(&report_path, content).await.unwrap();
+        let content_hash = IndexEntry::compute_sha256(content);
+
+        let store = Arc::new(CatalogStore::new_in_memory());
+        let entry = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:report".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Report".to_string(),
+            relative_path: PathBuf::from("docs/report.md"),
+            content_hash,
+            size_bytes: content.len() as u64,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: json!({}),
+        };
+        store.insert(entry).await.unwrap();
+
+        let tool = CatalogTool::new(store);
+        let mut ctx = make_test_context();
+        ctx.cwd = temp.path().to_path_buf();
+        let prog = NoopProgress;
+
+        // Query by relative path with ./ prefix
+        let res = tool
+            .call(
+                json!({
+                    "action": "status",
+                    "path": "./docs/report.md"
+                }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        assert_eq!(
+            res.data.get("is_fresh").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        // Query by absolute path within workspace
+        let abs_str = report_path.to_str().unwrap();
+        let res_abs = tool
+            .call(
+                json!({
+                    "action": "status",
+                    "path": abs_str
+                }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res_abs.is_error);
+        assert_eq!(
+            res_abs.data.get("is_fresh").and_then(|v| v.as_bool()),
+            Some(true)
+        );
     }
 }

@@ -220,6 +220,10 @@ impl Tool for TeamTool {
                             "max_turns": {
                                 "type": "integer",
                                 "description": "Maximum tool turns for this sub-agent."
+                            },
+                            "output_file": {
+                                "type": "string",
+                                "description": "Optional relative destination path (e.g. 'docs/history/audit.md') where this sub-agent's deliverable will be saved, versioned, and cataloged."
                             }
                         },
                         "required": ["id", "prompt"]
@@ -236,6 +240,17 @@ impl Tool for TeamTool {
                 "max_turns": {
                     "type": "integer",
                     "description": "Default maximum turns per sub-agent (default 10)."
+                },
+                "if_stale": {
+                    "type": "boolean",
+                    "description": "Optional: If true, checks if all declared agent output_file or deliverables artifacts are already fresh on disk. If all are fresh, skips execution immediately to save tokens."
+                },
+                "deliverables": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Optional target deliverable file paths to verify for freshness when if_stale is true."
                 }
             })),
             required: None,
@@ -260,8 +275,9 @@ impl Tool for TeamTool {
          Supports parallel execution (broad scans), sequential execution (chained stages), \
          and DAG dependency graphs (analysis waves followed by synthesis). \
          Specify 'project' to dispatch the team directly into another registered project repository. \
-         Sub-agents share a blackboard state (SharedState) for passing structured findings. \
-         For simple single-agent tasks, supply 'prompt' to run an isolated sub-agent."
+         Sub-agents share a blackboard state (SharedState) for passing structured findings and \
+         can declare 'output_file' for deliverable persistence. Pass 'if_stale: true' to skip execution \
+         if target deliverables are already fresh. For simple single-agent tasks, supply 'prompt'."
             .to_string()
     }
 
@@ -465,6 +481,73 @@ impl Tool for TeamTool {
                         .metadata
                         .insert("role".to_string(), format!("Worker {}", i));
                     team.add_agent(agent);
+                }
+            }
+        }
+
+        let if_stale = input
+            .get("if_stale")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        if if_stale {
+            let mut output_files: Vec<String> = team
+                .agents
+                .iter()
+                .filter_map(|a| {
+                    a.output_file
+                        .clone()
+                        .or_else(|| a.metadata.get("output_file").cloned())
+                })
+                .collect();
+
+            if let Some(delivs) = input.get("deliverables").and_then(|v| v.as_array()) {
+                for d in delivs.iter().filter_map(|v| v.as_str()) {
+                    output_files.push(d.to_string());
+                }
+            }
+
+            output_files.sort();
+            output_files.dedup();
+
+            if !output_files.is_empty() {
+                if let Some(ref catalog) = self.kit.catalog {
+                    let mut all_fresh = true;
+                    let mut fresh_files = Vec::new();
+                    for rel_file in &output_files {
+                        let path = std::path::Path::new(rel_file);
+                        let p1 = path.strip_prefix(&cwd_path).unwrap_or(path);
+                        let clean_p = p1.strip_prefix("./").unwrap_or(p1);
+                        let freshness = match catalog
+                            .find_freshness_by_path(clean_p, &cwd_path, None)
+                            .await
+                        {
+                            Some(s) => Some(s),
+                            None => catalog.find_freshness_by_path(path, &cwd_path, None).await,
+                        };
+                        match freshness {
+                            Some(status) if status.is_fresh() => {
+                                fresh_files.push(rel_file.clone());
+                            }
+                            _ => {
+                                all_fresh = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if all_fresh && fresh_files.len() == output_files.len() {
+                        return Ok(ToolResult {
+                            data: serde_json::json!({
+                                "status": "skipped",
+                                "message": "Team execution skipped: all target deliverable artifacts are already fresh.",
+                                "team_id": team.id,
+                                "mode": team.mode.to_string(),
+                                "deliverables": fresh_files,
+                            }),
+                            is_error: false,
+                        });
+                    }
                 }
             }
         }
@@ -1020,5 +1103,172 @@ mod tests {
         assert_eq!(team.agents.len(), 2);
         assert_eq!(team.agents[0].id, "runner");
         assert_eq!(team.agents[1].id, "author");
+    }
+
+    #[test]
+    fn test_team_tool_schema_includes_output_file_and_if_stale() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+        let schema = tool.input_schema();
+        let properties = schema.properties.expect("properties present");
+        assert!(properties.get("if_stale").is_some());
+        assert!(properties.get("deliverables").is_some());
+        let agents_prop = properties.get("agents").expect("agents present");
+        let items_prop = agents_prop.get("items").expect("items present");
+        let item_props = items_prop
+            .get("properties")
+            .expect("agent properties present");
+        assert!(item_props.get("output_file").is_some());
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_if_stale_skips_when_fresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let cat_file = temp.path().join(".baoclaw").join("catalog.jsonl");
+        tokio::fs::create_dir_all(cat_file.parent().unwrap())
+            .await
+            .unwrap();
+        let store = Arc::new(
+            crate::engine::catalog::CatalogStore::open(&cat_file)
+                .await
+                .unwrap(),
+        );
+
+        let report_path = temp.path().join("docs").join("report.md");
+        tokio::fs::create_dir_all(report_path.parent().unwrap())
+            .await
+            .unwrap();
+        let content = b"# Security Report";
+        tokio::fs::write(&report_path, content).await.unwrap();
+        let content_hash = crate::engine::catalog::IndexEntry::compute_sha256(content);
+
+        let rel_path = std::path::PathBuf::from("docs/report.md");
+        let entry = crate::engine::catalog::IndexEntry {
+            urn: "urn:baoclaw:artifact:test-app:report".into(),
+            category: crate::engine::catalog::IndexCategory::Artifact,
+            name: "report.md".into(),
+            relative_path: rel_path,
+            content_hash,
+            size_bytes: content.len() as u64,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            provenance: crate::engine::catalog::Provenance {
+                project_slug: "test-app".into(),
+                ..Default::default()
+            },
+            metadata: serde_json::json!({}),
+        };
+        store.insert(entry).await.unwrap();
+
+        let client = make_api_client();
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.catalog = Some(store);
+
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+        let mut ctx = make_context();
+        ctx.cwd = temp.path().to_path_buf();
+
+        let input = serde_json::json!({
+            "task": "Security audit",
+            "mode": "sequence",
+            "if_stale": true,
+            "agents": [
+                {
+                    "id": "auditor",
+                    "prompt": "Run audit",
+                    "output_file": "docs/report.md"
+                }
+            ]
+        });
+
+        struct NoopProgress;
+        #[async_trait::async_trait]
+        impl ProgressSender for NoopProgress {
+            async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
+        }
+
+        let dummy_progress = NoopProgress;
+        let res = tool.call(input, &ctx, &dummy_progress).await.unwrap();
+        assert_eq!(
+            res.data.get("status").and_then(|v| v.as_str()),
+            Some("skipped")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_if_stale_skips_with_top_level_deliverables() {
+        let temp = tempfile::tempdir().unwrap();
+        let cat_file = temp.path().join(".baoclaw").join("catalog.jsonl");
+        tokio::fs::create_dir_all(cat_file.parent().unwrap())
+            .await
+            .unwrap();
+        let store = Arc::new(
+            crate::engine::catalog::CatalogStore::open(&cat_file)
+                .await
+                .unwrap(),
+        );
+
+        let report_path = temp.path().join("docs").join("report.md");
+        tokio::fs::create_dir_all(report_path.parent().unwrap())
+            .await
+            .unwrap();
+        let content = b"# Security Report";
+        tokio::fs::write(&report_path, content).await.unwrap();
+        let content_hash = crate::engine::catalog::IndexEntry::compute_sha256(content);
+
+        let rel_path = std::path::PathBuf::from("docs/report.md");
+        let entry = crate::engine::catalog::IndexEntry {
+            urn: "urn:baoclaw:artifact:test-app:report".into(),
+            category: crate::engine::catalog::IndexCategory::Artifact,
+            name: "report.md".into(),
+            relative_path: rel_path,
+            content_hash,
+            size_bytes: content.len() as u64,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            provenance: crate::engine::catalog::Provenance {
+                project_slug: "test-app".into(),
+                ..Default::default()
+            },
+            metadata: serde_json::json!({}),
+        };
+        store.insert(entry).await.unwrap();
+
+        let client = make_api_client();
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.catalog = Some(store);
+
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+        let mut ctx = make_context();
+        ctx.cwd = temp.path().to_path_buf();
+
+        // Pass top-level deliverables list with template
+        let input = serde_json::json!({
+            "task": "Security audit",
+            "template": "refactor_analysis",
+            "if_stale": true,
+            "deliverables": ["docs/report.md"]
+        });
+
+        struct NoopProgress;
+        #[async_trait::async_trait]
+        impl ProgressSender for NoopProgress {
+            async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
+        }
+
+        let dummy_progress = NoopProgress;
+        let res = tool.call(input, &ctx, &dummy_progress).await.unwrap();
+        assert_eq!(
+            res.data.get("status").and_then(|v| v.as_str()),
+            Some("skipped")
+        );
+        let deliverables = res
+            .data
+            .get("deliverables")
+            .and_then(|v| v.as_array())
+            .unwrap();
+        assert_eq!(deliverables.len(), 1);
+        assert_eq!(deliverables[0].as_str(), Some("docs/report.md"));
     }
 }

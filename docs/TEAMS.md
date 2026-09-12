@@ -183,6 +183,17 @@ BaoClaw includes a multi-axis Freshness Engine that prevents redundant execution
 bao-team run tests/fixtures/software_audit_dag.json --if-stale
 ```
 
+In autonomous agent calls via `TeamTool`:
+
+```json
+{
+  "task": "Audit authentication security boundaries",
+  "template": "software_audit",
+  "if_stale": true,
+  "deliverables": ["docs/history/AUDIT_REPORT.html"]
+}
+```
+
 If the target deliverables (e.g. `docs/history/AUDIT_REPORT.html`) are already up-to-date with current Git commits, working tree state, and SHA-256 hashes, execution is bypassed immediately without consuming tokens:
 
 ```text
@@ -194,6 +205,15 @@ To inspect an artifact or URN's staleness details directly:
 
 ```bash
 bao-team catalog status docs/history/AUDIT_REPORT.html
+```
+
+Or via `CatalogTool`:
+
+```json
+{
+  "action": "status",
+  "path": "docs/history/AUDIT_REPORT.html"
+}
 ```
 
 ---
