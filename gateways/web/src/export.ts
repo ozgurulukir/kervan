@@ -2,8 +2,6 @@
  * BaoClaw conversation export module — formats transcript entries returned by
  * the talkTail RPC into Markdown and PDF.
  * Kept consistent with baoclaw-core/src/engine/export.rs.
- * baoclaw-telegram/src/export.ts is a re-export shim of this module; do not
- * edit both sides independently.
  */
 
 import fs from "fs";
