@@ -537,8 +537,7 @@ impl TeamExecutor {
             let model = self.default_model.clone();
             let abort_rx_clone = abort_rx.clone();
             let agent_id_clone = agent_id.clone();
-            let agent_policy =
-                crate::engine::team::policy::AgentPolicy::from_team_policy(&team_policy);
+            let agent_policy = Self::build_agent_policy(&team_policy, team.get_agent(&agent_id));
             let kit = self.kit.clone();
             let team_task_clone = team_task.clone();
 
@@ -734,8 +733,7 @@ impl TeamExecutor {
             };
 
             // Create agent policy
-            let agent_policy =
-                crate::engine::team::policy::AgentPolicy::from_team_policy(&team_policy);
+            let agent_policy = Self::build_agent_policy(&team_policy, Some(agent));
 
             let role = agent
                 .metadata
@@ -976,11 +974,37 @@ impl TeamExecutor {
 
             // Start ready agents
             for agent_id in ready_nodes {
-                // Get agent prompt
-                let prompt = team
+                // Get agent prompt and augment with upstream results if this node has dependencies
+                let mut prompt = team
                     .get_agent(&agent_id)
                     .map(|a| a.prompt.clone())
                     .unwrap_or_default();
+
+                let deps = scheduler.get_dependencies(&agent_id);
+                if !deps.is_empty() {
+                    let mut upstream_context = String::from("\n\n# Upstream Agent Results\n");
+                    for dep_id in &deps {
+                        let dep_agent = team.get_agent(dep_id);
+                        let dep_role = dep_agent
+                            .and_then(|a| {
+                                a.metadata
+                                    .get("role")
+                                    .cloned()
+                                    .or_else(|| Some(a.name.clone()))
+                            })
+                            .unwrap_or_else(|| dep_id.to_string());
+                        let dep_result = dep_agent
+                            .and_then(|a| a.result.as_deref())
+                            .unwrap_or("(No output provided)");
+                        upstream_context.push_str(&format!(
+                            "\n## [{}] ({})\n{}\n",
+                            dep_id,
+                            dep_role,
+                            dep_result.trim()
+                        ));
+                    }
+                    prompt.push_str(&upstream_context);
+                }
 
                 // Mark as running in both scheduler and team
                 if scheduler.start_node(&agent_id).is_err() {
@@ -1008,7 +1032,7 @@ impl TeamExecutor {
                 let model = self.default_model.clone();
                 let shared_state_clone = Arc::clone(&shared_state);
                 let agent_policy =
-                    crate::engine::team::policy::AgentPolicy::from_team_policy(&team_policy);
+                    Self::build_agent_policy(&team_policy, team.get_agent(&agent_id));
                 let agent_id_for_result = agent_id.clone();
                 let kit = self.kit.clone();
                 let agent_abort_rx = abort_rx.clone();
@@ -1036,8 +1060,7 @@ impl TeamExecutor {
 
             // Wait for at least one agent to complete
             if join_set.is_empty() && !scheduler.is_complete() {
-                // No running tasks but not complete - this means we have a cycle
-                // that wasn't detected (shouldn't happen, but handle gracefully)
+                // No running tasks but not complete - this means we have an undetected cycle or stall
                 any_failed = true;
                 break;
             }
@@ -1210,8 +1233,33 @@ impl TeamExecutor {
         team.shared_state = shared_state.read().await.clone();
         team.calculate_totals();
 
+        let err_msg = if any_failed {
+            let failed_agents: Vec<String> = team
+                .agents
+                .iter()
+                .filter(|a| a.status == SubAgentStatus::Failed)
+                .map(|a| {
+                    if let Some(ref err) = a.error {
+                        format!("{}: {}", a.id, err)
+                    } else {
+                        a.id.clone()
+                    }
+                })
+                .collect();
+            if failed_agents.is_empty() {
+                "One or more agents failed in DAG execution".to_string()
+            } else {
+                format!(
+                    "Agent(s) failed in DAG execution: {}",
+                    failed_agents.join("; ")
+                )
+            }
+        } else {
+            String::new()
+        };
+
         if any_failed {
-            team.fail("One or more agents failed in DAG execution");
+            team.fail(err_msg.clone());
         } else {
             team.complete();
         }
@@ -1225,11 +1273,7 @@ impl TeamExecutor {
         TeamResult {
             team,
             success: !any_failed,
-            error: if any_failed {
-                Some("One or more agents failed in DAG execution".to_string())
-            } else {
-                None
-            },
+            error: if any_failed { Some(err_msg) } else { None },
             duration_ms: 0,
         }
     }
@@ -1554,6 +1598,32 @@ impl TeamExecutor {
     /// Remove a completed team from the manager.
     pub async fn remove_team(&self, team_id: &str) -> Option<AgentTeam> {
         self.teams.write().await.remove(team_id)
+    }
+
+    /// Build an agent policy, respecting any per-agent overrides in metadata (`allowed_tools`, `max_turns`).
+    pub fn build_agent_policy(
+        team_policy: &crate::engine::team::policy::TeamPolicy,
+        agent: Option<&SubAgent>,
+    ) -> crate::engine::team::policy::AgentPolicy {
+        let mut policy = crate::engine::team::policy::AgentPolicy::from_team_policy(team_policy);
+        if let Some(agent) = agent {
+            if let Some(allowed) = agent.metadata.get("allowed_tools") {
+                let tools: HashSet<String> = allowed
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !tools.is_empty() {
+                    policy.allowed_tools = tools;
+                }
+            }
+            if let Some(turns_str) = agent.metadata.get("max_turns") {
+                if let Ok(turns) = turns_str.parse::<u32>() {
+                    policy.max_turns = turns;
+                }
+            }
+        }
+        policy
     }
 }
 
@@ -2091,5 +2161,66 @@ mod tests {
             crate::engine::session_persistence::SessionType::TeamAgent
         );
         assert_eq!(loaded.parent_id, Some("test1".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_execute_dag_simple() {
+        let executor = make_executor();
+        let mut team = executor
+            .create_team(
+                "DAG Task".to_string(),
+                TeamConfig {
+                    mode: TeamMode::Dag,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let a1 = SubAgent::new("a1", "Task 1");
+        let mut a2 = SubAgent::new("a2", "Task 2");
+        a2 = a2.with_dependency("a1");
+
+        executor.add_agent(&mut team, a1).await.unwrap();
+        executor.add_agent(&mut team, a2).await.unwrap();
+
+        let result = executor.execute(team).await;
+        // Verify root node a1 was dispatched (not stuck in Pending)
+        let agent_a1 = result.team.get_agent("a1").unwrap();
+        assert_ne!(agent_a1.status, SubAgentStatus::Pending);
+
+        // Verify dependent node a2 was properly marked as Skipped because a1 failed hermetically
+        let agent_a2 = result.team.get_agent("a2").unwrap();
+        assert_eq!(agent_a2.status, SubAgentStatus::Skipped);
+        assert_eq!(
+            agent_a2.metadata.get("skip_reason"),
+            Some(&"Dependency failed".to_string())
+        );
+
+        assert!(!result.success);
+        assert!(result.error.is_some());
+    }
+
+    #[test]
+    fn test_build_agent_policy_with_metadata() {
+        let team_policy = crate::engine::team::policy::TeamPolicy {
+            max_turns_per_agent: 10,
+            ..Default::default()
+        };
+
+        let mut agent = SubAgent::new("scanner", "Scan codebase");
+        agent.metadata.insert(
+            "allowed_tools".to_string(),
+            "FileReadTool,GrepTool".to_string(),
+        );
+        agent
+            .metadata
+            .insert("max_turns".to_string(), "25".to_string());
+
+        let policy = TeamExecutor::build_agent_policy(&team_policy, Some(&agent));
+        assert_eq!(policy.max_turns, 25);
+        assert!(policy.is_tool_allowed("FileReadTool"));
+        assert!(policy.is_tool_allowed("GrepTool"));
+        assert!(!policy.is_tool_allowed("BashTool"));
     }
 }

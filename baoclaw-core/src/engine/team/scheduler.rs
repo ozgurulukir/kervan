@@ -260,7 +260,7 @@ impl ExecutionWave {
 }
 
 /// DAG scheduler for managing dependency-based execution.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DagScheduler {
     /// All nodes in the DAG.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -283,6 +283,17 @@ fn default_max_parallelism() -> usize {
     10
 }
 
+impl Default for DagScheduler {
+    fn default() -> Self {
+        Self {
+            nodes: HashMap::new(),
+            dependents: HashMap::new(),
+            in_degree: HashMap::new(),
+            max_parallelism: default_max_parallelism(),
+        }
+    }
+}
+
 impl DagScheduler {
     /// Create a new empty DAG scheduler.
     pub fn new() -> Self {
@@ -292,14 +303,22 @@ impl DagScheduler {
     /// Create a new scheduler with max parallelism.
     pub fn with_max_parallelism(max: usize) -> Self {
         Self {
-            max_parallelism: max,
+            max_parallelism: if max == 0 {
+                default_max_parallelism()
+            } else {
+                max
+            },
             ..Self::default()
         }
     }
 
     /// Set max parallelism.
     pub fn set_max_parallelism(&mut self, max: usize) {
-        self.max_parallelism = max;
+        self.max_parallelism = if max == 0 {
+            default_max_parallelism()
+        } else {
+            max
+        };
     }
 
     /// Get max parallelism.
@@ -587,11 +606,16 @@ impl DagScheduler {
         completed: &HashSet<&str>,
         currently_running: usize,
     ) -> Vec<String> {
-        if currently_running >= self.max_parallelism {
+        let max_p = if self.max_parallelism == 0 {
+            default_max_parallelism()
+        } else {
+            self.max_parallelism
+        };
+        if currently_running >= max_p {
             return Vec::new();
         }
 
-        let remaining_slots = self.max_parallelism - currently_running;
+        let remaining_slots = max_p - currently_running;
 
         let mut ready: Vec<String> = self
             .nodes
@@ -1238,6 +1262,24 @@ mod tests {
         assert_eq!(waves.len(), 2);
         assert_eq!(waves[0].nodes, vec!["agent-1"]);
         assert_eq!(waves[1].nodes.len(), 2);
+    }
+
+    #[test]
+    fn test_from_team_ready_nodes() {
+        let mut team = AgentTeam::new("team-1", "Test task");
+
+        let agent1 = SubAgent::new("agent-1", "Task 1");
+        let agent2 = SubAgent::new("agent-2", "Task 2").with_dependency("agent-1");
+
+        team.add_agent(agent1);
+        team.add_agent(agent2);
+
+        let scheduler = DagScheduler::from_team(&team).unwrap();
+        assert_eq!(scheduler.max_parallelism(), 10);
+
+        let completed: HashSet<&str> = HashSet::new();
+        let ready = scheduler.get_ready_nodes(&completed, 0);
+        assert_eq!(ready, vec!["agent-1"]);
     }
 
     #[test]
