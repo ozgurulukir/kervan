@@ -412,4 +412,97 @@ describe("Gateway CommandBridge", () => {
     assert.match(runRes!, /Team Execution Started/);
     assert.match(runRes!, /\*\*Project\*\*:\s*`backend`/);
   });
+
+  it("dispatches /catalog list and status commands", async () => {
+    assert.equal(isRegisteredCommand("/catalog"), true);
+
+    let calledMethod = "";
+    let calledParams: any = null;
+
+    const mockClient = {
+      async request(method: string, params: any) {
+        calledMethod = method;
+        calledParams = params;
+        if (method === "catalogList") {
+          return [
+            {
+              urn: "urn:baoclaw:artifact:baoclaw:audit",
+              name: "Audit Report",
+              category: "artifact",
+              relative_path: "docs/audit.md",
+              size_bytes: 1200,
+            },
+          ];
+        }
+        if (method === "catalogFreshness") {
+          return {
+            urn: "urn:baoclaw:artifact:baoclaw:audit",
+            status: "fresh",
+            checked_at: "2026-09-12T12:00:00Z",
+          };
+        }
+        if (method === "catalogGet") {
+          return {
+            urn: "urn:baoclaw:artifact:baoclaw:audit",
+            name: "Audit Report",
+            category: "artifact",
+            relative_path: "docs/audit.md",
+            size_bytes: 1200,
+            provenance: { project_slug: "baoclaw" },
+          };
+        }
+        if (method === "catalogQuery") {
+          return [
+            {
+              urn: "urn:baoclaw:prompt:baoclaw:audit_flow",
+              name: "Audit Flow DAG",
+              category: "prompt",
+              relative_path: "dags/audit.json",
+              size_bytes: 800,
+            },
+          ];
+        }
+        return {};
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+
+    // Test list
+    const listRes = await bridge.dispatch("/catalog", "list");
+    assert.equal(calledMethod, "catalogList");
+    assert.match(listRes!, /Central Catalog/);
+    assert.match(listRes!, /Audit Report/);
+
+    // Test status
+    const statusRes = await bridge.dispatch("/catalog", "status docs/audit.md");
+    assert.equal(calledMethod, "catalogFreshness");
+    assert.equal(calledParams.urn_or_path, "docs/audit.md");
+    assert.match(statusRes!, /Catalog Freshness/);
+    assert.match(statusRes!, /FRESH/);
+
+    // Test inspect
+    const inspectRes = await bridge.dispatch(
+      "/catalog",
+      "inspect urn:baoclaw:artifact:baoclaw:audit",
+    );
+    assert.equal(calledMethod, "catalogGet");
+    assert.equal(
+      calledParams.urn_or_path,
+      "urn:baoclaw:artifact:baoclaw:audit",
+    );
+    assert.match(inspectRes!, /Catalog Entry/);
+    assert.match(inspectRes!, /Audit Report/);
+
+    // Test search
+    const searchRes = await bridge.dispatch("/catalog", "search audit");
+    assert.equal(calledMethod, "catalogQuery");
+    assert.equal(calledParams.query, "audit");
+    assert.match(searchRes!, /Catalog Search/);
+    assert.match(searchRes!, /Audit Flow DAG/);
+
+    // Test sync
+    const syncRes = await bridge.dispatch("/catalog", "sync");
+    assert.match(syncRes!, /bao-team catalog sync/);
+  });
 });

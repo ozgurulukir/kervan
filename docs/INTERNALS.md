@@ -661,6 +661,25 @@ The `FreshnessEngine` (`baoclaw-core/src/engine/catalog/freshness.rs`) provides 
 3. **Smart Rebuild Execution Gate (`--if-stale`)**:
    - `bao-team run <workflow.json> --if-stale` inspects target leaf deliverables before spawning agent waves. If all deliverables are `Fresh`, the run is skipped immediately without consuming tokens or spawning LLM turns.
 
+#### Ecosystem Layers & Lifecycle Tooling
+
+The catalog provides pluggable ecosystem adapters via the `IndexLayer` trait (`baoclaw-core/src/engine/catalog/layers/`):
+
+- **`ArtifactLayer`**: Manages team deliverables, audit reports, generated plans, and `.latest` pointer resolution. Provides retention pruning (`prune_directory`) keeping the last $N$ historical runs.
+- **`SkillLayer`**: Bridges `discovery::skills`, indexing `SKILL.md` definitions across workspace and user locations with SHA-256 hashes and tool declarations.
+- **`PromptDagLayer`**: Indexes workflow definitions from `dag_registry.json` and standalone DAG templates, extracting wave structures, cost estimates, and intent phrases.
+- **`PluginMcpLayer`**: Discovers registered MCP servers and plugins, indexing command binaries, transports, and health states without storing secrets or environment variables.
+- **`MemoryLayer`**: Tracks long-term memory store records (`memory.jsonl`), aggregating categories (`fact`, `preference`, `decision`) and active vs archived entries.
+
+Management operations:
+
+- **`CatalogStore::sync_all`**: Scans all registered ecosystem layers in parallel and synchronizes `.baoclaw/catalog.jsonl`.
+- **CLI Commands**:
+  - `bao-team catalog list [--category <cat>] [--stale-only]` with real-time status badges (🟢 Fresh, 🟡 Expired, 🔴 Stale, ⚪ Missing).
+  - `bao-team catalog sync [--category <cat>]` for full or category-scoped discovery.
+  - `bao-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]` for deliverable retention pruning and catalog compaction.
+- **Gateway Slash Command**: `/catalog [list|status|inspect|search]` across Telegram, Feishu, WhatsApp, Web, and CLI.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)
