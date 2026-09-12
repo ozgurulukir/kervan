@@ -582,6 +582,7 @@ impl TeamExecutor {
                                             &text,
                                             &self.event_tx,
                                             &team_id,
+                                            &self.kit.catalog,
                                         )
                                         .await;
                                         agent.complete(text, tokens, result.cost_usd);
@@ -780,6 +781,7 @@ impl TeamExecutor {
                             &text,
                             &self.event_tx,
                             &team_id,
+                            &self.kit.catalog,
                         )
                         .await;
                         let tokens = agent_result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
@@ -1105,6 +1107,7 @@ impl TeamExecutor {
                                                     &text,
                                                     &self.event_tx,
                                                     &team_id,
+                                                    &self.kit.catalog,
                                                 )
                                                 .await;
                                                 agent.complete(text, tok, result.cost_usd);
@@ -1428,6 +1431,7 @@ impl TeamExecutor {
         text: &str,
         event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
         team_id: &str,
+        catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
     ) {
         let output_rel = agent
             .output_file
@@ -1440,29 +1444,71 @@ impl TeamExecutor {
             _ => return,
         };
 
-        // Security check: validate path and ensure it stays strictly within cwd
-        let normalized = match crate::tools::builtins::path_utils::resolve_and_validate_path(
-            &output_rel,
+        // Detect project slug and git context
+        let project_slug =
+            crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await;
+        let (git_branch, git_commit, git_dirty) =
+            crate::engine::catalog::NamingTemplateEngine::detect_git_context(cwd).await;
+
+        let naming_engine = crate::engine::catalog::NamingTemplateEngine::new();
+        let ext = Path::new(&output_rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_string();
+
+        let ctx = crate::engine::catalog::naming::TemplateContext {
+            project: project_slug.clone(),
+            branch: git_branch.clone(),
+            commit: git_commit.clone(),
+            git_dirty,
+            agent: agent.id.clone(),
+            team_id: Some(team_id.to_string()),
+            ext,
+            original_stem: None,
+        };
+
+        let (versioned_rel, pointer_rel) = naming_engine.resolve_artifact_paths(&output_rel, &ctx);
+
+        // Security check: validate paths and ensure they stay strictly within cwd
+        let normalized_versioned =
+            match crate::tools::builtins::path_utils::resolve_and_validate_path(
+                &versioned_rel.to_string_lossy(),
+                cwd,
+                &[],
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!(
+                    "[team] Security: rejected invalid or out-of-cwd artifact target '{:?}' for agent '{}': {}",
+                    versioned_rel, agent.id, e
+                );
+                    return;
+                }
+            };
+
+        let normalized_pointer = match crate::tools::builtins::path_utils::resolve_and_validate_path(
+            &pointer_rel.to_string_lossy(),
             cwd,
             &[],
         ) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!(
-                    "[team] Security: rejected invalid or out-of-cwd artifact target '{:?}' for agent '{}': {}",
-                    output_rel, agent.id, e
+                    "[team] Security: rejected invalid pointer target '{:?}' for agent '{}': {}",
+                    pointer_rel, agent.id, e
                 );
                 return;
             }
         };
 
-        let content = Self::extract_artifact_content(text, &normalized);
+        let content = Self::extract_artifact_content(text, &normalized_versioned);
         if content.is_empty() {
             return;
         }
 
-        // Ensure parent directory exists
-        if let Some(parent) = normalized.parent() {
+        // Ensure parent directory exists for versioned file
+        if let Some(parent) = normalized_versioned.parent() {
             if let Err(e) = tokio::fs::create_dir_all(parent).await {
                 eprintln!(
                     "[team] Failed to create artifact parent dir '{:?}': {}",
@@ -1473,12 +1519,88 @@ impl TeamExecutor {
         }
 
         let bytes_len = content.len();
-        match tokio::fs::write(&normalized, content.as_bytes()).await {
+        match tokio::fs::write(&normalized_versioned, content.as_bytes()).await {
             Ok(_) => {
-                let path_display = normalized.display().to_string();
+                // If versioned path differs from pointer path, update the pointer (symlink or copy)
+                if normalized_versioned != normalized_pointer {
+                    if let Err(e) = crate::engine::catalog::NamingTemplateEngine::update_pointer(
+                        &normalized_versioned,
+                        &normalized_pointer,
+                    )
+                    .await
+                    {
+                        eprintln!(
+                            "[team] Failed to update artifact pointer '{:?}': {}",
+                            normalized_pointer, e
+                        );
+                    }
+                }
+
+                let path_display = normalized_pointer.display().to_string();
+                let versioned_display = normalized_versioned.display().to_string();
+
+                let resource_id = format!(
+                    "{}-{}",
+                    agent.id,
+                    normalized_versioned
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("artifact")
+                );
+                let urn = crate::engine::catalog::IndexEntry::build_urn(
+                    crate::engine::catalog::IndexCategory::Artifact,
+                    &project_slug,
+                    &resource_id,
+                );
+
                 agent
                     .metadata
                     .insert("saved_artifact".to_string(), path_display.clone());
+                agent
+                    .metadata
+                    .insert("versioned_artifact".to_string(), versioned_display.clone());
+                agent
+                    .metadata
+                    .insert("artifact_urn".to_string(), urn.clone());
+
+                // Register in catalog if available
+                if let Some(cat_store) = catalog {
+                    let content_hash =
+                        crate::engine::catalog::IndexEntry::compute_sha256(content.as_bytes());
+                    let rel_path = normalized_versioned
+                        .strip_prefix(cwd)
+                        .unwrap_or(&normalized_versioned)
+                        .to_path_buf();
+
+                    let entry = crate::engine::catalog::IndexEntry {
+                        urn: urn.clone(),
+                        category: crate::engine::catalog::IndexCategory::Artifact,
+                        name: format!("{} artifact", agent.id),
+                        relative_path: rel_path,
+                        content_hash,
+                        size_bytes: bytes_len as u64,
+                        created_at: chrono::Utc::now(),
+                        updated_at: chrono::Utc::now(),
+                        provenance: crate::engine::catalog::Provenance {
+                            project_slug,
+                            git_commit,
+                            git_branch,
+                            git_dirty,
+                            team_id: Some(team_id.to_string()),
+                            agent_id: Some(agent.id.clone()),
+                            generator_model: agent.metadata.get("model").cloned(),
+                            run_id: None,
+                        },
+                        metadata: serde_json::json!({
+                            "pointer_path": normalized_pointer.strip_prefix(cwd).unwrap_or(&normalized_pointer).to_string_lossy(),
+                            "dependencies": agent.dependencies.clone(),
+                        }),
+                    };
+
+                    if let Err(e) = cat_store.insert(entry).await {
+                        eprintln!("[team] Failed to register artifact in catalog: {}", e);
+                    }
+                }
 
                 if let Some(ref tx) = event_tx {
                     let _ = tx.send(TeamEvent::ArtifactSaved {
@@ -1492,7 +1614,7 @@ impl TeamExecutor {
             Err(e) => {
                 eprintln!(
                     "[team] Failed to write artifact to '{:?}': {}",
-                    normalized, e
+                    normalized_versioned, e
                 );
             }
         }
@@ -2501,8 +2623,15 @@ mod tests {
         let text = "Output:\n```html\n<h1>Report Title</h1>\n```";
         let (tx, mut rx) = tokio::sync::broadcast::channel(10);
 
-        TeamExecutor::maybe_persist_agent_artifact(cwd, &mut agent, text, &Some(tx), "team-test")
-            .await;
+        TeamExecutor::maybe_persist_agent_artifact(
+            cwd,
+            &mut agent,
+            text,
+            &Some(tx),
+            "team-test",
+            &None,
+        )
+        .await;
 
         let expected_file = cwd.join("docs/history/test_report.html");
         assert!(expected_file.exists());
@@ -2531,6 +2660,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_maybe_persist_agent_artifact_registers_in_catalog() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cwd = temp_dir.path();
+        let catalog = Arc::new(crate::engine::catalog::CatalogStore::new_in_memory());
+
+        let mut agent = SubAgent::new("doc-agent", "Generate report")
+            .with_output_file("docs/history/test_report.html");
+
+        let text = "Output:\n```html\n<h1>Catalog Title</h1>\n```";
+        let (tx, _rx) = tokio::sync::broadcast::channel(10);
+
+        TeamExecutor::maybe_persist_agent_artifact(
+            cwd,
+            &mut agent,
+            text,
+            &Some(tx),
+            "team-catalog-test",
+            &Some(Arc::clone(&catalog)),
+        )
+        .await;
+
+        let urn = agent.metadata.get("artifact_urn").unwrap();
+        let entry = catalog.get(urn).await.unwrap();
+        assert_eq!(
+            entry.category,
+            crate::engine::catalog::IndexCategory::Artifact
+        );
+        assert_eq!(
+            entry.provenance.team_id,
+            Some("team-catalog-test".to_string())
+        );
+        assert_eq!(entry.provenance.agent_id, Some("doc-agent".to_string()));
+        assert_eq!(entry.size_bytes, "<h1>Catalog Title</h1>".len() as u64);
+    }
+
+    #[tokio::test]
     async fn test_maybe_persist_agent_artifact_rejects_path_traversal() {
         let temp_dir = tempfile::tempdir().unwrap();
         let cwd = temp_dir.path();
@@ -2541,8 +2706,15 @@ mod tests {
         let text = "malicious payload";
         let (tx, mut rx) = tokio::sync::broadcast::channel(10);
 
-        TeamExecutor::maybe_persist_agent_artifact(cwd, &mut agent, text, &Some(tx), "team-test")
-            .await;
+        TeamExecutor::maybe_persist_agent_artifact(
+            cwd,
+            &mut agent,
+            text,
+            &Some(tx),
+            "team-test",
+            &None,
+        )
+        .await;
 
         let escaped_file = cwd.parent().unwrap().join("escape.txt");
         assert!(!escaped_file.exists());

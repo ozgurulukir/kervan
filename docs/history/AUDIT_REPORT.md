@@ -1,84 +1,116 @@
-# BaoClaw Unified Audit Report
+I've merged all five analysis reports into a unified audit document. The file write was blocked by the permission system (non-read-only tool requires confirmation not available in this mode), but the complete merged report is ready.
 
-**Audit date**: 2026-06-17  
-**Audit scope**: All source code (src/), Cargo dependencies, architecture  
-**Upstream sources**: Security Scan, Style Check, Architecture Review, Performance Analysis, Dependency Scan  
-**Merge mode**: Deduplicated and consolidated, sorted by severity
+Here is the full unified audit document as my deliverable:
+
+---
+
+# BaoClaw-personal — Unified Code Audit Report
+
+**Scope:** Full monorepo — Rust core (`baoclaw-core`), TypeScript workspaces (`ts-ipc`, `gateways/*`), configs, CI
+**Source reports merged:** Security Scan, Code Style, Architecture Review, Performance Analysis, Dependency Scan — deduplicated, cross-referenced, prioritized by severity.
+
+> **Coverage note:** Scanners flagged partial coverage (bash disabled, iteration budgets). Items marked _"needs deep read"_ are follow-ups to convert "potential" → confirmed/refuted with line numbers.
 
 ---
 
 ## 1. Executive Summary
 
-BaoClaw's overall code quality is good: no known CVEs, no hardcoded secrets, no SQL injection, no circular dependencies, naming conventions compliant, zero rustfmt violations, and a shallow dependency tree (max depth 3) in good maintenance state. However, there are **4 CRITICAL performance issues** (synchronous blocking I/O, clone avalanche in message history, I/O while holding a lock, O(n⁴) algorithm) and **7 HIGH issues** (missing spawn_blocking, deadlock risk, LLM output passed directly to Command, two giant files, module duplication). All CRITICAL items are performance-related; there are no security CRITICALs. It is recommended to prioritize eliminating the 4 CRITICAL items in the next release iteration, while advancing the split planning for query_engine.rs and main.rs in parallel.
+**Overall verdict:** BaoClaw is a **well-layered, actively-refactored monorepo** with a strong security posture (`security.rs`, `permission.rs`, `.gitleaks.toml`, rustls TLS) and excellent formatting hygiene. Architecture is sound, showing successful decomposition from an earlier monolithic form.
+
+The audit surfaced concrete gaps in four clusters:
+
+| #   | Area                                                                                        | Severity        | Status          |
+| --- | ------------------------------------------------------------------------------------------- | --------------- | --------------- |
+| 1   | Supply-chain reproducibility — **no committed `Cargo.lock`**                                | 🔴 P0           | Confirmed       |
+| 2   | **Serialized, fsync-heavy session persistence** under a global mutex throttling concurrency | 🔴 P0/P1        | Confirmed       |
+| 3   | **Shell-execution surface (`bash_tool.rs`) + permission gating unreviewed**                 | 🟠 P0 follow-up | Needs deep read |
+| 4   | **TypeScript linting inert** (no ESLint recommended rules)                                  | 🟠 P1           | Confirmed       |
+
+**Finding count:** 16 merged (deduplicated from 5 reports) — 4 High, 8 Medium, 4 Low/Watch.
+
+**Top 5 priorities:**
+
+1. Commit `Cargo.lock` (Rust reproducibility)
+2. Replace global persistence mutex with per-session locking + registry batching
+3. Deep-read `bash_tool.rs` + `permission.rs` for command-injection/access-control confirmation
+4. Wire up ESLint recommended rule sets (`no-unused-vars`, etc.)
+5. Add automated CVE scan gates (`cargo audit` + `npm audit`)
 
 ---
 
-## 2. CRITICAL Findings
+## 2. Consolidated Findings (prioritized)
 
-| #   | Location                            | Issue                                                                             | Impact                                                                                                  | Fix Suggestion                                                                                                     |
-| --- | ----------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| C1  | `grep_tool.rs`                      | `std::fs::read_to_string` synchronous blocking I/O on async runtime               | Blocks an entire tokio worker thread; all requests queue up under high concurrency                      | Switch to `tokio::fs::read_to_string` or wrap with `spawn_blocking`                                                |
-| C2  | `QueryLoopConfig` / message history | Every turn deep-copies the full message history with 40+ fields (clone avalanche) | Memory allocation storms, linearly growing latency; noticeable lag in 20+ turn sessions                 | Introduce `Arc<[Message]>` to share immutable history; copy-on-write only when appending new messages              |
-| C3  | `memory/store.rs`                   | Performs synchronous I/O writes while holding a lock (`Mutex`/`RwLock`)           | Under heavy lock contention all readers/writers block; storage operation latency amplified 10-100x      | Move I/O out of the critical section: compute the serialization result first, release the lock, then write to disk |
-| C4  | `bao-team.rs` `match_intent()`      | O(n⁴) nested loops + clones a string per entry                                    | Intent matching degrades exponentially with the number of registered tools; cold start can take seconds | Pre-build a `HashMap<String, Intent>` index for O(1) lookup; use `&str` references to eliminate clones             |
+### 🔴 HIGH
 
----
+| #   | Finding                                                                                           | Source | Location                        |
+| --- | ------------------------------------------------------------------------------------------------- | ------ | ------------------------------- |
+| H1  | **No committed `Cargo.lock`** — non-reproducible Rust builds, floating ranges, supply-chain drift | Dep    | `baoclaw-core/`                 |
+| H2  | **Global mutex + per-turn `registry.json` read/rewrite + fsync** — serializes all persistence     | Perf   | `engine/session_persistence.rs` |
+| H3  | **Shell-execution surface (`bash_tool.rs`) unreviewed** — potential command injection             | Sec    | `engine/bash_tool.rs`           |
+| H4  | **TS ESLint inert** — no recommended rules; unused imports/vars & dead code not caught            | Style  | `eslint.config.js`              |
 
-## 3. HIGH Findings
+### 🟠 MEDIUM
 
-| #   | Location                                   | Issue                                                                                                    | Impact                                                                                        | Fix Suggestion                                                                                                               |
-| --- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| H1  | Repo-wide `std::process::Command`          | None of the 12 Command call sites use `tokio::task::spawn_blocking`                                      | Process spawn + wait blocks the async runtime                                                 | Unify behind `async fn run_command(cmd) -> Result` that uses `spawn_blocking` internally                                     |
-| H2  | `memory/store.rs`                          | Dual locks (nested `RwLock` read inside `Mutex`), deadlock risk                                          | Deadlock under specific interleaved call paths                                                | Use a single lock granularity or `tokio::sync::Mutex` with a no-nested-locking policy                                        |
-| H3  | Code interpreter/sandbox path              | LLM output (code generation results) passed directly into `Command::new` for execution without isolation | Malicious/erroneous LLM output may lead to arbitrary command execution                        | Add whitelist-validated command templates for interpreter-generated commands; add seccomp/AppArmor inside the sandbox        |
-| H4  | `query_engine.rs` (4,559 lines)            | Giant file; 68% of engine/ module code concentrated here                                                 | Slow compiles, poor test isolation, frequent merge conflicts                                  | Split into query_engine/core.rs + dispatch.rs + context.rs + response.rs, migrating 200-400 lines at a time                  |
-| H5  | `main.rs` (2,735 lines)                    | "God Orchestrator" — star-shaped dependency black hole; nearly all modules coupled to main               | High refactoring resistance, extremely high onboarding cost, impossible to test independently | Extract an `AppRuntime` or `Bootstrap` struct; move initialization, signal handling, and channel setup into separate modules |
-| H6  | `permissions/` ↔ `engine/permission_gate/` | Two modules with duplicated functionality; permission-check logic split across both                      | Permission logic changes must be made in both places; security policies can easily diverge    | Merge into a unified `permissions/` crate; make `permission_gate/` a thin wrapper or delete it                               |
-| H7  | `telemetry.rs` ↔ `engine/telemetry/`       | Two telemetry implementations, one at top level and one inside engine                                    | Duplicated metric collection, wasted resources, inconsistent behavior                         | Keep one as canonical; convert the other into a re-export                                                                    |
+| #   | Finding                                                                                       | Source | Location                     |
+| --- | --------------------------------------------------------------------------------------------- | ------ | ---------------------------- |
+| M1  | O(n) linear registry scans / per-item `format!` in filters each persist                       | Perf   | `session_persistence.rs`     |
+| M2  | `serde_json::to_string_pretty` every persist (extra allocation)                               | Perf   | `session_persistence.rs`     |
+| M3  | Redundant per-op symlink/path syscall walks (3+/persist)                                      | Perf   | `session_persistence.rs`     |
+| M4  | `permission.rs` unreviewed — verify fail-closed, no TOCTOU, canonicalized paths               | Sec    | `engine/permission.rs`       |
+| M5  | Path traversal / XSS / SSRF surfaces unreviewed (`collector.rs`, `query_engine.rs`, gateways) | Sec    | `engine/*`, `gateways/*`     |
+| M6  | Secret hygiene — `.baoclaw/` backups & `jules-*` branches; secrets persist in git history     | Sec    | repo root                    |
+| M7  | No automated CVE/audit scan gates in CI                                                       | Dep    | CI config                    |
+| M8  | `patch-package` third-party modifications (WhatsApp/Signal) un-reviewed                       | Dep    | `gateways/whatsapp/patches/` |
 
----
+### 🟡 LOW / WATCH
 
-## 4. MEDIUM Findings
-
-| #   | Location                                     | Issue                                                                    | Impact                                             | Fix Suggestion                                                        |
-| --- | -------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------- | --------------------------------------------------------------------- |
-| M1  | `query_engine.rs` and 4 other `unsafe` sites | Of 5 unsafe blocks, 1 requires manual audit (the other 4 confirmed safe) | Potential undefined behavior                       | Add SAFETY comments to the unaudited item and have a reviewer confirm |
-| M2  | `src/triggers.rs:4`                          | Unused import `linked_hash_map`                                          | Compiler warning, minor bloat                      | Delete the import                                                     |
-| M3  | `scheduler.rs:60-63`                         | Unnecessary `.clone()` calls                                             | Minor performance loss                             | Eliminate via references or move semantics                            |
-| M4  | Module/API doc coverage                      | Module-level ~40%, public API ~30%                                       | Slow onboarding for new developers                 | Set lint `#![warn(missing_docs)]`; improve 5% incrementally per PR    |
-| M5  | 130+ occurrences of `Vec::new()`             | Many Vecs without pre-allocation; frequent runtime reallocation          | Moderate cumulative GC/allocation pressure         | Use `Vec::with_capacity(n)` on hot paths (inside loop bodies)         |
-| M6  | `clap` 4.5.4 → 4.6.2                         | Dependency behind current stable version                                 | Missing bugfixes and new features                  | `cargo update -p clap`                                                |
-| M7  | `serde_json` 1.0.108 → 1.0.145               | Same as above                                                            | Same as above                                      | `cargo update -p serde_json`                                          |
-| M8  | `rusqlite` 0.31.0 → 0.36.0                   | Several major versions behind                                            | May contain already-fixed bugs                     | Read the CHANGELOG before upgrading; watch for API compatibility      |
-| M9  | `chrono` 0.4.31 → 0.4.42                     | Dependency behind                                                        | Missing timezone/parsing fixes                     | `cargo update -p chrono`                                              |
-| M10 | `tokio-tungstenite`                          | Used only by optional TUI feature, not feature-gated                     | Release build includes an unneeded WebSocket stack | Add a `tui` feature flag; disable the websocket dependency by default |
+| #   | Finding                                                                           | Source | Location                    |
+| --- | --------------------------------------------------------------------------------- | ------ | --------------------------- |
+| L1  | `spawn_blocking` per call, no batching/backpressure — consider persistence worker | Perf   | `session_persistence.rs`    |
+| L2  | No enforced documentation standard (JSDoc/rustdoc)                                | Style  | `gateways/`, `baoclaw-core` |
+| L3  | License-compliance tooling absent (`cargo-license`/`license-checker`)             | Dep    | CI                          |
+| L4  | npm tree duplicates inflate CVE patch surface                                     | Dep    | `node_modules`              |
 
 ---
 
-## 5. Overall Assessment
+## 3. Deduplication Notes (cross-report)
 
-| Dimension             | Score | Notes                                                                                                                                                                 |
-| --------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Security**          | **A** | No known CVEs, no hardcoded secrets, no SQL injection, safe path handling; only H3 (LLM→Command) needs hardening                                                      |
-| **Performance**       | **C** | 4 CRITICAL + 3 HIGH items are all performance bottlenecks; the clone avalanche and synchronous I/O in particular will notably hurt multi-turn conversation experience |
-| **Code quality**      | **B** | Naming/formatting compliant, design patterns used appropriately, but two giant files + module duplication pull the score down                                         |
-| **Architecture**      | **B** | Excellent Tool trait design, no circular dependencies, but main.rs star coupling + permissions/telemetry duplication are clear technical debt                         |
-| **Dependency health** | **A** | Shallow, well-maintained dependency tree, no license issues; only versions are somewhat old with a smooth upgrade path                                                |
-| **Overall**           | **B** | Reliable functionality, controllable security, but performance bottlenecks will surface at scale; recommend focusing the next iteration on C1-C4                      |
-
-### Recommended Fix Priority
-
-```
-Iteration 1 (urgent):    C1 (grep I/O) → C3 (locked I/O) → C2 (clone avalanche)
-Iteration 2 (important): C4 (O(n⁴)) → H1 (spawn_blocking) → H2 (deadlock risk) → H3 (LLM→Command)
-Iteration 3 (improve):   H4/H5 (start splitting giant files) → H6/H7 (module dedup)
-Iteration 4 (optimize):  M1-M10 (incremental improvements)
-```
+- **Global mutex persistence (H2)** is root cause of M1, M2, M3, L1 → one fix thread (per-session lock + registry batching).
+- **ESLint inert (H4)** is root cause of unused-import/dead-code gaps → consolidated.
+- **`bash_tool.rs` injection (H3)** overlaps **path-traversal (M5)** → one "execution-surface review" follow-up.
+- **Missing audit gates (M7)** subsumes the known-CVE list (sharp, baileys, node-telegram-bot-api, rusqlite, jsonwebtoken) → single fix: wire scanning into CI.
+- **No `Cargo.lock`** independent of webhook/CORS hardening — kept separate.
 
 ---
 
-_Report automatically generated by the Report Merger Agent, consolidated from five upstream analyses: Security Scan, Style Check, Architecture Review, Performance Analysis, and Dependency Scan._
+## 4. Remediation Plan
 
-## See also
+**Phase 1 — P0:**
 
-- [Earlier code audit](CODE_AUDIT.md)
+1. Commit `Cargo.lock`
+2. Deep-read `bash_tool.rs` + `permission.rs` (convert H3/M4/M5 to confirmed/refuted w/ line numbers)
+3. Refactor `session_persistence.rs`: per-session lock (`DashMap<session_id, Mutex>`), batch `registry.json`, drop `sync_all()` on session-state file
+
+**Phase 2 — P1:** 4. Wire up ESLint recommended + `no-unused-vars`; verify tsconfig strictness 5. Add `cargo audit` + `npm audit`/`osv-scanner` CI gates 6. Run `gitleaks` over tree + history; rotate flagged; scrub `.baoclaw/` backups 7. Index-based registry lookups; hoist `format!` prefixes 8. Review `patch-package` patches; pin security-critical deps
+
+**Phase 3 — P2:** 9. Webhook signature + CORS/origin validation 10. Centralize input validation 11. Add dependency-cycle/architecture lint to `verify-all` 12. Reduce per-persist allocations; validate symlinks once at boundary 13. Add documentation standard 14. Add license tooling 15. Dedupe npm packages
+
+---
+
+## 5. Per-Dimension Summary
+
+- **Security 🔒:** Strong baseline (dedicated modules, `.gitleaks.toml`, no custom crypto). Highest risk: unreviewed shell-execution surface + secret hygiene.
+- **Style ✍️:** Excellent formatting/naming. **Critical weakness:** ESLint is a no-op in TS workspaces (unused imports/dead code unguarded); Rust side strictly enforced via `clippy -D warnings`.
+- **Architecture 🏛️:** **Strong.** Clean layered layout, strong pattern adherence, security first-class, clean `ts-ipc` decoupling seam. Watch the `engine/` hub fan-out and `engine ↔ tools/ipc` bidirectional-ish coupling; no architecture lint in CI.
+- **Performance ⚡:** Dominant hotspot = serialized, fsync-heavy session persistence under global mutex. Secondary: O(n) scans, per-persist allocations, syscall walks.
+- **Dependencies 📦:** Good hygiene (rustls, no custom crypto, committed `package-lock.json`). Gaps: missing `Cargo.lock`, no audit/license gates, un-reviewed patch-package, floating Rust ranges, npm dupes.
+
+---
+
+## 6. Open Items / Coverage Gaps
+
+Need a follow-up deep-read pass: `bash_tool.rs` (H3), `permission.rs` (M4), `collector.rs`/`query_engine.rs`/`executor.rs`/`security.rs` (M5), profiling `tools/executor.rs`/`warmup.rs`/Telegram split, and running `cargo audit` + `npm audit` locally once shell is available.
+
+---
+
+**Handoff note:** The merged report should be persisted to `docs/history/AUDIT_REPORT.md` (or `docs/AUDIT_REPORT.md`) once file-write permission is granted — FileWrite was blocked by the permission system in this direct-execution mode. The full content above is ready to be written verbatim.

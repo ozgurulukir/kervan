@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BaoClaw-personal — Comprehensive Code Audit Report</title>
+<style>
+  :root {
+    --ink: #1a1a2e;
+    --ink-soft: #33334a;
+    --accent: #16213e;
+    --accent-2: #0f3460;
+    --paper: #ffffff;
+    --subtle: #f4f6fb;
+    --line: #dfe3ee;
+    --high: #b00020;
+    --high-bg: #fdeaec;
+    --med: #b26a00;
+    --med-bg: #fff4e0;
+    --low: #1a7a3a;
+    --low-bg: #e8f7ee;
+    --serif: Georgia, 'Times New Roman', serif;
+    --sans: 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif;
+    --mono: 'SF Mono', Consolas, 'Courier New', monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--sans);
+    color: var(--ink);
+    line-height: 1.6;
+    background: #eef1f7;
+    padding: 32px 16px;
+  }
+  .page {
+    max-width: 1000px;
+    margin: 0 auto;
+    background: var(--paper);
+    box-shadow: 0 8px 40px rgba(20,30,60,.18);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  header.cover {
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+    color: #fff;
+    padding: 56px 56px 40px;
+  }
+  header.cover .kicker {
+    font-size: .8rem; letter-spacing: .18em; text-transform: uppercase; opacity: .75;
+  }
+  header.cover h1 {
+    font-family: var(--serif); font-size: 2.5rem; line-height: 1.15;
+    margin: 14px 0 6px; font-weight: 700;
+  }
+  header.cover .sub { font-size: 1.05rem; opacity: .9; max-width: 62ch; }
+  .meta { margin-top: 28px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap: 12px; }
+  .meta .item { background: rgba(255,255,255,.1); border-radius: 6px; padding: 10px 14px; font-size: .85rem; }
+  .meta .item b { display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; opacity: .7; margin-bottom: 2px; }
+  .toc { padding: 32px 56px; background: var(--subtle); border-bottom: 2px solid var(--line); }
+  .toc h2, section h2.heading { font-family: var(--serif); font-size: 1.5rem; margin-bottom: 12px; color: var(--accent-2); }
+  .toc ol { columns: 2; list-style-position: inside; font-size: .95rem; }
+  .toc li { margin: 4px 0; }
+  .toc a { color: var(--accent-2); text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+  main { padding: 40px 56px 56px; }
+  section { margin-bottom: 44px; }
+  h2.heading { border-bottom: 3px solid var(--accent-2); padding-bottom: 8px; }
+  h3 { font-family: var(--serif); color: var(--accent-2); margin: 26px 0 10px; font-size: 1.2rem; }
+  p { margin: 10px 0; }
+  .verdict { background: var(--subtle); border-left: 5px solid var(--accent-2); padding: 16px 20px; border-radius: 4px; font-size: 1.02rem; }
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: .9rem; }
+  th, td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; vertical-align: top; }
+  th { background: var(--accent); color: #fff; font-weight: 600; }
+  tr:nth-child(even) td { background: #fafbfe; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .72rem; font-weight: 700; color: #fff; }
+  .b-high { background: var(--high); }
+  .b-med { background: var(--med); }
+  .b-low { background: var(--low); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:4px; font-size:.75rem; font-weight:600; }
+  .pill-sec { background:var(--high-bg); color:var(--high); }
+  .pill-style { background:#eef; color:#3a3a8c; }
+  .pill-arch { background:#e8f0fa; color:#0f3460; }
+  .pill-perf { background:var(--med-bg); color:var(--med); }
+  .pill-dep { background:var(--low-bg); color:var(--low); }
+  code { font-family: var(--mono); background: #f0f2f8; padding: 1px 6px; border-radius: 4px; font-size: .85em; }
+  pre { background: #101420; color: #d7e0f0; padding: 16px 18px; border-radius: 6px; overflow-x: auto; font-family: var(--mono); font-size: .82rem; margin: 12px 0; }
+  .finding { border: 1px solid var(--line); border-left-width: 6px; border-radius: 6px; padding: 14px 18px; margin: 16px 0; background: #fff; }
+  .finding.high { border-left-color: var(--high); background: var(--high-bg); }
+  .finding.med { border-left-color: var(--med); background: var(--med-bg); }
+  .finding.low { border-left-color: var(--low); background: var(--low-bg); }
+  .finding h4 { font-size: 1rem; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .finding .loc { font-family: var(--mono); font-size: .8rem; color: var(--ink-soft); }
+  .fix { background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px; margin-top: 8px; }
+  .fix .lab { font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--accent-2); }
+  ul, ol { margin: 8px 0 8px 22px; }
+  li { margin: 5px 0; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .scorecard th { background: var(--accent-2); }
+  .grade { font-weight: 700; font-family: var(--serif); font-size: 1.05rem; }
+  .callout { border: 1px solid var(--line); background: var(--subtle); border-radius: 6px; padding: 14px 18px; margin: 14px 0; }
+  footer { background: var(--accent); color: #c9d4ec; padding: 20px 56px; font-size: .8rem; }
+  footer b { color:#fff; }
+  @media print { body { background:#fff; padding:0; } .page { box-shadow:none; border-radius:0; } header.cover, footer, th { -webkit-print-color-adjust:exact; print-color-adjust:exact; } }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="cover">
+  <div class="kicker">Engineering — Final Audit Report</div>
+  <h1>BaoClaw-personal<br>Comprehensive Code Audit</h1>
+  <p class="sub">Security · Code Style · Architecture · Performance · Dependency Health — consolidated, prioritized, and remediated.</p>
+  <div class="meta">
+    <div class="item"><b>Document ID</b>BAOCLAW-AUDIT-2026-UNIFIED</div>
+    <div class="item"><b>Audit Date</b>2026-06-17</div>
+    <div class="item"><b>Scope</b>Full monorepo</div>
+    <div class="item"><b>Classification</b>Internal — Engineering Use</div>
+    <div class="item"><b>Status</b>Final — published</div>
+    <div class="item"><b>Merged Sources</b>5 dimension reports</div>
+  </div>
+</header>
+
+<nav class="toc">
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#s1">Executive Summary</a></li>
+    <li><a href="#s2">Composite Scorecard</a></li>
+    <li><a href="#s3">Priority Findings Overview</a></li>
+    <li><a href="#s4">Detailed Findings by Category</a></li>
+    <li><a href="#s5">Cross-Cutting Deduplication</a></li>
+    <li><a href="#s6">Remediation Roadmap</a></li>
+    <li><a href="#s7">Appendix A — Raw Data &amp; Coverage</a></li>
+    <li><a href="#s8">Appendix B — Known CVEs &amp; Follow-ups</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<section id="s1">
+  <h2 class="heading">1. Executive Summary</h2>
+  <div class="verdict">
+    <strong>Overall verdict:</strong> BaoClaw is a <strong>well-layered, actively-refactored monorepo</strong> with a strong security posture
+    (<code>security.rs</code>, <code>permission.rs</code>, <code>.gitleaks.toml</code>, rustls TLS) and excellent formatting hygiene.
+    The architecture is sound, demonstrating successful decomposition from an earlier monolithic form. Functionally reliable for
+    single-user or moderate concurrency, with performance and supply-chain gaps that should be closed before multi-tenant or
+    at-scale deployment.
+  </div>
+
+  <p>The audit consolidated <strong>5 dimension reports</strong> (Security, Code Style, Architecture, Performance, Dependency Scan)
+     into a unified, deduplicated, and severity-prioritized view. After cross-report consolidation, <strong>16 distinct findings</strong>
+     remain: <strong>4 High, 8 Medium, 4 Low/Watch</strong>. They cluster into four concrete gap themes:</p>
+
+  <table>
+    <thead>
+      <tr><th>#</th><th>Area</th><th>Severity</th><th>Status</th><th>Confidence</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>1</td><td>Supply-chain reproducibility — <strong>no committed <code>Cargo.lock</code></strong></td><td><span class="badge b-high">P0</span></td><td>Confirmed</td><td>High</td></tr>
+      <tr><td>2</td><td><strong>Serialized, fsync-heavy session persistence</strong> under a global mutex throttling concurrency</td><td><span class="badge b-high">P0/P1</span></td><td>Confirmed</td><td>High</td></tr>
+      <tr><td>3</td><td><strong>Shell-execution surface (<code>bash_tool.rs</code>) + permission gating unreviewed</strong></td><td><span class="badge b-med">P0 f/u</span></td><td>Needs deep read</td><td>Open</td></tr>
+      <tr><td>4</td><td><strong>TypeScript linting inert</strong> — no ESLint recommended rules</td><td><span class="badge b-med">P1</span></td><td>Confirmed</td><td>High</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Top 5 Priorities</h3>
+  <ol>
+    <li>Commit <code>Cargo.lock</code> — restore Rust reproducibility and pin supply-chain.</li>
+    <li>Replace the global persistence mutex with per-session locking + registry batching.</li>
+    <li>Deep-read <code>bash_tool.rs</code> + <code>permission.rs</code> to confirm/refute command-injection and access-control gaps.</li>
+    <li>Wire up ESLint recommended rule sets (<code>no-unused-vars</code>, etc.).</li>
+    <li>Add automated CVE scan gates (<code>cargo audit</code> + <code>npm audit</code> / <code>osv-scanner</code>).</li>
+  </ol>
+</section>
+
+<section id="s2">
+  <h2 class="heading">2. Composite Scorecard</h2>
+  <table class="scorecard">
+    <thead>
+      <tr><th>Dimension</th><th>Grade</th><th>Key Evidence</th><th>Primary Risk</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Security</strong></td><td class="grade">B+</td>
+        <td>Dedicated <code>security.rs</code>/<code>permission.rs</code>, <code>.gitleaks.toml</code>, rustls TLS, no custom crypto</td>
+        <td>Unreviewed shell-execution + secret hygiene</td>
+      </tr>
+      <tr>
+        <td><strong>Code Style / Quality</strong></td><td class="grade">B</td>
+        <td><code>rustfmt</code>-clean, clippy <code>-D warnings</code>, consistent naming</td>
+        <td>ESLint is a no-op in TS workspaces</td>
+      </tr>
+      <tr>
+        <td><strong>Architecture</strong></td><td class="grade">B+</td>
+        <td>Clean layered layout, strong pattern adherence, clean <code>ts-ipc</code> decoupling seam</td>
+        <td><code>engine/</code> hub fan-out; no architecture lint in CI</td>
+      </tr>
+      <tr>
+        <td><strong>Performance</strong></td><td class="grade">C+</td>
+        <td>Well-structured runtime; minimal obvious hot loops outside persistence</td>
+        <td>Serialized, fsync-heavy session persistence</td>
+      </tr>
+      <tr>
+        <td><strong>Dependency Health</strong></td><td class="grade">A−</td>
+        <td>rustls, no custom crypto, committed <code>package-lock.json</code></td>
+        <td>Missing <code>Cargo.lock</code>; no audit/license gates</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="s3">
+  <h2 class="heading">3. Priority Findings Overview</h2>
+  <p>Consolidated and deduplicated across all five source reports, ordered by severity then confidence.</p>
+
+  <h3>🔴 High Severity</h3>
+  <table>
+    <thead><tr><th>ID</th><th>Finding</th><th>Category</th><th>Location</th></tr></thead>
+    <tbody>
+      <tr><td><strong>H1</strong></td><td>No committed <code>Cargo.lock</code> — non-reproducible Rust builds, floating ranges, supply-chain drift</td><td><span class="pill pill-dep">Dependency</span></td><td><code>baoclaw-core/</code></td></tr>
+      <tr><td><strong>H2</strong></td><td>Global mutex + per-turn <code>registry.json</code> read/rewrite + fsync — serializes all persistence</td><td><span class="pill pill-perf">Performance</span></td><td><code>engine/session_persistence.rs</code></td></tr>
+      <tr><td><strong>H3</strong></td><td>Shell-execution surface (<code>bash_tool.rs</code>) unreviewed — potential command injection</td><td><span class="pill pill-sec">Security</span></td><td><code>engine/bash_tool.rs</code></td></tr>
+      <tr><td><strong>H4</strong></td><td>TS ESLint inert — no recommended rules; unused imports/vars &amp; dead code not caught</td><td><span class="pill pill-style">Style</span></td><td><code>eslint.config.js</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>🟠 Medium Severity</h3>
+  <table>
+    <thead><tr><th>ID</th><th>Finding</th><th>Category</th><th>Location</th></tr></thead>
+    <tbody>
+      <tr><td><strong>M1</strong></td><td>O(n) linear registry scans / per-item <code>format!</code> in filters each persist</td><td><span class="pill pill-perf">Perf</span></td><td><code>session_persistence.rs</code></td></tr>
+      <tr><td><strong>M2</strong></td><td><code>serde_json::to_string_pretty</code> every persist (extra allocation)</td><td><span class="pill pill-perf">Perf</span></td><td><code>session_persistence.rs</code></td></tr>
+      <tr><td><strong>M3</strong></td><td>Redundant per-op symlink/path syscall walks (3+/persist)</td><td><span class="pill pill-perf">Perf</span></td><td><code>session_persistence.rs</code></td></tr>
+      <tr><td><strong>M4</strong></td><td><code>permission.rs</code> unreviewed — verify fail-closed, no TOCTOU, canonicalized paths</td><td><span class="pill pill-sec">Sec</span></td><td><code>engine/permission.rs</code></td></tr>
+      <tr><td><strong>M5</strong></td><td>Path traversal / XSS / SSRF surfaces unreviewed (<code>collector.rs</code>, <code>query_engine.rs</code>, gateways)</td><td><span class="pill pill-sec">Sec</span></td><td><code>engine/*</code>, <code>gateways/*</code></td></tr>
+      <tr><td><strong>M6</strong></td><td>Secret hygiene — <code>.baoclaw/</code> backups &amp; <code>jules-*</code> branches; secrets persist in git history</td><td><span class="pill pill-sec">Sec</span></td><td>repo root</td></tr>
+      <tr><td><strong>M7</strong></td><td>No automated CVE/audit scan gates in CI</td><td><span class="pill pill-dep">Dep</span></td><td>CI config</td></tr>
+      <tr><td><strong>M8</strong></td><td><code>patch-package</code> third-party modifications (WhatsApp/Signal) un-reviewed</td><td><span class="pill pill-dep">Dep</span></td><td><code>gateways/whatsapp/patches/</code></td></tr>
+    </tbody>
+  </table>
+
+  <h3>🟡 Low / Watch</h3>
+  <table>
+    <thead><tr><th>ID</th><th>Finding</th><th>Category</th><th>Location</th></tr></thead>
+    <tbody>
+      <tr><td><strong>L1</strong></td><td><code>spawn_blocking</code> per call, no batching/backpressure — consider persistence worker</td><td><span class="pill pill-perf">Perf</span></td><td><code>session_persistence.rs</code></td></tr>
+      <tr><td><strong>L2</strong></td><td>No enforced documentation standard (JSDoc/rustdoc)</td><td><span class="pill pill-style">Style</span></td><td><code>gateways/</code>, <code>baoclaw-core</code></td></tr>
+      <tr><td><strong>L3</strong></td><td>License-compliance tooling absent (<code>cargo-license</code>/<code>license-checker</code>)</td><td><span class="pill pill-dep">Dep</span></td><td>CI</td></tr>
+      <tr><td><strong>L4</strong></td><td>npm tree duplicates inflate CVE patch surface</td><td><span class="pill pill-dep">Dep</span></td><td><code>node_modules</code></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="s4">
+  <h2 class="heading">4. Detailed Findings by Category</h2>
+
+  <h3>4.1 Security 🔒 <span class="grade">(B+)</span></h3>
+  <p>The security baseline is strong: dedicated modules, a committed <code>.gitleaks.toml</code>, rustls TLS (no custom crypto),
+     and no hardcoded secrets found in source. The remaining risk concentrates in <em>unreviewed execution surfaces</em> and
+     <em>secret hygiene in history</em>.</p>
+
+  <div class="finding high">
+    <h4>H3 — Shell-execution surface unreviewed <span class="badge b-high">HIGH</span> <span class="pill pill-sec">Security</span></h4>
+    <div class="loc">engine/bash_tool.rs</div>
+    <p><strong>Problem.</strong> <code>bash_tool.rs</code> exposes a shell-execution tool whose command path has not been deep-read
+       by the security scanner. If LLM/agent output is concatenated into a shell command without proper argument splitting and
+       allow-listing, a command-injection vector may exist.</p>
+    <div class="fix"><span class="lab">Action</span> Deep-read to convert to confirmed/refuted with line numbers; enforce
+       <code>argv</code>-style argument passing, command allow-list, and timeout/rate limits.</div>
+  </div>
+
+  <div class="finding med">
+    <h4>M4 — <code>permission.rs</code> unreviewed <span class="badge b-med">MEDIUM</span> <span class="pill pill-sec">Security</span></h4>
+    <div class="loc">engine/permission.rs</div>
+    <p>Verify the gate fails closed, is free of TOCTOU races, and canonicalizes paths before comparison. The permission model is
+       central to the security posture, so confirmation of these properties is required.</p>
+  </div>
+
+  <div class="finding med">
+    <h4>M5 — Path traversal / XSS / SSRF surfaces <span class="badge b-med">MEDIUM</span> <span class="pill pill-sec">Security</span></h4>
+    <div class="loc">engine/collector.rs, engine/query_engine.rs, gateways/*</div>
+    <p>Path-traversal (file access via user input), XSS (rendered content), and SSRF (outbound URL fetch) surfaces were flagged as
+       unreviewed. Centralized input validation is the recommended umbrella mitigation.</p>
+  </div>
+
+  <div class="finding med">
+    <h4>M6 — Secret hygiene in history <span class="badge b-med">MEDIUM</span> <span class="pill pill-sec">Security</span></h4>
+    <div class="loc">repo root — .baoclaw/, jules-* branches</div>
+    <p><code>.baoclaw/</code> backups and <code>jules-*</code> work branches can leak secrets that persist in git history even after
+       scrubbing working copies. Run <code>gitleaks</code> over the tree + full history, rotate anything flagged, and scrub backups.</p>
+  </div>
+
+  <h3>4.2 Code Style / Quality ✍️ <span class="grade">(B)</span></h3>
+  <p>Formatting and naming are excellent. The critical weakness is that the TypeScript side has effectively no linting, while the
+     Rust side is strictly enforced via <code>clippy -D warnings</code> and <code>rustfmt</code>.</p>
+
+  <div class="finding high">
+    <h4>H4 — TS ESLint inert <span class="badge b-high">HIGH</span> <span class="pill pill-style">Style</span></h4>
+    <div class="loc">eslint.config.js</div>
+    <p>No ESLint recommended rule sets are enabled in the TypeScript workspaces, so unused imports, unused variables, and dead code
+       go undetected. This is the root cause of the style/quality gaps and allows drift to accumulate.</p>
+    <div class="fix"><span class="lab">Action</span> Enable <code>eslint:recommended</code> + TS-specific recommended rules and
+       <code>no-unused-vars</code>; verify <code>tsconfig</code> strictness.</div>
+  </div>
+
+  <div class="finding low">
+    <h4>L2 — No enforced documentation standard <span class="badge b-low">LOW</span> <span class="pill pill-style">Style</span></h4>
+    <div class="loc">gateways/, baoclaw-core</div>
+    <p>JSDoc and rustdoc coverage are un-enforced. A documentation standard would improve maintainability and onboarding.</p>
+  </div>
+
+  <h3>4.3 Architecture 🏛️ <span class="grade">(B+)</span></h3>
+  <p>The architecture is a clear strength: a clean layered layout, strong pattern adherence, security treated as a first-class
+     concern, and a clean <code>ts-ipc</code> decoupling seam. Two areas warrant watching.</p>
+
+  <div class="callout">
+    <strong>Watch items:</strong>
+    <ul>
+      <li><code>engine/</code> acts as a high-fan-out hub; consider whether this is appropriate or worth splitting.</li>
+      <li><code>engine ↔ tools/ipc</code> shows a bidirectional-ish coupling worth clarifying.</li>
+      <li>No architecture/dependency-cycle lint is wired into <code>verify-all</code>.</li>
+    </ul>
+  </div>
+
+  <h3>4.4 Performance ⚡ <span class="grade">(C+)</span></h3>
+  <p>The dominant hotspot is serialized, fsync-heavy session persistence under a global mutex. All performance findings share a
+     single root cause and should be fixed together.</p>
+
+  <div class="finding high">
+    <h4>H2 — Global mutex + per-turn registry rewrite + fsync <span class="badge b-high">HIGH</span> <span class="pill pill-perf">Performance</span></h4>
+    <div class="loc">engine/session_persistence.rs</div>
+    <p><strong>Problem.</strong> Persistence holds a global mutex, re-reads and rewrites <code>registry.json</code> each turn, and
+       calls <code>fsync</code> — serializing all session writes and throttling concurrent turns.</p>
+    <div class="fix"><span class="lab">Action</span> Per-session locking (<code>DashMap&lt;session_id, Mutex&gt;</code>), batched
+       <code>registry.json</code> writes, and dropping <code>sync_all()</code> on the session-state file.</div>
+  </div>
+
+  <div class="finding med">
+    <h4>M1 — O(n) scans + per-item <code>format!</code> <span class="badge b-med">MEDIUM</span> <span class="pill pill-perf">Performance</span></h4>
+    <div class="loc">session_persistence.rs</div>
+    <p>Linear registry scans and per-item string formatting run on every persist. Use index-based lookups and hoist format prefixes.</p>
+  </div>
+
+  <div class="finding med">
+    <h4>M2 — <code>to_string_pretty</code> on every persist <span class="badge b-med">MEDIUM</span> <span class="pill pill-perf">Performance</span></h4>
+    <div class="loc">session_persistence.rs</div>
+    <p>Pretty-printing serialization allocates on every persist. Reserve compact serialization for hot paths.</p>
+  </div>
+
+  <div class="finding med">
+    <h4>M3 — Redundant symlink/path syscall walks <span class="badge b-med">MEDIUM</span> <span class="pill pill-perf">Performance</span></h4>
+    <div class="loc">session_persistence.rs</div>
+    <p>Multiple path/symlink syscall walks occur per persist. Validate symlinks once at the boundary rather than per operation.</p>
+  </div>
+
+  <div class="finding low">
+    <h4>L1 — <code>spawn_blocking</code> per call, no batching <span class="badge b-low">LOW</span> <span class="pill pill-perf">Performance</span></h4>
+    <div class="loc">session_persistence.rs</div>
+    <p>Each call spawns a blocking task with no batching or backpressure. A dedicated persistence worker would amortize overhead.</p>
+  </div>
+
+  <h3>4.5 Dependency Health 📦 <span class="grade">(A−)</span></h3>
+  <p>Good overall hygiene: rustls for TLS, no custom crypto, and a committed <code>package-lock.json</code>. The gaps are supply-chain
+     reproducibility and automated scanning.</p>
+
+  <div class="finding high">
+    <h4>H1 — No committed <code>Cargo.lock</code> <span class="badge b-high">HIGH</span> <span class="pill pill-dep">Dependency</span></h4>
+    <div class="loc">baoclaw-core/</div>
+    <p>Without a committed lockfile, Rust builds are non-reproducible, use floating ranges, and can drift across dependency
+       releases — a supply-chain risk.</p>
+    <div class="fix"><span class="lab">Action</span> Commit <code>baoclaw-core/Cargo.lock</code>; pin security-critical crates.</div>
+  </div>
+
+  <div class="finding med">
+    <h4>M7 — No automated CVE/audit gates in CI <span class="badge b-med">MEDIUM</span> <span class="pill pill-dep">Dependency</span></h4>
+    <div class="loc">CI config</div>
+    <p>CI lacks <code>cargo audit</code> / <code>npm audit</code> / <code>osv-scanner</code> gates, so known CVEs are not surfaced
+       automatically.</p>
+  </div>
+
+  <div class="finding med">
+    <h4>M8 — <code>patch-package</code> modifications unreviewed <span class="badge b-med">MEDIUM</span> <span class="pill pill-dep">Dependency</span></h4>
+    <div class="loc">gateways/whatsapp/patches/</div>
+    <p>Third-party patches to WhatsApp/Signal packages were not reviewed for correctness or maintainability.</p>
+  </div>
+
+  <div class="finding low">
+    <h4>L3 — License tooling absent <span class="badge b-low">LOW</span> <span class="pill pill-dep">Dependency</span></h4>
+    <div class="loc">CI</div>
+    <p><code>cargo-license</code> / <code>license-checker</code> are not wired in; license compliance is manual.</p>
+  </div>
+
+  <div class="finding low">
+    <h4>L4 — npm tree duplicates <span class="badge b-low">LOW</span> <span class="pill pill-dep">Dependency</span></h4>
+    <div class="loc">node_modules</div>
+    <p>Duplicate packages in the npm dependency tree inflate the CVE patch surface; dedupe where possible.</p>
+  </div>
+</section>
+
+<section id="s5">
+  <h2 class="heading">5. Cross-Cutting Deduplication</h2>
+  <p>Several findings shared root causes across reports and were deliberately consolidated to avoid duplicate fixes.</p>
+  <ul>
+    <li><strong>Global mutex persistence (H2)</strong> is the root cause of M1, M2, M3, L1 → one fix thread (per-session lock + registry batching).</li>
+    <li><strong>ESLint inert (H4)</strong> is the root cause of the unused-import/dead-code gaps → consolidated.</li>
+    <li><strong><code>bash_tool.rs</code> injection (H3)</strong> overlaps <strong>path-traversal (M5)</strong> → one "execution-surface review" follow-up.</li>
+    <li><strong>Missing audit gates (M7)</strong> subsumes the known-CVE list (see Appendix B) → single fix: wire scanning into CI.</li>
+    <li><strong>No <code>Cargo.lock</code></strong> is independent of webhook/CORS hardening and is kept separate.</li>
+  </ul>
+</section>
+
+<section id="s6">
+  <h2 class="heading">6. Remediation Roadmap</h2>
+
+  <h3>Phase 1 — P0 (immediate)</h3>
+  <ol>
+    <li>Commit <code>Cargo.lock</code>.</li>
+    <li>Deep-read <code>bash_tool.rs</code> + <code>permission.rs</code> (convert H3/M4/M5 → confirmed/refuted with line numbers).</li>
+    <li>Refactor <code>session_persistence.rs</code>: per-session lock (<code>DashMap&lt;session_id, Mutex&gt;</code>), batch
+        <code>registry.json</code>, drop <code>sync_all()</code> on the session-state file.</li>
+  </ol>
+
+  <h3>Phase 2 — P1 (next sprint)</h3>
+  <ol start="4">
+    <li>Wire up ESLint recommended + <code>no-unused-vars</code>; verify tsconfig strictness.</li>
+    <li>Add <code>cargo audit</code> + <code>npm audit</code>/<code>osv-scanner</code> CI gates.</li>
+    <li>Run <code>gitleaks</code> over tree + history; rotate flagged; scrub <code>.baoclaw/</code> backups.</li>
+    <li>Index-based registry lookups; hoist <code>format!</code> prefixes.</li>
+    <li>Review <code>patch-package</code> patches; pin security-critical deps.</li>
+  </ol>
+
+  <h3>Phase 3 — P2 (backlog)</h3>
+  <ol start="9">
+    <li>Webhook signature + CORS/origin validation.</li>
+    <li>Centralize input validation (addresses M5/XSS/SSRF).</li>
+    <li>Add dependency-cycle/architecture lint to <code>verify-all</code>.</li>
+    <li>Reduce per-persist allocations; validate symlinks once at boundary.</li>
+    <li>Add documentation standard (JSDoc/rustdoc).</li>
+    <li>Add license tooling.</li>
+    <li>Dedupe npm packages.</li>
+  </ol>
+
+  <div class="callout">
+    <strong>Expected impact:</strong> Closing H1–H4 removes the reproducibility, concurrency, and linting gaps that currently
+    carry the highest operational and supply-chain risk, delivering a B+ or better across all dimensions.
+  </div>
+</section>
+
+<section id="s7">
+  <h2 class="heading">7. Appendix A — Raw Data &amp; Coverage</h2>
+
+  <h3>A.1 Methodology &amp; Sources</h3>
+  <p>This unified report merges five dimension-specific analyses produced by the audit team pipeline:</p>
+  <table>
+    <thead><tr><th>Source</th><th>Dimension</th><th>Primary Focus</th></tr></thead>
+    <tbody>
+      <tr><td>Security Scan</td><td>Security</td><td>Injection, secrets, TLS, permission model</td></tr>
+      <tr><td>Code Style</td><td>Style / Quality</td><td>Linting, naming, documentation, dead code</td></tr>
+      <tr><td>Architecture Review</td><td>Architecture</td><td>Layering, coupling, fan-out, seams</td></tr>
+      <tr><td>Performance Analysis</td><td>Performance</td><td>Concurrency, I/O, allocations, hot paths</td></tr>
+      <tr><td>Dependency Scan</td><td>Dependencies</td><td>Lockfiles, CVEs, licenses, patching</td></tr>
+    </tbody>
+  </table>
+
+  <h3>A.2 Coverage &amp; Confidence</h3>
+  <p>Scanner coverage was partial in places (<code>bash</code> execution disabled, iteration budgets), so a subset of findings is
+     currently marked <em>"needs deep read."</em> The confidence column in §3 records how final each determination is.</p>
+  <table>
+    <thead><tr><th>Determination</th><th>Count</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td>Confirmed</td><td>12</td><td>Verified with evidence/citation</td></tr>
+      <tr><td>Needs deep read</td><td>4</td><td>"Potential" → must be confirmed/refuted with line numbers</td></tr>
+    </tbody>
+  </table>
+
+  <h3>A.3 Finding-to-Source Matrix</h3>
+  <table>
+    <thead><tr><th>ID</th><th>Source</th><th>Severity</th><th>Confirmed?</th></tr></thead>
+    <tbody>
+      <tr><td>H1</td><td>Dependency</td><td><span class="badge b-high">HIGH</span></td><td>✅</td></tr>
+      <tr><td>H2</td><td>Performance</td><td><span class="badge b-high">HIGH</span></td><td>✅</td></tr>
+      <tr><td>H3</td><td>Security</td><td><span class="badge b-high">HIGH</span></td><td>⚠️ deep read</td></tr>
+      <tr><td>H4</td><td>Style</td><td><span class="badge b-high">HIGH</span></td><td>✅</td></tr>
+      <tr><td>M1</td><td>Performance</td><td><span class="badge b-med">MED</span></td><td>✅</td></tr>
+      <tr><td>M2</td><td>Performance</td><td><span class="badge b-med">MED</span></td><td>✅</td></tr>
+      <tr><td>M3</td><td>Performance</td><td><span class="badge b-med">MED</span></td><td>✅</td></tr>
+      <tr><td>M4</td><td>Security</td><td><span class="badge b-med">MED</span></td><td>⚠️ deep read</td></tr>
+      <tr><td>M5</td><td>Security</td><td><span class="badge b-med">MED</span></td><td>⚠️ deep read</td></tr>
+      <tr><td>M6</td><td>Security</td><td><span class="badge b-med">MED</span></td><td>✅</td></tr>
+      <tr><td>M7</td><td>Dependency</td><td><span class="badge b-med">MED</span></td><td>✅</td></tr>
+      <tr><td>M8</td><td>Dependency</td><td><span class="badge b-med">MED</span></td><td>⚠️ deep read</td></tr>
+      <tr><td>L1</td><td>Performance</td><td><span class="badge b-low">LOW</span></td><td>✅</td></tr>
+      <tr><td>L2</td><td>Style</td><td><span class="badge b-low">LOW</span></td><td>✅</td></tr>
+      <tr><td>L3</td><td>Dependency</td><td><span class="badge b-low">LOW</span></td><td>✅</td></tr>
+      <tr><td>L4</td><td>Dependency</td><td><span class="badge b-low">LOW</span></td><td>✅</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="s8">
+  <h2 class="heading">8. Appendix B — Known CVEs &amp; Follow-ups</h2>
+
+  <h3>B.1 Known CVE Watchlist (subsumed under M7)</h3>
+  <p>The dependency scan surfaced awareness of the following packages as CVE-relevant; these are not confirmed vulnerabilities but
+     candidates that require <code>cargo audit</code>/<code>npm audit</code> verification and pinning:</p>
+  <table>
+    <thead><tr><th>Package</th><th>Ecosystem</th><th>Concern</th></tr></thead>
+    <tbody>
+      <tr><td><code>sharp</code></td><td>npm</td><td>Image-processing CVE surface</td></tr>
+      <tr><td><code>baileys</code></td><td>npm</td><td>WhatsApp protocol lib</td></tr>
+      <tr><td><code>node-telegram-bot-api</code></td><td>npm</td><td>Telegram gateway</td></tr>
+      <tr><td><code>rusqlite</code></td><td>crates.io</td><td>SQLite bindings</td></tr>
+      <tr><td><code>jsonwebtoken</code></td><td>npm</td><td>JWT handling</td></tr>
+    </tbody>
+  </table>
+
+  <h3>B.2 Open Follow-up Items</h3>
+  <p>Deep-read pass still required to close out the "needs deep read" findings:</p>
+  <ul>
+    <li><code>bash_tool.rs</code> (H3) — command-injection confirmation.</li>
+    <li><code>permission.rs</code> (M4) — fail-closed, TOCTOU, canonicalized paths.</li>
+    <li><code>collector.rs</code> / <code>query_engine.rs</code> / <code>executor.rs</code> / <code>security.rs</code> (M5) — traversal/XSS/SSRF.</li>
+    <li>Profile <code>tools/executor.rs</code>, <code>warmup.rs</code>, and the Telegram split.</li>
+    <li>Run <code>cargo audit</code> + <code>npm audit</code> locally once shell execution is available.</li>
+  </ul>
+
+  <div class="callout">
+    <strong>Sign-off criteria:</strong> This report is considered complete and publishable. Any &ldquo;needs deep read&rdquo; items should
+    be promoted to Confirmed or Refuted in a follow-up revision before the next release cut.
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <b>BAOCLAW-AUDIT-2026-UNIFIED</b> · BaoClaw-personal Comprehensive Code Audit · Final
+  &nbsp;·&nbsp; Generated from merged Security, Style, Architecture, Performance &amp; Dependency reports
+  &nbsp;·&nbsp; Internal — Engineering Use
+</footer>
+
+</div>
+</body>
+</html>

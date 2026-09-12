@@ -913,6 +913,319 @@ async fn cmd_attach(team_id: &str) -> Result<(), String> {
     run_event_loop(&mut conn, &mut renderer, team_id).await
 }
 
+// ── Catalog Subcommands ───────────────────────────────────────
+
+async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
+    match subcmd {
+        "list" => cmd_catalog_list(args).await,
+        "inspect" => {
+            if args.is_empty() {
+                return Err("Usage: bao-team catalog inspect <urn_or_path>".to_string());
+            }
+            cmd_catalog_inspect(&args[0]).await
+        }
+        _ => Err(format!(
+            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect",
+            subcmd
+        )),
+    }
+}
+
+async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
+    let mut category: Option<String> = None;
+    let mut project: Option<String> = None;
+    let mut limit: usize = 50;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--category" | "-c" => {
+                if i + 1 < args.len() {
+                    category = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--category requires a value".into());
+                }
+            }
+            "--project" | "-p" => {
+                if i + 1 < args.len() {
+                    project = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--project requires a value".into());
+                }
+            }
+            "--limit" | "-l" => {
+                if i + 1 < args.len() {
+                    limit = args[i + 1].parse().unwrap_or(50);
+                    i += 2;
+                } else {
+                    return Err("--limit requires a number".into());
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    // Try live daemon first
+    let live_result: Result<serde_json::Value, String> = async {
+        let mut conn = connect_to_daemon().await?;
+        let params = serde_json::json!({
+            "category": category,
+            "project": project,
+            "limit": limit,
+        });
+        conn.send_request("catalogList", params, RequestId::Number(2))
+            .await
+            .map_err(|e| format!("IPC send error: {}", e))?;
+        let resp = conn
+            .recv_message()
+            .await
+            .map_err(|e| format!("IPC recv error: {}", e))?;
+        match resp {
+            JsonRpcMessage::Response(r) => Ok(r.result),
+            JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
+            _ => Err("Unexpected response from daemon".to_string()),
+        }
+    }
+    .await;
+
+    let entries_val = match live_result {
+        Ok(v) => v
+            .get("entries")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([])),
+        Err(_) => {
+            // Offline fallback: read .baoclaw/catalog.jsonl
+            let cat_file = Path::new(".baoclaw/catalog.jsonl");
+            if !cat_file.exists() {
+                println!(
+                    "No catalog found (daemon offline and .baoclaw/catalog.jsonl does not exist)."
+                );
+                return Ok(());
+            }
+            let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
+            let mut list = Vec::new();
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    if let Some(ref cat) = category {
+                        if entry.get("category").and_then(|v| v.as_str()) != Some(cat.as_str()) {
+                            continue;
+                        }
+                    }
+                    if let Some(ref prj) = project {
+                        if entry
+                            .pointer("/provenance/project_slug")
+                            .and_then(|v| v.as_str())
+                            != Some(prj.as_str())
+                        {
+                            continue;
+                        }
+                    }
+                    list.push(entry);
+                }
+            }
+            list.truncate(limit);
+            serde_json::Value::Array(list)
+        }
+    };
+
+    let entries = entries_val.as_array().cloned().unwrap_or_default();
+    println!("\n📋 BaoClaw Catalog Entries ({} found)\n", entries.len());
+    if entries.is_empty() {
+        println!("No entries matched your filter.");
+        return Ok(());
+    }
+
+    println!(
+        "{:<10} {:<15} {:<30} PATH / URN",
+        "CATEGORY", "PROJECT", "NAME"
+    );
+    println!("{:-<10} {:-<15} {:-<30} {:-<35}", "", "", "", "");
+    for entry in entries {
+        let cat = entry
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-");
+        let proj = entry
+            .pointer("/provenance/project_slug")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-");
+        let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("-");
+        let path = entry
+            .get("relative_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-");
+        let urn = entry.get("urn").and_then(|v| v.as_str()).unwrap_or("-");
+        let display_target = if path != "-" { path } else { urn };
+        println!("{:<10} {:<15} {:<30} {}", cat, proj, name, display_target);
+    }
+    println!();
+    Ok(())
+}
+
+async fn cmd_catalog_inspect(urn_or_path: &str) -> Result<(), String> {
+    // Try live daemon first
+    let live_result: Result<serde_json::Value, String> = async {
+        let mut conn = connect_to_daemon().await?;
+        let params = serde_json::json!({
+            "urn_or_path": urn_or_path,
+        });
+        conn.send_request("catalogGet", params, RequestId::Number(2))
+            .await
+            .map_err(|e| format!("IPC send error: {}", e))?;
+        let resp = conn
+            .recv_message()
+            .await
+            .map_err(|e| format!("IPC recv error: {}", e))?;
+        match resp {
+            JsonRpcMessage::Response(r) => Ok(r.result),
+            JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
+            _ => Err("Unexpected response from daemon".to_string()),
+        }
+    }
+    .await;
+
+    let entry_val = match live_result {
+        Ok(v) => v,
+        Err(_) => {
+            // Offline fallback
+            let cat_file = Path::new(".baoclaw/catalog.jsonl");
+            if !cat_file.exists() {
+                return Err(format!(
+                    "Entry '{}' not found (daemon offline and catalog file does not exist).",
+                    urn_or_path
+                ));
+            }
+            let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
+            let mut found = None;
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    let urn_match = entry.get("urn").and_then(|v| v.as_str()) == Some(urn_or_path);
+                    let path_match =
+                        entry.get("relative_path").and_then(|v| v.as_str()) == Some(urn_or_path);
+                    if urn_match || path_match {
+                        found = Some(entry);
+                        break;
+                    }
+                }
+            }
+            found.ok_or_else(|| format!("Entry not found in catalog: {}", urn_or_path))?
+        }
+    };
+
+    println!("\n🔍 Catalog Entry Details\n");
+    println!(
+        "URN:           {}",
+        entry_val.get("urn").and_then(|v| v.as_str()).unwrap_or("-")
+    );
+    println!(
+        "Name:          {}",
+        entry_val
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+    );
+    println!(
+        "Category:      {}",
+        entry_val
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+    );
+    println!(
+        "Path:          {}",
+        entry_val
+            .get("relative_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+    );
+    println!(
+        "Content Hash:  {}",
+        entry_val
+            .get("content_hash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+    );
+    println!(
+        "Size (bytes):  {}",
+        entry_val
+            .get("size_bytes")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+    );
+    println!(
+        "Created:       {}",
+        entry_val
+            .get("created_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+    );
+    println!(
+        "Updated:       {}",
+        entry_val
+            .get("updated_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+    );
+    if let Some(prov) = entry_val.get("provenance") {
+        println!("Provenance:");
+        println!(
+            "  Project:     {} (dirty: {})",
+            prov.get("project_slug")
+                .and_then(|v| v.as_str())
+                .unwrap_or("-"),
+            prov.get("git_dirty")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        );
+        println!(
+            "  Git Commit:  {}",
+            prov.get("git_commit")
+                .and_then(|v| v.as_str())
+                .unwrap_or("none")
+        );
+        println!(
+            "  Team ID:     {}",
+            prov.get("team_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("none")
+        );
+        println!(
+            "  Agent ID:    {}",
+            prov.get("agent_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("none")
+        );
+        println!(
+            "  Model:       {}",
+            prov.get("generator_model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("none")
+        );
+    }
+    if let Some(meta) = entry_val.get("metadata") {
+        if meta.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+            println!(
+                "Metadata:      {}",
+                serde_json::to_string_pretty(meta).unwrap_or_default()
+            );
+        }
+    }
+    println!();
+    Ok(())
+}
+
 // ── Main ───────────────────────────────────────────────────────
 
 const USAGE: &str = r#"
@@ -928,6 +1241,7 @@ COMMANDS:
     dot <file>          Generate DOT graph for Graphviz (offline)
     run <file|task>     Execute team workflow via daemon (falls back to offline)
     attach <team-id>    Attach to an actively running team on daemon
+    catalog <cmd>       Query and inspect centralized catalog (list, inspect)
 
 FLAGS:
     --step, -s             Enable wave checkpoints (step-by-step interactive mode)
@@ -941,6 +1255,8 @@ EXAMPLES:
     bao-team run my_workflow.json --step
     bao-team run my_workflow.json -o docs/report.html
     bao-team attach team-7f1c8b3e
+    bao-team catalog list --category artifact
+    bao-team catalog inspect urn:baoclaw:artifact:baoclaw:1741829392
 "#;
 
 #[tokio::main]
@@ -1025,6 +1341,14 @@ async fn main() {
             }
             let team_id = &args[2];
             cmd_attach(team_id).await
+        }
+        "catalog" => {
+            if args.len() < 3 {
+                eprintln!("Usage: bao-team catalog <list|inspect> [options]");
+                std::process::exit(1);
+            }
+            let subcmd = &args[2];
+            cmd_catalog(subcmd, &args[3..]).await
         }
         _ => {
             eprintln!("Unknown command: '{}'\n{}", command, USAGE);

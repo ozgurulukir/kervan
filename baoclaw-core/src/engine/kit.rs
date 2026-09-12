@@ -60,6 +60,8 @@ pub struct HeadlessEngineKit {
     pub sessions_dir: Option<std::path::PathBuf>,
     /// Optional workspace project registry for multi-project resolution.
     pub project_registry: Option<Arc<crate::engine::projects::ProjectRegistry>>,
+    /// Central catalog store for indexed artifacts, skills, prompts and plugins.
+    pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
 }
 
 #[cfg(test)]
@@ -83,6 +85,7 @@ impl HeadlessEngineKit {
             tool_health: Arc::new(ToolHealthTracker::new()),
             sessions_dir: None,
             project_registry: None,
+            catalog: None,
         }
     }
 }
