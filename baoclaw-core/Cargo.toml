@@ -28,6 +28,7 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 base64 = "0.22"
 docx-rs = "0.4"
 mimalloc = { version = "0.1", default-features = false }
+sha2 = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-service = "0.7"

@@ -411,7 +411,7 @@ pub(super) async fn build_engine_registry(
         Some(cfg) => BashTool::with_sandbox(Arc::clone(cfg)),
         None => BashTool::new(),
     };
-    let core_tools: Vec<Arc<dyn tools::Tool>> = vec![
+    let mut core_tools: Vec<Arc<dyn tools::Tool>> = vec![
         Arc::new(bash_tool),
         Arc::new(FileReadTool::new(vec![]).with_granted_dirs(Arc::clone(&granted_search_dirs))),
         Arc::new(FileWriteTool::new(vec![]).with_granted_dirs(Arc::clone(&granted_write_dirs))),
@@ -439,6 +439,11 @@ pub(super) async fn build_engine_registry(
             evolution_engine,
         ))),
     ];
+    if let Some(ref catalog) = kit.catalog {
+        core_tools.push(Arc::new(tools::builtins::CatalogTool::new(Arc::clone(
+            catalog,
+        ))));
+    }
     let registry = tools::registry::ToolRegistry::new(core_tools);
 
     // MCP buckets publish into the registry before the tail exists; the

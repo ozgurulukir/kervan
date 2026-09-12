@@ -5,6 +5,7 @@
 
 #![allow(clippy::too_many_arguments, clippy::ptr_arg)]
 
+pub(crate) mod catalog;
 pub(crate) mod cron;
 pub(crate) mod git;
 pub(crate) mod history;
@@ -35,6 +36,7 @@ use baoclaw_core::ipc::server::{IpcConnection, IpcError, IpcWriter};
 
 use crate::{spawn_shared_broadcast, SharedState};
 
+use self::catalog::*;
 use self::cron::*;
 use self::git::*;
 use self::history::*;
@@ -642,6 +644,29 @@ pub(super) async fn handle_shared_client(
                         }
                         ClientMethod::ToolHealth => {
                             scm_tool_health(&shared, &writer, id).await;
+                        }
+
+                        // ── Catalog handlers ──
+                        ClientMethod::CatalogList {
+                            category,
+                            project,
+                            limit,
+                        } => {
+                            scm_catalog_list(&shared, &writer, id, category, project, limit).await;
+                        }
+                        ClientMethod::CatalogGet { urn_or_path } => {
+                            scm_catalog_get(&shared, &writer, id, urn_or_path).await;
+                        }
+                        ClientMethod::CatalogQuery {
+                            query,
+                            category,
+                            project,
+                            limit,
+                        } => {
+                            scm_catalog_query(
+                                &shared, &writer, id, query, category, project, limit,
+                            )
+                            .await;
                         }
                     }
                 }

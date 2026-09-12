@@ -607,6 +607,45 @@ To maintain strict permission isolation without preventing autonomous teams from
 
 This guarantees that headless sub-agents never require broad mutating permissions or filesystem write privileges to emit clean reports, documentation, or code deliverables.
 
+---
+
+### 9. 🗂️ Unified Catalog & Provenance Indexer
+
+BaoClaw provides a centralized, cross-project indexing and cataloging engine (`baoclaw-core/src/engine/catalog/`). It acts as a single source of truth for tracking assets across five extensible categories: `artifact`, `skill`, `prompt`, `plugin`, and `memory`.
+
+#### Unified Resource Names (URNs)
+
+Every catalog entry is globally addressable via a deterministic URN:
+
+```text
+urn:baoclaw:<category>:<project>:<resource_id>
+```
+
+- `category`: The subsystem category (`artifact`, `skill`, `prompt`, `plugin`, `memory`).
+- `project`: Project slug detected from git remote/root directory (or `global`).
+- `resource_id`: Subsystem-unique resource identifier (e.g., `reviewer-report-html`).
+
+#### Dynamic Versioned Naming & Pointer Management
+
+When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned deliverable paths to avoid collision and maintain full historical traceability:
+
+- **Versioned Path**: Evaluated from template patterns (e.g. `{project}_{branch}_{short_sha}_{agent}.{ext}`).
+- **Pointer (`.latest`)**: Created atomically alongside the versioned asset. On Unix systems, relative symlinks are used (`pathdiff::diff_paths`); on Windows or restricted filesystems, atomic copy is utilized as a transparent fallback.
+- **Git Provenance**: Automatically captures commit hash, branch name, dirty worktree status, team ID, agent ID, and generator model.
+
+#### Catalog Storage & Concurrency
+
+- **Persistence**: Persisted as append-only JSONL at `.baoclaw/catalog.jsonl`.
+- **Atomic Compaction**: Background or explicit compaction removes superseded records via `.tmp` atomic renames.
+- **In-Memory Indices**: Provides fast `O(1)` lookups by URN, relative path, or category.
+- **Real-time Broadcast**: Emits `CatalogEvent::EntryRegistered` and `CatalogEvent::EntryUpdated` through a Tokio broadcast channel.
+
+#### Tooling & IPC
+
+- **`CatalogTool`**: Built-in discovery tool for sub-agents with `is_read_only = true` and `is_concurrency_safe = true`.
+- **IPC JSON-RPC**: `catalogList`, `catalogGet`, and `catalogQuery` endpoints wired into `baoclaw-core` daemon.
+- **CLI Commands**: `bao-team catalog list [--category <cat>]` and `bao-team catalog inspect <urn|path>` with live daemon streaming and offline JSONL fallback.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

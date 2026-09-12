@@ -14,7 +14,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 - **baoclaw-core/src/ipc/router.rs** — JSON-RPC method parsing and dispatch of incoming IPC requests.
 - **baoclaw-core/src/tools/executor.rs** — the `execute_tool_with_permission` pipeline: validate → permission check → allow/deny/ask.
 - **baoclaw-core/src/permissions/manager.rs** — `ToolPermissionContext`, permission rules, and knobs (`auto_allow_channels`, `ask_timeout_secs`, `persist_grants`).
-- **baoclaw-core/src/engine/** — the query engine: `query_engine.rs`/`query_loop/` (agent loop, split into `context.rs`, `model.rs`, `overflow.rs`, `tool_execution.rs`, `turn_records.rs`), `memory/store.rs` (async global long-term memory at `~/.baoclaw/memory.jsonl`), `transcript.rs` (async session transcripts), `session_persistence.rs` (async state snapshots), and `cron.rs` (scheduled jobs persisted to `~/.baoclaw/cron.json`).
+- **baoclaw-core/src/engine/** — the query engine: `query_engine.rs`/`query_loop/` (agent loop, split into `context.rs`, `model.rs`, `overflow.rs`, `tool_execution.rs`, `turn_records.rs`), `memory/store.rs` (async global long-term memory at `~/.baoclaw/memory.jsonl`), `catalog/` (central asset index, dynamic deliverable naming & provenance engine at `.baoclaw/catalog.jsonl`), `transcript.rs` (async session transcripts), `session_persistence.rs` (async state snapshots), and `cron.rs` (scheduled jobs persisted to `~/.baoclaw/cron.json`).
 
 ### TypeScript IPC SDK (`ts-ipc/`, package `baoclaw-ipc`)
 
@@ -55,7 +55,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 ### User state at runtime (not in the repo)
 
-- **~/.baoclaw/** — per-user daemon state: `config.json`, `sessions/`, memories (`memory.jsonl`), the user profile (`USER.md`), `evolution/`, `telemetry.db`, `cross_session.db` (search index, backfilled from `sessions/` snapshots at daemon startup), and `cron.json`.
+- **~/.baoclaw/** — per-user daemon state: `config.json`, `sessions/`, memories (`memory.jsonl`), catalog (`catalog.jsonl`), the user profile (`USER.md`), `evolution/`, `telemetry.db`, `cross_session.db` (search index, backfilled from `sessions/` snapshots at daemon startup), and `cron.json`.
 
 ---
 

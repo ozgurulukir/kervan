@@ -1,0 +1,280 @@
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::engine::catalog::{CatalogQuery, CatalogStore, IndexCategory};
+use crate::tools::trait_def::*;
+
+/// Built-in tool for querying and discovering registered catalog items
+/// (artifacts, skills, prompts, plugins, memory) across projects.
+pub struct CatalogTool {
+    catalog: Arc<CatalogStore>,
+}
+
+impl CatalogTool {
+    pub fn new(catalog: Arc<CatalogStore>) -> Self {
+        Self { catalog }
+    }
+}
+
+#[async_trait]
+impl Tool for CatalogTool {
+    fn name(&self) -> &str {
+        "CatalogTool"
+    }
+
+    fn aliases(&self) -> Vec<&str> {
+        vec!["catalog_search", "catalog_get", "catalog"]
+    }
+
+    fn input_schema(&self) -> JsonSchema {
+        JsonSchema {
+            schema_type: "object".to_string(),
+            properties: Some(json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["search", "get", "list"],
+                    "description": "Action: 'search' (keyword search), 'get' (by URN/path), or 'list' (all in category)"
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Keyword to search for in item names or paths"
+                },
+                "category": {
+                    "type": "string",
+                    "enum": ["artifact", "skill", "prompt", "plugin", "memory"],
+                    "description": "Optional category filter"
+                },
+                "urn": {
+                    "type": "string",
+                    "description": "Specific URN to retrieve (required when action is 'get')"
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Specific relative path to look up (alternative to URN for 'get')"
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum number of results to return (default 20)"
+                }
+            })),
+            required: None,
+            description: Some(
+                "Search and discover artifacts, skills, prompts, plugins, and memory in the BaoClaw catalog"
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn prompt(&self) -> String {
+        "Search and discover artifacts, skills, prompts, plugins, and memory in the BaoClaw catalog. \
+         Use action 'search' to find items by keyword, 'get' to inspect an entry by URN or relative path, \
+         or 'list' to view all registered items within a category."
+            .to_string()
+    }
+
+    fn is_read_only(&self, _input: &Value) -> bool {
+        true
+    }
+
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
+    async fn call(
+        &self,
+        input: Value,
+        _context: &ToolContext,
+        _progress: &dyn ProgressSender,
+    ) -> Result<ToolResult, ToolError> {
+        let action = input
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("search");
+
+        match action {
+            "get" => {
+                let urn = input.get("urn").and_then(|v| v.as_str());
+                let path = input.get("path").and_then(|v| v.as_str());
+
+                let entry = if let Some(urn_str) = urn {
+                    self.catalog.get(urn_str).await
+                } else if let Some(p) = path {
+                    let path_obj = Path::new(p);
+                    let clean_p = path_obj.strip_prefix("./").unwrap_or(path_obj);
+                    match self.catalog.find_by_path(clean_p).await {
+                        Some(e) => Some(e),
+                        None => self.catalog.find_by_path(path_obj).await,
+                    }
+                } else {
+                    return Err(ToolError::ExecutionFailed(
+                        "Action 'get' requires either 'urn' or 'path' argument".to_string(),
+                    ));
+                };
+
+                match entry {
+                    Some(item) => Ok(ToolResult {
+                        data: serde_json::to_value(&item).unwrap_or_default(),
+                        is_error: false,
+                    }),
+                    None => Err(ToolError::ExecutionFailed(format!(
+                        "Catalog item not found (urn: {:?}, path: {:?})",
+                        urn, path
+                    ))),
+                }
+            }
+            "list" => {
+                let cat_str = input.get("category").and_then(|v| v.as_str());
+                let entries = if let Some(cs) = cat_str {
+                    match cs.parse::<IndexCategory>() {
+                        Ok(cat) => self.catalog.list_category(cat).await,
+                        Err(e) => return Err(ToolError::ExecutionFailed(e.to_string())),
+                    }
+                } else {
+                    self.catalog.list_all().await
+                };
+
+                Ok(ToolResult {
+                    data: serde_json::to_value(&entries).unwrap_or_default(),
+                    is_error: false,
+                })
+            }
+            _ => {
+                let query_kw = input
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let cat = input
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<IndexCategory>().ok());
+                let limit = input
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .or(Some(20));
+
+                let query = CatalogQuery {
+                    category: cat,
+                    keyword: query_kw,
+                    limit,
+                    ..Default::default()
+                };
+
+                let results = self.catalog.query(&query).await;
+                Ok(ToolResult {
+                    data: serde_json::to_value(&results).unwrap_or_default(),
+                    is_error: false,
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::catalog::{IndexCategory, IndexEntry, Provenance};
+    use chrono::Utc;
+    use std::path::PathBuf;
+
+    struct NoopProgress;
+
+    #[async_trait]
+    impl ProgressSender for NoopProgress {
+        async fn send_progress(&self, _tool_use_id: &str, _data: Value) {}
+    }
+
+    fn make_test_context() -> ToolContext {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        ToolContext {
+            cwd: PathBuf::from("/tmp"),
+            model: "test-model".to_string(),
+            abort_signal: Arc::new(rx),
+            file_cache: None,
+            tool_result_store: None,
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.7,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_catalog_tool_search_and_get() {
+        let store = Arc::new(CatalogStore::new_in_memory());
+
+        let entry = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:audit".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Audit Deliverable".to_string(),
+            relative_path: PathBuf::from("docs/audit.html"),
+            content_hash: "abcd".to_string(),
+            size_bytes: 200,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: json!({}),
+        };
+        store.insert(entry).await.unwrap();
+
+        let tool = CatalogTool::new(store);
+        let ctx = make_test_context();
+        let prog = NoopProgress;
+
+        // Verify read-only & concurrency flags for headless safety
+        assert!(tool.is_read_only(&json!({})));
+        assert!(tool.is_concurrency_safe(&json!({})));
+
+        // Test search
+        let search_res = tool
+            .call(
+                json!({
+                    "action": "search",
+                    "query": "audit"
+                }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!search_res.is_error);
+        let search_str = search_res.data.to_string();
+        assert!(search_str.contains("urn:baoclaw:artifact:test:audit"));
+
+        // Test get by urn
+        let get_res = tool
+            .call(
+                json!({
+                    "action": "get",
+                    "urn": "urn:baoclaw:artifact:test:audit"
+                }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!get_res.is_error);
+        assert_eq!(
+            get_res.data.get("name").and_then(|v| v.as_str()),
+            Some("Audit Deliverable")
+        );
+
+        // Test get by path
+        let get_path_res = tool
+            .call(
+                json!({
+                    "action": "get",
+                    "path": "docs/audit.html"
+                }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!get_path_res.is_error);
+        assert_eq!(
+            get_path_res.data.get("name").and_then(|v| v.as_str()),
+            Some("Audit Deliverable")
+        );
+    }
+}

@@ -341,6 +341,34 @@ pub enum ClientMethod {
     ConfigModel,
     #[serde(rename = "config.show")]
     ConfigShow,
+
+    // ── Catalog RPC ──
+    #[serde(rename = "catalogList")]
+    CatalogList {
+        #[serde(default)]
+        category: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default = "default_catalog_limit")]
+        limit: usize,
+    },
+    #[serde(rename = "catalogGet")]
+    CatalogGet { urn_or_path: String },
+    #[serde(rename = "catalogQuery")]
+    CatalogQuery {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        category: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default = "default_catalog_limit")]
+        limit: usize,
+    },
+}
+
+fn default_catalog_limit() -> usize {
+    50
 }
 
 fn default_tail_count() -> usize {
@@ -1143,5 +1171,48 @@ mod tests {
         let req = make_request("toolHealth", json!(null));
         let method = parse_client_method(&req).unwrap();
         assert_eq!(method, ClientMethod::ToolHealth);
+    }
+
+    #[test]
+    fn test_parse_catalog_methods() {
+        let req_list = make_request(
+            "catalogList",
+            json!({ "category": "artifact", "limit": 25 }),
+        );
+        let method = parse_client_method(&req_list).unwrap();
+        match method {
+            ClientMethod::CatalogList {
+                category,
+                project,
+                limit,
+            } => {
+                assert_eq!(category, Some("artifact".into()));
+                assert_eq!(project, None);
+                assert_eq!(limit, 25);
+            }
+            _ => panic!("Expected CatalogList"),
+        }
+
+        let req_get = make_request(
+            "catalogGet",
+            json!({ "urn_or_path": "urn:baoclaw:artifact:myproj:abc" }),
+        );
+        let method = parse_client_method(&req_get).unwrap();
+        match method {
+            ClientMethod::CatalogGet { urn_or_path } => {
+                assert_eq!(urn_or_path, "urn:baoclaw:artifact:myproj:abc");
+            }
+            _ => panic!("Expected CatalogGet"),
+        }
+
+        let req_query = make_request("catalogQuery", json!({ "query": "auth" }));
+        let method = parse_client_method(&req_query).unwrap();
+        match method {
+            ClientMethod::CatalogQuery { query, limit, .. } => {
+                assert_eq!(query, Some("auth".into()));
+                assert_eq!(limit, 50);
+            }
+            _ => panic!("Expected CatalogQuery"),
+        }
     }
 }

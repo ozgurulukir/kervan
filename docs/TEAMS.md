@@ -100,6 +100,8 @@ flowchart LR
 | `bao-team dot <dag.json>`                                        | Offline       | Exports the DAG in Graphviz DOT format                                                                               |
 | `bao-team run <dag.json\|prompt> [--step] [-o\|--output <path>]` | Live / Hybrid | Spawns and executes a team on the daemon with optional artifact output routing; falls back to offline DAG validation |
 | `bao-team attach <team-id>`                                      | Live          | Attaches the live cockpit to an actively running team on the daemon                                                  |
+| `bao-team catalog list [--category <cat>]`                       | Live / Hybrid | Lists indexed artifacts, skills, prompts, plugins, and memories from central catalog                                 |
+| `bao-team catalog inspect <urn\|path>`                           | Live / Hybrid | Inspects full provenance, hashes, and metadata for a specific catalog entry                                          |
 
 ### 3.2 Offline DAG Validation Example
 
@@ -276,7 +278,9 @@ Sub-agents in headless teams run with mutating tools restricted to ensure hermet
    - HTML document blocks (`<!DOCTYPE html>` or `<html>...</html>`) are extracted cleanly.
    - Plain text / markdown outputs are written directly.
 3. Path traversal outside the team's `cwd` is strictly prohibited (e.g., `../../etc/passwd` is rejected).
-4. `TeamEvent::ArtifactSaved` is broadcast over IPC to notify live cockpits and clients.
+4. `NamingTemplateEngine` generates an immutable, collision-free versioned file (e.g. `artifacts/<proj>_<branch>_<sha>_<agent>.<ext>`) and atomically maintains the declared destination as a `.latest` pointer (relative symlink on Unix, atomic copy on Windows).
+5. The deliverable is automatically indexed in the central `CatalogStore` (`.baoclaw/catalog.jsonl`) with deterministic URN and full Git provenance (`git_dirty`, commit, branch, agent ID, model).
+6. `TeamEvent::ArtifactSaved` is broadcast over IPC to notify live cockpits and clients.
 
 ### 5.2 Pre-Built Team Templates
 
