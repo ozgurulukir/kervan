@@ -92,14 +92,14 @@ flowchart LR
 
 ### 3.1 Command Reference
 
-| Command                                    | Mode          | Description                                                                                     |
-| ------------------------------------------ | ------------- | ----------------------------------------------------------------------------------------------- |
-| `bao-team match "<query>"`                 | Offline       | Matches natural language queries to pre-registered DAG templates                                |
-| `bao-team repl`                            | Offline       | Launches an interactive natural language intent matching REPL                                   |
-| `bao-team validate <dag.json>`             | Offline       | Verifies DAG cycles, prints topological order, waves, and critical path                         |
-| `bao-team dot <dag.json>`                  | Offline       | Exports the DAG in Graphviz DOT format                                                          |
-| `bao-team run <dag.json\|prompt> [--step]` | Live / Hybrid | Spawns and executes a team on the daemon; falls back to offline validation if daemon is offline |
-| `bao-team attach <team-id>`                | Live          | Attaches the live cockpit to an actively running team on the daemon                             |
+| Command                                                          | Mode          | Description                                                                                                          |
+| ---------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `bao-team match "<query>"`                                       | Offline       | Matches natural language queries to pre-registered DAG templates                                                     |
+| `bao-team repl`                                                  | Offline       | Launches an interactive natural language intent matching REPL                                                        |
+| `bao-team validate <dag.json>`                                   | Offline       | Verifies DAG cycles, prints topological order, waves, and critical path                                              |
+| `bao-team dot <dag.json>`                                        | Offline       | Exports the DAG in Graphviz DOT format                                                                               |
+| `bao-team run <dag.json\|prompt> [--step] [-o\|--output <path>]` | Live / Hybrid | Spawns and executes a team on the daemon with optional artifact output routing; falls back to offline DAG validation |
+| `bao-team attach <team-id>`                                      | Live          | Attaches the live cockpit to an actively running team on the daemon                                                  |
 
 ### 3.2 Offline DAG Validation Example
 
@@ -258,12 +258,25 @@ DAG workflows are defined in JSON files matching the `AgentTeam` schema:
 }
 ```
 
-### 5.1 Per-Agent Policy Controls
+### 5.1 Per-Agent Policy & Artifact Deliverable Controls
 
-Each agent within a team can independently declare execution boundaries:
+Each agent within a team can independently declare execution boundaries and artifact outputs:
 
 - `allowed_tools`: An array of tool names or aliases allowed for this sub-agent (all unlisted tools are blocked).
 - `max_turns`: Cap on the maximum query loop turns allocated to this specific sub-agent.
+- `output_file`: Relative destination file within the team's working directory (`cwd`) where the sub-agent's deliverable will be saved automatically upon successful completion.
+
+#### Automatic Artifact Persistence
+
+Sub-agents in headless teams run with mutating tools restricted to ensure hermetic execution. To deliver tangible artifacts (e.g. audit reports, architecture summaries, HTML documents):
+
+1. Agents define `"output_file": "docs/history/AUDIT_REPORT.html"` in the DAG JSON, or specify `-o / --output <path>` in the CLI.
+2. Upon successful completion, `TeamExecutor` extracts clean deliverable content:
+   - Fenced language blocks (e.g., ` ```html ... ``` ` or ` ```markdown ... ``` `) matching the target extension are extracted and stripped of markdown fences.
+   - HTML document blocks (`<!DOCTYPE html>` or `<html>...</html>`) are extracted cleanly.
+   - Plain text / markdown outputs are written directly.
+3. Path traversal outside the team's `cwd` is strictly prohibited (e.g., `../../etc/passwd` is rejected).
+4. `TeamEvent::ArtifactSaved` is broadcast over IPC to notify live cockpits and clients.
 
 ### 5.2 Pre-Built Team Templates
 

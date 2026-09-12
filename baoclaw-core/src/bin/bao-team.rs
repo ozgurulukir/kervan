@@ -189,11 +189,8 @@ pub fn resolve_daemon_socket() -> Option<PathBuf> {
     }
 }
 
-/// Connect to the running BaoClaw daemon and complete initialization handshake.
-async fn connect_to_daemon() -> Result<IpcConnection, String> {
-    let socket_path = resolve_daemon_socket()
-        .ok_or_else(|| "Could not resolve daemon socket path".to_string())?;
-
+/// Connect to the running BaoClaw daemon at a specific socket path.
+async fn connect_to_daemon_at(socket_path: &Path) -> Result<IpcConnection, String> {
     if !socket_path.exists() {
         return Err(format!(
             "Daemon socket not found at {}",
@@ -201,7 +198,7 @@ async fn connect_to_daemon() -> Result<IpcConnection, String> {
         ));
     }
 
-    let stream = tokio::net::UnixStream::connect(&socket_path)
+    let stream = tokio::net::UnixStream::connect(socket_path)
         .await
         .map_err(|e| {
             format!(
@@ -241,6 +238,13 @@ async fn connect_to_daemon() -> Result<IpcConnection, String> {
         )),
         _ => Err("Unexpected response from daemon during handshake".to_string()),
     }
+}
+
+/// Connect to the running BaoClaw daemon and complete initialization handshake.
+async fn connect_to_daemon() -> Result<IpcConnection, String> {
+    let socket_path = resolve_daemon_socket()
+        .ok_or_else(|| "Could not resolve daemon socket path".to_string())?;
+    connect_to_daemon_at(&socket_path).await
 }
 
 // ── Live Stream Cockpit Renderer ───────────────────────────────
@@ -338,6 +342,17 @@ impl CockpitRenderer {
                 ..
             } => {
                 println!("🏁 Wave {} finished ({}ms)\n", wave_index, duration_ms);
+            }
+            TeamEvent::ArtifactSaved {
+                agent_id,
+                path,
+                bytes,
+                ..
+            } => {
+                println!(
+                    "  └─ 📦 Artifact saved [{}]: {} ({} bytes)",
+                    agent_id, path, bytes
+                );
             }
             TeamEvent::Completed {
                 success,
@@ -497,6 +512,7 @@ async fn run_event_loop(
                         TeamEvent::WavePaused { team_id, .. } => team_id.clone(),
                         TeamEvent::WaveCompleted { team_id, .. } => team_id.clone(),
                         TeamEvent::Completed { team_id, .. } => team_id.clone(),
+                        TeamEvent::ArtifactSaved { team_id, .. } => team_id.clone(),
                     };
                     if renderer.team_id.is_none() && !team_id.is_empty() {
                         renderer.team_id = Some(team_id.clone());
@@ -777,8 +793,12 @@ fn cmd_dot(dag_path: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn cmd_run(target: &str, step_by_step: bool) -> Result<(), String> {
-    let (team_opt, is_file) = if Path::new(target).exists() {
+async fn cmd_run(
+    target: &str,
+    step_by_step: bool,
+    output_path: Option<&str>,
+) -> Result<(), String> {
+    let (mut team_opt, is_file) = if Path::new(target).exists() {
         let team = load_dag(target)?;
         (Some(team), true)
     } else if let Ok(path) = resolve_dag_path(target) {
@@ -788,7 +808,54 @@ async fn cmd_run(target: &str, step_by_step: bool) -> Result<(), String> {
         (None, false)
     };
 
-    match connect_to_daemon().await {
+    if let Some(out_p) = output_path {
+        if let Some(ref mut team) = team_opt {
+            let is_dir = out_p.ends_with('/') || out_p.ends_with('\\') || Path::new(out_p).is_dir();
+            if is_dir {
+                let out_dir = out_p.trim_end_matches('/').trim_end_matches('\\');
+                for agent in &mut team.agents {
+                    if agent.output_file.is_none() {
+                        let ext = if agent.prompt.to_lowercase().contains("html") {
+                            "html"
+                        } else {
+                            "md"
+                        };
+                        agent.output_file = Some(format!("{}/{}.{}", out_dir, agent.id, ext));
+                    }
+                }
+            } else {
+                let non_leaves: std::collections::HashSet<&str> = team
+                    .agents
+                    .iter()
+                    .flat_map(|a| a.dependencies.iter().map(|s| s.as_str()))
+                    .collect();
+                let leaf_ids: Vec<String> = team
+                    .agents
+                    .iter()
+                    .filter(|a| !non_leaves.contains(a.id.as_str()))
+                    .map(|a| a.id.clone())
+                    .collect();
+
+                let target_agent_id = leaf_ids
+                    .last()
+                    .cloned()
+                    .or_else(|| team.agents.last().map(|a| a.id.clone()));
+                if let Some(id) = target_agent_id {
+                    if let Some(agent) = team.get_agent_mut(&id) {
+                        agent.output_file = Some(out_p.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let socket_path = resolve_daemon_socket();
+    let conn_res = match socket_path {
+        Some(ref p) => connect_to_daemon_at(p).await,
+        None => Err("No daemon socket found".to_string()),
+    };
+
+    match conn_res {
         Ok(mut conn) => {
             println!("⚡ Connected to BaoClaw daemon. Launching team execution...\n");
 
@@ -874,7 +941,8 @@ COMMANDS:
     attach <team-id>    Attach to an actively running team on daemon
 
 FLAGS:
-    --step              Enable wave checkpoints (step-by-step interactive mode)
+    --step, -s             Enable wave checkpoints (step-by-step interactive mode)
+    --output, -o <path>    Persist agent deliverables to a file or directory
 
 EXAMPLES:
     bao-team match "帮我代码审查"
@@ -882,6 +950,7 @@ EXAMPLES:
     bao-team validate my_workflow.json
     bao-team dot my_workflow.json | dot -Tpng -o graph.png
     bao-team run my_workflow.json --step
+    bao-team run my_workflow.json -o docs/report.html
     bao-team attach team-7f1c8b3e
 "#;
 
@@ -895,12 +964,31 @@ async fn main() {
     }
 
     let mut step_by_step = false;
+    let mut output_path: Option<String> = None;
     let mut args: Vec<String> = Vec::new();
-    for arg in &raw_args {
+    let mut i = 0;
+    while i < raw_args.len() {
+        let arg = &raw_args[i];
         if arg == "--step" || arg == "-s" {
             step_by_step = true;
+            i += 1;
+        } else if arg == "--output" || arg == "-o" {
+            if i + 1 < raw_args.len() {
+                output_path = Some(raw_args[i + 1].clone());
+                i += 2;
+            } else {
+                eprintln!("Error: --output requires a file or directory path argument.");
+                std::process::exit(1);
+            }
+        } else if let Some(val) = arg.strip_prefix("--output=") {
+            output_path = Some(val.to_string());
+            i += 1;
+        } else if let Some(val) = arg.strip_prefix("-o=") {
+            output_path = Some(val.to_string());
+            i += 1;
         } else {
             args.push(arg.clone());
+            i += 1;
         }
     }
 
@@ -933,11 +1021,13 @@ async fn main() {
         }
         "run" => {
             if args.len() < 3 {
-                eprintln!("Usage: bao-team run <dag-file.json | task-prompt> [--step]");
+                eprintln!(
+                    "Usage: bao-team run <dag-file.json | task-prompt> [--step] [--output <path>]"
+                );
                 std::process::exit(1);
             }
             let target = &args[2..].join(" ");
-            cmd_run(target, step_by_step).await
+            cmd_run(target, step_by_step, output_path.as_deref()).await
         }
         "attach" => {
             if args.len() < 3 {
@@ -1063,8 +1153,19 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_run_fallback_success() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+        std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
+
         let path = resolve_dag_path("software_audit_dag.json").unwrap();
-        let res = cmd_run(&path, false).await;
+        let res = cmd_run(&path, false, None).await;
+
+        if let Some(ref val) = prev_xdg {
+            std::env::set_var("XDG_RUNTIME_DIR", val);
+        } else {
+            std::env::remove_var("XDG_RUNTIME_DIR");
+        }
+
         assert!(res.is_ok());
     }
 

@@ -146,6 +146,10 @@ pub struct SubAgent {
     /// First-class unique session identifier: team-{team_id}-{agent_id}
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+
+    /// Target output file path to automatically persist the agent's deliverable
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<String>,
 }
 
 impl SubAgent {
@@ -165,6 +169,7 @@ impl SubAgent {
             cost_usd: 0.0,
             metadata: HashMap::new(),
             session_id: None,
+            output_file: None,
         }
     }
 
@@ -177,6 +182,12 @@ impl SubAgent {
     /// Set a custom session ID for this agent.
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = Some(session_id.into());
+        self
+    }
+
+    /// Set output file destination for this agent's deliverable.
+    pub fn with_output_file(mut self, path: impl Into<String>) -> Self {
+        self.output_file = Some(path.into());
         self
     }
 
