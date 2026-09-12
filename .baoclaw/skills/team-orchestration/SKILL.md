@@ -63,46 +63,78 @@ A 2-stage sequential pipeline:
 }
 ```
 
+### Archetype 3: Test Coverage Team (`test_coverage`)
+
+A 2-stage sequential testing pipeline:
+
+- **Stage 1 (`runner`):** Analyzes existing test suites, executes tests, and identifies uncovered modules, critical edge cases, or regression gaps.
+- **Stage 2 (`author`):** Reviews identified gaps and authors concrete unit and regression tests.
+
+**Invocation:**
+
+```json
+{
+  "task": "Improve test coverage for the memory store and transaction rollback logic.",
+  "template": "test_coverage"
+}
+```
+
 ---
 
 ## 3. Custom DAG Team Specification
 
 When custom workflows are needed, specify the exact team topology using `mode: "dag"` and the `agents` array.
 
+### Top-Level Invocation Parameters
+
+- `task` (string, required): The overall mission or objective.
+- `mode` (string, optional): `"parallel"`, `"sequence"`, or `"dag"` (default: `"parallel"`).
+- `project` (string, optional): Target project name registered in `code-tandem` or absolute workspace path (e.g. `"/home/user/Projects/my-app"`). When specified, the team executes inside that workspace with project-scoped memory.
+- `template` (string, optional): Pre-configured archetype (`"software_audit"`, `"refactor_analysis"`, or `"test_coverage"`).
+- `max_turns` (integer, optional): Default turn limit per sub-agent (default: 10).
+- `agents` (array of objects, optional): Required for custom DAGs and multi-agent pipelines.
+
 ### Schema Fields for Agents
 
 - `id` (string, required): Unique identifier within the team (e.g. `"backend_scanner"`).
 - `role` (string, optional): Descriptive human-readable role (e.g. `"Backend Security Scanner"`).
 - `prompt` (string, required): Specific instructions and goals for this agent.
-- `dependencies` (array of strings, optional): List of `id`s of upstream agents that must complete before this agent runs.
+- `dependencies` (array of strings, optional): List of `id`s of upstream agents that must complete before this agent runs (for DAG mode).
 - `allowed_tools` (array of strings, optional): Tool whitelist for least-privilege scoping (e.g. `["FileReadTool", "GrepTool"]`).
-- `max_turns` (integer, optional): Per-agent turn limit (defaults to config limit).
+- `max_turns` (integer, optional): Per-agent turn limit (overrides top-level default).
 
-### Custom DAG Example: Bug Hunter & Root Cause Analysis
+### Custom DAG Example: Multi-Wave Code Audit with Synthesis
 
 ```json
 {
-  "task": "Investigate connection timeout in WebSocket gateway during burst traffic",
+  "task": "Perform a security, performance, and QA audit of the backend service, then synthesize actionable findings.",
   "mode": "dag",
+  "project": "/home/aristo/Projects/renAI",
   "agents": [
     {
-      "id": "log_miner",
-      "role": "Log & Telemetry Miner",
-      "prompt": "Inspect gateway logs and error traces around timeout events. Extract timestamps, error codes, and connection counts.",
+      "id": "sec_auditor",
+      "role": "Security Auditor",
+      "prompt": "Audit src/ for secrets, injection, and auth bugs. Return prioritized findings.",
       "allowed_tools": ["FileReadTool", "GrepTool"]
     },
     {
-      "id": "code_auditor",
-      "role": "Gateway Concurrency Auditor",
-      "prompt": "Review WebSocket connection pool, buffer sizing, and backpressure handling in `gateways/web/src/`.",
+      "id": "perf_profiler",
+      "role": "Performance Profiler",
+      "prompt": "Profile async I/O bottlenecks and memory hotspots in src/. Return findings.",
       "allowed_tools": ["FileReadTool", "GrepTool"]
     },
     {
-      "id": "root_cause_solver",
-      "role": "Lead Debugger",
-      "dependencies": ["log_miner", "code_auditor"],
-      "prompt": "Correlate telemetry findings with code mechanisms to determine root cause and draft a minimal fix.",
-      "allowed_tools": ["FileReadTool", "FileEditTool", "BashTool"]
+      "id": "qa_auditor",
+      "role": "QA Auditor",
+      "prompt": "Evaluate test coverage gaps across critical paths in src/. Return findings.",
+      "allowed_tools": ["FileReadTool", "GrepTool"]
+    },
+    {
+      "id": "synthesizer",
+      "role": "Lead Architect",
+      "dependencies": ["sec_auditor", "perf_profiler", "qa_auditor"],
+      "prompt": "You are the synthesis lead. Review upstream findings (in your context under # Upstream Agent Results) and create an executive action plan.",
+      "allowed_tools": ["FileReadTool"]
     }
   ]
 }
@@ -114,13 +146,23 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 
 Agents communicate through a shared blackboard state (`SharedState`). Downstream agents automatically receive upstream results in their context prompt:
 
-1. **Structured Outputs:**
-   Sub-agents should conclude their response with a structured summary (e.g. markdown headers or JSON block).
-2. **Context Injection:**
-   In DAG and sequential modes, `TeamExecutor` automatically injects upstream results into downstream agents' initial messages under `# Upstream Agent Results`.
-3. **Data Passing Guidelines:**
-   - Keep findings concise and specific (file paths, line numbers, error traces).
-   - Downstream agents should cite upstream findings rather than re-discovering the same facts.
+1. **Automatic Context Injection:**
+   In DAG mode, when an agent's dependencies complete, `TeamExecutor` automatically appends all upstream dependency findings to the downstream agent's prompt:
+   ```markdown
+   # Upstream Agent Results
+
+   ## [sec_auditor] (Security Auditor)
+
+   <result text>
+
+   ## [perf_profiler] (Performance Profiler)
+
+   <result text>
+   ```
+2. **Structured Outputs:**
+   Sub-agents should conclude their response with structured markdown (findings tables, file:line citations).
+3. **Synthesis Role:**
+   Downstream synthesizers should reference and cite upstream findings by agent ID/role rather than repeating initial discoveries.
 
 ---
 

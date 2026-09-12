@@ -421,6 +421,21 @@ impl Tool for TeamTool {
                     }
                 }
 
+                if let Some(tools) = agent_val.get("allowed_tools").and_then(|v| v.as_array()) {
+                    let tool_list: Vec<&str> = tools.iter().filter_map(|v| v.as_str()).collect();
+                    if !tool_list.is_empty() {
+                        sub_agent
+                            .metadata
+                            .insert("allowed_tools".to_string(), tool_list.join(","));
+                    }
+                }
+
+                if let Some(turns) = agent_val.get("max_turns").and_then(|v| v.as_u64()) {
+                    sub_agent
+                        .metadata
+                        .insert("max_turns".to_string(), turns.to_string());
+                }
+
                 team.add_agent(sub_agent);
             }
         } else {
@@ -637,6 +652,32 @@ fn apply_template(team: &mut AgentTeam, template_name: &str, task: &str) {
 
             team.add_agent(analyzer);
             team.add_agent(planner);
+        }
+        "test_coverage" => {
+            team.mode = TeamMode::Sequence;
+            let mut runner = SubAgent::new(
+                "runner",
+                format!(
+                    "Analyze existing tests and identify untested logic, missing edge cases, or gaps for: {}",
+                    task
+                ),
+            )
+            .with_name("Test Gap Analyzer");
+            runner
+                .metadata
+                .insert("role".to_string(), "Test Gap Analyzer".to_string());
+
+            let mut author = SubAgent::new(
+                "author",
+                "Review identified test gaps from runner and produce unit/regression test specifications and code.",
+            )
+            .with_name("Test Author");
+            author
+                .metadata
+                .insert("role".to_string(), "Test Author".to_string());
+
+            team.add_agent(runner);
+            team.add_agent(author);
         }
         _ => {
             let mut worker = SubAgent::new("worker-1", task.to_string()).with_name("Worker");
@@ -965,5 +1006,15 @@ mod tests {
         let content_b = std::fs::read_to_string(&mem_path_b).unwrap();
         assert!(!content_a.contains("Frontend login form"));
         assert!(!content_b.contains("Auth module migrated"));
+    }
+
+    #[test]
+    fn test_apply_template_test_coverage() {
+        let mut team = AgentTeam::new("team-cov", "Audit tests");
+        apply_template(&mut team, "test_coverage", "memory persistence");
+        assert_eq!(team.mode, TeamMode::Sequence);
+        assert_eq!(team.agents.len(), 2);
+        assert_eq!(team.agents[0].id, "runner");
+        assert_eq!(team.agents[1].id, "author");
     }
 }
