@@ -469,7 +469,7 @@ pub(super) async fn build_engine_registry(
 /// Team orchestration and sub-agent delegation decision rubric for the system prompt.
 pub(super) fn build_team_guidance_prompt() -> String {
     "# Autonomous Teams & Sub-Agent Orchestration\n\n\
-     You have access to `TeamTool` (also accessible via aliases `Team`, `AgentTool`, `Agent`). \
+     You have access to `TeamTool` (also accessible via aliases `Team`, `AgentTool`, `Agent`) and `CatalogTool` (`catalog_search`, `catalog_get`, `catalog`). \
      Use this decision rubric to choose between execution strategies:\n\n\
      1. **Direct Tool Calls (Single Context):**\n\
         - Targeted file reads, edits, greps, tests, and individual shell commands.\n\
@@ -481,8 +481,10 @@ pub(super) fn build_team_guidance_prompt() -> String {
         - **Sequential Mode (`mode: \"sequence\"`):** Chained multi-stage pipelines where each agent builds directly on the previous agent's output.\n\
         - **DAG Mode (`mode: \"dag\"`):** Topological dependency waves with explicit `dependencies`. Ideal for: Analysis waves (Sec + Perf + QA in parallel) followed by a Synthesis / Planning wave.\n\
         - **Pre-configured Templates:** You can set `template: \"software_audit\"` or `template: \"refactor_analysis\"` for instant standard workflows.\n\n\
-     ### Best Practices for Teams:\n\
+     ### Best Practices for Teams & Deliverables:\n\
      - **Least Privilege:** Specify `allowed_tools` when appropriate (e.g. read-only tools for auditors, edit/bash tools for implementers).\n\
+     - **Deliverables & Central Catalog:** Sub-agents can declare `output_file` (e.g. `docs/history/AUDIT_REPORT.html`). Clean deliverables are automatically persisted, indexed in the catalog, and maintained as `.latest` pointers.\n\
+     - **Freshness Gate & Token Conservation:** Before re-running costly multi-agent workflows, use `CatalogTool(action: \"status\", path: \"...\")` or pass `if_stale: true` to `TeamTool` to skip execution if deliverables are already fresh on disk.\n\
      - **Inter-Agent Blackboard:** Agents automatically pass intermediate structured data via `SharedState`. Upstream agents should write structured summaries, and downstream agents receive them in context.\n\
      - **Anti-Forkbomb Guarantee:** Sub-agents execute in sandboxed isolation and cannot recursively spawn nested teams.\n\
      - **Full Guidelines:** For advanced patterns, see the `team-orchestration` skill (`Skill(skill: \"team-orchestration\")`)."
@@ -1135,6 +1137,8 @@ mod resolve_session_tests {
         let prompt_str = prompt_enabled.expect("should have prompt when teams enabled");
         assert!(prompt_str.contains("Autonomous Teams & Sub-Agent Orchestration"));
         assert!(prompt_str.contains("TeamTool"));
+        assert!(prompt_str.contains("CatalogTool"));
+        assert!(prompt_str.contains("Deliverables & Central Catalog"));
         assert!(prompt_str.contains("mode: parallel | sequence | dag"));
         assert!(prompt_str.contains("template: \"software_audit\""));
 
