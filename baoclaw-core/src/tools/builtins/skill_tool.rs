@@ -34,12 +34,12 @@ impl SkillTool {
 
         let search_dirs: Vec<(PathBuf, &str)> = {
             let mut dirs = Vec::new();
+            // Project-level skills (take precedence over user-level defaults)
+            dirs.push((self.cwd.join(".baoclaw").join("skills"), "project"));
             // User-level skills
             if let Ok(home) = std::env::var("HOME") {
                 dirs.push((PathBuf::from(&home).join(".baoclaw").join("skills"), "user"));
             }
-            // Project-level skills
-            dirs.push((self.cwd.join(".baoclaw").join("skills"), "project"));
             dirs
         };
 

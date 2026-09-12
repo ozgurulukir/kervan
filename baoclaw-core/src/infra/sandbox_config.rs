@@ -1,9 +1,8 @@
 //! Sandbox configuration types.
 //!
-//! Moved here from `engine/sandbox_legacy.rs` so `tools` can reference
-//! sandbox settings without depending on the `engine` domain. The
-//! behavioral impls (command building, backend detection) remain in
-//! `engine::sandbox_legacy` as a split inherent impl.
+//! Holds sandbox settings so `tools` can reference them without depending on
+//! the `engine` domain. The behavioral impls (command building, backend detection)
+//! live in `engine::sandbox` as a split inherent impl.
 
 use serde::{Deserialize, Serialize};
 

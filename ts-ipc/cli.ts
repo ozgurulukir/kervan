@@ -11,7 +11,7 @@ import { renderMarkdown } from "./markdownRenderer.js";
 import { IpcClient } from "./client.js";
 import { attachControlChannel, type ControlChannel } from "./controlChannel.js";
 import {
-  discoverLegacyDaemons as discoverDaemons,
+  discoverDaemons,
   getSocketDir,
   resolveFixedSocket as fixedSocketPath,
   type DaemonInfo,

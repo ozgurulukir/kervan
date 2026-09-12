@@ -77,7 +77,7 @@ export function selectNewestDaemon(daemons: DaemonInfo[]): DaemonInfo | null {
  * Scan the legacy socket directory for daemon meta files whose owning process
  * is still alive and whose socket file still exists.
  */
-export function discoverLegacyDaemons(): DaemonInfo[] {
+export function discoverDaemons(): DaemonInfo[] {
   const dir = getSocketDir();
   if (!fs.existsSync(dir)) return [];
 
@@ -103,6 +103,7 @@ export function discoverLegacyDaemons(): DaemonInfo[] {
   }
   return daemons;
 }
+export const discoverLegacyDaemons = discoverDaemons;
 
 export class DaemonConnector {
   private readonly sessionTag: string;
@@ -127,7 +128,7 @@ export class DaemonConnector {
    * Discover running BaoClaw daemon instances by scanning metadata files.
    */
   discover(): DaemonInfo[] {
-    return discoverLegacyDaemons();
+    return discoverDaemons();
   }
 
   /**
