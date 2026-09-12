@@ -6,6 +6,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, RwLock};
 
 use super::entry::{IndexCategory, IndexEntry};
+use super::layers::{default_layers, IndexLayer, SyncReport};
 use super::CatalogError;
 
 /// Real-time lifecycle events broadcast by the catalog.
@@ -51,6 +52,7 @@ pub struct CatalogStore {
     by_category: Arc<RwLock<HashMap<IndexCategory, HashSet<String>>>>,
     by_path: Arc<RwLock<HashMap<PathBuf, String>>>,
     event_tx: broadcast::Sender<CatalogEvent>,
+    layers: Arc<RwLock<Vec<Arc<dyn IndexLayer>>>>,
 }
 
 impl CatalogStore {
@@ -66,6 +68,7 @@ impl CatalogStore {
             by_category: Arc::new(RwLock::new(HashMap::new())),
             by_path: Arc::new(RwLock::new(HashMap::new())),
             event_tx,
+            layers: Arc::new(RwLock::new(default_layers())),
         };
 
         store.load_from_disk().await?;
@@ -81,6 +84,7 @@ impl CatalogStore {
             by_category: Arc::new(RwLock::new(HashMap::new())),
             by_path: Arc::new(RwLock::new(HashMap::new())),
             event_tx,
+            layers: Arc::new(RwLock::new(default_layers())),
         }
     }
 
@@ -385,6 +389,127 @@ impl CatalogStore {
         Some(engine.check_freshness(&entry, cwd, policy).await)
     }
 
+    /// Register an ecosystem layer adapter (idempotent: replaces any existing layer for the same category).
+    pub async fn register_layer(&self, layer: Arc<dyn IndexLayer>) {
+        let mut layers = self.layers.write().await;
+        layers.retain(|l| l.category() != layer.category());
+        layers.push(layer);
+    }
+
+    /// Run discovery and synchronization across all registered layers.
+    pub async fn sync_all(&self, project_root: &Path) -> Result<SyncReport, CatalogError> {
+        let mut report = SyncReport::default();
+        let layers = {
+            let guard = self.layers.read().await;
+            guard.clone()
+        };
+
+        for layer in layers {
+            match layer.scan(project_root).await {
+                Ok(scanned_entries) => {
+                    report.scanned += scanned_entries.len();
+                    for entry in scanned_entries {
+                        let existing = self.get(&entry.urn).await;
+                        match existing {
+                            Some(ref prev) => {
+                                if prev.content_hash != entry.content_hash
+                                    || prev.size_bytes != entry.size_bytes
+                                {
+                                    if let Err(e) = self.insert(entry).await {
+                                        report
+                                            .errors
+                                            .push(format!("Failed to update entry: {}", e));
+                                    } else {
+                                        report.updated += 1;
+                                    }
+                                } else {
+                                    report.unchanged += 1;
+                                }
+                            }
+                            None => {
+                                if let Err(e) = self.insert(entry).await {
+                                    report
+                                        .errors
+                                        .push(format!("Failed to register entry: {}", e));
+                                } else {
+                                    report.registered += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    report
+                        .errors
+                        .push(format!("Layer {:?} scan error: {}", layer.category(), e));
+                }
+            }
+        }
+
+        Ok(report)
+    }
+
+    /// Run discovery and synchronization for a specific category layer.
+    pub async fn sync_category(
+        &self,
+        category: IndexCategory,
+        project_root: &Path,
+    ) -> Result<SyncReport, CatalogError> {
+        let mut report = SyncReport::default();
+        let layers = {
+            let guard = self.layers.read().await;
+            guard
+                .iter()
+                .filter(|l| l.category() == category)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        for layer in layers {
+            match layer.scan(project_root).await {
+                Ok(scanned_entries) => {
+                    report.scanned += scanned_entries.len();
+                    for entry in scanned_entries {
+                        let existing = self.get(&entry.urn).await;
+                        match existing {
+                            Some(ref prev) => {
+                                if prev.content_hash != entry.content_hash
+                                    || prev.size_bytes != entry.size_bytes
+                                {
+                                    if let Err(e) = self.insert(entry).await {
+                                        report
+                                            .errors
+                                            .push(format!("Failed to update entry: {}", e));
+                                    } else {
+                                        report.updated += 1;
+                                    }
+                                } else {
+                                    report.unchanged += 1;
+                                }
+                            }
+                            None => {
+                                if let Err(e) = self.insert(entry).await {
+                                    report
+                                        .errors
+                                        .push(format!("Failed to register entry: {}", e));
+                                } else {
+                                    report.registered += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    report
+                        .errors
+                        .push(format!("Layer {:?} scan error: {}", category, e));
+                }
+            }
+        }
+
+        Ok(report)
+    }
+
     /// Append a single line to the JSONL persistence file.
     async fn append_entry_to_disk(&self, entry: &IndexEntry) -> Result<(), CatalogError> {
         // Skip disk write if using in-memory path
@@ -623,5 +748,38 @@ mod tests {
             retrieved_final.metadata.get("is_dirty"),
             Some(&serde_json::json!(true))
         );
+    }
+
+    #[tokio::test]
+    async fn test_store_sync_all_with_layers() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = CatalogStore::new_in_memory();
+
+        // Create a test skill
+        let skill_dir = temp
+            .path()
+            .join(".baoclaw")
+            .join("skills")
+            .join("sync-test");
+        tokio::fs::create_dir_all(&skill_dir).await.unwrap();
+        tokio::fs::write(skill_dir.join("SKILL.md"), "# Sync Test Skill")
+            .await
+            .unwrap();
+
+        // Create a test artifact
+        let history_dir = temp.path().join("docs").join("history");
+        tokio::fs::create_dir_all(&history_dir).await.unwrap();
+        tokio::fs::write(history_dir.join("audit.md"), "# Audit")
+            .await
+            .unwrap();
+
+        let report = store.sync_all(temp.path()).await.unwrap();
+        assert!(report.scanned >= 2);
+        assert!(report.registered >= 2);
+
+        // Second sync without modifications should be unchanged
+        let report2 = store.sync_all(temp.path()).await.unwrap();
+        assert_eq!(report2.registered, 0);
+        assert!(report2.unchanged >= 2);
     }
 }

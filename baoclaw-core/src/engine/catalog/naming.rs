@@ -29,6 +29,22 @@ pub struct TemplateContext {
     pub original_stem: Option<String>,
 }
 
+/// Retention rules for historical deliverables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactRetention {
+    pub keep_last: usize,
+    pub max_age_days: Option<u32>,
+}
+
+impl Default for ArtifactRetention {
+    fn default() -> Self {
+        Self {
+            keep_last: 10,
+            max_age_days: Some(30),
+        }
+    }
+}
+
 impl NamingTemplateEngine {
     pub fn new() -> Self {
         Self::default()

@@ -1,12 +1,14 @@
 pub mod entry;
 pub mod freshness;
+pub mod layers;
 pub mod naming;
 pub mod policy;
 pub mod store;
 
 pub use entry::{IndexCategory, IndexEntry, Provenance};
 pub use freshness::FreshnessEngine;
-pub use naming::NamingTemplateEngine;
+pub use layers::{default_layers, IndexLayer, LayerRegistry, SyncReport};
+pub use naming::{ArtifactRetention, NamingTemplateEngine};
 pub use policy::{FreshnessPolicy, FreshnessStatus, StalenessReason};
 pub use store::{CatalogEvent, CatalogQuery, CatalogStore};
 

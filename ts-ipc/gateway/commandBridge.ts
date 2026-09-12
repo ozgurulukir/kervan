@@ -138,6 +138,11 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     description: "Rate the last assistant response",
     usage: "/rate good|bad|neutral",
   },
+  "/catalog": {
+    description: "Query central catalog and inspect asset freshness",
+    usage:
+      "/catalog [list [category]|status <target>|inspect <target>|search <query>]",
+  },
 };
 
 /**
@@ -251,6 +256,8 @@ export class GatewayCommandBridge {
         return this.handleRate(args);
       case "/team":
         return this.handleTeam(args);
+      case "/catalog":
+        return this.handleCatalog(args);
       case "/shutdown":
         return this.handleShutdown();
       case "/clear":
@@ -1476,6 +1483,132 @@ export class GatewayCommandBridge {
       out += `• ${this.formatter.bold("Cost")}: $${result.total_cost_usd.toFixed(4)}\n`;
     }
     return this.formatter.truncate(out.trimEnd());
+  }
+
+  async handleCatalog(args = ""): Promise<string> {
+    const parts = args.trim().split(/\s+/).filter(Boolean);
+    const subcmd = parts[0]?.toLowerCase() || "list";
+
+    if (subcmd === "status" || subcmd === "freshness") {
+      const target = parts[1];
+      if (!target) {
+        return "Usage: /catalog status <urn_or_path>";
+      }
+      try {
+        const report = await this.client.request<any>("catalogFreshness", {
+          urn_or_path: target,
+        });
+        const statusStr =
+          typeof report.status === "object"
+            ? report.status.status
+            : report.status;
+        const icon =
+          statusStr === "fresh"
+            ? "🟢"
+            : statusStr === "expired"
+              ? "🟡"
+              : statusStr === "missing"
+                ? "⚪"
+                : "🔴";
+        let out = `${icon} ${this.formatter.bold("Catalog Freshness")}: ${this.formatter.code(target)}\n\n`;
+        out += `• Status: ${this.formatter.bold(String(statusStr).toUpperCase())}\n`;
+        if (report.message) out += `• Details: ${report.message}\n`;
+        if (report.checked_at) out += `• Checked: ${report.checked_at}\n`;
+        return out;
+      } catch (err: any) {
+        return this.formatError(
+          "Freshness check failed",
+          err?.message || String(err),
+        );
+      }
+    }
+
+    if (subcmd === "get" || subcmd === "inspect") {
+      const target = parts[1];
+      if (!target) {
+        return "Usage: /catalog inspect <urn_or_path>";
+      }
+      try {
+        const entry = await this.client.request<any>("catalogGet", {
+          urn_or_path: target,
+        });
+        let out = `📋 ${this.formatter.bold("Catalog Entry")}: ${entry.name}\n\n`;
+        out += `• URN: ${this.formatter.code(entry.urn)}\n`;
+        out += `• Category: ${entry.category}\n`;
+        out += `• Path: ${entry.relative_path}\n`;
+        out += `• Size: ${entry.size_bytes} bytes\n`;
+        if (entry.provenance?.project_slug) {
+          out += `• Project: ${entry.provenance.project_slug}\n`;
+        }
+        if (entry.provenance?.generator_model) {
+          out += `• Model: ${entry.provenance.generator_model}\n`;
+        }
+        return out;
+      } catch (err: any) {
+        return this.formatError(
+          "Catalog inspect failed",
+          err?.message || String(err),
+        );
+      }
+    }
+
+    if (subcmd === "sync") {
+      return "🔄 To synchronize ecosystem catalog layers, run `bao-team catalog sync` from the terminal.";
+    }
+
+    if (subcmd === "search" || subcmd === "query") {
+      const queryStr = parts.slice(1).join(" ");
+      if (!queryStr) {
+        return "Usage: /catalog search <query>";
+      }
+      try {
+        const entries = await this.client.request<any[]>("catalogQuery", {
+          query: queryStr,
+          limit: 25,
+        });
+        const list = Array.isArray(entries)
+          ? entries
+          : (entries as any)?.entries || [];
+        if (list.length === 0) {
+          return `📋 No catalog entries matched '${queryStr}'.`;
+        }
+        let out = `📋 ${this.formatter.bold("BaoClaw Catalog Search")} for '${queryStr}' (${list.length} items)\n\n`;
+        for (const e of list) {
+          out += `• [${e.category}] ${this.formatter.bold(e.name)} — ${this.formatter.code(e.relative_path || e.urn)}\n`;
+        }
+        return this.formatter.truncate(out.trimEnd());
+      } catch (err: any) {
+        return this.formatError(
+          "Catalog search failed",
+          err?.message || String(err),
+        );
+      }
+    }
+
+    // Default: list
+    try {
+      const category = parts[0] === "list" ? parts[1] : parts[0];
+      const entries = await this.client.request<any[]>("catalogList", {
+        category,
+        limit: 25,
+      });
+      const list = Array.isArray(entries)
+        ? entries
+        : (entries as any)?.entries || [];
+      if (list.length === 0) {
+        return "📋 No catalog entries found.";
+      }
+      let out = `📋 ${this.formatter.bold("BaoClaw Central Catalog")} (${list.length} items)\n\n`;
+      for (const e of list) {
+        out += `• [${e.category}] ${this.formatter.bold(e.name)} — ${this.formatter.code(e.relative_path || e.urn)}\n`;
+      }
+      return this.formatter.truncate(out.trimEnd());
+    } catch (err: any) {
+      return this.formatError(
+        "Catalog list failed",
+        err?.message || String(err),
+      );
+    }
   }
 
   async handleShutdown(): Promise<string> {

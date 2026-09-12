@@ -994,8 +994,10 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
             }
             cmd_catalog_status(&args[0]).await
         }
+        "sync" => cmd_catalog_sync(args).await,
+        "prune" => cmd_catalog_prune(args).await,
         _ => Err(format!(
-            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, status",
+            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, status, sync, prune",
             subcmd
         )),
     }
@@ -1005,6 +1007,7 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
     let mut category: Option<String> = None;
     let mut project: Option<String> = None;
     let mut limit: usize = 50;
+    let mut stale_only = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -1032,6 +1035,10 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
                 } else {
                     return Err("--limit requires a number".into());
                 }
+            }
+            "--stale-only" => {
+                stale_only = true;
+                i += 1;
             }
             _ => {
                 i += 1;
@@ -1106,37 +1113,273 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
         }
     };
 
-    let entries = entries_val.as_array().cloned().unwrap_or_default();
-    println!("\n📋 BaoClaw Catalog Entries ({} found)\n", entries.len());
-    if entries.is_empty() {
+    let raw_entries = entries_val.as_array().cloned().unwrap_or_default();
+    let mut rows = Vec::new();
+
+    for entry in raw_entries {
+        let cat = entry
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+            .to_string();
+        let proj = entry
+            .pointer("/provenance/project_slug")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+            .to_string();
+        let name = entry
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+            .to_string();
+        let path = entry
+            .get("relative_path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+            .to_string();
+        let urn = entry
+            .get("urn")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+            .to_string();
+        let display_target = if path != "-" {
+            path.clone()
+        } else {
+            urn.clone()
+        };
+
+        let freshness = check_artifact_freshness(&display_target, None).await;
+        let (badge, is_fresh) = match freshness {
+            Some(v) => {
+                let status_str = v
+                    .get("status")
+                    .or_else(|| v.get("type"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("unknown");
+                match status_str {
+                    "fresh" => ("🟢 Fresh", true),
+                    "expired" => ("🟡 Expired", false),
+                    "missing" => ("⚪ Missing", false),
+                    _ => ("🔴 Stale", false),
+                }
+            }
+            None => ("⚪ Unknown", false),
+        };
+
+        if stale_only && is_fresh {
+            continue;
+        }
+
+        rows.push((cat, badge.to_string(), proj, name, display_target));
+    }
+
+    println!("\n📋 BaoClaw Catalog Entries ({} displayed)\n", rows.len());
+    if rows.is_empty() {
         println!("No entries matched your filter.");
         return Ok(());
     }
 
     println!(
-        "{:<10} {:<15} {:<30} PATH / URN",
-        "CATEGORY", "PROJECT", "NAME"
+        "{:<10} {:<12} {:<15} {:<28} PATH / URN",
+        "CATEGORY", "STATUS", "PROJECT", "NAME"
     );
-    println!("{:-<10} {:-<15} {:-<30} {:-<35}", "", "", "", "");
-    for entry in entries {
-        let cat = entry
-            .get("category")
-            .and_then(|v| v.as_str())
-            .unwrap_or("-");
-        let proj = entry
-            .pointer("/provenance/project_slug")
-            .and_then(|v| v.as_str())
-            .unwrap_or("-");
-        let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("-");
-        let path = entry
-            .get("relative_path")
-            .and_then(|v| v.as_str())
-            .unwrap_or("-");
-        let urn = entry.get("urn").and_then(|v| v.as_str()).unwrap_or("-");
-        let display_target = if path != "-" { path } else { urn };
-        println!("{:<10} {:<15} {:<30} {}", cat, proj, name, display_target);
+    println!(
+        "{:-<10} {:-<12} {:-<15} {:-<28} {:-<35}",
+        "", "", "", "", ""
+    );
+    for (cat, badge, proj, name, target) in rows {
+        println!(
+            "{:<10} {:<12} {:<15} {:<28} {}",
+            cat, badge, proj, name, target
+        );
     }
     println!();
+    Ok(())
+}
+
+async fn cmd_catalog_sync(args: &[String]) -> Result<(), String> {
+    let mut category: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--category" | "-c" => {
+                if i + 1 < args.len() {
+                    category = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--category requires a value".into());
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    println!("\n🔄 Synchronizing BaoClaw Catalog Across Ecosystem Layers...\n");
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let cat_file = cwd.join(".baoclaw").join("catalog.jsonl");
+    let store = baoclaw_core::engine::catalog::CatalogStore::open(&cat_file)
+        .await
+        .map_err(|e| format!("Failed to open catalog store: {}", e))?;
+
+    let report = if let Some(ref cat_str) = category {
+        let cat: baoclaw_core::engine::catalog::IndexCategory = cat_str
+            .parse()
+            .map_err(|e| format!("Invalid category '{}': {}", cat_str, e))?;
+        store.sync_category(cat, &cwd).await
+    } else {
+        store.sync_all(&cwd).await
+    }
+    .map_err(|e| format!("Sync error: {}", e))?;
+
+    println!("  Scanned:    {} item(s)", report.scanned);
+    println!("  Registered: {} new item(s)", report.registered);
+    println!("  Updated:    {} modified item(s)", report.updated);
+    println!("  Unchanged:  {} item(s)", report.unchanged);
+    if !report.errors.is_empty() {
+        println!("  Errors ({}):", report.errors.len());
+        for err in &report.errors {
+            println!("    - {}", err);
+        }
+    }
+    println!("\n✨ Sync finished.\n");
+    Ok(())
+}
+
+fn parse_duration_to_days(s: &str) -> Result<u32, String> {
+    let trimmed = s.trim().to_lowercase();
+    if trimmed.ends_with('d') {
+        let val = trimmed.trim_end_matches('d').trim();
+        val.parse::<u32>()
+            .map_err(|e| format!("Invalid days in duration '{}': {}", s, e))
+    } else if trimmed.ends_with('w') {
+        let val = trimmed.trim_end_matches('w').trim();
+        let weeks = val
+            .parse::<u32>()
+            .map_err(|e| format!("Invalid weeks in duration '{}': {}", s, e))?;
+        Ok(weeks * 7)
+    } else if trimmed.ends_with('h') {
+        let val = trimmed.trim_end_matches('h').trim();
+        let hours = val
+            .parse::<u32>()
+            .map_err(|e| format!("Invalid hours in duration '{}': {}", s, e))?;
+        Ok(hours.div_ceil(24))
+    } else {
+        trimmed
+            .parse::<u32>()
+            .map_err(|e| format!("Invalid duration '{}': {}", s, e))
+    }
+}
+
+async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
+    let mut keep: usize = 10;
+    let mut max_age_days: Option<u32> = None;
+    let mut dry_run = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--keep" | "-k" => {
+                if i + 1 < args.len() {
+                    keep = args[i + 1].parse().unwrap_or(10);
+                    i += 2;
+                } else {
+                    return Err("--keep requires a number".into());
+                }
+            }
+            "--older-than" => {
+                if i + 1 < args.len() {
+                    let days = parse_duration_to_days(&args[i + 1])?;
+                    max_age_days = Some(days);
+                    i += 2;
+                } else {
+                    return Err("--older-than requires a duration (e.g. 7d, 30d)".into());
+                }
+            }
+            "--dry-run" | "-n" => {
+                dry_run = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let age_msg = match max_age_days {
+        Some(d) => format!("{}d", d),
+        None => "none".to_string(),
+    };
+    println!(
+        "\n🧹 Pruning Catalog Deliverables (keep: {}, older_than: {}, dry_run: {})\n",
+        keep, age_msg, dry_run
+    );
+
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let artifact_layer = baoclaw_core::engine::catalog::layers::ArtifactLayer::with_retention(
+        baoclaw_core::engine::catalog::naming::ArtifactRetention {
+            keep_last: keep,
+            max_age_days,
+        },
+    );
+
+    let candidate_dirs = [
+        cwd.join("docs").join("history"),
+        cwd.join(".baoclaw").join("history"),
+        cwd.join("artifacts"),
+    ];
+
+    let mut total_deleted = 0;
+    for dir in candidate_dirs {
+        if dir.exists() {
+            if dry_run {
+                println!("  [Dry-run] Would inspect and prune: {}", dir.display());
+            } else {
+                match artifact_layer.prune_directory(&dir).await {
+                    Ok(n) => {
+                        if n > 0 {
+                            println!("  Pruned {} old run(s) in {}", n, dir.display());
+                            total_deleted += n;
+                        }
+                    }
+                    Err(e) => eprintln!("  Error pruning {}: {}", dir.display(), e),
+                }
+            }
+        }
+    }
+
+    // Compact .baoclaw/catalog.jsonl
+    let cat_file = cwd.join(".baoclaw").join("catalog.jsonl");
+    if cat_file.exists() && !dry_run {
+        if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(&cat_file).await {
+            let all = store.list_all().await;
+            let mut removed_entries = 0;
+            for entry in all {
+                if entry.category != baoclaw_core::engine::catalog::IndexCategory::Artifact {
+                    continue;
+                }
+                let full = cwd.join(&entry.relative_path);
+                if !full.exists() && !full.is_symlink() {
+                    if let Ok(Some(_)) = store.remove(&entry.urn).await {
+                        removed_entries += 1;
+                    }
+                }
+            }
+            let _ = store.compact().await;
+            if removed_entries > 0 {
+                println!(
+                    "  Compacted catalog index: removed {} missing deliverable record(s).",
+                    removed_entries
+                );
+            }
+        }
+    }
+
+    println!(
+        "\n✨ Pruning complete. Total files deleted: {}\n",
+        total_deleted
+    );
     Ok(())
 }
 
@@ -1428,12 +1671,14 @@ COMMANDS:
     dot <file>          Generate DOT graph for Graphviz (offline)
     run <file|task>     Execute team workflow via daemon (falls back to offline)
     attach <team-id>    Attach to an actively running team on daemon
-    catalog <cmd>       Query and inspect centralized catalog (list, inspect, status)
+    catalog <cmd>       Query and manage centralized catalog (list, inspect, status, sync, prune)
 
 FLAGS:
     --step, -s             Enable wave checkpoints (step-by-step interactive mode)
     --output, -o <path>    Persist agent deliverables to a file or directory
     --if-stale             Skip execution if all target deliverables are fresh
+    --stale-only           Filter catalog list to only show non-fresh items
+    --dry-run, -n          Simulate pruning without deleting files
 
 EXAMPLES:
     bao-team match "帮我代码审查"
@@ -1445,8 +1690,11 @@ EXAMPLES:
     bao-team run my_workflow.json --if-stale
     bao-team attach team-7f1c8b3e
     bao-team catalog list --category artifact
+    bao-team catalog list --stale-only
     bao-team catalog inspect urn:baoclaw:artifact:baoclaw:1741829392
     bao-team catalog status docs/report.html
+    bao-team catalog sync
+    bao-team catalog prune --keep 5
 "#;
 
 #[tokio::main]
@@ -1538,7 +1786,7 @@ async fn main() {
         }
         "catalog" => {
             if args.len() < 3 {
-                eprintln!("Usage: bao-team catalog <list|inspect|status> [options]");
+                eprintln!("Usage: bao-team catalog <list|inspect|status|sync|prune> [options]");
                 std::process::exit(1);
             }
             let subcmd = &args[2];
@@ -1834,5 +2082,39 @@ mod tests {
             duration_ms: 500,
         };
         renderer.render_event(&completed);
+    }
+
+    #[tokio::test]
+    async fn test_cmd_catalog_subcommands_syntax() {
+        let res = cmd_catalog("unknown_subcommand", &[]).await;
+        assert!(res.is_err());
+        assert!(res
+            .unwrap_err()
+            .contains("Valid subcommands: list, inspect, status, sync, prune"));
+
+        let inspect_err = cmd_catalog("inspect", &[]).await;
+        assert!(inspect_err.is_err());
+        assert!(inspect_err
+            .unwrap_err()
+            .contains("Usage: bao-team catalog inspect"));
+
+        let status_err = cmd_catalog("status", &[]).await;
+        assert!(status_err.is_err());
+        assert!(status_err
+            .unwrap_err()
+            .contains("Usage: bao-team catalog status"));
+
+        // Prune options syntax
+        let prune_res = cmd_catalog(
+            "prune",
+            &["--dry-run".into(), "--older-than".into(), "7d".into()],
+        )
+        .await;
+        assert!(prune_res.is_ok());
+
+        assert_eq!(parse_duration_to_days("7d").unwrap(), 7);
+        assert_eq!(parse_duration_to_days("2w").unwrap(), 14);
+        assert_eq!(parse_duration_to_days("24h").unwrap(), 1);
+        assert_eq!(parse_duration_to_days("30").unwrap(), 30);
     }
 }
