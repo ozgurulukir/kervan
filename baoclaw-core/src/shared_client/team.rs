@@ -16,6 +16,7 @@ pub(super) async fn scm_team_spawn(
     mode: String,
     task: String,
     policy: Option<serde_json::Value>,
+    project: Option<String>,
 ) -> ScmFlow {
     use engine::team::{TeamConfig, TeamExecutor, TeamMode as EngineTeamMode, TeamPolicy};
     use std::str::FromStr;
@@ -45,22 +46,75 @@ pub(super) async fn scm_team_spawn(
         None => None,
     };
 
+    let (target_cwd, custom_memory_store) = if let Some(ref proj_query) = project {
+        let trimmed = proj_query.trim();
+        if trimmed.eq_ignore_ascii_case("home") {
+            let home_cwd = crate::startup::home_directory();
+            let mem_path = home_cwd.join(".baoclaw").join("memory.jsonl");
+            let store = Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+            (home_cwd, Some(store))
+        } else {
+            let resolved = match shared.project_registry.find_project(trimmed).await {
+                Ok(entry) => Ok(PathBuf::from(&entry.cwd)),
+                Err(e) => {
+                    let p = PathBuf::from(trimmed);
+                    if p.is_dir() {
+                        Ok(p)
+                    } else {
+                        Err(e)
+                    }
+                }
+            };
+            match resolved {
+                Ok(cwd) => {
+                    let mem_path = if cwd.join(".baoclaw").exists() {
+                        cwd.join(".baoclaw").join("memory.jsonl")
+                    } else {
+                        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+                        PathBuf::from(&home).join(".baoclaw").join("memory.jsonl")
+                    };
+                    let store =
+                        Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+                    (cwd, Some(store))
+                }
+                Err(err_msg) => {
+                    let mut conn_guard = writer.lock().await;
+                    let _ = conn_guard
+                        .send_error(
+                            Some(id),
+                            -32000,
+                            format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
+                        )
+                        .await;
+                    return ScmFlow::Continue;
+                }
+            }
+        }
+    } else {
+        (work_cwd.clone(), None)
+    };
+
     // Create team config
     let config = TeamConfig {
         mode: team_mode.clone(),
         policy: team_policy,
-        cwd: Some(work_cwd.to_string_lossy().to_string()),
+        cwd: Some(target_cwd.to_string_lossy().to_string()),
         model: Some(shared.state_manager.get().model.clone()),
         ..Default::default()
     };
+
+    let mut team_kit = shared.headless_kit.clone();
+    if let Some(store) = custom_memory_store {
+        team_kit.memory_store = Some(store);
+    }
 
     // Create the executor and team
     let executor = TeamExecutor::with_registry(
         Arc::clone(&shared.api_client),
         Arc::clone(&shared.tool_registry),
-        work_cwd.clone(),
+        target_cwd,
         shared.state_manager.get().model.clone(),
-        shared.headless_kit.clone(),
+        team_kit,
     );
 
     match executor.create_team(task.clone(), config).await {
@@ -312,6 +366,7 @@ pub(super) async fn scm_team_spawn_and_run(
     policy: Option<serde_json::Value>,
     step_by_step: bool,
     team_override: Option<serde_json::Value>,
+    project: Option<String>,
 ) -> ScmFlow {
     use engine::team::{
         AgentTeam, TeamConfig, TeamExecutor, TeamMode as EngineTeamMode, TeamPolicy,
@@ -341,10 +396,58 @@ pub(super) async fn scm_team_spawn_and_run(
         None => None,
     };
 
+    let (target_cwd, custom_memory_store) = if let Some(ref proj_query) = project {
+        let trimmed = proj_query.trim();
+        if trimmed.eq_ignore_ascii_case("home") {
+            let home_cwd = crate::startup::home_directory();
+            let mem_path = home_cwd.join(".baoclaw").join("memory.jsonl");
+            let store = Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+            (home_cwd, Some(store))
+        } else {
+            let resolved = match shared.project_registry.find_project(trimmed).await {
+                Ok(entry) => Ok(PathBuf::from(&entry.cwd)),
+                Err(e) => {
+                    let p = PathBuf::from(trimmed);
+                    if p.is_dir() {
+                        Ok(p)
+                    } else {
+                        Err(e)
+                    }
+                }
+            };
+            match resolved {
+                Ok(cwd) => {
+                    let mem_path = if cwd.join(".baoclaw").exists() {
+                        cwd.join(".baoclaw").join("memory.jsonl")
+                    } else {
+                        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+                        PathBuf::from(&home).join(".baoclaw").join("memory.jsonl")
+                    };
+                    let store =
+                        Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+                    (cwd, Some(store))
+                }
+                Err(err_msg) => {
+                    let mut conn_guard = writer.lock().await;
+                    let _ = conn_guard
+                        .send_error(
+                            Some(id),
+                            -32000,
+                            format!("Cannot resolve target project '{}': {}", trimmed, err_msg),
+                        )
+                        .await;
+                    return ScmFlow::Continue;
+                }
+            }
+        }
+    } else {
+        (work_cwd.clone(), None)
+    };
+
     let config = TeamConfig {
         mode: team_mode.clone(),
         policy: team_policy,
-        cwd: Some(work_cwd.to_string_lossy().to_string()),
+        cwd: Some(target_cwd.to_string_lossy().to_string()),
         model: Some(shared.state_manager.get().model.clone()),
         ..Default::default()
     };
@@ -353,12 +456,17 @@ pub(super) async fn scm_team_spawn_and_run(
     let checkpoint_gate = engine::team::CheckpointGate::new(step_by_step);
     let (abort_tx, _abort_rx) = tokio::sync::watch::channel(false);
 
+    let mut team_kit = shared.headless_kit.clone();
+    if let Some(store) = custom_memory_store {
+        team_kit.memory_store = Some(store);
+    }
+
     let executor = TeamExecutor::with_registry(
         Arc::clone(&shared.api_client),
         Arc::clone(&shared.tool_registry),
-        work_cwd.clone(),
+        target_cwd.clone(),
         shared.state_manager.get().model.clone(),
-        shared.headless_kit.clone(),
+        team_kit,
     )
     .with_event_sender(event_tx.clone())
     .with_checkpoint_gate(checkpoint_gate.clone())
@@ -380,9 +488,9 @@ pub(super) async fn scm_team_spawn_and_run(
             let mut resolved_dag: Option<AgentTeam> = None;
             if team_mode == EngineTeamMode::Dag {
                 let mut candidates = vec![
-                    work_cwd.join(trimmed),
-                    work_cwd.join("tests/fixtures").join(trimmed),
-                    work_cwd.join("baoclaw-core/tests/fixtures").join(trimmed),
+                    target_cwd.join(trimmed),
+                    target_cwd.join("tests/fixtures").join(trimmed),
+                    target_cwd.join("baoclaw-core/tests/fixtures").join(trimmed),
                 ];
                 if let Ok(baoclaw_home) = std::env::var("BAOCLAW_HOME") {
                     candidates.push(std::path::PathBuf::from(format!(
@@ -504,6 +612,8 @@ pub(super) async fn scm_team_spawn_and_run(
                 "status": result.team.status.to_string(),
                 "total_tokens": result.team.total_tokens,
                 "total_cost_usd": result.team.total_cost_usd,
+                "cwd": result.team.cwd,
+                "project": project,
             }),
         )
         .await;

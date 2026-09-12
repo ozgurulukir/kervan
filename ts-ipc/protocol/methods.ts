@@ -28,6 +28,7 @@ import type {
   MemoryStatsResult,
   PermissionResponseParams,
   ProjectsNewParams,
+  ProjectsStatusParams,
   ProjectsSwitchParams,
   ProjectsUpdateDescParams,
   SearchHistoryParams,
@@ -128,6 +129,7 @@ export interface IpcMethodMap {
   projectsSwitch: { params: ProjectsSwitchParams; result: unknown };
   projectsNew: { params: ProjectsNewParams; result: unknown };
   projectsUpdateDesc: { params: ProjectsUpdateDescParams; result: unknown };
+  projectsStatus: { params: ProjectsStatusParams; result: unknown };
 
   // ── Chat History & Search ──
   talkTail: { params: TalkTailParams; result: { messages: unknown[] } };

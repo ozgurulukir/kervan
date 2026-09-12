@@ -41,6 +41,15 @@ impl ProjectRegistry {
         }
     }
 
+    /// Construct a registry backed by a specific file path (for tests and custom configs).
+    pub fn new_with_path(file_path: PathBuf) -> Self {
+        let entries = Self::load(&file_path);
+        Self {
+            entries: Mutex::new(entries),
+            file_path,
+        }
+    }
+
     /// List all projects.
     pub async fn list(&self) -> Vec<ProjectEntry> {
         self.entries.lock().await.clone()
@@ -72,6 +81,108 @@ impl ProjectRegistry {
                 ))
             }
         }
+    }
+
+    /// Find a project by flexible query:
+    /// 1. ID prefix match
+    /// 2. Exact CWD match
+    /// 3. Directory basename (e.g. "backend" matches ".../backend")
+    /// 4. Case-insensitive description match
+    /// 5. Canonical path match
+    pub async fn find_project(&self, query: &str) -> Result<ProjectEntry, String> {
+        let trimmed = query.trim();
+        let trimmed = if trimmed.len() > 1 {
+            trimmed.trim_end_matches('/')
+        } else {
+            trimmed
+        };
+        if trimmed.is_empty() {
+            return Err("Project query cannot be empty".to_string());
+        }
+        let entries = self.entries.lock().await;
+        if entries.is_empty() {
+            return Err("No projects registered in the workspace registry".to_string());
+        }
+
+        // 1. Direct prefix / ID match
+        let id_matches: Vec<&ProjectEntry> = entries
+            .iter()
+            .filter(|e| e.id.starts_with(trimmed))
+            .collect();
+        if id_matches.len() == 1 {
+            return Ok(id_matches[0].clone());
+        }
+
+        // 2. Exact CWD match
+        if let Some(entry) = entries.iter().find(|e| e.cwd == trimmed) {
+            return Ok(entry.clone());
+        }
+
+        // 3. Directory basename match (e.g. "backend" matches ".../backend")
+        let basename_matches: Vec<&ProjectEntry> = entries
+            .iter()
+            .filter(|e| {
+                std::path::Path::new(&e.cwd)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.eq_ignore_ascii_case(trimmed))
+                    .unwrap_or(false)
+            })
+            .collect();
+        if basename_matches.len() == 1 {
+            return Ok(basename_matches[0].clone());
+        } else if basename_matches.len() > 1 {
+            let ids: Vec<String> = basename_matches
+                .iter()
+                .map(|e| format!("[{}] {}", e.id, e.cwd))
+                .collect();
+            return Err(format!(
+                "Ambiguous project name '{}', matches: {}",
+                trimmed,
+                ids.join(", ")
+            ));
+        }
+
+        // 4. Case-insensitive description match (exact or substring)
+        let desc_exact: Vec<&ProjectEntry> = entries
+            .iter()
+            .filter(|e| e.description.eq_ignore_ascii_case(trimmed))
+            .collect();
+        if desc_exact.len() == 1 {
+            return Ok(desc_exact[0].clone());
+        }
+
+        let desc_contains: Vec<&ProjectEntry> = entries
+            .iter()
+            .filter(|e| {
+                e.description
+                    .to_lowercase()
+                    .contains(&trimmed.to_lowercase())
+            })
+            .collect();
+        if desc_contains.len() == 1 {
+            return Ok(desc_contains[0].clone());
+        } else if desc_contains.len() > 1 {
+            let ids: Vec<String> = desc_contains
+                .iter()
+                .map(|e| format!("[{}] {}", e.id, e.description))
+                .collect();
+            return Err(format!(
+                "Ambiguous project description '{}', matches: {}",
+                trimmed,
+                ids.join(", ")
+            ));
+        }
+
+        // 5. Canonical path match on disk
+        if let Ok(canon) = std::fs::canonicalize(trimmed) {
+            let canon_str = canon.to_string_lossy();
+            if let Some(entry) = entries.iter().find(|e| e.cwd == canon_str.as_ref()) {
+                return Ok(entry.clone());
+            }
+        }
+
+        Err(format!("No registered project matching '{}'", trimmed))
     }
 
     /// Register a new project. Returns error if cwd already exists.
@@ -172,5 +283,83 @@ impl ProjectRegistry {
         if let Ok(json) = serde_json::to_string_pretty(entries) {
             let _ = std::fs::write(&self.file_path, json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_find_project_resolution_variants() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("projects.json");
+        let reg = ProjectRegistry::new_with_path(file);
+
+        let p1 = reg
+            .register(
+                "/workspace/apps/backend-api".to_string(),
+                "Backend Core Service".to_string(),
+            )
+            .await
+            .unwrap();
+
+        let _p2 = reg
+            .register(
+                "/workspace/apps/web-client".to_string(),
+                "Frontend React UI".to_string(),
+            )
+            .await
+            .unwrap();
+
+        // 1. Find by ID prefix
+        let found = reg.find_project(&p1.id[..4]).await.unwrap();
+        assert_eq!(found.id, p1.id);
+
+        // 2. Find by directory basename
+        let found_basename = reg.find_project("backend-api").await.unwrap();
+        assert_eq!(found_basename.id, p1.id);
+
+        let found_web = reg.find_project("web-client").await.unwrap();
+        assert_eq!(found_web.description, "Frontend React UI");
+
+        // 3. Find by description substring
+        let found_desc = reg.find_project("React UI").await.unwrap();
+        assert_eq!(found_desc.cwd, "/workspace/apps/web-client");
+
+        // 4. Find by exact CWD
+        let found_cwd = reg
+            .find_project("/workspace/apps/backend-api")
+            .await
+            .unwrap();
+        assert_eq!(found_cwd.id, p1.id);
+
+        // 5. Trailing slash normalization
+        let found_trailing_slash = reg.find_project("backend-api/").await.unwrap();
+        assert_eq!(found_trailing_slash.id, p1.id);
+        let found_cwd_slash = reg
+            .find_project("/workspace/apps/backend-api/")
+            .await
+            .unwrap();
+        assert_eq!(found_cwd_slash.id, p1.id);
+
+        // 6. Query not found
+        let not_found = reg.find_project("non-existent").await;
+        assert!(not_found.is_err());
+        assert!(not_found
+            .unwrap_err()
+            .contains("No registered project matching 'non-existent'"));
+
+        // 6. Ambiguous query error
+        let _p3 = reg
+            .register(
+                "/workspace/libs/backend-common".to_string(),
+                "Backend Utilities".to_string(),
+            )
+            .await
+            .unwrap();
+        let ambig = reg.find_project("Backend").await;
+        assert!(ambig.is_err());
+        assert!(ambig.unwrap_err().contains("Ambiguous project"));
     }
 }

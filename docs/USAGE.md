@@ -283,7 +283,55 @@ ls $env:TEMP\baoclaw-sockets\baoclaw.sock
 
 ---
 
-## 8. Troubleshooting
+## 8. Workspace Fleet Management & Polyrepo Dispatch
+
+When operating in multi-repository codebases or central orchestrator workflows, BaoClaw provides first-class fleet tracking and natural language dispatch across projects.
+
+### Fleet Oversight with `/project`
+
+Manage your fleet of registered repositories and view active background teams:
+
+```text
+/project list
+```
+
+Output:
+
+```text
+📂 Registered Projects & Fleet (2)
+
+  1.  backend — 🟢 Idle (12m ago)
+      ID:   b1a2c3d4
+      Path: /home/user/code/backend
+      Desc: API and microservices
+
+  2.  web — ⏳ Active Team (team-8a1c) (just now)
+      ID:   e5f6g7h8
+      Path: /home/user/code/web
+      Desc: Frontend client application
+
+  Focus: /project focus <id|idx>  ·  Status: /project status <id|idx>  ·  New: /project new <path> [desc]
+```
+
+### Inspecting a Project & Background Teams
+
+```text
+/project status web
+```
+
+Renders a deep inspection card including repository paths, session ID, last active timestamp, running teams, token consumption, and completed teams.
+
+### Dispatching Teams into Remote Repositories
+
+From any session (including Home HQ), prompt the model to dispatch a team into another project:
+
+> "Dispatch a parallel team to audit dependencies in the backend project."
+
+The model invokes `TeamTool(task="Audit dependencies", project="backend", mode="parallel")`. The team executes directly inside `/home/user/code/backend` with isolated working directory, git state, and project-local memory (`backend/.baoclaw/memory.jsonl`).
+
+---
+
+## 9. Troubleshooting
 
 ### daemon fails to start
 
@@ -335,7 +383,7 @@ cat ~/.baoclaw/sessions/registry.json | python3 -m json.tool
 
 ---
 
-## 9. Uninstallation
+## 10. Uninstallation
 
 ### Remove clients only (keep the daemon and configuration)
 
@@ -360,7 +408,7 @@ rm ~/.local/bin/baoclaw*
 
 ---
 
-## 10. Further Documentation
+## 11. Further Documentation
 
 - [Daemon architecture migration guide](DAEMON_MIGRATION.md) — migrating from the old PID socket to a fixed socket + systemd
 - [systemd service installation](../deploy/systemd/README.md)

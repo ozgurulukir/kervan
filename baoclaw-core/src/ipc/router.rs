@@ -123,6 +123,8 @@ pub enum ClientMethod {
     ProjectsList,
     #[serde(rename = "projectsSwitch")]
     ProjectsSwitch { id_prefix: String },
+    #[serde(rename = "projectsStatus")]
+    ProjectsStatus { id_prefix: String },
     #[serde(rename = "projectsNew")]
     ProjectsNew {
         cwd: String,
@@ -188,6 +190,9 @@ pub enum ClientMethod {
         /// Optional team policy for budget and permissions.
         #[serde(default)]
         policy: Option<Value>,
+        /// Optional target project name, prefix, or path for isolated workspace execution.
+        #[serde(default)]
+        project: Option<String>,
     },
     #[serde(rename = "teamList")]
     TeamList,
@@ -211,6 +216,8 @@ pub enum ClientMethod {
         step_by_step: bool,
         #[serde(default)]
         team: Option<Value>,
+        #[serde(default)]
+        project: Option<String>,
     },
     #[serde(rename = "teamPause")]
     TeamPause { team_id: String },
@@ -864,14 +871,48 @@ mod tests {
                 mode,
                 task,
                 policy,
+                project,
             } => {
                 assert_eq!(count, Some(3));
                 assert_eq!(mode, "parallel");
                 assert_eq!(task, "Analyze the codebase");
                 assert!(policy.is_none());
+                assert!(project.is_none());
             }
             _ => panic!("Expected TeamSpawn, got {:?}", method),
         }
+    }
+
+    #[test]
+    fn test_parse_team_spawn_with_project() {
+        let req = make_request(
+            "teamSpawn",
+            json!({
+                "count": 2,
+                "mode": "parallel",
+                "task": "Build feature",
+                "project": "backend"
+            }),
+        );
+        let method = parse_client_method(&req).unwrap();
+        match method {
+            ClientMethod::TeamSpawn { project, .. } => {
+                assert_eq!(project, Some("backend".to_string()));
+            }
+            _ => panic!("Expected TeamSpawn, got {:?}", method),
+        }
+    }
+
+    #[test]
+    fn test_parse_projects_status() {
+        let req = make_request("projectsStatus", json!({ "id_prefix": "p1" }));
+        let method = parse_client_method(&req).unwrap();
+        assert_eq!(
+            method,
+            ClientMethod::ProjectsStatus {
+                id_prefix: "p1".to_string()
+            }
+        );
     }
 
     #[test]

@@ -230,6 +230,10 @@ export interface ProjectsUpdateDescParams {
   description: string;
 }
 
+export interface ProjectsStatusParams {
+  id_prefix: string;
+}
+
 export interface ExportParams {
   output_path?: string;
 }
@@ -295,6 +299,7 @@ export interface TeamSpawnParams {
   mode: string;
   task: string;
   policy?: unknown;
+  project?: string;
 }
 
 export interface TeamParams {
@@ -307,6 +312,8 @@ export interface TeamSpawnAndRunParams {
   task: string;
   policy?: unknown;
   step_by_step?: boolean;
+  team?: unknown;
+  project?: string;
 }
 
 export interface TeamResumeParams {

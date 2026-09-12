@@ -58,6 +58,8 @@ pub struct HeadlessEngineKit {
     pub tool_health: Arc<ToolHealthTracker>,
     /// Optional sessions directory override (defaults to ~/.baoclaw/sessions).
     pub sessions_dir: Option<std::path::PathBuf>,
+    /// Optional workspace project registry for multi-project resolution.
+    pub project_registry: Option<Arc<crate::engine::projects::ProjectRegistry>>,
 }
 
 #[cfg(test)]
@@ -80,6 +82,7 @@ impl HeadlessEngineKit {
             tool_result_store: None,
             tool_health: Arc::new(ToolHealthTracker::new()),
             sessions_dir: None,
+            project_registry: None,
         }
     }
 }
