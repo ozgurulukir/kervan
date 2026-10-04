@@ -1,3 +1,4 @@
+pub mod deliverable;
 pub mod entry;
 pub mod events;
 pub mod export;
@@ -7,6 +8,10 @@ pub mod naming;
 pub mod policy;
 pub mod store;
 
+pub use deliverable::{
+    reconcile_pointers, reconcile_pointers_async, record_deliverable, record_deliverable_async,
+    ConflictPolicy, DeliverableOutcome, DeliverableParams, ReconcileReport,
+};
 pub use entry::{IndexCategory, IndexEntry, Provenance};
 pub use events::{CatalogEventLog, CatalogEventRecord, InputRef, Precondition, PreconditionFailed};
 pub use freshness::FreshnessEngine;

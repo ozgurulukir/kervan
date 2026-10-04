@@ -343,6 +343,25 @@ impl CockpitRenderer {
                     agent_id, path, bytes
                 );
             }
+            TeamEvent::ArtifactConflict {
+                agent_id,
+                path,
+                expected_version,
+                actual_version,
+                policy,
+                ..
+            } => {
+                println!(
+                    "  └─ ⚠️  Artifact conflict [{}]: {} (policy: {}, expected: {:?}, actual: {:?})",
+                    agent_id, path, policy, expected_version, actual_version
+                );
+            }
+            TeamEvent::Error {
+                agent_id, error, ..
+            } => {
+                let who = agent_id.as_deref().unwrap_or("team");
+                println!("  └─ ❌ Error [{}]: {}", who, error);
+            }
             TeamEvent::Completed {
                 success,
                 total_tokens,
@@ -502,6 +521,8 @@ async fn run_event_loop(
                         TeamEvent::WaveCompleted { team_id, .. } => team_id.clone(),
                         TeamEvent::Completed { team_id, .. } => team_id.clone(),
                         TeamEvent::ArtifactSaved { team_id, .. } => team_id.clone(),
+                        TeamEvent::ArtifactConflict { team_id, .. } => team_id.clone(),
+                        TeamEvent::Error { team_id, .. } => team_id.clone(),
                     };
                     if renderer.team_id.is_none() && !team_id.is_empty() {
                         renderer.team_id = Some(team_id.clone());

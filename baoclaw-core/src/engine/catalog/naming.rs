@@ -173,42 +173,14 @@ impl NamingTemplateEngine {
     }
 
     /// Create or atomically update a link/pointer pointing to `target_file`.
-    /// On Unix: creates a relative symlink.
-    /// On Windows or if symlinks fail: creates an atomic copy.
+    /// On Unix: creates a relative symlink via temporary symlink + atomic rename.
+    /// On Windows or if symlinks fail: creates an atomic copy via write_atomic.
     pub async fn update_pointer(target_file: &Path, pointer: &Path) -> std::io::Result<()> {
-        if let Some(parent) = pointer.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        // Try creating relative symlink on Unix
-        #[cfg(unix)]
-        {
-            if let Some(parent) = pointer.parent() {
-                // Compute relative target path from pointer directory
-                let rel_target = match pathdiff::diff_paths(target_file, parent) {
-                    Some(diff) => diff,
-                    None => target_file.to_path_buf(),
-                };
-
-                // Remove existing pointer if present
-                let _ = tokio::fs::remove_file(pointer).await;
-
-                if let Ok(Ok(())) = tokio::task::spawn_blocking({
-                    let rel = rel_target.clone();
-                    let ptr = pointer.to_path_buf();
-                    move || std::os::unix::fs::symlink(rel, ptr)
-                })
-                .await
-                {
-                    return Ok(());
-                }
-            }
-        }
-
-        // Fallback (Windows or if symlink creation failed): atomic file copy
-        let _ = tokio::fs::remove_file(pointer).await;
-        tokio::fs::copy(target_file, pointer).await?;
-        Ok(())
+        crate::fs_atomic::replace_symlink_atomic_async(
+            target_file.to_path_buf(),
+            pointer.to_path_buf(),
+        )
+        .await
     }
 
     /// Extract Git context (branch, commit, dirty) for a working directory.
@@ -294,7 +266,7 @@ impl NamingTemplateEngine {
 }
 
 /// Helper to compute relative diff path without external crate
-mod pathdiff {
+pub(crate) mod pathdiff {
     use std::path::{Component, Path, PathBuf};
 
     pub fn diff_paths<P, B>(path: P, base: B) -> Option<PathBuf>

@@ -3,7 +3,9 @@ use std::sync::Arc;
 use tempfile::tempdir;
 
 use baoclaw_core::engine::catalog::entry::{IndexCategory, IndexEntry, Provenance};
-use baoclaw_core::engine::catalog::events::{CatalogEventLog, Precondition, UncommittedEvent};
+use baoclaw_core::engine::catalog::events::{
+    CatalogEventLog, Compare, Precondition, UncommittedEvent,
+};
 
 fn make_test_entry(urn: &str, name: &str) -> IndexEntry {
     IndexEntry {
@@ -268,4 +270,55 @@ fn test_crash_sigkill_durability_and_contiguous_versions() {
         // Verify payload parses valid JSON
         assert!(serde_json::from_str::<serde_json::Value>(&ev.payload).is_ok());
     }
+}
+
+#[test]
+fn test_stream_version_and_append_if() {
+    let log = CatalogEventLog::new_in_memory().unwrap();
+    let stream_a = "deliverable/proj/a.txt";
+    let stream_b = "deliverable/proj/b.txt";
+
+    // 1. Initial version is None
+    assert_eq!(log.stream_version(stream_a).unwrap(), None);
+
+    let ev1 = UncommittedEvent::deliverable_version_recorded(
+        "urn:1".to_string(),
+        "artifacts/a_v1.txt".to_string(),
+        "hash1".to_string(),
+        None,
+        None,
+    )
+    .unwrap();
+
+    // 2. append_if with absent precondition on stream_a and stream_b succeeds
+    let cmp = vec![Compare::absent(stream_a), Compare::absent(stream_b)];
+    let committed = log
+        .append_if(cmp, stream_a, vec![ev1.clone()])
+        .expect("append_if should succeed");
+    assert_eq!(committed.len(), 1);
+    assert_eq!(committed[0].version, 1);
+    assert_eq!(log.stream_version(stream_a).unwrap(), Some(1));
+
+    // 3. append_if with stale Compare (asserting absent on stream_a) must fail
+    let cmp_stale = vec![Compare::absent(stream_a)];
+    let ev2 = UncommittedEvent::deliverable_version_recorded(
+        "urn:2".to_string(),
+        "artifacts/a_v2.txt".to_string(),
+        "hash2".to_string(),
+        None,
+        None,
+    )
+    .unwrap();
+    let err = log
+        .append_if(cmp_stale, stream_a, vec![ev2.clone()])
+        .expect_err("stale compare must fail");
+    assert!(err.to_string().contains("Precondition failed"));
+
+    // 4. append_if with Compare at exact version 1 succeeds
+    let cmp_v1 = vec![Compare::at_version(stream_a, 1)];
+    let committed2 = log
+        .append_if(cmp_v1, stream_a, vec![ev2])
+        .expect("compare at version 1 must succeed");
+    assert_eq!(committed2[0].version, 2);
+    assert_eq!(log.stream_version(stream_a).unwrap(), Some(2));
 }

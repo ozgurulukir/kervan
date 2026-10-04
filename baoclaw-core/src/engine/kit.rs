@@ -62,6 +62,8 @@ pub struct HeadlessEngineKit {
     pub project_registry: Option<Arc<crate::engine::projects::ProjectRegistry>>,
     /// Central catalog store for indexed artifacts, skills, prompts and plugins.
     pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
+    /// Conflict resolution policy for deliverables.
+    pub conflict_policy: crate::engine::catalog::ConflictPolicy,
 }
 
 #[cfg(test)]
@@ -86,6 +88,7 @@ impl HeadlessEngineKit {
             sessions_dir: None,
             project_registry: None,
             catalog: None,
+            conflict_policy: crate::engine::catalog::ConflictPolicy::default(),
         }
     }
 }

@@ -61,6 +61,23 @@ pub enum TeamEvent {
         path: String,
         bytes: usize,
     },
+    /// An artifact conflict occurred during deliverable persistence.
+    ArtifactConflict {
+        team_id: String,
+        agent_id: String,
+        stream_id: String,
+        expected_version: Option<i64>,
+        actual_version: Option<i64>,
+        path: String,
+        policy: String,
+    },
+    /// An error occurred during team or agent execution.
+    Error {
+        team_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        error: String,
+    },
     /// Entire team execution has finished.
     Completed {
         team_id: String,
@@ -83,6 +100,8 @@ impl TeamEvent {
             TeamEvent::WavePaused { .. } => "team/wave_paused",
             TeamEvent::WaveCompleted { .. } => "team/wave_completed",
             TeamEvent::ArtifactSaved { .. } => "team/artifact_saved",
+            TeamEvent::ArtifactConflict { .. } => "team/artifact_conflict",
+            TeamEvent::Error { .. } => "team/error",
             TeamEvent::Completed { .. } => "team/completed",
         }
     }
@@ -136,5 +155,29 @@ mod tests {
         assert_eq!(v["agent_id"], "final-doc");
         assert_eq!(v["path"], "docs/report.html");
         assert_eq!(v["bytes"], 1024);
+
+        let ev_conflict = TeamEvent::ArtifactConflict {
+            team_id: "t1".into(),
+            agent_id: "worker-b".into(),
+            stream_id: "deliverable/proj/out.md".into(),
+            expected_version: Some(1),
+            actual_version: Some(2),
+            path: "docs/out-worker-b.md".into(),
+            policy: "keep_both".into(),
+        };
+        assert_eq!(ev_conflict.method_name(), "team/artifact_conflict");
+        let v = ev_conflict.to_params();
+        assert_eq!(v["type"], "artifact_conflict");
+        assert_eq!(v["actual_version"], 2);
+
+        let ev_err = TeamEvent::Error {
+            team_id: "t1".into(),
+            agent_id: Some("worker-c".into()),
+            error: "Failed to persist artifact".into(),
+        };
+        assert_eq!(ev_err.method_name(), "team/error");
+        let v = ev_err.to_params();
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["error"], "Failed to persist artifact");
     }
 }

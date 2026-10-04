@@ -184,6 +184,141 @@ impl CatalogEventLog {
         Ok(committed)
     }
 
+    /// Return the current highest version of a stream, or None if the stream has no events.
+    pub fn stream_version(&self, stream: &str) -> Result<Option<i64>, CatalogError> {
+        validate_stream_id(stream)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let mut stmt = conn
+            .prepare_cached("SELECT MAX(version) FROM events WHERE stream_id = ?1;")
+            .map_err(map_sqlite_err)?;
+
+        let version_opt: Option<i64> = stmt
+            .query_row([stream], |row| row.get(0))
+            .optional()
+            .map_err(map_sqlite_err)?
+            .flatten();
+
+        Ok(version_opt)
+    }
+
+    /// Synchronously append uncommitted events to a stream conditional on multiple stream comparisons.
+    /// All compares and the append are executed atomically in a single SQLite IMMEDIATE transaction.
+    pub fn append_if(
+        &self,
+        compares: Vec<Compare>,
+        stream: &str,
+        events: Vec<UncommittedEvent>,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        validate_stream_id(stream)?;
+        for cmp in &compares {
+            validate_stream_id(&cmp.stream_id)?;
+        }
+
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+
+        {
+            let mut check_stmt = tx
+                .prepare_cached("SELECT MAX(version) FROM events WHERE stream_id = ?1;")
+                .map_err(map_sqlite_err)?;
+
+            for cmp in &compares {
+                let actual_opt: Option<i64> = check_stmt
+                    .query_row([&cmp.stream_id], |row| row.get(0))
+                    .optional()
+                    .map_err(map_sqlite_err)?
+                    .flatten();
+
+                let expected_normalized = match cmp.expected_version {
+                    None | Some(0) => None,
+                    Some(v) => Some(v),
+                };
+
+                if actual_opt != expected_normalized {
+                    let expected_prec = match expected_normalized {
+                        None => Precondition::Absent,
+                        Some(v) => Precondition::AtVersion(v),
+                    };
+                    return Err(CatalogError::PreconditionFailed(PreconditionFailed {
+                        stream_id: cmp.stream_id.clone(),
+                        expected: expected_prec,
+                        actual: actual_opt,
+                    }));
+                }
+            }
+        }
+
+        if events.is_empty() {
+            tx.commit().map_err(map_sqlite_err)?;
+            return Ok(Vec::new());
+        }
+
+        let actual_opt: Option<i64> = {
+            let mut stmt = tx
+                .prepare_cached("SELECT MAX(version) FROM events WHERE stream_id = ?1;")
+                .map_err(map_sqlite_err)?;
+            stmt.query_row([stream], |row| row.get(0))
+                .optional()
+                .map_err(map_sqlite_err)?
+                .flatten()
+        };
+
+        let mut current_version = actual_opt.unwrap_or(0);
+        let mut committed = Vec::with_capacity(events.len());
+        let now = chrono::Utc::now().to_rfc3339();
+
+        {
+            let mut insert_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO events (stream_id, version, event_type, schema_ver, payload, causation_id, correlation_id, recorded_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);",
+                )
+                .map_err(map_sqlite_err)?;
+
+            for ev in events {
+                current_version += 1;
+                insert_stmt
+                    .execute(params![
+                        stream,
+                        current_version,
+                        ev.event_type,
+                        ev.schema_ver,
+                        ev.payload,
+                        ev.causation_id,
+                        ev.correlation_id,
+                        now,
+                    ])
+                    .map_err(map_sqlite_err)?;
+
+                let seq = tx.last_insert_rowid();
+                committed.push(CatalogEventRecord {
+                    seq,
+                    stream_id: stream.to_string(),
+                    version: current_version,
+                    event_type: ev.event_type,
+                    schema_ver: ev.schema_ver,
+                    payload: ev.payload,
+                    causation_id: ev.causation_id,
+                    correlation_id: ev.correlation_id,
+                    recorded_at: now.clone(),
+                });
+            }
+        }
+
+        tx.commit().map_err(map_sqlite_err)?;
+        Ok(committed)
+    }
+
     /// Read all events belonging to a single stream in version order.
     pub fn read_stream(&self, stream: &str) -> Result<Vec<CatalogEventRecord>, CatalogError> {
         validate_stream_id(stream)?;
@@ -319,6 +454,25 @@ impl CatalogEventLog {
     pub async fn last_seq_async(&self) -> Result<i64, CatalogError> {
         let this = self.clone();
         tokio::task::spawn_blocking(move || this.last_seq())
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
+    pub async fn stream_version_async(&self, stream: String) -> Result<Option<i64>, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.stream_version(&stream))
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
+    pub async fn append_if_async(
+        &self,
+        compares: Vec<Compare>,
+        stream: String,
+        events: Vec<UncommittedEvent>,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.append_if(compares, &stream, events))
             .await
             .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
     }

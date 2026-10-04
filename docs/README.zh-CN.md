@@ -69,7 +69,8 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 
 - 事件溯源存储 — 以 SQLite WAL 事件日志（`.baoclaw/catalog-events.db`）为单一可信源，具备完整的 ACID 保证和崩溃恢复能力。
 - 派生导出 — 保持原子写入派生的 `.baoclaw/catalog.jsonl`，兼顾可读性与外部工具兼容。
-- 乐观并发 — 支持基于流序列号的前置条件（`Precondition`）写入控制，保障多进程并发安全。
+- 乐观并发与原子交付物 — 基于 `append_if` 与 `Compare` 前置条件控制交付物流（`deliverable/<project>/<pointer>`），严格执行 4 步原子顺序（原子写入、条件追加、符号链接原子替换、冲突策略处理），彻底消除丢失更新与中间态空指针。
+- 冲突策略与崩溃恢复 — 支持 `keep_both`（默认保留双方产物）、`reject` 与 `supersede` 冲突策略；守护进程启动时自动执行 `reconcile_pointers` 修复指针并清理未提交孤儿文件。
 - 级联依赖与精准失效 — 通过 `InputRef` 索引实现下游依赖的精准级联失效，杜绝字符串模糊匹配导致的误失效。
 
 ### 🛠️ 内置工具
