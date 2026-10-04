@@ -1,0 +1,325 @@
+pub mod fold;
+pub mod import;
+pub mod schema;
+pub mod types;
+
+pub use fold::*;
+pub use import::*;
+pub use schema::*;
+pub use types::*;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::engine::catalog::CatalogError;
+
+fn map_sqlite_err(e: rusqlite::Error) -> CatalogError {
+    match &e {
+        rusqlite::Error::SqliteFailure(ffi_err, _) => {
+            // SQLITE_BUSY = 5, SQLITE_LOCKED = 6
+            if ffi_err.extended_code == 5
+                || ffi_err.code == rusqlite::ErrorCode::DatabaseBusy
+                || ffi_err.code == rusqlite::ErrorCode::DatabaseLocked
+            {
+                CatalogError::Storage(
+                    "Cannot append because the catalog database is locked. To fix, stop the competing process."
+                        .to_string(),
+                )
+            } else {
+                CatalogError::Storage(format!("SQLite error: {}", e))
+            }
+        }
+        _ => CatalogError::Storage(format!("SQLite error: {}", e)),
+    }
+}
+
+/// Durable, append-only SQLite event log for catalog operations.
+#[derive(Clone)]
+pub struct CatalogEventLog {
+    conn: Arc<Mutex<Connection>>,
+    db_path: Option<PathBuf>,
+}
+
+impl CatalogEventLog {
+    /// Open or create an event log database at the given filesystem path.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, CatalogError> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(CatalogError::Io)?;
+            }
+        }
+
+        let conn = Connection::open(path).map_err(map_sqlite_err)?;
+        initialize_database(&conn)?;
+
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// Open an ephemeral in-memory event log for tests.
+    pub fn new_in_memory() -> Result<Self, CatalogError> {
+        let conn = Connection::open_in_memory().map_err(map_sqlite_err)?;
+        initialize_database(&conn)?;
+
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: None,
+        })
+    }
+
+    /// Returns the database file path if backed by disk.
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
+    }
+
+    /// Synchronously append uncommitted events to a stream under a concurrency precondition.
+    pub fn append(
+        &self,
+        stream: &str,
+        precondition: Precondition,
+        events: Vec<UncommittedEvent>,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        validate_stream_id(stream)?;
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+
+        let actual_opt: Option<i64> = {
+            let mut stmt = tx
+                .prepare_cached("SELECT MAX(version) FROM events WHERE stream_id = ?1;")
+                .map_err(map_sqlite_err)?;
+            stmt.query_row([stream], |row| row.get(0))
+                .optional()
+                .map_err(map_sqlite_err)?
+                .flatten()
+        };
+
+        match precondition {
+            Precondition::Unconditional => {}
+            Precondition::Absent => {
+                if actual_opt.is_some() {
+                    return Err(CatalogError::PreconditionFailed(PreconditionFailed {
+                        stream_id: stream.to_string(),
+                        expected: precondition,
+                        actual: actual_opt,
+                    }));
+                }
+            }
+            Precondition::Present => {
+                if actual_opt.is_none() {
+                    return Err(CatalogError::PreconditionFailed(PreconditionFailed {
+                        stream_id: stream.to_string(),
+                        expected: precondition,
+                        actual: actual_opt,
+                    }));
+                }
+            }
+            Precondition::AtVersion(expected) => {
+                if actual_opt != Some(expected) {
+                    return Err(CatalogError::PreconditionFailed(PreconditionFailed {
+                        stream_id: stream.to_string(),
+                        expected: precondition,
+                        actual: actual_opt,
+                    }));
+                }
+            }
+        }
+
+        let mut current_version = actual_opt.unwrap_or(0);
+        let mut committed = Vec::with_capacity(events.len());
+        let now = chrono::Utc::now().to_rfc3339();
+
+        {
+            let mut insert_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO events (stream_id, version, event_type, schema_ver, payload, causation_id, correlation_id, recorded_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);",
+                )
+                .map_err(map_sqlite_err)?;
+
+            for ev in events {
+                current_version += 1;
+                insert_stmt
+                    .execute(params![
+                        stream,
+                        current_version,
+                        ev.event_type,
+                        ev.schema_ver,
+                        ev.payload,
+                        ev.causation_id,
+                        ev.correlation_id,
+                        now,
+                    ])
+                    .map_err(map_sqlite_err)?;
+
+                let seq = tx.last_insert_rowid();
+                committed.push(CatalogEventRecord {
+                    seq,
+                    stream_id: stream.to_string(),
+                    version: current_version,
+                    event_type: ev.event_type,
+                    schema_ver: ev.schema_ver,
+                    payload: ev.payload,
+                    causation_id: ev.causation_id,
+                    correlation_id: ev.correlation_id,
+                    recorded_at: now.clone(),
+                });
+            }
+        }
+
+        tx.commit().map_err(map_sqlite_err)?;
+        Ok(committed)
+    }
+
+    /// Read all events belonging to a single stream in version order.
+    pub fn read_stream(&self, stream: &str) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        validate_stream_id(stream)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT seq, stream_id, version, event_type, schema_ver, payload, causation_id, correlation_id, recorded_at
+                 FROM events WHERE stream_id = ?1 ORDER BY version ASC;",
+            )
+            .map_err(map_sqlite_err)?;
+
+        let rows = stmt
+            .query_map([stream], |row| {
+                Ok(CatalogEventRecord {
+                    seq: row.get(0)?,
+                    stream_id: row.get(1)?,
+                    version: row.get(2)?,
+                    event_type: row.get(3)?,
+                    schema_ver: row.get(4)?,
+                    payload: row.get(5)?,
+                    causation_id: row.get(6)?,
+                    correlation_id: row.get(7)?,
+                    recorded_at: row.get(8)?,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut records = Vec::new();
+        for r in rows {
+            records.push(r.map_err(map_sqlite_err)?);
+        }
+        Ok(records)
+    }
+
+    /// Read global events ordered by monotonic seq.
+    pub fn read_all(
+        &self,
+        from_exclusive: Option<i64>,
+        limit: Option<usize>,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let from_seq = from_exclusive.unwrap_or(0);
+        let limit_val = limit.map(|l| l as i64).unwrap_or(-1);
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT seq, stream_id, version, event_type, schema_ver, payload, causation_id, correlation_id, recorded_at
+                 FROM events WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2;",
+            )
+            .map_err(map_sqlite_err)?;
+
+        let rows = stmt
+            .query_map(params![from_seq, limit_val], |row| {
+                Ok(CatalogEventRecord {
+                    seq: row.get(0)?,
+                    stream_id: row.get(1)?,
+                    version: row.get(2)?,
+                    event_type: row.get(3)?,
+                    schema_ver: row.get(4)?,
+                    payload: row.get(5)?,
+                    causation_id: row.get(6)?,
+                    correlation_id: row.get(7)?,
+                    recorded_at: row.get(8)?,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut records = Vec::new();
+        for r in rows {
+            records.push(r.map_err(map_sqlite_err)?);
+        }
+        Ok(records)
+    }
+
+    /// Return the highest sequence number present in the event log.
+    pub fn last_seq(&self) -> Result<i64, CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let seq: i64 = conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events;", [], |r| {
+                r.get(0)
+            })
+            .map_err(map_sqlite_err)?;
+        Ok(seq)
+    }
+
+    // ── Async Facade ────────────────────────────────────────────────────────
+
+    pub async fn append_async(
+        &self,
+        stream: String,
+        precondition: Precondition,
+        events: Vec<UncommittedEvent>,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.append(&stream, precondition, events))
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
+    pub async fn read_stream_async(
+        &self,
+        stream: String,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.read_stream(&stream))
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
+    pub async fn read_all_async(
+        &self,
+        from_exclusive: Option<i64>,
+        limit: Option<usize>,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.read_all(from_exclusive, limit))
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
+    pub async fn last_seq_async(&self) -> Result<i64, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.last_seq())
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+}

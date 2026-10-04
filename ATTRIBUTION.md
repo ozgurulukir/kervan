@@ -23,7 +23,16 @@ writes) and the self-evolution learning loop draw on ideas studied in:
 - [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) (MIT)
 - [XiaomiMiMo/MiMo-Code](https://github.com/XiaomiMiMo/MiMo-Code) (MIT)
 
-No code was copied from either project; all implementations are original.
+The event-sourced catalog, incremental freshness projection, and lineage
+architecture draw on designs and concepts studied in:
+
+- [salsa-rs/salsa](https://github.com/salsa-rs/salsa) (Apache-2.0 OR MIT) — query-based memoization, input fingerprinting, and dependency validation.
+- [etcd-io/etcd](https://github.com/etcd-io/etcd) (Apache-2.0) — monotonic revision indexing and range-based watch semantics.
+- [nats-io/nats-server](https://github.com/nats-io/nats-server) (Apache-2.0) — JetStream stream sequence numbering and optimistic concurrency preconditions.
+- [JasperFx/marten](https://github.com/JasperFx/marten) (MIT) — append-only event streams and pure fold projections over relational storage.
+- [OpenLineage/OpenLineage](https://github.com/OpenLineage/OpenLineage) (Apache-2.0) — data lineage and provenance models.
+
+No code was copied from any project; all implementations are original.
 
 ## Rust core (`baoclaw-core`)
 
@@ -44,6 +53,8 @@ No code was copied from either project; all implementations are original.
 | rusqlite                   | MIT               |
 | docx-rs                    | MIT               |
 | mimalloc                   | MIT               |
+| sha2                       | MIT OR Apache-2.0 |
+| atomic-write-file          | BSD-3-Clause      |
 | windows-service            | MIT OR Apache-2.0 |
 
 Bundled components:

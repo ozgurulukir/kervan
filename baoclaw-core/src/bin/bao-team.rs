@@ -1075,41 +1075,62 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
             .cloned()
             .unwrap_or_else(|| serde_json::json!([])),
         Err(_) => {
-            // Offline fallback: read .baoclaw/catalog.jsonl
+            // Offline fallback: read event database first, then export jsonl
+            let cat_db = Path::new(".baoclaw/catalog-events.db");
             let cat_file = Path::new(".baoclaw/catalog.jsonl");
-            if !cat_file.exists() {
+            if !cat_db.exists() && !cat_file.exists() {
                 println!(
-                    "No catalog found (daemon offline and .baoclaw/catalog.jsonl does not exist)."
+                    "No catalog found (daemon offline and .baoclaw/catalog-events.db / catalog.jsonl do not exist)."
                 );
                 return Ok(());
             }
-            let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
-            let mut list = Vec::new();
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                    if let Some(ref cat) = category {
-                        if entry.get("category").and_then(|v| v.as_str()) != Some(cat.as_str()) {
-                            continue;
-                        }
+
+            if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await {
+                let parsed_cat = category.as_deref().and_then(|c| c.parse().ok());
+                let query = baoclaw_core::engine::catalog::CatalogQuery {
+                    category: parsed_cat,
+                    project: project.clone(),
+                    limit: Some(limit),
+                    ..Default::default()
+                };
+                let entries = store.query(&query).await;
+                let val_list: Vec<serde_json::Value> = entries
+                    .into_iter()
+                    .filter_map(|e| serde_json::to_value(e).ok())
+                    .collect();
+                serde_json::Value::Array(val_list)
+            } else if cat_file.exists() {
+                let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
+                let mut list = Vec::new();
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
                     }
-                    if let Some(ref prj) = project {
-                        if entry
-                            .pointer("/provenance/project_slug")
-                            .and_then(|v| v.as_str())
-                            != Some(prj.as_str())
-                        {
-                            continue;
+                    if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        if let Some(ref cat) = category {
+                            if entry.get("category").and_then(|v| v.as_str()) != Some(cat.as_str())
+                            {
+                                continue;
+                            }
                         }
+                        if let Some(ref prj) = project {
+                            if entry
+                                .pointer("/provenance/project_slug")
+                                .and_then(|v| v.as_str())
+                                != Some(prj.as_str())
+                            {
+                                continue;
+                            }
+                        }
+                        list.push(entry);
                     }
-                    list.push(entry);
                 }
+                list.truncate(limit);
+                serde_json::Value::Array(list)
+            } else {
+                serde_json::Value::Array(Vec::new())
             }
-            list.truncate(limit);
-            serde_json::Value::Array(list)
         }
     };
 
@@ -1349,9 +1370,10 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Compact .baoclaw/catalog.jsonl
+    // Compact catalog
     let cat_file = cwd.join(".baoclaw").join("catalog.jsonl");
-    if cat_file.exists() && !dry_run {
+    let cat_db = cwd.join(".baoclaw").join("catalog-events.db");
+    if (cat_file.exists() || cat_db.exists()) && !dry_run {
         if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(&cat_file).await {
             let all = store.list_all().await;
             let mut removed_entries = 0;
@@ -1408,32 +1430,76 @@ async fn cmd_catalog_inspect(urn_or_path: &str) -> Result<(), String> {
     let entry_val = match live_result {
         Ok(v) => v,
         Err(_) => {
-            // Offline fallback
+            // Offline fallback: read database then export
+            let cat_db = Path::new(".baoclaw/catalog-events.db");
             let cat_file = Path::new(".baoclaw/catalog.jsonl");
-            if !cat_file.exists() {
+            if !cat_db.exists() && !cat_file.exists() {
                 return Err(format!(
-                    "Entry '{}' not found (daemon offline and catalog file does not exist).",
+                    "Entry '{}' not found (daemon offline and catalog database/file does not exist).",
                     urn_or_path
                 ));
             }
-            let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
-            let mut found = None;
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
+
+            if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await {
+                let entry_opt = if urn_or_path.starts_with("urn:baoclaw:") {
+                    store.get(urn_or_path).await
+                } else {
+                    let p = Path::new(urn_or_path);
+                    let clean_p = p.strip_prefix("./").unwrap_or(p);
+                    match store.find_by_path(clean_p).await {
+                        Some(e) => Some(e),
+                        None => store.find_by_path(p).await,
+                    }
+                };
+
+                if let Some(entry) = entry_opt {
+                    serde_json::to_value(entry).map_err(|e| e.to_string())?
+                } else if cat_file.exists() {
+                    let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
+                    let mut found = None;
+                    for line in content.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                            let urn_match =
+                                entry.get("urn").and_then(|v| v.as_str()) == Some(urn_or_path);
+                            let path_match = entry.get("relative_path").and_then(|v| v.as_str())
+                                == Some(urn_or_path);
+                            if urn_match || path_match {
+                                found = Some(entry);
+                                break;
+                            }
+                        }
+                    }
+                    found.ok_or_else(|| format!("Entry not found in catalog: {}", urn_or_path))?
+                } else {
+                    return Err(format!("Entry not found in catalog: {}", urn_or_path));
                 }
-                if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                    let urn_match = entry.get("urn").and_then(|v| v.as_str()) == Some(urn_or_path);
-                    let path_match =
-                        entry.get("relative_path").and_then(|v| v.as_str()) == Some(urn_or_path);
-                    if urn_match || path_match {
-                        found = Some(entry);
-                        break;
+            } else if cat_file.exists() {
+                let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
+                let mut found = None;
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        let urn_match =
+                            entry.get("urn").and_then(|v| v.as_str()) == Some(urn_or_path);
+                        let path_match = entry.get("relative_path").and_then(|v| v.as_str())
+                            == Some(urn_or_path);
+                        if urn_match || path_match {
+                            found = Some(entry);
+                            break;
+                        }
                     }
                 }
+                found.ok_or_else(|| format!("Entry not found in catalog: {}", urn_or_path))?
+            } else {
+                return Err(format!("Entry not found in catalog: {}", urn_or_path));
             }
-            found.ok_or_else(|| format!("Entry not found in catalog: {}", urn_or_path))?
         }
     };
 
@@ -1576,8 +1642,9 @@ async fn check_artifact_freshness(
 
     let default_cat_file = PathBuf::from(".baoclaw/catalog.jsonl");
     let cat_file = catalog_path_override.unwrap_or(&default_cat_file);
+    let cat_db = cat_file.with_file_name("catalog-events.db");
 
-    if cat_file.exists() {
+    if cat_file.exists() || cat_db.exists() {
         if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await {
             let default_root = PathBuf::from(".");
             let root = catalog_path_override

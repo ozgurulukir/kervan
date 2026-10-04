@@ -65,6 +65,13 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 项目指令 — `BAOCLAW.md` 按项目加载到系统提示词
 - 记忆隔离 — 每个项目有独立的记忆存储
 
+### 🗂️ 事件溯源资产目录（Event-Sourced Catalog）
+
+- 事件溯源存储 — 以 SQLite WAL 事件日志（`.baoclaw/catalog-events.db`）为单一可信源，具备完整的 ACID 保证和崩溃恢复能力。
+- 派生导出 — 保持原子写入派生的 `.baoclaw/catalog.jsonl`，兼顾可读性与外部工具兼容。
+- 乐观并发 — 支持基于流序列号的前置条件（`Precondition`）写入控制，保障多进程并发安全。
+- 级联依赖与精准失效 — 通过 `InputRef` 索引实现下游依赖的精准级联失效，杜绝字符串模糊匹配导致的误失效。
+
 ### 🛠️ 内置工具
 
 Bash、文件读写编辑、Grep、Glob、Web 搜索、Web 抓取、记忆管理、子 Agent、自我进化、Todo、Notebook 编辑、项目笔记、工具搜索等。
@@ -694,6 +701,7 @@ baoclaw
 | `/compact`                | 压缩对话上下文                                |
 | `/memory`                 | 长期记忆：list, add, delete, clear            |
 | `/cron`                   | 定时任务：add, list, remove, toggle           |
+| `/catalog`                | 集中目录：list, status, inspect, search       |
 | `/diff`                   | 查看 git diff                                 |
 | `/commit <消息>`          | 暂存并提交                                    |
 | `/git`                    | 查看 git 状态                                 |
