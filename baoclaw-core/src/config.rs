@@ -207,6 +207,9 @@ pub struct BaoclawConfig {
     /// Multi-agent teams and DAG orchestration configuration.
     #[serde(default)]
     pub teams: TeamsConfig,
+    /// Ecosystem catalog and deliverable concurrency configuration.
+    #[serde(default)]
+    pub catalog: CatalogConfig,
 
     /// Preserve unknown fields for forward compatibility.
     #[serde(flatten)]
@@ -254,6 +257,13 @@ impl Default for TeamsConfig {
             step_by_step_default: false,
         }
     }
+}
+
+/// Catalog and deliverable concurrency configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct CatalogConfig {
+    #[serde(default)]
+    pub conflict_policy: crate::engine::catalog::ConflictPolicy,
 }
 
 fn default_api_type() -> String {
@@ -347,6 +357,7 @@ impl Default for BaoclawConfig {
             primary_profile: None,
             fallback_profiles: Vec::new(),
             teams: TeamsConfig::default(),
+            catalog: CatalogConfig::default(),
             extra: HashMap::new(),
         }
     }
@@ -713,6 +724,7 @@ mod tests {
             primary_profile: None,
             fallback_profiles: Vec::new(),
             teams: TeamsConfig::default(),
+            catalog: CatalogConfig::default(),
             extra: {
                 let mut m = HashMap::new();
                 m.insert(

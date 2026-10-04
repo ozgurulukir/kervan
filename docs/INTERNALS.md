@@ -599,13 +599,22 @@ To maintain strict permission isolation without preventing autonomous teams from
   └─ Gate: rejects ../ escapes, absolute outside paths, and symlink escapes
          │ Valid
          ▼
-[tokio::fs::write] ──► Disk Persistence inside team.cwd
+[Step 1: fs_atomic::write_atomic] ──► Temp file + Atomic Rename (G6 fixed)
          │
          ▼
-[TeamEvent::ArtifactSaved] ──► IPC Broadcast to Cockpit & Gateways
+[Step 2: CatalogEventLog::append_if] ──► Optimistic Compare Check (base_version)
+         ├─ Success: Stream advances
+         ├─ Unchanged: Hash matches latest event, no event appended
+         └─ Conflict: Evaluates conflict_policy (keep_both, reject, supersede)
+         │
+         ▼
+[Step 3: fs_atomic::replace_symlink_atomic] ──► Temp symlink + POSIX rename (G5 fixed)
+         │
+         ▼
+[Step 4: TeamEvent Broadcast] ──► ArtifactSaved / ArtifactConflict / Error over IPC
 ```
 
-This guarantees that headless sub-agents never require broad mutating permissions or filesystem write privileges to emit clean reports, documentation, or code deliverables.
+This guarantees that headless sub-agents never require broad mutating permissions or filesystem write privileges to emit clean reports, documentation, or code deliverables, while preventing missing-pointer windows and partial-read anomalies.
 
 ---
 
@@ -630,13 +639,19 @@ urn:baoclaw:<category>:<project>:<resource_id>
 When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned deliverable paths to avoid collision and maintain full historical traceability:
 
 - **Versioned Path**: Evaluated from template patterns (e.g. `{project}_{branch}_{short_sha}_{agent}.{ext}`).
-- **Pointer (`.latest`)**: Created atomically alongside the versioned asset. On Unix systems, relative symlinks are used (`pathdiff::diff_paths`); on Windows or restricted filesystems, atomic copy is utilized as a transparent fallback.
+- **Pointer (`.latest`)**: Created atomically alongside the versioned asset using `fs_atomic::replace_symlink_atomic`. On Unix systems, relative symlinks are used (`pathdiff::diff_paths`) via temporary symlinks and POSIX atomic `rename`; on Windows or restricted filesystems, atomic copy via `atomic-write-file` is utilized as a transparent fallback.
 - **Git Provenance**: Automatically captures commit hash, branch name, dirty worktree status, team ID, agent ID, and generator model.
 
-#### Catalog Storage & Concurrency
+#### Catalog Storage, Optimistic Concurrency & Crash Recovery
 
 - **Event Sourcing**: The single source of truth is an append-only SQLite WAL event log at `.baoclaw/catalog-events.db` (`synchronous=FULL`, `busy_timeout=5000`). Events (`EntryRecorded`, `EntryRemoved`, `EntryInvalidated`, `EntryRevalidated`, `DeliverableVersionRecorded`) are recorded with monotonic `seq` positions and per-stream versioning.
-- **Optimistic Concurrency**: Writes enforce `Precondition` checks (`Unconditional`, `Absent`, `Present`, `AtVersion(v)`) in atomic `BEGIN IMMEDIATE` transactions, guarded by SQLite `UNIQUE (stream_id, version)` constraints.
+- **Deliverable Stream Identity**: Deliverables use stable stream keys formatted as `deliverable/<project_slug>/<pointer_rel_path>`.
+- **Optimistic Concurrency (`append_if`)**: Writes enforce `Compare` precondition checks asserting that the stream is at the expected `base_version` captured when agent execution begins. Multi-stream comparisons run atomically inside a single `BEGIN IMMEDIATE` transaction.
+- **Conflict Resolution Policies**:
+  - `keep_both` (default): Preserves the newly written versioned file on disk for inspection without updating the pointer; emits `TeamEvent::ArtifactConflict`.
+  - `reject`: Removes conflicting files from disk.
+  - `supersede`: Unconditionally force-appends the deliverable version and advances the pointer.
+- **Crash Recovery & Orphan GC (`reconcile_pointers`)**: On daemon startup, `reconcile_pointers` reconciles all pointers against committed SQLite events, repairing missing or stale pointers and garbage-collecting uncommitted orphan versioned files from crashes.
 - **Derived JSONL Snapshot**: `.baoclaw/catalog.jsonl` is maintained as a derived, debounced export written atomically via `atomic-write-file` with full directory fsync.
 - **Pure Replay & Projection**: On open, `CatalogStore` replays event records through a pure fold to reconstruct in-memory indices (`O(1)` URN, category, path lookups, and an inverted upstream-to-dependents dependency graph).
 - **Exact Lineage Matching**: Dependencies are tracked via exact `InputRef{urn, version, content_hash}` indices rather than substring matching, eliminating false-positive invalidations.

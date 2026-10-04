@@ -498,6 +498,11 @@ impl TeamExecutor {
         // Get team policy
         let team_policy = self.get_team_policy(&team);
 
+        // Capture base versions for all deliverables before execution
+        for agent in team.agents.iter_mut() {
+            Self::capture_deliverable_base_version(&cwd, agent, &self.kit.catalog).await;
+        }
+
         // Collect agent info for parallel execution
         let agent_info: Vec<(String, String, Option<String>, String)> = team
             .agents
@@ -583,6 +588,7 @@ impl TeamExecutor {
                                             &self.event_tx,
                                             &team_id,
                                             &self.kit.catalog,
+                                            self.kit.conflict_policy,
                                         )
                                         .await;
                                         agent.complete(text, tokens, result.cost_usd);
@@ -729,6 +735,8 @@ impl TeamExecutor {
                 });
             }
             let wave_start_time = std::time::Instant::now();
+            Self::capture_deliverable_base_version(&cwd, agent, &self.kit.catalog).await;
+            agent.start();
 
             // Build prompt with context from previous agent
             let prompt = if let Some(ref prev) = previous_result {
@@ -782,6 +790,7 @@ impl TeamExecutor {
                             &self.event_tx,
                             &team_id,
                             &self.kit.catalog,
+                            self.kit.conflict_policy,
                         )
                         .await;
                         let tokens = agent_result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
@@ -1029,6 +1038,7 @@ impl TeamExecutor {
                     continue;
                 }
                 if let Some(agent) = team.get_agent_mut(&agent_id) {
+                    Self::capture_deliverable_base_version(&cwd, agent, &self.kit.catalog).await;
                     agent.start();
                 }
 
@@ -1108,6 +1118,7 @@ impl TeamExecutor {
                                                     &self.event_tx,
                                                     &team_id,
                                                     &self.kit.catalog,
+                                                    self.kit.conflict_policy,
                                                 )
                                                 .await;
                                                 agent.complete(text, tok, result.cost_usd);
@@ -1424,6 +1435,62 @@ impl TeamExecutor {
         }
     }
 
+    /// Capture the initial base_version of an agent's deliverable from the catalog event log.
+    pub async fn capture_deliverable_base_version(
+        cwd: &Path,
+        agent: &mut SubAgent,
+        catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
+    ) {
+        let output_rel = agent
+            .output_file
+            .clone()
+            .or_else(|| agent.metadata.get("output_file").cloned())
+            .or_else(|| agent.metadata.get("artifact_path").cloned());
+
+        let output_rel = match output_rel {
+            Some(p) if !p.trim().is_empty() => p.trim().to_string(),
+            _ => return,
+        };
+
+        if let Some(cat_store) = catalog {
+            let project_slug =
+                crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await;
+            let (git_branch, git_commit, git_dirty) =
+                crate::engine::catalog::NamingTemplateEngine::detect_git_context(cwd).await;
+
+            let naming_engine = crate::engine::catalog::NamingTemplateEngine::new();
+            let ext = Path::new(&output_rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_string();
+
+            let ctx = crate::engine::catalog::naming::TemplateContext {
+                project: project_slug.clone(),
+                branch: git_branch,
+                commit: git_commit,
+                git_dirty,
+                agent: agent.id.clone(),
+                team_id: None,
+                ext,
+                original_stem: None,
+            };
+
+            let (_, pointer_rel) = naming_engine.resolve_artifact_paths(&output_rel, &ctx);
+            let stream_id = crate::engine::catalog::deliverable::deliverable_stream_id(
+                &project_slug,
+                &pointer_rel,
+            );
+
+            if let Ok(ver_opt) = cat_store.event_log().stream_version_async(stream_id).await {
+                let ver_str = ver_opt
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "0".to_string());
+                agent.metadata.insert("base_version".to_string(), ver_str);
+            }
+        }
+    }
+
     /// Automatically persist an agent's deliverable to disk if output_file (or metadata) is specified.
     pub async fn maybe_persist_agent_artifact(
         cwd: &Path,
@@ -1432,6 +1499,7 @@ impl TeamExecutor {
         event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
         team_id: &str,
         catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
+        default_conflict_policy: crate::engine::catalog::ConflictPolicy,
     ) {
         let output_rel = agent
             .output_file
@@ -1480,9 +1548,16 @@ impl TeamExecutor {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!(
-                    "[team] Security: rejected invalid or out-of-cwd artifact target '{:?}' for agent '{}': {}",
-                    versioned_rel, agent.id, e
-                );
+                        "[team] Security: rejected invalid or out-of-cwd artifact target '{:?}' for agent '{}': {}",
+                        versioned_rel, agent.id, e
+                    );
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(TeamEvent::Error {
+                            team_id: team_id.to_string(),
+                            agent_id: Some(agent.id.clone()),
+                            error: format!("Security rejected invalid artifact target: {}", e),
+                        });
+                    }
                     return;
                 }
             };
@@ -1498,6 +1573,13 @@ impl TeamExecutor {
                     "[team] Security: rejected invalid pointer target '{:?}' for agent '{}': {}",
                     pointer_rel, agent.id, e
                 );
+                if let Some(ref tx) = event_tx {
+                    let _ = tx.send(TeamEvent::Error {
+                        team_id: team_id.to_string(),
+                        agent_id: Some(agent.id.clone()),
+                        error: format!("Security rejected invalid pointer target: {}", e),
+                    });
+                }
                 return;
             }
         };
@@ -1507,76 +1589,89 @@ impl TeamExecutor {
             return;
         }
 
-        // Ensure parent directory exists for versioned file
-        if let Some(parent) = normalized_versioned.parent() {
-            if let Err(e) = tokio::fs::create_dir_all(parent).await {
-                eprintln!(
-                    "[team] Failed to create artifact parent dir '{:?}': {}",
-                    parent, e
-                );
-                return;
-            }
-        }
+        let base_version: Option<i64> = agent
+            .metadata
+            .get("base_version")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|v| *v > 0);
 
+        let conflict_policy = agent
+            .metadata
+            .get("conflict_policy")
+            .and_then(|s| s.parse::<crate::engine::catalog::ConflictPolicy>().ok())
+            .unwrap_or(default_conflict_policy);
+
+        let path_display = normalized_pointer.display().to_string();
+        let versioned_display = normalized_versioned.display().to_string();
         let bytes_len = content.len();
-        match tokio::fs::write(&normalized_versioned, content.as_bytes()).await {
-            Ok(_) => {
-                // If versioned path differs from pointer path, update the pointer (symlink or copy)
-                if normalized_versioned != normalized_pointer {
-                    if let Err(e) = crate::engine::catalog::NamingTemplateEngine::update_pointer(
-                        &normalized_versioned,
-                        &normalized_pointer,
-                    )
-                    .await
-                    {
-                        eprintln!(
-                            "[team] Failed to update artifact pointer '{:?}': {}",
-                            normalized_pointer, e
-                        );
-                    }
-                }
 
-                let path_display = normalized_pointer.display().to_string();
-                let versioned_display = normalized_versioned.display().to_string();
+        let resource_id = format!(
+            "{}-{}",
+            agent.id,
+            normalized_versioned
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("artifact")
+        );
+        let urn = crate::engine::catalog::IndexEntry::build_urn(
+            crate::engine::catalog::IndexCategory::Artifact,
+            &project_slug,
+            &resource_id,
+        );
 
-                let resource_id = format!(
-                    "{}-{}",
-                    agent.id,
-                    normalized_versioned
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("artifact")
-                );
-                let urn = crate::engine::catalog::IndexEntry::build_urn(
-                    crate::engine::catalog::IndexCategory::Artifact,
-                    &project_slug,
-                    &resource_id,
-                );
+        let vrel = normalized_versioned
+            .strip_prefix(cwd)
+            .unwrap_or(&normalized_versioned)
+            .to_path_buf();
+        let prel = normalized_pointer
+            .strip_prefix(cwd)
+            .unwrap_or(&normalized_pointer)
+            .to_path_buf();
 
-                agent
-                    .metadata
-                    .insert("saved_artifact".to_string(), path_display.clone());
-                agent
-                    .metadata
-                    .insert("versioned_artifact".to_string(), versioned_display.clone());
-                agent
-                    .metadata
-                    .insert("artifact_urn".to_string(), urn.clone());
+        if let Some(cat_store) = catalog {
+            let record_res = crate::engine::catalog::record_deliverable_async(
+                cwd.to_path_buf(),
+                project_slug.clone(),
+                prel.clone(),
+                vrel.clone(),
+                content.as_bytes().to_vec(),
+                base_version,
+                conflict_policy,
+                cat_store.event_log().clone(),
+                Some(urn.clone()),
+                Some(team_id.to_string()),
+                Some(agent.id.clone()),
+            )
+            .await;
 
-                // Register in catalog if available
-                if let Some(cat_store) = catalog {
+            match record_res {
+                Ok(crate::engine::catalog::DeliverableOutcome::Recorded {
+                    version,
+                    versioned_path,
+                    pointer_path,
+                }) => {
+                    agent.metadata.insert(
+                        "saved_artifact".to_string(),
+                        pointer_path.display().to_string(),
+                    );
+                    agent.metadata.insert(
+                        "versioned_artifact".to_string(),
+                        versioned_path.display().to_string(),
+                    );
+                    agent
+                        .metadata
+                        .insert("artifact_urn".to_string(), urn.clone());
+                    agent
+                        .metadata
+                        .insert("deliverable_version".to_string(), version.to_string());
+
                     let content_hash =
                         crate::engine::catalog::IndexEntry::compute_sha256(content.as_bytes());
-                    let rel_path = normalized_versioned
-                        .strip_prefix(cwd)
-                        .unwrap_or(&normalized_versioned)
-                        .to_path_buf();
-
                     let entry = crate::engine::catalog::IndexEntry {
                         urn: urn.clone(),
                         category: crate::engine::catalog::IndexCategory::Artifact,
                         name: format!("{} artifact", agent.id),
-                        relative_path: rel_path,
+                        relative_path: vrel,
                         content_hash,
                         size_bytes: bytes_len as u64,
                         created_at: chrono::Utc::now(),
@@ -1592,30 +1687,152 @@ impl TeamExecutor {
                             run_id: None,
                         },
                         metadata: serde_json::json!({
-                            "pointer_path": normalized_pointer.strip_prefix(cwd).unwrap_or(&normalized_pointer).to_string_lossy(),
+                            "pointer_path": prel.to_string_lossy(),
                             "dependencies": agent.dependencies.clone(),
+                            "version": version,
                         }),
                     };
 
                     if let Err(e) = cat_store.insert(entry).await {
                         eprintln!("[team] Failed to register artifact in catalog: {}", e);
                     }
-                }
 
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::ArtifactSaved {
-                        team_id: team_id.to_string(),
-                        agent_id: agent.id.clone(),
-                        path: path_display,
-                        bytes: bytes_len,
-                    });
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(TeamEvent::ArtifactSaved {
+                            team_id: team_id.to_string(),
+                            agent_id: agent.id.clone(),
+                            path: path_display,
+                            bytes: bytes_len,
+                        });
+                    }
+                }
+                Ok(crate::engine::catalog::DeliverableOutcome::Unchanged {
+                    version,
+                    versioned_path,
+                    pointer_path,
+                }) => {
+                    agent.metadata.insert(
+                        "saved_artifact".to_string(),
+                        pointer_path.display().to_string(),
+                    );
+                    agent.metadata.insert(
+                        "versioned_artifact".to_string(),
+                        versioned_path.display().to_string(),
+                    );
+                    agent
+                        .metadata
+                        .insert("artifact_urn".to_string(), urn.clone());
+                    agent
+                        .metadata
+                        .insert("deliverable_version".to_string(), version.to_string());
+
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(TeamEvent::ArtifactSaved {
+                            team_id: team_id.to_string(),
+                            agent_id: agent.id.clone(),
+                            path: path_display,
+                            bytes: bytes_len,
+                        });
+                    }
+                }
+                Ok(crate::engine::catalog::DeliverableOutcome::Conflict {
+                    expected_version,
+                    actual_version,
+                    kept_as,
+                }) => {
+                    let stream_id = crate::engine::catalog::deliverable::deliverable_stream_id(
+                        &project_slug,
+                        &prel,
+                    );
+                    let kept_path_display = kept_as
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    if let Some(ref kept) = kept_as {
+                        agent.metadata.insert(
+                            "conflicted_artifact".to_string(),
+                            kept.display().to_string(),
+                        );
+                    }
+
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(TeamEvent::ArtifactConflict {
+                            team_id: team_id.to_string(),
+                            agent_id: agent.id.clone(),
+                            stream_id,
+                            expected_version,
+                            actual_version,
+                            path: kept_path_display,
+                            policy: conflict_policy.to_string(),
+                        });
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[team] Failed to persist artifact to '{:?}': {}",
+                        normalized_versioned, e
+                    );
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(TeamEvent::Error {
+                            team_id: team_id.to_string(),
+                            agent_id: Some(agent.id.clone()),
+                            error: format!("Failed to persist artifact: {}", e),
+                        });
+                    }
                 }
             }
-            Err(e) => {
-                eprintln!(
-                    "[team] Failed to write artifact to '{:?}': {}",
-                    normalized_versioned, e
-                );
+        } else {
+            // Fallback when catalog is not available: atomic write + atomic pointer swap
+            let write_res = crate::fs_atomic::write_atomic_async(
+                normalized_versioned.clone(),
+                content.as_bytes().to_vec(),
+            )
+            .await;
+            match write_res {
+                Ok(_) => {
+                    if normalized_versioned != normalized_pointer {
+                        if let Err(e) = crate::fs_atomic::replace_symlink_atomic_async(
+                            normalized_versioned.clone(),
+                            normalized_pointer.clone(),
+                        )
+                        .await
+                        {
+                            eprintln!(
+                                "[team] Failed to update artifact pointer '{:?}': {}",
+                                normalized_pointer, e
+                            );
+                        }
+                    }
+                    agent
+                        .metadata
+                        .insert("saved_artifact".to_string(), path_display.clone());
+                    agent
+                        .metadata
+                        .insert("versioned_artifact".to_string(), versioned_display);
+                    agent.metadata.insert("artifact_urn".to_string(), urn);
+
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(TeamEvent::ArtifactSaved {
+                            team_id: team_id.to_string(),
+                            agent_id: agent.id.clone(),
+                            path: path_display,
+                            bytes: bytes_len,
+                        });
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[team] Failed to write artifact to '{:?}': {}",
+                        normalized_versioned, e
+                    );
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(TeamEvent::Error {
+                            team_id: team_id.to_string(),
+                            agent_id: Some(agent.id.clone()),
+                            error: format!("Failed to write artifact: {}", e),
+                        });
+                    }
+                }
             }
         }
     }
@@ -2630,6 +2847,7 @@ mod tests {
             &Some(tx),
             "team-test",
             &None,
+            crate::engine::catalog::ConflictPolicy::KeepBoth,
         )
         .await;
 
@@ -2678,6 +2896,7 @@ mod tests {
             &Some(tx),
             "team-catalog-test",
             &Some(Arc::clone(&catalog)),
+            crate::engine::catalog::ConflictPolicy::KeepBoth,
         )
         .await;
 
@@ -2713,12 +2932,16 @@ mod tests {
             &Some(tx),
             "team-test",
             &None,
+            crate::engine::catalog::ConflictPolicy::KeepBoth,
         )
         .await;
 
         let escaped_file = cwd.parent().unwrap().join("escape.txt");
         assert!(!escaped_file.exists());
         assert!(!agent.metadata.contains_key("saved_artifact"));
-        assert!(rx.try_recv().is_err());
+        let ev = rx
+            .try_recv()
+            .expect("TeamEvent::Error should be emitted on security rejection");
+        assert!(matches!(ev, TeamEvent::Error { .. }));
     }
 }

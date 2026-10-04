@@ -321,19 +321,28 @@ Each agent within a team can independently declare execution boundaries and arti
 - `max_turns`: Cap on the maximum query loop turns allocated to this specific sub-agent.
 - `output_file`: Relative destination file within the team's working directory (`cwd`) where the sub-agent's deliverable will be saved automatically upon successful completion.
 
-#### Automatic Artifact Persistence
+#### Automatic Artifact Persistence & Optimistic Concurrency
 
-Sub-agents in headless teams run with mutating tools restricted to ensure hermetic execution. To deliver tangible artifacts (e.g. audit reports, architecture summaries, HTML documents):
+Sub-agents in headless teams run with mutating tools restricted to ensure hermetic execution. To deliver tangible artifacts (e.g. audit reports, architecture summaries, HTML documents) safely under concurrency and crash scenarios:
 
 1. Agents define `"output_file": "docs/history/AUDIT_REPORT.html"` in the DAG JSON, or specify `-o / --output <path>` in the CLI.
-2. Upon successful completion, `TeamExecutor` extracts clean deliverable content:
+2. At agent task startup, `TeamExecutor` captures the deliverable's `base_version` from the event log for the stream `deliverable/<project_slug>/<pointer_rel_path>`.
+3. Upon successful completion, `TeamExecutor` extracts clean deliverable content:
    - Fenced language blocks (e.g., ` ```html ... ``` ` or ` ```markdown ... ``` `) matching the target extension are extracted and stripped of markdown fences.
    - HTML document blocks (`<!DOCTYPE html>` or `<html>...</html>`) are extracted cleanly.
    - Plain text / markdown outputs are written directly.
-3. Path traversal outside the team's `cwd` is strictly prohibited (e.g., `../../etc/passwd` is rejected).
-4. `NamingTemplateEngine` generates an immutable, collision-free versioned file (e.g. `artifacts/<proj>_<branch>_<sha>_<agent>.<ext>`) and atomically maintains the declared destination as a `.latest` pointer (relative symlink on Unix, atomic copy on Windows).
-5. The deliverable is automatically indexed in the central `CatalogStore` (persisted into SQLite WAL event store `.baoclaw/catalog-events.db` and exported to `.baoclaw/catalog.jsonl`) with deterministic URN and full Git provenance (`git_dirty`, commit, branch, agent ID, model).
-6. `TeamEvent::ArtifactSaved` is broadcast over IPC to notify live cockpits and clients.
+4. Path traversal outside the team's `cwd` is strictly prohibited (e.g., `../../etc/passwd` is rejected and emits a `TeamEvent::Error`).
+5. Deliverable persistence follows a strict 4-step atomic ordering:
+   - **Step 1 (Atomic versioned write)**: `fs_atomic::write_atomic` writes the content into an immutable versioned file (e.g. `artifacts/<proj>_<branch>_<sha>_<agent>.<ext>`) via temp file + atomic rename, eliminating partial-read windows (defect G6).
+   - **Step 2 (Conditional compare append)**: Calls `CatalogEventLog::append_if` with a `Compare` precondition asserting the stream is still at `base_version`.
+     - _Identical content_: If the content hash matches the latest recorded version, returns `DeliverableOutcome::Unchanged` without appending a redundant event.
+     - _Conflict resolution_: Evaluates `catalog.conflict_policy` (configured in `~/.baoclaw/config.json` or agent metadata):
+       - `keep_both` (default): Preserves the newly written versioned file on disk for manual inspection, does not advance the pointer, and emits `TeamEvent::ArtifactConflict`.
+       - `reject`: Removes the conflicting versioned file from disk and emits `TeamEvent::ArtifactConflict`.
+       - `supersede`: Unconditionally appends the new version and advances the pointer.
+   - **Step 3 (Atomic pointer swap)**: `fs_atomic::replace_symlink_atomic` creates a temporary symlink in the pointer's directory and atomically renames it over the target pointer (fallback to atomic copy on non-symlink environments). Readers never observe a missing pointer (defect G5).
+   - **Step 4 (Event emission & catalog indexing)**: Registers the deliverable in `CatalogStore` with deterministic URN and full Git provenance, and broadcasts `TeamEvent::ArtifactSaved` over IPC to notify live cockpits and clients.
+6. **Crash recovery & orphan GC**: `reconcile_pointers` runs automatically on daemon startup to repair pointers from committed SQLite events and garbage-collect uncommitted orphan files from crashes between step 1 and step 2.
 
 ### 5.2 Pre-Built Team Templates
 

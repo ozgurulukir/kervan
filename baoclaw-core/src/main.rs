@@ -1232,6 +1232,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|_| engine::catalog::CatalogStore::new_in_memory()),
     );
 
+    // Reconcile deliverable pointers and GC uncommitted orphans from previous runs/crashes
+    let cwd_path = std::path::Path::new(&opts.cwd_str);
+    let project_slug = engine::catalog::NamingTemplateEngine::detect_project_slug(cwd_path).await;
+    let _ = engine::catalog::reconcile_pointers_async(
+        cwd_path.to_path_buf(),
+        project_slug,
+        catalog_store.event_log().clone(),
+    )
+    .await;
+
     let headless_kit = engine::kit::HeadlessEngineKit {
         append_system_prompt: combined_append_prompt.clone(),
         fallback_models: baoclaw_config.fallback_models.clone(),
@@ -1250,6 +1260,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sessions_dir: None,
         project_registry: Some(Arc::clone(&project_registry)),
         catalog: Some(Arc::clone(&catalog_store)),
+        conflict_policy: baoclaw_config.catalog.conflict_policy,
     };
 
     // MCP eager boot connect. Each handshake RPC is bounded by

@@ -33,6 +33,33 @@ pub struct PreconditionFailed {
     pub actual: Option<i64>,
 }
 
+/// Precondition checking that a stream is at an expected version (or absent) before an append.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compare {
+    pub stream_id: String,
+    /// Expected stream version. `None` or `Some(0)` asserts that the stream has no events (is absent).
+    pub expected_version: Option<i64>,
+}
+
+impl Compare {
+    /// Asserts that the stream does not exist (has 0 events).
+    pub fn absent(stream_id: impl Into<String>) -> Self {
+        Self {
+            stream_id: stream_id.into(),
+            expected_version: None,
+        }
+    }
+
+    /// Asserts that the stream is at the exact version given.
+    /// If version <= 0, this is equivalent to absent.
+    pub fn at_version(stream_id: impl Into<String>, version: i64) -> Self {
+        Self {
+            stream_id: stream_id.into(),
+            expected_version: if version <= 0 { None } else { Some(version) },
+        }
+    }
+}
+
 /// An uncommitted event to be appended to a stream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UncommittedEvent {
@@ -189,6 +216,28 @@ impl UncommittedEvent {
             correlation_id,
         })
     }
+
+    pub fn deliverable_version_recorded(
+        urn: String,
+        versioned_path: String,
+        content_hash: String,
+        causation_id: Option<String>,
+        correlation_id: Option<String>,
+    ) -> Result<Self, CatalogError> {
+        let payload = serde_json::to_string(&DeliverableVersionRecordedPayload {
+            urn,
+            versioned_path,
+            content_hash,
+        })
+        .map_err(|e| CatalogError::Serialization(e.to_string()))?;
+        Ok(Self {
+            event_type: "DeliverableVersionRecorded".to_string(),
+            schema_ver: 1,
+            payload,
+            causation_id,
+            correlation_id,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -211,5 +260,31 @@ mod tests {
 
         let long_id = "a".repeat(513);
         assert!(validate_stream_id(&long_id).is_err());
+    }
+
+    #[test]
+    fn test_compare_constructors() {
+        let c1 = Compare::absent("deliverable/proj/test.txt");
+        assert_eq!(c1.expected_version, None);
+
+        let c2 = Compare::at_version("deliverable/proj/test.txt", 3);
+        assert_eq!(c2.expected_version, Some(3));
+
+        let c3 = Compare::at_version("deliverable/proj/test.txt", 0);
+        assert_eq!(c3.expected_version, None);
+    }
+
+    #[test]
+    fn test_deliverable_event_constructor() {
+        let ev = UncommittedEvent::deliverable_version_recorded(
+            "urn:baoclaw:artifact:p:1".to_string(),
+            "artifacts/v1.txt".to_string(),
+            "abc123hash".to_string(),
+            Some("team-1".to_string()),
+            Some("run-1".to_string()),
+        )
+        .unwrap();
+        assert_eq!(ev.event_type, "DeliverableVersionRecorded");
+        assert!(ev.payload.contains("abc123hash"));
     }
 }

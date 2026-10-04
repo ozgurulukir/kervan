@@ -5,6 +5,7 @@ pub mod config;
 pub mod discovery;
 pub mod doc_upload;
 pub mod engine;
+pub mod fs_atomic;
 pub mod infra;
 pub mod ipc;
 pub mod mcp;
