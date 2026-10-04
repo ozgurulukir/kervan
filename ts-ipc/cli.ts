@@ -4364,12 +4364,30 @@ async function main() {
         ".baoclaw",
         "telegram-gateway.log",
       );
-      const gatewayScript = path.join(
-        baoclawHome,
-        "baoclaw-telegram",
-        "src",
-        "gateway.ts",
-      );
+      let scriptDir = "";
+      try {
+        scriptDir = path.dirname(new URL(import.meta.url).pathname);
+      } catch {}
+
+      const gatewayCandidates = [
+        path.join(baoclawHome, "gateways", "telegram", "src", "gateway.ts"),
+        ...(scriptDir
+          ? [
+              path.resolve(
+                scriptDir,
+                "..",
+                "gateways",
+                "telegram",
+                "src",
+                "gateway.ts",
+              ),
+            ]
+          : []),
+        path.join(process.cwd(), "gateways", "telegram", "src", "gateway.ts"),
+        path.join(baoclawHome, "baoclaw-telegram", "src", "gateway.ts"),
+      ];
+      const gatewayScript =
+        gatewayCandidates.find((p) => fs.existsSync(p)) || gatewayCandidates[0];
 
       if (subCmd === "start") {
         // Check if already running
@@ -4391,32 +4409,45 @@ async function main() {
           }
         }
 
-        // Find tsx binary: hoisted workspace root first, then the legacy
-        // per-package layout from pre-workspaces installs.
-        const tsxHoisted = path.join(
-          baoclawHome,
-          "node_modules",
-          ".bin",
-          "tsx",
-        );
-        const tsxLegacy = path.join(
-          baoclawHome,
-          "baoclaw-telegram",
-          "node_modules",
-          ".bin",
-          "tsx",
-        );
-        const tsxPath = fs.existsSync(tsxHoisted)
-          ? tsxHoisted
-          : fs.existsSync(tsxLegacy)
-            ? tsxLegacy
-            : path.join(path.dirname(process.execPath), "tsx");
+        if (!fs.existsSync(gatewayScript)) {
+          console.error(
+            `\n${FG_RED}Cannot start Telegram gateway: script not found at ${gatewayScript}.${RESET}\n`,
+          );
+          rl.prompt();
+          return;
+        }
+
+        // Find tsx binary: hoisted workspace root first, then relative repo root, then legacy layout
+        const tsxCandidates = [
+          path.join(baoclawHome, "node_modules", ".bin", "tsx"),
+          ...(scriptDir
+            ? [path.resolve(scriptDir, "..", "node_modules", ".bin", "tsx")]
+            : []),
+          path.join(
+            baoclawHome,
+            "gateways",
+            "telegram",
+            "node_modules",
+            ".bin",
+            "tsx",
+          ),
+          path.join(
+            baoclawHome,
+            "baoclaw-telegram",
+            "node_modules",
+            ".bin",
+            "tsx",
+          ),
+        ];
+        const tsxPath =
+          tsxCandidates.find((p) => fs.existsSync(p)) ||
+          path.join(path.dirname(process.execPath), "tsx");
 
         // Spawn gateway as detached background process
         const logFd = fs.openSync(tgLogFile, "a");
         try {
           const child = spawn(process.execPath, [tsxPath, gatewayScript], {
-            cwd: process.cwd(),
+            cwd: baoclawHome,
             stdio: ["ignore", logFd, logFd],
             env: { ...process.env, BAOCLAW_TELEGRAM_CWD: process.cwd() },
             detached: true,
