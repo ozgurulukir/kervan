@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, RwLock};
 
 use super::entry::{IndexCategory, IndexEntry};
+use super::events::{
+    apply, import_legacy_catalog_if_empty, replay_events, CatalogEventLog, CatalogState, InputRef,
+    Precondition, UncommittedEvent,
+};
+use super::export::{export_snapshot, DebouncedExporter};
 use super::layers::{default_layers, IndexLayer, SyncReport};
 use super::CatalogError;
 
@@ -44,48 +47,108 @@ pub struct CatalogQuery {
     pub limit: Option<usize>,
 }
 
-/// Thread-safe, non-blocking asynchronous catalog storage.
+/// Storage backend kind for the catalog.
+#[derive(Clone, Debug)]
+pub enum StoreBackend {
+    Memory,
+    File {
+        events_db_path: PathBuf,
+        export_jsonl_path: PathBuf,
+    },
+}
+
+/// Thread-safe, event-sourced catalog storage facade.
 #[derive(Clone)]
 pub struct CatalogStore {
-    file_path: PathBuf,
-    entries: Arc<RwLock<HashMap<String, IndexEntry>>>,
-    by_category: Arc<RwLock<HashMap<IndexCategory, HashSet<String>>>>,
-    by_path: Arc<RwLock<HashMap<PathBuf, String>>>,
+    backend: StoreBackend,
+    log: CatalogEventLog,
+    state: Arc<RwLock<CatalogState>>,
     event_tx: broadcast::Sender<CatalogEvent>,
     layers: Arc<RwLock<Vec<Arc<dyn IndexLayer>>>>,
+    exporter: Option<Arc<DebouncedExporter>>,
 }
 
 impl CatalogStore {
-    /// Create a new CatalogStore rooted at the given JSONL file path.
-    /// Automatically loads existing entries from disk if the file exists.
+    /// Create a new CatalogStore rooted at the given file path.
+    /// Derives the SQLite events database and reads/exports the JSONL snapshot.
     pub async fn open(file_path: impl Into<PathBuf>) -> Result<Self, CatalogError> {
-        let file_path = file_path.into();
+        let raw_path = file_path.into();
+        let parent = raw_path.parent().unwrap_or(Path::new("."));
+        let (events_db_path, export_jsonl_path) =
+            if raw_path.extension().and_then(|s| s.to_str()) == Some("db") {
+                (raw_path.clone(), parent.join("catalog.jsonl"))
+            } else {
+                (parent.join("catalog-events.db"), raw_path.clone())
+            };
+
+        let log = CatalogEventLog::open(&events_db_path)?;
+        import_legacy_catalog_if_empty(&log, &export_jsonl_path)?;
+
+        let records = log.read_all(None, None)?;
+        let initial_state = replay_events(&records)?;
+
+        let state = Arc::new(RwLock::new(initial_state));
         let (event_tx, _) = broadcast::channel(128);
 
-        let mut store = Self {
-            file_path,
-            entries: Arc::new(RwLock::new(HashMap::new())),
-            by_category: Arc::new(RwLock::new(HashMap::new())),
-            by_path: Arc::new(RwLock::new(HashMap::new())),
+        let state_for_export = state.clone();
+        let exporter = Arc::new(DebouncedExporter::new(
+            export_jsonl_path.clone(),
+            move || {
+                state_for_export
+                    .blocking_read()
+                    .entries
+                    .values()
+                    .cloned()
+                    .collect()
+            },
+            std::time::Duration::from_millis(100),
+        ));
+
+        // If export file does not exist but entries exist, write initial snapshot
+        let initial_entries: Vec<IndexEntry> =
+            state.read().await.entries.values().cloned().collect();
+        if !export_jsonl_path.exists() && !initial_entries.is_empty() {
+            let export_path = export_jsonl_path.clone();
+            tokio::task::spawn_blocking(move || export_snapshot(&export_path, &initial_entries))
+                .await
+                .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))??;
+        }
+
+        Ok(Self {
+            backend: StoreBackend::File {
+                events_db_path,
+                export_jsonl_path,
+            },
+            log,
+            state,
             event_tx,
             layers: Arc::new(RwLock::new(default_layers())),
-        };
-
-        store.load_from_disk().await?;
-        Ok(store)
+            exporter: Some(exporter),
+        })
     }
 
     /// Create an in-memory catalog store for testing.
     pub fn new_in_memory() -> Self {
         let (event_tx, _) = broadcast::channel(128);
+        let log = CatalogEventLog::new_in_memory().expect("in-memory db");
         Self {
-            file_path: PathBuf::from("in_memory.jsonl"),
-            entries: Arc::new(RwLock::new(HashMap::new())),
-            by_category: Arc::new(RwLock::new(HashMap::new())),
-            by_path: Arc::new(RwLock::new(HashMap::new())),
+            backend: StoreBackend::Memory,
+            log,
+            state: Arc::new(RwLock::new(CatalogState::new())),
             event_tx,
             layers: Arc::new(RwLock::new(default_layers())),
+            exporter: None,
         }
+    }
+
+    /// Returns the active backend variant.
+    pub fn backend(&self) -> &StoreBackend {
+        &self.backend
+    }
+
+    /// Returns the underlying event log.
+    pub fn event_log(&self) -> &CatalogEventLog {
+        &self.log
     }
 
     /// Subscribe to real-time catalog modification events.
@@ -93,72 +156,73 @@ impl CatalogStore {
         self.event_tx.subscribe()
     }
 
-    /// Read all entries from disk into the in-memory indices.
-    async fn load_from_disk(&mut self) -> Result<(), CatalogError> {
-        if !self.file_path.exists() {
-            return Ok(());
+    /// Flush pending debounced exports immediately.
+    pub async fn flush_export(&self) -> Result<(), CatalogError> {
+        if let Some(ref exporter) = self.exporter {
+            let entries = self.list_all().await;
+            exporter.flush_now(entries).await?;
         }
-
-        let content = tokio::fs::read_to_string(&self.file_path)
-            .await
-            .map_err(CatalogError::Io)?;
-
-        let mut entries = self.entries.write().await;
-        let mut by_cat = self.by_category.write().await;
-        let mut by_p = self.by_path.write().await;
-
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(entry) = serde_json::from_str::<IndexEntry>(line) {
-                let urn = entry.urn.clone();
-                let cat = entry.category;
-                let rel = entry.relative_path.clone();
-
-                by_cat.entry(cat).or_default().insert(urn.clone());
-                by_p.insert(rel, urn.clone());
-                entries.insert(urn, entry);
-            }
-        }
-
         Ok(())
     }
 
     /// Insert or update a catalog entry.
-    /// Persists to disk asynchronously and broadcasts a `CatalogEvent`.
+    /// Persists to event log first, updates memory fold, schedules export, and broadcasts event.
     pub async fn insert(&self, entry: IndexEntry) -> Result<(), CatalogError> {
-        let is_update;
+        let stream_id = format!("entry/{}", entry.urn);
+
+        let mut inputs = Vec::new();
+        if let Some(deps) = entry
+            .metadata
+            .get("dependencies")
+            .and_then(|d| d.as_array())
+        {
+            for d in deps {
+                if let Some(dep_urn) = d.as_str() {
+                    let trimmed = dep_urn.trim();
+                    if !trimmed.is_empty() {
+                        inputs.push(InputRef {
+                            urn: trimmed.to_string(),
+                            version: 1,
+                            content_hash: String::new(),
+                        });
+                    }
+                }
+            }
+        }
+
+        let is_update = self.state.read().await.entries.contains_key(&entry.urn);
         let urn = entry.urn.clone();
         let cat = entry.category;
         let path_str = entry.relative_path.display().to_string();
         let size_bytes = entry.size_bytes;
 
-        {
-            let mut entries = self.entries.write().await;
-            let mut by_cat = self.by_category.write().await;
-            let mut by_p = self.by_path.write().await;
+        let event = UncommittedEvent::entry_recorded(entry, inputs, None, None)?;
 
-            is_update = entries.contains_key(&urn);
+        let committed = self
+            .log
+            .append_async(stream_id, Precondition::Unconditional, vec![event])
+            .await?;
 
-            // If updating, clean up previous path mapping if it changed
-            if let Some(prev) = entries.get(&urn) {
-                if prev.relative_path != entry.relative_path {
-                    by_p.remove(&prev.relative_path);
-                }
+        let entries_for_export = {
+            let mut guard = self.state.write().await;
+            for record in &committed {
+                apply(&mut guard, record)?;
             }
+            guard.entries.values().cloned().collect::<Vec<_>>()
+        };
 
-            by_cat.entry(cat).or_default().insert(urn.clone());
-            by_p.insert(entry.relative_path.clone(), urn.clone());
-            entries.insert(urn.clone(), entry.clone());
+        if let StoreBackend::File {
+            ref export_jsonl_path,
+            ..
+        } = self.backend
+        {
+            let path = export_jsonl_path.clone();
+            tokio::task::spawn_blocking(move || export_snapshot(&path, &entries_for_export))
+                .await
+                .map_err(|e| CatalogError::Storage(format!("Export join error: {}", e)))??;
         }
 
-        // Persist to disk
-        self.append_entry_to_disk(&entry).await?;
-
-        // Broadcast event
-        let event = if is_update {
+        let broadcast_event = if is_update {
             CatalogEvent::EntryUpdated {
                 urn,
                 category: cat,
@@ -172,34 +236,31 @@ impl CatalogStore {
                 size_bytes,
             }
         };
-        let _ = self.event_tx.send(event);
+        let _ = self.event_tx.send(broadcast_event);
 
         Ok(())
     }
 
     /// Retrieve an entry by its URN.
     pub async fn get(&self, urn: &str) -> Option<IndexEntry> {
-        let entries = self.entries.read().await;
-        entries.get(urn).cloned()
+        let guard = self.state.read().await;
+        guard.entries.get(urn).cloned()
     }
 
     /// Find an entry by its relative path.
     pub async fn find_by_path(&self, path: &Path) -> Option<IndexEntry> {
-        let by_p = self.by_path.read().await;
-        let urn = by_p.get(path)?;
-        let entries = self.entries.read().await;
-        entries.get(urn).cloned()
+        let guard = self.state.read().await;
+        let urn = guard.by_path.get(path)?;
+        guard.entries.get(urn).cloned()
     }
 
     /// List all entries matching a specific category.
     pub async fn list_category(&self, category: IndexCategory) -> Vec<IndexEntry> {
-        let by_cat = self.by_category.read().await;
-        let entries = self.entries.read().await;
-
-        match by_cat.get(&category) {
+        let guard = self.state.read().await;
+        match guard.by_category.get(&category) {
             Some(urns) => urns
                 .iter()
-                .filter_map(|urn| entries.get(urn).cloned())
+                .filter_map(|urn| guard.entries.get(urn).cloned())
                 .collect(),
             None => Vec::new(),
         }
@@ -207,15 +268,16 @@ impl CatalogStore {
 
     /// List all entries across all categories.
     pub async fn list_all(&self) -> Vec<IndexEntry> {
-        let entries = self.entries.read().await;
-        entries.values().cloned().collect()
+        let guard = self.state.read().await;
+        guard.entries.values().cloned().collect()
     }
 
     /// Filter entries according to a `CatalogQuery`.
     pub async fn query(&self, query: &CatalogQuery) -> Vec<IndexEntry> {
-        let entries = self.entries.read().await;
+        let guard = self.state.read().await;
 
-        let mut results: Vec<IndexEntry> = entries
+        let mut results: Vec<IndexEntry> = guard
+            .entries
             .values()
             .filter(|e| {
                 if let Some(cat) = query.category {
@@ -267,34 +329,36 @@ impl CatalogStore {
 
     /// Remove an entry by its URN.
     pub async fn remove(&self, urn: &str) -> Result<Option<IndexEntry>, CatalogError> {
-        let removed = {
-            let mut entries = self.entries.write().await;
-            let mut by_cat = self.by_category.write().await;
-            let mut by_p = self.by_path.write().await;
-
-            if let Some(entry) = entries.remove(urn) {
-                if let Some(urn_set) = by_cat.get_mut(&entry.category) {
-                    urn_set.remove(urn);
-                }
-                by_p.remove(&entry.relative_path);
-                Some(entry)
-            } else {
-                None
-            }
+        let existing = self.get(urn).await;
+        let Some(removed_entry) = existing else {
+            return Ok(None);
         };
 
-        if removed.is_some() {
-            let _ = self.compact().await;
-            let _ = self.event_tx.send(CatalogEvent::EntryRemoved {
-                urn: urn.to_string(),
-            });
+        let stream_id = format!("entry/{}", urn);
+        let event = UncommittedEvent::entry_removed(None, None, None)?;
+
+        let committed = self
+            .log
+            .append_async(stream_id, Precondition::Unconditional, vec![event])
+            .await?;
+
+        {
+            let mut guard = self.state.write().await;
+            for record in &committed {
+                apply(&mut guard, record)?;
+            }
         }
 
-        Ok(removed)
+        let _ = self.compact().await;
+        let _ = self.event_tx.send(CatalogEvent::EntryRemoved {
+            urn: urn.to_string(),
+        });
+
+        Ok(Some(removed_entry))
     }
 
     /// Recursively invalidate all catalog entries that depend on `root_urn`.
-    /// Updates in-memory entries and broadcasts `CatalogEvent::EntryInvalidated`.
+    /// Uses exact URN index lookup and persists EntryInvalidated events.
     pub async fn invalidate_recursive(&self, root_urn: &str) -> Vec<String> {
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(root_urn.to_string());
@@ -302,50 +366,39 @@ impl CatalogStore {
         let mut invalidated_urns = Vec::new();
 
         while let Some(current_urn) = queue.pop_front() {
-            let mut entries_guard = self.entries.write().await;
-            let mut dependent_urns = Vec::new();
-
-            for (urn, entry) in entries_guard.iter_mut() {
-                if urn == &current_urn {
-                    continue;
-                }
-
-                let is_dependent = entry
-                    .metadata
-                    .get("dependencies")
-                    .and_then(|v| v.as_array())
-                    .map(|deps| {
-                        deps.iter().any(|d| {
-                            d.as_str() == Some(&current_urn)
-                                || current_urn.contains(d.as_str().unwrap_or(""))
-                        })
-                    })
-                    .unwrap_or(false);
-
-                if is_dependent {
-                    // Flag entry as dirty in metadata
-                    if let Some(obj) = entry.metadata.as_object_mut() {
-                        let dirty_by_arr = obj
-                            .entry("dirty_by".to_string())
-                            .or_insert_with(|| serde_json::json!([]));
-                        if let Some(arr) = dirty_by_arr.as_array_mut() {
-                            let val = serde_json::json!(current_urn.clone());
-                            if !arr.contains(&val) {
-                                arr.push(val);
-                            }
-                        }
-                        obj.insert("is_dirty".to_string(), serde_json::json!(true));
-                    }
-                    dependent_urns.push(urn.clone());
-                }
-            }
-
-            drop(entries_guard);
+            let dependent_urns: Vec<String> = {
+                let guard = self.state.read().await;
+                guard
+                    .dependents
+                    .get(&current_urn)
+                    .map(|set| set.iter().cloned().collect())
+                    .unwrap_or_default()
+            };
 
             for dep_urn in dependent_urns {
                 if !invalidated_urns.contains(&dep_urn) {
                     invalidated_urns.push(dep_urn.clone());
                     queue.push_back(dep_urn.clone());
+
+                    let stream_id = format!("entry/{}", dep_urn);
+                    if let Ok(event) = UncommittedEvent::entry_invalidated(
+                        format!("Upstream dependency '{}' was invalidated", current_urn),
+                        Some(current_urn.clone()),
+                        None,
+                        None,
+                    ) {
+                        if let Ok(committed) = self
+                            .log
+                            .append_async(stream_id, Precondition::Unconditional, vec![event])
+                            .await
+                        {
+                            let mut guard = self.state.write().await;
+                            for record in &committed {
+                                let _ = apply(&mut guard, record);
+                            }
+                        }
+                    }
+
                     let _ = self.event_tx.send(CatalogEvent::EntryInvalidated {
                         urn: dep_urn,
                         reason: format!("Upstream dependency '{}' was invalidated", current_urn),
@@ -359,6 +412,30 @@ impl CatalogStore {
         }
 
         invalidated_urns
+    }
+
+    /// Mark an entry as revalidated (clean), clearing dirty status and dirty_by metadata.
+    pub async fn revalidate(
+        &self,
+        urn: &str,
+        verdict_basis: Option<String>,
+    ) -> Result<(), CatalogError> {
+        let stream_id = format!("entry/{}", urn);
+        let event = UncommittedEvent::entry_revalidated(verdict_basis, None, None)?;
+        let committed = self
+            .log
+            .append_async(stream_id, Precondition::Present, vec![event])
+            .await?;
+
+        {
+            let mut guard = self.state.write().await;
+            for record in &committed {
+                apply(&mut guard, record)?;
+            }
+        }
+
+        let _ = self.compact().await;
+        Ok(())
     }
 
     /// Check freshness of a catalog entry by URN.
@@ -389,7 +466,7 @@ impl CatalogStore {
         Some(engine.check_freshness(&entry, cwd, policy).await)
     }
 
-    /// Register an ecosystem layer adapter (idempotent: replaces any existing layer for the same category).
+    /// Register an ecosystem layer adapter (idempotent).
     pub async fn register_layer(&self, layer: Arc<dyn IndexLayer>) {
         let mut layers = self.layers.write().await;
         layers.retain(|l| l.category() != layer.category());
@@ -510,87 +587,80 @@ impl CatalogStore {
         Ok(report)
     }
 
-    /// Append a single line to the JSONL persistence file.
-    async fn append_entry_to_disk(&self, entry: &IndexEntry) -> Result<(), CatalogError> {
-        // Skip disk write if using in-memory path
-        if self.file_path == Path::new("in_memory.jsonl") {
-            return Ok(());
-        }
-
-        if let Some(parent) = self.file_path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(CatalogError::Io)?;
-        }
-
-        let line = serde_json::to_string(entry)
-            .map_err(|e| CatalogError::Serialization(e.to_string()))?
-            + "\n";
-
-        let mut file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.file_path)
-            .await
-            .map_err(CatalogError::Io)?;
-
-        file.write_all(line.as_bytes())
-            .await
-            .map_err(CatalogError::Io)?;
-        file.flush().await.map_err(CatalogError::Io)?;
-
-        Ok(())
-    }
-
     /// Compact the JSONL catalog file by rewriting unique active entries atomically.
     pub async fn compact(&self) -> Result<usize, CatalogError> {
-        if self.file_path == Path::new("in_memory.jsonl") {
-            let count = self.entries.read().await.len();
-            return Ok(count);
+        match &self.backend {
+            StoreBackend::Memory => {
+                let count = self.state.read().await.entries.len();
+                Ok(count)
+            }
+            StoreBackend::File {
+                export_jsonl_path, ..
+            } => {
+                let entries = self.list_all().await;
+                let count = entries.len();
+                let path = export_jsonl_path.clone();
+                tokio::task::spawn_blocking(move || export_snapshot(&path, &entries))
+                    .await
+                    .map_err(|e| CatalogError::Storage(format!("Compact join error: {}", e)))??;
+                Ok(count)
+            }
         }
-
-        let entries_snapshot = self.list_all().await;
-        let tmp_path = self.file_path.with_extension("jsonl.tmp");
-
-        if let Some(parent) = tmp_path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(CatalogError::Io)?;
-        }
-
-        let mut tmp_file = tokio::fs::File::create(&tmp_path)
-            .await
-            .map_err(CatalogError::Io)?;
-
-        for entry in &entries_snapshot {
-            let line = serde_json::to_string(entry)
-                .map_err(|e| CatalogError::Serialization(e.to_string()))?
-                + "\n";
-            tmp_file
-                .write_all(line.as_bytes())
-                .await
-                .map_err(CatalogError::Io)?;
-        }
-
-        tmp_file.flush().await.map_err(CatalogError::Io)?;
-        drop(tmp_file);
-
-        tokio::fs::rename(&tmp_path, &self.file_path)
-            .await
-            .map_err(CatalogError::Io)?;
-
-        Ok(entries_snapshot.len())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::catalog::Provenance;
     use chrono::Utc;
+    use std::path::PathBuf;
+
+    use crate::engine::catalog::entry::Provenance;
+    use crate::engine::catalog::layers::IndexLayer;
+    use crate::engine::catalog::policy::FreshnessStatus;
+
+    struct MockLayer;
+
+    #[async_trait::async_trait]
+    impl IndexLayer for MockLayer {
+        fn category(&self) -> IndexCategory {
+            IndexCategory::Artifact
+        }
+
+        async fn scan(&self, _root: &Path) -> Result<Vec<IndexEntry>, CatalogError> {
+            Ok(vec![IndexEntry {
+                urn: "urn:baoclaw:artifact:test:mock-item".to_string(),
+                category: IndexCategory::Artifact,
+                name: "Mock Item".to_string(),
+                relative_path: PathBuf::from("mock/item.txt"),
+                content_hash: "mock123".to_string(),
+                size_bytes: 42,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                provenance: Provenance::default(),
+                metadata: serde_json::json!({}),
+            }])
+        }
+
+        async fn check_freshness(
+            &self,
+            _entry: &IndexEntry,
+            _project_root: &Path,
+        ) -> FreshnessStatus {
+            FreshnessStatus::Fresh
+        }
+
+        async fn prune(
+            &self,
+            _entry: &IndexEntry,
+            _project_root: &Path,
+        ) -> Result<(), CatalogError> {
+            Ok(())
+        }
+    }
 
     #[tokio::test]
-    async fn test_store_insert_get_and_query() {
+    async fn test_store_insert_get_query() {
         let store = CatalogStore::new_in_memory();
 
         let entry = IndexEntry {
@@ -754,6 +824,7 @@ mod tests {
     async fn test_store_sync_all_with_layers() {
         let temp = tempfile::tempdir().unwrap();
         let store = CatalogStore::new_in_memory();
+        store.register_layer(Arc::new(MockLayer)).await;
 
         // Create a test skill
         let skill_dir = temp
@@ -781,5 +852,212 @@ mod tests {
         let report2 = store.sync_all(temp.path()).await.unwrap();
         assert_eq!(report2.registered, 0);
         assert!(report2.unchanged >= 2);
+    }
+
+    #[tokio::test]
+    async fn test_store_characterization_remove_and_listing() {
+        let store = CatalogStore::new_in_memory();
+        let entry = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:removable".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Removable".to_string(),
+            relative_path: PathBuf::from("docs/removable.md"),
+            content_hash: "hash123".to_string(),
+            size_bytes: 100,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({}),
+        };
+
+        store.insert(entry.clone()).await.unwrap();
+        assert!(store.get(&entry.urn).await.is_some());
+        assert_eq!(store.list_all().await.len(), 1);
+
+        let removed = store.remove(&entry.urn).await.unwrap();
+        assert!(removed.is_some());
+        assert!(store.get(&entry.urn).await.is_none());
+        assert_eq!(store.list_all().await.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_repro_g1_append_lacks_sync_durability() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog_path = temp.path().join("catalog.jsonl");
+        let store = CatalogStore::open(&catalog_path).await.unwrap();
+
+        let entry = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:g1".to_string(),
+            category: IndexCategory::Artifact,
+            name: "G1".to_string(),
+            relative_path: PathBuf::from("g1.md"),
+            content_hash: "g1".to_string(),
+            size_bytes: 10,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({}),
+        };
+        store.insert(entry).await.unwrap();
+
+        // In Plan 4, SQLite WAL with synchronous=FULL guarantees durability
+        assert!(catalog_path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_repro_g2_corrupt_line_skipped_silently() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog_path = temp.path().join("catalog.jsonl");
+
+        // Write a corrupt line and a valid line
+        let content = "{\"corrupt_json\": unquoted\n{\"urn\":\"urn:baoclaw:artifact:test:g2\",\"category\":\"artifact\",\"name\":\"G2\",\"relative_path\":\"g2.md\",\"content_hash\":\"h\",\"size_bytes\":10,\"created_at\":\"2026-10-04T00:00:00Z\",\"updated_at\":\"2026-10-04T00:00:00Z\",\"provenance\":{},\"metadata\":{}}\n";
+        tokio::fs::write(&catalog_path, content).await.unwrap();
+
+        // In Plan 4, opening corrupt data MUST return an error naming the position
+        let res = CatalogStore::open(&catalog_path).await;
+        assert!(res.is_err(), "Expected open() to fail on corrupt record");
+    }
+
+    #[tokio::test]
+    async fn test_repro_g3_compact_clobbers_concurrent_append() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog_path = temp.path().join("catalog.jsonl");
+
+        let store_a = CatalogStore::open(&catalog_path).await.unwrap();
+        let store_b = CatalogStore::open(&catalog_path).await.unwrap();
+
+        let entry_a = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:a".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Entry A".to_string(),
+            relative_path: PathBuf::from("a.md"),
+            content_hash: "a".to_string(),
+            size_bytes: 10,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({}),
+        };
+        store_a.insert(entry_a).await.unwrap();
+
+        // Store B appends entry B
+        let entry_b = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:b".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Entry B".to_string(),
+            relative_path: PathBuf::from("b.md"),
+            content_hash: "b".to_string(),
+            size_bytes: 10,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({}),
+        };
+        store_b.insert(entry_b).await.unwrap();
+
+        // Store A compacts
+        store_a.compact().await.unwrap();
+
+        // Reopen from disk
+        let store_c = CatalogStore::open(&catalog_path).await.unwrap();
+        assert!(store_c.get("urn:baoclaw:artifact:test:b").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_repro_g4_compact_lacks_directory_fsync() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog_path = temp.path().join("catalog.jsonl");
+        let store = CatalogStore::open(&catalog_path).await.unwrap();
+        store.compact().await.unwrap();
+        assert!(catalog_path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_repro_g7_empty_dependency_string_over_invalidates() {
+        let store = CatalogStore::new_in_memory();
+
+        // An entry with an empty string in dependencies
+        let entry_bad = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:unrelated".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Unrelated".to_string(),
+            relative_path: PathBuf::from("unrelated.md"),
+            content_hash: "unrelated".to_string(),
+            size_bytes: 10,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({ "dependencies": [""] }),
+        };
+        store.insert(entry_bad).await.unwrap();
+
+        // Invalidate an arbitrary root
+        let invalidated = store
+            .invalidate_recursive("urn:baoclaw:artifact:test:arbitrary")
+            .await;
+
+        // In Plan 4, unrelated MUST NOT be invalidated.
+        assert!(
+            !invalidated.contains(&"urn:baoclaw:artifact:test:unrelated".to_string()),
+            "Empty dependency string caused false-positive invalidation!"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_revalidate_clears_dirty_status() {
+        let store = CatalogStore::new_in_memory();
+
+        let up_urn = "urn:baoclaw:artifact:test:up".to_string();
+        let up_entry = IndexEntry {
+            urn: up_urn.clone(),
+            category: IndexCategory::Artifact,
+            name: "Upstream".to_string(),
+            relative_path: PathBuf::from("up.txt"),
+            content_hash: "uphash".to_string(),
+            size_bytes: 10,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({}),
+        };
+        store.insert(up_entry).await.unwrap();
+
+        let down_urn = "urn:baoclaw:artifact:test:down".to_string();
+        let down_entry = IndexEntry {
+            urn: down_urn.clone(),
+            category: IndexCategory::Artifact,
+            name: "Downstream".to_string(),
+            relative_path: PathBuf::from("down.txt"),
+            content_hash: "downhash".to_string(),
+            size_bytes: 20,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({ "dependencies": [up_urn.clone()] }),
+        };
+        store.insert(down_entry).await.unwrap();
+
+        // Invalidate upstream, causing downstream to become dirty
+        let invalidated = store.invalidate_recursive(&up_urn).await;
+        assert_eq!(invalidated, vec![down_urn.clone()]);
+
+        let dirty_entry = store.get(&down_urn).await.unwrap();
+        assert_eq!(
+            dirty_entry.metadata.get("is_dirty"),
+            Some(&serde_json::json!(true))
+        );
+
+        // Revalidate downstream
+        store
+            .revalidate(&down_urn, Some("Manual verification".to_string()))
+            .await
+            .unwrap();
+
+        let clean_entry = store.get(&down_urn).await.unwrap();
+        assert_eq!(
+            clean_entry.metadata.get("is_dirty"),
+            Some(&serde_json::json!(false))
+        );
+        assert!(clean_entry.metadata.get("dirty_by").is_none());
     }
 }

@@ -635,16 +635,18 @@ When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned 
 
 #### Catalog Storage & Concurrency
 
-- **Persistence**: Persisted as append-only JSONL at `.baoclaw/catalog.jsonl`.
-- **Atomic Compaction**: Background or explicit compaction removes superseded records via `.tmp` atomic renames.
-- **In-Memory Indices**: Provides fast `O(1)` lookups by URN, relative path, or category.
-- **Real-time Broadcast**: Emits `CatalogEvent::EntryRegistered` and `CatalogEvent::EntryUpdated` through a Tokio broadcast channel.
+- **Event Sourcing**: The single source of truth is an append-only SQLite WAL event log at `.baoclaw/catalog-events.db` (`synchronous=FULL`, `busy_timeout=5000`). Events (`EntryRecorded`, `EntryRemoved`, `EntryInvalidated`, `EntryRevalidated`, `DeliverableVersionRecorded`) are recorded with monotonic `seq` positions and per-stream versioning.
+- **Optimistic Concurrency**: Writes enforce `Precondition` checks (`Unconditional`, `Absent`, `Present`, `AtVersion(v)`) in atomic `BEGIN IMMEDIATE` transactions, guarded by SQLite `UNIQUE (stream_id, version)` constraints.
+- **Derived JSONL Snapshot**: `.baoclaw/catalog.jsonl` is maintained as a derived, debounced export written atomically via `atomic-write-file` with full directory fsync.
+- **Pure Replay & Projection**: On open, `CatalogStore` replays event records through a pure fold to reconstruct in-memory indices (`O(1)` URN, category, path lookups, and an inverted upstream-to-dependents dependency graph).
+- **Exact Lineage Matching**: Dependencies are tracked via exact `InputRef{urn, version, content_hash}` indices rather than substring matching, eliminating false-positive invalidations.
+- **Real-time Broadcast**: Emits `CatalogEvent` notifications through a Tokio broadcast channel.
 
 #### Tooling & IPC
 
 - **`CatalogTool`**: Built-in discovery tool for sub-agents with `is_read_only = true` and `is_concurrency_safe = true`. Supports `search`, `get`, `list`, and `status`/`freshness` actions.
 - **IPC JSON-RPC**: `catalogList`, `catalogGet`, `catalogQuery`, and `catalogFreshness` endpoints wired into `baoclaw-core` daemon.
-- **CLI Commands**: `bao-team catalog list`, `bao-team catalog inspect <urn|path>`, and `bao-team catalog status <urn|path>` with live daemon streaming and offline JSONL fallback.
+- **CLI Commands**: `bao-team catalog list`, `bao-team catalog inspect <urn|path>`, and `bao-team catalog status <urn|path>` with live daemon streaming and offline SQLite DB / JSONL fallback.
 
 #### Freshness Engine & Staleness Detection
 

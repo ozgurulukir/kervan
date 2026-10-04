@@ -1,4 +1,6 @@
 pub mod entry;
+pub mod events;
+pub mod export;
 pub mod freshness;
 pub mod layers;
 pub mod naming;
@@ -6,6 +8,7 @@ pub mod policy;
 pub mod store;
 
 pub use entry::{IndexCategory, IndexEntry, Provenance};
+pub use events::{CatalogEventLog, CatalogEventRecord, InputRef, Precondition, PreconditionFailed};
 pub use freshness::FreshnessEngine;
 pub use layers::{default_layers, IndexLayer, LayerRegistry, SyncReport};
 pub use naming::{ArtifactRetention, NamingTemplateEngine};
@@ -29,6 +32,9 @@ pub enum CatalogError {
 
     #[error("Storage error: {0}")]
     Storage(String),
+
+    #[error(transparent)]
+    PreconditionFailed(#[from] events::PreconditionFailed),
 
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),

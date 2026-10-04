@@ -332,7 +332,7 @@ Sub-agents in headless teams run with mutating tools restricted to ensure hermet
    - Plain text / markdown outputs are written directly.
 3. Path traversal outside the team's `cwd` is strictly prohibited (e.g., `../../etc/passwd` is rejected).
 4. `NamingTemplateEngine` generates an immutable, collision-free versioned file (e.g. `artifacts/<proj>_<branch>_<sha>_<agent>.<ext>`) and atomically maintains the declared destination as a `.latest` pointer (relative symlink on Unix, atomic copy on Windows).
-5. The deliverable is automatically indexed in the central `CatalogStore` (`.baoclaw/catalog.jsonl`) with deterministic URN and full Git provenance (`git_dirty`, commit, branch, agent ID, model).
+5. The deliverable is automatically indexed in the central `CatalogStore` (persisted into SQLite WAL event store `.baoclaw/catalog-events.db` and exported to `.baoclaw/catalog.jsonl`) with deterministic URN and full Git provenance (`git_dirty`, commit, branch, agent ID, model).
 6. `TeamEvent::ArtifactSaved` is broadcast over IPC to notify live cockpits and clients.
 
 ### 5.2 Pre-Built Team Templates
