@@ -1231,6 +1231,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .unwrap_or_else(|_| engine::catalog::CatalogStore::new_in_memory()),
     );
+    let _catalog_poller =
+        catalog_store.spawn_data_version_poller(std::time::Duration::from_millis(250), None);
 
     // Reconcile deliverable pointers and GC uncommitted orphans from previous runs/crashes
     let cwd_path = std::path::Path::new(&opts.cwd_str);

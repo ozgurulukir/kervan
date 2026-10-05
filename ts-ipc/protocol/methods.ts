@@ -4,11 +4,15 @@
  */
 
 import type {
+  CatalogCheckpointParams,
+  CatalogCheckpointResult,
   CatalogEntry,
   CatalogFreshnessParams,
   CatalogGetParams,
   CatalogListParams,
   CatalogQueryParams,
+  CatalogWatchParams,
+  CatalogWatchResult,
   CompactResult,
   CronAddParams,
   CronParams,
@@ -236,6 +240,11 @@ export interface IpcMethodMap {
   catalogGet: { params: CatalogGetParams; result: CatalogEntry };
   catalogQuery: { params: CatalogQueryParams; result: CatalogEntry[] };
   catalogFreshness: { params: CatalogFreshnessParams; result: FreshnessReport };
+  catalogWatch: { params: CatalogWatchParams; result: CatalogWatchResult };
+  catalogCheckpoint: {
+    params: CatalogCheckpointParams;
+    result: CatalogCheckpointResult;
+  };
 }
 
 export type IpcMethodName = keyof IpcMethodMap;

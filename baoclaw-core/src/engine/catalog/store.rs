@@ -156,6 +156,41 @@ impl CatalogStore {
         self.event_tx.subscribe()
     }
 
+    /// Open a resumable, gap-free watch cursor on catalog events.
+    pub fn watch(
+        &self,
+        from_seq: Option<i64>,
+        filter: crate::engine::catalog::events::WatchFilter,
+    ) -> Result<crate::engine::catalog::events::EventWatcher, CatalogError> {
+        self.log.watch(from_seq, filter)
+    }
+
+    /// Query consumer checkpoint sequence number.
+    pub fn get_checkpoint(&self, consumer: &str) -> Result<Option<i64>, CatalogError> {
+        self.log.get_checkpoint(consumer)
+    }
+
+    /// Persist consumer checkpoint sequence number.
+    pub fn set_checkpoint(&self, consumer: &str, seq: i64) -> Result<(), CatalogError> {
+        self.log.set_checkpoint(consumer, seq)
+    }
+
+    /// Spawn a background task to poll `PRAGMA data_version` and wake local watchers on external writes.
+    pub fn spawn_data_version_poller(
+        &self,
+        interval: std::time::Duration,
+        stop_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> tokio::task::JoinHandle<()> {
+        let rx = match stop_rx {
+            Some(r) => r,
+            None => {
+                let (_tx, r) = tokio::sync::watch::channel(false);
+                r
+            }
+        };
+        crate::engine::catalog::events::spawn_data_version_poller(self.log.clone(), interval, rx)
+    }
+
     /// Flush pending debounced exports immediately.
     pub async fn flush_export(&self) -> Result<(), CatalogError> {
         if let Some(ref exporter) = self.exporter {

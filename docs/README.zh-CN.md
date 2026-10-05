@@ -72,6 +72,8 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 乐观并发与原子交付物 — 基于 `append_if` 与 `Compare` 前置条件控制交付物流（`deliverable/<project>/<pointer>`），严格执行 4 步原子顺序（原子写入、条件追加、符号链接原子替换、冲突策略处理），彻底消除丢失更新与中间态空指针。
 - 冲突策略与崩溃恢复 — 支持 `keep_both`（默认保留双方产物）、`reject` 与 `supersede` 冲突策略；守护进程启动时自动执行 `reconcile_pointers` 修复指针并清理未提交孤儿文件。
 - 级联依赖与精准失效 — 通过 `InputRef` 索引实现下游依赖的精准级联失效，杜绝字符串模糊匹配导致的误失效。
+- 可恢复事件监听与游标（Resumable Watch）— 提供无间隙、保序的事件流游标（`EventWatcher`），连接时先缓冲实时广播并回放历史日志，频道滞后（`Lagged`）自动回退至 SQLite 范围读取；结合 `PRAGMA data_version` 轮询实现跨进程实时通知，并通过 `consumer_checkpoints` 持久化表保障重启后无损续订。
+- 完整 IPC 与 CLI 支持 — 提供 `catalogWatch` 与 `catalogCheckpoint` IPC 接口、Gateway SDK `CatalogWatch` 游标助手，以及 `bao-team catalog tail [--from N] [--follow] [--limit L]` 命令行参考消费者。
 
 ### 🛠️ 内置工具
 

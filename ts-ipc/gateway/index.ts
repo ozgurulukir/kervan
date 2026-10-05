@@ -7,3 +7,4 @@ export * from "./formatters/index.js";
 export * from "./permissionBridge.js";
 export * from "./commandBridge.js";
 export * from "./sessionManager.js";
+export * from "./catalogWatch.js";

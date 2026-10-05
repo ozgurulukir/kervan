@@ -679,6 +679,26 @@ pub(super) async fn handle_shared_client(
                             )
                             .await;
                         }
+                        ClientMethod::CatalogWatch {
+                            from_seq,
+                            stream_prefix,
+                            event_types,
+                            filter,
+                        } => {
+                            scm_catalog_watch(
+                                &shared,
+                                &writer,
+                                id,
+                                from_seq,
+                                stream_prefix,
+                                event_types,
+                                filter,
+                            )
+                            .await;
+                        }
+                        ClientMethod::CatalogCheckpoint { consumer, seq } => {
+                            scm_catalog_checkpoint(&shared, &writer, id, consumer, seq).await;
+                        }
                     }
                 }
                 Err(e) => {

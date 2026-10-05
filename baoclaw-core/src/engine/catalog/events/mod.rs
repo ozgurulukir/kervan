@@ -1,11 +1,13 @@
 pub mod fold;
 pub mod import;
 pub mod schema;
+pub mod subscribe;
 pub mod types;
 
 pub use fold::*;
 pub use import::*;
 pub use schema::*;
+pub use subscribe::*;
 pub use types::*;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -39,6 +41,7 @@ fn map_sqlite_err(e: rusqlite::Error) -> CatalogError {
 pub struct CatalogEventLog {
     conn: Arc<Mutex<Connection>>,
     db_path: Option<PathBuf>,
+    notifier: tokio::sync::broadcast::Sender<Arc<CatalogEventRecord>>,
 }
 
 impl CatalogEventLog {
@@ -53,10 +56,12 @@ impl CatalogEventLog {
 
         let conn = Connection::open(path).map_err(map_sqlite_err)?;
         initialize_database(&conn)?;
+        let (notifier, _) = tokio::sync::broadcast::channel(1024);
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             db_path: Some(path.to_path_buf()),
+            notifier,
         })
     }
 
@@ -64,10 +69,12 @@ impl CatalogEventLog {
     pub fn new_in_memory() -> Result<Self, CatalogError> {
         let conn = Connection::open_in_memory().map_err(map_sqlite_err)?;
         initialize_database(&conn)?;
+        let (notifier, _) = tokio::sync::broadcast::channel(1024);
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             db_path: None,
+            notifier,
         })
     }
 
@@ -181,6 +188,9 @@ impl CatalogEventLog {
         }
 
         tx.commit().map_err(map_sqlite_err)?;
+        for rec in &committed {
+            let _ = self.notifier.send(Arc::new(rec.clone()));
+        }
         Ok(committed)
     }
 
@@ -316,6 +326,9 @@ impl CatalogEventLog {
         }
 
         tx.commit().map_err(map_sqlite_err)?;
+        for rec in &committed {
+            let _ = self.notifier.send(Arc::new(rec.clone()));
+        }
         Ok(committed)
     }
 
@@ -416,6 +429,162 @@ impl CatalogEventLog {
         Ok(seq)
     }
 
+    /// Subscribe to live committed events.
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<Arc<CatalogEventRecord>> {
+        self.notifier.subscribe()
+    }
+
+    /// Broadcast an event notification to all active subscribers.
+    pub fn notify_event(&self, record: Arc<CatalogEventRecord>) {
+        let _ = self.notifier.send(record);
+    }
+
+    /// Open a resumable watch cursor on this event log.
+    pub fn watch(
+        &self,
+        from_seq: Option<i64>,
+        filter: WatchFilter,
+    ) -> Result<EventWatcher, CatalogError> {
+        EventWatcher::new(self.clone(), from_seq, filter)
+    }
+
+    /// Read global events ordered by monotonic seq, matching optional filter criteria.
+    pub fn read_all_filtered(
+        &self,
+        from_exclusive: Option<i64>,
+        limit: Option<usize>,
+        filter: &WatchFilter,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let from_seq = from_exclusive.unwrap_or(0);
+        let limit_val = limit.map(|l| l as i64).unwrap_or(-1);
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let has_prefix = filter
+            .stream_prefix
+            .as_ref()
+            .map(|p| !p.is_empty())
+            .unwrap_or(false);
+        let has_types = filter
+            .event_types
+            .as_ref()
+            .map(|t| !t.is_empty())
+            .unwrap_or(false);
+        if !has_prefix && !has_types {
+            drop(conn);
+            return self.read_all(from_exclusive, limit);
+        }
+
+        let mut query = "SELECT seq, stream_id, version, event_type, schema_ver, payload, causation_id, correlation_id, recorded_at
+                         FROM events WHERE seq > ?".to_string();
+        let mut params_vec: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Integer(from_seq)];
+
+        if let Some(ref prefix) = filter.stream_prefix {
+            if !prefix.is_empty() {
+                let pfx_len = prefix.chars().count() as i64;
+                query.push_str(" AND substr(stream_id, 1, ?) = ?");
+                params_vec.push(rusqlite::types::Value::Integer(pfx_len));
+                params_vec.push(rusqlite::types::Value::Text(prefix.clone()));
+            }
+        }
+
+        if let Some(ref types) = filter.event_types {
+            if !types.is_empty() {
+                let placeholders: Vec<String> = (0..types.len()).map(|_| "?".to_string()).collect();
+                query.push_str(&format!(" AND event_type IN ({})", placeholders.join(", ")));
+                for t in types {
+                    params_vec.push(rusqlite::types::Value::Text(t.clone()));
+                }
+            }
+        }
+
+        query.push_str(" ORDER BY seq ASC");
+        if limit_val > 0 {
+            query.push_str(&format!(" LIMIT {}", limit_val));
+        }
+
+        let mut stmt = conn.prepare(&query).map_err(map_sqlite_err)?;
+        let rusqlite_params = rusqlite::params_from_iter(params_vec.iter());
+
+        let rows = stmt
+            .query_map(rusqlite_params, |row| {
+                Ok(CatalogEventRecord {
+                    seq: row.get(0)?,
+                    stream_id: row.get(1)?,
+                    version: row.get(2)?,
+                    event_type: row.get(3)?,
+                    schema_ver: row.get(4)?,
+                    payload: row.get(5)?,
+                    causation_id: row.get(6)?,
+                    correlation_id: row.get(7)?,
+                    recorded_at: row.get(8)?,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut records = Vec::new();
+        for r in rows {
+            records.push(r.map_err(map_sqlite_err)?);
+        }
+        Ok(records)
+    }
+
+    /// Poll SQLite data_version to detect commits by other connections/processes.
+    pub fn poll_data_version(&self) -> Result<u32, CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let version: u32 = conn
+            .query_row("PRAGMA data_version;", [], |r| r.get(0))
+            .map_err(map_sqlite_err)?;
+        Ok(version)
+    }
+
+    /// Get consumer checkpoint sequence number.
+    pub fn get_checkpoint(&self, consumer: &str) -> Result<Option<i64>, CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let mut stmt = conn
+            .prepare_cached("SELECT seq FROM consumer_checkpoints WHERE consumer = ?1;")
+            .map_err(map_sqlite_err)?;
+
+        let seq_opt: Option<i64> = stmt
+            .query_row([consumer], |row| row.get(0))
+            .optional()
+            .map_err(map_sqlite_err)?;
+        Ok(seq_opt)
+    }
+
+    /// Set consumer checkpoint sequence number (upsert).
+    pub fn set_checkpoint(&self, consumer: &str, seq: i64) -> Result<(), CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO consumer_checkpoints (consumer, seq, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(consumer) DO UPDATE SET seq = excluded.seq, updated_at = excluded.updated_at;",
+            )
+            .map_err(map_sqlite_err)?;
+
+        stmt.execute(params![consumer, seq, now])
+            .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
     // ── Async Facade ────────────────────────────────────────────────────────
 
     pub async fn append_async(
@@ -451,9 +620,49 @@ impl CatalogEventLog {
             .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
     }
 
+    pub async fn read_all_filtered_async(
+        &self,
+        from_exclusive: Option<i64>,
+        limit: Option<usize>,
+        filter: WatchFilter,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.read_all_filtered(from_exclusive, limit, &filter))
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
     pub async fn last_seq_async(&self) -> Result<i64, CatalogError> {
         let this = self.clone();
         tokio::task::spawn_blocking(move || this.last_seq())
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
+    pub async fn poll_data_version_async(&self) -> Result<u32, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.poll_data_version())
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
+    pub async fn get_checkpoint_async(
+        &self,
+        consumer: String,
+    ) -> Result<Option<i64>, CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.get_checkpoint(&consumer))
+            .await
+            .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
+    }
+
+    pub async fn set_checkpoint_async(
+        &self,
+        consumer: String,
+        seq: i64,
+    ) -> Result<(), CatalogError> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.set_checkpoint(&consumer, seq))
             .await
             .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
     }
