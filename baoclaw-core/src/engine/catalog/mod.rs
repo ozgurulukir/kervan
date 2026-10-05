@@ -13,7 +13,10 @@ pub use deliverable::{
     ConflictPolicy, DeliverableOutcome, DeliverableParams, ReconcileReport,
 };
 pub use entry::{IndexCategory, IndexEntry, Provenance};
-pub use events::{CatalogEventLog, CatalogEventRecord, InputRef, Precondition, PreconditionFailed};
+pub use events::{
+    spawn_data_version_poller, CatalogEventLog, CatalogEventRecord, Compare, EventWatcher,
+    InputRef, Precondition, PreconditionFailed, WatchFilter, DEFAULT_MAX_LAG,
+};
 pub use freshness::FreshnessEngine;
 pub use layers::{default_layers, IndexLayer, LayerRegistry, SyncReport};
 pub use naming::{ArtifactRetention, NamingTemplateEngine};

@@ -387,3 +387,43 @@ export interface FreshnessReport {
   message?: string;
   [key: string]: unknown;
 }
+
+export interface CatalogWatchFilterParams {
+  stream_prefix?: string;
+  event_types?: string[];
+}
+
+export interface CatalogWatchParams {
+  from_seq?: number;
+  stream_prefix?: string;
+  event_types?: string[];
+  filter?: CatalogWatchFilterParams;
+}
+
+export interface CatalogWatchResult {
+  status: string;
+  from_seq?: number | null;
+}
+
+export interface CatalogCheckpointParams {
+  consumer: string;
+  seq?: number;
+}
+
+export interface CatalogCheckpointResult {
+  consumer: string;
+  seq: number | null;
+  updated?: boolean;
+}
+
+export interface CatalogEventNotification {
+  seq: number;
+  stream_id: string;
+  version: number;
+  event_type: string;
+  schema_ver: number;
+  payload: string;
+  causation_id?: string | null;
+  correlation_id?: string | null;
+  recorded_at: string;
+}

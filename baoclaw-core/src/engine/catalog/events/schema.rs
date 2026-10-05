@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::engine::catalog::CatalogError;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 const DDL_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS events (
@@ -18,6 +18,21 @@ CREATE TABLE IF NOT EXISTS events (
     UNIQUE (stream_id, version)
 );
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events (stream_id, version);
+
+CREATE TABLE IF NOT EXISTS consumer_checkpoints (
+    consumer   TEXT PRIMARY KEY,
+    seq        INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"#;
+
+const MIGRATION_V1_TO_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS consumer_checkpoints (
+    consumer   TEXT PRIMARY KEY,
+    seq        INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+PRAGMA user_version = 2;
 "#;
 
 /// Configures SQLite connection pragmas and applies schema migrations.
@@ -44,6 +59,12 @@ pub fn initialize_database(conn: &Connection) -> Result<(), CatalogError> {
                 CURRENT_SCHEMA_VERSION
             ))
             .map_err(|e| CatalogError::Storage(format!("Failed to update user_version: {}", e)))?;
+        }
+        1 => {
+            // Migrate v1 -> v2
+            conn.execute_batch(MIGRATION_V1_TO_V2).map_err(|e| {
+                CatalogError::Storage(format!("Failed to migrate database v1 to v2: {}", e))
+            })?;
         }
         v if v == CURRENT_SCHEMA_VERSION => {
             // Already at current schema version.
@@ -108,5 +129,41 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("newer than supported version"));
         assert!(msg.contains("To fix, upgrade baoclaw."));
+    }
+
+    #[test]
+    fn test_migrate_v1_to_v2() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Setup v1 schema
+        conn.execute_batch(
+            "CREATE TABLE events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                stream_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                schema_ver INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                causation_id TEXT,
+                correlation_id TEXT,
+                recorded_at TEXT NOT NULL,
+                UNIQUE (stream_id, version)
+            );
+            PRAGMA user_version = 1;",
+        )
+        .unwrap();
+
+        initialize_database(&conn).expect("migration from v1 should succeed");
+
+        let version: i32 = conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+
+        // Verify consumer_checkpoints table exists
+        conn.execute(
+            "INSERT INTO consumer_checkpoints (consumer, seq, updated_at) VALUES (?1, ?2, ?3);",
+            rusqlite::params!["test_consumer", 42, "2026-10-05T00:00:00Z"],
+        )
+        .expect("table consumer_checkpoints should exist and be writable");
     }
 }

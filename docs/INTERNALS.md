@@ -655,13 +655,17 @@ When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned 
 - **Derived JSONL Snapshot**: `.baoclaw/catalog.jsonl` is maintained as a derived, debounced export written atomically via `atomic-write-file` with full directory fsync.
 - **Pure Replay & Projection**: On open, `CatalogStore` replays event records through a pure fold to reconstruct in-memory indices (`O(1)` URN, category, path lookups, and an inverted upstream-to-dependents dependency graph).
 - **Exact Lineage Matching**: Dependencies are tracked via exact `InputRef{urn, version, content_hash}` indices rather than substring matching, eliminating false-positive invalidations.
+- **Resumable Event Watch & Cursors (`EventWatcher`)**: Provides gap-free, ordered event streaming with seamless historical-to-live handoff. Watchers subscribe to the live notification bus before querying SQLite WAL, replay historical events up to the log head, and drain buffered events deduplicated by `seq`. If channel lag occurs (`RecvError::Lagged`), the cursor automatically falls back to SQLite range queries at the last delivered sequence number; slow consumers exceeding `max_lag` are disconnected cleanly.
+- **Cross-Process Tailing (`data_version` Poller)**: Background poller checks `PRAGMA data_version` and head sequence (~250ms interval), waking up local watchers when external CLI processes commit writes to SQLite WAL.
+- **Persistent Consumer Checkpoints**: `consumer_checkpoints(consumer PRIMARY KEY, seq, updated_at)` SQLite table (schema v2) tracks acknowledged positions, allowing gateways and consumers to resume without missing events across restarts.
 - **Real-time Broadcast**: Emits `CatalogEvent` notifications through a Tokio broadcast channel.
 
 #### Tooling & IPC
 
 - **`CatalogTool`**: Built-in discovery tool for sub-agents with `is_read_only = true` and `is_concurrency_safe = true`. Supports `search`, `get`, `list`, and `status`/`freshness` actions.
-- **IPC JSON-RPC**: `catalogList`, `catalogGet`, `catalogQuery`, and `catalogFreshness` endpoints wired into `baoclaw-core` daemon.
-- **CLI Commands**: `bao-team catalog list`, `bao-team catalog inspect <urn|path>`, and `bao-team catalog status <urn|path>` with live daemon streaming and offline SQLite DB / JSONL fallback.
+- **IPC JSON-RPC**: `catalogList`, `catalogGet`, `catalogQuery`, `catalogFreshness`, `catalogWatch`, and `catalogCheckpoint` endpoints wired into `baoclaw-core` daemon; `catalog/event` notification streams committed events.
+- **Gateway SDK `CatalogWatch`**: TypeScript cursor helper (`ts-ipc/gateway/catalogWatch.ts`) managing automatic resumption from persistent checkpoints and sequence deduplication.
+- **CLI Commands**: `bao-team catalog list`, `bao-team catalog inspect <urn|path>`, `bao-team catalog status <urn|path>`, and `bao-team catalog tail [--from N] [--follow] [--limit L]` with live daemon streaming and offline SQLite WAL fallback.
 
 #### Freshness Engine & Staleness Detection
 

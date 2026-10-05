@@ -199,3 +199,143 @@ pub(super) async fn scm_catalog_freshness(
         }
     }
 }
+
+pub(super) async fn scm_catalog_watch(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    from_seq: Option<i64>,
+    stream_prefix: Option<String>,
+    event_types: Option<Vec<String>>,
+    filter: Option<baoclaw_core::ipc::router::CatalogWatchFilterParams>,
+) {
+    let catalog = match &shared.headless_kit.catalog {
+        Some(cat) => cat,
+        None => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(Some(id), -32603, "Catalog is not available".to_string())
+                .await;
+            return;
+        }
+    };
+
+    let (pfx, types) = match filter {
+        Some(f) => (
+            f.stream_prefix.or(stream_prefix),
+            f.event_types.or(event_types),
+        ),
+        None => (stream_prefix, event_types),
+    };
+    let watch_filter = baoclaw_core::engine::catalog::events::WatchFilter {
+        stream_prefix: pfx,
+        event_types: types,
+    };
+
+    match catalog.watch(from_seq, watch_filter) {
+        Ok(mut watcher) => {
+            let task_writer = writer.clone();
+            tokio::spawn(async move {
+                loop {
+                    match watcher.next().await {
+                        Ok(Some(record)) => {
+                            let mut conn_guard = task_writer.lock().await;
+                            if baoclaw_core::ipc::events::send_catalog_event(
+                                &mut conn_guard,
+                                &record,
+                            )
+                            .await
+                            .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            eprintln!("[catalog] watcher error: {e}");
+                            break;
+                        }
+                    }
+                }
+            });
+
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "status": "watching",
+                        "from_seq": from_seq
+                    }),
+                )
+                .await;
+        }
+        Err(e) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32602, e.to_string()).await;
+        }
+    }
+}
+
+pub(super) async fn scm_catalog_checkpoint(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    consumer: String,
+    seq: Option<i64>,
+) {
+    let catalog = match &shared.headless_kit.catalog {
+        Some(cat) => cat,
+        None => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(Some(id), -32603, "Catalog is not available".to_string())
+                .await;
+            return;
+        }
+    };
+
+    match seq {
+        Some(s) => match catalog.set_checkpoint(&consumer, s) {
+            Ok(()) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "consumer": consumer,
+                            "seq": s,
+                            "updated": true
+                        }),
+                    )
+                    .await;
+            }
+            Err(e) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_error(Some(id), -32603, format!("Failed to set checkpoint: {e}"))
+                    .await;
+            }
+        },
+        None => match catalog.get_checkpoint(&consumer) {
+            Ok(cp_seq) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_response(
+                        id,
+                        serde_json::json!({
+                            "consumer": consumer,
+                            "seq": cp_seq
+                        }),
+                    )
+                    .await;
+            }
+            Err(e) => {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_error(Some(id), -32603, format!("Failed to get checkpoint: {e}"))
+                    .await;
+            }
+        },
+    }
+}

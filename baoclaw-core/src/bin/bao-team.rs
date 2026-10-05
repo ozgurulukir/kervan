@@ -1017,8 +1017,9 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
         }
         "sync" => cmd_catalog_sync(args).await,
         "prune" => cmd_catalog_prune(args).await,
+        "tail" => cmd_catalog_tail(args).await,
         _ => Err(format!(
-            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, status, sync, prune",
+            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, status, sync, prune, tail",
             subcmd
         )),
     }
@@ -1426,6 +1427,225 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn format_event_record(
+    seq: i64,
+    recorded_at: &str,
+    event_type: &str,
+    stream_id: &str,
+    version: i64,
+    payload: &str,
+) -> String {
+    let summary = if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) {
+        let urn = v.pointer("/entry/urn").and_then(|u| u.as_str());
+        let path = v.pointer("/entry/relative_path").and_then(|p| p.as_str());
+        match (urn, path) {
+            (Some(u), Some(p)) => format!(" -> {} ({})", u, p),
+            (Some(u), None) => format!(" -> {}", u),
+            (None, Some(p)) => format!(" -> {}", p),
+            (None, None) => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    format!(
+        "[{:>5}] {:<20} | {:<24} | {} (v{}){}",
+        seq, recorded_at, event_type, stream_id, version, summary
+    )
+}
+
+async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
+    let mut from_seq: Option<i64> = None;
+    let mut follow = false;
+    let mut limit: usize = 50;
+    let mut stream_prefix: Option<String> = None;
+    let mut event_types: Option<Vec<String>> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--from" => {
+                if i + 1 < args.len() {
+                    from_seq = args[i + 1].parse().ok();
+                    i += 2;
+                } else {
+                    return Err("--from requires a sequence number".into());
+                }
+            }
+            "--follow" | "-f" => {
+                follow = true;
+                i += 1;
+            }
+            "--limit" | "-n" => {
+                if i + 1 < args.len() {
+                    limit = args[i + 1].parse().unwrap_or(50);
+                    i += 2;
+                } else {
+                    return Err("--limit requires a number".into());
+                }
+            }
+            "--prefix" => {
+                if i + 1 < args.len() {
+                    stream_prefix = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--prefix requires a string".into());
+                }
+            }
+            "--type" => {
+                if i + 1 < args.len() {
+                    event_types
+                        .get_or_insert_with(Vec::new)
+                        .push(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--type requires a string".into());
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    // Try live daemon first
+    let live_attempt = async {
+        let mut conn = connect_to_daemon().await?;
+        let params = serde_json::json!({
+            "from_seq": from_seq,
+            "stream_prefix": stream_prefix,
+            "event_types": event_types,
+        });
+        conn.send_request("catalogWatch", params, RequestId::Number(1))
+            .await
+            .map_err(|e| format!("IPC send error: {}", e))?;
+        let resp = conn
+            .recv_message()
+            .await
+            .map_err(|e| format!("IPC recv error: {}", e))?;
+        match resp {
+            JsonRpcMessage::Response(_) => Ok(conn),
+            JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
+            _ => Err("Unexpected response from daemon".to_string()),
+        }
+    }
+    .await;
+
+    match live_attempt {
+        Ok(mut conn) => {
+            println!("Tailing catalog events via live daemon...");
+            let mut delivered = 0;
+            loop {
+                match conn.recv_message().await {
+                    Ok(JsonRpcMessage::Notification(notif)) if notif.method == "catalog/event" => {
+                        let seq = notif
+                            .params
+                            .get("seq")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        let recorded_at = notif
+                            .params
+                            .get("recorded_at")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("-");
+                        let event_type = notif
+                            .params
+                            .get("event_type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("-");
+                        let stream_id = notif
+                            .params
+                            .get("stream_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("-");
+                        let version = notif
+                            .params
+                            .get("version")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        let payload = notif
+                            .params
+                            .get("payload")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("{}");
+                        println!(
+                            "{}",
+                            format_event_record(
+                                seq,
+                                recorded_at,
+                                event_type,
+                                stream_id,
+                                version,
+                                payload
+                            )
+                        );
+                        delivered += 1;
+                        if !follow && delivered >= limit {
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("Connection closed: {}", e);
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        }
+        Err(_) => {
+            // Offline fallback: direct SQLite read
+            let db_path = Path::new(".baoclaw/catalog-events.db");
+            if !db_path.exists() {
+                return Err("Catalog event database not found at .baoclaw/catalog-events.db and daemon is offline".into());
+            }
+            let log = baoclaw_core::engine::catalog::events::CatalogEventLog::open(db_path)
+                .map_err(|e| format!("Failed to open catalog event log: {e}"))?;
+            let filter = baoclaw_core::engine::catalog::events::WatchFilter {
+                stream_prefix,
+                event_types,
+            };
+
+            if follow {
+                println!("Tailing catalog events via SQLite WAL (offline)...");
+                let mut watcher =
+                    baoclaw_core::engine::catalog::events::EventWatcher::new(log, from_seq, filter)
+                        .map_err(|e| format!("Failed to create watcher: {e}"))?;
+                while let Ok(Some(ev)) = watcher.next_event().await {
+                    println!(
+                        "{}",
+                        format_event_record(
+                            ev.seq,
+                            &ev.recorded_at,
+                            &ev.event_type,
+                            &ev.stream_id,
+                            ev.version,
+                            &ev.payload
+                        )
+                    );
+                }
+            } else {
+                let events = log
+                    .read_all_filtered(from_seq, Some(limit), &filter)
+                    .map_err(|e| format!("Failed to read events: {e}"))?;
+                for ev in events {
+                    println!(
+                        "{}",
+                        format_event_record(
+                            ev.seq,
+                            &ev.recorded_at,
+                            &ev.event_type,
+                            &ev.stream_id,
+                            ev.version,
+                            &ev.payload
+                        )
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn cmd_catalog_inspect(urn_or_path: &str) -> Result<(), String> {
     // Try live daemon first
     let live_result: Result<serde_json::Value, String> = async {
@@ -1783,6 +2003,7 @@ EXAMPLES:
     bao-team catalog status docs/report.html
     bao-team catalog sync
     bao-team catalog prune --keep 5
+    bao-team catalog tail [--from N] [--follow] [--limit L]
 "#;
 
 #[tokio::main]
@@ -1874,7 +2095,9 @@ async fn main() {
         }
         "catalog" => {
             if args.len() < 3 {
-                eprintln!("Usage: bao-team catalog <list|inspect|status|sync|prune> [options]");
+                eprintln!(
+                    "Usage: bao-team catalog <list|inspect|status|sync|prune|tail> [options]"
+                );
                 std::process::exit(1);
             }
             let subcmd = &args[2];
@@ -2178,7 +2401,7 @@ mod tests {
         assert!(res.is_err());
         assert!(res
             .unwrap_err()
-            .contains("Valid subcommands: list, inspect, status, sync, prune"));
+            .contains("Valid subcommands: list, inspect, status, sync, prune, tail"));
 
         let inspect_err = cmd_catalog("inspect", &[]).await;
         assert!(inspect_err.is_err());
@@ -2192,6 +2415,18 @@ mod tests {
             .unwrap_err()
             .contains("Usage: bao-team catalog status"));
 
+        let tail_from_err = cmd_catalog("tail", &["--from".into()]).await;
+        assert!(tail_from_err.is_err());
+        assert!(tail_from_err
+            .unwrap_err()
+            .contains("--from requires a sequence number"));
+
+        let tail_limit_err = cmd_catalog("tail", &["--limit".into()]).await;
+        assert!(tail_limit_err.is_err());
+        assert!(tail_limit_err
+            .unwrap_err()
+            .contains("--limit requires a number"));
+
         // Prune options syntax
         let prune_res = cmd_catalog(
             "prune",
@@ -2204,5 +2439,22 @@ mod tests {
         assert_eq!(parse_duration_to_days("2w").unwrap(), 14);
         assert_eq!(parse_duration_to_days("24h").unwrap(), 1);
         assert_eq!(parse_duration_to_days("30").unwrap(), 30);
+    }
+
+    #[test]
+    fn test_format_event_record() {
+        let payload =
+            r#"{"entry":{"urn":"urn:baoclaw:doc:myproj:spec","relative_path":"docs/spec.md"}}"#;
+        let formatted = format_event_record(
+            5,
+            "2026-10-05T01:00:00Z",
+            "catalog.entry_created",
+            "entry/urn:baoclaw:doc:myproj:spec",
+            1,
+            payload,
+        );
+        assert!(formatted.contains("[    5]"));
+        assert!(formatted.contains("catalog.entry_created"));
+        assert!(formatted.contains("docs/spec.md"));
     }
 }

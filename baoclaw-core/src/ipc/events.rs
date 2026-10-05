@@ -38,6 +38,26 @@ pub async fn send_team_event(
         .await
 }
 
+/// Convert a CatalogEventRecord to a JSON-RPC notification for "catalog/event".
+pub fn catalog_event_to_notification(
+    event: &crate::engine::catalog::events::CatalogEventRecord,
+) -> JsonRpcNotification {
+    JsonRpcNotification::new(
+        "catalog/event",
+        serde_json::to_value(event).unwrap_or(Value::Null),
+    )
+}
+
+/// Helper to send a CatalogEventRecord over a connection's write half.
+pub async fn send_catalog_event(
+    writer: &mut crate::ipc::server::IpcWriter,
+    event: &crate::engine::catalog::events::CatalogEventRecord,
+) -> std::io::Result<()> {
+    let notif = catalog_event_to_notification(event);
+    let params = serde_json::to_value(&notif.params).unwrap_or(Value::Null);
+    writer.send_notification(&notif.method, params).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +224,26 @@ mod tests {
         assert_eq!(notif.params["type"], "wave_started");
         assert_eq!(notif.params["team_id"], "team_1");
         assert_eq!(notif.params["wave_index"], 1);
+    }
+
+    #[test]
+    fn test_catalog_event_notification() {
+        let record = crate::engine::catalog::events::CatalogEventRecord {
+            seq: 42,
+            stream_id: "urn:baoclaw:doc:test".to_string(),
+            version: 1,
+            event_type: "catalog.entry_created".to_string(),
+            schema_ver: 1,
+            payload: "{}".to_string(),
+            causation_id: None,
+            correlation_id: Some("corr_1".to_string()),
+            recorded_at: "2026-10-05T00:00:00Z".to_string(),
+        };
+        let notif = catalog_event_to_notification(&record);
+        assert_eq!(notif.method, "catalog/event");
+        assert_eq!(notif.params["seq"], 42);
+        assert_eq!(notif.params["stream_id"], "urn:baoclaw:doc:test");
+        assert_eq!(notif.params["event_type"], "catalog.entry_created");
+        assert_eq!(notif.params["correlation_id"], "corr_1");
     }
 }

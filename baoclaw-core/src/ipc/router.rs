@@ -371,6 +371,31 @@ pub enum ClientMethod {
         #[serde(default)]
         cwd: Option<String>,
     },
+    #[serde(rename = "catalogWatch")]
+    CatalogWatch {
+        #[serde(default)]
+        from_seq: Option<i64>,
+        #[serde(default)]
+        stream_prefix: Option<String>,
+        #[serde(default)]
+        event_types: Option<Vec<String>>,
+        #[serde(default)]
+        filter: Option<CatalogWatchFilterParams>,
+    },
+    #[serde(rename = "catalogCheckpoint")]
+    CatalogCheckpoint {
+        consumer: String,
+        #[serde(default)]
+        seq: Option<i64>,
+    },
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatalogWatchFilterParams {
+    #[serde(default)]
+    pub stream_prefix: Option<String>,
+    #[serde(default)]
+    pub event_types: Option<Vec<String>>,
 }
 
 fn default_catalog_limit() -> usize {
@@ -1232,6 +1257,46 @@ mod tests {
                 assert_eq!(cwd, None);
             }
             _ => panic!("Expected CatalogFreshness"),
+        }
+
+        let req_watch = make_request(
+            "catalogWatch",
+            json!({
+                "from_seq": 10,
+                "stream_prefix": "urn:baoclaw:doc:",
+                "event_types": ["catalog.entry_created"]
+            }),
+        );
+        let method = parse_client_method(&req_watch).unwrap();
+        match method {
+            ClientMethod::CatalogWatch {
+                from_seq,
+                stream_prefix,
+                event_types,
+                filter,
+            } => {
+                assert_eq!(from_seq, Some(10));
+                assert_eq!(stream_prefix, Some("urn:baoclaw:doc:".into()));
+                assert_eq!(event_types, Some(vec!["catalog.entry_created".into()]));
+                assert_eq!(filter, None);
+            }
+            _ => panic!("Expected CatalogWatch"),
+        }
+
+        let req_checkpoint = make_request(
+            "catalogCheckpoint",
+            json!({
+                "consumer": "test-consumer",
+                "seq": 42
+            }),
+        );
+        let method = parse_client_method(&req_checkpoint).unwrap();
+        match method {
+            ClientMethod::CatalogCheckpoint { consumer, seq } => {
+                assert_eq!(consumer, "test-consumer");
+                assert_eq!(seq, Some(42));
+            }
+            _ => panic!("Expected CatalogCheckpoint"),
         }
     }
 }

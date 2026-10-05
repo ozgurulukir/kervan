@@ -84,6 +84,31 @@ pub struct CatalogEventRecord {
     pub recorded_at: String,
 }
 
+/// Filter criteria for watching or querying catalog events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_types: Option<Vec<String>>,
+}
+
+impl WatchFilter {
+    pub fn matches(&self, event: &CatalogEventRecord) -> bool {
+        if let Some(ref prefix) = self.stream_prefix {
+            if !event.stream_id.starts_with(prefix) {
+                return false;
+            }
+        }
+        if let Some(ref types) = self.event_types {
+            if !types.is_empty() && !types.iter().any(|t| t == &event.event_type) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 // ── Event Payloads ──────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
