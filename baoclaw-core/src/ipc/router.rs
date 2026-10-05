@@ -388,6 +388,20 @@ pub enum ClientMethod {
         #[serde(default)]
         seq: Option<i64>,
     },
+    #[serde(rename = "catalogHistory")]
+    CatalogHistory {
+        urn_or_path: String,
+        #[serde(default)]
+        at: Option<String>,
+        #[serde(default = "default_catalog_limit")]
+        limit: usize,
+    },
+    #[serde(rename = "catalogWhy")]
+    CatalogWhy {
+        urn_or_path: String,
+        #[serde(default)]
+        at: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1297,6 +1311,44 @@ mod tests {
                 assert_eq!(seq, Some(42));
             }
             _ => panic!("Expected CatalogCheckpoint"),
+        }
+
+        let req_history = make_request(
+            "catalogHistory",
+            json!({
+                "urn_or_path": "urn:baoclaw:artifact:myproj:report",
+                "at": "42",
+                "limit": 10
+            }),
+        );
+        let method = parse_client_method(&req_history).unwrap();
+        match method {
+            ClientMethod::CatalogHistory {
+                urn_or_path,
+                at,
+                limit,
+            } => {
+                assert_eq!(urn_or_path, "urn:baoclaw:artifact:myproj:report");
+                assert_eq!(at, Some("42".into()));
+                assert_eq!(limit, 10);
+            }
+            _ => panic!("Expected CatalogHistory"),
+        }
+
+        let req_why = make_request(
+            "catalogWhy",
+            json!({
+                "urn_or_path": "urn:baoclaw:artifact:myproj:report",
+                "at": "2026-10-04T12:00:00Z"
+            }),
+        );
+        let method = parse_client_method(&req_why).unwrap();
+        match method {
+            ClientMethod::CatalogWhy { urn_or_path, at } => {
+                assert_eq!(urn_or_path, "urn:baoclaw:artifact:myproj:report");
+                assert_eq!(at, Some("2026-10-04T12:00:00Z".into()));
+            }
+            _ => panic!("Expected CatalogWhy"),
         }
     }
 }

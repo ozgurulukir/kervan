@@ -462,6 +462,51 @@ describe("Gateway CommandBridge", () => {
             },
           ];
         }
+        if (method === "catalogHistory") {
+          return {
+            urn: calledParams.urn_or_path,
+            count: 2,
+            events: [
+              {
+                seq: 1,
+                stream_id: "entry/test",
+                version: 1,
+                event_type: "EntryRecorded",
+                recorded_at: "2026-10-04T10:00:00Z",
+                causation_id: "init-1",
+                summary: "Recorded version 1",
+              },
+              {
+                seq: 2,
+                stream_id: "entry/test",
+                version: 2,
+                event_type: "EntryInvalidated",
+                recorded_at: "2026-10-04T11:00:00Z",
+                causation_id: "run-42",
+                summary: "Invalidated by spec",
+              },
+            ],
+          };
+        }
+        if (method === "catalogWhy") {
+          return {
+            target_urn: calledParams.urn_or_path,
+            is_stale: true,
+            root_cause: "urn:baoclaw:artifact:test:spec (Spec modified)",
+            root_seq: 1,
+            root_causation_id: "run-spec-1",
+            chain: [
+              {
+                seq: 2,
+                node: "urn:baoclaw:artifact:test:spec",
+                relation: "wasInvalidatedBy",
+                description: "Upstream spec changed",
+                causation_id: "run-spec-1",
+              },
+            ],
+            notes: ["Root cause is upstream spec"],
+          };
+        }
         return {};
       },
     };
@@ -500,6 +545,37 @@ describe("Gateway CommandBridge", () => {
     assert.equal(calledParams.query, "audit");
     assert.match(searchRes!, /Catalog Search/);
     assert.match(searchRes!, /Audit Flow DAG/);
+
+    // Test history
+    const histRes = await bridge.dispatch(
+      "/catalog",
+      "history urn:baoclaw:artifact:baoclaw:audit --at 2",
+    );
+    assert.equal(calledMethod, "catalogHistory");
+    assert.equal(
+      calledParams.urn_or_path,
+      "urn:baoclaw:artifact:baoclaw:audit",
+    );
+    assert.equal(calledParams.at, "2");
+    assert.match(histRes!, /Catalog History/);
+    assert.match(histRes!, /\[seq 1\]/);
+    assert.match(histRes!, /\[seq 2\]/);
+
+    // Test why
+    const whyRes = await bridge.dispatch(
+      "/catalog",
+      "why urn:baoclaw:artifact:baoclaw:audit --at 2",
+    );
+    assert.equal(calledMethod, "catalogWhy");
+    assert.equal(
+      calledParams.urn_or_path,
+      "urn:baoclaw:artifact:baoclaw:audit",
+    );
+    assert.equal(calledParams.at, "2");
+    assert.match(whyRes!, /Causality & Staleness Explanation/);
+    assert.match(whyRes!, /STALE/);
+    assert.match(whyRes!, /Root Cause: urn:baoclaw:artifact:test:spec/);
+    assert.match(whyRes!, /wasInvalidatedBy/);
 
     // Test sync
     const syncRes = await bridge.dispatch("/catalog", "sync");

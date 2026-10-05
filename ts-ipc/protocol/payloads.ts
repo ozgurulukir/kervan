@@ -427,3 +427,49 @@ export interface CatalogEventNotification {
   correlation_id?: string | null;
   recorded_at: string;
 }
+
+export interface CatalogHistoryParams {
+  urn_or_path: string;
+  at?: string | null;
+  limit?: number;
+}
+
+export interface CatalogHistoryRecord {
+  seq: number;
+  stream_id: string;
+  version: number;
+  event_type: string;
+  recorded_at: string;
+  causation_id?: string | null;
+  summary: string;
+  details?: Record<string, unknown> | null;
+}
+
+export interface CatalogHistoryResult {
+  urn: string;
+  count: number;
+  events: CatalogHistoryRecord[];
+}
+
+export interface CatalogWhyParams {
+  urn_or_path: string;
+  at?: string | null;
+}
+
+export interface CausalStep {
+  seq?: number | null;
+  node: string;
+  relation: string;
+  description: string;
+  causation_id?: string | null;
+}
+
+export interface CatalogWhyResult {
+  target_urn: string;
+  is_stale: boolean;
+  root_cause?: string | null;
+  root_seq?: number | null;
+  root_causation_id?: string | null;
+  chain: CausalStep[];
+  notes: string[];
+}

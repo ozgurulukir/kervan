@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use baoclaw_core::engine::catalog::entry::IndexCategory;
 use baoclaw_core::engine::catalog::store::CatalogQuery;
+use baoclaw_core::engine::catalog::CatalogError;
 use baoclaw_core::ipc::protocol::RequestId;
 
 use super::WriterRef;
@@ -337,5 +338,152 @@ pub(super) async fn scm_catalog_checkpoint(
                     .await;
             }
         },
+    }
+}
+
+pub(super) async fn scm_catalog_history(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    urn_or_path: String,
+    at_opt: Option<String>,
+    limit: usize,
+) {
+    let catalog = match &shared.headless_kit.catalog {
+        Some(cat) => cat,
+        None => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(Some(id), -32603, "Catalog is not available".to_string())
+                .await;
+            return;
+        }
+    };
+
+    let target_urn = if urn_or_path.starts_with("urn:baoclaw:") {
+        urn_or_path.clone()
+    } else {
+        let p = Path::new(&urn_or_path);
+        let clean_p = p.strip_prefix("./").unwrap_or(p);
+        match catalog.find_by_path(clean_p).await {
+            Some(e) => e.urn,
+            None => match catalog.find_by_path(p).await {
+                Some(e) => e.urn,
+                None => {
+                    let mut conn_guard = writer.lock().await;
+                    let _ = conn_guard
+                        .send_error(
+                            Some(id),
+                            -32602,
+                            format!("Entry not found in catalog: {}", urn_or_path),
+                        )
+                        .await;
+                    return;
+                }
+            },
+        }
+    };
+
+    let max_seq = match at_opt.as_deref() {
+        Some(spec) => {
+            let replay = match catalog.state_at(spec) {
+                Ok(r) => r,
+                Err(e) => {
+                    let mut conn_guard = writer.lock().await;
+                    let _ = conn_guard.send_error(Some(id), -32602, e.to_string()).await;
+                    return;
+                }
+            };
+            Some(replay.info.effective_seq)
+        }
+        None => None,
+    };
+
+    match catalog.history(&target_urn, max_seq) {
+        Ok(mut records) => {
+            if limit > 0 && records.len() > limit {
+                records.truncate(limit);
+            }
+            let count = records.len();
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "urn": target_urn,
+                        "count": count,
+                        "events": records,
+                    }),
+                )
+                .await;
+        }
+        Err(e) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32602, e.to_string()).await;
+        }
+    }
+}
+
+pub(super) async fn scm_catalog_why(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    urn_or_path: String,
+    at_opt: Option<String>,
+) {
+    let catalog = match &shared.headless_kit.catalog {
+        Some(cat) => cat,
+        None => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(Some(id), -32603, "Catalog is not available".to_string())
+                .await;
+            return;
+        }
+    };
+
+    let target_urn = if urn_or_path.starts_with("urn:baoclaw:") {
+        urn_or_path.clone()
+    } else {
+        let p = Path::new(&urn_or_path);
+        let clean_p = p.strip_prefix("./").unwrap_or(p);
+        match catalog.find_by_path(clean_p).await {
+            Some(e) => e.urn,
+            None => match catalog.find_by_path(p).await {
+                Some(e) => e.urn,
+                None => {
+                    let mut conn_guard = writer.lock().await;
+                    let _ = conn_guard
+                        .send_error(
+                            Some(id),
+                            -32602,
+                            format!("Entry not found in catalog: {}", urn_or_path),
+                        )
+                        .await;
+                    return;
+                }
+            },
+        }
+    };
+
+    match catalog.why(&target_urn, at_opt.as_deref()).await {
+        Ok(explanation) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(id, serde_json::to_value(explanation).unwrap_or_default())
+                .await;
+        }
+        Err(e) => {
+            let code = match &e {
+                CatalogError::NotFound(_)
+                | CatalogError::InvalidUrn(_)
+                | CatalogError::InvalidPath(_)
+                | CatalogError::UnknownCategory(_) => -32602,
+                CatalogError::Storage(msg) if msg.starts_with("Cannot parse timestamp") => -32602,
+                _ => -32602,
+            };
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), code, e.to_string()).await;
+        }
     }
 }
