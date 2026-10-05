@@ -9,7 +9,9 @@ use super::events::{
     Precondition, UncommittedEvent,
 };
 use super::export::{export_snapshot, DebouncedExporter};
+use super::freshness::FreshnessEngine;
 use super::layers::{default_layers, IndexLayer, SyncReport};
+use super::projection::{EngineFreshnessChecker, FreshnessProjection, ProjectionMode};
 use super::CatalogError;
 
 /// Real-time lifecycle events broadcast by the catalog.
@@ -66,6 +68,8 @@ pub struct CatalogStore {
     event_tx: broadcast::Sender<CatalogEvent>,
     layers: Arc<RwLock<Vec<Arc<dyn IndexLayer>>>>,
     exporter: Option<Arc<DebouncedExporter>>,
+    freshness_engine: Arc<FreshnessEngine>,
+    projection: Arc<FreshnessProjection>,
 }
 
 impl CatalogStore {
@@ -89,6 +93,24 @@ impl CatalogStore {
 
         let state = Arc::new(RwLock::new(initial_state));
         let (event_tx, _) = broadcast::channel(128);
+
+        let ws_root = if parent.file_name().and_then(|s| s.to_str()) == Some(".baoclaw") {
+            parent.parent().unwrap_or(Path::new(".")).to_path_buf()
+        } else {
+            parent.to_path_buf()
+        };
+
+        let freshness_engine = Arc::new(FreshnessEngine::new());
+        let checker = Arc::new(EngineFreshnessChecker::new(freshness_engine.clone()));
+        let projection = Arc::new(FreshnessProjection::new(
+            ws_root,
+            ProjectionMode::OnDemand,
+            checker,
+        ));
+
+        for rec in &records {
+            let _ = projection.apply_event(rec).await;
+        }
 
         let state_for_export = state.clone();
         let exporter = Arc::new(DebouncedExporter::new(
@@ -124,6 +146,8 @@ impl CatalogStore {
             event_tx,
             layers: Arc::new(RwLock::new(default_layers())),
             exporter: Some(exporter),
+            freshness_engine,
+            projection,
         })
     }
 
@@ -131,6 +155,14 @@ impl CatalogStore {
     pub fn new_in_memory() -> Self {
         let (event_tx, _) = broadcast::channel(128);
         let log = CatalogEventLog::new_in_memory().expect("in-memory db");
+        let freshness_engine = Arc::new(FreshnessEngine::new());
+        let checker = Arc::new(EngineFreshnessChecker::new(freshness_engine.clone()));
+        let projection = Arc::new(FreshnessProjection::new(
+            PathBuf::from("."),
+            ProjectionMode::OnDemand,
+            checker,
+        ));
+
         Self {
             backend: StoreBackend::Memory,
             log,
@@ -138,6 +170,8 @@ impl CatalogStore {
             event_tx,
             layers: Arc::new(RwLock::new(default_layers())),
             exporter: None,
+            freshness_engine,
+            projection,
         }
     }
 
@@ -245,6 +279,10 @@ impl CatalogStore {
             }
             guard.entries.values().cloned().collect::<Vec<_>>()
         };
+
+        for record in &committed {
+            let _ = self.projection.apply_event(record).await;
+        }
 
         if let StoreBackend::File {
             ref export_jsonl_path,
@@ -483,8 +521,18 @@ impl CatalogStore {
         let entry = self.get(urn).await?;
         let default_policy = super::policy::FreshnessPolicy::default_for_category(entry.category);
         let policy = custom_policy.unwrap_or(&default_policy);
-        let engine = super::freshness::FreshnessEngine::new();
-        Some(engine.check_freshness(&entry, cwd, policy).await)
+        match self
+            .projection
+            .get_verdict_in_root(&entry, cwd, policy)
+            .await
+        {
+            Ok(verdict) => Some(verdict.status),
+            Err(_) => Some(
+                self.freshness_engine
+                    .check_freshness(&entry, cwd, policy)
+                    .await,
+            ),
+        }
     }
 
     /// Check freshness of a catalog entry by relative file path.
@@ -495,10 +543,22 @@ impl CatalogStore {
         custom_policy: Option<&super::policy::FreshnessPolicy>,
     ) -> Option<super::policy::FreshnessStatus> {
         let entry = self.find_by_path(path).await?;
-        let default_policy = super::policy::FreshnessPolicy::default_for_category(entry.category);
-        let policy = custom_policy.unwrap_or(&default_policy);
-        let engine = super::freshness::FreshnessEngine::new();
-        Some(engine.check_freshness(&entry, cwd, policy).await)
+        self.check_freshness(&entry.urn, cwd, custom_policy).await
+    }
+
+    /// Access the shared freshness engine.
+    pub fn freshness_engine(&self) -> &Arc<FreshnessEngine> {
+        &self.freshness_engine
+    }
+
+    /// Access the freshness projection.
+    pub fn projection(&self) -> &Arc<FreshnessProjection> {
+        &self.projection
+    }
+
+    /// Access the in-memory catalog state fold.
+    pub fn state(&self) -> &Arc<RwLock<CatalogState>> {
+        &self.state
     }
 
     /// Register an ecosystem layer adapter (idempotent).

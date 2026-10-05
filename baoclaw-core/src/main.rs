@@ -1234,6 +1234,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _catalog_poller =
         catalog_store.spawn_data_version_poller(std::time::Duration::from_millis(250), None);
 
+    if baoclaw_config.catalog.reactive {
+        let cwd_path = std::path::Path::new(&opts.cwd_str);
+        let _ = catalog_store
+            .projection()
+            .start_watcher(vec![cwd_path.to_path_buf()])
+            .await;
+    }
+
     // Reconcile deliverable pointers and GC uncommitted orphans from previous runs/crashes
     let cwd_path = std::path::Path::new(&opts.cwd_str);
     let project_slug = engine::catalog::NamingTemplateEngine::detect_project_slug(cwd_path).await;
