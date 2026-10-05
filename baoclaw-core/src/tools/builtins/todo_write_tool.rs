@@ -59,6 +59,14 @@ impl Tool for TodoWriteTool {
             .to_string()
     }
 
+    fn is_read_only(&self, input: &Value) -> bool {
+        input.get("operation").and_then(|v| v.as_str()) == Some("list")
+    }
+
+    fn is_concurrency_safe(&self, input: &Value) -> bool {
+        self.is_read_only(input)
+    }
+
     async fn call(
         &self,
         input: Value,
@@ -388,5 +396,21 @@ mod tests {
             std::fs::read_to_string(&todo_path).unwrap(),
             "{not valid json"
         );
+    }
+
+    #[test]
+    fn test_todo_is_read_only_and_concurrency_safe() {
+        let tool = TodoWriteTool::new();
+        assert!(tool.is_read_only(&json!({ "operation": "list" })));
+        assert!(tool.is_concurrency_safe(&json!({ "operation": "list" })));
+
+        assert!(!tool.is_read_only(&json!({ "operation": "add", "text": "Do laundry" })));
+        assert!(!tool.is_concurrency_safe(&json!({ "operation": "add", "text": "Do laundry" })));
+
+        assert!(!tool.is_read_only(&json!({ "operation": "complete", "index": 0 })));
+        assert!(!tool.is_concurrency_safe(&json!({ "operation": "complete", "index": 0 })));
+
+        assert!(!tool.is_read_only(&json!({})));
+        assert!(!tool.is_concurrency_safe(&json!({})));
     }
 }

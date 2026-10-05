@@ -114,6 +114,10 @@ Guidelines for skill creation:
         matches!(op, "list_candidates" | "export_training")
     }
 
+    fn is_concurrency_safe(&self, input: &Value) -> bool {
+        self.is_read_only(input)
+    }
+
     async fn call(
         &self,
         input: Value,

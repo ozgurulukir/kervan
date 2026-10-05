@@ -485,8 +485,11 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Least Privilege:** Specify `allowed_tools` when appropriate (e.g. read-only tools for auditors, edit/bash tools for implementers).\n\
      - **Deliverables & Central Catalog:** Sub-agents can declare `output_file` (e.g. `docs/history/AUDIT_REPORT.html`). Clean deliverables are automatically persisted, indexed in the catalog, and maintained as `.latest` pointers.\n\
      - **Freshness Gate & Token Conservation:** Before re-running costly multi-agent workflows, use `CatalogTool(action: \"status\", path: \"...\")` or pass `if_stale: true` to `TeamTool` to skip execution if deliverables are already fresh on disk.\n\
+     - **Root-Cause Staleness & Lineage:** If an artifact is stale, use `CatalogTool(action: \"why\", path: \"...\")` to diagnose the exact root-cause git diff or upstream invalidation. Use `CatalogTool(action: \"history\", path: \"...\")` to inspect historical sequence timelines or pass `at: \"<seq>\"` for deterministic time-travel.\n\
      - **Inter-Agent Blackboard:** Agents automatically pass intermediate structured data via `SharedState`. Upstream agents should write structured summaries, and downstream agents receive them in context.\n\
      - **Anti-Forkbomb Guarantee:** Sub-agents execute in sandboxed isolation and cannot recursively spawn nested teams.\n\
+     - **Self-Improvement & Rules:** Use `EvolveTool(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
+     - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
      - **Full Guidelines:** For advanced patterns, see the `team-orchestration` skill (`Skill(skill: \"team-orchestration\")`)."
         .to_string()
 }
@@ -1141,6 +1144,11 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("Deliverables & Central Catalog"));
         assert!(prompt_str.contains("mode: parallel | sequence | dag"));
         assert!(prompt_str.contains("template: \"software_audit\""));
+        assert!(prompt_str.contains("Root-Cause Staleness & Lineage"));
+        assert!(prompt_str.contains("EvolveTool"));
+        assert!(prompt_str.contains("ProjectNoteTool"));
+        assert!(prompt_str.contains("TodoWriteTool"));
+        assert!(prompt_str.contains("ToolSearchTool"));
 
         let (prompt_disabled, _, _) =
             load_prompts_and_memory(dir.path().to_str().unwrap(), false).await;

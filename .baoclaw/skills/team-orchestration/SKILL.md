@@ -91,6 +91,7 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 - `mode` (string, optional): `"parallel"`, `"sequence"`, or `"dag"` (default: `"parallel"`).
 - `project` (string, optional): Target project name registered in `code-tandem` or absolute workspace path (e.g. `"/home/user/Projects/my-app"`). When specified, the team executes inside that workspace with project-scoped memory.
 - `template` (string, optional): Pre-configured archetype (`"software_audit"`, `"refactor_analysis"`, or `"test_coverage"`).
+- `if_stale` (boolean, optional): When `true`, evaluates the freshness of all declared agent `output_file` deliverables against the event-sourced catalog before execution. If all outputs are fresh on disk, the run is safely skipped to conserve token budget.
 - `max_turns` (integer, optional): Default turn limit per sub-agent (default: 10).
 - `agents` (array of objects, optional): Required for custom DAGs and multi-agent pipelines.
 
@@ -99,6 +100,7 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 - `id` (string, required): Unique identifier within the team (e.g. `"backend_scanner"`).
 - `role` (string, optional): Descriptive human-readable role (e.g. `"Backend Security Scanner"`).
 - `prompt` (string, required): Specific instructions and goals for this agent.
+- `output_file` (string, optional): Target file path for the agent's deliverable (e.g. `"docs/history/AUDIT_REPORT.html"`). Persisted atomically and registered in the central asset catalog with W3C PROV lineage.
 - `dependencies` (array of strings, optional): List of `id`s of upstream agents that must complete before this agent runs (for DAG mode).
 - `allowed_tools` (array of strings, optional): Tool whitelist for least-privilege scoping (e.g. `["FileReadTool", "GrepTool"]`).
 - `max_turns` (integer, optional): Per-agent turn limit (overrides top-level default).
@@ -180,9 +182,42 @@ To prevent sub-agents from damaging the workspace or runaway resource usage:
 
 ---
 
-## 6. CLI Workbench: `bao-team`
+## 6. Deliverable Freshness & Central Catalog Integration
 
-The repository includes a dedicated CLI tool, `bao-team`, for validating, visualizing, and executing team DAGs from the terminal or shell scripts.
+Sub-agent teams integrate directly with BaoClaw's event-sourced asset catalog (`CatalogTool`):
+
+1. **Pre-flight Freshness Gates:**
+   Before invoking an expensive DAG workflow, check whether prior deliverables are already up-to-date:
+
+   ```json
+   {
+     "action": "status",
+     "path": "docs/history/AUDIT_REPORT.html"
+   }
+   ```
+
+   Or pass `"if_stale": true` directly to `TeamTool`. If all output deliverables are fresh, the team execution skips safely.
+
+2. **Root-Cause Invalidation (`why`):**
+   When an output deliverable is reported `STALE`, diagnose the root cause:
+
+   ```json
+   {
+     "action": "why",
+     "path": "docs/history/AUDIT_REPORT.html"
+   }
+   ```
+
+   This returns the exact W3C PROV causal chain: which source files changed, which git commit invalidated it, and which upstream tasks must be re-run.
+
+3. **Time-Travel & Historical Replay:**
+   Inspect how a deliverable evolved across past sequences using `action: "history"` or inspect state at a specific historical sequence using `"at": "<seq>"`.
+
+---
+
+## 7. CLI Workbench: `bao-team`
+
+The repository includes a dedicated CLI tool, `bao-team`, for validating, visualizing, and executing team DAGs as well as inspecting catalog lineage:
 
 ### Common Commands
 
@@ -195,4 +230,12 @@ cargo run --bin bao-team -- dot /path/to/dag.json
 
 # Execute a team DAG directly from the command line:
 cargo run --bin bao-team -- run /path/to/dag.json
+
+# Execute with freshness skipping (skip if output deliverables are already fresh):
+cargo run --bin bao-team -- run /path/to/dag.json --if-stale
+
+# Inspect catalog deliverables and root-cause lineage:
+cargo run --bin bao-team -- catalog status docs/history/AUDIT_REPORT.html
+cargo run --bin bao-team -- catalog why docs/history/AUDIT_REPORT.html
+cargo run --bin bao-team -- catalog history docs/history/AUDIT_REPORT.html
 ```
