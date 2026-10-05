@@ -65,6 +65,31 @@ impl CatalogEventLog {
         })
     }
 
+    /// Open an existing event log database in read-only mode (`SQLITE_OPEN_READ_ONLY`).
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, CatalogError> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Err(CatalogError::Storage(format!(
+                "Cannot open catalog event log at '{}' because file does not exist.",
+                path.display()
+            )));
+        }
+
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(map_sqlite_err)?;
+
+        let (notifier, _) = tokio::sync::broadcast::channel(1);
+
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: Some(path.to_path_buf()),
+            notifier,
+        })
+    }
+
     /// Open an ephemeral in-memory event log for tests.
     pub fn new_in_memory() -> Result<Self, CatalogError> {
         let conn = Connection::open_in_memory().map_err(map_sqlite_err)?;
@@ -427,6 +452,139 @@ impl CatalogEventLog {
             })
             .map_err(map_sqlite_err)?;
         Ok(seq)
+    }
+
+    /// Read all events up to and including a maximum sequence number.
+    pub fn read_up_to_seq(&self, max_seq: i64) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT seq, stream_id, version, event_type, schema_ver, payload, causation_id, correlation_id, recorded_at
+                 FROM events WHERE seq <= ?1 ORDER BY seq ASC;",
+            )
+            .map_err(map_sqlite_err)?;
+
+        let rows = stmt
+            .query_map([max_seq], |row| {
+                Ok(CatalogEventRecord {
+                    seq: row.get(0)?,
+                    stream_id: row.get(1)?,
+                    version: row.get(2)?,
+                    event_type: row.get(3)?,
+                    schema_ver: row.get(4)?,
+                    payload: row.get(5)?,
+                    causation_id: row.get(6)?,
+                    correlation_id: row.get(7)?,
+                    recorded_at: row.get(8)?,
+                })
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut records = Vec::new();
+        for r in rows {
+            records.push(r.map_err(map_sqlite_err)?);
+        }
+        Ok(records)
+    }
+
+    /// Find the highest sequence number recorded at or before the given RFC 3339 timestamp.
+    pub fn find_seq_by_timestamp(
+        &self,
+        timestamp_rfc3339: &str,
+    ) -> Result<Option<i64>, CatalogError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT seq FROM events WHERE recorded_at <= ?1 ORDER BY seq DESC LIMIT 1;",
+            )
+            .map_err(map_sqlite_err)?;
+
+        let seq_opt: Option<i64> = stmt
+            .query_row([timestamp_rfc3339], |row| row.get(0))
+            .optional()
+            .map_err(map_sqlite_err)?;
+
+        Ok(seq_opt)
+    }
+
+    /// Read historical events for a specific catalog entry URN, optionally bounded by sequence.
+    pub fn read_history_for_urn(
+        &self,
+        urn: &str,
+        max_seq: Option<i64>,
+    ) -> Result<Vec<CatalogEventRecord>, CatalogError> {
+        let stream = format!("entry/{}", urn);
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
+
+        let mut records = Vec::new();
+        if let Some(limit_seq) = max_seq {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT seq, stream_id, version, event_type, schema_ver, payload, causation_id, correlation_id, recorded_at
+                     FROM events WHERE stream_id = ?1 AND seq <= ?2 ORDER BY seq ASC;",
+                )
+                .map_err(map_sqlite_err)?;
+
+            let rows = stmt
+                .query_map(params![stream, limit_seq], |row| {
+                    Ok(CatalogEventRecord {
+                        seq: row.get(0)?,
+                        stream_id: row.get(1)?,
+                        version: row.get(2)?,
+                        event_type: row.get(3)?,
+                        schema_ver: row.get(4)?,
+                        payload: row.get(5)?,
+                        causation_id: row.get(6)?,
+                        correlation_id: row.get(7)?,
+                        recorded_at: row.get(8)?,
+                    })
+                })
+                .map_err(map_sqlite_err)?;
+
+            for r in rows {
+                records.push(r.map_err(map_sqlite_err)?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT seq, stream_id, version, event_type, schema_ver, payload, causation_id, correlation_id, recorded_at
+                     FROM events WHERE stream_id = ?1 ORDER BY seq ASC;",
+                )
+                .map_err(map_sqlite_err)?;
+
+            let rows = stmt
+                .query_map([stream], |row| {
+                    Ok(CatalogEventRecord {
+                        seq: row.get(0)?,
+                        stream_id: row.get(1)?,
+                        version: row.get(2)?,
+                        event_type: row.get(3)?,
+                        schema_ver: row.get(4)?,
+                        payload: row.get(5)?,
+                        causation_id: row.get(6)?,
+                        correlation_id: row.get(7)?,
+                        recorded_at: row.get(8)?,
+                    })
+                })
+                .map_err(map_sqlite_err)?;
+
+            for r in rows {
+                records.push(r.map_err(map_sqlite_err)?);
+            }
+        }
+
+        Ok(records)
     }
 
     /// Subscribe to live committed events.

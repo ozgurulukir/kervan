@@ -561,6 +561,43 @@ impl CatalogStore {
         &self.state
     }
 
+    /// Retrieve event evolution history for a specific catalog entry URN.
+    pub fn history(
+        &self,
+        urn: &str,
+        max_seq: Option<i64>,
+    ) -> Result<Vec<super::history::HistoryRecord>, CatalogError> {
+        let events = self.log.read_history_for_urn(urn, max_seq)?;
+        Ok(events
+            .iter()
+            .map(super::history::HistoryRecord::from_event)
+            .collect())
+    }
+
+    /// Explain the causal staleness chain for an entry, optionally at a historical point.
+    pub async fn why(
+        &self,
+        urn: &str,
+        at: Option<&str>,
+    ) -> Result<super::history::WhyExplanation, CatalogError> {
+        if let Some(spec) = at {
+            let replay = self.state_at(spec)?;
+            let events = self.log.read_up_to_seq(replay.info.effective_seq)?;
+            let graph = super::history::CausalityGraph::build_from_events(&events)?;
+            graph.why(urn, Some(&replay.state))
+        } else {
+            let events = self.log.read_all(None, None)?;
+            let graph = super::history::CausalityGraph::build_from_events(&events)?;
+            let state = self.state.read().await;
+            graph.why(urn, Some(&state))
+        }
+    }
+
+    /// Deterministically reconstruct past catalog state at a sequence number or timestamp.
+    pub fn state_at(&self, at_spec: &str) -> Result<super::history::ReplayResult, CatalogError> {
+        super::history::replay::state_at(&self.log, at_spec)
+    }
+
     /// Register an ecosystem layer adapter (idempotent).
     pub async fn register_layer(&self, layer: Arc<dyn IndexLayer>) {
         let mut layers = self.layers.write().await;

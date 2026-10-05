@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS events (
     UNIQUE (stream_id, version)
 );
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events (stream_id, version);
+CREATE INDEX IF NOT EXISTS idx_events_recorded_at ON events (recorded_at);
+CREATE INDEX IF NOT EXISTS idx_events_causation ON events (causation_id);
 
 CREATE TABLE IF NOT EXISTS consumer_checkpoints (
     consumer   TEXT PRIMARY KEY,
@@ -82,6 +84,12 @@ pub fn initialize_database(conn: &Connection) -> Result<(), CatalogError> {
             )));
         }
     }
+
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_events_recorded_at ON events (recorded_at);
+         CREATE INDEX IF NOT EXISTS idx_events_causation ON events (causation_id);",
+    )
+    .map_err(|e| CatalogError::Storage(format!("Failed to ensure indexes: {}", e)))?;
 
     Ok(())
 }

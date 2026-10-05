@@ -733,6 +733,28 @@ Management operations:
   - `bao-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]` for deliverable retention pruning and catalog compaction.
 - **Gateway Slash Command**: `/catalog [list|status|inspect|search]` across Telegram, Feishu, WhatsApp, Web, and CLI.
 
+#### Causality Graph & Time-Travel Replay (W3C PROV & Deterministic Folds)
+
+The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) models provenance, root-cause lineage, and deterministic state evolution:
+
+1. **W3C PROV Causality Graph (`CausalityGraph`)**:
+   - Entities (`ProvNode::Entity { urn }`) and Activities (`ProvNode::Activity { id }`) structured over [`petgraph::stable_graph::StableDiGraph`].
+   - Typed edges: `WasDerivedFrom` (from input dependencies), `WasGeneratedBy`, `WasInvalidatedBy` (from invalidation events), and `CausedBy` (from upstream causation identifiers).
+   - Strict cycle rejection: cycle detection via `petgraph::algo::has_path_connecting` prevents cyclic data from corrupting lineage and returns `CatalogError::DependencyCycle`.
+2. **Root-Cause Invalidation Explanations (`why`)**:
+   - Backward graph traversal (`why`) walks from stale leaf deliverables up through causal invalidation steps to isolate the originating root cause.
+   - Outputs sequence numbers, intermediate invalidating causes, and causation IDs.
+3. **Deterministic Time-Travel Replay (`state_at`)**:
+   - Reconstructs exact past catalog states at any sequence number or RFC 3339 timestamp by replaying pure `fold::apply` transitions up to the target slice.
+   - Boundaries handled cleanly: targets before the first event produce an empty state with an informative notice; targets exceeding head clamp to head with an explanatory notice.
+4. **Zero-Mutation Read-Only SQLite Storage**:
+   - Replay and causality queries open `.baoclaw/catalog-events.db` via `CatalogEventLog::open_read_only` (`SQLITE_OPEN_READ_ONLY`).
+   - Guarantees zero write operations (`PRAGMA data_version` remains strictly unchanged); write attempts fail closed.
+5. **CLI Tooling**:
+   - `bao-team catalog history <urn> [--at <seq|timestamp>] [--json]`: Lists event evolution for an entry with sequence, timestamp, and causation details.
+   - `bao-team catalog why <urn> [--at <seq|timestamp>] [--json]`: Explains why an entry became stale by printing the causal chain back to the root cause.
+   - Time-travel `--at <seq|timestamp>` flag supported across `catalog list`, `catalog inspect`/`get`, `catalog history`, and `catalog why`.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

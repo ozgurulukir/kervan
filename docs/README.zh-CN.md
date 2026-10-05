@@ -74,6 +74,8 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 级联依赖与精准失效 — 通过 `InputRef` 索引实现下游依赖的精准级联失效，杜绝字符串模糊匹配导致的误失效。
 - 可恢复事件监听与游标（Resumable Watch）— 提供无间隙、保序的事件流游标（`EventWatcher`），连接时先缓冲实时广播并回放历史日志，频道滞后（`Lagged`）自动回退至 SQLite 范围读取；结合 `PRAGMA data_version` 轮询实现跨进程实时通知，并通过 `consumer_checkpoints` 持久化表保障重启后无损续订。
 - 响应式新鲜度投影（Reactive Freshness Projection）— 采用 Salsa 风格红绿判定（Red-Green）与早期截止（Early Cutoff）算法；内存中维护 `petgraph` 有向依赖图，上游变更若内容哈希未变则自动终止向下级联失效；内置文件监视器（`notify` 静态前缀监听 + 300 ms 防抖 + `.gitignore` 过滤 + `.git` 元数据感知）、单飞（Single-Flight）并发合并、代际计数器（Generation Counter）、时间轮 TTL 与定期对账扫描，常驻暖态查询实现 $\mathcal{O}(1)$ 零 I/O 亚毫秒级判定（p99 < 1 ms）。
+- 因果图谱与根因分析（Causality Graph & Root-Cause Why）— 基于 W3C PROV 与 OpenLineage 语义构建有向无环因果图谱（`CausalityGraph`），严格通过 `has_path_connecting` 防御环路；支持 `bao-team catalog why <urn> [--at <spec>] [--json]` 沿失效链反向深度遍历，精准定位陈旧资产的原始根因。
+- 确定性时间旅行（Deterministic Time-Travel Replay）— 纯函数复用 `fold::apply` 事件折叠状态转移，精准重建任意历史序列号或 RFC 3339 时间戳的目录状态（`state_at`）；配合 `open_read_only` 只读连接保证时间旅行查询对数据库零修改（`PRAGMA data_version` 恒定）；支持在 `list`、`inspect`、`history` 和 `why` 命令中使用 `--at <spec>`。
 - 完整 IPC 与 CLI 支持 — 提供 `catalogWatch` 与 `catalogCheckpoint` IPC 接口、Gateway SDK `CatalogWatch` 游标助手，以及 `bao-team catalog tail [--from N] [--follow] [--limit L]` 命令行参考消费者。
 
 ### 🛠️ 内置工具
@@ -693,37 +695,37 @@ baoclaw
 
 ## 完整命令列表
 
-| 命令                      | 说明                                          |
-| ------------------------- | --------------------------------------------- |
-| `/projects`               | 项目管理：list, <id>, new <路径> [描述], desc |
-| `/tools`                  | 列出已注册的工具                              |
-| `/mcp [refresh [服务器]]` | 列出 MCP 服务器（实时状态）· 刷新/重连        |
-| `/skills`                 | 列出已加载的技能                              |
-| `/plugins`                | 列出已安装的插件                              |
-| `/model [名称]`           | 查看或切换模型                                |
-| `/think`                  | 切换扩展思考模式                              |
-| `/compact`                | 压缩对话上下文                                |
-| `/memory`                 | 长期记忆：list, add, delete, clear            |
-| `/cron`                   | 定时任务：add, list, remove, toggle           |
-| `/catalog`                | 集中目录：list, status, inspect, search       |
-| `/diff`                   | 查看 git diff                                 |
-| `/commit <消息>`          | 暂存并提交                                    |
-| `/git`                    | 查看 git 状态                                 |
-| `/task`                   | 后台任务：run, list, status, stop             |
-| `/tasks`                  | `/task` 的完整别名                            |
-| `/spec`                   | 规格工作流：list、new、show、status、run      |
-| `/search`                 | 搜索对话历史：/search <查询>                  |
-| `/export`                 | 导出会话记录为 Markdown                       |
-| `/status`                 | 守护进程连接与会话概览                        |
-| `/voice`                  | 语音输入（需要 whisper.cpp）                  |
-| `/telegram`               | 管理 Telegram 网关                            |
-| `/telemetry`              | 遥测：status、on/off、stats、trends、export   |
-| `@file.pdf`               | 附加文件进行问答                              |
-| `/abort`                  | 取消当前请求（或按 Ctrl+C）                   |
-| `/clear`                  | 清屏                                          |
-| `/help`                   | 显示所有命令                                  |
-| `/quit`                   | 断开连接（守护进程保持运行）                  |
-| `/shutdown`               | 停止守护进程                                  |
+| 命令                      | 说明                                                  |
+| ------------------------- | ----------------------------------------------------- |
+| `/projects`               | 项目管理：list, <id>, new <路径> [描述], desc         |
+| `/tools`                  | 列出已注册的工具                                      |
+| `/mcp [refresh [服务器]]` | 列出 MCP 服务器（实时状态）· 刷新/重连                |
+| `/skills`                 | 列出已加载的技能                                      |
+| `/plugins`                | 列出已安装的插件                                      |
+| `/model [名称]`           | 查看或切换模型                                        |
+| `/think`                  | 切换扩展思考模式                                      |
+| `/compact`                | 压缩对话上下文                                        |
+| `/memory`                 | 长期记忆：list, add, delete, clear                    |
+| `/cron`                   | 定时任务：add, list, remove, toggle                   |
+| `/catalog`                | 集中目录：list, status, inspect, history, why, search |
+| `/diff`                   | 查看 git diff                                         |
+| `/commit <消息>`          | 暂存并提交                                            |
+| `/git`                    | 查看 git 状态                                         |
+| `/task`                   | 后台任务：run, list, status, stop                     |
+| `/tasks`                  | `/task` 的完整别名                                    |
+| `/spec`                   | 规格工作流：list、new、show、status、run              |
+| `/search`                 | 搜索对话历史：/search <查询>                          |
+| `/export`                 | 导出会话记录为 Markdown                               |
+| `/status`                 | 守护进程连接与会话概览                                |
+| `/voice`                  | 语音输入（需要 whisper.cpp）                          |
+| `/telegram`               | 管理 Telegram 网关                                    |
+| `/telemetry`              | 遥测：status、on/off、stats、trends、export           |
+| `@file.pdf`               | 附加文件进行问答                                      |
+| `/abort`                  | 取消当前请求（或按 Ctrl+C）                           |
+| `/clear`                  | 清屏                                                  |
+| `/help`                   | 显示所有命令                                          |
+| `/quit`                   | 断开连接（守护进程保持运行）                          |
+| `/shutdown`               | 停止守护进程                                          |
 
 ## 定时任务示例
 
