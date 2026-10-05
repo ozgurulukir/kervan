@@ -1003,12 +1003,9 @@ async fn cmd_attach(team_id: &str) -> Result<(), String> {
 async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
     match subcmd {
         "list" => cmd_catalog_list(args).await,
-        "inspect" => {
-            if args.is_empty() {
-                return Err("Usage: bao-team catalog inspect <urn_or_path>".to_string());
-            }
-            cmd_catalog_inspect(&args[0]).await
-        }
+        "inspect" | "get" => cmd_catalog_inspect(args).await,
+        "history" => cmd_catalog_history(args).await,
+        "why" => cmd_catalog_why(args).await,
         "status" | "freshness" => {
             if args.is_empty() {
                 return Err("Usage: bao-team catalog status <urn_or_path>".to_string());
@@ -1019,7 +1016,7 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
         "prune" => cmd_catalog_prune(args).await,
         "tail" => cmd_catalog_tail(args).await,
         _ => Err(format!(
-            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, status, sync, prune, tail",
+            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail",
             subcmd
         )),
     }
@@ -1030,6 +1027,7 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
     let mut project: Option<String> = None;
     let mut limit: usize = 50;
     let mut stale_only = false;
+    let mut at_spec: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -1062,96 +1060,137 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
                 stale_only = true;
                 i += 1;
             }
+            "--at" => {
+                if i + 1 < args.len() {
+                    at_spec = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--at requires a sequence number or timestamp".into());
+                }
+            }
             _ => {
                 i += 1;
             }
         }
     }
 
-    // Try live daemon first
-    let live_result: Result<serde_json::Value, String> = async {
-        let mut conn = connect_to_daemon().await?;
-        let params = serde_json::json!({
-            "category": category,
-            "project": project,
-            "limit": limit,
-        });
-        conn.send_request("catalogList", params, RequestId::Number(2))
-            .await
-            .map_err(|e| format!("IPC send error: {}", e))?;
-        let resp = conn
-            .recv_message()
-            .await
-            .map_err(|e| format!("IPC recv error: {}", e))?;
-        match resp {
-            JsonRpcMessage::Response(r) => Ok(r.result),
-            JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
-            _ => Err("Unexpected response from daemon".to_string()),
+    let entries_val = if let Some(ref at) = at_spec {
+        let db_path = Path::new(".baoclaw/catalog-events.db");
+        if !db_path.exists() {
+            println!("No catalog found at .baoclaw/catalog-events.db");
+            return Ok(());
         }
-    }
-    .await;
+        let log = baoclaw_core::engine::catalog::events::CatalogEventLog::open_read_only(db_path)
+            .map_err(|e| format!("Failed to open catalog events read-only: {e}"))?;
+        let res = baoclaw_core::engine::catalog::history::state_at(&log, at)
+            .map_err(|e| format!("Time-travel query failed: {e}"))?;
 
-    let entries_val = match live_result {
-        Ok(v) => v
-            .get("entries")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!([])),
-        Err(_) => {
-            // Offline fallback: read event database first, then export jsonl
-            let cat_db = Path::new(".baoclaw/catalog-events.db");
-            let cat_file = Path::new(".baoclaw/catalog.jsonl");
-            if !cat_db.exists() && !cat_file.exists() {
-                println!(
-                    "No catalog found (daemon offline and .baoclaw/catalog-events.db / catalog.jsonl do not exist)."
-                );
-                return Ok(());
-            }
-
-            if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await {
-                let parsed_cat = category.as_deref().and_then(|c| c.parse().ok());
-                let query = baoclaw_core::engine::catalog::CatalogQuery {
-                    category: parsed_cat,
-                    project: project.clone(),
-                    limit: Some(limit),
-                    ..Default::default()
-                };
-                let entries = store.query(&query).await;
-                let val_list: Vec<serde_json::Value> = entries
-                    .into_iter()
-                    .filter_map(|e| serde_json::to_value(e).ok())
-                    .collect();
-                serde_json::Value::Array(val_list)
-            } else if cat_file.exists() {
-                let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
-                let mut list = Vec::new();
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                        if let Some(ref cat) = category {
-                            if entry.get("category").and_then(|v| v.as_str()) != Some(cat.as_str())
-                            {
-                                continue;
-                            }
-                        }
-                        if let Some(ref prj) = project {
-                            if entry
-                                .pointer("/provenance/project_slug")
-                                .and_then(|v| v.as_str())
-                                != Some(prj.as_str())
-                            {
-                                continue;
-                            }
-                        }
-                        list.push(entry);
-                    }
+        let mut list = Vec::new();
+        for entry in res.state.entries.values() {
+            if let Some(ref cat) = category {
+                if entry.category.to_string() != *cat {
+                    continue;
                 }
-                list.truncate(limit);
-                serde_json::Value::Array(list)
-            } else {
-                serde_json::Value::Array(Vec::new())
+            }
+            if let Some(ref prj) = project {
+                if entry.provenance.project_slug != *prj {
+                    continue;
+                }
+            }
+            if let Ok(v) = serde_json::to_value(entry) {
+                list.push(v);
+            }
+        }
+        list.truncate(limit);
+        serde_json::Value::Array(list)
+    } else {
+        // Try live daemon first
+        let live_result: Result<serde_json::Value, String> = async {
+            let mut conn = connect_to_daemon().await?;
+            let params = serde_json::json!({
+                "category": category,
+                "project": project,
+                "limit": limit,
+            });
+            conn.send_request("catalogList", params, RequestId::Number(2))
+                .await
+                .map_err(|e| format!("IPC send error: {}", e))?;
+            let resp = conn
+                .recv_message()
+                .await
+                .map_err(|e| format!("IPC recv error: {}", e))?;
+            match resp {
+                JsonRpcMessage::Response(r) => Ok(r.result),
+                JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
+                _ => Err("Unexpected response from daemon".to_string()),
+            }
+        }
+        .await;
+
+        match live_result {
+            Ok(v) => v
+                .get("entries")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([])),
+            Err(_) => {
+                // Offline fallback: read event database first, then export jsonl
+                let cat_db = Path::new(".baoclaw/catalog-events.db");
+                let cat_file = Path::new(".baoclaw/catalog.jsonl");
+                if !cat_db.exists() && !cat_file.exists() {
+                    println!(
+                        "No catalog found (daemon offline and .baoclaw/catalog-events.db / catalog.jsonl do not exist)."
+                    );
+                    return Ok(());
+                }
+
+                if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await
+                {
+                    let parsed_cat = category.as_deref().and_then(|c| c.parse().ok());
+                    let query = baoclaw_core::engine::catalog::CatalogQuery {
+                        category: parsed_cat,
+                        project: project.clone(),
+                        limit: Some(limit),
+                        ..Default::default()
+                    };
+                    let entries = store.query(&query).await;
+                    let val_list: Vec<serde_json::Value> = entries
+                        .into_iter()
+                        .filter_map(|e| serde_json::to_value(e).ok())
+                        .collect();
+                    serde_json::Value::Array(val_list)
+                } else if cat_file.exists() {
+                    let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
+                    let mut list = Vec::new();
+                    for line in content.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                            if let Some(ref cat) = category {
+                                if entry.get("category").and_then(|v| v.as_str())
+                                    != Some(cat.as_str())
+                                {
+                                    continue;
+                                }
+                            }
+                            if let Some(ref prj) = project {
+                                if entry
+                                    .pointer("/provenance/project_slug")
+                                    .and_then(|v| v.as_str())
+                                    != Some(prj.as_str())
+                                {
+                                    continue;
+                                }
+                            }
+                            list.push(entry);
+                        }
+                    }
+                    list.truncate(limit);
+                    serde_json::Value::Array(list)
+                } else {
+                    serde_json::Value::Array(Vec::new())
+                }
             }
         }
     };
@@ -1216,7 +1255,15 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
         rows.push((cat, badge.to_string(), proj, name, display_target));
     }
 
-    println!("\n📋 BaoClaw Catalog Entries ({} displayed)\n", rows.len());
+    if let Some(ref at) = at_spec {
+        println!(
+            "\n📋 BaoClaw Catalog Entries at {} ({} displayed)\n",
+            at,
+            rows.len()
+        );
+    } else {
+        println!("\n📋 BaoClaw Catalog Entries ({} displayed)\n", rows.len());
+    }
     if rows.is_empty() {
         println!("No entries matched your filter.");
         return Ok(());
@@ -1646,55 +1693,144 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
     }
 }
 
-async fn cmd_catalog_inspect(urn_or_path: &str) -> Result<(), String> {
-    // Try live daemon first
-    let live_result: Result<serde_json::Value, String> = async {
-        let mut conn = connect_to_daemon().await?;
-        let params = serde_json::json!({
-            "urn_or_path": urn_or_path,
-        });
-        conn.send_request("catalogGet", params, RequestId::Number(2))
-            .await
-            .map_err(|e| format!("IPC send error: {}", e))?;
-        let resp = conn
-            .recv_message()
-            .await
-            .map_err(|e| format!("IPC recv error: {}", e))?;
-        match resp {
-            JsonRpcMessage::Response(r) => Ok(r.result),
-            JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
-            _ => Err("Unexpected response from daemon".to_string()),
+async fn cmd_catalog_inspect(args: &[String]) -> Result<(), String> {
+    let mut target = None;
+    let mut at_spec = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--at" => {
+                if i + 1 < args.len() {
+                    at_spec = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--at requires a sequence number or timestamp".into());
+                }
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            arg if !arg.starts_with('-') && target.is_none() => {
+                target = Some(arg.to_string());
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
         }
     }
-    .await;
 
-    let entry_val = match live_result {
-        Ok(v) => v,
-        Err(_) => {
-            // Offline fallback: read database then export
-            let cat_db = Path::new(".baoclaw/catalog-events.db");
-            let cat_file = Path::new(".baoclaw/catalog.jsonl");
-            if !cat_db.exists() && !cat_file.exists() {
-                return Err(format!(
-                    "Entry '{}' not found (daemon offline and catalog database/file does not exist).",
-                    urn_or_path
-                ));
+    let urn_or_path = target.ok_or_else(|| {
+        "Usage: bao-team catalog inspect <urn_or_path> [--at <seq|timestamp>] [--json]".to_string()
+    })?;
+
+    let entry_val = if let Some(ref at) = at_spec {
+        let db_path = Path::new(".baoclaw/catalog-events.db");
+        if !db_path.exists() {
+            return Err("Catalog event database not found at .baoclaw/catalog-events.db".into());
+        }
+        let log = baoclaw_core::engine::catalog::events::CatalogEventLog::open_read_only(db_path)
+            .map_err(|e| format!("Failed to open catalog events read-only: {e}"))?;
+        let res = baoclaw_core::engine::catalog::history::state_at(&log, at)
+            .map_err(|e| format!("Time-travel query failed: {e}"))?;
+        if let Some(ref notice) = res.info.notice {
+            println!("Notice: {}", notice);
+        }
+
+        let entry = if urn_or_path.starts_with("urn:baoclaw:") {
+            res.state.entries.get(&urn_or_path).cloned()
+        } else {
+            let p = Path::new(&urn_or_path);
+            let clean_p = p.strip_prefix("./").unwrap_or(p);
+            res.state
+                .entries
+                .values()
+                .find(|e| e.relative_path == clean_p || e.relative_path == p)
+                .cloned()
+        };
+
+        let e = entry
+            .ok_or_else(|| format!("Entry not found in catalog at {}: {}", at, urn_or_path))?;
+        serde_json::to_value(e).map_err(|err| err.to_string())?
+    } else {
+        // Try live daemon first
+        let live_result: Result<serde_json::Value, String> = async {
+            let mut conn = connect_to_daemon().await?;
+            let params = serde_json::json!({
+                "urn_or_path": urn_or_path,
+            });
+            conn.send_request("catalogGet", params, RequestId::Number(2))
+                .await
+                .map_err(|e| format!("IPC send error: {}", e))?;
+            let resp = conn
+                .recv_message()
+                .await
+                .map_err(|e| format!("IPC recv error: {}", e))?;
+            match resp {
+                JsonRpcMessage::Response(r) => Ok(r.result),
+                JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
+                _ => Err("Unexpected response from daemon".to_string()),
             }
+        }
+        .await;
 
-            if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await {
-                let entry_opt = if urn_or_path.starts_with("urn:baoclaw:") {
-                    store.get(urn_or_path).await
-                } else {
-                    let p = Path::new(urn_or_path);
-                    let clean_p = p.strip_prefix("./").unwrap_or(p);
-                    match store.find_by_path(clean_p).await {
-                        Some(e) => Some(e),
-                        None => store.find_by_path(p).await,
+        match live_result {
+            Ok(v) => v,
+            Err(_) => {
+                // Offline fallback: read database then export
+                let cat_db = Path::new(".baoclaw/catalog-events.db");
+                let cat_file = Path::new(".baoclaw/catalog.jsonl");
+                if !cat_db.exists() && !cat_file.exists() {
+                    return Err(format!(
+                        "Entry '{}' not found (daemon offline and catalog database/file does not exist).",
+                        urn_or_path
+                    ));
+                }
+
+                if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await
+                {
+                    let entry_opt = if urn_or_path.starts_with("urn:baoclaw:") {
+                        store.get(&urn_or_path).await
+                    } else {
+                        let p = Path::new(&urn_or_path);
+                        let clean_p = p.strip_prefix("./").unwrap_or(p);
+                        match store.find_by_path(clean_p).await {
+                            Some(e) => Some(e),
+                            None => store.find_by_path(p).await,
+                        }
+                    };
+
+                    if let Some(entry) = entry_opt {
+                        serde_json::to_value(entry).map_err(|e| e.to_string())?
+                    } else if cat_file.exists() {
+                        let content =
+                            std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
+                        let mut found = None;
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                                let urn_match =
+                                    entry.get("urn").and_then(|v| v.as_str()) == Some(&urn_or_path);
+                                let path_match =
+                                    entry.get("relative_path").and_then(|v| v.as_str())
+                                        == Some(&urn_or_path);
+                                if urn_match || path_match {
+                                    found = Some(entry);
+                                    break;
+                                }
+                            }
+                        }
+                        found
+                            .ok_or_else(|| format!("Entry not found in catalog: {}", urn_or_path))?
+                    } else {
+                        return Err(format!("Entry not found in catalog: {}", urn_or_path));
                     }
-                };
-
-                if let Some(entry) = entry_opt {
-                    serde_json::to_value(entry).map_err(|e| e.to_string())?
                 } else if cat_file.exists() {
                     let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
                     let mut found = None;
@@ -1705,9 +1841,9 @@ async fn cmd_catalog_inspect(urn_or_path: &str) -> Result<(), String> {
                         }
                         if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
                             let urn_match =
-                                entry.get("urn").and_then(|v| v.as_str()) == Some(urn_or_path);
+                                entry.get("urn").and_then(|v| v.as_str()) == Some(&urn_or_path);
                             let path_match = entry.get("relative_path").and_then(|v| v.as_str())
-                                == Some(urn_or_path);
+                                == Some(&urn_or_path);
                             if urn_match || path_match {
                                 found = Some(entry);
                                 break;
@@ -1718,31 +1854,17 @@ async fn cmd_catalog_inspect(urn_or_path: &str) -> Result<(), String> {
                 } else {
                     return Err(format!("Entry not found in catalog: {}", urn_or_path));
                 }
-            } else if cat_file.exists() {
-                let content = std::fs::read_to_string(cat_file).map_err(|e| e.to_string())?;
-                let mut found = None;
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Ok(entry) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                        let urn_match =
-                            entry.get("urn").and_then(|v| v.as_str()) == Some(urn_or_path);
-                        let path_match = entry.get("relative_path").and_then(|v| v.as_str())
-                            == Some(urn_or_path);
-                        if urn_match || path_match {
-                            found = Some(entry);
-                            break;
-                        }
-                    }
-                }
-                found.ok_or_else(|| format!("Entry not found in catalog: {}", urn_or_path))?
-            } else {
-                return Err(format!("Entry not found in catalog: {}", urn_or_path));
             }
         }
     };
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&entry_val).unwrap_or_default()
+        );
+        return Ok(());
+    }
 
     println!("\n🔍 Catalog Entry Details\n");
     println!(
@@ -1843,6 +1965,194 @@ async fn cmd_catalog_inspect(urn_or_path: &str) -> Result<(), String> {
         }
     }
     println!();
+    Ok(())
+}
+
+async fn cmd_catalog_history(args: &[String]) -> Result<(), String> {
+    let mut target = None;
+    let mut at_spec = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--at" => {
+                if i + 1 < args.len() {
+                    at_spec = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--at requires a sequence number or timestamp".into());
+                }
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            arg if !arg.starts_with('-') && target.is_none() => {
+                target = Some(arg.to_string());
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let target_urn = target.ok_or_else(|| {
+        "Usage: bao-team catalog history <urn_or_path> [--at <seq|timestamp>] [--json]".to_string()
+    })?;
+
+    let db_path = Path::new(".baoclaw/catalog-events.db");
+    if !db_path.exists() {
+        return Err(format!(
+            "Catalog event database not found at '{}'",
+            db_path.display()
+        ));
+    }
+    let log = baoclaw_core::engine::catalog::events::CatalogEventLog::open_read_only(db_path)
+        .map_err(|e| format!("Failed to open catalog events read-only: {e}"))?;
+
+    let max_seq = if let Some(ref at) = at_spec {
+        if let Ok(seq) = at.trim().parse::<i64>() {
+            Some(seq)
+        } else {
+            log.find_seq_by_timestamp(at).map_err(|e| e.to_string())?
+        }
+    } else {
+        None
+    };
+
+    let resolved_urn = if target_urn.starts_with("urn:baoclaw:") {
+        target_urn
+    } else {
+        let head_seq = log.last_seq().map_err(|e| e.to_string())?;
+        let res = baoclaw_core::engine::catalog::history::state_at_seq(&log, head_seq)
+            .map_err(|e| e.to_string())?;
+        let p = Path::new(&target_urn);
+        let clean = p.strip_prefix("./").unwrap_or(p);
+        res.state
+            .entries
+            .values()
+            .find(|e| e.relative_path == clean || e.relative_path == p)
+            .map(|e| e.urn.clone())
+            .ok_or_else(|| format!("Could not resolve path '{}' to a catalog URN.", target_urn))?
+    };
+
+    let raw_events = log
+        .read_history_for_urn(&resolved_urn, max_seq)
+        .map_err(|e| e.to_string())?;
+
+    let records: Vec<baoclaw_core::engine::catalog::history::HistoryRecord> = raw_events
+        .iter()
+        .map(baoclaw_core::engine::catalog::history::HistoryRecord::from_event)
+        .collect();
+
+    if json {
+        let j =
+            baoclaw_core::engine::catalog::history::render_history_json(&resolved_urn, &records);
+        println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default());
+    } else {
+        println!(
+            "{}",
+            baoclaw_core::engine::catalog::history::render_history_text(&resolved_urn, &records)
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_catalog_why(args: &[String]) -> Result<(), String> {
+    let mut target = None;
+    let mut at_spec = None;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--at" => {
+                if i + 1 < args.len() {
+                    at_spec = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--at requires a sequence number or timestamp".into());
+                }
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            arg if !arg.starts_with('-') && target.is_none() => {
+                target = Some(arg.to_string());
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let target_urn = target.ok_or_else(|| {
+        "Usage: bao-team catalog why <urn_or_path> [--at <seq|timestamp>] [--json]".to_string()
+    })?;
+
+    let db_path = Path::new(".baoclaw/catalog-events.db");
+    if !db_path.exists() {
+        return Err(format!(
+            "Catalog event database not found at '{}'",
+            db_path.display()
+        ));
+    }
+    let log = baoclaw_core::engine::catalog::events::CatalogEventLog::open_read_only(db_path)
+        .map_err(|e| format!("Failed to open catalog events read-only: {e}"))?;
+
+    let (res, max_seq) = if let Some(ref at) = at_spec {
+        let r = baoclaw_core::engine::catalog::history::state_at(&log, at)
+            .map_err(|e| format!("Replay failed: {e}"))?;
+        let s = r.info.effective_seq;
+        (r, Some(s))
+    } else {
+        let head_seq = log.last_seq().map_err(|e| e.to_string())?;
+        let r = baoclaw_core::engine::catalog::history::state_at_seq(&log, head_seq)
+            .map_err(|e| format!("Replay failed: {e}"))?;
+        (r, None)
+    };
+
+    if let Some(ref notice) = res.info.notice {
+        println!("Notice: {}", notice);
+    }
+
+    let resolved_urn = if target_urn.starts_with("urn:baoclaw:") {
+        target_urn
+    } else {
+        let p = Path::new(&target_urn);
+        let clean = p.strip_prefix("./").unwrap_or(p);
+        res.state
+            .entries
+            .values()
+            .find(|e| e.relative_path == clean || e.relative_path == p)
+            .map(|e| e.urn.clone())
+            .ok_or_else(|| format!("Could not resolve path '{}' to a catalog URN.", target_urn))?
+    };
+
+    let events = log
+        .read_up_to_seq(max_seq.unwrap_or(i64::MAX))
+        .map_err(|e| e.to_string())?;
+
+    let graph = baoclaw_core::engine::catalog::history::CausalityGraph::build_from_events(&events)
+        .map_err(|e| format!("Failed to build causality graph: {e}"))?;
+
+    let explanation = graph
+        .why(&resolved_urn, Some(&res.state))
+        .map_err(|e| format!("Why explanation error: {e}"))?;
+
+    if json {
+        let j = baoclaw_core::engine::catalog::history::render_why_json(&explanation);
+        println!("{}", serde_json::to_string_pretty(&j).unwrap_or_default());
+    } else {
+        println!(
+            "{}",
+            baoclaw_core::engine::catalog::history::render_why_text(&explanation)
+        );
+    }
     Ok(())
 }
 
@@ -1979,7 +2289,7 @@ COMMANDS:
     dot <file>          Generate DOT graph for Graphviz (offline)
     run <file|task>     Execute team workflow via daemon (falls back to offline)
     attach <team-id>    Attach to an actively running team on daemon
-    catalog <cmd>       Query and manage centralized catalog (list, inspect, status, sync, prune)
+    catalog <cmd>       Query and manage centralized catalog (list, inspect, get, history, why, status, sync, prune, tail)
 
 FLAGS:
     --step, -s             Enable wave checkpoints (step-by-step interactive mode)
@@ -1987,6 +2297,8 @@ FLAGS:
     --if-stale             Skip execution if all target deliverables are fresh
     --stale-only           Filter catalog list to only show non-fresh items
     --dry-run, -n          Simulate pruning without deleting files
+    --at <seq|ts>          Time-travel view of catalog at specific sequence number or timestamp
+    --json                 Output results as formatted JSON
 
 EXAMPLES:
     bao-team match "帮我代码审查"
@@ -1998,8 +2310,11 @@ EXAMPLES:
     bao-team run my_workflow.json --if-stale
     bao-team attach team-7f1c8b3e
     bao-team catalog list --category artifact
+    bao-team catalog list --at 42
     bao-team catalog list --stale-only
     bao-team catalog inspect urn:baoclaw:artifact:baoclaw:1741829392
+    bao-team catalog history urn:baoclaw:artifact:baoclaw:1741829392
+    bao-team catalog why urn:baoclaw:artifact:baoclaw:1741829392
     bao-team catalog status docs/report.html
     bao-team catalog sync
     bao-team catalog prune --keep 5
@@ -2096,7 +2411,7 @@ async fn main() {
         "catalog" => {
             if args.len() < 3 {
                 eprintln!(
-                    "Usage: bao-team catalog <list|inspect|status|sync|prune|tail> [options]"
+                    "Usage: bao-team catalog <list|inspect|get|history|why|status|sync|prune|tail> [options]"
                 );
                 std::process::exit(1);
             }
@@ -2399,15 +2714,25 @@ mod tests {
     async fn test_cmd_catalog_subcommands_syntax() {
         let res = cmd_catalog("unknown_subcommand", &[]).await;
         assert!(res.is_err());
-        assert!(res
-            .unwrap_err()
-            .contains("Valid subcommands: list, inspect, status, sync, prune, tail"));
+        assert!(res.unwrap_err().contains(
+            "Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail"
+        ));
 
         let inspect_err = cmd_catalog("inspect", &[]).await;
         assert!(inspect_err.is_err());
         assert!(inspect_err
             .unwrap_err()
             .contains("Usage: bao-team catalog inspect"));
+
+        let history_err = cmd_catalog("history", &[]).await;
+        assert!(history_err.is_err());
+        assert!(history_err
+            .unwrap_err()
+            .contains("Usage: bao-team catalog history"));
+
+        let why_err = cmd_catalog("why", &[]).await;
+        assert!(why_err.is_err());
+        assert!(why_err.unwrap_err().contains("Usage: bao-team catalog why"));
 
         let status_err = cmd_catalog("status", &[]).await;
         assert!(status_err.is_err());

@@ -3,6 +3,7 @@ pub mod entry;
 pub mod events;
 pub mod export;
 pub mod freshness;
+pub mod history;
 pub mod layers;
 pub mod naming;
 pub mod policy;
