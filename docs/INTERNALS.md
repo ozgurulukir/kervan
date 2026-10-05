@@ -759,6 +759,25 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
    - Gateway SDK provides `/catalog history <urn|path> [--at <spec>]` and `/catalog why <urn|path> [--at <spec>]` across Telegram, Feishu, WhatsApp, and Web gateways with formatted cards and causal badges.
    - Autonomous `CatalogTool` equips sub-agents and headless workers with read-only `history` and `why` diagnostic actions (`is_read_only = true`).
 
+#### Multi-Agent DAG Scheduler (`petgraph::StableDiGraph`)
+
+The team orchestration engine (`baoclaw-core/src/engine/team/scheduler.rs`) executes complex multi-agent workflows using a dependency DAG backed by `petgraph::stable_graph::StableDiGraph`:
+
+1. **Graph Model & Stable Node Indices**:
+   - Nodes represent sub-agents (`DagNode`), tracking prompt, priority, concurrency limits, and execution state (`Pending`, `Ready`, `Running`, `Completed`, `Failed`, `Skipped`).
+   - Edges are directed `DependencyEdge`s pointing from upstream dependency (`source`) to downstream dependent (`target`).
+   - Backed by `StableDiGraph<DagNode, DependencyEdge>`, ensuring node removals (`remove_node`) cleanly drop incident edges without invalidating indices of surviving nodes.
+2. **Cycle Rejection**:
+   - Validates DAG acyclicity via `petgraph::algo::is_cyclic_directed` and isolates cycle participants using `has_path_connecting`, rejecting cycles with `SchedulerError { code: "cycle_detected", ... }`.
+3. **Priority-Aware Kahn Topological Sort**:
+   - Implements Kahn's algorithm with priority tie-breaking via `BinaryHeap`: ready nodes are ordered by `priority` descending, then by alphabetical `id` ascending, executing in $\mathcal{O}((V + E) \log V)$ time.
+4. **Level-by-Level Execution Waves**:
+   - Partitions independent sub-agents into sequential parallel execution waves (`ExecutionWave`) using an incremental in-degree level queue, executing in $\mathcal{O}(V + E)$ time (< 1 ms for 1,000 nodes).
+5. **Transitive Subgraph Extraction**:
+   - `DagScheduler::subgraph(&target_ids)` traverses incoming dependencies to extract the minimal transitive dependency closure required to execute a subset of nodes.
+6. **Graphviz DOT Visualization**:
+   - Native `to_dot()` export renders formatted Graphviz digraphs with node execution statuses, color coding, and dependency arrows for `bao-team dot`.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

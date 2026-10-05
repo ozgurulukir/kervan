@@ -77,6 +77,7 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 因果图谱与根因分析（Causality Graph & Root-Cause Why）— 基于 W3C PROV 与 OpenLineage 语义构建有向无环因果图谱（`CausalityGraph`），严格通过 `has_path_connecting` 防御环路；支持 `bao-team catalog why <urn> [--at <spec>] [--json]` 沿失效链反向深度遍历，精准定位陈旧资产的原始根因。
 - 确定性时间旅行（Deterministic Time-Travel Replay）— 纯函数复用 `fold::apply` 事件折叠状态转移，精准重建任意历史序列号或 RFC 3339 时间戳的目录状态（`state_at`）；配合 `open_read_only` 只读连接保证时间旅行查询对数据库零修改（`PRAGMA data_version` 恒定）；支持在 `list`、`inspect`、`history` 和 `why` 命令中使用 `--at <spec>`。
 - 完整 IPC 与远程界面支持 — 提供 `catalogWatch`、`catalogCheckpoint`、`catalogHistory` 与 `catalogWhy` IPC 接口、Gateway SDK `/catalog [history|why]` 斜杠命令与只读卡片展示，以及子 Agent 自主诊断工具 `CatalogTool`。
+- 多 Agent DAG 调度引擎（petgraph 调度重构）— 团队编排调度器（`DagScheduler`）底层迁移至 `petgraph::stable_graph::StableDiGraph`；通过 `petgraph::algo::is_cyclic_directed` 与 `has_path_connecting` 实现严格环路拦截，通过 `BinaryHeap` 实现优先级确定性 Kahn 拓扑排序（$\mathcal{O}((V + E) \log V)$），通过增量入度分层队列生成并行执行波次（$\mathcal{O}(V + E)$，千节点 < 1 ms），支持传递依赖子图提取（`subgraph`）与标准 Graphviz DOT 导出。
 
 ### 🛠️ 内置工具
 
