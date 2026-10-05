@@ -260,10 +260,26 @@ impl Default for TeamsConfig {
 }
 
 /// Catalog and deliverable concurrency configuration.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct CatalogConfig {
     #[serde(default)]
     pub conflict_policy: crate::engine::catalog::ConflictPolicy,
+    /// Whether the daemon uses reactive filesystem watching for catalog freshness (default true).
+    #[serde(default = "default_catalog_reactive")]
+    pub reactive: bool,
+}
+
+pub fn default_catalog_reactive() -> bool {
+    true
+}
+
+impl Default for CatalogConfig {
+    fn default() -> Self {
+        Self {
+            conflict_policy: crate::engine::catalog::ConflictPolicy::default(),
+            reactive: true,
+        }
+    }
 }
 
 fn default_api_type() -> String {

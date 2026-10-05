@@ -6,6 +6,7 @@ pub mod freshness;
 pub mod layers;
 pub mod naming;
 pub mod policy;
+pub mod projection;
 pub mod store;
 
 pub use deliverable::{
@@ -40,6 +41,9 @@ pub enum CatalogError {
 
     #[error("Storage error: {0}")]
     Storage(String),
+
+    #[error("Dependency cycle detected: {0}")]
+    DependencyCycle(String),
 
     #[error(transparent)]
     PreconditionFailed(#[from] events::PreconditionFailed),

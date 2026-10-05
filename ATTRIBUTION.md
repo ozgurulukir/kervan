@@ -56,6 +56,11 @@ No code was copied from any project; all implementations are original.
 | sha2                       | MIT OR Apache-2.0 |
 | atomic-write-file          | BSD-3-Clause      |
 | windows-service            | MIT OR Apache-2.0 |
+| petgraph                   | MIT OR Apache-2.0 |
+| notify                     | CC0-1.0           |
+| notify-debouncer-full      | MIT OR Apache-2.0 |
+| globset                    | Unlicense OR MIT  |
+| tokio-util                 | MIT               |
 
 Bundled components:
 

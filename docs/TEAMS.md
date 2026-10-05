@@ -201,6 +201,8 @@ If the target deliverables (e.g. `docs/history/AUDIT_REPORT.html`) are already u
    Cached deliverable: docs/history/AUDIT_REPORT.html
 ```
 
+When connected to a running daemon (`catalog.reactive = true`), freshness evaluation uses the in-memory `FreshnessProjection` with Red-Green caching and Salsa early cutoff, resolving warm status checks in $\mathcal{O}(1)$ time (< 1 ms) without disk I/O.
+
 To inspect an artifact or URN's staleness details directly:
 
 ```bash

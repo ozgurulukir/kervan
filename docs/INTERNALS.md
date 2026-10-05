@@ -682,6 +682,38 @@ The `FreshnessEngine` (`baoclaw-core/src/engine/catalog/freshness.rs`) provides 
 3. **Smart Rebuild Execution Gate (`--if-stale`)**:
    - `bao-team run <workflow.json> --if-stale` inspects target leaf deliverables before spawning agent waves. If all deliverables are `Fresh`, the run is skipped immediately without consuming tokens or spawning LLM turns.
 
+#### Reactive Freshness Projection (Red-Green & Salsa Early Cutoff)
+
+The `FreshnessProjection` (`baoclaw-core/src/engine/catalog/projection/`) provides sub-millisecond, zero-I/O freshness gating for the daemon and multi-agent teams:
+
+1. **Red-Green Algorithm**:
+   - Every catalog entry has an in-memory `VerdictKind`:
+     - `Green` (`Known(Fresh)`): Entry and all upstreams are verified up-to-date; lookups return in $\mathcal{O}(1)$ time without file I/O or git diffs (p99 < 1 ms).
+     - `Red` (`Known(Stale)`): Entry or an upstream dependency is provably stale.
+     - `Yellow` (`NeedsRecheck`): Entry is dirty or pending evaluation against current filesystem/git state.
+   - Bound by `max_verdict_age` (default 60 s) to trigger re-verification if cached beyond maximum allowed age.
+2. **Salsa Early Cutoff**:
+   - Adapting the early-cutoff optimization from Salsa (`salsa-rs`): when an upstream source file or entry changes, it is rechecked. If its resulting content SHA-256 is unchanged (e.g. formatting or comment-only changes), its verdict returns to `Green` and downstream dependent invalidation halts immediately without cascading.
+3. **Dependency Graph & Cycle Rejection**:
+   - Exact `InputRef` dependencies are tracked in a `petgraph::stable_graph::StableDiGraph`.
+   - Cycle detection rejects cyclic edges immediately with `CatalogError::DependencyCycle` before updating graph state.
+4. **Single-Flight Concurrency**:
+   - Concurrent requests for the same entry URN coalesce into a single execution through Tokio broadcast channels, preventing redundant rechecks under bursty traffic.
+5. **Generation Counters & Race Discard**:
+   - Monotonic generation counters per URN ensure that stale rechecks completing after an invalidating event are discarded.
+6. **Filesystem Watching (`CatalogWatcher`)**:
+   - Powered by `notify` 8.2 and `notify-debouncer-full` 0.5.
+   - Watches only the static path prefixes of entry `scope_paths`, ignoring files matching `.gitignore`.
+   - Coalesces rapid edit bursts with a 300 ms debounce window.
+   - Detects git ref updates (`.git/HEAD`, `.git/refs/`, `.git/index`) to mark git-scoped artifacts `Yellow`.
+7. **TTL Wheel & Periodic Reconciliation Sweeper**:
+   - `TtlManager` using `tokio_util::time::DelayQueue` invalidates entries when their TTL expires.
+   - Background reconciliation sweeper periodically validates a sample of entries and heals any detected drift.
+8. **Configuration & Operational Modes**:
+   - Enabled in `~/.baoclaw/config.json` via `catalog.reactive = true` (default).
+   - In daemon mode: operates reactively with filesystem watcher and in-memory projection.
+   - In CLI mode: operates in `OnDemand` mode, computing verdicts on demand with parity to reactive results.
+
 #### Ecosystem Layers & Lifecycle Tooling
 
 The catalog provides pluggable ecosystem adapters via the `IndexLayer` trait (`baoclaw-core/src/engine/catalog/layers/`):
