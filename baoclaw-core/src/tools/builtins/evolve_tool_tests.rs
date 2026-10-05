@@ -94,4 +94,25 @@ mod tests {
         assert!(res.is_err());
         assert!(!dir.path().join("evil.md").exists());
     }
+
+    #[tokio::test]
+    async fn test_evolve_tool_is_read_only_and_concurrency_safe() {
+        let dir = tempdir().unwrap();
+        let engine = crate::engine::evolution::EvolutionEngine::with_base_dir_for_test(
+            dir.path().to_path_buf(),
+        );
+        let tool = EvolveTool::new(std::sync::Arc::new(engine));
+
+        assert!(tool.is_read_only(&json!({ "operation": "list_candidates" })));
+        assert!(tool.is_concurrency_safe(&json!({ "operation": "list_candidates" })));
+
+        assert!(tool.is_read_only(&json!({ "operation": "export_training" })));
+        assert!(tool.is_concurrency_safe(&json!({ "operation": "export_training" })));
+
+        assert!(!tool.is_read_only(&json!({ "operation": "create_skill" })));
+        assert!(!tool.is_concurrency_safe(&json!({ "operation": "create_skill" })));
+
+        assert!(!tool.is_read_only(&json!({ "operation": "improve_skill" })));
+        assert!(!tool.is_concurrency_safe(&json!({ "operation": "improve_skill" })));
+    }
 }
