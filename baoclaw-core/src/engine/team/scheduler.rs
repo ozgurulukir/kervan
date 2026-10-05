@@ -24,6 +24,9 @@
 //! scheduler.add_node(DagNode::new("c", "Task C").with_dependency("a"));
 //! scheduler.add_node(DagNode::new("d", "Task D").with_dependencies(&["b", "c"]));
 //!
+//! // Build internal structures and validate DAG
+//! scheduler.build()?;
+//!
 //! // Get execution order (topological sort)
 //! let order = scheduler.topological_sort()?;
 //!
@@ -34,8 +37,12 @@
 //! let ready = scheduler.get_ready_nodes(&completed, 3);
 //! ```
 
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use petgraph::algo::{has_path_connecting, is_cyclic_directed};
+use petgraph::stable_graph::{NodeIndex, StableDiGraph};
+use petgraph::visit::{EdgeRef, IntoEdgeReferences};
+use petgraph::Direction;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use super::types::{AgentTeam, SubAgent, SubAgentStatus};
 
@@ -259,24 +266,87 @@ impl ExecutionWave {
     }
 }
 
-/// DAG scheduler for managing dependency-based execution.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Directed dependency edge in the execution DAG.
+///
+/// Directed edge points from upstream dependency (`source`) to downstream dependent (`target`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DependencyEdge;
+
+/// Priority queue item for deterministic Kahn's topological sort.
+#[derive(PartialEq, Eq)]
+struct PriorityItem {
+    priority: i32,
+    id: String,
+    idx: NodeIndex,
+}
+
+impl Ord for PriorityItem {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // High priority first -> self.priority.cmp(&other.priority)
+        // Alphabetical id first -> other.id.cmp(&self.id) (since max-heap pops largest first)
+        self.priority
+            .cmp(&other.priority)
+            .then_with(|| other.id.cmp(&self.id))
+    }
+}
+
+impl PartialOrd for PriorityItem {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// DAG scheduler for managing dependency-based execution backed by petgraph `StableDiGraph`.
+#[derive(Clone, Debug)]
 pub struct DagScheduler {
-    /// All nodes in the DAG.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    nodes: HashMap<String, DagNode>,
+    /// Graph where node weight is `DagNode` and directed edges go from upstream dependency -> downstream dependent.
+    graph: StableDiGraph<DagNode, DependencyEdge>,
 
-    /// Reverse dependency map: node_id -> nodes that depend on it.
-    #[serde(skip)]
-    dependents: HashMap<String, Vec<String>>,
-
-    /// In-degree count for each node (number of pending dependencies).
-    #[serde(skip)]
-    in_degree: HashMap<String, usize>,
+    /// Node ID to petgraph NodeIndex lookup.
+    id_to_index: HashMap<String, NodeIndex>,
 
     /// Maximum parallelism (max nodes that can run concurrently).
+    max_parallelism: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DagSchedulerSerde {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    nodes: HashMap<String, DagNode>,
     #[serde(default = "default_max_parallelism")]
     max_parallelism: usize,
+}
+
+impl Serialize for DagScheduler {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut nodes = HashMap::new();
+        for node in self.graph.node_weights() {
+            nodes.insert(node.id.clone(), node.clone());
+        }
+        let data = DagSchedulerSerde {
+            nodes,
+            max_parallelism: self.max_parallelism,
+        };
+        data.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DagScheduler {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let data = DagSchedulerSerde::deserialize(deserializer)?;
+        let mut scheduler = DagScheduler::with_max_parallelism(data.max_parallelism);
+        for (_, node) in data.nodes {
+            scheduler.add_node(node).map_err(serde::de::Error::custom)?;
+        }
+        let _ = scheduler.build();
+        Ok(scheduler)
+    }
 }
 
 fn default_max_parallelism() -> usize {
@@ -286,9 +356,8 @@ fn default_max_parallelism() -> usize {
 impl Default for DagScheduler {
     fn default() -> Self {
         Self {
-            nodes: HashMap::new(),
-            dependents: HashMap::new(),
-            in_degree: HashMap::new(),
+            graph: StableDiGraph::new(),
+            id_to_index: HashMap::new(),
             max_parallelism: default_max_parallelism(),
         }
     }
@@ -343,7 +412,7 @@ impl DagScheduler {
         let id = node.id.clone();
 
         // Check for duplicate
-        if self.nodes.contains_key(&id) {
+        if self.id_to_index.contains_key(&id) {
             return Err(SchedulerError {
                 code: "duplicate_node".to_string(),
                 message: format!("Node '{}' already exists", id),
@@ -351,180 +420,178 @@ impl DagScheduler {
             });
         }
 
-        self.nodes.insert(id, node);
+        let idx = self.graph.add_node(node);
+        self.id_to_index.insert(id, idx);
         Ok(())
     }
 
     /// Remove a node from the DAG.
     pub fn remove_node(&mut self, id: &str) -> Option<DagNode> {
-        let node = self.nodes.remove(id)?;
+        let idx = self.id_to_index.remove(id)?;
+        let removed_node = self.graph.remove_node(idx)?;
 
-        // Remove from dependents
-        for dep in &node.dependencies {
-            if let Some(deps) = self.dependents.get_mut(dep) {
-                deps.retain(|d| d != id);
-            }
+        // Clean up references to the removed node from other nodes' dependency lists
+        for node in self.graph.node_weights_mut() {
+            node.dependencies.retain(|dep| dep != id);
         }
 
-        // Remove node's dependents entry
-        self.dependents.remove(id);
-
-        Some(node)
+        Some(removed_node)
     }
 
     /// Get a node by ID.
     pub fn get_node(&self, id: &str) -> Option<&DagNode> {
-        self.nodes.get(id)
+        self.id_to_index
+            .get(id)
+            .and_then(|&idx| self.graph.node_weight(idx))
     }
 
     /// Get a mutable node by ID.
     pub fn get_node_mut(&mut self, id: &str) -> Option<&mut DagNode> {
-        self.nodes.get_mut(id)
+        self.id_to_index
+            .get(id)
+            .copied()
+            .and_then(move |idx| self.graph.node_weight_mut(idx))
     }
 
-    /// Get all node IDs.
+    /// Get all node IDs (sorted deterministically).
     pub fn node_ids(&self) -> Vec<&str> {
-        self.nodes.keys().map(|s| s.as_str()).collect()
+        let mut ids: Vec<&str> = self.graph.node_weights().map(|n| n.id.as_str()).collect();
+        ids.sort();
+        ids
     }
 
     /// Get node count.
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.graph.node_count()
     }
 
-    /// Build internal structures for scheduling.
+    /// Build internal structures for scheduling and validate dependencies and cycles.
     pub fn build(&mut self) -> Result<(), SchedulerError> {
-        // Clear previous state
-        self.dependents.clear();
-        self.in_degree.clear();
+        // Clear existing edges
+        self.graph.clear_edges();
 
-        // Build reverse dependency map and in-degree counts
-        for (id, node) in &self.nodes {
-            // Validate dependencies exist
-            for dep in &node.dependencies {
-                if !self.nodes.contains_key(dep) {
-                    return Err(SchedulerError {
-                        code: "missing_dependency".to_string(),
-                        message: format!("Dependency '{}' does not exist", dep),
-                        node_id: Some(id.clone()),
-                    });
-                }
-            }
+        // Validate dependencies exist and rebuild edges
+        let node_deps: Vec<(NodeIndex, String, Vec<String>)> = self
+            .graph
+            .node_indices()
+            .map(|idx| {
+                let node = &self.graph[idx];
+                (idx, node.id.clone(), node.dependencies.clone())
+            })
+            .collect();
 
-            self.in_degree.insert(id.clone(), node.dependencies.len());
+        for (idx, id, deps) in node_deps {
+            for dep in deps {
+                let dep_idx = match self.id_to_index.get(&dep) {
+                    Some(&i) => i,
+                    None => {
+                        return Err(SchedulerError {
+                            code: "missing_dependency".to_string(),
+                            message: format!("Dependency '{}' does not exist", dep),
+                            node_id: Some(id),
+                        });
+                    }
+                };
 
-            for dep in &node.dependencies {
-                self.dependents
-                    .entry(dep.clone())
-                    .or_default()
-                    .push(id.clone());
+                // Add edge: dep (upstream source) -> idx (downstream target)
+                self.graph.add_edge(dep_idx, idx, DependencyEdge);
             }
         }
 
-        // Check for cycles
+        // Detect cycles
         self.detect_cycles()?;
 
         Ok(())
     }
 
-    /// Detect cycles in the DAG.
+    /// Detect cycles in the DAG using petgraph algorithms.
     fn detect_cycles(&self) -> Result<(), SchedulerError> {
-        let mut visited = HashSet::new();
-        let mut rec_stack = HashSet::new();
+        if !is_cyclic_directed(&self.graph) {
+            return Ok(());
+        }
 
-        for node_id in self.nodes.keys() {
-            if self.has_cycle(node_id, &mut visited, &mut rec_stack)? {
+        // Graph contains a cycle. Identify a participating node for the error report.
+        for idx in self.graph.node_indices() {
+            // Check self-loop
+            if self.graph.contains_edge(idx, idx) {
+                let node_id = self.graph[idx].id.clone();
                 return Err(SchedulerError {
                     code: "cycle_detected".to_string(),
                     message: format!("DAG contains a cycle involving node '{}'", node_id),
-                    node_id: Some(node_id.clone()),
+                    node_id: Some(node_id),
                 });
             }
-        }
 
-        Ok(())
-    }
-
-    /// Recursive DFS helper for cycle detection.
-    fn has_cycle(
-        &self,
-        node_id: &str,
-        visited: &mut HashSet<String>,
-        rec_stack: &mut HashSet<String>,
-    ) -> Result<bool, SchedulerError> {
-        if rec_stack.contains(node_id) {
-            return Ok(true);
-        }
-
-        if visited.contains(node_id) {
-            return Ok(false);
-        }
-
-        visited.insert(node_id.to_string());
-        rec_stack.insert(node_id.to_string());
-
-        if let Some(dependents) = self.dependents.get(node_id) {
-            for dep in dependents {
-                if self.has_cycle(dep, visited, rec_stack)? {
-                    return Ok(true);
+            // Check if any outgoing neighbor has a directed path back to this node
+            for neighbor in self.graph.neighbors_directed(idx, Direction::Outgoing) {
+                if has_path_connecting(&self.graph, neighbor, idx, None) {
+                    let node_id = self.graph[idx].id.clone();
+                    return Err(SchedulerError {
+                        code: "cycle_detected".to_string(),
+                        message: format!("DAG contains a cycle involving node '{}'", node_id),
+                        node_id: Some(node_id),
+                    });
                 }
             }
         }
 
-        rec_stack.remove(node_id);
-        Ok(false)
+        Err(SchedulerError {
+            code: "cycle_detected".to_string(),
+            message: "DAG contains a cycle".to_string(),
+            node_id: None,
+        })
     }
 
     /// Perform topological sort.
     ///
     /// Returns nodes in an order where dependencies are satisfied.
-    /// Uses Kahn's algorithm for stable, deterministic ordering.
+    /// Uses Kahn's algorithm with priority tie-breaking for deterministic ordering.
     pub fn topological_sort(&self) -> Result<Vec<String>, SchedulerError> {
-        if self.nodes.is_empty() {
+        if self.graph.node_count() == 0 {
             return Ok(Vec::new());
         }
 
-        let mut in_degree = self.in_degree.clone();
+        let mut in_degrees: HashMap<NodeIndex, usize> =
+            HashMap::with_capacity(self.graph.node_count());
+        let mut heap: BinaryHeap<PriorityItem> = BinaryHeap::new();
 
-        let queue: VecDeque<String> = self
-            .nodes
-            .keys()
-            .filter(|id| in_degree.get(*id) == Some(&0))
-            .cloned()
-            .collect();
+        for idx in self.graph.node_indices() {
+            let deg = self
+                .graph
+                .neighbors_directed(idx, Direction::Incoming)
+                .count();
+            in_degrees.insert(idx, deg);
+            if deg == 0 {
+                let node = &self.graph[idx];
+                heap.push(PriorityItem {
+                    priority: node.priority,
+                    id: node.id.clone(),
+                    idx,
+                });
+            }
+        }
 
-        let mut queue: Vec<String> = queue.into_iter().collect();
-        queue.sort_by(|a, b| {
-            let pa = self.nodes.get(a).map(|n| n.priority).unwrap_or(0);
-            let pb = self.nodes.get(b).map(|n| n.priority).unwrap_or(0);
-            pb.cmp(&pa).then_with(|| a.cmp(b))
-        });
+        let mut result = Vec::with_capacity(self.graph.node_count());
 
-        let mut result = Vec::new();
+        while let Some(item) = heap.pop() {
+            result.push(item.id);
 
-        while !queue.is_empty() {
-            let node_id = queue.remove(0);
-            result.push(node_id.clone());
-
-            if let Some(dependents) = self.dependents.get(&node_id) {
-                for dep in dependents {
-                    if let Some(deg) = in_degree.get_mut(dep) {
-                        *deg -= 1;
-                        if *deg == 0 {
-                            queue.push(dep.clone());
-                        }
+            for succ in self.graph.neighbors_directed(item.idx, Direction::Outgoing) {
+                if let Some(deg) = in_degrees.get_mut(&succ) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        let succ_node = &self.graph[succ];
+                        heap.push(PriorityItem {
+                            priority: succ_node.priority,
+                            id: succ_node.id.clone(),
+                            idx: succ,
+                        });
                     }
                 }
             }
-
-            queue.sort_by(|a, b| {
-                let pa = self.nodes.get(a).map(|n| n.priority).unwrap_or(0);
-                let pb = self.nodes.get(b).map(|n| n.priority).unwrap_or(0);
-                pb.cmp(&pa).then_with(|| a.cmp(b))
-            });
         }
 
-        if result.len() != self.nodes.len() {
+        if result.len() != self.graph.node_count() {
             return Err(SchedulerError {
                 code: "cycle_detected".to_string(),
                 message: "DAG contains a cycle, cannot perform topological sort".to_string(),
@@ -537,51 +604,62 @@ impl DagScheduler {
 
     /// Get execution waves (groups of nodes that can run in parallel).
     pub fn execution_waves(&self) -> Result<Vec<ExecutionWave>, SchedulerError> {
-        if self.nodes.is_empty() {
+        if self.graph.node_count() == 0 {
             return Ok(Vec::new());
         }
 
-        let mut in_degree = self.in_degree.clone();
-        let mut waves = Vec::new();
-        let mut completed: HashSet<String> = HashSet::new();
+        let mut in_degrees: HashMap<NodeIndex, usize> =
+            HashMap::with_capacity(self.graph.node_count());
+        let mut current_ready: Vec<NodeIndex> = Vec::new();
 
-        loop {
-            let mut ready: Vec<String> = self
-                .nodes
-                .keys()
-                .filter(|id| !completed.contains(*id) && in_degree.get(*id) == Some(&0))
-                .cloned()
-                .collect();
-
-            if ready.is_empty() {
-                break;
+        for idx in self.graph.node_indices() {
+            let deg = self
+                .graph
+                .neighbors_directed(idx, Direction::Incoming)
+                .count();
+            in_degrees.insert(idx, deg);
+            if deg == 0 {
+                current_ready.push(idx);
             }
+        }
 
-            ready.sort_by(|a, b| {
-                let pa = self.nodes.get(a).map(|n| n.priority).unwrap_or(0);
-                let pb = self.nodes.get(b).map(|n| n.priority).unwrap_or(0);
-                pb.cmp(&pa).then_with(|| a.cmp(b))
+        let mut waves = Vec::new();
+        let mut processed_count = 0;
+
+        while !current_ready.is_empty() {
+            current_ready.sort_by(|&a, &b| {
+                let pa = self.graph[a].priority;
+                let pb = self.graph[b].priority;
+                pb.cmp(&pa)
+                    .then_with(|| self.graph[a].id.cmp(&self.graph[b].id))
             });
 
-            for id in &ready {
-                completed.insert(id.clone());
+            let wave_num = waves.len();
+            let parallel = current_ready.len() > 1;
+            let node_ids: Vec<String> = current_ready
+                .iter()
+                .map(|&idx| self.graph[idx].id.clone())
+                .collect();
 
-                if let Some(dependents) = self.dependents.get(id) {
-                    for dep in dependents {
-                        if let Some(deg) = in_degree.get_mut(dep) {
-                            *deg -= 1;
+            processed_count += current_ready.len();
+
+            let mut next_ready = Vec::new();
+            for &idx in &current_ready {
+                for succ in self.graph.neighbors_directed(idx, Direction::Outgoing) {
+                    if let Some(deg) = in_degrees.get_mut(&succ) {
+                        *deg = deg.saturating_sub(1);
+                        if *deg == 0 {
+                            next_ready.push(succ);
                         }
                     }
                 }
             }
 
-            let wave_num = waves.len();
-            let parallel = ready.len() > 1;
-            waves.push(ExecutionWave::new(wave_num, ready, parallel));
+            waves.push(ExecutionWave::new(wave_num, node_ids, parallel));
+            current_ready = next_ready;
         }
 
-        let processed_count: usize = waves.iter().map(|w| w.nodes.len()).sum();
-        if processed_count != self.nodes.len() {
+        if processed_count != self.graph.node_count() {
             return Err(SchedulerError {
                 code: "cycle_detected".to_string(),
                 message: "DAG contains a cycle, cannot compute execution waves".to_string(),
@@ -594,8 +672,8 @@ impl DagScheduler {
 
     /// Get nodes that are ready to execute (all dependencies completed).
     pub fn ready_nodes(&self, completed: &HashSet<&str>) -> Vec<&DagNode> {
-        self.nodes
-            .values()
+        self.graph
+            .node_weights()
             .filter(|node| node.is_ready(completed))
             .collect()
     }
@@ -618,15 +696,15 @@ impl DagScheduler {
         let remaining_slots = max_p - currently_running;
 
         let mut ready: Vec<String> = self
-            .nodes
-            .values()
+            .graph
+            .node_weights()
             .filter(|node| node.is_ready(completed))
             .map(|node| node.id.clone())
             .collect();
 
         ready.sort_by(|a, b| {
-            let pa = self.nodes.get(a).map(|n| n.priority).unwrap_or(0);
-            let pb = self.nodes.get(b).map(|n| n.priority).unwrap_or(0);
+            let pa = self.get_node(a).map(|n| n.priority).unwrap_or(0);
+            let pb = self.get_node(b).map(|n| n.priority).unwrap_or(0);
             pb.cmp(&pa).then_with(|| a.cmp(b))
         });
 
@@ -634,25 +712,45 @@ impl DagScheduler {
         ready
     }
 
-    /// Get the IDs of all nodes that depend on a given node.
+    /// Get the IDs of all nodes that depend on a given node (downstream), sorted deterministically.
     pub fn get_dependents(&self, node_id: &str) -> Vec<&str> {
-        self.dependents
-            .get(node_id)
-            .map(|deps| deps.iter().map(|s| s.as_str()).collect())
-            .unwrap_or_default()
+        if let Some(&idx) = self.id_to_index.get(node_id) {
+            let mut dependents: Vec<&str> = self
+                .graph
+                .neighbors_directed(idx, Direction::Outgoing)
+                .map(|succ| self.graph[succ].id.as_str())
+                .collect();
+            dependents.sort();
+            dependents
+        } else {
+            Vec::new()
+        }
     }
 
-    /// Get the dependencies of a given node.
+    /// Get the dependencies of a given node (upstream), sorted deterministically.
     pub fn get_dependencies(&self, node_id: &str) -> Vec<&str> {
-        self.nodes
-            .get(node_id)
+        if let Some(&idx) = self.id_to_index.get(node_id) {
+            let mut incoming: Vec<&str> = self
+                .graph
+                .neighbors_directed(idx, Direction::Incoming)
+                .map(|pred| self.graph[pred].id.as_str())
+                .collect();
+            if !incoming.is_empty() {
+                incoming.sort();
+                return incoming;
+            }
+        }
+        let mut deps: Vec<&str> = self
+            .get_node(node_id)
             .map(|node| node.dependencies.iter().map(|s| s.as_str()).collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        deps.sort();
+        deps
     }
 
     /// Mark a node as running.
     pub fn start_node(&mut self, id: &str) -> Result<(), SchedulerError> {
-        let node = self.nodes.get_mut(id).ok_or_else(|| SchedulerError {
+        let node = self.get_node_mut(id).ok_or_else(|| SchedulerError {
             code: "node_not_found".to_string(),
             message: format!("Node '{}' not found", id),
             node_id: Some(id.to_string()),
@@ -664,7 +762,7 @@ impl DagScheduler {
 
     /// Mark a node as completed.
     pub fn complete_node(&mut self, id: &str) -> Result<(), SchedulerError> {
-        let node = self.nodes.get_mut(id).ok_or_else(|| SchedulerError {
+        let node = self.get_node_mut(id).ok_or_else(|| SchedulerError {
             code: "node_not_found".to_string(),
             message: format!("Node '{}' not found", id),
             node_id: Some(id.to_string()),
@@ -676,7 +774,7 @@ impl DagScheduler {
 
     /// Mark a node as failed.
     pub fn fail_node(&mut self, id: &str, error: Option<&str>) -> Result<(), SchedulerError> {
-        let node = self.nodes.get_mut(id).ok_or_else(|| SchedulerError {
+        let node = self.get_node_mut(id).ok_or_else(|| SchedulerError {
             code: "node_not_found".to_string(),
             message: format!("Node '{}' not found", id),
             node_id: Some(id.to_string()),
@@ -692,28 +790,32 @@ impl DagScheduler {
     /// Mark all dependents of a failed node as skipped.
     pub fn skip_dependents(&mut self, failed_id: &str, reason: &str) -> Vec<String> {
         let mut skipped = Vec::new();
-        let mut to_skip: VecDeque<String> = VecDeque::new();
+        let start_idx = match self.id_to_index.get(failed_id) {
+            Some(&idx) => idx,
+            None => return skipped,
+        };
 
-        if let Some(dependents) = self.dependents.get(failed_id).cloned() {
-            for dep in dependents {
-                to_skip.push_back(dep);
-            }
+        let mut to_skip: VecDeque<NodeIndex> = VecDeque::new();
+        for succ in self
+            .graph
+            .neighbors_directed(start_idx, Direction::Outgoing)
+        {
+            to_skip.push_back(succ);
         }
 
-        while let Some(node_id) = to_skip.pop_front() {
-            if let Some(node) = self.nodes.get_mut(&node_id) {
-                if node.status == NodeStatus::Pending || node.status == NodeStatus::Ready {
-                    node.status = NodeStatus::Skipped;
-                    node.metadata
-                        .insert("skip_reason".to_string(), reason.to_string());
-                    skipped.push(node_id.clone());
+        while let Some(node_idx) = to_skip.pop_front() {
+            let node = &mut self.graph[node_idx];
+            if node.status == NodeStatus::Pending || node.status == NodeStatus::Ready {
+                node.status = NodeStatus::Skipped;
+                node.metadata
+                    .insert("skip_reason".to_string(), reason.to_string());
+                let id = node.id.clone();
+                skipped.push(id.clone());
 
-                    if let Some(deps) = self.dependents.get(&node_id).cloned() {
-                        for dep in deps {
-                            if !skipped.contains(&dep) {
-                                to_skip.push_back(dep);
-                            }
-                        }
+                for next in self.graph.neighbors_directed(node_idx, Direction::Outgoing) {
+                    let next_id = &self.graph[next].id;
+                    if !skipped.contains(next_id) {
+                        to_skip.push_back(next);
                     }
                 }
             }
@@ -724,13 +826,16 @@ impl DagScheduler {
 
     /// Get the critical path (longest path through the DAG).
     pub fn critical_path(&self) -> Result<Vec<String>, SchedulerError> {
+        if self.graph.node_count() == 0 {
+            return Ok(Vec::new());
+        }
+
+        let topo_order = self.topological_sort()?;
         let mut longest_path: HashMap<String, usize> = HashMap::new();
         let mut predecessor: HashMap<String, String> = HashMap::new();
 
-        let topo_order = self.topological_sort()?;
-
         for node_id in &topo_order {
-            let node = self.nodes.get(node_id).unwrap();
+            let node = self.get_node(node_id).unwrap();
             let mut max_pred_len = 0;
             let mut max_pred: Option<String> = None;
 
@@ -766,15 +871,62 @@ impl DagScheduler {
         Ok(path)
     }
 
+    /// Extract a subgraph containing the target nodes and all their transitive dependencies.
+    pub fn subgraph(&self, target_ids: &[&str]) -> Result<DagScheduler, SchedulerError> {
+        for &id in target_ids {
+            if !self.id_to_index.contains_key(id) {
+                return Err(SchedulerError {
+                    code: "node_not_found".to_string(),
+                    message: format!("Node '{}' not found", id),
+                    node_id: Some(id.to_string()),
+                });
+            }
+        }
+
+        let mut included_indices = HashSet::new();
+        let mut queue = VecDeque::new();
+
+        for &id in target_ids {
+            let idx = self.id_to_index[id];
+            if included_indices.insert(idx) {
+                queue.push_back(idx);
+            }
+        }
+
+        while let Some(curr) = queue.pop_front() {
+            for pred in self.graph.neighbors_directed(curr, Direction::Incoming) {
+                if included_indices.insert(pred) {
+                    queue.push_back(pred);
+                }
+            }
+        }
+
+        let mut sub = DagScheduler::with_max_parallelism(self.max_parallelism);
+        for &idx in &included_indices {
+            let original_node = &self.graph[idx];
+            let mut new_node = original_node.clone();
+            new_node.dependencies.retain(|dep| {
+                self.id_to_index
+                    .get(dep)
+                    .map(|dep_idx| included_indices.contains(dep_idx))
+                    .unwrap_or(false)
+            });
+            sub.add_node(new_node)?;
+        }
+
+        sub.build()?;
+        Ok(sub)
+    }
+
     /// Get statistics about the DAG.
     #[allow(clippy::field_reassign_with_default)]
     pub fn stats(&self) -> DagStats {
         let mut stats = DagStats::default();
-        stats.total_nodes = self.nodes.len();
+        stats.total_nodes = self.graph.node_count();
+        stats.total_dependencies = self.graph.edge_count();
         stats.max_parallelism = self.max_parallelism;
 
-        for node in self.nodes.values() {
-            stats.total_dependencies += node.dependencies.len();
+        for node in self.graph.node_weights() {
             match node.status {
                 NodeStatus::Pending => stats.pending_count += 1,
                 NodeStatus::Ready => stats.ready_count += 1,
@@ -801,7 +953,7 @@ impl DagScheduler {
 
     /// Check if all nodes are done (completed, failed, or skipped).
     pub fn is_complete(&self) -> bool {
-        self.nodes.values().all(|node| {
+        self.graph.node_weights().all(|node| {
             matches!(
                 node.status,
                 NodeStatus::Completed | NodeStatus::Failed | NodeStatus::Skipped
@@ -811,15 +963,15 @@ impl DagScheduler {
 
     /// Check if any node has failed.
     pub fn has_failures(&self) -> bool {
-        self.nodes
-            .values()
+        self.graph
+            .node_weights()
             .any(|node| node.status == NodeStatus::Failed)
     }
 
     /// Check if execution was successful (all nodes completed, no failures).
     pub fn is_successful(&self) -> bool {
-        self.nodes
-            .values()
+        self.graph
+            .node_weights()
             .all(|node| node.status == NodeStatus::Completed)
     }
 
@@ -844,9 +996,9 @@ impl DagScheduler {
     pub fn validate(&self) -> Result<(), Vec<SchedulerError>> {
         let mut errors = Vec::new();
 
-        for node in self.nodes.values() {
+        for node in self.graph.node_weights() {
             for dep in &node.dependencies {
-                if !self.nodes.contains_key(dep) {
+                if !self.id_to_index.contains_key(dep) {
                     errors.push(SchedulerError {
                         code: "missing_dependency".to_string(),
                         message: format!("Dependency '{}' does not exist", dep),
@@ -875,7 +1027,7 @@ impl DagScheduler {
         dot.push_str("  rankdir=TB;\n");
         dot.push_str("  node [shape=box];\n\n");
 
-        for node in self.nodes.values() {
+        for node in self.graph.node_weights() {
             let status = node.status.to_string();
             let color = match node.status {
                 NodeStatus::Pending => "gray",
@@ -893,9 +1045,17 @@ impl DagScheduler {
 
         dot.push('\n');
 
-        for node in self.nodes.values() {
-            for dep in &node.dependencies {
-                dot.push_str(&format!("  \"{}\" -> \"{}\";\n", dep, node.id));
+        if self.graph.edge_count() > 0 {
+            for edge in self.graph.edge_references() {
+                let source = &self.graph[edge.source()].id;
+                let target = &self.graph[edge.target()].id;
+                dot.push_str(&format!("  \"{}\" -> \"{}\";\n", source, target));
+            }
+        } else {
+            for node in self.graph.node_weights() {
+                for dep in &node.dependencies {
+                    dot.push_str(&format!("  \"{}\" -> \"{}\";\n", dep, node.id));
+                }
             }
         }
 
@@ -1325,5 +1485,210 @@ mod tests {
         assert!(dot.contains("\"a\""));
         assert!(dot.contains("\"b\""));
         assert!(dot.contains("\"a\" -> \"b\""));
+    }
+
+    #[test]
+    fn test_detect_cycle_self_reference() {
+        let mut scheduler = DagScheduler::new();
+        scheduler
+            .add_node(DagNode::new("A", "Task A").with_dependency("A"))
+            .unwrap();
+
+        let result = scheduler.build();
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert_eq!(err.code, "cycle_detected");
+        assert_eq!(err.node_id.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn test_detect_cycle_multinode() {
+        let mut scheduler = DagScheduler::new();
+        scheduler
+            .add_node(DagNode::new("A", "Task A").with_dependency("C"))
+            .unwrap();
+        scheduler
+            .add_node(DagNode::new("B", "Task B").with_dependency("A"))
+            .unwrap();
+        scheduler
+            .add_node(DagNode::new("C", "Task C").with_dependency("B"))
+            .unwrap();
+
+        let result = scheduler.build();
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert_eq!(err.code, "cycle_detected");
+        assert!(err.node_id.is_some());
+        let cycle_node = err.node_id.unwrap();
+        assert!(["A", "B", "C"].contains(&cycle_node.as_str()));
+    }
+
+    #[test]
+    fn test_remove_node_consistency() {
+        let mut scheduler = DagScheduler::new();
+        scheduler.add_node(DagNode::new("a", "Task A")).unwrap();
+        scheduler
+            .add_node(DagNode::new("b", "Task B").with_dependency("a"))
+            .unwrap();
+        scheduler
+            .add_node(DagNode::new("c", "Task C").with_dependency("b"))
+            .unwrap();
+        scheduler.build().unwrap();
+        assert_eq!(scheduler.node_count(), 3);
+
+        // Remove node "c"
+        let removed = scheduler.remove_node("c");
+        assert!(removed.is_some());
+        assert_eq!(removed.unwrap().id, "c");
+        assert_eq!(scheduler.node_count(), 2);
+        assert!(scheduler.get_node("c").is_none());
+
+        // Graph remains consistent and topological sort works for remaining nodes
+        let topo = scheduler.topological_sort().unwrap();
+        assert_eq!(topo, vec!["a", "b"]);
+
+        // Now test removing intermediate node "y" from a new graph x -> y -> z
+        let mut s2 = DagScheduler::new();
+        s2.add_node(DagNode::new("x", "Task X")).unwrap();
+        s2.add_node(DagNode::new("y", "Task Y").with_dependency("x"))
+            .unwrap();
+        s2.add_node(DagNode::new("z", "Task Z").with_dependency("y"))
+            .unwrap();
+        s2.build().unwrap();
+
+        // Remove intermediate node "y"
+        let rem_y = s2.remove_node("y");
+        assert!(rem_y.is_some());
+        assert_eq!(s2.node_count(), 2);
+        // z's dependency on y was cleaned up, leaving x and z valid
+        assert_eq!(s2.get_dependencies("z"), Vec::<&str>::new());
+        assert!(s2.build().is_ok());
+        let topo2 = s2.topological_sort().unwrap();
+        assert_eq!(topo2.len(), 2);
+        assert!(topo2.contains(&"x".to_string()));
+        assert!(topo2.contains(&"z".to_string()));
+    }
+
+    #[test]
+    fn test_disconnected_components_waves() {
+        let mut scheduler = DagScheduler::new();
+        // Component 1: a1 -> b1
+        scheduler.add_node(DagNode::new("a1", "Task A1")).unwrap();
+        scheduler
+            .add_node(DagNode::new("b1", "Task B1").with_dependency("a1"))
+            .unwrap();
+        // Component 2: a2 -> b2
+        scheduler.add_node(DagNode::new("a2", "Task A2")).unwrap();
+        scheduler
+            .add_node(DagNode::new("b2", "Task B2").with_dependency("a2"))
+            .unwrap();
+
+        scheduler.build().unwrap();
+        let waves = scheduler.execution_waves().unwrap();
+        assert_eq!(waves.len(), 2);
+        // Wave 0 contains a1 and a2
+        assert_eq!(waves[0].nodes.len(), 2);
+        assert!(waves[0].nodes.contains(&"a1".to_string()));
+        assert!(waves[0].nodes.contains(&"a2".to_string()));
+        assert!(waves[0].parallel);
+        // Wave 1 contains b1 and b2
+        assert_eq!(waves[1].nodes.len(), 2);
+        assert!(waves[1].nodes.contains(&"b1".to_string()));
+        assert!(waves[1].nodes.contains(&"b2".to_string()));
+        assert!(waves[1].parallel);
+    }
+
+    #[test]
+    fn test_subgraph_extraction() {
+        let mut scheduler = DagScheduler::new();
+        // Graph:
+        // a -> b -> d
+        // c -> d
+        // e (independent)
+        scheduler.add_node(DagNode::new("a", "Task A")).unwrap();
+        scheduler
+            .add_node(DagNode::new("b", "Task B").with_dependency("a"))
+            .unwrap();
+        scheduler.add_node(DagNode::new("c", "Task C")).unwrap();
+        scheduler
+            .add_node(DagNode::new("d", "Task D").with_dependencies(&["b", "c"]))
+            .unwrap();
+        scheduler.add_node(DagNode::new("e", "Task E")).unwrap();
+
+        scheduler.build().unwrap();
+
+        // Subgraph for target ["b"] should only include "a" and "b"
+        let sub = scheduler.subgraph(&["b"]).unwrap();
+        assert_eq!(sub.node_count(), 2);
+        assert!(sub.get_node("a").is_some());
+        assert!(sub.get_node("b").is_some());
+        assert!(sub.get_node("c").is_none());
+        assert!(sub.get_node("d").is_none());
+        assert!(sub.get_node("e").is_none());
+
+        let topo = sub.topological_sort().unwrap();
+        assert_eq!(topo, vec!["a", "b"]);
+
+        // Target not found error
+        assert!(scheduler.subgraph(&["unknown"]).is_err());
+    }
+
+    #[test]
+    fn test_serde_roundtrip() {
+        let mut scheduler = DagScheduler::with_max_parallelism(4);
+        scheduler.add_node(DagNode::new("a", "Task A")).unwrap();
+        scheduler
+            .add_node(DagNode::new("b", "Task B").with_dependency("a"))
+            .unwrap();
+        scheduler.build().unwrap();
+
+        let json = serde_json::to_string(&scheduler).unwrap();
+        let deserialized: DagScheduler = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(deserialized.node_count(), 2);
+        assert_eq!(deserialized.max_parallelism(), 4);
+        assert_eq!(deserialized.topological_sort().unwrap(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn test_performance_large_dag() {
+        let mut scheduler = DagScheduler::new();
+        let total_nodes = 1000;
+
+        // Construct 1,000 nodes where node_i depends on node_(i-5)
+        for i in 0..total_nodes {
+            let id = format!("node_{:04}", i);
+            let mut node = DagNode::new(&id, format!("Prompt {}", i));
+            if i >= 5 {
+                let dep = format!("node_{:04}", i - 5);
+                node = node.with_dependency(&dep);
+            }
+            scheduler.add_node(node).unwrap();
+        }
+
+        scheduler.build().unwrap();
+        assert_eq!(scheduler.node_count(), total_nodes);
+
+        let start = std::time::Instant::now();
+        let topo = scheduler.topological_sort().unwrap();
+        let topo_elapsed = start.elapsed();
+
+        assert_eq!(topo.len(), total_nodes);
+        assert!(
+            topo_elapsed.as_millis() < 50,
+            "topological_sort took {:?} (expected < 50ms in debug)",
+            topo_elapsed
+        );
+
+        let start_waves = std::time::Instant::now();
+        let waves = scheduler.execution_waves().unwrap();
+        let waves_elapsed = start_waves.elapsed();
+
+        assert_eq!(waves.len(), 200);
+        assert!(
+            waves_elapsed.as_millis() < 50,
+            "execution_waves took {:?} (expected < 50ms in debug)",
+            waves_elapsed
+        );
     }
 }
