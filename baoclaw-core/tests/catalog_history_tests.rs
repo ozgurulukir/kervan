@@ -650,3 +650,70 @@ async fn corrupt_cyclic_event_log_fails_at_build() {
         other => panic!("Expected DependencyCycle, got: {:?}", other),
     }
 }
+
+// ── Plan 10 Remote Surface Contract Test ────────────────────────────────────
+#[tokio::test]
+async fn test_remote_surface_history_and_why_contract() {
+    let tmp = tempdir().unwrap();
+    let jsonl_path = tmp.path().join("catalog.jsonl");
+    let store = CatalogStore::open(&jsonl_path).await.unwrap();
+
+    let spec_urn = "urn:baoclaw:artifact:proj:spec";
+    let target_urn = "urn:baoclaw:artifact:proj:target";
+
+    let mut spec_entry = make_test_entry(spec_urn, "spec");
+    spec_entry.relative_path = PathBuf::from("docs/spec.md");
+    store.insert(spec_entry).await.unwrap();
+
+    let mut target_entry = make_test_entry(target_urn, "target");
+    target_entry.relative_path = PathBuf::from("docs/target.md");
+    target_entry.metadata = serde_json::json!({
+        "dependencies": [spec_urn]
+    });
+    store.insert(target_entry).await.unwrap();
+
+    // Verify time-travel: at seq 2 (before invalidation), target is fresh
+    let why_before = store.why(target_urn, Some("2")).await.unwrap();
+    assert!(!why_before.is_stale);
+    assert_eq!(why_before.target_urn, target_urn);
+
+    // Now invalidate spec recursively
+    store.invalidate_recursive(spec_urn).await;
+
+    // Verify live why: target is now stale with causal root cause
+    let why_after = store.why(target_urn, None).await.unwrap();
+    assert!(why_after.is_stale);
+    assert_eq!(why_after.target_urn, target_urn);
+    assert!(why_after.root_cause.is_some());
+    assert!(!why_after.chain.is_empty());
+
+    // Verify serialization matches TypeScript CatalogWhyResult schema
+    let why_json = serde_json::to_value(&why_after).unwrap();
+    assert_eq!(why_json["target_urn"], target_urn);
+    assert_eq!(why_json["is_stale"], true);
+    assert!(why_json["chain"].is_array());
+
+    // Verify history returns chronological records matching CatalogHistoryResult schema
+    let history = store.history(target_urn, None).unwrap();
+    assert!(history.len() >= 2);
+    let hist_json = serde_json::json!({
+        "urn": target_urn,
+        "count": history.len(),
+        "events": history,
+    });
+    assert_eq!(hist_json["urn"], target_urn);
+    assert!(hist_json["events"][0]["seq"].is_i64());
+    assert!(hist_json["events"][0]["summary"].is_string());
+
+    // Verify non-existent URN returns NotFound
+    let err = store
+        .why("urn:baoclaw:artifact:proj:unknown", None)
+        .await
+        .unwrap_err();
+    match err {
+        baoclaw_core::engine::catalog::CatalogError::NotFound(msg) => {
+            assert!(msg.contains("Cannot explain URN"));
+        }
+        other => panic!("Expected NotFound, got: {:?}", other),
+    }
+}

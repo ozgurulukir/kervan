@@ -662,10 +662,10 @@ When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned 
 
 #### Tooling & IPC
 
-- **`CatalogTool`**: Built-in discovery tool for sub-agents with `is_read_only = true` and `is_concurrency_safe = true`. Supports `search`, `get`, `list`, and `status`/`freshness` actions.
-- **IPC JSON-RPC**: `catalogList`, `catalogGet`, `catalogQuery`, `catalogFreshness`, `catalogWatch`, and `catalogCheckpoint` endpoints wired into `baoclaw-core` daemon; `catalog/event` notification streams committed events.
-- **Gateway SDK `CatalogWatch`**: TypeScript cursor helper (`ts-ipc/gateway/catalogWatch.ts`) managing automatic resumption from persistent checkpoints and sequence deduplication.
-- **CLI Commands**: `bao-team catalog list`, `bao-team catalog inspect <urn|path>`, `bao-team catalog status <urn|path>`, and `bao-team catalog tail [--from N] [--follow] [--limit L]` with live daemon streaming and offline SQLite WAL fallback.
+- **`CatalogTool`**: Built-in discovery tool for sub-agents with `is_read_only = true` and `is_concurrency_safe = true`. Supports `search`, `get`, `list`, `status`/`freshness`, `history` (event evolution), and `why` (causal staleness root cause diagnosis) actions.
+- **IPC JSON-RPC**: `catalogList`, `catalogGet`, `catalogQuery`, `catalogFreshness`, `catalogWatch`, `catalogCheckpoint`, `catalogHistory`, and `catalogWhy` endpoints wired into `baoclaw-core` daemon; `catalog/event` notification streams committed events.
+- **Gateway SDK & Slash Commands**: TypeScript cursor helper (`ts-ipc/gateway/catalogWatch.ts`) and cross-platform `/catalog [list|status|inspect|search|history|why]` slash commands with formatted cards and causal badges across Telegram, Feishu, WhatsApp, and Web gateways.
+- **CLI Commands**: `bao-team catalog list`, `bao-team catalog inspect <urn|path>`, `bao-team catalog status <urn|path>`, `bao-team catalog history <urn|path>`, `bao-team catalog why <urn|path>`, and `bao-team catalog tail [--from N] [--follow] [--limit L]` with live daemon streaming and offline SQLite WAL fallback.
 
 #### Freshness Engine & Staleness Detection
 
@@ -754,6 +754,10 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
    - `bao-team catalog history <urn> [--at <seq|timestamp>] [--json]`: Lists event evolution for an entry with sequence, timestamp, and causation details.
    - `bao-team catalog why <urn> [--at <seq|timestamp>] [--json]`: Explains why an entry became stale by printing the causal chain back to the root cause.
    - Time-travel `--at <seq|timestamp>` flag supported across `catalog list`, `catalog inspect`/`get`, `catalog history`, and `catalog why`.
+6. **Remote Interfaces & Agent Tooling**:
+   - Daemon JSON-RPC methods `catalogHistory` and `catalogWhy` accept optional `--at <spec>` time-travel targets.
+   - Gateway SDK provides `/catalog history <urn|path> [--at <spec>]` and `/catalog why <urn|path> [--at <spec>]` across Telegram, Feishu, WhatsApp, and Web gateways with formatted cards and causal badges.
+   - Autonomous `CatalogTool` equips sub-agents and headless workers with read-only `history` and `why` diagnostic actions (`is_read_only = true`).
 
 ## See also
 

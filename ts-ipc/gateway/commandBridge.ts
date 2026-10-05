@@ -34,6 +34,8 @@ import {
   formatMcpServers,
   formatSearchResults as formatSearchResultsShared,
   formatToolHealth,
+  type CatalogHistoryResult,
+  type CatalogWhyResult,
   type McpServerList,
   type SearchResult,
   type ToolHealthData,
@@ -139,9 +141,10 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     usage: "/rate good|bad|neutral",
   },
   "/catalog": {
-    description: "Query central catalog and inspect asset freshness",
+    description:
+      "Query central catalog, asset history, and freshness causality",
     usage:
-      "/catalog [list [category]|status <target>|inspect <target>|search <query>]",
+      "/catalog [list [category]|status <target>|inspect <target>|search <query>|history <target> [--at <spec>]|why <target> [--at <spec>]]",
   },
 };
 
@@ -1547,6 +1550,124 @@ export class GatewayCommandBridge {
       } catch (err: any) {
         return this.formatError(
           "Catalog inspect failed",
+          err?.message || String(err),
+        );
+      }
+    }
+
+    if (subcmd === "history") {
+      let target: string | undefined;
+      let at: string | undefined;
+
+      for (let i = 1; i < parts.length; i++) {
+        if (parts[i] === "--at" && i + 1 < parts.length) {
+          at = parts[i + 1];
+          i++;
+        } else if (!target && !parts[i].startsWith("--")) {
+          target = parts[i];
+        }
+      }
+
+      if (!target) {
+        return "Usage: /catalog history <urn_or_path> [--at <spec>]";
+      }
+
+      try {
+        const result = await this.client.request<CatalogHistoryResult>(
+          "catalogHistory",
+          {
+            urn_or_path: target,
+            at,
+            limit: 25,
+          },
+        );
+
+        if (!result.events || result.events.length === 0) {
+          return `📜 No historical events recorded for ${this.formatter.code(target)}.`;
+        }
+
+        let out = `📜 ${this.formatter.bold("Catalog History")}: ${this.formatter.code(result.urn)} (${result.count} events)\n\n`;
+        for (const ev of result.events) {
+          out += `• ${this.formatter.bold(`[seq ${ev.seq}]`)} ${ev.event_type} (${ev.recorded_at})\n`;
+          out += `  ${ev.summary}`;
+          if (ev.causation_id) {
+            out += ` [cause: ${ev.causation_id}]`;
+          }
+          out += "\n";
+        }
+        return this.formatter.truncate(out.trimEnd());
+      } catch (err: any) {
+        return this.formatError(
+          "Catalog history failed",
+          err?.message || String(err),
+        );
+      }
+    }
+
+    if (subcmd === "why") {
+      let target: string | undefined;
+      let at: string | undefined;
+
+      for (let i = 1; i < parts.length; i++) {
+        if (parts[i] === "--at" && i + 1 < parts.length) {
+          at = parts[i + 1];
+          i++;
+        } else if (!target && !parts[i].startsWith("--")) {
+          target = parts[i];
+        }
+      }
+
+      if (!target) {
+        return "Usage: /catalog why <urn_or_path> [--at <spec>]";
+      }
+
+      try {
+        const result = await this.client.request<CatalogWhyResult>(
+          "catalogWhy",
+          {
+            urn_or_path: target,
+            at,
+          },
+        );
+
+        const icon = result.is_stale ? "🔴" : "🟢";
+        const statusText = result.is_stale ? "STALE" : "FRESH";
+        let out = `${icon} ${this.formatter.bold("Causality & Staleness Explanation")}: ${this.formatter.code(result.target_urn)}\n\n`;
+        out += `• Status: ${this.formatter.bold(statusText)}\n`;
+
+        if (result.root_cause) {
+          let rootDetails = result.root_cause;
+          if (result.root_seq != null) {
+            rootDetails += ` (at seq ${result.root_seq})`;
+          }
+          if (result.root_causation_id) {
+            rootDetails += ` [causation: ${result.root_causation_id}]`;
+          }
+          out += `• Root Cause: ${rootDetails}\n`;
+        }
+
+        if (result.chain && result.chain.length > 0) {
+          out += `• Causal Invalidation Chain:\n`;
+          for (const step of result.chain) {
+            const seqTag = step.seq != null ? `[seq ${step.seq}] ` : "";
+            out += `  ↳ ${seqTag}${step.relation} -> ${this.formatter.code(step.node)}: ${step.description}`;
+            if (step.causation_id) {
+              out += ` (cause: ${step.causation_id})`;
+            }
+            out += "\n";
+          }
+        }
+
+        if (result.notes && result.notes.length > 0) {
+          for (const note of result.notes) {
+            out += `• Note: ${note}\n`;
+          }
+        }
+
+        return this.formatter.truncate(out.trimEnd());
+      } catch (err: any) {
+        return this.formatError(
+          "Causality analysis failed",
           err?.message || String(err),
         );
       }

@@ -34,8 +34,8 @@ impl Tool for CatalogTool {
             properties: Some(json!({
                 "action": {
                     "type": "string",
-                    "enum": ["search", "get", "list", "status", "freshness"],
-                    "description": "Action: 'search' (keyword search), 'get' (by URN/path), 'list' (all in category), or 'status'/'freshness' (inspect freshness and staleness details)"
+                    "enum": ["search", "get", "list", "status", "freshness", "history", "why"],
+                    "description": "Action: 'search' (keyword search), 'get' (by URN/path), 'list' (all in category), 'status'/'freshness' (inspect freshness and staleness details), 'history' (view event lineage), or 'why' (diagnose causal staleness root causes)"
                 },
                 "query": {
                     "type": "string",
@@ -48,11 +48,15 @@ impl Tool for CatalogTool {
                 },
                 "urn": {
                     "type": "string",
-                    "description": "Specific URN to inspect (for 'get', 'status', or 'freshness')"
+                    "description": "Specific URN to inspect (for 'get', 'status', 'freshness', 'history', or 'why')"
                 },
                 "path": {
                     "type": "string",
-                    "description": "Specific relative or workspace path to look up (for 'get', 'status', or 'freshness')"
+                    "description": "Specific relative or workspace path to look up (for 'get', 'status', 'freshness', 'history', or 'why')"
+                },
+                "at": {
+                    "type": "string",
+                    "description": "Optional sequence number or RFC 3339 timestamp for historical time-travel analysis (for 'why' or 'history')"
                 },
                 "limit": {
                     "type": "integer",
@@ -70,8 +74,9 @@ impl Tool for CatalogTool {
     fn prompt(&self) -> String {
         "Search and discover artifacts, skills, prompts, plugins, and memory in the BaoClaw catalog. \
          Use action 'search' to find items by keyword, 'get' to inspect an entry by URN or relative path, \
-         'list' to view all registered items within a category, or 'status' / 'freshness' to check real-time \
-         freshness and staleness before re-running expensive workflows."
+         'list' to view all registered items within a category, 'status' / 'freshness' to check real-time \
+         freshness and staleness, 'history' to review historical lifecycle events, or 'why' to analyze \
+         the causal invalidation chain and root cause of stale deliverables."
             .to_string()
     }
 
@@ -184,6 +189,107 @@ impl Tool for CatalogTool {
                         "Catalog item not found (urn: {:?}, path: {:?})",
                         urn, path
                     ))),
+                }
+            }
+            "history" => {
+                let urn = input.get("urn").and_then(|v| v.as_str());
+                let path = input.get("path").and_then(|v| v.as_str());
+                let at = input.get("at").and_then(|v| v.as_str());
+                let limit = input
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(20);
+
+                let target_urn = if let Some(urn_str) = urn {
+                    urn_str.to_string()
+                } else if let Some(p) = path {
+                    let path_obj = Path::new(p);
+                    let p1 = path_obj.strip_prefix(&_context.cwd).unwrap_or(path_obj);
+                    let clean_p = p1.strip_prefix("./").unwrap_or(p1);
+                    let entry = match self.catalog.find_by_path(clean_p).await {
+                        Some(e) => Some(e),
+                        None => self.catalog.find_by_path(path_obj).await,
+                    };
+                    match entry {
+                        Some(e) => e.urn,
+                        None => {
+                            return Err(ToolError::ExecutionFailed(format!(
+                                "Catalog item not found for path: {p}"
+                            )));
+                        }
+                    }
+                } else {
+                    return Err(ToolError::ExecutionFailed(
+                        "Action 'history' requires either 'urn' or 'path' argument".to_string(),
+                    ));
+                };
+
+                let max_seq = match at {
+                    Some(spec) => {
+                        let replay = self.catalog.state_at(spec).map_err(|e| {
+                            ToolError::ExecutionFailed(format!(
+                                "Invalid time-travel specifier '{spec}': {e}"
+                            ))
+                        })?;
+                        Some(replay.info.effective_seq)
+                    }
+                    None => None,
+                };
+
+                match self.catalog.history(&target_urn, max_seq) {
+                    Ok(mut records) => {
+                        if limit > 0 && records.len() > limit {
+                            records.truncate(limit);
+                        }
+                        let count = records.len();
+                        Ok(ToolResult {
+                            data: json!({
+                                "urn": target_urn,
+                                "count": count,
+                                "events": records,
+                            }),
+                            is_error: false,
+                        })
+                    }
+                    Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
+                }
+            }
+            "why" => {
+                let urn = input.get("urn").and_then(|v| v.as_str());
+                let path = input.get("path").and_then(|v| v.as_str());
+                let at = input.get("at").and_then(|v| v.as_str());
+
+                let target_urn = if let Some(urn_str) = urn {
+                    urn_str.to_string()
+                } else if let Some(p) = path {
+                    let path_obj = Path::new(p);
+                    let p1 = path_obj.strip_prefix(&_context.cwd).unwrap_or(path_obj);
+                    let clean_p = p1.strip_prefix("./").unwrap_or(p1);
+                    let entry = match self.catalog.find_by_path(clean_p).await {
+                        Some(e) => Some(e),
+                        None => self.catalog.find_by_path(path_obj).await,
+                    };
+                    match entry {
+                        Some(e) => e.urn,
+                        None => {
+                            return Err(ToolError::ExecutionFailed(format!(
+                                "Catalog item not found for path: {p}"
+                            )));
+                        }
+                    }
+                } else {
+                    return Err(ToolError::ExecutionFailed(
+                        "Action 'why' requires either 'urn' or 'path' argument".to_string(),
+                    ));
+                };
+
+                match self.catalog.why(&target_urn, at).await {
+                    Ok(explanation) => Ok(ToolResult {
+                        data: serde_json::to_value(&explanation).unwrap_or_default(),
+                        is_error: false,
+                    }),
+                    Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
                 }
             }
             _ => {
@@ -411,6 +517,97 @@ mod tests {
         assert_eq!(
             res_abs.data.get("is_fresh").and_then(|v| v.as_bool()),
             Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_catalog_tool_history_and_why() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("catalog.jsonl");
+        let store = Arc::new(CatalogStore::open(&db_path).await.unwrap());
+
+        let spec_entry = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:spec".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Spec".to_string(),
+            relative_path: PathBuf::from("docs/spec.md"),
+            content_hash: "hash_spec".to_string(),
+            size_bytes: 50,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: json!({}),
+        };
+        store.insert(spec_entry).await.unwrap();
+
+        let target_entry = IndexEntry {
+            urn: "urn:baoclaw:artifact:test:target".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Target Deliverable".to_string(),
+            relative_path: PathBuf::from("docs/target.md"),
+            content_hash: "hash123".to_string(),
+            size_bytes: 100,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: json!({ "dependencies": ["urn:baoclaw:artifact:test:spec"] }),
+        };
+        store.insert(target_entry).await.unwrap();
+
+        // Invalidate via upstream spec
+        store
+            .invalidate_recursive("urn:baoclaw:artifact:test:spec")
+            .await;
+
+        let tool = CatalogTool::new(store);
+        let ctx = make_test_context();
+        let prog = NoopProgress;
+
+        // Verify read-only invariant for headless agent safety
+        assert!(tool.is_read_only(&json!({ "action": "history" })));
+        assert!(tool.is_read_only(&json!({ "action": "why" })));
+        assert!(tool.is_concurrency_safe(&json!({ "action": "why" })));
+
+        // Test action: history
+        let res_hist = tool
+            .call(
+                json!({
+                    "action": "history",
+                    "urn": "urn:baoclaw:artifact:test:target"
+                }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res_hist.is_error);
+        assert_eq!(
+            res_hist.data.get("urn").and_then(|v| v.as_str()),
+            Some("urn:baoclaw:artifact:test:target")
+        );
+        let count = res_hist.data.get("count").and_then(|v| v.as_u64()).unwrap();
+        assert!(count >= 2);
+
+        // Test action: why
+        let res_why = tool
+            .call(
+                json!({
+                    "action": "why",
+                    "urn": "urn:baoclaw:artifact:test:target"
+                }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res_why.is_error);
+        assert_eq!(
+            res_why.data.get("is_stale").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            res_why.data.get("target_urn").and_then(|v| v.as_str()),
+            Some("urn:baoclaw:artifact:test:target")
         );
     }
 }

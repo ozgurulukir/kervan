@@ -76,7 +76,7 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 响应式新鲜度投影（Reactive Freshness Projection）— 采用 Salsa 风格红绿判定（Red-Green）与早期截止（Early Cutoff）算法；内存中维护 `petgraph` 有向依赖图，上游变更若内容哈希未变则自动终止向下级联失效；内置文件监视器（`notify` 静态前缀监听 + 300 ms 防抖 + `.gitignore` 过滤 + `.git` 元数据感知）、单飞（Single-Flight）并发合并、代际计数器（Generation Counter）、时间轮 TTL 与定期对账扫描，常驻暖态查询实现 $\mathcal{O}(1)$ 零 I/O 亚毫秒级判定（p99 < 1 ms）。
 - 因果图谱与根因分析（Causality Graph & Root-Cause Why）— 基于 W3C PROV 与 OpenLineage 语义构建有向无环因果图谱（`CausalityGraph`），严格通过 `has_path_connecting` 防御环路；支持 `bao-team catalog why <urn> [--at <spec>] [--json]` 沿失效链反向深度遍历，精准定位陈旧资产的原始根因。
 - 确定性时间旅行（Deterministic Time-Travel Replay）— 纯函数复用 `fold::apply` 事件折叠状态转移，精准重建任意历史序列号或 RFC 3339 时间戳的目录状态（`state_at`）；配合 `open_read_only` 只读连接保证时间旅行查询对数据库零修改（`PRAGMA data_version` 恒定）；支持在 `list`、`inspect`、`history` 和 `why` 命令中使用 `--at <spec>`。
-- 完整 IPC 与 CLI 支持 — 提供 `catalogWatch` 与 `catalogCheckpoint` IPC 接口、Gateway SDK `CatalogWatch` 游标助手，以及 `bao-team catalog tail [--from N] [--follow] [--limit L]` 命令行参考消费者。
+- 完整 IPC 与远程界面支持 — 提供 `catalogWatch`、`catalogCheckpoint`、`catalogHistory` 与 `catalogWhy` IPC 接口、Gateway SDK `/catalog [history|why]` 斜杠命令与只读卡片展示，以及子 Agent 自主诊断工具 `CatalogTool`。
 
 ### 🛠️ 内置工具
 

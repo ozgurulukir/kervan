@@ -9,10 +9,14 @@ import type {
   CatalogEntry,
   CatalogFreshnessParams,
   CatalogGetParams,
+  CatalogHistoryParams,
+  CatalogHistoryResult,
   CatalogListParams,
   CatalogQueryParams,
   CatalogWatchParams,
   CatalogWatchResult,
+  CatalogWhyParams,
+  CatalogWhyResult,
   CompactResult,
   CronAddParams,
   CronParams,
@@ -244,6 +248,14 @@ export interface IpcMethodMap {
   catalogCheckpoint: {
     params: CatalogCheckpointParams;
     result: CatalogCheckpointResult;
+  };
+  catalogHistory: {
+    params: CatalogHistoryParams;
+    result: CatalogHistoryResult;
+  };
+  catalogWhy: {
+    params: CatalogWhyParams;
+    result: CatalogWhyResult;
   };
 }
 

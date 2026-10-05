@@ -699,6 +699,16 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::CatalogCheckpoint { consumer, seq } => {
                             scm_catalog_checkpoint(&shared, &writer, id, consumer, seq).await;
                         }
+                        ClientMethod::CatalogHistory {
+                            urn_or_path,
+                            at,
+                            limit,
+                        } => {
+                            scm_catalog_history(&shared, &writer, id, urn_or_path, at, limit).await;
+                        }
+                        ClientMethod::CatalogWhy { urn_or_path, at } => {
+                            scm_catalog_why(&shared, &writer, id, urn_or_path, at).await;
+                        }
                     }
                 }
                 Err(e) => {

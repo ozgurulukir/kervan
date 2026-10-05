@@ -56,6 +56,8 @@ export {
   type SessionTokensResult,
   type SessionCostResult,
   type SessionInfoResult,
+  type CatalogHistoryResult,
+  type CatalogWhyResult,
 } from "./protocol.js";
 
 export * from "./gateway/index.js";

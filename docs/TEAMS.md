@@ -266,8 +266,8 @@ Inspect and list assets from the central catalog:
 - `/catalog search <query>` — Search catalog entries matching query string.
 - `/catalog status <urn|path>` — Inspect real-time freshness and staleness details.
 - `/catalog inspect <urn|path>` — View deep provenance, hashes, model, and metadata.
-- `/catalog history <urn|path>` — View event evolution and causation ID history.
-- `/catalog why <urn|path>` — Trace backward causal invalidation graph to isolate the root cause.
+- `/catalog history <urn|path> [--at <spec>]` — View event evolution and causation ID history (supports time-travel via `--at`).
+- `/catalog why <urn|path> [--at <spec>]` — Trace backward causal invalidation graph to isolate root cause (supports time-travel via `--at`).
 
 ---
 

@@ -9,7 +9,7 @@ export * from "./protocol/types.js";
 export * from "./protocol/methods.js";
 
 /**
- * Complete runtime array of all 99 daemon RPC methods.
+ * Complete runtime array of all 101 daemon RPC methods.
  * Used for parity verification against baoclaw-core ClientMethod enum.
  */
 export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
@@ -143,6 +143,8 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "catalogFreshness",
   "catalogWatch",
   "catalogCheckpoint",
+  "catalogHistory",
+  "catalogWhy",
 ] as const;
 
 const METHOD_SET: ReadonlySet<string> = new Set(ALL_IPC_METHODS);
