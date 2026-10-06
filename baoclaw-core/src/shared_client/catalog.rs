@@ -495,7 +495,13 @@ pub(super) async fn scm_catalog_fleet_status(
 ) {
     let federation = crate::engine::catalog::FederatedCatalog::new(shared.project_registry.clone());
     let federation = if let Some(ref cat) = shared.headless_kit.catalog {
-        federation.with_local_store("current", (**cat).clone())
+        let current_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let slug = current_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("current")
+            .to_string();
+        federation.with_local_store(slug, (**cat).clone())
     } else {
         federation
     };

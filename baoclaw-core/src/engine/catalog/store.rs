@@ -71,6 +71,7 @@ pub struct CatalogStore {
     freshness_engine: Arc<FreshnessEngine>,
     projection: Arc<FreshnessProjection>,
     federation: Arc<RwLock<Option<Arc<super::federation::FederatedCatalog>>>>,
+    read_only: bool,
 }
 
 impl CatalogStore {
@@ -150,6 +151,7 @@ impl CatalogStore {
             freshness_engine,
             projection,
             federation: Arc::new(RwLock::new(None)),
+            read_only: false,
         })
     }
 
@@ -203,6 +205,7 @@ impl CatalogStore {
             freshness_engine,
             projection,
             federation: Arc::new(RwLock::new(None)),
+            read_only: true,
         })
     }
 
@@ -228,7 +231,13 @@ impl CatalogStore {
             freshness_engine,
             projection,
             federation: Arc::new(RwLock::new(None)),
+            read_only: false,
         }
+    }
+
+    /// Returns true if this catalog store was opened in read-only mode (`SQLITE_OPEN_READ_ONLY`).
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Re-read and fold event log records from disk to sync with external writers.
@@ -322,6 +331,13 @@ impl CatalogStore {
     /// Insert or update a catalog entry.
     /// Persists to event log first, updates memory fold, schedules export, and broadcasts event.
     pub async fn insert(&self, entry: IndexEntry) -> Result<(), CatalogError> {
+        if self.read_only {
+            return Err(CatalogError::Storage(
+                "Cannot insert into catalog because the store was opened in read-only mode."
+                    .to_string(),
+            ));
+        }
+
         let stream_id = format!("entry/{}", entry.urn);
 
         let mut inputs = Vec::new();
@@ -537,6 +553,13 @@ impl CatalogStore {
 
     /// Remove an entry by its URN.
     pub async fn remove(&self, urn: &str) -> Result<Option<IndexEntry>, CatalogError> {
+        if self.read_only {
+            return Err(CatalogError::Storage(
+                "Cannot remove from catalog because the store was opened in read-only mode."
+                    .to_string(),
+            ));
+        }
+
         let existing = self.get(urn).await;
         let Some(removed_entry) = existing else {
             return Ok(None);
@@ -568,6 +591,10 @@ impl CatalogStore {
     /// Recursively invalidate all catalog entries that depend on `root_urn`.
     /// Uses exact URN index lookup and persists EntryInvalidated events.
     pub async fn invalidate_recursive(&self, root_urn: &str) -> Vec<String> {
+        if self.read_only {
+            return Vec::new();
+        }
+
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(root_urn.to_string());
 
@@ -624,6 +651,13 @@ impl CatalogStore {
 
     /// Directly invalidate a catalog entry with a reason string.
     pub async fn invalidate(&self, urn: &str, reason: &str) -> Result<(), CatalogError> {
+        if self.read_only {
+            return Err(CatalogError::Storage(
+                "Cannot invalidate catalog entry because the store was opened in read-only mode."
+                    .to_string(),
+            ));
+        }
+
         let stream_id = format!("entry/{}", urn);
         let event = UncommittedEvent::entry_invalidated(reason.to_string(), None, None, None)?;
         let committed = self
@@ -990,6 +1024,10 @@ impl CatalogStore {
 
     /// Compact the JSONL catalog file by rewriting unique active entries atomically.
     pub async fn compact(&self) -> Result<usize, CatalogError> {
+        if self.read_only {
+            return Ok(0);
+        }
+
         match &self.backend {
             StoreBackend::Memory => {
                 let count = self.state.read().await.entries.len();

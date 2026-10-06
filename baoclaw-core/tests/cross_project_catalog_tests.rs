@@ -535,3 +535,130 @@ async fn catalog_fleet_status_aggregates_health_across_workspaces() {
         2
     );
 }
+
+#[tokio::test]
+async fn uninitialized_project_fails_with_actionable_guard_error() {
+    let tmp = tempdir().unwrap();
+    let (_proj_a_dir, _store_a, _proj_b_dir, _store_b, registry, federated) =
+        setup_two_projects(&tmp).await;
+
+    // Register a 3rd workspace with no .baoclaw folder
+    let proj_c_dir = tmp.path().join("uninitialized-service");
+    tokio::fs::create_dir_all(&proj_c_dir).await.unwrap();
+
+    registry
+        .register(
+            proj_c_dir.to_string_lossy().to_string(),
+            "Uninitialized Service".to_string(),
+        )
+        .await
+        .unwrap();
+
+    // 1. get_store_for_project must return actionable NotFound error instead of raw SQLite error
+    let store_res = federated
+        .get_store_for_project("uninitialized-service")
+        .await;
+    assert!(
+        store_res.is_err(),
+        "Uninitialized project store resolution must fail"
+    );
+    let err_msg = match store_res {
+        Err(e) => e.to_string(),
+        Ok(_) => unreachable!(),
+    };
+    assert!(
+        err_msg.contains("does not have a catalog database initialized"),
+        "Error message must specify catalog is not initialized: {}",
+        err_msg
+    );
+
+    // 2. fleet_status must handle uninitialized project gracefully without error
+    let fleet_report = federated.fleet_status().await.unwrap();
+    assert_eq!(fleet_report.projects.len(), 3);
+    let uninit_status = fleet_report
+        .projects
+        .iter()
+        .find(|p| p.project_slug == "uninitialized-service")
+        .expect("uninitialized project must be reported in fleet");
+    assert_eq!(uninit_status.artifact_count, 0);
+    assert_eq!(
+        uninit_status.stale_reasons,
+        vec!["Catalog not initialized".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn read_only_foreign_store_isolation_rejects_mutations() {
+    let tmp = tempdir().unwrap();
+    let (_proj_a_dir, _store_a, _proj_b_dir, _store_b, registry, _federated) =
+        setup_two_projects(&tmp).await;
+
+    // Open a fresh federation coordinator without pre-registered stores
+    // so get_store_for_project opens the database from disk via open_read_only
+    let fresh_federation = Arc::new(FederatedCatalog::new(registry));
+    let foreign_store = fresh_federation
+        .get_store_for_project("backend")
+        .await
+        .expect("must open foreign store from disk");
+
+    assert!(
+        foreign_store.is_read_only(),
+        "Stores opened from disk across project boundaries must be read-only"
+    );
+
+    // 1. Mutation via insert must fail with actionable guard error
+    let entry = IndexEntry {
+        urn: "urn:baoclaw:artifact:backend:illegal".to_string(),
+        category: IndexCategory::Artifact,
+        name: "illegal".to_string(),
+        relative_path: PathBuf::from("api/illegal.json"),
+        content_hash: "12345".to_string(),
+        size_bytes: 10,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        provenance: Provenance::default(),
+        metadata: serde_json::json!({}),
+    };
+    let insert_res = foreign_store.insert(entry).await;
+    assert!(insert_res.is_err());
+    assert!(insert_res
+        .unwrap_err()
+        .to_string()
+        .contains("read-only mode"));
+
+    // 2. Mutation via remove must fail
+    let remove_res = foreign_store
+        .remove("urn:baoclaw:artifact:backend:api-schema")
+        .await;
+    assert!(remove_res.is_err());
+    assert!(remove_res
+        .unwrap_err()
+        .to_string()
+        .contains("read-only mode"));
+
+    // 3. Mutation via invalidate must fail
+    let invalid_res = foreign_store
+        .invalidate("urn:baoclaw:artifact:backend:api-schema", "external reason")
+        .await;
+    assert!(invalid_res.is_err());
+    assert!(invalid_res
+        .unwrap_err()
+        .to_string()
+        .contains("read-only mode"));
+
+    // 4. Compact on read-only store must be a safe no-op returning 0
+    let compact_res = foreign_store.compact().await;
+    assert_eq!(compact_res.unwrap(), 0);
+
+    // 5. Invalidate recursive on read-only store must return empty Vec and never mutate
+    let rec_res = foreign_store
+        .invalidate_recursive("urn:baoclaw:artifact:backend:api-schema")
+        .await;
+    assert!(rec_res.is_empty());
+
+    // 6. propagate_invalidation must execute cleanly without panic or mutation on read-only stores
+    let prop_res = fresh_federation
+        .propagate_invalidation("urn:baoclaw:artifact:backend:api-schema")
+        .await;
+    assert!(prop_res.is_empty());
+}
