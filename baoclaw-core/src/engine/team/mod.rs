@@ -73,6 +73,7 @@ pub mod manager;
 pub mod policy;
 pub mod scheduler;
 pub mod shared_state;
+pub mod tui_navigator;
 pub mod types;
 
 // Re-export main types for convenience

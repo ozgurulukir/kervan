@@ -1006,6 +1006,7 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
         "inspect" | "get" => cmd_catalog_inspect(args).await,
         "history" => cmd_catalog_history(args).await,
         "why" => cmd_catalog_why(args).await,
+        "explore" => cmd_catalog_explore(args).await,
         "status" | "freshness" => {
             if args.is_empty() {
                 return Err("Usage: bao-team catalog status <urn_or_path>".to_string());
@@ -1016,7 +1017,7 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
         "prune" => cmd_catalog_prune(args).await,
         "tail" => cmd_catalog_tail(args).await,
         _ => Err(format!(
-            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail",
+            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore",
             subcmd
         )),
     }
@@ -2156,6 +2157,39 @@ async fn cmd_catalog_why(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+async fn cmd_catalog_explore(args: &[String]) -> Result<(), String> {
+    let mut target = None;
+    let mut db_path = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--db" => {
+                if i + 1 < args.len() {
+                    db_path = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--db requires a database path argument".into());
+                }
+            }
+            arg if !arg.starts_with('-') && target.is_none() => {
+                target = Some(arg.to_string());
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let target_urn_or_path = target.ok_or_else(|| {
+        "Usage: bao-team catalog explore <urn_or_path> [--db <events.db>]".to_string()
+    })?;
+
+    let custom_path = db_path.as_deref().map(Path::new);
+    baoclaw_core::engine::team::tui_navigator::launch_navigator(&target_urn_or_path, custom_path)
+}
+
 async fn check_artifact_freshness(
     urn_or_path: &str,
     catalog_path_override: Option<&Path>,
@@ -2289,7 +2323,8 @@ COMMANDS:
     dot <file>          Generate DOT graph for Graphviz (offline)
     run <file|task>     Execute team workflow via daemon (falls back to offline)
     attach <team-id>    Attach to an actively running team on daemon
-    catalog <cmd>       Query and manage centralized catalog (list, inspect, get, history, why, status, sync, prune, tail)
+    explore <urn|path>  Interactive TUI time-travel & why navigator cockpit
+    catalog <cmd>       Query and manage centralized catalog (list, inspect, get, history, why, explore, status, sync, prune, tail)
 
 FLAGS:
     --step, -s             Enable wave checkpoints (step-by-step interactive mode)
@@ -2309,6 +2344,8 @@ EXAMPLES:
     bao-team run my_workflow.json -o docs/report.html
     bao-team run my_workflow.json --if-stale
     bao-team attach team-7f1c8b3e
+    bao-team explore docs/report.html
+    bao-team catalog explore urn:baoclaw:artifact:baoclaw:1741829392
     bao-team catalog list --category artifact
     bao-team catalog list --at 42
     bao-team catalog list --stale-only
@@ -2408,10 +2445,17 @@ async fn main() {
             let team_id = &args[2];
             cmd_attach(team_id).await
         }
+        "explore" => {
+            if args.len() < 3 {
+                eprintln!("Usage: bao-team explore <urn_or_path> [--db <path>]");
+                std::process::exit(1);
+            }
+            cmd_catalog_explore(&args[2..]).await
+        }
         "catalog" => {
             if args.len() < 3 {
                 eprintln!(
-                    "Usage: bao-team catalog <list|inspect|get|history|why|status|sync|prune|tail> [options]"
+                    "Usage: bao-team catalog <list|inspect|get|history|why|explore|status|sync|prune|tail> [options]"
                 );
                 std::process::exit(1);
             }
@@ -2715,7 +2759,7 @@ mod tests {
         let res = cmd_catalog("unknown_subcommand", &[]).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().contains(
-            "Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail"
+            "Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore"
         ));
 
         let inspect_err = cmd_catalog("inspect", &[]).await;
@@ -2733,6 +2777,12 @@ mod tests {
         let why_err = cmd_catalog("why", &[]).await;
         assert!(why_err.is_err());
         assert!(why_err.unwrap_err().contains("Usage: bao-team catalog why"));
+
+        let explore_err = cmd_catalog("explore", &[]).await;
+        assert!(explore_err.is_err());
+        assert!(explore_err
+            .unwrap_err()
+            .contains("Usage: bao-team catalog explore"));
 
         let status_err = cmd_catalog("status", &[]).await;
         assert!(status_err.is_err());
