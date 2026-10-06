@@ -251,6 +251,13 @@ impl Tool for TeamTool {
                         "type": "string"
                     },
                     "description": "Optional target deliverable file paths to verify for freshness when if_stale is true."
+                },
+                "required_deliverables": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Optional list of required deliverable URNs (e.g. cross-project dependencies). Execution pauses or fails with an actionable error if any deliverable is missing or stale."
                 }
             })),
             required: None,
@@ -277,7 +284,8 @@ impl Tool for TeamTool {
          Specify 'project' to dispatch the team directly into another registered project repository. \
          Sub-agents share a blackboard state (SharedState) for passing structured findings and \
          can declare 'output_file' for deliverable persistence. Pass 'if_stale: true' to skip execution \
-         if target deliverables are already fresh. For simple single-agent tasks, supply 'prompt'."
+         if target deliverables are already fresh. Supports 'required_deliverables: [\"urn:baoclaw:artifact:...\"]' \
+         to require upstream deliverables before execution. For simple single-agent tasks, supply 'prompt'."
             .to_string()
     }
 
@@ -482,6 +490,48 @@ impl Tool for TeamTool {
                         .insert("role".to_string(), format!("Worker {}", i));
                     team.add_agent(agent);
                 }
+            }
+        }
+
+        // Verify required deliverables gate (e.g. cross-project dependencies)
+        if let Some(req_delivs) = input
+            .get("required_deliverables")
+            .and_then(|v| v.as_array())
+        {
+            if let Some(ref catalog) = self.kit.catalog {
+                for req in req_delivs {
+                    if let Some(urn_str) = req.as_str() {
+                        let trimmed = urn_str.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        match catalog.get(trimmed).await {
+                            Some(_entry) => {
+                                let status = catalog
+                                    .check_freshness(trimmed, &cwd_path, None)
+                                    .await
+                                    .unwrap_or(crate::engine::catalog::FreshnessStatus::Fresh);
+                                if !status.is_fresh() {
+                                    return Err(ToolError::ExecutionFailed(format!(
+                                        "Cannot execute team because required deliverable '{}' is stale: {:?}. Ensure the upstream deliverable is rebuilt and fresh before proceeding.",
+                                        trimmed, status
+                                    )));
+                                }
+                            }
+                            None => {
+                                return Err(ToolError::ExecutionFailed(format!(
+                                    "Cannot execute team because required deliverable '{}' was not found in catalog. Ensure the upstream team or project has generated this deliverable.",
+                                    trimmed
+                                )));
+                            }
+                        }
+                    }
+                }
+            } else if !req_delivs.is_empty() {
+                return Err(ToolError::ExecutionFailed(
+                    "Cannot verify required_deliverables because catalog is unavailable."
+                        .to_string(),
+                ));
             }
         }
 

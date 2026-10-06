@@ -487,3 +487,29 @@ pub(super) async fn scm_catalog_why(
         }
     }
 }
+
+pub(super) async fn scm_catalog_fleet_status(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let federation = crate::engine::catalog::FederatedCatalog::new(shared.project_registry.clone());
+    let federation = if let Some(ref cat) = shared.headless_kit.catalog {
+        federation.with_local_store("current", (**cat).clone())
+    } else {
+        federation
+    };
+
+    match federation.fleet_status().await {
+        Ok(report) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(id, serde_json::to_value(report).unwrap_or_default())
+                .await;
+        }
+        Err(e) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32603, e.to_string()).await;
+        }
+    }
+}

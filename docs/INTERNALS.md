@@ -768,6 +768,14 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
    - **Time-Travel Sequence Scrubber**: Interactive range slider and step buttons (`1..head`) triggering debounced `catalogWhy --at <seq>` queries to visualize lineage evolution over historical events.
    - **Live Multi-Agent Streaming**: Subscribes to `team/*` IPC notification broadcasts (`team/started`, `team/wave_started`, `team/agent_progress`, `team/agent_completed`, `team/completed`) to animate node execution states (`Pending`, `Running`, `Completed`, `Failed`, `Skipped`) dynamically in real time.
    - **Zero-Dependency Pan/Zoom & Node Inspector**: Smooth mouse-drag panning, mouse-wheel zooming, reset on double-click, and click-to-inspect drawers displaying artifact URNs, content hashes, git provenance, and execution metadata. One-click SVG export and Mermaid markdown copying.
+8. **Federated Multi-Project Asset & Dependency Tracking (`FederatedCatalog`)**:
+   - **Cross-Project URN Scheme**: Canonical addressing via `urn:baoclaw:<category>:<project>:<id>` (e.g., `urn:baoclaw:artifact:shared-lib:api-spec.json`).
+   - **Federated Coordinator (`FederatedCatalog`)**: Resolves workspace projects registered in `~/.baoclaw/projects.json` by slug, ID, or directory basename. Maintains a cache of per-workspace `CatalogStore` instances and auto-refreshes state from disk.
+   - **Zero-Mutation Read-Only Isolation (`CatalogStore::open_read_only`)**: External workspace catalogs are accessed exclusively via `SQLITE_OPEN_READ_ONLY`, preventing unintended schema mutations, WAL write-locks, or file system modifications in foreign repositories.
+   - **Cross-Project Causality Stitching (`stitch_cross_project_why`)**: Diagnostic `why` queries detect cross-project dependencies (`dependencies` metadata and `WasDerivedFrom` edges), query the upstream project catalog, and stitch upstream causal steps and root causes into the downstream explanation.
+   - **Upstream Freshness & Content Hash Verification**: Downstream deliverable freshness verification (`check_freshness`) validates upstream deliverable status and compares recorded input hashes (`input_hashes`), reporting `Stale(UpstreamModified)` upon upstream modifications.
+   - **Pre-Flight Deliverable Gates (`TeamTool`)**: Supports `required_deliverables: ["urn:..."]` on team and sub-agent task definitions, validating prerequisite deliverables for presence and freshness before execution and failing fast with actionable errors.
+   - **Fleet Status Matrix & CLI Tooling (`bao-team catalog fleet`)**: CLI command `bao-team catalog fleet [--json]` and daemon IPC method `catalogFleetStatus` aggregate total deliverables, fresh counts, and stale counts across all fleet workspaces.
 
 #### Multi-Agent DAG Scheduler (`petgraph::StableDiGraph`)
 

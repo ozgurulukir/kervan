@@ -1243,9 +1243,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await;
     }
 
-    // Reconcile deliverable pointers and GC uncommitted orphans from previous runs/crashes
     let cwd_path = std::path::Path::new(&opts.cwd_str);
     let project_slug = engine::catalog::NamingTemplateEngine::detect_project_slug(cwd_path).await;
+    let federated_catalog = Arc::new(
+        engine::catalog::FederatedCatalog::new(project_registry.clone())
+            .with_local_store(project_slug.clone(), (*catalog_store).clone()),
+    );
+    catalog_store.set_federation(federated_catalog).await;
+
     let _ = engine::catalog::reconcile_pointers_async(
         cwd_path.to_path_buf(),
         project_slug,

@@ -34,8 +34,8 @@ impl Tool for CatalogTool {
             properties: Some(json!({
                 "action": {
                     "type": "string",
-                    "enum": ["search", "get", "list", "status", "freshness", "history", "why"],
-                    "description": "Action: 'search' (keyword search), 'get' (by URN/path), 'list' (all in category), 'status'/'freshness' (inspect freshness and staleness details), 'history' (view event lineage), or 'why' (diagnose causal staleness root causes)"
+                    "enum": ["search", "get", "list", "status", "freshness", "history", "why", "fleet"],
+                    "description": "Action: 'search' (keyword search), 'get' (by URN/path), 'list' (all in category), 'status'/'freshness' (inspect freshness and staleness details), 'history' (view event lineage), 'why' (diagnose causal staleness root causes), or 'fleet' (inspect fleet deliverable health across all workspaces)"
                 },
                 "query": {
                     "type": "string",
@@ -45,6 +45,14 @@ impl Tool for CatalogTool {
                     "type": "string",
                     "enum": ["artifact", "skill", "prompt", "plugin", "memory"],
                     "description": "Optional category filter"
+                },
+                "project": {
+                    "type": "string",
+                    "description": "Optional target project slug for cross-project queries"
+                },
+                "cross_project": {
+                    "type": "boolean",
+                    "description": "When true, enables searching or resolving across all fleet workspaces"
                 },
                 "urn": {
                     "type": "string",
@@ -72,11 +80,12 @@ impl Tool for CatalogTool {
     }
 
     fn prompt(&self) -> String {
-        "Search and discover artifacts, skills, prompts, plugins, and memory in the BaoClaw catalog. \
+        "Search and discover artifacts, skills, prompts, plugins, and memory in the BaoClaw catalog across local and fleet workspaces. \
          Use action 'search' to find items by keyword, 'get' to inspect an entry by URN or relative path, \
          'list' to view all registered items within a category, 'status' / 'freshness' to check real-time \
-         freshness and staleness, 'history' to review historical lifecycle events, or 'why' to analyze \
-         the causal invalidation chain and root cause of stale deliverables."
+         freshness and staleness, 'history' to review historical lifecycle events, 'why' to analyze \
+         the causal invalidation chain and root cause of stale deliverables, or 'fleet' to inspect \
+         deliverable health across all registered fleet workspaces. Specify 'cross_project: true' or 'project: <slug>' for multi-workspace queries."
             .to_string()
     }
 
@@ -291,6 +300,28 @@ impl Tool for CatalogTool {
                     }),
                     Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
                 }
+            }
+            "fleet" => {
+                let fed = match self.catalog.federation().await {
+                    Some(f) => f,
+                    None => {
+                        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new());
+                        Arc::new(
+                            crate::engine::catalog::FederatedCatalog::new(reg)
+                                .with_local_store("current", (*self.catalog).clone()),
+                        )
+                    }
+                };
+                let report = fed.fleet_status().await.map_err(|e| {
+                    ToolError::ExecutionFailed(format!("Failed to retrieve fleet status: {}", e))
+                })?;
+                Ok(ToolResult {
+                    data: json!({
+                        "summary": report.render_text(),
+                        "report": report
+                    }),
+                    is_error: false,
+                })
             }
             _ => {
                 let query_kw = input

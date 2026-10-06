@@ -70,6 +70,7 @@ pub struct CatalogStore {
     exporter: Option<Arc<DebouncedExporter>>,
     freshness_engine: Arc<FreshnessEngine>,
     projection: Arc<FreshnessProjection>,
+    federation: Arc<RwLock<Option<Arc<super::federation::FederatedCatalog>>>>,
 }
 
 impl CatalogStore {
@@ -148,6 +149,60 @@ impl CatalogStore {
             exporter: Some(exporter),
             freshness_engine,
             projection,
+            federation: Arc::new(RwLock::new(None)),
+        })
+    }
+
+    /// Open an existing CatalogStore in read-only mode (`SQLITE_OPEN_READ_ONLY`).
+    /// Disables background export, modifications, and single-writer mutation.
+    pub async fn open_read_only(file_path: impl Into<PathBuf>) -> Result<Self, CatalogError> {
+        let raw_path = file_path.into();
+        let parent = raw_path.parent().unwrap_or(Path::new("."));
+        let (events_db_path, export_jsonl_path) =
+            if raw_path.extension().and_then(|s| s.to_str()) == Some("db") {
+                (raw_path.clone(), parent.join("catalog.jsonl"))
+            } else {
+                (parent.join("catalog-events.db"), raw_path.clone())
+            };
+
+        let log = CatalogEventLog::open_read_only(&events_db_path)?;
+        let records = log.read_all(None, None)?;
+        let initial_state = replay_events(&records)?;
+
+        let state = Arc::new(RwLock::new(initial_state));
+        let (event_tx, _) = broadcast::channel(128);
+
+        let ws_root = if parent.file_name().and_then(|s| s.to_str()) == Some(".baoclaw") {
+            parent.parent().unwrap_or(Path::new(".")).to_path_buf()
+        } else {
+            parent.to_path_buf()
+        };
+
+        let freshness_engine = Arc::new(FreshnessEngine::new());
+        let checker = Arc::new(EngineFreshnessChecker::new(freshness_engine.clone()));
+        let projection = Arc::new(FreshnessProjection::new(
+            ws_root,
+            ProjectionMode::OnDemand,
+            checker,
+        ));
+
+        for rec in &records {
+            let _ = projection.apply_event(rec).await;
+        }
+
+        Ok(Self {
+            backend: StoreBackend::File {
+                events_db_path,
+                export_jsonl_path,
+            },
+            log,
+            state,
+            event_tx,
+            layers: Arc::new(RwLock::new(default_layers())),
+            exporter: None,
+            freshness_engine,
+            projection,
+            federation: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -172,7 +227,37 @@ impl CatalogStore {
             exporter: None,
             freshness_engine,
             projection,
+            federation: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Re-read and fold event log records from disk to sync with external writers.
+    pub async fn refresh(&self) -> Result<(), CatalogError> {
+        let records = self.log.read_all(None, None)?;
+        let new_state = replay_events(&records)?;
+        let mut guard = self.state.write().await;
+        *guard = new_state;
+        Ok(())
+    }
+
+    /// Attach a federated catalog coordinator to this store.
+    pub fn with_federation(self, federation: Arc<super::federation::FederatedCatalog>) -> Self {
+        {
+            let mut guard = self.federation.blocking_write();
+            *guard = Some(federation);
+        }
+        self
+    }
+
+    /// Set a federated catalog coordinator asynchronously.
+    pub async fn set_federation(&self, federation: Arc<super::federation::FederatedCatalog>) {
+        let mut guard = self.federation.write().await;
+        *guard = Some(federation);
+    }
+
+    /// Retrieve the attached federated catalog coordinator, if any.
+    pub async fn federation(&self) -> Option<Arc<super::federation::FederatedCatalog>> {
+        self.federation.read().await.clone()
     }
 
     /// Returns the active backend variant.
@@ -249,10 +334,17 @@ impl CatalogStore {
                 if let Some(dep_urn) = d.as_str() {
                     let trimmed = dep_urn.trim();
                     if !trimmed.is_empty() {
+                        let hash = entry
+                            .metadata
+                            .get("input_hashes")
+                            .and_then(|h| h.get(trimmed))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         inputs.push(InputRef {
                             urn: trimmed.to_string(),
                             version: 1,
-                            content_hash: String::new(),
+                            content_hash: hash,
                         });
                     }
                 }
@@ -316,15 +408,58 @@ impl CatalogStore {
 
     /// Retrieve an entry by its URN.
     pub async fn get(&self, urn: &str) -> Option<IndexEntry> {
-        let guard = self.state.read().await;
-        guard.entries.get(urn).cloned()
+        {
+            let guard = self.state.read().await;
+            if let Some(entry) = guard.entries.get(urn) {
+                return Some(entry.clone());
+            }
+        }
+
+        // Delegate to federated catalog if URN belongs to another project
+        let fed_opt = self.federation.read().await.clone();
+        if let Some(fed) = fed_opt {
+            if let Ok(project) = super::federation::extract_project_from_urn(urn) {
+                if let Ok(store) = fed.get_store_for_project(&project).await {
+                    let guard = store.state.read().await;
+                    return guard.entries.get(urn).cloned();
+                }
+            }
+        }
+
+        None
     }
 
     /// Find an entry by its relative path.
     pub async fn find_by_path(&self, path: &Path) -> Option<IndexEntry> {
-        let guard = self.state.read().await;
-        let urn = guard.by_path.get(path)?;
-        guard.entries.get(urn).cloned()
+        let clean_path = path.strip_prefix("./").unwrap_or(path);
+        {
+            let guard = self.state.read().await;
+            if let Some(urn) = guard
+                .by_path
+                .get(clean_path)
+                .or_else(|| guard.by_path.get(path))
+            {
+                return guard.entries.get(urn).cloned();
+            }
+        }
+
+        // Check if path is prefixed with a project slug ("project_slug/path")
+        let fed_opt = self.federation.read().await.clone();
+        if let Some(fed) = fed_opt {
+            let path_str = clean_path.to_string_lossy();
+            let mut parts = path_str.splitn(2, '/');
+            if let (Some(project), Some(subpath)) = (parts.next(), parts.next()) {
+                if let Ok(store) = fed.get_store_for_project(project).await {
+                    let sub = Path::new(subpath);
+                    let guard = store.state.read().await;
+                    if let Some(urn) = guard.by_path.get(sub) {
+                        return guard.entries.get(urn).cloned();
+                    }
+                }
+            }
+        }
+
+        None
     }
 
     /// List all entries matching a specific category.
@@ -487,6 +622,31 @@ impl CatalogStore {
         invalidated_urns
     }
 
+    /// Directly invalidate a catalog entry with a reason string.
+    pub async fn invalidate(&self, urn: &str, reason: &str) -> Result<(), CatalogError> {
+        let stream_id = format!("entry/{}", urn);
+        let event = UncommittedEvent::entry_invalidated(reason.to_string(), None, None, None)?;
+        let committed = self
+            .log
+            .append_async(stream_id, Precondition::Present, vec![event])
+            .await?;
+
+        {
+            let mut guard = self.state.write().await;
+            for record in &committed {
+                let _ = apply(&mut guard, record);
+            }
+        }
+
+        let _ = self.compact().await;
+        let _ = self.event_tx.send(CatalogEvent::EntryInvalidated {
+            urn: urn.to_string(),
+            reason: reason.to_string(),
+        });
+
+        Ok(())
+    }
+
     /// Mark an entry as revalidated (clean), clearing dirty status and dirty_by metadata.
     pub async fn revalidate(
         &self,
@@ -511,6 +671,48 @@ impl CatalogStore {
         Ok(())
     }
 
+    /// Check freshness of a catalog entry locally using this workspace's projection and engine.
+    pub async fn check_freshness_local(
+        &self,
+        entry: &IndexEntry,
+        cwd: &Path,
+        custom_policy: Option<&super::policy::FreshnessPolicy>,
+    ) -> super::policy::FreshnessStatus {
+        // Check if catalog state already recorded this entry as dirty/invalidated
+        {
+            let guard = self.state.read().await;
+            if let Some(live_entry) = guard.entries.get(&entry.urn) {
+                if live_entry
+                    .metadata
+                    .get("is_dirty")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    return super::policy::FreshnessStatus::Stale(
+                        super::policy::StalenessReason::PolicyViolation {
+                            message: "Entry is marked invalid in catalog event log".to_string(),
+                        },
+                    );
+                }
+            }
+        }
+
+        let default_policy = super::policy::FreshnessPolicy::default_for_category(entry.category);
+        let policy = custom_policy.unwrap_or(&default_policy);
+        match self
+            .projection
+            .get_verdict_in_root(entry, cwd, policy)
+            .await
+        {
+            Ok(verdict) => verdict.status,
+            Err(_) => {
+                self.freshness_engine
+                    .check_freshness(entry, cwd, policy)
+                    .await
+            }
+        }
+    }
+
     /// Check freshness of a catalog entry by URN.
     pub async fn check_freshness(
         &self,
@@ -519,20 +721,71 @@ impl CatalogStore {
         custom_policy: Option<&super::policy::FreshnessPolicy>,
     ) -> Option<super::policy::FreshnessStatus> {
         let entry = self.get(urn).await?;
-        let default_policy = super::policy::FreshnessPolicy::default_for_category(entry.category);
-        let policy = custom_policy.unwrap_or(&default_policy);
-        match self
-            .projection
-            .get_verdict_in_root(&entry, cwd, policy)
-            .await
-        {
-            Ok(verdict) => Some(verdict.status),
-            Err(_) => Some(
-                self.freshness_engine
-                    .check_freshness(&entry, cwd, policy)
-                    .await,
-            ),
+
+        // 1. If entry belongs to an external project, check it via federation
+        let fed_opt = self.federation.read().await.clone();
+        if let Some(ref fed) = fed_opt {
+            if let Ok(_project) = super::federation::extract_project_from_urn(urn) {
+                let is_external = {
+                    let guard = self.state.read().await;
+                    !guard.entries.contains_key(urn)
+                };
+                if is_external {
+                    return Box::pin(fed.check_freshness(urn)).await;
+                }
+            }
         }
+
+        let base_status = self.check_freshness_local(&entry, cwd, custom_policy).await;
+        if !base_status.is_fresh() {
+            return Some(base_status);
+        }
+
+        // 2. Check cross-project upstream dependencies
+        if let Some(deps) = entry
+            .metadata
+            .get("dependencies")
+            .and_then(|d| d.as_array())
+        {
+            if let Some(ref fed) = fed_opt {
+                for dep in deps {
+                    if let Some(dep_urn) = dep.as_str() {
+                        let trimmed = dep_urn.trim();
+                        if trimmed.starts_with("urn:baoclaw:") {
+                            if let Some(upstream_status) =
+                                Box::pin(fed.check_freshness(trimmed)).await
+                            {
+                                if !upstream_status.is_fresh() {
+                                    return Some(super::policy::FreshnessStatus::Stale(
+                                        super::policy::StalenessReason::UpstreamModified {
+                                            upstream_urn: trimmed.to_string(),
+                                        },
+                                    ));
+                                }
+                            }
+                            if let Some(upstream_entry) = fed.get(trimmed).await {
+                                if let Some(recorded_hash) = entry
+                                    .metadata
+                                    .get("input_hashes")
+                                    .and_then(|h| h.get(trimmed))
+                                    .and_then(|v| v.as_str())
+                                {
+                                    if recorded_hash != upstream_entry.content_hash {
+                                        return Some(super::policy::FreshnessStatus::Stale(
+                                            super::policy::StalenessReason::UpstreamModified {
+                                                upstream_urn: trimmed.to_string(),
+                                            },
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Some(super::policy::FreshnessStatus::Fresh)
     }
 
     /// Check freshness of a catalog entry by relative file path.
@@ -574,8 +827,8 @@ impl CatalogStore {
             .collect())
     }
 
-    /// Explain the causal staleness chain for an entry, optionally at a historical point.
-    pub async fn why(
+    /// Explain the causal staleness chain locally without cross-project federation stitching.
+    pub async fn why_local(
         &self,
         urn: &str,
         at: Option<&str>,
@@ -590,6 +843,22 @@ impl CatalogStore {
             let graph = super::history::CausalityGraph::build_from_events(&events)?;
             let state = self.state.read().await;
             graph.why(urn, Some(&state))
+        }
+    }
+
+    /// Explain the causal staleness chain for an entry, optionally at a historical point.
+    pub async fn why(
+        &self,
+        urn: &str,
+        at: Option<&str>,
+    ) -> Result<super::history::WhyExplanation, CatalogError> {
+        let local_why = self.why_local(urn, at).await?;
+        let fed_opt = self.federation.read().await.clone();
+        if let Some(ref fed) = fed_opt {
+            super::federation::cross_lineage::stitch_cross_project_why(fed, urn, local_why, at)
+                .await
+        } else {
+            Ok(local_why)
         }
     }
 

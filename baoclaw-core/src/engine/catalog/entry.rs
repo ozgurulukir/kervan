@@ -35,7 +35,9 @@ impl FromStr for IndexCategory {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
-            "artifact" | "artifacts" => Ok(IndexCategory::Artifact),
+            "artifact" | "artifacts" | "deliverable" | "deliverables" => {
+                Ok(IndexCategory::Artifact)
+            }
             "skill" | "skills" => Ok(IndexCategory::Skill),
             "prompt" | "prompts" | "dag" => Ok(IndexCategory::Prompt),
             "plugin" | "plugins" | "mcp" => Ok(IndexCategory::Plugin),

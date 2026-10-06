@@ -257,6 +257,10 @@ export interface IpcMethodMap {
     params: CatalogWhyParams;
     result: CatalogWhyResult;
   };
+  catalogFleetStatus: {
+    params: void;
+    result: Record<string, unknown>;
+  };
 }
 
 export type IpcMethodName = keyof IpcMethodMap;
