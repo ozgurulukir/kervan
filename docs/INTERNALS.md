@@ -762,6 +762,12 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
    - Daemon JSON-RPC methods `catalogHistory` and `catalogWhy` accept optional `--at <spec>` time-travel targets.
    - Gateway SDK provides `/catalog history <urn|path> [--at <spec>]` and `/catalog why <urn|path> [--at <spec>]` across Telegram, Feishu, WhatsApp, and Web gateways with formatted cards and causal badges.
    - Autonomous `CatalogTool` equips sub-agents and headless workers with read-only `history` and `why` diagnostic actions (`is_read_only = true`).
+7. **Web Gateway Interactive Causal Graph & Live Task DAG Visualizer**:
+   - `gateways/web` provides a docked "📊 Graph & DAG" panel with split/full-width toggles and real-time SVG rendering.
+   - **Client-Side Mermaid 10 Engine**: Automatically maps `catalogWhy` / `catalogHistory` JSON-RPC payloads into typed W3C PROV graphs (`graph TD` with Entity, Activity, Agent nodes, fresh/stale styling, and red invalidation paths) and `AgentTeam` workflows into task DAGs (`graph LR`).
+   - **Time-Travel Sequence Scrubber**: Interactive range slider and step buttons (`1..head`) triggering debounced `catalogWhy --at <seq>` queries to visualize lineage evolution over historical events.
+   - **Live Multi-Agent Streaming**: Subscribes to `team/*` IPC notification broadcasts (`team/started`, `team/wave_started`, `team/agent_progress`, `team/agent_completed`, `team/completed`) to animate node execution states (`Pending`, `Running`, `Completed`, `Failed`, `Skipped`) dynamically in real time.
+   - **Zero-Dependency Pan/Zoom & Node Inspector**: Smooth mouse-drag panning, mouse-wheel zooming, reset on double-click, and click-to-inspect drawers displaying artifact URNs, content hashes, git provenance, and execution metadata. One-click SVG export and Mermaid markdown copying.
 
 #### Multi-Agent DAG Scheduler (`petgraph::StableDiGraph`)
 
