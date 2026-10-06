@@ -1223,6 +1223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // sub-agents run with full interactive parity minus the permission
     // bridge (they must never hang on a prompt).
     let project_registry = Arc::new(engine::projects::ProjectRegistry::new());
+    let cron_manager = Arc::new(engine::cron::CronManager::new());
     let catalog_path = std::path::Path::new(&opts.cwd_str)
         .join(".baoclaw")
         .join("catalog.jsonl");
@@ -1271,6 +1272,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         project_registry: Some(Arc::clone(&project_registry)),
         catalog: Some(Arc::clone(&catalog_store)),
         conflict_policy: baoclaw_config.catalog.conflict_policy,
+        cron: Some(Arc::clone(&cron_manager)),
     };
 
     // MCP eager boot connect. Each handshake RPC is bounded by

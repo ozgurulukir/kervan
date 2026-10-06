@@ -29,7 +29,7 @@ use ipc::server::IpcServer;
 use permissions::gate::PermissionGate;
 use state::manager::{CoreState, StateManager};
 use tools::builtins::{
-    BashTool, FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, ImageGenTool,
+    BashTool, CronTool, FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, ImageGenTool,
     MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, ProjectTool, TeamTool,
     TodoWriteTool, ToolSearchTool, WebFetchTool, WebSearchTool,
 };
@@ -449,6 +449,11 @@ pub(super) async fn build_engine_registry(
         .clone()
         .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new()));
     core_tools.push(Arc::new(ProjectTool::new(project_reg)));
+    let cron_mgr = kit
+        .cron
+        .clone()
+        .unwrap_or_else(|| Arc::new(engine::cron::CronManager::new()));
+    core_tools.push(Arc::new(CronTool::new(cron_mgr)));
     let registry = tools::registry::ToolRegistry::new(core_tools);
 
     // MCP buckets publish into the registry before the tail exists; the
@@ -494,6 +499,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Inter-Agent Blackboard:** Agents automatically pass intermediate structured data via `SharedState`. Upstream agents should write structured summaries, and downstream agents receive them in context.\n\
      - **Anti-Forkbomb Guarantee:** Sub-agents execute in sandboxed isolation and cannot recursively spawn nested teams.\n\
      - **Multi-Workspace & Project Discovery:** Use `ProjectTool(operation: \"list\" | \"get\")` to discover registered repositories and resolve workspace directories before dispatching work to other projects via `TeamTool(project: \"<id_or_name>\", ...)`.\n\
+     - **Scheduled & Periodic Tasks:** When the user asks for scheduled recurring checks, periodic audits, or future reminders, use `CronTool(operation: \"add\", name: \"...\", schedule: \"...\", prompt: \"...\")`. Use `CronTool(operation: \"list\")` to inspect scheduled jobs.\n\
      - **Self-Improvement & Rules:** Use `EvolveTool(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
      - **Full Guidelines:** For advanced patterns, see the `team-orchestration` skill (`Skill(skill: \"team-orchestration\")`)."
@@ -804,7 +810,10 @@ pub(super) async fn assemble_shared_state(
         memory_archive,
         memory_cleanup,
         evolution_engine,
-        cron_manager: Arc::new(engine::cron::CronManager::new()),
+        cron_manager: headless_kit
+            .cron
+            .clone()
+            .unwrap_or_else(|| Arc::new(engine::cron::CronManager::new())),
         project_registry: headless_kit
             .project_registry
             .clone()
@@ -1151,6 +1160,8 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("mode: parallel | sequence | dag"));
         assert!(prompt_str.contains("template: \"software_audit\""));
         assert!(prompt_str.contains("Root-Cause Staleness & Lineage"));
+        assert!(prompt_str.contains("ProjectTool"));
+        assert!(prompt_str.contains("CronTool"));
         assert!(prompt_str.contains("EvolveTool"));
         assert!(prompt_str.contains("ProjectNoteTool"));
         assert!(prompt_str.contains("TodoWriteTool"));
