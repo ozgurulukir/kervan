@@ -306,9 +306,14 @@ impl Tool for CatalogTool {
                     Some(f) => f,
                     None => {
                         let reg = Arc::new(crate::engine::projects::ProjectRegistry::new());
+                        let local_slug = _context
+                            .cwd
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("current");
                         Arc::new(
                             crate::engine::catalog::FederatedCatalog::new(reg)
-                                .with_local_store("current", (*self.catalog).clone()),
+                                .with_local_store(local_slug, (*self.catalog).clone()),
                         )
                     }
                 };

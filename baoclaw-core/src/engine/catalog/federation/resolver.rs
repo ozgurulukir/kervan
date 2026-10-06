@@ -73,6 +73,5 @@ pub fn locate_catalog_db(project_cwd: &Path) -> Option<PathBuf> {
     if catalog_jsonl.exists() {
         return Some(catalog_jsonl);
     }
-    // Return events_db path even if not yet created so store can initialize or report
-    Some(events_db)
+    None
 }
