@@ -145,7 +145,7 @@ impl TeamTool {
                     Ok((cwd, label, Some(store)))
                 }
                 Err(err_msg) => Err(ToolError::ExecutionFailed(format!(
-                    "Cannot resolve target project '{}': {}",
+                    "Cannot resolve target project '{}': {}. Use ProjectTool(operation: \"list\") to view registered workspaces.",
                     proj_query, err_msg
                 ))),
             }
@@ -235,7 +235,7 @@ impl Tool for TeamTool {
                 },
                 "project": {
                     "type": "string",
-                    "description": "Optional: target project name, ID prefix, or directory path to execute the sub-agent team in. When provided, the team runs isolated in the target project workspace."
+                    "description": "Optional: target project name, ID prefix, or directory path to execute the sub-agent team in. When provided, the team runs isolated in the target project workspace. Tip: Use ProjectTool(operation: 'list') to discover available workspaces."
                 },
                 "max_turns": {
                     "type": "integer",

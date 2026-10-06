@@ -382,7 +382,18 @@ When `project` is provided, `TeamTool` resolves the repository via `ProjectRegis
 2. Isolates sub-agent tool execution within that repository's directory and git boundary.
 3. Automatically attaches a project-local `MemoryStore` (`<repo>/.baoclaw/memory.jsonl`) so project knowledge remains hermetically partitioned.
 
-### 6.2 Concurrent Polyrepo Execution
+### 6.2 Autonomous Project Discovery via `ProjectTool`
+
+Before dispatching a sub-agent team to another project or in the Home HQ session, the autonomous agent can discover registered projects and their directory paths using `ProjectTool` (aliases: `projects`, `workspace`, `ProjectListTool`):
+
+- **List all projects**: `ProjectTool(operation: "list")`
+- **Find project by name/prefix/description**: `ProjectTool(operation: "get", query: "backend")`
+- **Register new workspace**: `ProjectTool(operation: "register", cwd: "/home/user/new-service", description: "New Microservice")`
+- **Update description**: `ProjectTool(operation: "update", project_id: "p1", description: "Updated Description")`
+
+Both `list` and `get` operations are read-only (`is_read_only = true`, `is_concurrency_safe = true`), allowing headless engines, background tasks, and sub-agents to inspect workspace topologies without interactive permission blocks.
+
+### 6.3 Concurrent Polyrepo Execution
 
 Multiple teams can run concurrently across different repositories:
 
@@ -398,7 +409,7 @@ Each team operates with:
 - Independent token, cost, and lifecycle event streams
 - Isolated project memory partitions
 
-### 6.3 Chat Surface Fleet Oversight
+### 6.4 Chat Surface Fleet Oversight
 
 Use `/projects` (or `/project`) to monitor background teams across the entire fleet:
 

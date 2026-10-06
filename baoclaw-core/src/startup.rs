@@ -30,8 +30,8 @@ use permissions::gate::PermissionGate;
 use state::manager::{CoreState, StateManager};
 use tools::builtins::{
     BashTool, FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, ImageGenTool,
-    MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, TeamTool, TodoWriteTool,
-    ToolSearchTool, WebFetchTool, WebSearchTool,
+    MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, ProjectTool, TeamTool,
+    TodoWriteTool, ToolSearchTool, WebFetchTool, WebSearchTool,
 };
 
 use crate::{resolve_daemon_socket, SharedState};
@@ -444,6 +444,11 @@ pub(super) async fn build_engine_registry(
             catalog,
         ))));
     }
+    let project_reg = kit
+        .project_registry
+        .clone()
+        .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new()));
+    core_tools.push(Arc::new(ProjectTool::new(project_reg)));
     let registry = tools::registry::ToolRegistry::new(core_tools);
 
     // MCP buckets publish into the registry before the tail exists; the
@@ -488,6 +493,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Root-Cause Staleness & Lineage:** If an artifact is stale, use `CatalogTool(action: \"why\", path: \"...\")` to diagnose the exact root-cause git diff or upstream invalidation. Use `CatalogTool(action: \"history\", path: \"...\")` to inspect historical sequence timelines or pass `at: \"<seq>\"` for deterministic time-travel.\n\
      - **Inter-Agent Blackboard:** Agents automatically pass intermediate structured data via `SharedState`. Upstream agents should write structured summaries, and downstream agents receive them in context.\n\
      - **Anti-Forkbomb Guarantee:** Sub-agents execute in sandboxed isolation and cannot recursively spawn nested teams.\n\
+     - **Multi-Workspace & Project Discovery:** Use `ProjectTool(operation: \"list\" | \"get\")` to discover registered repositories and resolve workspace directories before dispatching work to other projects via `TeamTool(project: \"<id_or_name>\", ...)`.\n\
      - **Self-Improvement & Rules:** Use `EvolveTool(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
      - **Full Guidelines:** For advanced patterns, see the `team-orchestration` skill (`Skill(skill: \"team-orchestration\")`)."
