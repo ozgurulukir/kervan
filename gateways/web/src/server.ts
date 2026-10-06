@@ -335,6 +335,34 @@ async function main() {
         ws.send(JSON.stringify({ type: "stream", data: params }));
       }
     });
+
+    // Forward team execution events for live task DAG visualizer
+    const teamMethods = [
+      "team/started",
+      "team/wave_started",
+      "team/agent_progress",
+      "team/agent_completed",
+      "team/wave_paused",
+      "team/wave_completed",
+      "team/artifact_saved",
+      "team/artifact_conflict",
+      "team/error",
+      "team/completed",
+    ];
+    for (const method of teamMethods) {
+      ipc.onNotification(method, (params) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "teamEvent", method, data: params }));
+        }
+      });
+    }
+
+    // Forward catalog events for live graph & freshness updates
+    ipc.onNotification("catalog/event", (params) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "catalogEvent", data: params }));
+      }
+    });
     ipc.onDisconnect(notifyDaemonDown);
 
     // Abort/permission ride a dedicated control channel — the daemon's

@@ -48,6 +48,7 @@
           <button id="btn-memory" class="sidebar-btn">🧠 Memory</button>
           <button id="btn-cron" class="sidebar-btn">⏰ Cron</button>
           <button id="btn-tasks" class="sidebar-btn">📋 Tasks</button>
+          <button id="btn-graph" class="sidebar-btn">📊 Graph &amp; DAG</button>
           <button id="btn-mcp" class="sidebar-btn">🔌 MCP</button>
         </div>
         <div class="sidebar-section">
@@ -62,6 +63,64 @@
         <div id="tab-bar"></div>
         <div id="content-split">
           <div id="messages"></div>
+          <div id="graph-panel" class="hidden">
+            <div class="graph-header">
+              <div class="graph-title-group">
+                <span class="graph-title">📊 Graph &amp; DAG</span>
+                <div class="graph-mode-toggle">
+                  <button id="btn-graph-mode-causal" class="graph-mode-btn active">Causality Graph</button>
+                  <button id="btn-graph-mode-team" class="graph-mode-btn">Team Task DAG</button>
+                </div>
+              </div>
+              <div class="graph-actions">
+                <button id="btn-graph-split" class="graph-btn" title="Toggle Split / Full-width">◨ Split</button>
+                <button id="btn-graph-export-svg" class="graph-btn" title="Export SVG">💾 SVG</button>
+                <button id="btn-graph-copy-mermaid" class="graph-btn" title="Copy Mermaid Markdown">📋 Copy</button>
+                <button id="btn-close-graph" class="graph-btn" title="Close">✕</button>
+              </div>
+            </div>
+            <div class="graph-controls-bar">
+              <div id="graph-causal-controls" class="graph-control-group">
+                <input id="graph-urn-input" type="text" placeholder="Artifact URN or path (e.g. urn:baoclaw:artifact:...)" />
+                <button id="btn-graph-fetch" class="graph-primary-btn">Fetch Graph</button>
+              </div>
+              <div id="graph-team-controls" class="graph-control-group hidden">
+                <input id="graph-team-id-input" type="text" placeholder="Team ID (e.g. active)" />
+                <button id="btn-graph-team-fetch" class="graph-primary-btn">Track Team</button>
+                <span id="graph-team-status-badge" class="graph-badge">Idle</span>
+              </div>
+            </div>
+            <div id="graph-time-travel-bar" class="graph-scrubber-bar">
+              <button id="btn-scrub-prev" class="scrub-btn" title="Previous event">◀</button>
+              <div class="scrub-slider-container">
+                <input id="graph-scrub-slider" type="range" min="1" max="1" value="1" disabled />
+              </div>
+              <button id="btn-scrub-next" class="scrub-btn" title="Next event">▶</button>
+              <button id="btn-scrub-live" class="scrub-btn active" title="Current (Live Head)">⚡ Live</button>
+              <span id="graph-seq-badge" class="scrub-badge">Seq: - / -</span>
+              <span id="graph-timestamp-badge" class="scrub-badge dim"></span>
+            </div>
+            <div id="graph-canvas-viewport" class="graph-canvas-viewport">
+              <div id="graph-zoom-controls" class="graph-zoom-controls">
+                <button id="btn-zoom-in" title="Zoom in">+</button>
+                <button id="btn-zoom-out" title="Zoom out">−</button>
+                <button id="btn-zoom-reset" title="Reset view">⟲</button>
+              </div>
+              <div id="graph-canvas-container" class="graph-canvas-container">
+                <div id="graph-mermaid-output"></div>
+              </div>
+              <div id="graph-empty-state" class="graph-empty-state">
+                Enter an artifact URN or select a team DAG to visualize.
+              </div>
+            </div>
+            <div id="graph-inspector-drawer" class="graph-inspector-drawer hidden">
+              <div class="inspector-header">
+                <span id="inspector-node-title">Node Details</span>
+                <button id="btn-close-inspector" class="inspector-close-btn">✕</button>
+              </div>
+              <div id="inspector-body" class="inspector-body"></div>
+            </div>
+          </div>
           <div id="diff-panel" class="hidden">
             <div class="diff-header">
               <span id="diff-title">📄 Diff Preview</span>

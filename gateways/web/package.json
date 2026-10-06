@@ -6,7 +6,8 @@
   "main": "./src/server.ts",
   "exports": {
     ".": "./src/server.ts",
-    "./export": "./src/export.ts"
+    "./export": "./src/export.ts",
+    "./visualizer": "./src/visualizer.ts"
   },
   "scripts": {
     "start": "tsx src/server.ts",
