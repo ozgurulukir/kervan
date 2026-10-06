@@ -106,9 +106,11 @@ impl TaskManager {
         let tasks = Arc::clone(&self.tasks);
         let abort_handles = Arc::clone(&self.abort_handles);
         let api_client = Arc::clone(&self.api_client);
-        let tools = self.tools.resolve();
+        // Anti-forkbomb safety: exclude TaskTool from spawned background child engines
+        let tools = self.tools.resolve_without(&["TaskTool"]);
         let tid = task_id.clone();
-        let kit = self.kit.clone();
+        let mut kit = self.kit.clone();
+        kit.task_manager = None;
 
         tokio::spawn(async move {
             let config = QueryEngineConfig {

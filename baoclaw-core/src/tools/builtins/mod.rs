@@ -47,8 +47,12 @@ pub mod project_tool;
 pub use project_tool::ProjectTool;
 pub mod cron_tool;
 pub use cron_tool::CronTool;
+pub mod task_tool;
+pub use task_tool::TaskTool;
 pub mod cron_tool_tests;
 pub mod evolve_tool_tests;
 pub mod memory_tool_tests;
 pub mod project_note_tool_tests;
 pub mod project_tool_tests;
+#[cfg(test)]
+pub mod task_tool_tests;

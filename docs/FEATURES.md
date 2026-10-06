@@ -41,6 +41,7 @@ A closed learning loop:
 - **Persistent** — jobs saved in `~/.baoclaw/cron.json`, survive daemon restarts
 - **Agent tool access** — each job runs with the tools permitted by the daemon configuration
 - **Autonomous `CronTool`** — agents can schedule recurring checks and reminders via `CronTool(operation: "add", schedule: "every 2h", prompt: "...")`, inspect with `operation: "list"`, or remove/toggle by job ID
+- **Autonomous `TaskTool`** — agents can launch long-running builds, tests, or benchmarks in the background via `TaskTool(operation: "start", description: "...", prompt: "...")`, inspect progress with `operation: "status"`, list tasks with `operation: "list"`, and cancel jobs with `operation: "stop"`
 
 ### 📄 Document Q&A
 
@@ -79,6 +80,7 @@ A closed learning loop:
 | ToolSearch                      | Search across all registered tools                            |
 | ProjectTool                     | Multi-workspace discovery and project registry management     |
 | CronTool                        | Autonomous periodic job scheduling and reminder management    |
+| TaskTool                        | Autonomous asynchronous background task management            |
 
 ### 🔌 Extensible
 

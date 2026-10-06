@@ -80,10 +80,11 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 多 Agent DAG 调度引擎（petgraph 调度重构）— 团队编排调度器（`DagScheduler`）底层迁移至 `petgraph::stable_graph::StableDiGraph`；通过 `petgraph::algo::is_cyclic_directed` 与 `has_path_connecting` 实现严格环路拦截，通过 `BinaryHeap` 实现优先级确定性 Kahn 拓扑排序（$\mathcal{O}((V + E) \log V)$），通过增量入度分层队列生成并行执行波次（$\mathcal{O}(V + E)$，千节点 < 1 ms），支持传递依赖子图提取（`subgraph`）与标准 Graphviz DOT 导出。
 - 多工作区与项目自主发现（ProjectTool）— 内置 `ProjectTool`（别名：`projects`、`workspace`、`ProjectListTool`），支持 `list`、`get`、`register`、`update` 操作，为 Agent 提供跨项目工作区发现能力；在派发跨项目团队（`TeamTool(project: ...)`）前自主检索注册的工作区与路径，`list` 和 `get` 均为只读并发安全（`is_read_only = true`），避免后台与无头会话触发交互式权限阻塞。
 - 定时任务与提醒工具（CronTool）— 内置 `CronTool`（别名：`cron`、`schedule`、`reminder`、`ScheduleTool`），向 Agent 开放守护进程持久化调度器（`~/.baoclaw/cron.json`）；支持自主安排周期检查、定时维护和未来提醒（`every <周期>`、`daily <HH:MM>`、`weekly <day> <HH:MM>`），`list` 操作具备只读并发安全（`is_read_only = true`），支持 `list`、`add`、`remove`、`toggle` 操作。
+- 后台任务管理工具（TaskTool）— 内置 `TaskTool`（别名：`task`、`bg_task`、`background_task`、`BackgroundTaskTool`），向 Agent 开放守护进程异步任务管理器（`TaskManager`）；支持自主在后台启动耗时编译、测试或基准评测（`operation: "start"`），查询进度与输出结果（`operation: "status"`），列出所有任务（`operation: "list"`）以及中止任务（`operation: "stop"`）。`list` 与 `status` 具备只读并发安全（`is_read_only = true`），并通过防 Fork 炸弹保障（`resolve_without(&["TaskTool"])`）防止子引擎递归调用。
 
 ### 🛠️ 内置工具
 
-Bash、文件读写编辑、Grep、Glob、Web 搜索、Web 抓取、记忆管理、定时任务（CronTool）、工作区发现（ProjectTool）、资产目录诊断（CatalogTool）、子 Agent、自我进化、Todo、Notebook 编辑、项目笔记、工具搜索等。
+Bash、文件读写编辑、Grep、Glob、Web 搜索、Web 抓取、记忆管理、定时任务（CronTool）、后台任务（TaskTool）、工作区发现（ProjectTool）、资产目录诊断（CatalogTool）、子 Agent、自我进化、Todo、Notebook 编辑、项目笔记、工具搜索等。
 
 ### 🔌 可扩展
 

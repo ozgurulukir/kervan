@@ -30,8 +30,8 @@ use permissions::gate::PermissionGate;
 use state::manager::{CoreState, StateManager};
 use tools::builtins::{
     BashTool, CronTool, FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, ImageGenTool,
-    MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, ProjectTool, TeamTool,
-    TodoWriteTool, ToolSearchTool, WebFetchTool, WebSearchTool,
+    MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, ProjectTool, TaskTool,
+    TeamTool, TodoWriteTool, ToolSearchTool, WebFetchTool, WebSearchTool,
 };
 
 use crate::{resolve_daemon_socket, SharedState};
@@ -392,6 +392,7 @@ pub(super) async fn build_engine_registry(
     tools::registry::ToolRegistryHandle,
     permissions::GrantedSearchDirs,
     permissions::GrantedWriteDirs,
+    Arc<TaskManager>,
 ) {
     // Shared allow-list of extra directories Glob/Grep may search (config
     // seed + interactive "Always allow" grants). Seeded after the permission
@@ -464,16 +465,28 @@ pub(super) async fn build_engine_registry(
         eprintln!("MCP tools registered: {published}");
     }
 
+    let task_manager = Arc::new(TaskManager::with_registry(
+        Arc::clone(api_client),
+        registry.clone(),
+        kit.clone(),
+    ));
+
     registry.install_tail(vec![
         Arc::new(
             TeamTool::new_with_registry(Arc::clone(api_client), registry.clone(), kit.clone())
                 .with_teams_config(teams_config.clone()),
         ),
+        Arc::new(TaskTool::new(Arc::clone(&task_manager))),
         Arc::new(ToolSearchTool::with_registry(registry.clone())),
     ]);
     eprintln!("Total tools registered: {}", registry.len());
 
-    (registry, granted_search_dirs, granted_write_dirs)
+    (
+        registry,
+        granted_search_dirs,
+        granted_write_dirs,
+        task_manager,
+    )
 }
 
 /// Team orchestration and sub-agent delegation decision rubric for the system prompt.
@@ -500,6 +513,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Anti-Forkbomb Guarantee:** Sub-agents execute in sandboxed isolation and cannot recursively spawn nested teams.\n\
      - **Multi-Workspace & Project Discovery:** Use `ProjectTool(operation: \"list\" | \"get\")` to discover registered repositories and resolve workspace directories before dispatching work to other projects via `TeamTool(project: \"<id_or_name>\", ...)`.\n\
      - **Scheduled & Periodic Tasks:** When the user asks for scheduled recurring checks, periodic audits, or future reminders, use `CronTool(operation: \"add\", name: \"...\", schedule: \"...\", prompt: \"...\")`. Use `CronTool(operation: \"list\")` to inspect scheduled jobs.\n\
+     - **Background & Asynchronous Tasks:** When the user asks to run long-running builds, tests, or benchmarks in the background while continuing conversation, use `TaskTool(operation: \"start\", description: \"...\", prompt: \"...\")`. Inspect progress or fetch finished results with `TaskTool(operation: \"status\", task_id: \"...\")` or `TaskTool(operation: \"list\")`, and cancel tasks with `TaskTool(operation: \"stop\", task_id: \"...\")`.\n\
      - **Self-Improvement & Rules:** Use `EvolveTool(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
      - **Full Guidelines:** For advanced patterns, see the `team-orchestration` skill (`Skill(skill: \"team-orchestration\")`)."
@@ -685,6 +699,7 @@ pub(super) async fn assemble_shared_state(
     file_cache: Arc<tokio::sync::Mutex<engine::file_cache::FileCache>>,
     tool_result_store: Option<Arc<engine::tool_result_store::ToolResultStore>>,
     headless_kit: engine::kit::HeadlessEngineKit,
+    task_manager: Arc<TaskManager>,
     cli_thinking_config: ThinkingConfig,
     cli_resume_session_id: Option<String>,
     session_id: String,
@@ -766,13 +781,6 @@ pub(super) async fn assemble_shared_state(
 
     // Kit assembly: the headless bundle is built by the caller (main) so
     // AgentTool can already carry it; here it just flows into SharedState.
-
-    // Create TaskManager for background task execution
-    let task_manager = Arc::new(TaskManager::with_registry(
-        Arc::clone(&api_client),
-        Arc::clone(&tool_registry),
-        headless_kit.clone(),
-    ));
 
     // Team state store — execution builds a fresh TeamExecutor per RPC from
     // the daemon's shared resources.
@@ -1162,6 +1170,7 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("Root-Cause Staleness & Lineage"));
         assert!(prompt_str.contains("ProjectTool"));
         assert!(prompt_str.contains("CronTool"));
+        assert!(prompt_str.contains("TaskTool"));
         assert!(prompt_str.contains("EvolveTool"));
         assert!(prompt_str.contains("ProjectNoteTool"));
         assert!(prompt_str.contains("TodoWriteTool"));
