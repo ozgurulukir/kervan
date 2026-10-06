@@ -2,6 +2,7 @@ pub mod deliverable;
 pub mod entry;
 pub mod events;
 pub mod export;
+pub mod federation;
 pub mod freshness;
 pub mod history;
 pub mod layers;
@@ -19,6 +20,7 @@ pub use events::{
     spawn_data_version_poller, CatalogEventLog, CatalogEventRecord, Compare, EventWatcher,
     InputRef, Precondition, PreconditionFailed, WatchFilter, DEFAULT_MAX_LAG,
 };
+pub use federation::{FederatedCatalog, FleetStatusReport, ProjectFleetStatus};
 pub use freshness::FreshnessEngine;
 pub use layers::{default_layers, IndexLayer, LayerRegistry, SyncReport};
 pub use naming::{ArtifactRetention, NamingTemplateEngine};

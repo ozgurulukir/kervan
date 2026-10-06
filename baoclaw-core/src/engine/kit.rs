@@ -70,7 +70,6 @@ pub struct HeadlessEngineKit {
     pub task_manager: Option<Arc<crate::engine::task_manager::TaskManager>>,
 }
 
-#[cfg(test)]
 impl HeadlessEngineKit {
     /// Minimal kit for tests: defaults everywhere, no real resources.
     pub fn for_test() -> Self {

@@ -1016,8 +1016,9 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
         "sync" => cmd_catalog_sync(args).await,
         "prune" => cmd_catalog_prune(args).await,
         "tail" => cmd_catalog_tail(args).await,
+        "fleet" => cmd_catalog_fleet(args).await,
         _ => Err(format!(
-            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore",
+            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore, fleet",
             subcmd
         )),
     }
@@ -2308,6 +2309,79 @@ async fn cmd_catalog_status_in(
     Ok(())
 }
 
+async fn cmd_catalog_fleet(args: &[String]) -> Result<(), String> {
+    cmd_catalog_fleet_in(args, None).await
+}
+
+async fn cmd_catalog_fleet_in(
+    args: &[String],
+    registry_override: Option<std::sync::Arc<baoclaw_core::engine::projects::ProjectRegistry>>,
+) -> Result<(), String> {
+    let as_json = args.iter().any(|a| a == "--json");
+
+    if let Some(registry) = registry_override {
+        let fed = baoclaw_core::engine::catalog::FederatedCatalog::new(registry);
+        let report = fed
+            .fleet_status()
+            .await
+            .map_err(|e| format!("Failed to aggregate fleet catalog status: {}", e))?;
+        if as_json {
+            println!("{}", report.render_json());
+        } else {
+            print!("{}", report.render_text());
+        }
+        return Ok(());
+    }
+
+    // Try live daemon first
+    let live_result: Result<serde_json::Value, String> = async {
+        let mut conn = connect_to_daemon().await?;
+        conn.send_request(
+            "catalogFleetStatus",
+            serde_json::json!({}),
+            RequestId::Number(10),
+        )
+        .await
+        .map_err(|e| format!("IPC send error: {}", e))?;
+        let resp = conn
+            .recv_message()
+            .await
+            .map_err(|e| format!("IPC recv error: {}", e))?;
+        match resp {
+            JsonRpcMessage::Response(r) => Ok(r.result),
+            JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
+            _ => Err("Unexpected response from daemon".to_string()),
+        }
+    }
+    .await;
+
+    if let Ok(val) = live_result {
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        } else if let Ok(report) =
+            serde_json::from_value::<baoclaw_core::engine::catalog::FleetStatusReport>(val)
+        {
+            print!("{}", report.render_text());
+        }
+        return Ok(());
+    }
+
+    let registry = std::sync::Arc::new(baoclaw_core::engine::projects::ProjectRegistry::new());
+    let fed = baoclaw_core::engine::catalog::FederatedCatalog::new(registry);
+    let report = fed
+        .fleet_status()
+        .await
+        .map_err(|e| format!("Failed to aggregate fleet catalog status: {}", e))?;
+
+    if as_json {
+        println!("{}", report.render_json());
+    } else {
+        print!("{}", report.render_text());
+    }
+
+    Ok(())
+}
+
 // ── Main ───────────────────────────────────────────────────────
 
 const USAGE: &str = r#"
@@ -2324,7 +2398,7 @@ COMMANDS:
     run <file|task>     Execute team workflow via daemon (falls back to offline)
     attach <team-id>    Attach to an actively running team on daemon
     explore <urn|path>  Interactive TUI time-travel & why navigator cockpit
-    catalog <cmd>       Query and manage centralized catalog (list, inspect, get, history, why, explore, status, sync, prune, tail)
+    catalog <cmd>       Query and manage centralized catalog (list, inspect, get, history, why, explore, status, sync, prune, tail, fleet)
 
 FLAGS:
     --step, -s             Enable wave checkpoints (step-by-step interactive mode)
@@ -2353,6 +2427,7 @@ EXAMPLES:
     bao-team catalog history urn:baoclaw:artifact:baoclaw:1741829392
     bao-team catalog why urn:baoclaw:artifact:baoclaw:1741829392
     bao-team catalog status docs/report.html
+    bao-team catalog fleet [--json]
     bao-team catalog sync
     bao-team catalog prune --keep 5
     bao-team catalog tail [--from N] [--follow] [--limit L]
@@ -2455,7 +2530,7 @@ async fn main() {
         "catalog" => {
             if args.len() < 3 {
                 eprintln!(
-                    "Usage: bao-team catalog <list|inspect|get|history|why|explore|status|sync|prune|tail> [options]"
+                    "Usage: bao-team catalog <list|inspect|get|history|why|explore|status|sync|prune|tail|fleet> [options]"
                 );
                 std::process::exit(1);
             }
@@ -2482,6 +2557,7 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn test_resolve_dag_path_success() {
@@ -2759,8 +2835,18 @@ mod tests {
         let res = cmd_catalog("unknown_subcommand", &[]).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().contains(
-            "Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore"
+            "Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore, fleet"
         ));
+
+        // Test fleet with empty registry override
+        let temp_dir = tempfile::tempdir().unwrap();
+        let reg_file = temp_dir.path().join("projects.json");
+        let registry =
+            Arc::new(baoclaw_core::engine::projects::ProjectRegistry::new_with_path(reg_file));
+        let fleet_res = cmd_catalog_fleet_in(&[], Some(registry.clone())).await;
+        assert!(fleet_res.is_ok());
+        let fleet_json_res = cmd_catalog_fleet_in(&["--json".to_string()], Some(registry)).await;
+        assert!(fleet_json_res.is_ok());
 
         let inspect_err = cmd_catalog("inspect", &[]).await;
         assert!(inspect_err.is_err());

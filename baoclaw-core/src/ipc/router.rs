@@ -402,6 +402,8 @@ pub enum ClientMethod {
         #[serde(default)]
         at: Option<String>,
     },
+    #[serde(rename = "catalogFleetStatus")]
+    CatalogFleetStatus {},
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

@@ -709,6 +709,9 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::CatalogWhy { urn_or_path, at } => {
                             scm_catalog_why(&shared, &writer, id, urn_or_path, at).await;
                         }
+                        ClientMethod::CatalogFleetStatus {} => {
+                            scm_catalog_fleet_status(&shared, &writer, id).await;
+                        }
                     }
                 }
                 Err(e) => {
