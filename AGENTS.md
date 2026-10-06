@@ -19,7 +19,7 @@ and `ATTRIBUTION.md`).
   crate: `cargo test --bin baoclaw-core`.
 - TS: `npm run typecheck` / `npm run test` (workspaces), from the root.
 - Deploy to the live daemon: `cargo build --release`, then
-  `cp target/release/baoclaw-core ~/.baoclaw/bin/` and restart the daemon
+  `cp target/release/baoclaw-core target/release/bao-team ~/.baoclaw/bin/` and restart the daemon
   **and the gateways** (they exit when the daemon socket drops).
 
 ## Architecture

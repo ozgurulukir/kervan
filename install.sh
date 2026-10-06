@@ -62,6 +62,17 @@ if [ -f "$SCRIPT_DIR/baoclaw-core/target/release/bao-team" ]; then
   rm -f "$BIN_DIR/bao-team"
   ln -sf "$INSTALL_DIR/bin/bao-team" "$BIN_DIR/bao-team"
   echo "✓ Rust binary bao-team → $INSTALL_DIR/bin/ & $BIN_DIR/bao-team"
+else
+  echo "⚠️  bao-team binary not found in target/release/ — building bao-team..."
+  (cd "$SCRIPT_DIR/baoclaw-core" && cargo build --release --bin bao-team --quiet)
+  if [ -f "$SCRIPT_DIR/baoclaw-core/target/release/bao-team" ]; then
+    rm -f "$INSTALL_DIR/bin/bao-team"
+    cp "$SCRIPT_DIR/baoclaw-core/target/release/bao-team" "$INSTALL_DIR/bin/bao-team"
+    chmod +x "$INSTALL_DIR/bin/bao-team"
+    rm -f "$BIN_DIR/bao-team"
+    ln -sf "$INSTALL_DIR/bin/bao-team" "$BIN_DIR/bao-team"
+    echo "✓ Rust binary bao-team → $INSTALL_DIR/bin/ & $BIN_DIR/bao-team"
+  fi
 fi
 
 # 5. Copy workspace packages (ts-ipc and gateways)
@@ -177,8 +188,10 @@ make_launcher() {
   cat > "$BIN_DIR/$name" << EOF
 #!/bin/bash
 # BaoClaw $name — $help
-BAOCLAW_HOME="\${BAOCLAW_HOME:-\$HOME/.baoclaw}"
+export BAOCLAW_HOME="\${BAOCLAW_HOME:-\$HOME/.baoclaw}"
 export BAOCLAW_CORE_BIN="\$BAOCLAW_HOME/bin/baoclaw-core"
+export BAOCLAW_TEAM_BIN="\$BAOCLAW_HOME/bin/bao-team"
+export PATH="\$BAOCLAW_HOME/bin:\$PATH"
 # Exec the hoisted tsx bin directly: deterministic, no npx resolution or
 # registry fallback.
 exec "\$BAOCLAW_HOME/node_modules/.bin/tsx" "\$BAOCLAW_HOME/$target_subpath" "\$@"
@@ -190,8 +203,10 @@ EOF
 # CLI launcher (fast prebundled .mjs first, tsx fallback)
 cat > "$BIN_DIR/baoclaw" << 'LAUNCHER'
 #!/bin/bash
-BAOCLAW_HOME="${BAOCLAW_HOME:-$HOME/.baoclaw}"
+export BAOCLAW_HOME="${BAOCLAW_HOME:-$HOME/.baoclaw}"
 export BAOCLAW_CORE_BIN="$BAOCLAW_HOME/bin/baoclaw-core"
+export BAOCLAW_TEAM_BIN="$BAOCLAW_HOME/bin/bao-team"
+export PATH="$BAOCLAW_HOME/bin:$PATH"
 
 if [ -f "$BAOCLAW_HOME/ts-ipc/dist/baoclaw.mjs" ]; then
   exec node "$BAOCLAW_HOME/ts-ipc/dist/baoclaw.mjs" "$@"

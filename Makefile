@@ -13,9 +13,9 @@ install: ## Install all dependencies (Rust + Node.js)
 	npm install
 	@echo "==> Done. Run 'make run' to start."
 
-build: ## Build release binary
+build: ## Build release binaries (baoclaw-core & bao-team)
 	cd baoclaw-core && cargo build --release
-	@echo "Binary: baoclaw-core/target/release/baoclaw-core"
+	@echo "Binaries: baoclaw-core/target/release/{baoclaw-core, bao-team}"
 
 # ======== Quality ========
 

@@ -52,11 +52,13 @@ impl IndexLayer for PromptDagLayer {
         let mut entries: Vec<IndexEntry> = Vec::new();
         let project_slug = NamingTemplateEngine::detect_project_slug(project_root).await;
 
-        // Candidate registry paths
+        // Candidate registry paths within project_root
         let registry_candidates = [
+            project_root.join(".baoclaw/dags/registry.json"),
+            project_root.join(".baoclaw/fixtures/dag_registry.json"),
+            project_root.join("fixtures/dag_registry.json"),
             project_root.join("tests/fixtures/dag_registry.json"),
             project_root.join("baoclaw-core/tests/fixtures/dag_registry.json"),
-            project_root.join(".baoclaw/dags/registry.json"),
         ];
 
         for reg_path in registry_candidates {
@@ -75,8 +77,18 @@ impl IndexLayer for PromptDagLayer {
             };
 
             for dag in parsed {
-                // Check if the dag_file exists
-                let dag_path = project_root.join(&dag.dag_file);
+                // Check if the dag_file exists in project_root or as a sibling of reg_path
+                let dag_path = if project_root.join(&dag.dag_file).exists() {
+                    project_root.join(&dag.dag_file)
+                } else if reg_path
+                    .parent()
+                    .map(|p| p.join(&dag.dag_file).exists())
+                    .unwrap_or(false)
+                {
+                    reg_path.parent().unwrap().join(&dag.dag_file)
+                } else {
+                    project_root.join(&dag.dag_file)
+                };
                 let (content_hash, size_bytes, relative_path) = if dag_path.exists() {
                     let bytes = fs::read(&dag_path).await.unwrap_or_default();
                     let mut hasher = Sha256::new();
