@@ -110,8 +110,10 @@ flowchart LR
 
 ### 3.2 Offline DAG Validation Example
 
+`bao-team` automatically resolves DAG filenames from `$BAOCLAW_HOME/fixtures/`, `~/.baoclaw/fixtures/`, or relative workspace paths:
+
 ```bash
-bao-team validate tests/fixtures/software_audit_dag.json
+bao-team validate software_audit_dag.json
 ```
 
 Output:
@@ -138,7 +140,7 @@ Task: Comprehensive security review and remediation planning
 ### 3.3 Visualizing DAG with Graphviz
 
 ```bash
-bao-team dot tests/fixtures/software_audit_dag.json | dot -Tpng -o workflow.png
+bao-team dot software_audit_dag.json | dot -Tpng -o workflow.png
 ```
 
 ### 3.4 Live Cockpit & Interactive Checkpoints
@@ -146,7 +148,7 @@ bao-team dot tests/fixtures/software_audit_dag.json | dot -Tpng -o workflow.png
 Run a DAG workflow with step-by-step verification:
 
 ```bash
-bao-team run tests/fixtures/software_audit_dag.json --step
+bao-team run software_audit_dag.json --step
 ```
 
 During execution, the live cockpit displays wave progress and per-agent indicators:
@@ -182,7 +184,7 @@ Choice >
 BaoClaw includes a multi-axis Freshness Engine that prevents redundant execution of expensive agent workflows:
 
 ```bash
-bao-team run tests/fixtures/software_audit_dag.json --if-stale
+bao-team run software_audit_dag.json --if-stale
 ```
 
 In autonomous agent calls via `TeamTool`:

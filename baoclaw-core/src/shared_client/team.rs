@@ -489,8 +489,7 @@ pub(super) async fn scm_team_spawn_and_run(
             if team_mode == EngineTeamMode::Dag {
                 let mut candidates = vec![
                     target_cwd.join(trimmed),
-                    target_cwd.join("tests/fixtures").join(trimmed),
-                    target_cwd.join("baoclaw-core/tests/fixtures").join(trimmed),
+                    target_cwd.join(".baoclaw/fixtures").join(trimmed),
                 ];
                 if let Ok(baoclaw_home) = std::env::var("BAOCLAW_HOME") {
                     candidates.push(std::path::PathBuf::from(format!(
@@ -512,6 +511,9 @@ pub(super) async fn scm_team_spawn_and_run(
                         home, trimmed
                     )));
                 }
+                // Development repository fallbacks
+                candidates.push(target_cwd.join("tests/fixtures").join(trimmed));
+                candidates.push(target_cwd.join("baoclaw-core/tests/fixtures").join(trimmed));
                 for c in &candidates {
                     if c.exists() {
                         if let Ok(content) = tokio::fs::read_to_string(c).await {

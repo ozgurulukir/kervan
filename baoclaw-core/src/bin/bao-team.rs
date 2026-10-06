@@ -56,14 +56,28 @@ struct MatchResult {
 }
 
 fn load_registry() -> Result<Vec<DagRegistryEntry>, String> {
-    let candidates = [
-        "tests/fixtures/dag_registry.json",
-        "baoclaw-core/tests/fixtures/dag_registry.json",
-    ];
+    let mut candidates = Vec::new();
+    if let Ok(baoclaw_home) = std::env::var("BAOCLAW_HOME") {
+        candidates.push(format!("{}/fixtures/dag_registry.json", baoclaw_home));
+        candidates.push(format!("{}/templates/dag_registry.json", baoclaw_home));
+    }
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        candidates.push(format!("{}/.baoclaw/fixtures/dag_registry.json", home));
+        candidates.push(format!("{}/.baoclaw/templates/dag_registry.json", home));
+    }
+    candidates.push(".baoclaw/fixtures/dag_registry.json".to_string());
+    candidates.push("tests/fixtures/dag_registry.json".to_string());
+    candidates.push("baoclaw-core/tests/fixtures/dag_registry.json".to_string());
+
     let content = candidates
         .iter()
         .find_map(|p| std::fs::read_to_string(p).ok())
-        .ok_or_else(|| "Cannot find dag_registry.json (searched tests/fixtures/).".to_string())?;
+        .ok_or_else(|| {
+            format!(
+                "Cannot find dag_registry.json. To fix, ensure BaoClaw fixtures are installed in ~/.baoclaw/fixtures/ (searched: {:?})",
+                candidates
+            )
+        })?;
     let entries: Vec<DagRegistryEntry> =
         serde_json::from_str(&content).map_err(|e| format!("Invalid registry: {}", e))?;
     Ok(entries)
@@ -119,8 +133,7 @@ fn match_intent(input: &str, registry: &[DagRegistryEntry]) -> Vec<MatchResult> 
 fn resolve_dag_path(dag_file: &str) -> Result<String, String> {
     let mut candidates = vec![
         dag_file.to_string(),
-        format!("tests/fixtures/{}", dag_file),
-        format!("baoclaw-core/tests/fixtures/{}", dag_file),
+        format!(".baoclaw/fixtures/{}", dag_file),
     ];
     if let Ok(baoclaw_home) = std::env::var("BAOCLAW_HOME") {
         candidates.push(format!("{}/fixtures/{}", baoclaw_home, dag_file));
@@ -130,13 +143,17 @@ fn resolve_dag_path(dag_file: &str) -> Result<String, String> {
         candidates.push(format!("{}/.baoclaw/fixtures/{}", home, dag_file));
         candidates.push(format!("{}/.baoclaw/templates/{}", home, dag_file));
     }
+    // Development repository fallbacks
+    candidates.push(format!("tests/fixtures/{}", dag_file));
+    candidates.push(format!("baoclaw-core/tests/fixtures/{}", dag_file));
+
     for p in &candidates {
         if Path::new(p).exists() {
             return Ok(p.clone());
         }
     }
     Err(format!(
-        "Cannot find DAG file '{}' (searched: {:?})",
+        "Cannot find DAG file '{}'. To fix, provide a valid path or install to ~/.baoclaw/fixtures/ (searched: {:?})",
         dag_file, candidates
     ))
 }
@@ -722,7 +739,12 @@ fn cmd_repl() -> Result<(), String> {
 }
 
 fn cmd_validate(dag_path: &str) -> Result<(), String> {
-    let team = load_dag(dag_path)?;
+    let resolved_path = if Path::new(dag_path).exists() {
+        dag_path.to_string()
+    } else {
+        resolve_dag_path(dag_path)?
+    };
+    let team = load_dag(&resolved_path)?;
     let dag_name = team.name.as_deref().unwrap_or(&team.id);
 
     println!("═══ DAG: {} ═══", dag_name);
@@ -793,7 +815,12 @@ fn cmd_validate(dag_path: &str) -> Result<(), String> {
 }
 
 fn cmd_dot(dag_path: &str) -> Result<(), String> {
-    let team = load_dag(dag_path)?;
+    let resolved_path = if Path::new(dag_path).exists() {
+        dag_path.to_string()
+    } else {
+        resolve_dag_path(dag_path)?
+    };
+    let team = load_dag(&resolved_path)?;
     let mut scheduler =
         DagScheduler::from_team(&team).map_err(|e| format!("Scheduler error: {}", e))?;
     scheduler
@@ -2475,9 +2502,18 @@ async fn main() {
         }
     }
 
+    if args.len() < 2 {
+        println!("{}", USAGE);
+        std::process::exit(1);
+    }
+
     let command = &args[1];
 
     let result = match command.as_str() {
+        "help" | "--help" | "-h" => {
+            println!("{}", USAGE);
+            return;
+        }
         "match" => {
             if args.len() < 3 {
                 eprintln!("Usage: bao-team match \"your natural language query\"");
@@ -2492,10 +2528,6 @@ async fn main() {
                 std::process::exit(1);
             }
             let dag_path = &args[2];
-            if !Path::new(dag_path).exists() {
-                eprintln!("Error: file '{}' not found.", dag_path);
-                std::process::exit(1);
-            }
             match command.as_str() {
                 "validate" => cmd_validate(dag_path),
                 "dot" => cmd_dot(dag_path),
@@ -2573,6 +2605,14 @@ mod tests {
     }
 
     #[test]
+    fn test_load_registry_success() {
+        let registry = load_registry();
+        assert!(registry.is_ok());
+        let entries = registry.unwrap();
+        assert!(!entries.is_empty());
+    }
+
+    #[test]
     fn test_load_dag_success() {
         let path = resolve_dag_path("software_audit_dag.json").unwrap();
         let team = load_dag(&path);
@@ -2646,9 +2686,21 @@ mod tests {
     }
 
     #[test]
+    fn test_cmd_validate_with_bare_name() {
+        let res = cmd_validate("software_audit_dag.json");
+        assert!(res.is_ok());
+    }
+
+    #[test]
     fn test_cmd_dot_success() {
         let path = resolve_dag_path("software_audit_dag.json").unwrap();
         let res = cmd_dot(&path);
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn test_cmd_dot_with_bare_name() {
+        let res = cmd_dot("software_audit_dag.json");
         assert!(res.is_ok());
     }
 

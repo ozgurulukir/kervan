@@ -89,7 +89,7 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 
 - `task` (string, required): The overall mission or objective.
 - `mode` (string, optional): `"parallel"`, `"sequence"`, or `"dag"` (default: `"parallel"`).
-- `project` (string, optional): Target project name registered in `code-tandem` or absolute workspace path (e.g. `"/home/user/Projects/my-app"`). When specified, the team executes inside that workspace with project-scoped memory.
+- `project` (string, optional): Target project name registered in project registry or absolute workspace path (e.g. `"/home/user/Projects/my-app"`). When specified, the team executes inside that workspace with project-scoped memory.
 - `template` (string, optional): Pre-configured archetype (`"software_audit"`, `"refactor_analysis"`, or `"test_coverage"`).
 - `if_stale` (boolean, optional): When `true`, evaluates the freshness of all declared agent `output_file` deliverables against the event-sourced catalog before execution. If all outputs are fresh on disk, the run is safely skipped to conserve token budget.
 - `max_turns` (integer, optional): Default turn limit per sub-agent (default: 10).
@@ -111,7 +111,7 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 {
   "task": "Perform a security, performance, and QA audit of the backend service, then synthesize actionable findings.",
   "mode": "dag",
-  "project": "/home/aristo/Projects/renAI",
+  "project": "/path/to/target/project",
   "agents": [
     {
       "id": "sec_auditor",
@@ -217,25 +217,27 @@ Sub-agent teams integrate directly with BaoClaw's event-sourced asset catalog (`
 
 ## 7. CLI Workbench: `bao-team`
 
-The repository includes a dedicated CLI tool, `bao-team`, for validating, visualizing, and executing team DAGs as well as inspecting catalog lineage:
+The repository includes a dedicated CLI tool, `bao-team` (globally installed to `~/.local/bin/bao-team` and `~/.baoclaw/bin/bao-team`), for validating, visualizing, and executing team DAGs as well as inspecting catalog lineage:
 
 ### Common Commands
 
 ```bash
 # Validate a team DAG JSON definition:
-cargo run --bin bao-team -- validate /path/to/dag.json
+bao-team validate /path/to/dag.json
 
 # Render a Graphviz DOT diagram of the DAG dependencies:
-cargo run --bin bao-team -- dot /path/to/dag.json
+bao-team dot /path/to/dag.json
 
 # Execute a team DAG directly from the command line:
-cargo run --bin bao-team -- run /path/to/dag.json
+bao-team run /path/to/dag.json
 
 # Execute with freshness skipping (skip if output deliverables are already fresh):
-cargo run --bin bao-team -- run /path/to/dag.json --if-stale
+bao-team run /path/to/dag.json --if-stale
 
 # Inspect catalog deliverables and root-cause lineage:
-cargo run --bin bao-team -- catalog status docs/history/AUDIT_REPORT.html
-cargo run --bin bao-team -- catalog why docs/history/AUDIT_REPORT.html
-cargo run --bin bao-team -- catalog history docs/history/AUDIT_REPORT.html
+bao-team catalog status docs/history/AUDIT_REPORT.html
+bao-team catalog why docs/history/AUDIT_REPORT.html
+bao-team catalog history docs/history/AUDIT_REPORT.html
 ```
+
+_(Note for source repository development: developers inside the repository can also use `cargo run --manifest-path baoclaw-core/Cargo.toml --bin bao-team -- <command>`.)_
