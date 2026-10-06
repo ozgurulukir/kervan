@@ -64,6 +64,8 @@ pub struct HeadlessEngineKit {
     pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
     /// Conflict resolution policy for deliverables.
     pub conflict_policy: crate::engine::catalog::ConflictPolicy,
+    /// Optional cron manager for periodic background tasks and reminders.
+    pub cron: Option<Arc<crate::engine::cron::CronManager>>,
 }
 
 #[cfg(test)]
@@ -89,6 +91,7 @@ impl HeadlessEngineKit {
             project_registry: None,
             catalog: None,
             conflict_policy: crate::engine::catalog::ConflictPolicy::default(),
+            cron: None,
         }
     }
 }

@@ -40,6 +40,7 @@ A closed learning loop:
 - **Result broadcast** — cron results pushed to all connected clients (CLI + Telegram)
 - **Persistent** — jobs saved in `~/.baoclaw/cron.json`, survive daemon restarts
 - **Agent tool access** — each job runs with the tools permitted by the daemon configuration
+- **Autonomous `CronTool`** — agents can schedule recurring checks and reminders via `CronTool(operation: "add", schedule: "every 2h", prompt: "...")`, inspect with `operation: "list"`, or remove/toggle by job ID
 
 ### 📄 Document Q&A
 
@@ -76,6 +77,8 @@ A closed learning loop:
 | Notebook                        | Jupyter notebook editing                                      |
 | ProjectNote                     | Project-level notes                                           |
 | ToolSearch                      | Search across all registered tools                            |
+| ProjectTool                     | Multi-workspace discovery and project registry management     |
+| CronTool                        | Autonomous periodic job scheduling and reminder management    |
 
 ### 🔌 Extensible
 

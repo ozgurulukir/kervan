@@ -68,13 +68,15 @@ impl CronManager {
     pub fn new() -> Self {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let config_path = PathBuf::from(&home).join(".baoclaw").join(CRON_FILE);
+        let manager = Self::new_with_path(config_path);
+        eprintln!("Cron: loaded jobs from {}", manager.config_path.display());
+        manager
+    }
+
+    /// Construct a `CronManager` with a custom configuration path (for hermetic testing).
+    pub fn new_with_path(config_path: PathBuf) -> Self {
         let jobs = Self::load_jobs(&config_path);
         let (result_tx, _) = broadcast::channel(64);
-        eprintln!(
-            "Cron: loaded {} jobs from {}",
-            jobs.len(),
-            config_path.display()
-        );
         Self {
             jobs: Mutex::new(jobs),
             config_path,
