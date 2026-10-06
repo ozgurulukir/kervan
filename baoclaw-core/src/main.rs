@@ -1253,7 +1253,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
 
-    let headless_kit = engine::kit::HeadlessEngineKit {
+    let mut headless_kit = engine::kit::HeadlessEngineKit {
         append_system_prompt: combined_append_prompt.clone(),
         fallback_models: baoclaw_config.fallback_models.clone(),
         max_retries_per_model: baoclaw_config.max_retries_per_model,
@@ -1273,6 +1273,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         catalog: Some(Arc::clone(&catalog_store)),
         conflict_policy: baoclaw_config.catalog.conflict_policy,
         cron: Some(Arc::clone(&cron_manager)),
+        task_manager: None,
     };
 
     // MCP eager boot connect. Each handshake RPC is bounded by
@@ -1297,17 +1298,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Build the live tool registry (core tools + MCP buckets + AgentTool +
     // ToolSearchTool tail).
-    let (tool_registry, granted_search_dirs, granted_write_dirs) = startup::build_engine_registry(
-        &opts.cwd_str,
-        &opts.sandbox_config,
-        &api_client,
-        &evolution_engine,
-        &headless_kit,
-        &memory_store,
-        &mcp_manager,
-        &baoclaw_config.teams,
-    )
-    .await;
+    let (tool_registry, granted_search_dirs, granted_write_dirs, task_manager) =
+        startup::build_engine_registry(
+            &opts.cwd_str,
+            &opts.sandbox_config,
+            &api_client,
+            &evolution_engine,
+            &headless_kit,
+            &memory_store,
+            &mcp_manager,
+            &baoclaw_config.teams,
+        )
+        .await;
+    headless_kit.task_manager = Some(Arc::clone(&task_manager));
 
     // Write metadata file for discovery by CLI
     write_meta(&socket_path, &opts.cwd_str, &session_id);
@@ -1329,6 +1332,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         file_cache,
         tool_result_store,
         headless_kit,
+        task_manager,
         opts.cli_thinking_config,
         opts.cli_resume_session_id,
         session_id,
