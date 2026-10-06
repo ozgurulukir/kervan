@@ -753,9 +753,10 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
 4. **Zero-Mutation Read-Only SQLite Storage**:
    - Replay and causality queries open `.baoclaw/catalog-events.db` via `CatalogEventLog::open_read_only` (`SQLITE_OPEN_READ_ONLY`).
    - Guarantees zero write operations (`PRAGMA data_version` remains strictly unchanged); write attempts fail closed.
-5. **CLI Tooling**:
+5. **CLI Tooling & Interactive TUI Navigator**:
    - `bao-team catalog history <urn> [--at <seq|timestamp>] [--json]`: Lists event evolution for an entry with sequence, timestamp, and causation details.
    - `bao-team catalog why <urn> [--at <seq|timestamp>] [--json]`: Explains why an entry became stale by printing the causal chain back to the root cause.
+   - `bao-team explore <urn|path>` / `bao-team catalog explore <urn|path>`: Full-terminal interactive TUI cockpit (`crossterm`) for scrubbed time-travel navigation (`←`/`→`/`h`/`l`), causal why tree traversal (`↑`/`↓`/`k`/`j`), focus switching (`Tab`), and upstream dependency drill-down (`Enter`/`Backspace`). Memoizes replay snapshots in memory for 60 FPS sub-millisecond scrubbing, operates in dual online IPC / offline SQLite WAL modes, and cleans up alternate screen/raw mode via RAII `TerminalGuard`.
    - Time-travel `--at <seq|timestamp>` flag supported across `catalog list`, `catalog inspect`/`get`, `catalog history`, and `catalog why`.
 6. **Remote Interfaces & Agent Tooling**:
    - Daemon JSON-RPC methods `catalogHistory` and `catalogWhy` accept optional `--at <spec>` time-travel targets.
