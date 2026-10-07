@@ -13,6 +13,7 @@ pub mod archive;
 pub mod cleanup;
 pub mod decay;
 pub mod extractor;
+pub mod incidents;
 pub mod store;
 
 // Re-export commonly used types for convenience
@@ -22,4 +23,5 @@ pub use decay::{apply_decay, DecayConfig};
 pub use extractor::{
     process_and_upsert_deliverable_decisions, DecisionExtractor, ExtractedDecision,
 };
+pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, IncidentSynthesizer};
 pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};

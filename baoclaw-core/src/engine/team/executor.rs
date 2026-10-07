@@ -595,13 +595,29 @@ impl TeamExecutor {
                                         agent.complete(text, tokens, result.cost_usd);
                                         (true, tokens, result.duration_ms)
                                     } else {
-                                        agent.fail(result.error.clone().unwrap_or_default());
+                                        let err_text = result.error.clone().unwrap_or_default();
+                                        Self::maybe_record_agent_failure_incident(
+                                            agent,
+                                            &err_text,
+                                            &self.kit.catalog,
+                                            &self.kit.memory_store,
+                                        )
+                                        .await;
+                                        agent.fail(err_text);
                                         any_failed = true;
                                         (false, 0, result.duration_ms)
                                     }
                                 }
                                 Err(e) => {
-                                    agent.fail(e.message.clone());
+                                    let err_text = e.message.clone();
+                                    Self::maybe_record_agent_failure_incident(
+                                        agent,
+                                        &err_text,
+                                        &self.kit.catalog,
+                                        &self.kit.memory_store,
+                                    )
+                                    .await;
+                                    agent.fail(err_text);
                                     any_failed = true;
                                     (false, 0, 0)
                                 }
@@ -806,14 +822,30 @@ impl TeamExecutor {
                         );
                         (true, tokens, agent_result.duration_ms)
                     } else {
-                        agent.fail(agent_result.error.clone().unwrap_or_default());
+                        let err_text = agent_result.error.clone().unwrap_or_default();
+                        Self::maybe_record_agent_failure_incident(
+                            agent,
+                            &err_text,
+                            &self.kit.catalog,
+                            &self.kit.memory_store,
+                        )
+                        .await;
+                        agent.fail(err_text);
                         any_failed = true;
                         previous_result = None;
                         (false, 0, agent_result.duration_ms)
                     }
                 }
                 Err(e) => {
-                    agent.fail(e.message.clone());
+                    let err_text = e.message.clone();
+                    Self::maybe_record_agent_failure_incident(
+                        agent,
+                        &err_text,
+                        &self.kit.catalog,
+                        &self.kit.memory_store,
+                    )
+                    .await;
+                    agent.fail(err_text);
                     any_failed = true;
                     previous_result = None;
                     (false, 0, 0)
@@ -1158,7 +1190,15 @@ impl TeamExecutor {
 
                                         // Update agent status
                                         if let Some(agent) = team.get_agent_mut(&agent_id) {
-                                            agent.fail(result.error.clone().unwrap_or_default());
+                                            let err_text = result.error.clone().unwrap_or_default();
+                                            Self::maybe_record_agent_failure_incident(
+                                                agent,
+                                                &err_text,
+                                                &self.kit.catalog,
+                                                &self.kit.memory_store,
+                                            )
+                                            .await;
+                                            agent.fail(err_text);
                                         }
 
                                         if let Some(ref tx) = self.event_tx {
@@ -1194,7 +1234,15 @@ impl TeamExecutor {
 
                                     // Update agent status
                                     if let Some(agent) = team.get_agent_mut(&agent_id) {
-                                        agent.fail(e.message.clone());
+                                        let err_text = e.message.clone();
+                                        Self::maybe_record_agent_failure_incident(
+                                            agent,
+                                            &err_text,
+                                            &self.kit.catalog,
+                                            &self.kit.memory_store,
+                                        )
+                                        .await;
+                                        agent.fail(err_text);
                                     }
 
                                     if let Some(ref tx) = self.event_tx {
@@ -1490,6 +1538,56 @@ impl TeamExecutor {
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "0".to_string());
                 agent.metadata.insert("base_version".to_string(), ver_str);
+            }
+        }
+    }
+
+    /// Check if an agent failed against stale dependencies and record an episodic incident.
+    pub async fn maybe_record_agent_failure_incident(
+        agent: &SubAgent,
+        error_msg: &str,
+        catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
+        memory_store: &Option<Arc<crate::engine::memory::MemoryStore>>,
+    ) {
+        let mem_store = match memory_store {
+            Some(m) => m,
+            None => return,
+        };
+
+        let cat_store = match catalog {
+            Some(c) => c,
+            None => return,
+        };
+
+        let all_entries = cat_store.list_all().await;
+        let mut stale_urns = Vec::new();
+        for e in all_entries {
+            let is_dirty = e
+                .metadata
+                .get("is_dirty")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if is_dirty {
+                stale_urns.push(e.urn);
+            } else if let Some(v) = cat_store.projection().get_cached_verdict(&e.urn).await {
+                if matches!(v.kind, crate::engine::catalog::projection::VerdictKind::Red) {
+                    stale_urns.push(e.urn);
+                }
+            }
+        }
+        stale_urns.dedup();
+
+        if !stale_urns.is_empty() {
+            let synth = cat_store.incident_synthesizer();
+            let role_name = agent
+                .metadata
+                .get("role")
+                .cloned()
+                .unwrap_or_else(|| agent.name.clone());
+            if let Some(incident) =
+                synth.synthesize_task_failure(&agent.id, &role_name, &stale_urns, error_msg)
+            {
+                let _ = mem_store.upsert_incident(&incident).await;
             }
         }
     }

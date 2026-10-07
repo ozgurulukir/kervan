@@ -75,6 +75,22 @@ To prevent loss of architectural context between sub-agent sessions, BaoClaw aut
      bao-team catalog extract-decisions <urn_or_path> [--project <slug>] [--dry-run]
      ```
 
+#### Episodic Staleness & Incident Memory Cases (`incidents.rs`)
+
+When upstream deliverables change, the reactive freshness projection and catalog event bus propagate staleness (`Status: Red`). To preserve historical incident context and prevent repetitive breakage patterns across agent sessions, BaoClaw synthesizes structured episodic incident memories:
+
+1. **Incident Case Synthesis (`IncidentSynthesizer`):**
+   - **Upstream Invalidation:** Triggered when `CatalogStore::invalidate_recursive` or `FederatedCatalog` invalidates downstream dependents. Formatted as `[STALENESS-CASE] Upstream '{trigger_urn}' invalidated downstream '{affected_urn}'.`
+   - **Task Build/Test Failures:** Triggered when an agent in `TeamExecutor` fails while dependent deliverables are marked stale/dirty. Formatted as `[INCIDENT] Task '{agent_id}: {task_name}' failed against stale dependencies.`
+   - Incorporates causal propagation lineage from `CausalityGraph::describe_breakage_path(&why)`.
+2. **Deduplication & Flap Dampening (`IncidentFlapFilter`):**
+   - In-memory flap filter prevents spamming `memory.jsonl` during rapid consecutive invalidations (e.g. 10 invalidations within 60s/300s window record exactly 1 incident).
+   - Keys are composite hashes of `(trigger_urn, affected_urn, symptom_hash)`.
+3. **Storage & Recall:**
+   - Persists in the affected workspace's `MemoryStore` under `category: MemoryCategory::Fact` with `importance: 0.85` and `source: "incident:<dedup_key>"`.
+   - Idempotent upsert via `store.upsert_incident()` updates content and bumps recall if already known.
+   - Readily retrievable by agents via `MemorySearchTool` queries (e.g. "why did web-client fail?", "have we encountered this breakage before?").
+
 #### Session Memory (`session_memory.rs`)
 
 A per-session rolling summary that persists across the lifetime of a session — like meeting notes that get refined over time.

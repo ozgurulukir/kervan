@@ -1290,6 +1290,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let _bus_listener = federated_catalog.clone().spawn_bus_listener();
     catalog_store.set_federation(federated_catalog).await;
+    catalog_store.set_memory_store(Arc::clone(&memory_store));
 
     let _ = engine::catalog::reconcile_pointers_async(
         cwd_path.to_path_buf(),

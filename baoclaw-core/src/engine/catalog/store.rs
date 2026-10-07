@@ -74,6 +74,8 @@ pub struct CatalogStore {
     read_only: bool,
     fleet_bus: Arc<StdRwLock<Option<Arc<super::event_bus::FleetEventBus>>>>,
     project_slug: Arc<StdRwLock<Option<String>>>,
+    memory_store: Arc<StdRwLock<Option<Arc<crate::engine::memory::MemoryStore>>>>,
+    incident_synthesizer: Arc<crate::engine::memory::IncidentSynthesizer>,
 }
 
 impl CatalogStore {
@@ -156,6 +158,8 @@ impl CatalogStore {
             read_only: false,
             fleet_bus: Arc::new(StdRwLock::new(None)),
             project_slug: Arc::new(StdRwLock::new(None)),
+            memory_store: Arc::new(StdRwLock::new(None)),
+            incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
         })
     }
 
@@ -212,6 +216,8 @@ impl CatalogStore {
             read_only: true,
             fleet_bus: Arc::new(StdRwLock::new(None)),
             project_slug: Arc::new(StdRwLock::new(None)),
+            memory_store: Arc::new(StdRwLock::new(None)),
+            incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
         })
     }
 
@@ -240,6 +246,8 @@ impl CatalogStore {
             read_only: false,
             fleet_bus: Arc::new(StdRwLock::new(None)),
             project_slug: Arc::new(StdRwLock::new(None)),
+            memory_store: Arc::new(StdRwLock::new(None)),
+            incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
         }
     }
 
@@ -302,6 +310,72 @@ impl CatalogStore {
     /// Access the attached project slug, if any.
     pub async fn project_slug(&self) -> Option<String> {
         self.project_slug.read().unwrap().clone()
+    }
+
+    /// Attach a memory store to this catalog store (builder pattern).
+    pub fn with_memory_store(self, store: Arc<crate::engine::memory::MemoryStore>) -> Self {
+        *self.memory_store.write().unwrap() = Some(store);
+        self
+    }
+
+    /// Set the attached memory store for episodic incident recording.
+    pub fn set_memory_store(&self, store: Arc<crate::engine::memory::MemoryStore>) {
+        *self.memory_store.write().unwrap() = Some(store);
+    }
+
+    /// Access the attached memory store, if any.
+    pub fn memory_store(&self) -> Option<Arc<crate::engine::memory::MemoryStore>> {
+        self.memory_store.read().unwrap().clone()
+    }
+
+    /// Attach an incident synthesizer to this catalog store (builder pattern).
+    pub fn with_incident_synthesizer(
+        mut self,
+        synthesizer: Arc<crate::engine::memory::IncidentSynthesizer>,
+    ) -> Self {
+        self.incident_synthesizer = synthesizer;
+        self
+    }
+
+    /// Access the attached incident synthesizer.
+    pub fn incident_synthesizer(&self) -> Arc<crate::engine::memory::IncidentSynthesizer> {
+        self.incident_synthesizer.clone()
+    }
+
+    /// Synthesize and persist an episodic staleness incident if memory store is attached.
+    pub async fn record_staleness_incident(
+        &self,
+        trigger_urn: &str,
+        affected_urn: &str,
+        reason: &str,
+        severity: crate::engine::memory::IncidentSeverity,
+    ) {
+        let mem_store = match self.memory_store.read().unwrap().clone() {
+            Some(m) => m,
+            None => return,
+        };
+
+        let causal_path = {
+            let events = self.log.read_all(None, None).unwrap_or_default();
+            if let Ok(g) = super::history::CausalityGraph::build_from_events(&events) {
+                let guard = self.state.read().await;
+                g.why(affected_urn, Some(&guard))
+                    .ok()
+                    .map(|why| g.describe_breakage_path(&why))
+            } else {
+                None
+            }
+        };
+
+        if let Some(incident) = self.incident_synthesizer.synthesize_invalidation(
+            trigger_urn,
+            affected_urn,
+            causal_path.as_deref(),
+            reason,
+            severity,
+        ) {
+            let _ = mem_store.upsert_incident(&incident).await;
+        }
     }
 
     /// Internal helper to emit a catalog event to both local subscribers and the fleet event bus.
@@ -686,9 +760,17 @@ impl CatalogStore {
                     }
 
                     self.emit_catalog_event(CatalogEvent::EntryInvalidated {
-                        urn: dep_urn,
+                        urn: dep_urn.clone(),
                         reason: format!("Upstream dependency '{}' was invalidated", current_urn),
                     })
+                    .await;
+
+                    self.record_staleness_incident(
+                        &current_urn,
+                        &dep_urn,
+                        &format!("Upstream dependency '{}' was invalidated", current_urn),
+                        crate::engine::memory::IncidentSeverity::Error,
+                    )
                     .await;
                 }
             }
