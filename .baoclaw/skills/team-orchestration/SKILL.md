@@ -90,6 +90,10 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 - `task` (string, required): The overall mission or objective.
 - `mode` (string, optional): `"parallel"`, `"sequence"`, or `"dag"` (default: `"parallel"`).
 - `project` (string, optional): Target project name registered in project registry or absolute workspace path (e.g. `"/home/user/Projects/my-app"`). When specified, the team executes inside that workspace with project-scoped memory.
+  > **Home Base Orchestrator Rule:** When operating from Home Base (Command HQ / `~/.baoclaw/workspace/`), direct code editing and terminal builds are prohibited by doctrine. Always discover target projects via `ProjectTool(operation: "list")` and pass `project: "<target>"`. If `project` is omitted from Home Base:
+  >
+  > - **1 project registered:** Auto-targets that single project.
+  > - **Multiple or 0 projects registered:** Fails fast with an actionable error requiring explicit project selection.
 - `template` (string, optional): Pre-configured archetype (`"software_audit"`, `"refactor_analysis"`, or `"test_coverage"`).
 - `if_stale` (boolean, optional): When `true`, evaluates the freshness of all declared agent `output_file` deliverables against the event-sourced catalog before execution. If all outputs are fresh on disk, the run is safely skipped to conserve token budget.
 - `max_turns` (integer, optional): Default turn limit per sub-agent (default: 10).

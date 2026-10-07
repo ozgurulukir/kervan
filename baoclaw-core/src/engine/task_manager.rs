@@ -118,6 +118,7 @@ impl TaskManager {
                 cwd,
                 tool_registry: None,
                 tools,
+                excluded_tools: vec![],
                 api_client,
                 model,
                 thinking_config: ThinkingConfig::Disabled,

@@ -251,9 +251,41 @@ fn build_shared_engine(
     session_id: String,
     model: String,
 ) -> QueryEngine {
+    let is_home = session_id == "home";
+    let (tools, excluded_tools, granted_write_dirs) = if is_home {
+        let excluded = vec!["FileEditTool".to_string(), "NotebookEditTool".to_string()];
+        let excluded_refs: Vec<&str> = excluded.iter().map(|s| s.as_str()).collect();
+        let tools = shared.tool_registry.snapshot_without(&excluded_refs);
+
+        // Home Base write boundaries: scratchpad workspace & ~/.baoclaw only
+        let mut home_write = vec![cwd.clone()];
+        let baoclaw_dir = engine::session_persistence::default_sessions_dir()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+                    .join(".baoclaw")
+            });
+        if !home_write.contains(&baoclaw_dir) {
+            home_write.push(baoclaw_dir);
+        }
+        (
+            tools,
+            excluded,
+            Arc::new(std::sync::RwLock::new(home_write)),
+        )
+    } else {
+        (
+            shared.tool_registry.snapshot(),
+            Vec::new(),
+            Arc::clone(&shared.granted_write_dirs),
+        )
+    };
+
     QueryEngine::new(QueryEngineConfig {
         cwd,
-        tools: shared.tool_registry.snapshot(),
+        tools,
+        excluded_tools,
         tool_registry: Some(Arc::clone(&shared.tool_registry)),
         api_client: Arc::clone(&shared.api_client),
         model,
@@ -289,7 +321,7 @@ fn build_shared_engine(
             manager: Arc::clone(&shared.permission_manager),
             gate: shared.permission_gate.clone(),
             granted_dirs: Arc::clone(&shared.granted_dirs),
-            granted_write_dirs: Arc::clone(&shared.granted_write_dirs),
+            granted_write_dirs,
         }),
         sessions_dir: None,
     })

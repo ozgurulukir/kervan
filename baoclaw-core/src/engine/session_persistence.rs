@@ -209,6 +209,46 @@ pub fn default_sessions_dir() -> PathBuf {
     PathBuf::from(home).join(".baoclaw").join("sessions")
 }
 
+/// Compute the home scratchpad workspace directory: `<baoclaw_dir>/workspace`.
+/// Creates the directory and ensures `.gitignore` is present so temporary scratch files are ignored.
+pub fn default_home_workspace_dir_in(baoclaw_dir: &Path) -> PathBuf {
+    let workspace = baoclaw_dir.join("workspace");
+    if let Err(e) = fs::create_dir_all(&workspace) {
+        eprintln!(
+            "[session-persistence] WARNING: failed to create home workspace dir {}: {}",
+            workspace.display(),
+            e
+        );
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&workspace, fs::Permissions::from_mode(0o700));
+        }
+        let gitignore = workspace.join(".gitignore");
+        if !gitignore.exists() {
+            let _ = fs::write(&gitignore, "*\n!.gitignore\n");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&gitignore, fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    workspace
+}
+
+/// Compute the default home scratchpad workspace directory (`~/.baoclaw/workspace/` or `$BAOCLAW_HOME/workspace`).
+pub fn default_home_workspace_dir() -> PathBuf {
+    let baoclaw_dir = std::env::var("BAOCLAW_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            PathBuf::from(home).join(".baoclaw")
+        });
+    default_home_workspace_dir_in(&baoclaw_dir)
+}
+
 /// Ensure a directory exists, creating it (and parents) if needed.
 fn ensure_dir(dir: &Path) -> io::Result<()> {
     reject_symlinked_path_prefix(dir)?;
@@ -1864,5 +1904,26 @@ mod tests {
         let index = load_registry(&sessions_dir);
         assert_eq!(index.list_all_sessions().len(), 1);
         assert_eq!(index.sessions[0].session_id, "active-session");
+    }
+
+    #[test]
+    fn test_default_home_workspace_dir_creation() {
+        let temp = tempfile::tempdir().unwrap();
+        let baoclaw_dir = temp.path().join(".baoclaw");
+        let workspace = default_home_workspace_dir_in(&baoclaw_dir);
+
+        assert_eq!(workspace, baoclaw_dir.join("workspace"));
+        assert!(workspace.exists());
+        assert!(workspace.is_dir());
+
+        let gitignore = workspace.join(".gitignore");
+        assert!(gitignore.exists());
+        let content = std::fs::read_to_string(&gitignore).unwrap();
+        assert!(content.contains("*"));
+        assert!(content.contains("!.gitignore"));
+
+        // Idempotency check: repeated calls do not error or overwrite custom changes
+        let workspace_again = default_home_workspace_dir_in(&baoclaw_dir);
+        assert_eq!(workspace_again, workspace);
     }
 }

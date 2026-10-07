@@ -702,6 +702,7 @@ mod tests {
             cwd,
             tool_registry: None,
             tools: vec![],
+            excluded_tools: vec![],
             api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
                 api_key: "test-key".to_string(),
                 base_url: None,

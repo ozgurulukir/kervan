@@ -384,6 +384,13 @@ When `project` is provided, `TeamTool` resolves the repository via `ProjectRegis
 2. Isolates sub-agent tool execution within that repository's directory and git boundary.
 3. Automatically attaches a project-local `MemoryStore` (`<repo>/.baoclaw/memory.jsonl`) so project knowledge remains hermetically partitioned.
 
+#### Home Base Dispatch Guard
+
+When `TeamTool` is invoked from the Home Base session (`session: home` or scratchpad workspace `~/.baoclaw/workspace/`) without an explicit `project` parameter:
+
+- **Single Registered Project:** If exactly 1 project is registered in `ProjectRegistry`, `TeamTool` auto-targets it with an informational notice, avoiding failure on single-project workstations.
+- **Multiple or Zero Registered Projects:** If 0 or >1 projects exist in the registry, `TeamTool` fails fast with an actionable error prompting the orchestrator to inspect registered workspaces via `ProjectTool(operation: "list")` and specify `project: "<target>"`.
+
 ### 6.2 Autonomous Project Discovery via `ProjectTool`
 
 Before dispatching a sub-agent team to another project or in the Home HQ session, the autonomous agent can discover registered projects and their directory paths using `ProjectTool` (aliases: `projects`, `workspace`, `ProjectListTool`):
