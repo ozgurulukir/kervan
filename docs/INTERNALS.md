@@ -200,7 +200,12 @@ implementation reused the newest transcript for the cwd, letting a busy
 gateway surface hijack the main session's snapshot and memory). Legacy
 8-char-hash `-main` sessions are migrated forward on boot.
 
-**Home HQ session & Multi-Project Routing:** when the daemon boots or a client connects without an explicit project working directory, it adopts `home` (`session: home`), where the system prompt acts as a central fleet orchestrator. Clients can switch contexts across registered projects at runtime via `projectsSwitch` (`switch_shared_client`), dynamically swapping the active directory, transcript snapshot, and project-isolated memory without dropping the IPC connection. Registered projects are tracked in `~/.baoclaw/projects.json` via `ProjectRegistry`.
+**Home HQ session & Multi-Project Routing:** when the daemon boots or a client connects without an explicit project working directory, it adopts `home` (`session: home`). Rather than executing inside raw `$HOME`, Home Base is isolated to a dedicated scratchpad workspace (`~/.baoclaw/workspace/`, initialized with a `*\n!.gitignore` ignore file). In Home Base, the engine operates as an **Engineering Director & Orchestrator**:
+
+- **Role-Based Tool Scoping:** Raw file modification tools (`FileEditTool`, `NotebookEditTool`) are excluded via snapshot filtering, and mutating writes (`FileWriteTool`) are strictly jailed within `~/.baoclaw/workspace/` and `~/.baoclaw`.
+- **Engineering Director Doctrine:** The system prompt prohibits direct application authoring or running builds in Home Base, enforcing a 3-step delegation flow: discover target workspace via `ProjectTool`, dispatch specialized teams via `TeamTool(project: "...")`, and synthesize findings back for the user.
+- **Fail-Fast Project Targeting:** Invoking `TeamTool` without a `project` parameter in Home Base auto-targets if exactly 1 project is registered; if multiple projects or none are registered, it fails fast with an actionable error directing the model to inspect `ProjectTool`.
+- **Runtime Switching:** Clients can switch contexts across registered projects at runtime via `projectsSwitch` (`switch_shared_client`), dynamically swapping the active directory, transcript snapshot, and project-isolated memory without dropping the IPC connection. Registered projects are tracked in `~/.baoclaw/projects.json` via `ProjectRegistry`.
 
 **Background summary generation** ensures Tier 1 is always available:
 

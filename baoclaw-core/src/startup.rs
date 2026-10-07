@@ -610,20 +610,23 @@ fn resolve_session_id_in(sessions_dir: &std::path::Path, cwd_str: &str) -> Strin
     session_id
 }
 
-/// Default home directory for the persistent home session.
+/// Default workspace directory for the persistent home session (`~/.baoclaw/workspace/`).
 pub(super) fn home_directory() -> PathBuf {
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+    engine::session_persistence::default_home_workspace_dir()
 }
 
 /// High-level Orchestrator prompt guidance injected when `session_id == "home"`.
 pub(super) fn build_home_orchestrator_prompt() -> &'static str {
     "# Engineering Director & Orchestrator Mode (Home HQ)\n\
-     You are operating from the user's central Home Base. You oversee all registered projects.\n\
-     - Your role is strategic planning, cross-project triage, and dispatching tasks/teams to projects.\n\
-     - Keep your direct conversation clean, synthesized, and executive-ready.\n\
-     - Never dump massive raw compiler outputs or linter traces into Home; dispatch sub-agents or teams to project workspaces and summarize results back here."
+     You are operating from the user's central Home Base (Command HQ). You oversee all registered project repositories.\n\n\
+     ## Core Doctrine: Strict Delegation\n\
+     1. **Never Write Code Directly in Home Base**: You do not modify code files, author application features, or execute build commands directly in Home Base.\n\
+     2. **Workspace Delegation Workflow**:\n\
+        - Step 1: Identify the target repository using `ProjectTool(operation: \"list\")` or `ProjectTool(operation: \"get\", query: \"...\")`.\n\
+        - Step 2: Dispatch a specialized sub-agent or multi-agent team into that repository using `TeamTool(project: \"<target>\", task: \"...\")`.\n\
+        - Step 3: Receive and synthesize the upstream findings or deliverables, presenting an executive summary to the user.\n\
+     3. **Ambiguity Handling**:\n\
+        - If the user's request pertains to a specific codebase but does not name the project, inspect registered projects via `ProjectTool`. If multiple projects exist, ask the user to clarify which project to target before dispatching."
 }
 
 /// Resolve the append system prompt, injecting the Orchestrator prompt only when session is 'home'.
@@ -652,8 +655,17 @@ pub(super) fn bootstrap_home_session_in(
     };
 
     if let Some(mut existing) = session_persistence::load_session_state(sessions_dir, "home") {
+        let mut modified = false;
         if existing.session_type != SessionType::Home {
             existing.session_type = SessionType::Home;
+            modified = true;
+        }
+        let home_cwd_str = home_cwd.to_string_lossy().to_string();
+        if existing.cwd != home_cwd_str {
+            existing.cwd = home_cwd_str;
+            modified = true;
+        }
+        if modified {
             session_persistence::persist_session_state(sessions_dir, &existing)?;
         }
         Ok(existing)
@@ -873,6 +885,7 @@ pub(super) async fn start_cron_scheduler(shared: &SharedState) {
                     cwd: cwd_path,
                     tool_registry: None,
                     tools,
+                    excluded_tools: vec![],
                     api_client,
                     model,
                     tool_health: Some(Arc::clone(&headless_kit.tool_health)),
@@ -1207,6 +1220,15 @@ mod resolve_session_tests {
         let state2 = bootstrap_home_session_in(dir.path(), &home_cwd, "test-model").unwrap();
         assert_eq!(state2.session_id, "home");
         assert_eq!(state2.session_type, SessionType::Home);
+
+        // Third bootstrap with a different cwd migrates the existing home session cwd
+        let migrated_cwd = std::path::PathBuf::from("/test/migrated_workspace");
+        let state3 = bootstrap_home_session_in(dir.path(), &migrated_cwd, "test-model").unwrap();
+        assert_eq!(state3.session_id, "home");
+        assert_eq!(state3.cwd, "/test/migrated_workspace");
+
+        let reloaded = session_persistence::load_session_state(dir.path(), "home").unwrap();
+        assert_eq!(reloaded.cwd, "/test/migrated_workspace");
     }
 
     #[test]
@@ -1216,12 +1238,15 @@ mod resolve_session_tests {
         // Session "home" receives the orchestrator prompt
         let home_prompt = resolve_append_prompt(Some(base), "home").unwrap();
         assert!(home_prompt.contains("Engineering Director & Orchestrator Mode (Home HQ)"));
+        assert!(home_prompt.contains("Strict Delegation"));
+        assert!(home_prompt.contains("Never Write Code Directly in Home Base"));
         assert!(home_prompt.contains("You are operating from the user's central Home Base"));
         assert!(home_prompt.contains("You are a helpful assistant."));
 
         // When base is None, "home" still receives the orchestrator prompt
         let home_none_prompt = resolve_append_prompt(None, "home").unwrap();
         assert!(home_none_prompt.contains("Engineering Director & Orchestrator Mode (Home HQ)"));
+        assert!(home_none_prompt.contains("Strict Delegation"));
 
         // Regular project sessions do not receive orchestrator prompt
         let proj_prompt = resolve_append_prompt(Some(base), "abcd1234-main").unwrap();

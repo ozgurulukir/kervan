@@ -31,6 +31,9 @@ pub struct QueryEngineConfig {
     /// Static tool list used when `tool_registry` is None (tests, headless
     /// engines that snapshot at construction).
     pub tools: Vec<Arc<dyn Tool>>,
+    /// Optional tool names to exclude when snapshotting from `tool_registry`
+    /// or from static `tools` (e.g. FileEditTool in Home Base).
+    pub excluded_tools: Vec<String>,
     /// Live catalog: when set, each query snapshots the registry instead of
     /// using `tools`, so mid-session catalog refreshes are observed.
     pub tool_registry: Option<crate::tools::registry::ToolRegistryHandle>,
@@ -1132,8 +1135,31 @@ impl QueryEngine {
         let loop_config = QueryLoopConfig {
             api_client: Arc::clone(&self.config.api_client),
             tools: match &self.config.tool_registry {
-                Some(registry) => registry.snapshot(),
-                None => self.config.tools.clone(),
+                Some(registry) => {
+                    if self.config.excluded_tools.is_empty() {
+                        registry.snapshot()
+                    } else {
+                        let excluded_refs: Vec<&str> = self
+                            .config
+                            .excluded_tools
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect();
+                        registry.snapshot_without(&excluded_refs)
+                    }
+                }
+                None => {
+                    if self.config.excluded_tools.is_empty() {
+                        self.config.tools.clone()
+                    } else {
+                        self.config
+                            .tools
+                            .iter()
+                            .filter(|t| !self.config.excluded_tools.contains(&t.name().to_string()))
+                            .cloned()
+                            .collect()
+                    }
+                }
             },
             expanded_tools: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             model: self.config.model.clone(),
@@ -1452,6 +1478,7 @@ mod tests {
             cwd: PathBuf::from("/tmp"),
             tool_registry: None,
             tools: vec![],
+            excluded_tools: vec![],
             api_client,
             model: "claude-sonnet-4-20250514".to_string(),
             thinking_config: ThinkingConfig::Disabled,
@@ -2540,6 +2567,7 @@ mod cleanup_pass0_tests {
             cwd: PathBuf::from("/tmp"),
             tool_registry: None,
             tools: vec![],
+            excluded_tools: vec![],
             api_client: Arc::new(crate::api::unified::UnifiedClient::new_anthropic(
                 crate::api::client::ApiClientConfig {
                     api_key: "test-key".to_string(),

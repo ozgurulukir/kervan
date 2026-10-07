@@ -50,8 +50,7 @@ pub(super) async fn scm_team_spawn(
         let trimmed = proj_query.trim();
         if trimmed.eq_ignore_ascii_case("home") {
             let home_cwd = crate::startup::home_directory();
-            let mem_path = home_cwd.join(".baoclaw").join("memory.jsonl");
-            let store = Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+            let store = Arc::new(crate::engine::memory::MemoryStore::load());
             (home_cwd, Some(store))
         } else {
             let resolved = match shared.project_registry.find_project(trimmed).await {
@@ -400,8 +399,7 @@ pub(super) async fn scm_team_spawn_and_run(
         let trimmed = proj_query.trim();
         if trimmed.eq_ignore_ascii_case("home") {
             let home_cwd = crate::startup::home_directory();
-            let mem_path = home_cwd.join(".baoclaw").join("memory.jsonl");
-            let store = Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
+            let store = Arc::new(crate::engine::memory::MemoryStore::load());
             (home_cwd, Some(store))
         } else {
             let resolved = match shared.project_registry.find_project(trimmed).await {

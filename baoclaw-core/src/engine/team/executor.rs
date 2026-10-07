@@ -1906,6 +1906,7 @@ impl TeamExecutor {
             tool_health: Some(std::sync::Arc::clone(&kit.tool_health)),
             cwd,
             tools: filtered_tools,
+            excluded_tools: vec![],
             api_client,
             model,
             thinking_config: ThinkingConfig::Disabled,

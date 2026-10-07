@@ -95,11 +95,10 @@ impl TeamTool {
     > {
         if let Some(proj_query) = target_project_name {
             if proj_query.trim().eq_ignore_ascii_case("home") {
-                let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-                let home_path = PathBuf::from(&home);
-                let mem_path = home_path.join(".baoclaw").join("memory.jsonl");
-                let store = Arc::new(crate::engine::memory::MemoryStore::load_with_path(mem_path));
-                return Ok((home_path, Some("Home HQ".to_string()), Some(store)));
+                let home_workspace =
+                    crate::engine::session_persistence::default_home_workspace_dir();
+                let store = Arc::new(crate::engine::memory::MemoryStore::load());
+                return Ok((home_workspace, Some("Home HQ".to_string()), Some(store)));
             }
 
             let registry_opt = self
@@ -150,6 +149,72 @@ impl TeamTool {
                 ))),
             }
         } else {
+            // Check if caller is in Home Base context (scratchpad workspace or home directory)
+            let is_home_context = {
+                let default_workspace =
+                    crate::engine::session_persistence::default_home_workspace_dir();
+                let home_env = std::env::var("HOME").ok().map(PathBuf::from);
+                caller_cwd == default_workspace
+                    || home_env.as_ref().is_some_and(|h| caller_cwd == h)
+                    || caller_cwd.ends_with(".baoclaw/workspace")
+                    || caller_cwd.ends_with(".baoclaw/scratch")
+                    || (caller_cwd.file_name().is_some_and(|n| n == "workspace")
+                        && caller_cwd
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .is_some_and(|n| n == ".baoclaw"))
+            };
+
+            if is_home_context {
+                let registry_opt = self
+                    .project_registry
+                    .as_ref()
+                    .or(self.kit.project_registry.as_ref());
+                if let Some(reg) = registry_opt {
+                    let projects = reg.list().await;
+                    match projects.len() {
+                        0 => {
+                            return Err(ToolError::ExecutionFailed(
+                                "No projects are registered in BaoClaw. Register a project workspace first using ProjectTool(operation: 'register', cwd: '/path/to/project').".to_string(),
+                            ));
+                        }
+                        1 => {
+                            let single = &projects[0];
+                            eprintln!(
+                                "[team-orchestration] Auto-targeted single registered project: {} ({})",
+                                single.description, single.cwd
+                            );
+                            let cwd = PathBuf::from(&single.cwd);
+                            let mem_path = if cwd.join(".baoclaw").exists() {
+                                cwd.join(".baoclaw").join("memory.jsonl")
+                            } else {
+                                let home =
+                                    std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+                                PathBuf::from(&home).join(".baoclaw").join("memory.jsonl")
+                            };
+                            let store = Arc::new(
+                                crate::engine::memory::MemoryStore::load_with_path(mem_path),
+                            );
+                            return Ok((cwd, Some(single.description.clone()), Some(store)));
+                        }
+                        _ => {
+                            let names: Vec<String> = projects
+                                .iter()
+                                .map(|p| format!("'{}' ({})", p.description, p.cwd))
+                                .collect();
+                            return Err(ToolError::ExecutionFailed(format!(
+                                "Cannot dispatch team from Home Base without a target project. Multiple projects are registered ({}). Use ProjectTool(operation: 'list') to view workspaces and specify 'project': '<name>' in TeamTool.",
+                                names.join(", ")
+                            )));
+                        }
+                    }
+                } else {
+                    return Err(ToolError::ExecutionFailed(
+                        "Cannot dispatch team from Home Base without a target project: Project registry is unavailable.".to_string(),
+                    ));
+                }
+            }
+
             Ok((caller_cwd.to_path_buf(), None, None))
         }
     }
@@ -1077,10 +1142,130 @@ mod tests {
             .await
             .unwrap();
 
-        let expected_home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        assert_eq!(resolved_cwd, std::path::PathBuf::from(expected_home));
+        let expected_home = crate::engine::session_persistence::default_home_workspace_dir();
+        assert_eq!(resolved_cwd, expected_home);
         assert_eq!(label, Some("Home HQ".to_string()));
         assert!(store.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_home_auto_resolves_single_project() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let reg_file = temp_dir.path().join("projects.json");
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new_with_path(
+            reg_file,
+        ));
+
+        let mock_backend = temp_dir.path().join("backend");
+        std::fs::create_dir_all(&mock_backend).unwrap();
+
+        reg.register(
+            mock_backend.to_string_lossy().to_string(),
+            "Backend Service".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit).with_project_registry(reg);
+
+        let home_workspace = temp_dir.path().join(".baoclaw").join("workspace");
+        std::fs::create_dir_all(&home_workspace).unwrap();
+
+        // Calling from Home Base without project parameter auto-resolves the single registered project
+        let (resolved_cwd, label, store) = tool
+            .resolve_target_project(None, &home_workspace)
+            .await
+            .unwrap();
+
+        assert_eq!(resolved_cwd, mock_backend);
+        assert_eq!(label, Some("Backend Service".to_string()));
+        assert!(store.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_home_fails_fast_on_multiple_projects() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let reg_file = temp_dir.path().join("projects.json");
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new_with_path(
+            reg_file,
+        ));
+
+        let mock_p1 = temp_dir.path().join("project1");
+        let mock_p2 = temp_dir.path().join("project2");
+        std::fs::create_dir_all(&mock_p1).unwrap();
+        std::fs::create_dir_all(&mock_p2).unwrap();
+
+        reg.register(
+            mock_p1.to_string_lossy().to_string(),
+            "Project 1".to_string(),
+        )
+        .await
+        .unwrap();
+        reg.register(
+            mock_p2.to_string_lossy().to_string(),
+            "Project 2".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit).with_project_registry(reg);
+
+        let home_workspace = temp_dir.path().join(".baoclaw").join("workspace");
+        std::fs::create_dir_all(&home_workspace).unwrap();
+
+        // Calling from Home Base without project parameter fails fast with actionable error
+        let err = match tool.resolve_target_project(None, &home_workspace).await {
+            Err(e) => e,
+            Ok(_) => panic!("Expected error from multiple projects in Home Base"),
+        };
+
+        match err {
+            ToolError::ExecutionFailed(msg) => {
+                assert!(
+                    msg.contains("Cannot dispatch team from Home Base without a target project")
+                );
+                assert!(msg.contains("Multiple projects are registered"));
+                assert!(msg.contains("ProjectTool(operation: 'list')"));
+            }
+            other => panic!("Expected ToolError::ExecutionFailed, got: {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_home_fails_fast_on_empty_registry() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let reg_file = temp_dir.path().join("projects.json");
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new_with_path(
+            reg_file,
+        ));
+
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit).with_project_registry(reg);
+
+        let home_workspace = temp_dir.path().join(".baoclaw").join("workspace");
+        std::fs::create_dir_all(&home_workspace).unwrap();
+
+        // Calling from Home Base with 0 projects fails fast
+        let err = match tool.resolve_target_project(None, &home_workspace).await {
+            Err(e) => e,
+            Ok(_) => panic!("Expected error from empty registry in Home Base"),
+        };
+
+        match err {
+            ToolError::ExecutionFailed(msg) => {
+                assert!(msg.contains("No projects are registered in BaoClaw"));
+                assert!(msg.contains("ProjectTool(operation: 'register'"));
+            }
+            other => panic!("Expected ToolError::ExecutionFailed, got: {:?}", other),
+        }
     }
 
     #[tokio::test]
