@@ -1299,6 +1299,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
 
+    // Prune any dangling ephemeral worktrees or branches from previous crashes
+    let _ = engine::team::worktree::WorktreeManager::cleanup_orphans(cwd_path).await;
+
     let mut headless_kit = engine::kit::HeadlessEngineKit {
         append_system_prompt: combined_append_prompt.clone(),
         fallback_models: baoclaw_config.fallback_models.clone(),

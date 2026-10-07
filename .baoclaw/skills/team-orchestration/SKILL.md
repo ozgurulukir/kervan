@@ -96,6 +96,9 @@ When custom workflows are needed, specify the exact team topology using `mode: "
   > - **Multiple or 0 projects registered:** Fails fast with an actionable error requiring explicit project selection.
 - `template` (string, optional): Pre-configured archetype (`"software_audit"`, `"refactor_analysis"`, or `"test_coverage"`).
 - `if_stale` (boolean, optional): When `true`, evaluates the freshness of all declared agent `output_file` deliverables against the event-sourced catalog before execution. If all outputs are fresh on disk, the run is safely skipped to conserve token budget.
+- `isolate_worktrees` (boolean, optional): When `true`, sandboxes parallel sub-agents into physical ephemeral Git worktrees under `.baoclaw/worktrees/`, isolating working directory state, test runs, and builds. Merges branches atomically at wave barriers.
+- `git_merge_strategy` (string, optional): Wave barrier merge strategy: `"commit"` (default; fast-forward or 3-way merge commit) or `"squash"` (stages file modifications into working tree without creating a commit, preserving user staging ownership).
+- `git_author` (object, optional): `{ "name": "...", "email": "..." }`. Overrides Git author identity for task and merge commits. By default, inherits the user's authentic identity from `git config user.name` / `user.email`.
 - `max_turns` (integer, optional): Default turn limit per sub-agent (default: 10).
 - `agents` (array of objects, optional): Required for custom DAGs and multi-agent pipelines.
 
@@ -349,3 +352,48 @@ Agents diagnosing a build break or investigating whether a past failure occurred
 ```
 
 The daemon automatically applies flap filtering (cooldown deduplication), ensuring repeated failures or rapid invalidations do not pollute memory with redundant entries.
+
+---
+
+## 10. Ephemeral Git Worktree Team Workspaces (`isolate_worktrees`)
+
+When orchestrating parallel agents or multi-wave DAG teams that perform filesystem modifications (e.g. parallel refactoring, independent sub-package feature development, concurrent test generation), sharing a single working directory causes dirty tree collisions, race conditions, and compiler lock contention (`cargo build`, `npm run build`).
+
+Enable **Ephemeral Git Worktree Isolation** (`isolate_worktrees: true`) to give each agent a completely isolated physical worktree:
+
+```json
+{
+  "task": "Develop backend storage engine and frontend dashboard in parallel.",
+  "mode": "dag",
+  "isolate_worktrees": true,
+  "git_merge_strategy": "commit",
+  "agents": [
+    {
+      "id": "backend_dev",
+      "prompt": "Implement SQLite WAL event store in src/db/...",
+      "dependencies": []
+    },
+    {
+      "id": "frontend_dev",
+      "prompt": "Implement React visualization components in src/ui/...",
+      "dependencies": []
+    }
+  ]
+}
+```
+
+### Key Capabilities & Invariants
+
+1. **Physical Filesystem Sandboxing**:
+   - Each parallel sub-agent is allocated a dedicated worktree under `.baoclaw/worktrees/<team_id>-<agent_id>/` branched from `HEAD`.
+   - The sub-agent's tool context (`cwd`) is locked to this directory; all edits, bash scripts, builds, and tests run hermetically.
+2. **Author Identity Inheritance (Safe for Public GitHub)**:
+   - Commits inherit your authentic local/global Git identity (`git config user.name` and `git config user.email`) by default.
+   - Pushing your branches to remote hosts (e.g. GitHub) will attribute commits directly to your genuine account rather than bot emails.
+   - Custom tracking identities can be configured via `git_author: { name: "...", email: "..." }`.
+3. **Merge Strategies & Staging Ownership**:
+   - `"commit"` (default): Fast-forwards or creates a clean 3-way merge commit upon task completion.
+   - `"squash"`: Stages all modifications directly into your working tree and index (`git merge --squash`) without committing, allowing you to inspect changes via `git diff` and author your own commit message.
+4. **Zero-Side-Effect Pre-Flight Conflict Checking**:
+   - Before touching your repository, `WorktreeManager` checks 3-way merges completely in memory via `git merge-tree`.
+   - If a merge conflict occurs, the host repository remains 100% clean and untouched (zero conflict markers). The worktree is preserved on disk for inspection, and the task fails with actionable diagnostics.

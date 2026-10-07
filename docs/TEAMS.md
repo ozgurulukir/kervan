@@ -246,6 +246,60 @@ When upstream deliverables change across project boundaries or when an agent enc
 - **Task Verification Failures (`[INCIDENT]`)**: If a sub-agent task fails while dependent deliverables are marked `is_dirty` or Red in freshness projection, the incident captures the error trace and generates a recommended mitigation.
 - **Flap Dampening**: An internal `IncidentFlapFilter` enforces a cooldown window to prevent flapping or repeated logging during transient dirty states.
 
+### 3.8 Ephemeral Git Worktree Team Workspaces
+
+When executing parallel waves or multi-agent DAGs, parallel workers can run into filesystem conflicts, concurrent compiler lockups (`cargo build`, `npm run build`), or dirty working tree collisions. BaoClaw provides **Ephemeral Git Worktree Isolation** to sandbox concurrent sub-agents:
+
+```json
+{
+  "name": "Full-Stack Feature Team",
+  "mode": "dag",
+  "isolate_worktrees": true,
+  "git_merge_strategy": "commit",
+  "git_author": {
+    "name": "Alex Developer",
+    "email": "alex@example.com"
+  },
+  "agents": [
+    {
+      "id": "backend_engineer",
+      "name": "Backend Engineer",
+      "prompt": "Implement database schema in src/db/...",
+      "dependencies": []
+    },
+    {
+      "id": "frontend_engineer",
+      "name": "Frontend Engineer",
+      "prompt": "Implement React views in src/ui/...",
+      "dependencies": []
+    }
+  ]
+}
+```
+
+#### Configuration Knobs:
+
+- **`isolate_worktrees`** (`bool`, default `false`): Enables physical worktree sandboxing for parallel tasks.
+- **`git_merge_strategy`** (`"commit"` | `"squash"`, default `"commit"`):
+  - `"commit"`: Merges completed task branches into the working branch via fast-forward or 3-way merge commit.
+  - `"squash"`: Stages all worktree modifications into the working tree and index (`git merge --squash`) without creating a commit, preserving user staging ownership for interactive review and custom commit messaging.
+- **`git_author`** (`{ name, email }`, optional):
+  - **Inherit User Config (Default)**: If omitted, the engine automatically inherits your existing git identity from `git config user.name` and `git config user.email` (local or global), ensuring that subsequent `git push` commands attribute commits to your account.
+  - **Custom Bot Override**: When specified, commits are authored under the provided name and email (e.g. for bot tracking in team environments).
+  - **Fallback**: Only falls back to `BaoClaw SubAgent <subagent@baoclaw.local>` if git identity is entirely unconfigured.
+
+#### Isolation Architecture:
+
+1. **Per-Agent Sandboxing**: For each agent in a parallel wave, `WorktreeManager` allocates a detached worktree under `.baoclaw/worktrees/<team_id>-<agent_id>/` branched from `HEAD`.
+2. **Tool Jail**: Sub-agent tool executions (`BashTool`, `FileWriteTool`, `FileEditTool`) run inside the agent's dedicated worktree directory as `cwd`.
+3. **Hermetic Task Commits**: On task success, uncommitted deliverables and modifications are committed using the resolved author identity.
+4. **Wave Barrier Atomic Integration**:
+   - At wave completion, branches are sequentially merged into the base branch.
+   - Zero-side-effect pre-flight checks (`git merge-tree --write-tree`) verify 3-way merges completely in memory before touching the main branch.
+   - If clean, the merge is applied to the target branch (or squashed into staging if `"squash"` is selected).
+   - If conflicts arise, the main repository remains completely untouched (zero conflict markers). The worktree is preserved for operator inspection, and the task fails with detailed diagnostic lists of conflicted files.
+5. **Orphan Cleanup**: On startup, `WorktreeManager::cleanup_orphans` scans `.baoclaw/worktrees/` and removes any stale worktrees or temporary branches from crashed sessions.
+
 ---
 
 ## 4. Gateway Slash Commands (`/team`)

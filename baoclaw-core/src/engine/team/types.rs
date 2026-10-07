@@ -150,6 +150,14 @@ pub struct SubAgent {
     /// Target output file path to automatically persist the agent's deliverable
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_file: Option<String>,
+
+    /// Dedicated git worktree directory for isolated execution if worktree isolation is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+
+    /// Ephemeral git branch name associated with this agent's worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
 }
 
 impl SubAgent {
@@ -170,6 +178,8 @@ impl SubAgent {
             metadata: HashMap::new(),
             session_id: None,
             output_file: None,
+            worktree_path: None,
+            worktree_branch: None,
         }
     }
 
@@ -373,6 +383,10 @@ pub struct AgentTeam {
     /// Working directory for the team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+
+    /// Worktree isolation configuration for parallel tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::engine::team::worktree::WorktreeConfig>,
 }
 
 impl AgentTeam {
@@ -393,7 +407,19 @@ impl AgentTeam {
             total_tokens: 0,
             total_cost_usd: 0.0,
             cwd: None,
+            worktree: None,
         }
+    }
+
+    /// Check whether worktree isolation is active for this team.
+    pub fn is_worktree_isolated(&self) -> bool {
+        self.worktree.as_ref().map(|w| w.enabled).unwrap_or(false)
+    }
+
+    /// Configure worktree isolation for this team.
+    pub fn with_worktree(mut self, config: crate::engine::team::worktree::WorktreeConfig) -> Self {
+        self.worktree = Some(config);
+        self
     }
 
     /// Set the team name.
