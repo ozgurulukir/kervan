@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as StdRwLock};
 use tokio::sync::{broadcast, RwLock};
 
 use super::entry::{IndexCategory, IndexEntry};
@@ -70,8 +70,10 @@ pub struct CatalogStore {
     exporter: Option<Arc<DebouncedExporter>>,
     freshness_engine: Arc<FreshnessEngine>,
     projection: Arc<FreshnessProjection>,
-    federation: Arc<RwLock<Option<Arc<super::federation::FederatedCatalog>>>>,
+    federation: Arc<StdRwLock<Option<Arc<super::federation::FederatedCatalog>>>>,
     read_only: bool,
+    fleet_bus: Arc<StdRwLock<Option<Arc<super::event_bus::FleetEventBus>>>>,
+    project_slug: Arc<StdRwLock<Option<String>>>,
 }
 
 impl CatalogStore {
@@ -150,8 +152,10 @@ impl CatalogStore {
             exporter: Some(exporter),
             freshness_engine,
             projection,
-            federation: Arc::new(RwLock::new(None)),
+            federation: Arc::new(StdRwLock::new(None)),
             read_only: false,
+            fleet_bus: Arc::new(StdRwLock::new(None)),
+            project_slug: Arc::new(StdRwLock::new(None)),
         })
     }
 
@@ -204,8 +208,10 @@ impl CatalogStore {
             exporter: None,
             freshness_engine,
             projection,
-            federation: Arc::new(RwLock::new(None)),
+            federation: Arc::new(StdRwLock::new(None)),
             read_only: true,
+            fleet_bus: Arc::new(StdRwLock::new(None)),
+            project_slug: Arc::new(StdRwLock::new(None)),
         })
     }
 
@@ -230,8 +236,10 @@ impl CatalogStore {
             exporter: None,
             freshness_engine,
             projection,
-            federation: Arc::new(RwLock::new(None)),
+            federation: Arc::new(StdRwLock::new(None)),
             read_only: false,
+            fleet_bus: Arc::new(StdRwLock::new(None)),
+            project_slug: Arc::new(StdRwLock::new(None)),
         }
     }
 
@@ -251,22 +259,64 @@ impl CatalogStore {
 
     /// Attach a federated catalog coordinator to this store.
     pub fn with_federation(self, federation: Arc<super::federation::FederatedCatalog>) -> Self {
-        {
-            let mut guard = self.federation.blocking_write();
-            *guard = Some(federation);
-        }
+        *self.federation.write().unwrap() = Some(federation);
         self
     }
 
     /// Set a federated catalog coordinator asynchronously.
     pub async fn set_federation(&self, federation: Arc<super::federation::FederatedCatalog>) {
-        let mut guard = self.federation.write().await;
-        *guard = Some(federation);
+        *self.federation.write().unwrap() = Some(federation);
     }
 
     /// Retrieve the attached federated catalog coordinator, if any.
     pub async fn federation(&self) -> Option<Arc<super::federation::FederatedCatalog>> {
-        self.federation.read().await.clone()
+        self.federation.read().unwrap().clone()
+    }
+
+    /// Attach an in-memory fleet event bus and project slug to this store.
+    pub fn with_fleet_bus(
+        self,
+        project_slug: impl Into<String>,
+        bus: Arc<super::event_bus::FleetEventBus>,
+    ) -> Self {
+        *self.project_slug.write().unwrap() = Some(project_slug.into());
+        *self.fleet_bus.write().unwrap() = Some(bus);
+        self
+    }
+
+    /// Set an in-memory fleet event bus asynchronously.
+    pub async fn set_fleet_bus(
+        &self,
+        project_slug: impl Into<String>,
+        bus: Arc<super::event_bus::FleetEventBus>,
+    ) {
+        *self.project_slug.write().unwrap() = Some(project_slug.into());
+        *self.fleet_bus.write().unwrap() = Some(bus);
+    }
+
+    /// Access the attached fleet event bus, if any.
+    pub async fn fleet_bus(&self) -> Option<Arc<super::event_bus::FleetEventBus>> {
+        self.fleet_bus.read().unwrap().clone()
+    }
+
+    /// Access the attached project slug, if any.
+    pub async fn project_slug(&self) -> Option<String> {
+        self.project_slug.read().unwrap().clone()
+    }
+
+    /// Internal helper to emit a catalog event to both local subscribers and the fleet event bus.
+    pub async fn emit_catalog_event(&self, event: CatalogEvent) {
+        let _ = self.event_tx.send(event.clone());
+        let bus_opt = self.fleet_bus.read().unwrap().clone();
+        if let Some(bus) = bus_opt {
+            let slug = self
+                .project_slug
+                .read()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "default".to_string());
+            bus.publish(slug, event);
+        }
     }
 
     /// Returns the active backend variant.
@@ -417,7 +467,7 @@ impl CatalogStore {
                 size_bytes,
             }
         };
-        let _ = self.event_tx.send(broadcast_event);
+        self.emit_catalog_event(broadcast_event).await;
 
         Ok(())
     }
@@ -432,7 +482,7 @@ impl CatalogStore {
         }
 
         // Delegate to federated catalog if URN belongs to another project
-        let fed_opt = self.federation.read().await.clone();
+        let fed_opt = self.federation.read().unwrap().clone();
         if let Some(fed) = fed_opt {
             if let Ok(project) = super::federation::extract_project_from_urn(urn) {
                 if let Ok(store) = fed.get_store_for_project(&project).await {
@@ -460,7 +510,7 @@ impl CatalogStore {
         }
 
         // Check if path is prefixed with a project slug ("project_slug/path")
-        let fed_opt = self.federation.read().await.clone();
+        let fed_opt = self.federation.read().unwrap().clone();
         if let Some(fed) = fed_opt {
             let path_str = clean_path.to_string_lossy();
             let mut parts = path_str.splitn(2, '/');
@@ -581,9 +631,10 @@ impl CatalogStore {
         }
 
         let _ = self.compact().await;
-        let _ = self.event_tx.send(CatalogEvent::EntryRemoved {
+        self.emit_catalog_event(CatalogEvent::EntryRemoved {
             urn: urn.to_string(),
-        });
+        })
+        .await;
 
         Ok(Some(removed_entry))
     }
@@ -634,10 +685,11 @@ impl CatalogStore {
                         }
                     }
 
-                    let _ = self.event_tx.send(CatalogEvent::EntryInvalidated {
+                    self.emit_catalog_event(CatalogEvent::EntryInvalidated {
                         urn: dep_urn,
                         reason: format!("Upstream dependency '{}' was invalidated", current_urn),
-                    });
+                    })
+                    .await;
                 }
             }
         }
@@ -673,10 +725,11 @@ impl CatalogStore {
         }
 
         let _ = self.compact().await;
-        let _ = self.event_tx.send(CatalogEvent::EntryInvalidated {
+        self.emit_catalog_event(CatalogEvent::EntryInvalidated {
             urn: urn.to_string(),
             reason: reason.to_string(),
-        });
+        })
+        .await;
 
         Ok(())
     }
@@ -722,6 +775,19 @@ impl CatalogStore {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
                 {
+                    if let Some(dirty_by) = live_entry
+                        .metadata
+                        .get("dirty_by")
+                        .and_then(|v| v.as_array())
+                    {
+                        let upstream_urns: Vec<String> = dirty_by
+                            .iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect();
+                        if !upstream_urns.is_empty() {
+                            return super::policy::FreshnessStatus::Dirty { upstream_urns };
+                        }
+                    }
                     return super::policy::FreshnessStatus::Stale(
                         super::policy::StalenessReason::PolicyViolation {
                             message: "Entry is marked invalid in catalog event log".to_string(),
@@ -757,7 +823,7 @@ impl CatalogStore {
         let entry = self.get(urn).await?;
 
         // 1. If entry belongs to an external project, check it via federation
-        let fed_opt = self.federation.read().await.clone();
+        let fed_opt = self.federation.read().unwrap().clone();
         if let Some(ref fed) = fed_opt {
             if let Ok(_project) = super::federation::extract_project_from_urn(urn) {
                 let is_external = {
@@ -887,7 +953,7 @@ impl CatalogStore {
         at: Option<&str>,
     ) -> Result<super::history::WhyExplanation, CatalogError> {
         let local_why = self.why_local(urn, at).await?;
-        let fed_opt = self.federation.read().await.clone();
+        let fed_opt = self.federation.read().unwrap().clone();
         if let Some(ref fed) = fed_opt {
             super::federation::cross_lineage::stitch_cross_project_why(fed, urn, local_why, at)
                 .await

@@ -1,5 +1,6 @@
 pub mod deliverable;
 pub mod entry;
+pub mod event_bus;
 pub mod events;
 pub mod export;
 pub mod federation;
@@ -16,6 +17,7 @@ pub use deliverable::{
     ConflictPolicy, DeliverableOutcome, DeliverableParams, ReconcileReport,
 };
 pub use entry::{IndexCategory, IndexEntry, Provenance};
+pub use event_bus::{CatalogEventEnvelope, FleetEventBus, FleetEventFilter};
 pub use events::{
     spawn_data_version_poller, CatalogEventLog, CatalogEventRecord, Compare, EventWatcher,
     InputRef, Precondition, PreconditionFailed, WatchFilter, DEFAULT_MAX_LAG,

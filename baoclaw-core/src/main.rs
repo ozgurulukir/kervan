@@ -82,6 +82,8 @@ struct SharedState {
     /// MCP server connections (stdio/http/sse); buckets publish into the
     /// engine's live ToolRegistry.
     mcp_manager: Arc<baoclaw_core::mcp::ConnectionManager>,
+    /// Internal fleet event bus for cross-workspace real-time pub/sub.
+    fleet_event_bus: Arc<baoclaw_core::engine::catalog::FleetEventBus>,
 }
 
 /// Socket directory for all BaoClaw daemon instances
@@ -1277,10 +1279,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cwd_path = std::path::Path::new(&opts.cwd_str);
     let project_slug = engine::catalog::NamingTemplateEngine::detect_project_slug(cwd_path).await;
+    let fleet_event_bus = Arc::new(engine::catalog::FleetEventBus::new(512));
+    catalog_store
+        .set_fleet_bus(&project_slug, Arc::clone(&fleet_event_bus))
+        .await;
     let federated_catalog = Arc::new(
         engine::catalog::FederatedCatalog::new(project_registry.clone())
-            .with_local_store(project_slug.clone(), (*catalog_store).clone()),
+            .with_local_store(project_slug.clone(), (*catalog_store).clone())
+            .with_fleet_bus(Arc::clone(&fleet_event_bus)),
     );
+    let _bus_listener = federated_catalog.clone().spawn_bus_listener();
     catalog_store.set_federation(federated_catalog).await;
 
     let _ = engine::catalog::reconcile_pointers_async(
@@ -1374,6 +1382,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         opts.cli_resume_session_id,
         session_id,
         mcp_manager,
+        fleet_event_bus,
     )
     .await;
 

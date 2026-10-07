@@ -473,3 +473,34 @@ export interface CatalogWhyResult {
   chain: CausalStep[];
   notes: string[];
 }
+
+export interface CatalogFleetEventEnvelope {
+  seq: number;
+  timestamp: number;
+  source_project: string;
+  urn?: string | null;
+  event: {
+    type: string;
+    urn?: string;
+    category?: string;
+    path?: string;
+    size_bytes?: number;
+    reason?: string;
+  };
+}
+
+export interface CatalogSubscribeParams {
+  project?: string;
+  urn_prefix?: string;
+  category?: string;
+}
+
+export interface CatalogSubscribeResult {
+  subscribed: boolean;
+  message: string;
+}
+
+export interface CatalogUnsubscribeResult {
+  unsubscribed: boolean;
+  was_subscribed: boolean;
+}

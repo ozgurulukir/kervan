@@ -58,6 +58,26 @@ pub async fn send_catalog_event(
     writer.send_notification(&notif.method, params).await
 }
 
+/// Convert a CatalogEventEnvelope to a JSON-RPC notification for "catalog/fleetEvent".
+pub fn fleet_event_to_notification(
+    event: &crate::engine::catalog::event_bus::CatalogEventEnvelope,
+) -> JsonRpcNotification {
+    JsonRpcNotification::new(
+        "catalog/fleetEvent",
+        serde_json::to_value(event).unwrap_or(Value::Null),
+    )
+}
+
+/// Helper to send a CatalogEventEnvelope over a connection's write half.
+pub async fn send_fleet_event(
+    writer: &mut crate::ipc::server::IpcWriter,
+    event: &crate::engine::catalog::event_bus::CatalogEventEnvelope,
+) -> std::io::Result<()> {
+    let notif = fleet_event_to_notification(event);
+    let params = serde_json::to_value(&notif.params).unwrap_or(Value::Null);
+    writer.send_notification(&notif.method, params).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +265,28 @@ mod tests {
         assert_eq!(notif.params["stream_id"], "urn:baoclaw:doc:test");
         assert_eq!(notif.params["event_type"], "catalog.entry_created");
         assert_eq!(notif.params["correlation_id"], "corr_1");
+    }
+
+    #[test]
+    fn test_fleet_event_notification() {
+        let envelope = crate::engine::catalog::event_bus::CatalogEventEnvelope {
+            seq: 101,
+            timestamp: 1234567890,
+            source_project: "shared-sdk".to_string(),
+            urn: Some("urn:baoclaw:artifact:shared-sdk:types.d.ts".to_string()),
+            event: crate::engine::catalog::store::CatalogEvent::EntryInvalidated {
+                urn: "urn:baoclaw:artifact:shared-sdk:types.d.ts".to_string(),
+                reason: "Contract update".to_string(),
+            },
+        };
+        let notif = fleet_event_to_notification(&envelope);
+        assert_eq!(notif.method, "catalog/fleetEvent");
+        assert_eq!(notif.params["seq"], 101);
+        assert_eq!(notif.params["source_project"], "shared-sdk");
+        assert_eq!(
+            notif.params["urn"],
+            "urn:baoclaw:artifact:shared-sdk:types.d.ts"
+        );
+        assert_eq!(notif.params["event"]["type"], "entry_invalidated");
     }
 }

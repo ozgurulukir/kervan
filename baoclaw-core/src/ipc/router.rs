@@ -404,6 +404,17 @@ pub enum ClientMethod {
     },
     #[serde(rename = "catalogFleetStatus")]
     CatalogFleetStatus {},
+    #[serde(rename = "catalogSubscribe")]
+    CatalogSubscribe {
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        urn_prefix: Option<String>,
+        #[serde(default)]
+        category: Option<String>,
+    },
+    #[serde(rename = "catalogUnsubscribe")]
+    CatalogUnsubscribe {},
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1351,6 +1362,35 @@ mod tests {
                 assert_eq!(at, Some("2026-10-04T12:00:00Z".into()));
             }
             _ => panic!("Expected CatalogWhy"),
+        }
+
+        let req_sub = make_request(
+            "catalogSubscribe",
+            json!({
+                "project": "shared-sdk",
+                "urn_prefix": "urn:baoclaw:artifact:",
+                "category": "artifact"
+            }),
+        );
+        let method = parse_client_method(&req_sub).unwrap();
+        match method {
+            ClientMethod::CatalogSubscribe {
+                project,
+                urn_prefix,
+                category,
+            } => {
+                assert_eq!(project, Some("shared-sdk".into()));
+                assert_eq!(urn_prefix, Some("urn:baoclaw:artifact:".into()));
+                assert_eq!(category, Some("artifact".into()));
+            }
+            _ => panic!("Expected CatalogSubscribe"),
+        }
+
+        let req_unsub = make_request("catalogUnsubscribe", json!({}));
+        let method = parse_client_method(&req_unsub).unwrap();
+        match method {
+            ClientMethod::CatalogUnsubscribe {} => {}
+            _ => panic!("Expected CatalogUnsubscribe"),
         }
     }
 }

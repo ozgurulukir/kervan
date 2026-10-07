@@ -49,6 +49,9 @@ docs/plans/
 .rubik/
 _plan/
 .baoclaw/todo.json
+.baoclaw/catalog-events.db*
+.baoclaw/catalog.jsonl
+pr_review_*_result.md
 
 # Throwaway smoke-test scripts
 .smoke-*.mjs

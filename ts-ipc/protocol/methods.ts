@@ -13,6 +13,9 @@ import type {
   CatalogHistoryResult,
   CatalogListParams,
   CatalogQueryParams,
+  CatalogSubscribeParams,
+  CatalogSubscribeResult,
+  CatalogUnsubscribeResult,
   CatalogWatchParams,
   CatalogWatchResult,
   CatalogWhyParams,
@@ -260,6 +263,14 @@ export interface IpcMethodMap {
   catalogFleetStatus: {
     params: void;
     result: Record<string, unknown>;
+  };
+  catalogSubscribe: {
+    params: CatalogSubscribeParams;
+    result: CatalogSubscribeResult;
+  };
+  catalogUnsubscribe: {
+    params: void;
+    result: CatalogUnsubscribeResult;
   };
 }
 
