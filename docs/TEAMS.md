@@ -107,6 +107,8 @@ flowchart LR
 | `bao-team catalog status <urn\|path>`                                         | Live / Hybrid  | Evaluates real-time staleness status (Git commit deltas, dirty files, TTL, hash integrity)                           |
 | `bao-team catalog sync [--category <cat>]`                                    | Live / Hybrid  | Runs incremental discovery and sync across ecosystem layers (Artifacts, Skills, Prompts, Plugins, Memory)            |
 | `bao-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]`   | Live / Hybrid  | Cleans up historical deliverables according to retention policy and compacts catalog index                           |
+| `bao-team decisions list [--project <slug>] [--category <cat>] [--json]`      | Offline / Live | Lists architectural decisions extracted from deliverables into project memory                                        |
+| `bao-team catalog extract-decisions <urn\|path> [--project <slug>]`           | Offline / Live | Parses and backfills architectural decisions from a deliverable into memory on demand                                |
 
 ### 3.2 Offline DAG Validation Example
 
@@ -221,6 +223,20 @@ Or via `CatalogTool`:
   "path": "docs/history/AUDIT_REPORT.html"
 }
 ```
+
+### 3.7 Auto-Decision Memory Extraction from Deliverables
+
+When a sub-agent team authors design documents, ADRs, or RFCs, the daemon automatically harvests architectural decisions directly into `MemoryStore` under `category: "decision"` with provenance `source: "deliverable:<urn>"`:
+
+```bash
+# List all architectural decisions for a project:
+bao-team decisions list [--project <slug>] [--category decision] [--json]
+
+# Manually extract decisions from an existing deliverable or URN:
+bao-team catalog extract-decisions docs/adr/0001-record-architecture.md [--dry-run]
+```
+
+Sub-agents in subsequent waves or future team sessions can query these decisions directly via `MemorySearchTool(category: "decision")`.
 
 ---
 

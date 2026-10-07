@@ -384,6 +384,103 @@ impl MemoryStore {
         }
     }
 
+    /// Upsert an architectural decision extracted from a deliverable artifact.
+    ///
+    /// Locates an existing active entry with matching `source` and `category == MemoryCategory::Decision`.
+    /// - If found and content is unchanged: no-op, returns existing entry with `created: false`.
+    /// - If found and content changed: updates content, refreshes timestamp and bump recall, rewrites file atomically.
+    /// - If not found: creates new entry with high importance (`importance`), appends to in-memory state and disk.
+    pub async fn upsert_deliverable_decision(
+        &self,
+        source: &str,
+        content: String,
+        importance: f64,
+    ) -> Result<AddOutcome, MemoryError> {
+        validate_memory_content(&content).map_err(MemoryError::Rejected)?;
+
+        let _persist = self.persist.lock().await;
+
+        let mut entries = self.entries.lock().await;
+        if let Some(existing) = entries
+            .iter_mut()
+            .filter(|e| !e.archived)
+            .find(|e| e.source == source && e.category == MemoryCategory::Decision)
+        {
+            if existing.content == content {
+                return Ok(AddOutcome {
+                    entry: existing.clone(),
+                    created: false,
+                });
+            }
+
+            existing.content = content;
+            existing.importance = importance.clamp(0.0, 1.0);
+            existing.last_recalled_at = Some(chrono::Utc::now().to_rfc3339());
+            existing.recall_count = existing.recall_count.saturating_add(1);
+
+            let updated_entry = existing.clone();
+            let snapshot = entries.clone();
+            drop(entries);
+
+            let fp = self.file_path.lock().await.clone();
+            if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
+                eprintln!("ERROR: memory decision upsert rewrite failed: {}", e);
+                return Err(e);
+            }
+
+            return Ok(AddOutcome {
+                entry: updated_entry,
+                created: false,
+            });
+        }
+
+        let entry = MemoryEntry {
+            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
+            content,
+            category: MemoryCategory::Decision,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source: source.to_string(),
+            importance: importance.clamp(0.0, 1.0),
+            recall_count: 0,
+            last_recalled_at: None,
+            archived: false,
+        };
+
+        let serialized_line = serde_json::to_string(&entry)?;
+        entries.push(entry.clone());
+        drop(entries);
+
+        let fp = self.file_path.lock().await.clone();
+        let write_res = async {
+            use tokio::io::AsyncWriteExt;
+            let mut f = tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&fp)
+                .await?;
+            f.write_all(format!("{}\n", serialized_line).as_bytes())
+                .await?;
+            f.flush().await?;
+            ensure_private_perms_async(&fp).await;
+            Ok::<(), MemoryError>(())
+        }
+        .await;
+
+        match write_res {
+            Ok(()) => Ok(AddOutcome {
+                entry,
+                created: true,
+            }),
+            Err(e) => {
+                eprintln!(
+                    "ERROR: memory decision append failed for entry {}: {}",
+                    entry.id, e
+                );
+                Err(e)
+            }
+        }
+    }
+
     /// List all memories.
     pub async fn list(&self) -> Vec<MemoryEntry> {
         self.entries.lock().await.clone()
@@ -1183,5 +1280,76 @@ mod tests {
         let reloaded = MemoryStore::load_with_path(path);
         let reloaded_entries = reloaded.list().await;
         assert_eq!(reloaded_entries.len(), 50);
+    }
+
+    #[tokio::test]
+    async fn test_upsert_deliverable_decision_flow() {
+        let (_dir, store) = temp_store("memory.jsonl");
+        let source = "deliverable:urn:baoclaw:artifact:myproj:rfc-001.md";
+
+        // 1. Initial insert
+        let outcome1 = store
+            .upsert_deliverable_decision(
+                source,
+                "[RFC-001] We adopt SQLite append-only log.".to_string(),
+                0.85,
+            )
+            .await
+            .unwrap();
+        assert!(outcome1.created);
+        assert_eq!(outcome1.entry.category, MemoryCategory::Decision);
+        assert_eq!(outcome1.entry.importance, 0.85);
+        assert_eq!(outcome1.entry.recall_count, 0);
+
+        // 2. Exact same content -> idempotent (created: false, same id)
+        let outcome2 = store
+            .upsert_deliverable_decision(
+                source,
+                "[RFC-001] We adopt SQLite append-only log.".to_string(),
+                0.85,
+            )
+            .await
+            .unwrap();
+        assert!(!outcome2.created);
+        assert_eq!(outcome2.entry.id, outcome1.entry.id);
+
+        let list_after_idempotent = store.list().await;
+        assert_eq!(list_after_idempotent.len(), 1);
+
+        // 3. Content updated in v2 of deliverable
+        let outcome3 = store
+            .upsert_deliverable_decision(
+                source,
+                "[RFC-001] We adopt SQLite in WAL mode with petgraph indexing.".to_string(),
+                0.90,
+            )
+            .await
+            .unwrap();
+        assert!(!outcome3.created);
+        assert_eq!(outcome3.entry.id, outcome1.entry.id);
+        assert_eq!(outcome3.entry.importance, 0.90);
+        assert_eq!(outcome3.entry.recall_count, 1);
+        assert!(outcome3.entry.last_recalled_at.is_some());
+
+        // Verify disk matches
+        let path = _dir.path().join("memory.jsonl");
+        let reloaded = MemoryStore::load_with_path(path);
+        let entries = reloaded.list().await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].content,
+            "[RFC-001] We adopt SQLite in WAL mode with petgraph indexing."
+        );
+        assert_eq!(entries[0].recall_count, 1);
+
+        // 4. Security rejection
+        let rejected = store
+            .upsert_deliverable_decision(
+                source,
+                "sk-123456789012345678901234567890".to_string(),
+                0.85,
+            )
+            .await;
+        assert!(rejected.is_err());
     }
 }

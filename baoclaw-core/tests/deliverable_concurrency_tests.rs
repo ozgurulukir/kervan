@@ -430,6 +430,7 @@ async fn test_criterion_6_persist_failure_emits_team_event_error() {
         "team-sec-1",
         &None,
         ConflictPolicy::KeepBoth,
+        &None,
     )
     .await;
 

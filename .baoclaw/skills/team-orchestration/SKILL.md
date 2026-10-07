@@ -242,6 +242,72 @@ bao-team run /path/to/dag.json --if-stale
 bao-team catalog status docs/history/AUDIT_REPORT.html
 bao-team catalog why docs/history/AUDIT_REPORT.html
 bao-team catalog history docs/history/AUDIT_REPORT.html
+
+# Query and inspect architectural decisions recorded in memory:
+bao-team decisions list [--project <slug>] [--category decision] [--json]
+
+# Manually extract decisions from a deliverable into memory:
+bao-team catalog extract-decisions docs/adr/0001-event-store.md [--dry-run]
 ```
 
 _(Note for source repository development: developers inside the repository can also use `cargo run --manifest-path baoclaw-core/Cargo.toml --bin bao-team -- <command>`.)_
+
+---
+
+## 8. Architectural Deliverable Standard (ADR/RFC Format & Auto-Decision Extraction)
+
+When sub-agents author architectural documents, design specifications, ADRs, or RFCs, the daemon automatically extracts architectural decisions directly into `MemoryStore` under category `"decision"` with provenance `source: "deliverable:<urn>"`.
+
+### 1. Document Format Conventions
+
+To ensure deterministic decision extraction by the daemon's `DecisionExtractor`, sub-agents should adhere to either of these formats:
+
+#### Format A: Standard ADR / RFC (MADR / Nygard Headers)
+
+Use file paths such as `docs/adr/*.md`, `docs/rfcs/*.md`, `rfc-*.md`, or include frontmatter `type: adr`:
+
+```markdown
+# 0001: Use SQLite WAL for Event Store
+
+## Context
+
+We need durable event sourcing for the asset catalog that survives daemon restarts.
+
+## Decision
+
+We will use SQLite in WAL mode with a single writer connection and read-only query handles.
+
+## Consequences
+
+Mutations append to the event log; concurrent reads proceed without locking the write pipeline.
+```
+
+#### Format B: Synthesis & Executive Reports (`## Key Decisions`)
+
+In multi-agent synthesis reports (such as audit reports or technical blueprints), provide a dedicated `## Key Decisions` section:
+
+```markdown
+## Key Decisions
+
+- **Database Engine**: Adopt SQLite WAL for single-daemon transactional event logging.
+- **IPC Protocol**: Retain JSON-RPC 2.0 over Unix domain sockets with newline framing.
+```
+
+### 2. Consuming Decisions Across Sessions
+
+- **In Sub-Agent Workflows & Prompts**: Future agents can query decisions directly via `MemorySearchTool`:
+  ```json
+  {
+    "query": "event store",
+    "category": "decision"
+  }
+  ```
+  The returned entries contain the full rationale and deliverable source provenance (`deliverable:urn:...`).
+- **Via Operator CLI**:
+  ```bash
+  # List all architectural decisions for a project:
+  bao-team decisions list [--project <slug>] [--category decision] [--json]
+
+  # Manually extract decisions from an existing deliverable or URN:
+  bao-team catalog extract-decisions docs/adr/0001-event-store.md [--dry-run]
+  ```

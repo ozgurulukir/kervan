@@ -589,6 +589,7 @@ impl TeamExecutor {
                                             &team_id,
                                             &self.kit.catalog,
                                             self.kit.conflict_policy,
+                                            &self.kit.memory_store,
                                         )
                                         .await;
                                         agent.complete(text, tokens, result.cost_usd);
@@ -791,6 +792,7 @@ impl TeamExecutor {
                             &team_id,
                             &self.kit.catalog,
                             self.kit.conflict_policy,
+                            &self.kit.memory_store,
                         )
                         .await;
                         let tokens = agent_result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
@@ -1119,6 +1121,7 @@ impl TeamExecutor {
                                                     &team_id,
                                                     &self.kit.catalog,
                                                     self.kit.conflict_policy,
+                                                    &self.kit.memory_store,
                                                 )
                                                 .await;
                                                 agent.complete(text, tok, result.cost_usd);
@@ -1492,6 +1495,7 @@ impl TeamExecutor {
     }
 
     /// Automatically persist an agent's deliverable to disk if output_file (or metadata) is specified.
+    #[allow(clippy::too_many_arguments)]
     pub async fn maybe_persist_agent_artifact(
         cwd: &Path,
         agent: &mut SubAgent,
@@ -1500,6 +1504,7 @@ impl TeamExecutor {
         team_id: &str,
         catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
         default_conflict_policy: crate::engine::catalog::ConflictPolicy,
+        memory_store: &Option<Arc<crate::engine::memory::MemoryStore>>,
     ) {
         let output_rel = agent
             .output_file
@@ -1628,6 +1633,29 @@ impl TeamExecutor {
             .unwrap_or(&normalized_pointer)
             .to_path_buf();
 
+        async fn extract_and_upsert_decisions_if_any(
+            mem_store_opt: &Option<Arc<crate::engine::memory::MemoryStore>>,
+            content_str: &str,
+            urn_str: &str,
+            versioned_p: &Path,
+        ) {
+            if let Some(ref mem_store) = mem_store_opt {
+                if crate::engine::memory::DecisionExtractor::is_architectural_path(versioned_p)
+                    || crate::engine::memory::DecisionExtractor::is_architectural_content(
+                        content_str,
+                    )
+                {
+                    crate::engine::memory::process_and_upsert_deliverable_decisions(
+                        content_str,
+                        urn_str,
+                        Some(versioned_p),
+                        mem_store,
+                    )
+                    .await;
+                }
+            }
+        }
+
         if let Some(cat_store) = catalog {
             let record_res = crate::engine::catalog::record_deliverable_async(
                 cwd.to_path_buf(),
@@ -1705,6 +1733,14 @@ impl TeamExecutor {
                             bytes: bytes_len,
                         });
                     }
+
+                    extract_and_upsert_decisions_if_any(
+                        memory_store,
+                        &content,
+                        &urn,
+                        &normalized_versioned,
+                    )
+                    .await;
                 }
                 Ok(crate::engine::catalog::DeliverableOutcome::Unchanged {
                     version,
@@ -1734,6 +1770,14 @@ impl TeamExecutor {
                             bytes: bytes_len,
                         });
                     }
+
+                    extract_and_upsert_decisions_if_any(
+                        memory_store,
+                        &content,
+                        &urn,
+                        &normalized_versioned,
+                    )
+                    .await;
                 }
                 Ok(crate::engine::catalog::DeliverableOutcome::Conflict {
                     expected_version,
@@ -1809,7 +1853,9 @@ impl TeamExecutor {
                     agent
                         .metadata
                         .insert("versioned_artifact".to_string(), versioned_display);
-                    agent.metadata.insert("artifact_urn".to_string(), urn);
+                    agent
+                        .metadata
+                        .insert("artifact_urn".to_string(), urn.clone());
 
                     if let Some(ref tx) = event_tx {
                         let _ = tx.send(TeamEvent::ArtifactSaved {
@@ -1819,6 +1865,14 @@ impl TeamExecutor {
                             bytes: bytes_len,
                         });
                     }
+
+                    extract_and_upsert_decisions_if_any(
+                        memory_store,
+                        &content,
+                        &urn,
+                        &normalized_versioned,
+                    )
+                    .await;
                 }
                 Err(e) => {
                     eprintln!(
@@ -2849,6 +2903,7 @@ mod tests {
             "team-test",
             &None,
             crate::engine::catalog::ConflictPolicy::KeepBoth,
+            &None,
         )
         .await;
 
@@ -2898,6 +2953,7 @@ mod tests {
             "team-catalog-test",
             &Some(Arc::clone(&catalog)),
             crate::engine::catalog::ConflictPolicy::KeepBoth,
+            &None,
         )
         .await;
 
@@ -2934,6 +2990,7 @@ mod tests {
             "team-test",
             &None,
             crate::engine::catalog::ConflictPolicy::KeepBoth,
+            &None,
         )
         .await;
 
