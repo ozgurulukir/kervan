@@ -31,6 +31,7 @@ pub struct FederatedCatalog {
     stores: Arc<RwLock<HashMap<String, CatalogStore>>>,
     local_slug: Option<String>,
     local_store: Option<CatalogStore>,
+    fleet_bus: Option<Arc<super::event_bus::FleetEventBus>>,
 }
 
 impl FederatedCatalog {
@@ -41,7 +42,77 @@ impl FederatedCatalog {
             stores: Arc::new(RwLock::new(HashMap::new())),
             local_slug: None,
             local_store: None,
+            fleet_bus: None,
         }
+    }
+
+    /// Attach an in-memory fleet event bus to this coordinator.
+    pub fn with_fleet_bus(mut self, bus: Arc<super::event_bus::FleetEventBus>) -> Self {
+        self.fleet_bus = Some(bus);
+        self
+    }
+
+    /// Access the attached fleet event bus, if any.
+    pub fn fleet_bus(&self) -> Option<&Arc<super::event_bus::FleetEventBus>> {
+        self.fleet_bus.as_ref()
+    }
+
+    /// Handle an incoming fleet event envelope from the internal event bus.
+    /// Selectively evicts foreign cached stores and invalidates local dependents in memory.
+    /// Strictly adheres to zero-disk-mutation on foreign projects.
+    pub async fn handle_fleet_event(
+        &self,
+        envelope: &super::event_bus::CatalogEventEnvelope,
+    ) -> bool {
+        let is_foreign = match &self.local_slug {
+            Some(slug) => !slug.eq_ignore_ascii_case(&envelope.source_project),
+            None => true,
+        };
+
+        if is_foreign {
+            // Evict foreign store from federation cache so next access reloads fresh state
+            let mut cache = self.stores.write().await;
+            cache.remove(&envelope.source_project);
+        }
+
+        // If a URN is affected and we have a local store, invalidate any local entries depending on it
+        if let Some(ref urn) = envelope.urn {
+            if let Some(ref local) = self.local_store {
+                let has_deps = {
+                    let guard = local.state().read().await;
+                    guard.dependents.contains_key(urn)
+                };
+                if has_deps {
+                    local.projection().invalidate_all().await;
+                    if !local.is_read_only() {
+                        local.invalidate_recursive(urn).await;
+                    }
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Spawn a background task listening to FleetEventBus to invalidate cache and dependents.
+    pub fn spawn_bus_listener(self: Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
+        let bus = self.fleet_bus.as_ref()?.clone();
+        let mut rx = bus.subscribe();
+        let handle = tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(envelope) => {
+                        self.handle_fleet_event(&envelope).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        eprintln!("[federation] FleetEventBus receiver lagged by {} events", n);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        Some(handle)
     }
 
     /// Attach the active workspace's local store to serve local queries directly.

@@ -786,6 +786,11 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
    - **Upstream Freshness & Content Hash Verification**: Downstream deliverable freshness verification (`check_freshness`) validates upstream deliverable status and compares recorded input hashes (`input_hashes`), reporting `Stale(UpstreamModified)` upon upstream modifications.
    - **Pre-Flight Deliverable Gates (`TeamTool`)**: Supports `required_deliverables: ["urn:..."]` on team and sub-agent task definitions, validating prerequisite deliverables for presence and freshness before execution and failing fast with actionable errors.
    - **Fleet Status Matrix & CLI Tooling (`bao-team catalog fleet`)**: CLI command `bao-team catalog fleet [--json]` and daemon IPC method `catalogFleetStatus` aggregate total deliverables, fresh counts, and stale counts across all fleet workspaces.
+9. **Single-Daemon Cross-Workspace Event Bus & IPC Streaming (`FleetEventBus`)**:
+   - **Single-Daemon Invariant**: Exactly one `baoclaw-core` daemon process binds and owns `$XDG_RUNTIME_DIR/baoclaw.sock`. In-memory pub/sub (`tokio::sync::broadcast`) distributes deliverable mutations across sessions (Home Base orchestrator and project cartridges) with zero socket mesh overhead and zero disk mutations to foreign workspaces.
+   - **Event Hub (`FleetEventBus`)**: High-throughput in-memory hub routing `CatalogEventEnvelope`s with monotonic sequence numbers (`AtomicU64`), microsecond timestamps, source project attribution, and payload variants (`EntryRegistered`, `EntryUpdated`, `EntryRemoved`, `EntryInvalidated`).
+   - **Cross-Workspace Reactive Invalidation**: `FederatedCatalog::spawn_bus_listener` tailing `FleetEventBus` evicts foreign cached stores upon upstream mutations and marks local dependent deliverables dirty in memory, completing cross-project invalidations in sub-millisecond time.
+   - **Multi-Channel IPC Streaming (`catalogSubscribe` / `catalogUnsubscribe`)**: IPC clients and gateway surfaces subscribe to filtered catalog events using `FleetEventFilter` (`project`, `urn_prefix`, `category`). Stream events are pushed as `catalog/fleetEvent` JSON-RPC notifications. Background subscription tasks are tracked in `SharedClientSession` and cleanly aborted upon explicit unsubscription or client disconnect.
 
 #### Multi-Agent DAG Scheduler (`petgraph::StableDiGraph`)
 

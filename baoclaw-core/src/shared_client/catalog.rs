@@ -519,3 +519,87 @@ pub(super) async fn scm_catalog_fleet_status(
         }
     }
 }
+
+pub(super) async fn scm_catalog_subscribe(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    project: Option<String>,
+    urn_prefix: Option<String>,
+    category: Option<String>,
+    subscription_handle: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    if let Some(old) = subscription_handle.take() {
+        old.abort();
+    }
+
+    let cat_filter =
+        category.and_then(|c| baoclaw_core::engine::catalog::IndexCategory::from_str(&c).ok());
+    let filter = baoclaw_core::engine::catalog::event_bus::FleetEventFilter {
+        project,
+        urn_prefix,
+        category: cat_filter,
+    };
+
+    let mut rx = shared.fleet_event_bus.subscribe();
+    let task_writer = writer.clone();
+    let handle = tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(envelope) => {
+                    if filter.matches(&envelope) {
+                        let mut conn_guard = task_writer.lock().await;
+                        if baoclaw_core::ipc::events::send_fleet_event(&mut conn_guard, &envelope)
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    eprintln!("[catalog-subscribe] receiver lagged by {} events", n);
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    *subscription_handle = Some(handle);
+
+    let mut conn_guard = writer.lock().await;
+    let _ = conn_guard
+        .send_response(
+            id,
+            serde_json::json!({
+                "subscribed": true,
+                "message": "Subscribed to fleet catalog events"
+            }),
+        )
+        .await;
+}
+
+pub(super) async fn scm_catalog_unsubscribe(
+    writer: WriterRef<'_>,
+    id: RequestId,
+    subscription_handle: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    let was_subscribed = if let Some(handle) = subscription_handle.take() {
+        handle.abort();
+        true
+    } else {
+        false
+    };
+
+    let mut conn_guard = writer.lock().await;
+    let _ = conn_guard
+        .send_response(
+            id,
+            serde_json::json!({
+                "unsubscribed": true,
+                "was_subscribed": was_subscribed
+            }),
+        )
+        .await;
+}

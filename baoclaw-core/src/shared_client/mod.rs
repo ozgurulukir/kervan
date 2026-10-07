@@ -79,6 +79,9 @@ pub(super) async fn handle_shared_client(
     let mut broadcast_handle =
         spawn_shared_broadcast(writer.clone(), session.clone(), client_id, broadcast_rx);
 
+    // Dynamic subscription handle for fleet catalog events (Plan 17)
+    let mut catalog_sub_handle: Option<tokio::task::JoinHandle<()>> = None;
+
     // Spawn background task to forward cron results to this client.
     // Cron jobs run independently (not tied to any session), so their
     // results are delivered via a separate broadcast channel.
@@ -712,6 +715,25 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::CatalogFleetStatus {} => {
                             scm_catalog_fleet_status(&shared, &writer, id).await;
                         }
+                        ClientMethod::CatalogSubscribe {
+                            project,
+                            urn_prefix,
+                            category,
+                        } => {
+                            scm_catalog_subscribe(
+                                &shared,
+                                &writer,
+                                id,
+                                project,
+                                urn_prefix,
+                                category,
+                                &mut catalog_sub_handle,
+                            )
+                            .await;
+                        }
+                        ClientMethod::CatalogUnsubscribe {} => {
+                            scm_catalog_unsubscribe(&writer, id, &mut catalog_sub_handle).await;
+                        }
                     }
                 }
                 Err(e) => {
@@ -727,5 +749,8 @@ pub(super) async fn handle_shared_client(
     // Cancel the broadcast receiver tasks
     broadcast_handle.abort();
     cron_broadcast_handle.abort();
+    if let Some(h) = catalog_sub_handle {
+        h.abort();
+    }
     (session, client_id, session_id, work_cwd)
 }
