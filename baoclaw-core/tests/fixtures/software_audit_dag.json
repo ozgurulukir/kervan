@@ -43,7 +43,7 @@
     {
       "id": "merge-report",
       "name": "Report Merger",
-      "prompt": "Merge all individual analysis reports (security, style, architecture, performance, dependencies) into a unified audit document. De-duplicate findings, prioritize by severity, and create an executive summary.",
+      "prompt": "Merge all individual analysis reports (security, style, architecture, performance, dependencies) into a unified audit document. De-duplicate findings, prioritize by severity, and create an executive summary. Follow standard architectural deliverable format with a '## Key Decisions' section listing critical remediation and architectural decisions so they are automatically recorded into long-term memory.",
       "status": "pending",
       "dependencies": [
         "security-scan",

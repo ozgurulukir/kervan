@@ -1044,8 +1044,10 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
         "prune" => cmd_catalog_prune(args).await,
         "tail" => cmd_catalog_tail(args).await,
         "fleet" => cmd_catalog_fleet(args).await,
+        "extract-decisions" => cmd_catalog_extract_decisions(args).await,
+        "decisions" => cmd_decisions(args).await,
         _ => Err(format!(
-            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore, fleet",
+            "Unknown catalog subcommand: '{}'. Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore, fleet, extract-decisions, decisions",
             subcmd
         )),
     }
@@ -2409,6 +2411,275 @@ async fn cmd_catalog_fleet_in(
     Ok(())
 }
 
+fn resolve_memory_path(project_arg: Option<&str>) -> PathBuf {
+    if let Some(slug) = project_arg {
+        let p = PathBuf::from(slug);
+        if p.extension().is_some_and(|ext| ext == "jsonl") {
+            return p;
+        }
+        if p.exists() {
+            return p.join(".baoclaw").join("memory.jsonl");
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let projects_file = PathBuf::from(&home).join(".baoclaw").join("projects.json");
+        if let Ok(content) = std::fs::read_to_string(&projects_file) {
+            if let Ok(entries) =
+                serde_json::from_str::<Vec<baoclaw_core::engine::projects::ProjectEntry>>(&content)
+            {
+                if let Some(entry) = entries
+                    .iter()
+                    .find(|e| e.id.starts_with(slug) || e.cwd.ends_with(slug))
+                {
+                    return PathBuf::from(&entry.cwd)
+                        .join(".baoclaw")
+                        .join("memory.jsonl");
+                }
+            }
+        }
+    }
+    let local = Path::new(".baoclaw/memory.jsonl");
+    if local.exists() {
+        return local.to_path_buf();
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".baoclaw").join("memory.jsonl")
+}
+
+async fn cmd_decisions(args: &[String]) -> Result<(), String> {
+    let mut project = None;
+    let mut category_filter = Some("decision".to_string());
+    let mut as_json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "list" => {
+                i += 1;
+            }
+            "--project" | "-p" => {
+                if i + 1 < args.len() {
+                    project = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--project requires a slug or path".into());
+                }
+            }
+            "--category" | "-c" => {
+                if i + 1 < args.len() {
+                    let cat = args[i + 1].clone();
+                    if cat.to_lowercase() == "all" {
+                        category_filter = None;
+                    } else {
+                        category_filter = Some(cat);
+                    }
+                    i += 2;
+                } else {
+                    return Err(
+                        "--category requires a value (decision, fact, preference, all)".into(),
+                    );
+                }
+            }
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let mem_path = resolve_memory_path(project.as_deref());
+    if !mem_path.exists() {
+        if as_json {
+            println!("[]");
+        } else {
+            println!("No memory file found at '{}'.", mem_path.display());
+        }
+        return Ok(());
+    }
+
+    let store = baoclaw_core::engine::memory::MemoryStore::load_with_path(mem_path.clone());
+    let all_entries = store.list().await;
+    let filtered: Vec<&baoclaw_core::engine::memory::MemoryEntry> = all_entries
+        .iter()
+        .filter(|e| !e.archived)
+        .filter(|e| {
+            if let Some(ref cat_str) = category_filter {
+                let target_cat = baoclaw_core::engine::memory::parse_category(cat_str);
+                e.category == target_cat
+            } else {
+                true
+            }
+        })
+        .collect();
+
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&filtered).unwrap_or_default()
+        );
+        return Ok(());
+    }
+
+    if filtered.is_empty() {
+        println!("No matching decisions in memory ({})", mem_path.display());
+        return Ok(());
+    }
+
+    println!(
+        "\nDecisions & Architectural Memory ({})",
+        mem_path.display()
+    );
+    println!("{:-<100}", "");
+    println!(
+        "{:<10} {:<6} {:<6} {:<40} {:<34}",
+        "ID", "IMP", "RECALL", "SOURCE", "CONTENT"
+    );
+    println!("{:-<100}", "");
+
+    for e in &filtered {
+        let content_snippet = if e.content.chars().count() > 32 {
+            let truncated: String = e.content.chars().take(32).collect();
+            format!("{}...", truncated)
+        } else {
+            e.content.clone()
+        };
+        let source_snippet = if e.source.chars().count() > 38 {
+            let truncated: String = e.source.chars().take(38).collect();
+            format!("{}...", truncated)
+        } else {
+            e.source.clone()
+        };
+
+        println!(
+            "{:<10} {:<6.2} {:<6} {:<40} {:<34}",
+            e.id, e.importance, e.recall_count, source_snippet, content_snippet
+        );
+    }
+    println!("{:-<100}", "");
+    println!("Total: {} entry/entries\n", filtered.len());
+
+    Ok(())
+}
+
+async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
+    let mut target = None;
+    let mut project = None;
+    let mut dry_run = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--project" | "-p" => {
+                if i + 1 < args.len() {
+                    project = Some(args[i + 1].clone());
+                    i += 2;
+                } else {
+                    return Err("--project requires a slug or path".into());
+                }
+            }
+            "--dry-run" | "-n" => {
+                dry_run = true;
+                i += 1;
+            }
+            arg if !arg.starts_with('-') && target.is_none() => {
+                target = Some(arg.to_string());
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let target_spec = target.ok_or_else(|| {
+        "Usage: bao-team catalog extract-decisions <urn_or_file_path> [--project <slug>] [--dry-run]".to_string()
+    })?;
+
+    // Resolve file path and URN
+    let (file_path, urn) = if target_spec.starts_with("urn:baoclaw:") {
+        let db_path = Path::new(".baoclaw/catalog-events.db");
+        if !db_path.exists() {
+            return Err(format!(
+                "Catalog event database not found at '{}'",
+                db_path.display()
+            ));
+        }
+        let log = baoclaw_core::engine::catalog::events::CatalogEventLog::open_read_only(db_path)
+            .map_err(|e| format!("Failed to open catalog events: {e}"))?;
+        let head_seq = log.last_seq().map_err(|e| e.to_string())?;
+        let state_res = baoclaw_core::engine::catalog::history::state_at_seq(&log, head_seq)
+            .map_err(|e| e.to_string())?;
+        let entry = state_res
+            .state
+            .entries
+            .get(&target_spec)
+            .ok_or_else(|| format!("URN '{}' not found in catalog.", target_spec))?;
+        (entry.relative_path.clone(), target_spec.clone())
+    } else {
+        let p = PathBuf::from(&target_spec);
+        let synthetic_urn = format!(
+            "urn:baoclaw:artifact:local:{}",
+            p.file_name().and_then(|s| s.to_str()).unwrap_or("doc")
+        );
+        (p, synthetic_urn)
+    };
+
+    if !file_path.exists() {
+        return Err(format!(
+            "Deliverable file not found at '{}'",
+            file_path.display()
+        ));
+    }
+
+    let content = tokio::fs::read_to_string(&file_path)
+        .await
+        .map_err(|e| format!("Failed to read file '{}': {e}", file_path.display()))?;
+
+    let decisions =
+        baoclaw_core::engine::memory::DecisionExtractor::extract(&content, Some(&file_path));
+    if decisions.is_empty() {
+        println!(
+            "No architectural decisions detected in '{}'.\nTip: Ensure document contains standard ADR/RFC headers (## Context, ## Decision, ## Consequences) or frontmatter (type: adr|rfc).",
+            file_path.display()
+        );
+        return Ok(());
+    }
+
+    println!(
+        "\nExtracted {} decision(s) from '{}':",
+        decisions.len(),
+        file_path.display()
+    );
+    for (idx, d) in decisions.iter().enumerate() {
+        println!("  {}. [{}] {}", idx + 1, d.title, d.decision);
+    }
+
+    if dry_run {
+        println!("\n[DRY RUN] Decisions were not persisted to MemoryStore.");
+        return Ok(());
+    }
+
+    let mem_path = resolve_memory_path(project.as_deref());
+    let store = baoclaw_core::engine::memory::MemoryStore::load_with_path(mem_path.clone());
+    let processed = baoclaw_core::engine::memory::process_and_upsert_deliverable_decisions(
+        &content,
+        &urn,
+        Some(&file_path),
+        &store,
+    )
+    .await;
+
+    println!(
+        "\n✓ Persisted {} decision(s) into memory store ({})\n",
+        processed.len(),
+        mem_path.display()
+    );
+
+    Ok(())
+}
+
 // ── Main ───────────────────────────────────────────────────────
 
 const USAGE: &str = r#"
@@ -2425,7 +2696,8 @@ COMMANDS:
     run <file|task>     Execute team workflow via daemon (falls back to offline)
     attach <team-id>    Attach to an actively running team on daemon
     explore <urn|path>  Interactive TUI time-travel & why navigator cockpit
-    catalog <cmd>       Query and manage centralized catalog (list, inspect, get, history, why, explore, status, sync, prune, tail, fleet)
+    decisions [list]    List architectural decisions stored in memory
+    catalog <cmd>       Query and manage centralized catalog (list, inspect, get, history, why, explore, status, sync, prune, tail, fleet, extract-decisions, decisions)
 
 FLAGS:
     --step, -s             Enable wave checkpoints (step-by-step interactive mode)
@@ -2446,6 +2718,8 @@ EXAMPLES:
     bao-team run my_workflow.json --if-stale
     bao-team attach team-7f1c8b3e
     bao-team explore docs/report.html
+    bao-team decisions list [--project <slug>] [--category <cat>] [--json]
+    bao-team catalog extract-decisions docs/adr/0001-record-architecture.md [--dry-run]
     bao-team catalog explore urn:baoclaw:artifact:baoclaw:1741829392
     bao-team catalog list --category artifact
     bao-team catalog list --at 42
@@ -2559,10 +2833,11 @@ async fn main() {
             }
             cmd_catalog_explore(&args[2..]).await
         }
+        "decisions" => cmd_decisions(&args[2..]).await,
         "catalog" => {
             if args.len() < 3 {
                 eprintln!(
-                    "Usage: bao-team catalog <list|inspect|get|history|why|explore|status|sync|prune|tail|fleet> [options]"
+                    "Usage: bao-team catalog <list|inspect|get|history|why|explore|status|sync|prune|tail|fleet|extract-decisions|decisions> [options]"
                 );
                 std::process::exit(1);
             }
@@ -2887,7 +3162,7 @@ mod tests {
         let res = cmd_catalog("unknown_subcommand", &[]).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().contains(
-            "Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore, fleet"
+            "Valid subcommands: list, inspect, get, history, why, status, sync, prune, tail, explore, fleet, extract-decisions, decisions"
         ));
 
         // Test fleet with empty registry override
@@ -2969,5 +3244,109 @@ mod tests {
         assert!(formatted.contains("[    5]"));
         assert!(formatted.contains("catalog.entry_created"));
         assert!(formatted.contains("docs/spec.md"));
+    }
+
+    #[tokio::test]
+    async fn test_cmd_decisions_empty() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mem_file = temp_dir.path().join("memory.jsonl");
+        let res = cmd_decisions(&["--project".into(), mem_file.to_str().unwrap().into()]).await;
+        assert!(res.is_ok());
+
+        let res_json = cmd_decisions(&[
+            "--project".into(),
+            mem_file.to_str().unwrap().into(),
+            "--json".into(),
+        ])
+        .await;
+        assert!(res_json.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_cmd_decisions_list_and_filter() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mem_file = temp_dir.path().join("memory.jsonl");
+        let store = baoclaw_core::engine::memory::MemoryStore::load_with_path(mem_file.clone());
+        let _ = store
+            .add(
+                "Rust compiler was updated to 1.97".to_string(),
+                baoclaw_core::engine::memory::MemoryCategory::Decision,
+                "deliverable:urn:test:rfc".to_string(),
+            )
+            .await;
+        let _ = store
+            .add(
+                "User prefers dark mode".to_string(),
+                baoclaw_core::engine::memory::MemoryCategory::Preference,
+                "user".to_string(),
+            )
+            .await;
+
+        let res = cmd_decisions(&[
+            "list".into(),
+            "--project".into(),
+            mem_file.to_str().unwrap().into(),
+        ])
+        .await;
+        assert!(res.is_ok());
+
+        let res_all = cmd_decisions(&[
+            "--project".into(),
+            mem_file.to_str().unwrap().into(),
+            "--category".into(),
+            "all".into(),
+            "--json".into(),
+        ])
+        .await;
+        assert!(res_all.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_cmd_catalog_extract_decisions_dry_run_and_persist() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let adr_path = temp_dir.path().join("0001-test-adr.md");
+        let adr_content = r#"# 1. ADR Use Event Sourcing
+
+## Context
+We need full auditability of deliverables.
+
+## Decision
+We will use event-sourcing with SQLite WAL.
+
+## Consequences
+All catalog mutations append events.
+"#;
+        std::fs::write(&adr_path, adr_content).unwrap();
+
+        let res_dry = cmd_catalog(
+            "extract-decisions",
+            &[adr_path.to_str().unwrap().into(), "--dry-run".into()],
+        )
+        .await;
+        assert!(res_dry.is_ok());
+
+        let mem_file = temp_dir.path().join("memory.jsonl");
+        let res_persist = cmd_catalog(
+            "extract-decisions",
+            &[
+                adr_path.to_str().unwrap().into(),
+                "--project".into(),
+                mem_file.to_str().unwrap().into(),
+            ],
+        )
+        .await;
+        assert!(res_persist.is_ok());
+
+        let store = baoclaw_core::engine::memory::MemoryStore::load_with_path(mem_file);
+        let entries = store.list().await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].category,
+            baoclaw_core::engine::memory::MemoryCategory::Decision
+        );
+        assert!(entries[0].content.contains("We will use event-sourcing"));
+        assert!(entries[0]
+            .source
+            .starts_with("deliverable:urn:baoclaw:artifact:local:0001-test-adr.md"));
     }
 }

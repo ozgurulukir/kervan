@@ -53,6 +53,28 @@ that keeps frequently-used memories off the age-only decay→archive path.
 `category`, and an optional `importance` (0.0–1.0, default 0.5) — importance
 ranks entries in the fragment and slows their decay.
 
+#### Auto-Decision Extraction from Deliverables (`extractor.rs`)
+
+To prevent loss of architectural context between sub-agent sessions, BaoClaw automatically extracts decisions from team deliverables (ADRs, RFCs, technical blueprints) into long-term memory:
+
+1. **Detection Heuristics:**
+   - **Path Patterns:** Matches `docs/adr/`, `docs/rfcs/`, `docs/architecture/`, `rfc-*.md`, `adr-*.md`, or `*architecture*.md`.
+   - **YAML Frontmatter:** Parses `type: adr | rfc | architecture | decision` or `category: architecture | decision`.
+   - **Content Headers:** Detects MADR/Nygard headers (`## Context`, `## Decision`, `## Consequences`) or `## Key Decisions`.
+2. **Pipeline Integration:**
+   - On artifact persistence in `TeamExecutor::maybe_persist_agent_artifact`, deliverables matching architectural patterns are asynchronously parsed by `DecisionExtractor`.
+   - Extracted decisions are formatted as token-bounded declarative statements (`[Title] Decision. Context: ... Consequences: ...`) and upserted via `store.upsert_deliverable_decision()` with `category: MemoryCategory::Decision` and provenance `source: "deliverable:<urn>"`.
+3. **Idempotency & Revision Updates:**
+   - Exact-content matches are idempotent no-ops (`created: false`).
+   - If a deliverable is revised with an updated decision under the same title or source URN, the existing entry is updated in-place (updating content, timestamp, and bumping `recall_count`) without generating duplicate entries.
+4. **Retrieval & Toolbelt:**
+   - **Sub-Agents:** Query decisions specifically using `MemorySearchTool` with optional `"category": "decision"`, receiving full source provenance in returned results.
+   - **Operators:** Inspect project decisions via CLI:
+     ```bash
+     bao-team decisions list [--project <slug>] [--category <cat>] [--json]
+     bao-team catalog extract-decisions <urn_or_path> [--project <slug>] [--dry-run]
+     ```
+
 #### Session Memory (`session_memory.rs`)
 
 A per-session rolling summary that persists across the lifetime of a session — like meeting notes that get refined over time.

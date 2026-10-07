@@ -12,10 +12,14 @@
 pub mod archive;
 pub mod cleanup;
 pub mod decay;
+pub mod extractor;
 pub mod store;
 
 // Re-export commonly used types for convenience
 pub use archive::MemoryArchive;
 pub use cleanup::MemoryCleanupScheduler;
 pub use decay::{apply_decay, DecayConfig};
-pub use store::{parse_category, MemoryEntry, MemoryStore};
+pub use extractor::{
+    process_and_upsert_deliverable_decisions, DecisionExtractor, ExtractedDecision,
+};
+pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};

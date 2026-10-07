@@ -79,7 +79,12 @@ impl Tool for MemorySearchTool {
             schema_type: "object".to_string(),
             properties: Some(json!({
                 "query": { "type": "string", "description": "Keywords to look for (names, paths, tools, error codes — matching is keyword-based, not semantic)" },
-                "limit": { "type": "integer", "description": "Maximum results to return (1-20, default 5)" }
+                "limit": { "type": "integer", "description": "Maximum results to return (1-20, default 5)" },
+                "category": {
+                    "type": "string",
+                    "enum": ["fact", "preference", "decision"],
+                    "description": "Optional category filter: 'fact', 'preference', or 'decision'. If omitted, searches across all categories."
+                }
             })),
             required: Some(vec!["query".to_string()]),
             description: Some(
@@ -125,6 +130,10 @@ impl Tool for MemorySearchTool {
             .and_then(|v| v.as_u64())
             .map(|v| (v as usize).clamp(1, 20))
             .unwrap_or(DEFAULT_LIMIT);
+        let target_category = input
+            .get("category")
+            .and_then(|v| v.as_str())
+            .map(crate::engine::memory::parse_category);
 
         let terms = query_terms(query);
         if terms.is_empty() {
@@ -144,6 +153,13 @@ impl Tool for MemorySearchTool {
         let mut scored: Vec<(f64, &crate::engine::memory::MemoryEntry)> = entries
             .iter()
             .filter(|e| !e.archived)
+            .filter(|e| {
+                if let Some(ref cat) = target_category {
+                    &e.category == cat
+                } else {
+                    true
+                }
+            })
             .filter_map(|e| {
                 entry_score(&e.content.to_lowercase(), &terms, e.importance).map(|s| (s, e))
             })
@@ -165,6 +181,7 @@ impl Tool for MemorySearchTool {
                     "id": e.id,
                     "content": e.content,
                     "category": e.category.to_string(),
+                    "source": e.source,
                     "importance": e.importance,
                     "recall_count": e.recall_count,
                     "created_at": e.created_at,
@@ -332,5 +349,67 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("No memories matched"));
+    }
+
+    #[tokio::test]
+    async fn test_search_with_category_filter_and_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, tool) = make_tool(dir.path());
+        let ctx = make_ctx(dir.path());
+        let progress = NoopProgress;
+
+        // Seed 1 fact and 1 decision
+        store
+            .add(
+                "Redis runs on port 6379".to_string(),
+                crate::engine::memory::store::MemoryCategory::Fact,
+                "auto".to_string(),
+            )
+            .await
+            .unwrap();
+
+        store
+            .upsert_deliverable_decision(
+                "deliverable:urn:baoclaw:artifact:proj:rfc-001.md",
+                "[RFC-001] Redis is chosen as event cache.".to_string(),
+                0.85,
+            )
+            .await
+            .unwrap();
+
+        // 1. Unfiltered query matches both
+        let res_all = tool
+            .call(json!({ "query": "redis" }), &ctx, &progress)
+            .await
+            .unwrap();
+        assert_eq!(res_all.data["count"], 2);
+
+        // 2. Filter category = "decision"
+        let res_decisions = tool
+            .call(
+                json!({ "query": "redis", "category": "decision" }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_decisions.data["count"], 1);
+        assert_eq!(res_decisions.data["results"][0]["category"], "decision");
+        assert_eq!(
+            res_decisions.data["results"][0]["source"],
+            "deliverable:urn:baoclaw:artifact:proj:rfc-001.md"
+        );
+
+        // 3. Filter category = "fact"
+        let res_facts = tool
+            .call(
+                json!({ "query": "redis", "category": "fact" }),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_facts.data["count"], 1);
+        assert_eq!(res_facts.data["results"][0]["category"], "fact");
     }
 }
