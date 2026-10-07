@@ -46,8 +46,12 @@ if [ -d "$SCRIPT_DIR/ts-ipc" ]; then
   echo "✓ CLI bundle ready (ts-ipc/dist/baoclaw.mjs)"
 fi
 
-# 3. Create install dirs
-mkdir -p "$INSTALL_DIR/bin" "$BIN_DIR"
+# 3. Create install dirs (including isolated Home scratchpad workspace)
+mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/workspace" "$BIN_DIR"
+chmod 700 "$INSTALL_DIR/workspace" 2>/dev/null || true
+if [ ! -f "$INSTALL_DIR/workspace/.gitignore" ]; then
+  printf "*\n!.gitignore\n" > "$INSTALL_DIR/workspace/.gitignore"
+fi
 
 # 4. Copy Rust binaries (unlink first to avoid ETXTBUSY if daemon is running)
 rm -f "$INSTALL_DIR/bin/baoclaw-core"

@@ -90,7 +90,7 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 - `task` (string, required): The overall mission or objective.
 - `mode` (string, optional): `"parallel"`, `"sequence"`, or `"dag"` (default: `"parallel"`).
 - `project` (string, optional): Target project name registered in project registry or absolute workspace path (e.g. `"/home/user/Projects/my-app"`). When specified, the team executes inside that workspace with project-scoped memory.
-  > **Home Base Orchestrator Rule:** When operating from Home Base (Command HQ / `~/.baoclaw/workspace/`), direct code editing and terminal builds are prohibited by doctrine. Always discover target projects via `ProjectTool(operation: "list")` and pass `project: "<target>"`. If `project` is omitted from Home Base:
+  > **Home Base Orchestrator & Dual-Persona Rule:** When operating from Home Base (Command HQ / `~/.baoclaw/workspace/`), Core functions as both a Personal Assistant and Engineering Director. `TeamTool` is strictly reserved for software engineering, repository audits, bug fixes, refactoring, and code analysis. For general questions, web research, personal memory, reminders, or scratchpad drafting, Home Base handles requests directly without calling `TeamTool`. When delegating engineering tasks, always discover target projects via `ProjectTool(operation: "list")` and pass `project: "<target>"`. If `project` is omitted from Home Base:
   >
   > - **1 project registered:** Auto-targets that single project.
   > - **Multiple or 0 projects registered:** Fails fast with an actionable error requiring explicit project selection.

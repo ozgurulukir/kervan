@@ -9,9 +9,10 @@ Type=simple
 ExecStart=%h/.baoclaw/bin/baoclaw-core --daemon
 # 或从源码编译：ExecStart=%h/BaoClaw/target/release/baoclaw-core --daemon
 # 或 cargo 安装：ExecStart=%h/.cargo/bin/baoclaw-core --daemon
-WorkingDirectory=%h
+WorkingDirectory=%h/.baoclaw/workspace
 Environment=RUST_LOG=info
 Environment=BAOCLAW_DAEMON_MODE=1
+Environment=PATH=%h/.baoclaw/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # 重启策略
 Restart=on-failure
 RestartSec=5
