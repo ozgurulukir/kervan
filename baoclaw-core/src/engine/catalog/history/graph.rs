@@ -420,4 +420,31 @@ impl CausalityGraph {
             notes,
         })
     }
+
+    /// Describe the causal breakage path as a human- and agent-readable dependency path.
+    ///
+    /// Formats the chain from root cause to the target URN (e.g. `root -> dep1 -> target`).
+    pub fn describe_breakage_path(&self, explanation: &WhyExplanation) -> String {
+        if !explanation.is_stale && explanation.chain.is_empty() {
+            return format!("{} (fresh)", explanation.target_urn);
+        }
+
+        let mut path_nodes = Vec::new();
+        for step in explanation.chain.iter().rev() {
+            if !path_nodes.contains(&step.node) && step.node != explanation.target_urn {
+                path_nodes.push(step.node.clone());
+            }
+        }
+
+        if path_nodes.is_empty() {
+            if let Some(ref root) = explanation.root_cause {
+                if root != &explanation.target_urn {
+                    path_nodes.push(root.clone());
+                }
+            }
+        }
+
+        path_nodes.push(explanation.target_urn.clone());
+        path_nodes.join(" -> ")
+    }
 }

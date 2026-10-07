@@ -311,3 +311,41 @@ In multi-agent synthesis reports (such as audit reports or technical blueprints)
   # Manually extract decisions from an existing deliverable or URN:
   bao-team catalog extract-decisions docs/adr/0001-event-store.md [--dry-run]
   ```
+
+---
+
+## 9. Episodic Invalidation & Staleness Cases (`[STALENESS-CASE]` & `[INCIDENT]`)
+
+When upstream deliverables in other modules or workspaces change, or when tasks fail verification against stale contracts, BaoClaw preserves historical context through structured episodic incident memories in `MemoryStore` under `category: "fact"` with high importance (`0.85`):
+
+### 1. Incident Categories & Tags
+
+- **`[STALENESS-CASE]`**: Upstream invalidations propagated via the event bus or `invalidate_recursive`. Captures:
+  - Trigger URN & affected downstream URN
+  - Propagation lineage via `CausalityGraph::describe_breakage_path`
+  - Invalidation reason and mitigation steps
+- **`[INCIDENT]`**: Task verification or build errors encountered by agents when dependent deliverables are dirty/stale. Captures:
+  - Failed agent ID & task name
+  - Stale input URNs triggering the failure
+  - Diagnostic compiler/test error trace
+  - Recommended mitigation to unblock the task
+
+### 2. Querying Episodic Incidents
+
+Agents diagnosing a build break or investigating whether a past failure occurred can query `MemorySearchTool`:
+
+```json
+{
+  "query": "staleness web-client",
+  "category": "fact"
+}
+```
+
+```json
+{
+  "query": "incident worker-web-build",
+  "category": "fact"
+}
+```
+
+The daemon automatically applies flap filtering (cooldown deduplication), ensuring repeated failures or rapid invalidations do not pollute memory with redundant entries.

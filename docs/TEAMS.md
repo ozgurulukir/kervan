@@ -238,6 +238,14 @@ bao-team catalog extract-decisions docs/adr/0001-record-architecture.md [--dry-r
 
 Sub-agents in subsequent waves or future team sessions can query these decisions directly via `MemorySearchTool(category: "decision")`.
 
+### 3.4 Episodic Invalidation & Staleness Cases
+
+When upstream deliverables change across project boundaries or when an agent encounters verification errors against stale dependencies, the engine records episodic incident cases directly into `MemoryStore`:
+
+- **Upstream Breakages (`[STALENESS-CASE]`)**: Invalidation chains are traced via `CausalityGraph` (e.g. `shared-sdk:types.d.ts -> auth-service:token.rs -> web-client:api.ts`).
+- **Task Verification Failures (`[INCIDENT]`)**: If a sub-agent task fails while dependent deliverables are marked `is_dirty` or Red in freshness projection, the incident captures the error trace and generates a recommended mitigation.
+- **Flap Dampening**: An internal `IncidentFlapFilter` enforces a cooldown window to prevent flapping or repeated logging during transient dirty states.
+
 ---
 
 ## 4. Gateway Slash Commands (`/team`)

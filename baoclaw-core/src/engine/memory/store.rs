@@ -481,6 +481,105 @@ impl MemoryStore {
         }
     }
 
+    /// Upsert an episodic incident case into long-term memory.
+    ///
+    /// Persists under `category == MemoryCategory::Fact` with `source: format!("incident:{}", incident.dedup_key())`
+    /// and high initial importance (`0.85`).
+    /// - If an active entry with matching source exists:
+    ///   - If content is unchanged: returns existing entry with `created: false`.
+    ///   - If content changed: updates content and importance, rewrites file atomically.
+    /// - If not found: appends new memory entry and returns `created: true`.
+    pub async fn upsert_incident(
+        &self,
+        incident: &super::incidents::EpisodicIncident,
+    ) -> Result<AddOutcome, MemoryError> {
+        let content = incident.render_markdown();
+        validate_memory_content(&content).map_err(MemoryError::Rejected)?;
+
+        let source = format!("incident:{}", incident.dedup_key());
+        let _persist = self.persist.lock().await;
+
+        let mut entries = self.entries.lock().await;
+        if let Some(existing) = entries
+            .iter_mut()
+            .filter(|e| !e.archived)
+            .find(|e| e.source == source && e.category == MemoryCategory::Fact)
+        {
+            if existing.content == content {
+                return Ok(AddOutcome {
+                    entry: existing.clone(),
+                    created: false,
+                });
+            }
+
+            existing.content = content;
+            existing.importance = 0.85;
+            existing.last_recalled_at = Some(chrono::Utc::now().to_rfc3339());
+            existing.recall_count = existing.recall_count.saturating_add(1);
+
+            let updated_entry = existing.clone();
+            let snapshot = entries.clone();
+            drop(entries);
+
+            let fp = self.file_path.lock().await.clone();
+            if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
+                eprintln!("ERROR: memory incident upsert rewrite failed: {}", e);
+                return Err(e);
+            }
+
+            return Ok(AddOutcome {
+                entry: updated_entry,
+                created: false,
+            });
+        }
+
+        let entry = MemoryEntry {
+            id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
+            content,
+            category: MemoryCategory::Fact,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            source,
+            importance: 0.85,
+            recall_count: 0,
+            last_recalled_at: None,
+            archived: false,
+        };
+
+        let serialized_line = serde_json::to_string(&entry)?;
+        entries.push(entry.clone());
+        drop(entries);
+
+        let fp = self.file_path.lock().await.clone();
+        let write_res = async {
+            use tokio::io::AsyncWriteExt;
+            let mut f = tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&fp)
+                .await?;
+            f.write_all(format!("{}\n", serialized_line).as_bytes())
+                .await?;
+            f.flush().await?;
+            ensure_private_perms_async(&fp).await;
+            Ok::<(), MemoryError>(())
+        }
+        .await;
+
+        match write_res {
+            Ok(()) => Ok(AddOutcome {
+                entry,
+                created: true,
+            }),
+            Err(e) => {
+                eprintln!(
+                    "ERROR: memory incident append failed for entry {}: {}",
+                    entry.id, e
+                );
+                Err(e)
+            }
+        }
+    }
+
     /// List all memories.
     pub async fn list(&self) -> Vec<MemoryEntry> {
         self.entries.lock().await.clone()
