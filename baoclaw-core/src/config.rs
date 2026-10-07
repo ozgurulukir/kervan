@@ -232,6 +232,26 @@ fn default_teams_turn_limit() -> u32 {
     10
 }
 
+/// Git author configuration for worktree operations.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitAuthorConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+/// Strategy for merging worktree task branches back into the working branch.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GitMergeStrategy {
+    /// Commit: normal merge (fast-forward if possible, otherwise creates merge commit).
+    #[default]
+    Commit,
+    /// Squash: stages all changes into working tree without committing, giving the user staging ownership.
+    Squash,
+}
+
 /// Teams and multi-agent DAG configuration.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TeamsConfig {
@@ -245,6 +265,12 @@ pub struct TeamsConfig {
     pub default_turn_limit: u32,
     #[serde(default)]
     pub step_by_step_default: bool,
+    #[serde(default)]
+    pub isolate_worktrees: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_author: Option<GitAuthorConfig>,
+    #[serde(default)]
+    pub git_merge_strategy: GitMergeStrategy,
 }
 
 impl Default for TeamsConfig {
@@ -255,6 +281,9 @@ impl Default for TeamsConfig {
             max_total_budget_usd: default_teams_max_budget(),
             default_turn_limit: default_teams_turn_limit(),
             step_by_step_default: false,
+            isolate_worktrees: false,
+            git_author: None,
+            git_merge_strategy: GitMergeStrategy::default(),
         }
     }
 }

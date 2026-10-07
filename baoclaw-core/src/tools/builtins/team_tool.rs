@@ -323,6 +323,23 @@ impl Tool for TeamTool {
                         "type": "string"
                     },
                     "description": "Optional list of required deliverable URNs (e.g. cross-project dependencies). Execution pauses or fails with an actionable error if any deliverable is missing or stale."
+                },
+                "isolate_worktrees": {
+                    "type": "boolean",
+                    "description": "Optional: When true, parallel tasks in DAG or parallel waves execute inside isolated ephemeral git worktrees, preventing working tree collisions and automatically merging non-conflicting changes on completion."
+                },
+                "git_merge_strategy": {
+                    "type": "string",
+                    "enum": ["commit", "squash"],
+                    "description": "Optional: Strategy when merging worktree branches back into the working branch. 'commit' (default) creates a merge/fast-forward commit. 'squash' stages changes in the working tree without committing, giving the user full staging and commit ownership."
+                },
+                "git_author": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "email": { "type": "string" }
+                    },
+                    "description": "Optional: Custom git author for task commits. If omitted, inherits user identity from `git config user.name` and `git config user.email`."
                 }
             })),
             required: None,
@@ -476,6 +493,48 @@ impl Tool for TeamTool {
             max_tokens: None,
             max_time_secs: Some(900),
         });
+
+        let isolate_worktrees = input
+            .get("isolate_worktrees")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(self.config.isolate_worktrees);
+
+        if isolate_worktrees {
+            let merge_strategy = input
+                .get("git_merge_strategy")
+                .and_then(|v| v.as_str())
+                .map(|s| match s {
+                    "squash" => crate::engine::team::worktree::GitMergeStrategy::Squash,
+                    _ => crate::engine::team::worktree::GitMergeStrategy::Commit,
+                })
+                .unwrap_or(self.config.git_merge_strategy);
+
+            let custom_author = input
+                .get("git_author")
+                .and_then(|v| {
+                    let name = v
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string());
+                    let email = v
+                        .get("email")
+                        .and_then(|e| e.as_str())
+                        .map(|s| s.to_string());
+                    if name.is_some() || email.is_some() {
+                        Some(crate::engine::team::worktree::GitAuthorConfig { name, email })
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| self.config.git_author.clone());
+
+            team.worktree = Some(crate::engine::team::worktree::WorktreeConfig {
+                enabled: true,
+                merge_strategy,
+                git_author: custom_author,
+                ..Default::default()
+            });
+        }
 
         // Check if a template is requested
         if let Some(template_name) = input.get("template").and_then(|v| v.as_str()) {

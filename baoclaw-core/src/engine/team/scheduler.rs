@@ -158,6 +158,14 @@ pub struct DagNode {
     /// Additional metadata.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub metadata: HashMap<String, String>,
+
+    /// Dedicated git worktree path if running isolated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+
+    /// Ephemeral git branch name associated with this node's worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
 }
 
 impl DagNode {
@@ -174,6 +182,8 @@ impl DagNode {
             priority: 0,
             max_parallel: None,
             metadata: HashMap::new(),
+            worktree_path: None,
+            worktree_branch: None,
         }
     }
 
@@ -238,6 +248,8 @@ impl From<SubAgent> for DagNode {
                 .unwrap_or(0),
             max_parallel: None,
             metadata: agent.metadata,
+            worktree_path: agent.worktree_path,
+            worktree_branch: agent.worktree_branch,
         }
     }
 }

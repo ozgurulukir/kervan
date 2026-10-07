@@ -849,6 +849,34 @@ The team orchestration engine (`baoclaw-core/src/engine/team/scheduler.rs`) exec
 6. **Graphviz DOT Visualization**:
    - Native `to_dot()` export renders formatted Graphviz digraphs with node execution statuses, color coding, and dependency arrows for `bao-team dot`.
 
+#### Ephemeral Git Worktree Team Workspaces (Physical Cartridge Isolation & Atomic Merges)
+
+To enforce physical **Cartridge Session Isolation** and eliminate concurrency hazards when executing parallel multi-agent waves, `WorktreeManager` (`baoclaw-core/src/engine/team/worktree.rs`) provides temporary Git worktree sandboxing:
+
+1. **Physical Filesystem Sandboxing**:
+   - When a team is configured with `isolate_worktrees: true` (or via `teams.isolate_worktrees: true` in config), concurrent sub-agents in parallel waves do not share the host repository's working tree.
+   - For each sub-agent, `WorktreeManager::create_worktree` provisions an isolated Git worktree under `.baoclaw/worktrees/<team_id>-<agent_id>/` attached to an ephemeral branch `baoclaw/worktree/<team_id>-<agent_id>` checked out at `HEAD`.
+   - The sub-agent's execution context (`cwd`) and filesystem tools (`bash`, `file_edit`, `write_to_file`) are locked strictly to this worktree directory. Compiles (`cargo build`, `npm run build`), unit test runs, and temporary file generations run isolated without colliding with sibling agents.
+
+2. **Author Identity Resolution (Inherit User Config by Default)**:
+   - When creating task commits in worktrees or merge commits in the target branch, `WorktreeManager::resolve_git_author` resolves author identity with the following hierarchy:
+     1. Custom author override if configured in `teams.git_author` (`{ name: "...", email: "..." }`) or in `TeamTool`.
+     2. **User's real Git identity (Default)**: Automatically queries and inherits from `git config user.name` and `git config user.email` (local repository or global config), guaranteeing that subsequent `git push` commands attribute commits directly to the user's authentic account without polluting history with unwanted bot addresses.
+     3. Hermetic fallback (`"BaoClaw SubAgent" <subagent@baoclaw.local>`): Employed solely if neither custom config nor git identity is configured (e.g. unconfigured CI environments or isolated test sandboxes).
+   - If the task generated no file modifications, the worktree is cleanly pruned without creating empty commits.
+
+3. **Atomic Wave Barrier Merges with Pre-Flight Conflict Protection & Merge Strategies**:
+   - When all tasks in a parallel wave or DAG wave barrier complete, `TeamExecutor` attempts sequential integration into the target branch:
+     - **Zero-Side-Effect Pre-Flight 3-Way Merge (`git merge-tree`)**: Before touching the primary working tree or index, `WorktreeManager::merge_task_branch` runs `git merge-tree --write-tree --name-only <target> <source>`. This evaluates the 3-way tree merge completely in memory.
+     - **Configurable Integration Strategy (`GitMergeStrategy`)**:
+       - `Commit` (default): Fast-forwards if possible (`git merge-base --is-ancestor`), otherwise generates a clean 3-way merge commit using the resolved author identity.
+       - `Squash`: Runs `git merge --squash <source>` directly into the host working tree/index without creating a commit. All sub-agent file modifications are left staged for the user to review via `git diff` and commit under their own message, strictly preserving user staging ownership.
+     - **Conflict Safety & Main Tree Preservation**: If `merge-tree` detects conflicts, the main working tree remains 100% untouched and pristine (zero conflict markers, zero uncommitted state). The worktree is preserved on disk for manual operator inspection, and the task fails with actionable diagnostics listing all conflicting files. Downstream DAG dependents are safely skipped.
+
+4. **Lifecycle Teardown & Startup Orphan GC**:
+   - Successfully merged worktrees and ephemeral branches are immediately pruned (`git worktree remove --force` and `git branch -D`).
+   - On daemon startup, `WorktreeManager::cleanup_orphans(cwd)` scans `.baoclaw/worktrees/` and removes any stale worktrees or dangling `baoclaw/worktree/*` branch references left behind by crashed processes or unclean system reboots.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)
