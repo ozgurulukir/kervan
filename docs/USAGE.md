@@ -331,6 +331,17 @@ From any session (including Home HQ), prompt the model to dispatch a team into a
 
 The model invokes `TeamTool(task="Audit dependencies", project="backend", mode="parallel")`. The team executes directly inside `/home/user/code/backend` with isolated working directory, git state, and project-local memory (`backend/.baoclaw/memory.jsonl`).
 
+### Home Base HQ & Dual-Persona Assistant
+
+When launching `baoclaw` without targeting a specific repository or connecting through chat gateways (Telegram, WhatsApp, Feishu, Web), you are placed in **Home Base** (`~/.baoclaw/workspace/`).
+
+Home Base operates with a **Dual-Persona**:
+
+1. **Personal Assistant:** Directly answers general questions, brainstorming, web research, personal reminders (`/cron`), and scratchpad drafting without delegating to sub-agents.
+2. **Engineering Director:** Dispatches multi-agent teams or sub-agents into registered repositories via `/project` and `TeamTool`. Direct code modification in Home Base is restricted to keep your home environment clean.
+
+> **Tip:** You can place a custom `~/.baoclaw/ASSISTANT.md` to define a personal name, tone of voice, or special instructions for your Home Base assistant.
+
 ---
 
 ## 9. Troubleshooting

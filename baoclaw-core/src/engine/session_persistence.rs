@@ -238,14 +238,19 @@ pub fn default_home_workspace_dir_in(baoclaw_dir: &Path) -> PathBuf {
     workspace
 }
 
-/// Compute the default home scratchpad workspace directory (`~/.baoclaw/workspace/` or `$BAOCLAW_HOME/workspace`).
-pub fn default_home_workspace_dir() -> PathBuf {
-    let baoclaw_dir = std::env::var("BAOCLAW_HOME")
+/// Compute the default baoclaw base directory (`~/.baoclaw/` or `$BAOCLAW_HOME`).
+pub fn default_baoclaw_home_dir() -> PathBuf {
+    std::env::var("BAOCLAW_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
             let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
             PathBuf::from(home).join(".baoclaw")
-        });
+        })
+}
+
+/// Compute the default home scratchpad workspace directory (`~/.baoclaw/workspace/` or `$BAOCLAW_HOME/workspace`).
+pub fn default_home_workspace_dir() -> PathBuf {
+    let baoclaw_dir = default_baoclaw_home_dir();
     default_home_workspace_dir_in(&baoclaw_dir)
 }
 

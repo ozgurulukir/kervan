@@ -384,7 +384,9 @@ When `project` is provided, `TeamTool` resolves the repository via `ProjectRegis
 2. Isolates sub-agent tool execution within that repository's directory and git boundary.
 3. Automatically attaches a project-local `MemoryStore` (`<repo>/.baoclaw/memory.jsonl`) so project knowledge remains hermetically partitioned.
 
-#### Home Base Dispatch Guard
+#### Home Base Dispatch Guard & Dual-Persona Triage
+
+In Home Base (`session: home`), Core operates in a Dual-Persona capacity (Personal Assistant + Engineering Director). `TeamTool` is reserved exclusively for software engineering, repository audits, and codebase tasks. Non-engineering requests (general Q&A, web research, personal memory, scheduling) are handled directly in Home Base without invoking `TeamTool`.
 
 When `TeamTool` is invoked from the Home Base session (`session: home` or scratchpad workspace `~/.baoclaw/workspace/`) without an explicit `project` parameter:
 

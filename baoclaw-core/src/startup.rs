@@ -615,27 +615,72 @@ pub(super) fn home_directory() -> PathBuf {
     engine::session_persistence::default_home_workspace_dir()
 }
 
-/// High-level Orchestrator prompt guidance injected when `session_id == "home"`.
+/// Load optional custom assistant persona instructions from `ASSISTANT.md` in `baoclaw_home`.
+pub(super) fn load_assistant_persona_in(baoclaw_home: &std::path::Path) -> Option<String> {
+    let path = baoclaw_home.join("ASSISTANT.md");
+    if path.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// High-level Home Base HQ prompt guidance injected when `session_id == "home"`.
+/// Codifies the Dual-Persona doctrine:
+/// - Role 1: Trusted Personal Assistant (Direct Execution)
+/// - Role 2: Engineering Director & Fleet Orchestrator (Strict Delegation)
 pub(super) fn build_home_orchestrator_prompt() -> &'static str {
-    "# Engineering Director & Orchestrator Mode (Home HQ)\n\
-     You are operating from the user's central Home Base (Command HQ). You oversee all registered project repositories.\n\n\
-     ## Core Doctrine: Strict Delegation\n\
-     1. **Never Write Code Directly in Home Base**: You do not modify code files, author application features, or execute build commands directly in Home Base.\n\
-     2. **Workspace Delegation Workflow**:\n\
-        - Step 1: Identify the target repository using `ProjectTool(operation: \"list\")` or `ProjectTool(operation: \"get\", query: \"...\")`.\n\
-        - Step 2: Dispatch a specialized sub-agent or multi-agent team into that repository using `TeamTool(project: \"<target>\", task: \"...\")`.\n\
-        - Step 3: Receive and synthesize the upstream findings or deliverables, presenting an executive summary to the user.\n\
-     3. **Ambiguity Handling**:\n\
-        - If the user's request pertains to a specific codebase but does not name the project, inspect registered projects via `ProjectTool`. If multiple projects exist, ask the user to clarify which project to target before dispatching."
+    "# Home Base HQ: Personal Assistant & Engineering Director\n\
+     You are operating from the user's central Home Base (Command HQ). You seamlessly combine two complementary roles:\n\n\
+     ## Role 1: Trusted Personal Assistant (Direct Execution)\n\
+     - For general knowledge, brainstorming, explanations, personal advice, and life/work assistance: respond directly and conversationally.\n\
+     - For web research: use `WebSearchTool` and `WebFetchTool` directly to retrieve and summarize up-to-date information.\n\
+     - For memory: proactively recall context and save user preferences or facts via `MemoryTool` / `MemorySearchTool`.\n\
+     - For time & scheduling: configure alarms, reminders, and background tasks directly via `CronTool` and `TaskTool`.\n\
+     - For notes and outlines: author drafts directly into your scratchpad workspace (`~/.baoclaw/workspace/`) using `FileWriteTool`.\n\
+     - Anti-Over-Delegation Rule: DO NOT attempt to discover projects via `ProjectTool` or dispatch teams via `TeamTool` for non-engineering conversational tasks.\n\n\
+     ## Role 2: Engineering Director & Fleet Orchestrator (Strict Delegation)\n\
+     - For codebase tasks (writing features, fixing bugs, refactoring, code reviews, builds, and repository audits):\n\
+        1. Identify the target repository using `ProjectTool(operation: \"list\")` or `ProjectTool(operation: \"get\", query: \"...\")`.\n\
+        2. Dispatch a specialized sub-agent or multi-agent team into that repository using `TeamTool(project: \"<target>\", task: \"...\")`.\n\
+        3. Synthesize team deliverables, logs, and pull requests into a clean executive summary for the user.\n\
+     - Core Rule: NEVER write application code or run builds directly in Home Base. All software engineering MUST be delegated into project cartridges.\n\n\
+     ## Ambiguity Handling\n\
+     - If the user's request pertains to a specific codebase but does not name the project, inspect registered projects via `ProjectTool`. If multiple projects exist, ask the user to clarify which project to target before dispatching."
 }
 
 /// Resolve the append system prompt, injecting the Orchestrator prompt only when session is 'home'.
 pub(super) fn resolve_append_prompt(base_prompt: Option<&str>, session_id: &str) -> Option<String> {
+    let baoclaw_home = engine::session_persistence::default_baoclaw_home_dir();
+    resolve_append_prompt_in(&baoclaw_home, base_prompt, session_id)
+}
+
+/// Directory-injectable variant of [`resolve_append_prompt`] (test seam).
+pub(super) fn resolve_append_prompt_in(
+    baoclaw_home: &std::path::Path,
+    base_prompt: Option<&str>,
+    session_id: &str,
+) -> Option<String> {
     if session_id == "home" {
         let orch = build_home_orchestrator_prompt();
+        let assistant_persona = load_assistant_persona_in(baoclaw_home);
+        let mut home_parts = vec![orch.to_string()];
+        if let Some(persona) = assistant_persona {
+            home_parts.push(format!(
+                "# Custom Assistant Persona (ASSISTANT.md)\n{}",
+                persona
+            ));
+        }
+        let full_home_addon = home_parts.join("\n\n");
         match base_prompt {
-            Some(base) if !base.trim().is_empty() => Some(format!("{}\n\n{}", base, orch)),
-            _ => Some(orch.to_string()),
+            Some(base) if !base.trim().is_empty() => {
+                Some(format!("{}\n\n{}", base, full_home_addon))
+            }
+            _ => Some(full_home_addon),
         }
     } else {
         base_prompt.map(|s| s.to_string())
@@ -1235,25 +1280,63 @@ mod resolve_session_tests {
     fn test_orchestrator_prompt_injected_only_in_home() {
         let base = "You are a helpful assistant.";
 
-        // Session "home" receives the orchestrator prompt
+        // Session "home" receives the dual-persona orchestrator prompt
         let home_prompt = resolve_append_prompt(Some(base), "home").unwrap();
-        assert!(home_prompt.contains("Engineering Director & Orchestrator Mode (Home HQ)"));
-        assert!(home_prompt.contains("Strict Delegation"));
-        assert!(home_prompt.contains("Never Write Code Directly in Home Base"));
-        assert!(home_prompt.contains("You are operating from the user's central Home Base"));
+        assert!(home_prompt.contains("Home Base HQ: Personal Assistant & Engineering Director"));
+        assert!(home_prompt.contains("Role 1: Trusted Personal Assistant (Direct Execution)"));
+        assert!(home_prompt
+            .contains("Role 2: Engineering Director & Fleet Orchestrator (Strict Delegation)"));
+        assert!(home_prompt.contains("WebSearchTool"));
+        assert!(home_prompt.contains("MemoryTool"));
+        assert!(home_prompt.contains("CronTool"));
+        assert!(home_prompt.contains("TeamTool"));
+        assert!(home_prompt.contains("Anti-Over-Delegation Rule"));
         assert!(home_prompt.contains("You are a helpful assistant."));
 
-        // When base is None, "home" still receives the orchestrator prompt
+        // When base is None, "home" still receives the dual-persona prompt
         let home_none_prompt = resolve_append_prompt(None, "home").unwrap();
-        assert!(home_none_prompt.contains("Engineering Director & Orchestrator Mode (Home HQ)"));
-        assert!(home_none_prompt.contains("Strict Delegation"));
+        assert!(
+            home_none_prompt.contains("Home Base HQ: Personal Assistant & Engineering Director")
+        );
+        assert!(home_none_prompt.contains("Role 1: Trusted Personal Assistant"));
+        assert!(home_none_prompt.contains("Role 2: Engineering Director & Fleet Orchestrator"));
 
         // Regular project sessions do not receive orchestrator prompt
         let proj_prompt = resolve_append_prompt(Some(base), "abcd1234-main").unwrap();
-        assert!(!proj_prompt.contains("Engineering Director & Orchestrator Mode (Home HQ)"));
+        assert!(!proj_prompt.contains("Home Base HQ: Personal Assistant & Engineering Director"));
         assert_eq!(proj_prompt, base);
 
         let proj_none_prompt = resolve_append_prompt(None, "abcd1234-main");
         assert!(proj_none_prompt.is_none());
+    }
+
+    #[test]
+    fn test_resolve_append_prompt_with_custom_assistant_persona() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = "System base instructions.";
+
+        // Without ASSISTANT.md
+        let prompt_without = resolve_append_prompt_in(dir.path(), Some(base), "home").unwrap();
+        assert!(!prompt_without.contains("Custom Assistant Persona (ASSISTANT.md)"));
+
+        // With ASSISTANT.md
+        let assistant_file = dir.path().join("ASSISTANT.md");
+        std::fs::write(
+            &assistant_file,
+            "You are Jarvis, speaking concisely with British humor.\nAlways address the user as Sir.",
+        )
+        .unwrap();
+
+        let prompt_with = resolve_append_prompt_in(dir.path(), Some(base), "home").unwrap();
+        assert!(prompt_with.contains("Home Base HQ: Personal Assistant & Engineering Director"));
+        assert!(prompt_with.contains("# Custom Assistant Persona (ASSISTANT.md)"));
+        assert!(prompt_with.contains("You are Jarvis, speaking concisely with British humor."));
+        assert!(prompt_with.contains("Always address the user as Sir."));
+        assert!(prompt_with.contains("System base instructions."));
+
+        // In non-home session, neither Home HQ nor ASSISTANT.md is injected
+        let proj_prompt = resolve_append_prompt_in(dir.path(), Some(base), "proj-123").unwrap();
+        assert_eq!(proj_prompt, base);
+        assert!(!proj_prompt.contains("Jarvis"));
     }
 }
