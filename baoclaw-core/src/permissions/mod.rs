@@ -43,6 +43,32 @@ pub struct PermissionBridge {
     /// Out-of-cwd directories FileWrite/FileEdit are allowed to write (see
     /// [`GrantedWriteDirs`]).
     pub granted_write_dirs: GrantedWriteDirs,
+    /// Whether a human can actually answer prompts on this bridge. Only the
+    /// daemon's interactive main session sets true. Non-interactive engines
+    /// (team sub-agents, cron, background tasks) carry a headless bridge so
+    /// the manager's allow/deny rules still apply, but an uncovered Ask
+    /// fails closed immediately in the executor instead of parking on the
+    /// gate for `ask_timeout_secs`.
+    pub interactive: bool,
+}
+
+impl PermissionBridge {
+    /// A bridge for engines with no human attached: fresh gate nobody
+    /// answers, `interactive` false. The manager decides everything; rules
+    /// that fall through to Ask fail closed at the executor.
+    pub fn headless(
+        manager: Arc<tokio::sync::RwLock<PermissionManager>>,
+        granted_dirs: GrantedSearchDirs,
+        granted_write_dirs: GrantedWriteDirs,
+    ) -> Self {
+        Self {
+            manager,
+            gate: gate::PermissionGate::new(),
+            granted_dirs,
+            granted_write_dirs,
+            interactive: false,
+        }
+    }
 }
 
 /// Write the current permission rules to ~/.baoclaw/config.json

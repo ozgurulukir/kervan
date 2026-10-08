@@ -1185,10 +1185,18 @@ impl QueryEngine {
                 }
                 if let Some(evolution) = &self.config.evolution {
                     // Nudges are consumed interactively only: headless
-                    // engines (permission None, by the headless invariant)
-                    // must never steal the user's pending review. The atomic
-                    // rename inside the fragment guards concurrent engines.
-                    if self.config.permission.is_some() {
+                    // engines must never steal the user's pending review.
+                    // A headless bridge (teams.tool_permissions inherit /
+                    // bypass) resolves tool rules but is not a human, so
+                    // interactivity — not bridge presence — is the gate. The
+                    // atomic rename inside the fragment guards concurrent
+                    // engines.
+                    if self
+                        .config
+                        .permission
+                        .as_ref()
+                        .is_some_and(|p| p.interactive)
+                    {
                         if let Some(frag) = evolution.build_prompt_fragment(&self.config.cwd).await
                         {
                             prompt = match prompt {

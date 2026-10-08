@@ -252,6 +252,29 @@ pub enum GitMergeStrategy {
     Squash,
 }
 
+/// How team sub-agents may use non-read-only tools. Read at daemon startup
+/// only — changing it requires a restart.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamToolPermissions {
+    /// Mutating tools fail closed: sub-agents run in direct execution mode
+    /// where every permission Ask is an automatic deny. Read-only tools
+    /// (and any tool the agent's own checks allow) still work.
+    #[default]
+    ReadOnly,
+    /// Sub-agents resolve tool calls against the daemon's live permission
+    /// state — `permissions.always_allow_rules` / `always_deny_rules` and
+    /// the granted search/write directories, including grants made
+    /// mid-session. Calls not covered by any rule fail closed immediately
+    /// (sub-agents cannot prompt a human).
+    Inherit,
+    /// Sub-agents run with bypass semantics: everything not matched by a
+    /// deny rule is allowed. `always_ask` rules are not consulted. The
+    /// out-of-cwd write boundary (granted write dirs) still applies at the
+    /// tools' own validators. The snapshot is taken at daemon startup.
+    Bypass,
+}
+
 /// Teams and multi-agent DAG configuration.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TeamsConfig {
@@ -271,6 +294,10 @@ pub struct TeamsConfig {
     pub git_author: Option<GitAuthorConfig>,
     #[serde(default)]
     pub git_merge_strategy: GitMergeStrategy,
+    /// Permission policy for team sub-agents' tool calls (see
+    /// [`TeamToolPermissions`]).
+    #[serde(default)]
+    pub tool_permissions: TeamToolPermissions,
 }
 
 impl Default for TeamsConfig {
@@ -284,6 +311,7 @@ impl Default for TeamsConfig {
             isolate_worktrees: false,
             git_author: None,
             git_merge_strategy: GitMergeStrategy::default(),
+            tool_permissions: TeamToolPermissions::ReadOnly,
         }
     }
 }
@@ -639,6 +667,28 @@ mod tests {
         assert_eq!(config.teams.max_total_budget_usd, 5.0);
         assert_eq!(config.teams.default_turn_limit, 20);
         assert!(config.teams.step_by_step_default);
+    }
+
+    #[test]
+    fn test_teams_tool_permissions_knob() {
+        // Missing knob = the safe read-only default.
+        let config: BaoclawConfig = serde_json::from_str(r#"{"teams": {}}"#).unwrap();
+        assert_eq!(config.teams.tool_permissions, TeamToolPermissions::ReadOnly);
+
+        for (raw, expected) in [
+            ("inherit", TeamToolPermissions::Inherit),
+            ("bypass", TeamToolPermissions::Bypass),
+            ("read_only", TeamToolPermissions::ReadOnly),
+        ] {
+            let json = format!(r#"{{"teams": {{"tool_permissions": "{raw}"}}}}"#);
+            let config: BaoclawConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(config.teams.tool_permissions, expected);
+        }
+
+        // Unknown values must fail loudly, not fall back to read-only.
+        let bad: Result<BaoclawConfig, _> =
+            serde_json::from_str(r#"{"teams": {"tool_permissions": "yolo"}}"#);
+        assert!(bad.is_err());
     }
 
     #[test]

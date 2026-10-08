@@ -2511,7 +2511,11 @@ impl TeamExecutor {
             session_memory: None,
             file_cache: kit.file_cache.clone(),
             tool_result_store: kit.tool_result_store.clone(),
-            permission: None,
+            // Headless rule source from teams.tool_permissions (None under
+            // the read_only default): lets sub-agents use tools covered by
+            // the operator's allow rules or bypass, while an uncovered Ask
+            // still fails closed instead of prompting.
+            permission: kit.permission.clone(),
             telemetry: kit.telemetry.clone(),
             evolution: kit.evolution.clone(),
             memory_store: kit.memory_store.clone(),

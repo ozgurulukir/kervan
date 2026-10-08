@@ -56,6 +56,7 @@ async fn test_home_workspace_write_boundary_enforcement() {
         gate: gate.clone(),
         granted_dirs: Arc::new(std::sync::RwLock::new(Vec::new())),
         granted_write_dirs,
+        interactive: true,
     };
     let channels = PermissionChannels::new(bridge, event_tx);
 

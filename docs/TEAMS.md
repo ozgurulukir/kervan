@@ -407,9 +407,41 @@ Each agent within a team can independently declare execution boundaries and arti
 - `max_turns`: Cap on the maximum query loop turns allocated to this specific sub-agent.
 - `output_file`: Relative destination file within the team's working directory (`cwd`) where the sub-agent's deliverable will be saved automatically upon successful completion.
 
+#### Sub-Agent Tool Permissions (`teams.tool_permissions`)
+
+Team sub-agents run headless: there is no human to answer a permission
+prompt, so by default every non-read-only tool call that needs approval is
+denied immediately (fail-closed). The `teams.tool_permissions` knob in
+`~/.baoclaw/config.json` controls what sub-agents may do beyond that.
+It is read at daemon startup — changing it requires a restart.
+
+| Value       | Behavior                                                                                                                                                                                                                                                                                                                  |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read_only` | Default. Mutating tools (Bash, FileWrite, FileEdit, TodoWriteTool, …) are denied even when `permissions.always_allow_rules` covers them, because sub-agent tool contexts resolve no rules. Read-only tools work.                                                                                                          |
+| `inherit`   | Sub-agent tool calls resolve against the daemon's **live** permission state: `permissions.always_allow_rules` / `always_deny_rules`, plus the granted search/write directories including mid-session "Always allow" grants. A call not covered by any rule is denied immediately (never a prompt, never a timeout stall). |
+| `bypass`    | Everything not matched by an `always_deny_rules` rule is allowed. `always_ask` rules are skipped. The snapshot is taken at startup, and the daemon's own session mode is untouched. The out-of-cwd write boundary (`permissions.additional_write_dirs`) still applies at the tools' validators.                           |
+
+```json
+{
+  "teams": {
+    "enabled": true,
+    "tool_permissions": "inherit"
+  }
+}
+```
+
+With `inherit`, the user's existing allow rules (for example
+`Bash → *`, `FileWrite`, `FileEdit`, `TodoWriteTool`) apply to team workers
+exactly as they do to the interactive main session — dispatching an
+autonomous fix-it team into a registered project no longer dies at its
+first mutating tool call. Combined with `teams.isolate_worktrees`, the
+blast radius stays limited to ephemeral worktrees. Boundary extension
+(out-of-cwd reads/writes beyond the configured dirs) always requires an
+interactive decision and remains impossible for sub-agents in every mode.
+
 #### Automatic Artifact Persistence & Optimistic Concurrency
 
-Sub-agents in headless teams run with mutating tools restricted to ensure hermetic execution. To deliver tangible artifacts (e.g. audit reports, architecture summaries, HTML documents) safely under concurrency and crash scenarios:
+Sub-agents in headless teams run with mutating tools restricted to ensure hermetic execution (relaxable per `teams.tool_permissions` above). To deliver tangible artifacts (e.g. audit reports, architecture summaries, HTML documents) safely under concurrency and crash scenarios:
 
 1. Agents define `"output_file": "docs/history/AUDIT_REPORT.html"` in the DAG JSON, or specify `-o / --output <path>` in the CLI.
 2. At agent task startup, `TeamExecutor` captures the deliverable's `base_version` from the event log for the stream `deliverable/<project_slug>/<pointer_rel_path>`.

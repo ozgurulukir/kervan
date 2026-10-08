@@ -275,6 +275,23 @@ pub async fn execute_tool_with_permission(
                 // boundary (whole-tool allow rules never do).
             }
 
+            // Non-interactive engines (team sub-agents, cron, background
+            // tasks) have no human to answer a prompt: an uncovered Ask
+            // fails closed immediately instead of parking on the gate for
+            // ask_timeout_secs. Pre-approved paths (allow rules, granted
+            // dirs) never reach this point — they returned above.
+            if !permission.bridge.interactive {
+                return ToolExecutionResult {
+                    tool_use_id,
+                    tool_name: tool_name.clone(),
+                    output: Value::String(format!(
+                        "Permission denied: tool '{}' requires user approval and this engine runs non-interactive (no permission prompt channel). Cover it with an allow rule (permissions.always_allow_rules) or raise teams.tool_permissions to 'inherit' or 'bypass'",
+                        tool_name
+                    )),
+                    is_error: true,
+                };
+            }
+
             // Live knob read: every prompt uses the current config values
             // (config `extra["permissions"]`), so setAskTimeout /
             // setPersistGrants take effect without an engine restart.
@@ -1318,7 +1335,22 @@ mod tests {
             gate,
             granted_dirs: crate::permissions::GrantedSearchDirs::default(),
             granted_write_dirs: crate::permissions::GrantedWriteDirs::default(),
+            interactive: true,
         };
+        (PermissionChannels::new(bridge, event_tx), event_rx)
+    }
+
+    /// Channels for a headless engine: the bridge can resolve rules but has
+    /// no human attached, so an Ask must fail closed instead of prompting.
+    fn make_headless_channels(
+        manager: PermissionManager,
+    ) -> (PermissionChannels, tokio::sync::mpsc::Receiver<EngineEvent>) {
+        let (event_tx, event_rx) = tokio::sync::mpsc::channel::<EngineEvent>(16);
+        let bridge = crate::permissions::PermissionBridge::headless(
+            Arc::new(tokio::sync::RwLock::new(manager)),
+            crate::permissions::GrantedSearchDirs::default(),
+            crate::permissions::GrantedWriteDirs::default(),
+        );
         (PermissionChannels::new(bridge, event_tx), event_rx)
     }
 
@@ -2168,5 +2200,162 @@ mod tests {
             .unwrap()
             .contains("interactive permission channel not available"));
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+    }
+
+    // ── Headless bridges (team sub-agents, teams.tool_permissions) ──
+    //
+    // A headless bridge (PermissionBridge::headless, interactive=false)
+    // resolves calls against the manager's rules like an interactive one,
+    // but an uncovered Ask must fail closed immediately instead of parking
+    // on the gate. Regression tests for the team sub-agent denial where
+    // every mutating tool died with "interactive permission channel not
+    // available in direct execution mode" even though config carried a
+    // matching allow rule.
+
+    #[tokio::test]
+    async fn headless_allow_rule_runs_mutating_tool_without_prompt() {
+        // The issue scenario: config has an allow rule for the tool (user's
+        // always_allow_rules), the sub-agent bridge inherits it, so the
+        // mutating call must execute with no prompt and no denial.
+        let tool = MockTool::new("Bash");
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let request = make_request("req-headless-1", "Bash");
+
+        let manager = manager_ctx_with_timeout(300);
+        manager.add_allow_always_rule("user", "Bash", None);
+        let (channels, mut event_rx) = make_headless_channels(manager);
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        assert!(!result.is_error, "output: {:?}", result.output);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
+        assert!(event_rx.try_recv().is_err(), "no prompt may be emitted");
+    }
+
+    #[tokio::test]
+    async fn headless_uncovered_ask_fails_closed_immediately() {
+        // No rule covers the tool: deny right away with an actionable
+        // message — never park on the gate for ask_timeout_secs (300s here,
+        // so any parking would blow the 1s budget below).
+        let tool = MockTool::new("TodoWriteTool");
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let request = make_request("req-headless-2", "TodoWriteTool");
+
+        let (channels, mut event_rx) = make_headless_channels(manager_ctx_with_timeout(300));
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress),
+        )
+        .await
+        .expect("headless Ask must not park on the gate");
+
+        assert!(result.is_error);
+        let msg = result.output.as_str().unwrap();
+        assert!(msg.contains("non-interactive"), "message: {msg}");
+        assert!(msg.contains("teams.tool_permissions"), "message: {msg}");
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        assert!(event_rx.try_recv().is_err(), "no prompt may be emitted");
+    }
+
+    #[tokio::test]
+    async fn headless_bypass_mode_runs_mutating_tool() {
+        let tool = MockTool::new("FileWrite");
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let request = make_request("req-headless-3", "FileWrite");
+
+        let mut bypass_ctx = make_manager_ctx();
+        bypass_ctx.mode = PermissionMode::BypassPermissions;
+        let (channels, mut event_rx) = make_headless_channels(PermissionManager::new(bypass_ctx));
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        assert!(!result.is_error, "output: {:?}", result.output);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
+        assert!(event_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn headless_bypass_mode_still_honors_deny_rules() {
+        let mut deny_rules = std::collections::HashMap::new();
+        deny_rules.insert(
+            "system".to_string(),
+            vec![PermissionRule {
+                tool_name: "Bash".to_string(),
+                rule_content: None,
+            }],
+        );
+        let mut bypass_ctx = make_manager_ctx();
+        bypass_ctx.mode = PermissionMode::BypassPermissions;
+        bypass_ctx.always_deny_rules = deny_rules;
+
+        let tool = MockTool::new("Bash");
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let request = make_request("req-headless-4", "Bash");
+        let (channels, _event_rx) = make_headless_channels(PermissionManager::new(bypass_ctx));
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        assert!(result.is_error);
+        assert!(result
+            .output
+            .as_str()
+            .unwrap()
+            .contains("denied by permission rules"));
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn headless_read_only_out_of_cwd_denied_without_prompt() {
+        // Out-of-boundary reads are prompt-bound (only a human can extend
+        // the search boundary), so a headless engine is denied immediately.
+        let tool = MockTool::new("GlobTool").with_read_only(true);
+        let ctx = make_context(); // cwd = /tmp
+        let progress = MockProgressSender;
+        let mut request = make_request("req-headless-5", "GlobTool");
+        request.input = json!({"pattern": "*.conf", "path": "/etc"});
+
+        let (channels, mut event_rx) = make_headless_channels(manager_ctx_with_timeout(300));
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        assert!(result.is_error);
+        assert!(result.output.as_str().unwrap().contains("non-interactive"));
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        assert!(event_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn headless_read_only_out_of_cwd_granted_runs_without_prompt() {
+        // A directory granted interactively in the main session (the bridge
+        // shares the daemon's granted-dir lists) keeps working headless.
+        let tool = MockTool::new("GrepTool").with_read_only(true);
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let mut request = make_request("req-headless-6", "GrepTool");
+        request.input = json!({"pattern": "root", "path": "/etc"});
+
+        let (channels, mut event_rx) = make_headless_channels(manager_ctx_with_timeout(300));
+        channels
+            .bridge
+            .granted_dirs
+            .write()
+            .unwrap()
+            .push(PathBuf::from("/etc"));
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        assert!(!result.is_error, "output: {:?}", result.output);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
+        assert!(event_rx.try_recv().is_err());
     }
 }

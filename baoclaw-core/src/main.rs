@@ -324,6 +324,7 @@ fn build_shared_engine(
             gate: shared.permission_gate.clone(),
             granted_dirs: Arc::clone(&shared.granted_dirs),
             granted_write_dirs,
+            interactive: true,
         }),
         sessions_dir: None,
     })
@@ -1323,7 +1324,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         conflict_policy: baoclaw_config.catalog.conflict_policy,
         cron: Some(Arc::clone(&cron_manager)),
         task_manager: None,
+        permission: None,
     };
+
+    // Permission state and the granted-dir lists must exist before the tool
+    // registry: TeamTool clones the headless kit at construction, so the
+    // teams.tool_permissions bridge has to be resolved first. The granted
+    // dirs are seeded later (assemble_shared_state) — the Arcs are shared,
+    // so seeds and live grants reach the tools and the bridge alike.
+    let (permission_gate, permission_manager) =
+        startup::build_permission_state(&baoclaw_config).await;
+    let granted_search_dirs = permissions::GrantedSearchDirs::default();
+    let granted_write_dirs = permissions::GrantedWriteDirs::default();
+    headless_kit.permission = startup::build_team_permission_bridge(
+        &baoclaw_config.teams,
+        &permission_manager,
+        &granted_search_dirs,
+        &granted_write_dirs,
+    )
+    .await;
 
     // MCP eager boot connect. Each handshake RPC is bounded by
     // mcp_startup_timeout_secs, so a hung server cannot stall daemon startup;
@@ -1347,18 +1366,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Build the live tool registry (core tools + MCP buckets + AgentTool +
     // ToolSearchTool tail).
-    let (tool_registry, granted_search_dirs, granted_write_dirs, task_manager) =
-        startup::build_engine_registry(
-            &opts.cwd_str,
-            &opts.sandbox_config,
-            &api_client,
-            &evolution_engine,
-            &headless_kit,
-            &memory_store,
-            &mcp_manager,
-            &baoclaw_config.teams,
-        )
-        .await;
+    let (tool_registry, task_manager) = startup::build_engine_registry(
+        &opts.cwd_str,
+        &opts.sandbox_config,
+        &api_client,
+        &evolution_engine,
+        &headless_kit,
+        &memory_store,
+        &mcp_manager,
+        &baoclaw_config.teams,
+        &granted_search_dirs,
+        &granted_write_dirs,
+    )
+    .await;
     headless_kit.task_manager = Some(Arc::clone(&task_manager));
 
     // Write metadata file for discovery by CLI
@@ -1370,6 +1390,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         baoclaw_config,
         api_client,
         tool_registry,
+        permission_gate,
+        permission_manager,
         granted_search_dirs,
         granted_write_dirs,
         tool_health,
