@@ -59,8 +59,11 @@ pub struct TeamPolicy {
     pub agent_timeout_secs: u64,
 }
 
-fn default_max_turns() -> u32 {
-    10
+/// Default per-agent turn limit, shared by the config baseline and the
+/// executor's no-policy fallback. Cost and wall-clock caps are the real
+/// safety bounds; 10 turns starved recon-heavy agents before any work.
+pub fn default_max_turns() -> u32 {
+    50
 }
 
 fn default_timeout_secs() -> u64 {
@@ -548,7 +551,7 @@ mod tests {
         assert!(policy.max_cost_per_agent.is_some());
         // No token cap by default — turns/cost/timeout bound execution.
         assert!(policy.max_tokens_per_agent.is_none());
-        assert_eq!(policy.max_turns_per_agent, 10);
+        assert_eq!(policy.max_turns_per_agent, 50);
         assert_eq!(policy.agent_timeout_secs, 900);
     }
 

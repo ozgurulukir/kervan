@@ -937,6 +937,12 @@ pub(super) async fn assemble_shared_state(
     (shared, should_exit)
 }
 
+/// Cron jobs are unattended, so tighter than interactive — but a real
+/// scheduled task (triage, merge, report) needs room to read, run tools,
+/// and write its result.
+const CRON_MAX_TURNS: u32 = 30;
+const CRON_MAX_BUDGET_USD: f64 = 1.0;
+
 /// Start cron scheduler — runs periodic jobs in background.
 /// Each job gets a fresh QueryEngine to execute its prompt,
 /// and results are broadcast to all connected clients.
@@ -979,8 +985,8 @@ pub(super) async fn start_cron_scheduler(shared: &SharedState) {
                     model,
                     tool_health: Some(Arc::clone(&headless_kit.tool_health)),
                     thinking_config,
-                    max_turns: Some(10),
-                    max_budget_usd: Some(0.5),
+                    max_turns: Some(CRON_MAX_TURNS),
+                    max_budget_usd: Some(CRON_MAX_BUDGET_USD),
                     verbose: false,
                     custom_system_prompt: None,
                     append_system_prompt: append_prompt,
