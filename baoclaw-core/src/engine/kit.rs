@@ -7,9 +7,13 @@
 //! threaded into cron jobs, background tasks, team agents and sub-agents so
 //! they run with the same capabilities instead of bare engines.
 //!
-//! The interactive permission bridge is deliberately NOT part of the kit:
-//! headless engines must never hang on a prompt. Mutating tools on those
-//! paths fail closed instead.
+//! The INTERACTIVE permission bridge is deliberately NOT part of the kit:
+//! headless engines must never hang on a prompt. A HEADLESS bridge (see
+//! [`PermissionBridge::headless`]) may be present via
+//! [`HeadlessEngineKit::permission`] when the operator opts in through
+//! `teams.tool_permissions` — it resolves tool rules against the daemon's
+//! permission state, and an uncovered Ask still fails closed immediately
+//! instead of prompting.
 
 use std::sync::Arc;
 
@@ -68,6 +72,12 @@ pub struct HeadlessEngineKit {
     pub cron: Option<Arc<crate::engine::cron::CronManager>>,
     /// Optional background task manager for querying and launching asynchronous jobs.
     pub task_manager: Option<Arc<crate::engine::task_manager::TaskManager>>,
+    /// Non-interactive permission bridge for team sub-agents, resolved from
+    /// the `teams.tool_permissions` knob at daemon startup. `None` (the
+    /// default `read_only` policy) = sub-agents fail closed at their tools'
+    /// own checks. NEVER the daemon's interactive bridge — headless engines
+    /// must not prompt or park on the gate.
+    pub permission: Option<crate::permissions::PermissionBridge>,
 }
 
 impl HeadlessEngineKit {
@@ -94,6 +104,7 @@ impl HeadlessEngineKit {
             conflict_policy: crate::engine::catalog::ConflictPolicy::default(),
             cron: None,
             task_manager: None,
+            permission: None,
         }
     }
 }

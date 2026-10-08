@@ -170,7 +170,8 @@ proptest! {
                 gate: permission_gate,
                 granted_dirs: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
                 granted_write_dirs: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
-            };
+                    interactive: true,
+    };
             let permission_channels = PermissionChannels::new(bridge, event_tx);
 
             let result = execute_tool_with_permission(

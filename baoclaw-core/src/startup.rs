@@ -388,23 +388,14 @@ pub(super) async fn build_engine_registry(
     memory_store: &Arc<engine::memory::MemoryStore>,
     mcp_manager: &Arc<baoclaw_core::mcp::ConnectionManager>,
     teams_config: &crate::config::TeamsConfig,
-) -> (
-    tools::registry::ToolRegistryHandle,
-    permissions::GrantedSearchDirs,
-    permissions::GrantedWriteDirs,
-    Arc<TaskManager>,
-) {
-    // Shared allow-list of extra directories Glob/Grep may search (config
-    // seed + interactive "Always allow" grants). Seeded after the permission
-    // context loads; the Arc is shared with the executor via SharedState so
-    // grants apply without a restart.
-    let granted_search_dirs = permissions::GrantedSearchDirs::default();
-
-    // Write twin: shared allow-list of extra directories FileWrite/FileEdit
-    // may write. Kept DISTINCT from the search list so a read grant can
-    // never widen the write boundary; seeded (with ~/.baoclaw parity) after
-    // the permission context loads.
-    let granted_write_dirs = permissions::GrantedWriteDirs::default();
+    granted_search_dirs: &permissions::GrantedSearchDirs,
+    granted_write_dirs: &permissions::GrantedWriteDirs,
+) -> (tools::registry::ToolRegistryHandle, Arc<TaskManager>) {
+    // The granted-dir allow-lists are created by the caller (main) BEFORE
+    // this build: TeamTool clones the headless kit at construction, so the
+    // kit's headless permission bridge must already carry the same Arcs the
+    // tools below receive. Seeding happens after the permission context
+    // loads (assemble_shared_state).
 
     // Build the core tool list (everything except AgentTool itself, which is added after)
     // BashTool is optionally sandboxed based on --sandbox CLI flag
@@ -414,20 +405,20 @@ pub(super) async fn build_engine_registry(
     };
     let mut core_tools: Vec<Arc<dyn tools::Tool>> = vec![
         Arc::new(bash_tool),
-        Arc::new(FileReadTool::new(vec![]).with_granted_dirs(Arc::clone(&granted_search_dirs))),
-        Arc::new(FileWriteTool::new(vec![]).with_granted_dirs(Arc::clone(&granted_write_dirs))),
-        Arc::new(FileEditTool::new(vec![]).with_granted_dirs(Arc::clone(&granted_write_dirs))),
+        Arc::new(FileReadTool::new(vec![]).with_granted_dirs(Arc::clone(granted_search_dirs))),
+        Arc::new(FileWriteTool::new(vec![]).with_granted_dirs(Arc::clone(granted_write_dirs))),
+        Arc::new(FileEditTool::new(vec![]).with_granted_dirs(Arc::clone(granted_write_dirs))),
         Arc::new(tools::builtins::GlobTool::with_granted_dirs(Arc::clone(
-            &granted_search_dirs,
+            granted_search_dirs,
         ))),
         Arc::new(tools::builtins::GrepTool::with_granted_dirs(Arc::clone(
-            &granted_search_dirs,
+            granted_search_dirs,
         ))),
         Arc::new(WebFetchTool::new()),
         Arc::new(WebSearchTool::new()),
         Arc::new(ImageGenTool::new()),
         Arc::new(ImageEditTool::new()),
-        Arc::new(NotebookEditTool::new().with_granted_dirs(Arc::clone(&granted_write_dirs))),
+        Arc::new(NotebookEditTool::new().with_granted_dirs(Arc::clone(granted_write_dirs))),
         Arc::new(TodoWriteTool::new()),
         // Memory tools share the daemon's long-lived store instance so saves
         // and recalls are immediately visible to the prompt fragment, the
@@ -481,12 +472,7 @@ pub(super) async fn build_engine_registry(
     ]);
     eprintln!("Total tools registered: {}", registry.len());
 
-    (
-        registry,
-        granted_search_dirs,
-        granted_write_dirs,
-        task_manager,
-    )
+    (registry, task_manager)
 }
 
 /// Team orchestration and sub-agent delegation decision rubric for the system prompt.
@@ -738,6 +724,72 @@ pub(super) fn bootstrap_home_session_in(
     }
 }
 
+/// Create the daemon permission gate and manager, seeding the manager from
+/// config `extra["permissions"]`. Called BEFORE the tool registry is built:
+/// TeamTool clones the headless kit at construction, so the
+/// `teams.tool_permissions` bridge must already share this manager Arc.
+pub(super) async fn build_permission_state(
+    baoclaw_config: &BaoclawConfig,
+) -> (
+    PermissionGate,
+    Arc<tokio::sync::RwLock<permissions::manager::PermissionManager>>,
+) {
+    let permission_gate = PermissionGate::new();
+    let permission_manager = Arc::new(tokio::sync::RwLock::new(
+        permissions::manager::PermissionManager::default(),
+    ));
+    if let Some(perms_val) = baoclaw_config.extra.get("permissions") {
+        if let Ok(ctx) =
+            serde_json::from_value::<permissions::manager::ToolPermissionContext>(perms_val.clone())
+        {
+            // Startup has no contenders on the manager, so a plain async
+            // write is safe (blocking_write would panic inside the runtime).
+            let mgr = permission_manager.write().await;
+            mgr.update_context(|c| *c = ctx);
+        }
+    }
+    (permission_gate, permission_manager)
+}
+
+/// Resolve `teams.tool_permissions` into the headless permission bridge the
+/// kit carries for team sub-agent engines. `ReadOnly` (the default) yields
+/// `None`: sub-agents fail closed at their tools' own checks, as before.
+/// `Inherit` shares the daemon's live manager, so config allow/deny rules
+/// and mid-session "Always allow" grants apply to sub-agents. `Bypass`
+/// snapshots the context with the mode flipped to BypassPermissions — deny
+/// rules still win, ask rules are skipped, and the snapshot is taken once
+/// at startup.
+pub(super) async fn build_team_permission_bridge(
+    teams_config: &crate::config::TeamsConfig,
+    permission_manager: &Arc<tokio::sync::RwLock<permissions::manager::PermissionManager>>,
+    granted_search_dirs: &permissions::GrantedSearchDirs,
+    granted_write_dirs: &permissions::GrantedWriteDirs,
+) -> Option<permissions::PermissionBridge> {
+    use permissions::manager::PermissionMode;
+
+    match teams_config.tool_permissions {
+        crate::config::TeamToolPermissions::ReadOnly => None,
+        crate::config::TeamToolPermissions::Inherit => {
+            Some(permissions::PermissionBridge::headless(
+                Arc::clone(permission_manager),
+                Arc::clone(granted_search_dirs),
+                Arc::clone(granted_write_dirs),
+            ))
+        }
+        crate::config::TeamToolPermissions::Bypass => {
+            let mut ctx = permission_manager.read().await.get_context();
+            ctx.mode = PermissionMode::BypassPermissions;
+            Some(permissions::PermissionBridge::headless(
+                Arc::new(tokio::sync::RwLock::new(
+                    permissions::manager::PermissionManager::new(ctx),
+                )),
+                Arc::clone(granted_search_dirs),
+                Arc::clone(granted_write_dirs),
+            ))
+        }
+    }
+}
+
 /// Assemble the daemon [`SharedState`]: state manager, permission
 /// gate/manager, task manager, team executor, memory archive/cleanup, and all
 /// shared engine resources.
@@ -746,6 +798,8 @@ pub(super) async fn assemble_shared_state(
     baoclaw_config: BaoclawConfig,
     api_client: Arc<UnifiedClient>,
     tool_registry: tools::registry::ToolRegistryHandle,
+    permission_gate: PermissionGate,
+    permission_manager: Arc<tokio::sync::RwLock<permissions::manager::PermissionManager>>,
     granted_search_dirs: permissions::GrantedSearchDirs,
     granted_write_dirs: permissions::GrantedWriteDirs,
     tool_health: engine::tool_health::ToolHealthHandle,
@@ -790,23 +844,10 @@ pub(super) async fn assemble_shared_state(
 
     let should_exit = Arc::new(AtomicBool::new(false));
 
-    // Create PermissionGate and PermissionManager for interactive permission flow
-    let permission_gate = PermissionGate::new();
-    let permission_manager = Arc::new(tokio::sync::RwLock::new(
-        permissions::manager::PermissionManager::default(),
-    ));
-    if let Some(perms_val) = baoclaw_config.extra.get("permissions") {
-        if let Ok(ctx) =
-            serde_json::from_value::<permissions::manager::ToolPermissionContext>(perms_val.clone())
-        {
-            // main() runs inside the tokio runtime — blocking_write() here
-            // panics ("Cannot block the current thread from within a
-            // runtime"). Startup has no contenders, so a plain async write
-            // is safe.
-            let mgr = permission_manager.write().await;
-            mgr.update_context(|c| *c = ctx);
-        }
-    }
+    // PermissionGate/Manager are created by the caller (build_permission_state)
+    // BEFORE the tool registry: TeamTool clones the headless kit at
+    // construction, so teams.tool_permissions resolution must happen first.
+
     // Seed the search-dir allow-list: config (`permissions.additional_search_dirs`)
     // plus the default ~/.baoclaw parity the file tools already get. Grown
     // live by interactive "Always allow" grants in the executor.
@@ -1341,5 +1382,140 @@ mod resolve_session_tests {
         let proj_prompt = resolve_append_prompt_in(dir.path(), Some(base), "proj-123").unwrap();
         assert_eq!(proj_prompt, base);
         assert!(!proj_prompt.contains("Jarvis"));
+    }
+}
+
+#[cfg(test)]
+mod team_permission_tests {
+    use super::*;
+
+    use crate::config::TeamToolPermissions;
+    use crate::permissions::manager::{PermissionMode, PermissionResult};
+
+    fn teams_with(policy: TeamToolPermissions) -> crate::config::TeamsConfig {
+        crate::config::TeamsConfig {
+            tool_permissions: policy,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_yields_no_bridge() {
+        let (_gate, manager) = build_permission_state(&BaoclawConfig::default()).await;
+        let bridge = build_team_permission_bridge(
+            &teams_with(TeamToolPermissions::ReadOnly),
+            &manager,
+            &permissions::GrantedSearchDirs::default(),
+            &permissions::GrantedWriteDirs::default(),
+        )
+        .await;
+        assert!(
+            bridge.is_none(),
+            "read_only must keep the fail-closed default"
+        );
+    }
+
+    #[tokio::test]
+    async fn inherit_shares_the_live_manager_and_is_not_interactive() {
+        let (_gate, manager) = build_permission_state(&BaoclawConfig::default()).await;
+        let bridge = build_team_permission_bridge(
+            &teams_with(TeamToolPermissions::Inherit),
+            &manager,
+            &permissions::GrantedSearchDirs::default(),
+            &permissions::GrantedWriteDirs::default(),
+        )
+        .await
+        .expect("inherit must resolve a bridge");
+
+        assert!(!bridge.interactive);
+        // Same manager: a rule added to the daemon's manager (e.g. an
+        // interactive AllowAlways grant) reaches sub-agents without a
+        // restart.
+        assert!(Arc::ptr_eq(&bridge.manager, &manager));
+        manager
+            .write()
+            .await
+            .add_allow_always_rule("user", "Bash", None);
+        assert_eq!(
+            bridge.manager.read().await.check_permission("Bash", None),
+            PermissionResult::Allow
+        );
+    }
+
+    #[tokio::test]
+    async fn bypass_snapshots_context_and_never_touches_the_main_mode() {
+        let mut cfg = BaoclawConfig::default();
+        cfg.extra.insert(
+            "permissions".to_string(),
+            serde_json::json!({
+                "always_deny_rules": {
+                    "system": [{"tool_name": "Bash", "rule_content": null}]
+                }
+            }),
+        );
+        let (_gate, manager) = build_permission_state(&cfg).await;
+        let bridge = build_team_permission_bridge(
+            &teams_with(TeamToolPermissions::Bypass),
+            &manager,
+            &permissions::GrantedSearchDirs::default(),
+            &permissions::GrantedWriteDirs::default(),
+        )
+        .await
+        .expect("bypass must resolve a bridge");
+
+        assert!(!bridge.interactive);
+        // NOT the shared manager: flipping the mode must not leak into the
+        // interactive main session.
+        assert!(!Arc::ptr_eq(&bridge.manager, &manager));
+
+        // Deny rules survive the snapshot; everything else is allowed.
+        assert!(matches!(
+            bridge.manager.read().await.check_permission("Bash", None),
+            PermissionResult::Deny { .. }
+        ));
+        assert_eq!(
+            bridge
+                .manager
+                .read()
+                .await
+                .check_permission("FileWrite", None),
+            PermissionResult::Allow
+        );
+
+        // The daemon's own manager keeps Default mode with the deny rule.
+        let main_ctx = manager.read().await.get_context();
+        assert_eq!(main_ctx.mode, PermissionMode::Default);
+        assert!(matches!(
+            manager.read().await.check_permission("Bash", None),
+            PermissionResult::Deny { .. }
+        ));
+        assert!(matches!(
+            manager.read().await.check_permission("FileWrite", None),
+            PermissionResult::Ask { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn permission_state_seeds_rules_from_config_extra() {
+        let mut cfg = BaoclawConfig::default();
+        cfg.extra.insert(
+            "permissions".to_string(),
+            serde_json::json!({
+                "always_allow_rules": {
+                    "user": [{"tool_name": "Bash", "rule_content": "git *"}]
+                },
+                "ask_timeout_secs": 42
+            }),
+        );
+        let (_gate, manager) = build_permission_state(&cfg).await;
+        let ctx = manager.read().await.get_context();
+        assert_eq!(ctx.ask_timeout_secs, 42);
+        assert_eq!(
+            manager
+                .read()
+                .await
+                .check_permission("Bash", Some("git push")),
+            PermissionResult::Allow
+        );
     }
 }

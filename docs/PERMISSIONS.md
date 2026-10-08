@@ -310,6 +310,17 @@ This is the core tool execution function, integrating PermissionManager + Permis
 | `execute_tool()`                 | Simple path (direct/batch execution)      | Checks the Tool trait's `check_permissions`; non-read-only tools hit `Ask` and are blocked Fail-Closed by default (read-only tools are allowed after a warning) |
 | `execute_tool_with_permission()` | Full path (with PermissionManager + Gate) | PermissionManager → Gate interactive confirmation (auto Fail-Closed deny after ask_timeout_secs timeout, default 300 seconds)                                   |
 
+The full path serves BOTH kinds of engines. Every `PermissionBridge`
+carries an `interactive` flag: the daemon's main session builds an
+interactive bridge (`interactive: true`), while headless engines that opt
+into rule inheritance (team sub-agents via `teams.tool_permissions`, see
+[Configuration](#9-configuration)) carry a headless bridge
+(`PermissionBridge::headless`, `interactive: false`). On a headless
+bridge the manager's rules still resolve Allow/Deny, but an uncovered Ask
+fails closed **immediately** — no `PermissionRequest` event, no parking on
+the gate for `ask_timeout_secs`. Pre-approved paths (allow rules, granted
+search/write directories) run exactly as interactively.
+
 ---
 
 ## 6. RuleBasedPermissionGate — Engine-Level Rule Cache
@@ -524,6 +535,39 @@ field on the `permission_request` event; every gateway renders it, e.g.
 `mode` is case-sensitive and must be exactly one of `Default`, `Plan`,
 `BypassPermissions`, `Auto`. Any other value causes the whole `permissions`
 block to be silently ignored at daemon startup.
+
+### Team sub-agents (`teams.tool_permissions`)
+
+Team sub-agents (bao-team workers) run headless: nothing can answer a
+prompt for them. Under the default `read_only` policy they do not consult
+the permission state at all, so every mutating tool is denied even when an
+allow rule covers it. Setting the knob changes how sub-agent tool calls
+resolve:
+
+- `"read_only"` (default) — fail-closed as before; read-only tools work.
+- `"inherit"` — sub-agents share the daemon's **live** permission state:
+  `always_allow_rules` / `always_deny_rules` and the granted search/write
+  directories (including mid-session "Always allow" grants). Uncovered
+  calls are denied immediately with a hint pointing at this knob — never a
+  300-second stall.
+- `"bypass"` — everything not matched by a deny rule is allowed;
+  `always_ask` rules are skipped. The snapshot is taken at daemon startup
+  and never flips the interactive session's own mode. The out-of-cwd
+  write boundary (`additional_write_dirs`) still applies at the tools'
+  validators.
+
+```json
+{
+  "teams": {
+    "tool_permissions": "inherit"
+  }
+}
+```
+
+The knob lives in the `teams` config section (not `extra["permissions"]`)
+and is read at daemon startup only. Evolution review nudges remain
+interactive-only: a headless bridge resolves tool rules but never consumes
+the user's pending review.
 
 ### Runtime modification
 

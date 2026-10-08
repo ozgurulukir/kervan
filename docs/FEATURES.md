@@ -55,6 +55,7 @@ A closed learning loop:
 
 - **`/projects` & `/project` command** — Workspace Fleet Manager: list registered projects with active background team badges (`🟢 Idle`, `⏳ Active Team`), switch (`focus <id|index>`), inspect (`status <id|index>`), and register (`new <path> [desc]`)
 - **Central Home Base Dispatch** — dispatch autonomous teams directly into any registered project repository via `TeamTool(project="...")` from Home HQ without leaving context
+- **Team tool permissions** — `teams.tool_permissions` (`read_only` default, `inherit`, `bypass`) controls whether team sub-agents may run mutating tools under the operator's allow rules; uncovered calls always fail closed (no prompt channel headless)
 - **Multi-Project Concurrency & Isolation** — concurrent teams run with independent working directories, git boundaries, and project-local memories (`.baoclaw/memory.jsonl`)
 - **Auto-scaffold** — `.baoclaw/` directory with config files created automatically
 - **Session per project** — each directory maps to its own persistent session file
