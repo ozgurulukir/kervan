@@ -162,6 +162,49 @@ impl TaskState {
 mod tests {
     use super::*;
 
+    // --- is_valid_task_id tests ---
+
+    #[test]
+    fn test_is_valid_task_id_valid_prefixes() {
+        let valid_ids = vec![
+            "b12345678", // LocalBash
+            "aabcdefgh", // LocalAgent
+            "a1a2b3c4d",
+            "r00000000", // RemoteAgent
+            "tzzzzzzzz", // InProcessTeammate
+            "w99999999", // LocalWorkflow
+            "d1234abcd", // Dream
+        ];
+        for id in valid_ids {
+            assert!(is_valid_task_id(id), "Expected valid task ID: {}", id);
+        }
+    }
+
+    #[test]
+    fn test_is_valid_task_id_invalid_length() {
+        assert!(!is_valid_task_id(""));
+        assert!(!is_valid_task_id("b1234567"));  // 8 chars
+        assert!(!is_valid_task_id("b123456789")); // 10 chars
+    }
+
+    #[test]
+    fn test_is_valid_task_id_invalid_prefix() {
+        assert!(!is_valid_task_id("x12345678")); // 'x' is not a valid prefix
+        assert!(!is_valid_task_id("B12345678")); // Uppercase 'B'
+        assert!(!is_valid_task_id("112345678")); // Digit prefix
+        assert!(!is_valid_task_id("_12345678")); // Symbol prefix
+    }
+
+    #[test]
+    fn test_is_valid_task_id_invalid_suffix_characters() {
+        assert!(!is_valid_task_id("b1234567A")); // Uppercase letter in suffix
+        assert!(!is_valid_task_id("b1234-678")); // Dash in suffix
+        assert!(!is_valid_task_id("b1234 678")); // Space in suffix
+        assert!(!is_valid_task_id("b1234!678")); // Exclamation mark
+        assert!(!is_valid_task_id("b1234567ñ")); // Non-ASCII char
+    }
+
+
     // --- is_terminal tests ---
 
     #[test]
