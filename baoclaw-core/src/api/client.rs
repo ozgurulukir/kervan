@@ -672,12 +672,14 @@ mod tests {
 
         let err = ApiError::ServerError { status: 503 };
         assert!(err.is_retryable());
+        assert!(is_retryable(&err));
     }
 
     #[test]
     fn test_not_retryable_auth_error() {
         let err = ApiError::AuthError;
         assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
     }
 
     #[test]
@@ -686,18 +688,31 @@ mod tests {
             message: "invalid model".to_string(),
         };
         assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
     }
 
     #[test]
     fn test_not_retryable_parse_error() {
         let err = ApiError::ParseError("bad json".to_string());
         assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
     }
 
     #[test]
     fn test_not_retryable_network_error() {
         let err = ApiError::NetworkError("connection refused".to_string());
         assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
+    }
+
+    #[test]
+    fn test_not_retryable_http_error() {
+        let err = ApiError::HttpError {
+            status: 404,
+            message: "Not found".to_string(),
+        };
+        assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
     }
 
     #[test]
