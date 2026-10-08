@@ -6,7 +6,7 @@
 import * as readline from "readline";
 import * as path from "path";
 import * as crypto from "crypto";
-import { spawn, ChildProcess } from "child_process";
+import { spawn, execFileSync, ChildProcess } from "child_process";
 import { renderMarkdown } from "./markdownRenderer.js";
 import { IpcClient } from "./client.js";
 import { attachControlChannel, type ControlChannel } from "./controlChannel.js";
@@ -4185,7 +4185,7 @@ async function main() {
 
       // Check if whisper-cli is available
       try {
-        require("child_process").execSync(`which ${whisperBin}`, {
+        execFileSync("which", [whisperBin], {
           stdio: "ignore",
         });
       } catch {
@@ -4292,12 +4292,24 @@ async function main() {
       // Transcribe with whisper-cli
       startSpinner("Transcribing...");
       try {
-        const result = require("child_process")
-          .execSync(
-            `${whisperBin} -m "${whisperModel}" -f "${tmpWav}" -l auto --no-timestamps -otxt 2>/dev/null`,
-            { encoding: "utf-8", timeout: 30000 },
-          )
-          .trim();
+        const result = execFileSync(
+          whisperBin,
+          [
+            "-m",
+            whisperModel,
+            "-f",
+            tmpWav,
+            "-l",
+            "auto",
+            "--no-timestamps",
+            "-otxt",
+          ],
+          {
+            encoding: "utf-8",
+            timeout: 30000,
+            stdio: ["ignore", "pipe", "ignore"],
+          },
+        ).trim();
 
         stopSpinner();
 
