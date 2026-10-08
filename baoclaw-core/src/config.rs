@@ -232,6 +232,14 @@ fn default_teams_turn_limit() -> u32 {
     10
 }
 
+fn default_teams_max_cost_per_agent() -> Option<f64> {
+    Some(1.0)
+}
+
+fn default_teams_agent_timeout_secs() -> u64 {
+    900
+}
+
 /// Git author configuration for worktree operations.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GitAuthorConfig {
@@ -286,6 +294,21 @@ pub struct TeamsConfig {
     pub max_total_budget_usd: f64,
     #[serde(default = "default_teams_turn_limit")]
     pub default_turn_limit: u32,
+    /// Maximum tokens per sub-agent. `None` disables the per-agent token
+    /// cap — turns, cost and the wall-clock timeout still bound execution.
+    /// 50k-token caps kill tool-heavy agents mid-recon before they produce
+    /// any work, so the default is no token cap. A TeamTool `policy` input
+    /// or per-agent `max_tokens` can set a tighter limit per call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens_per_agent: Option<u64>,
+    /// Maximum cost per sub-agent in USD. `None` disables the per-agent
+    /// cost cap.
+    #[serde(default = "default_teams_max_cost_per_agent")]
+    pub max_cost_per_agent: Option<f64>,
+    /// Wall-clock timeout per sub-agent in seconds. Must leave room for
+    /// test suites and builds, not just single tool calls.
+    #[serde(default = "default_teams_agent_timeout_secs")]
+    pub agent_timeout_secs: u64,
     #[serde(default)]
     pub step_by_step_default: bool,
     #[serde(default)]
@@ -307,6 +330,9 @@ impl Default for TeamsConfig {
             max_subagents_per_team: default_teams_max_subagents(),
             max_total_budget_usd: default_teams_max_budget(),
             default_turn_limit: default_teams_turn_limit(),
+            max_tokens_per_agent: None,
+            max_cost_per_agent: default_teams_max_cost_per_agent(),
+            agent_timeout_secs: default_teams_agent_timeout_secs(),
             step_by_step_default: false,
             isolate_worktrees: false,
             git_author: None,

@@ -38,6 +38,11 @@ use crate::engine::team::types::{
 use crate::tools::trait_def::Tool;
 use serde::{Deserialize, Serialize};
 
+/// Error code the query loop raises when a resource budget (cost/tokens)
+/// is exhausted. Orchestrators use it to re-dispatch surgically instead of
+/// treating the death as a generic failure.
+pub const BUDGET_EXCEEDED_CODE: &str = "budget_exceeded";
+
 /// Error type for team execution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeamError {
@@ -45,6 +50,15 @@ pub struct TeamError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// Token spend recorded up to the failure. The terminal Result event
+    /// never arrives once `EngineEvent::Error` fires, so this partial
+    /// record is all that survives for budget/timeout deaths — without it
+    /// the team total under-reports the spend that produced zero work.
+    #[serde(default)]
+    pub tokens_used: u64,
+    /// Cost spend recorded up to the failure (see `tokens_used`).
+    #[serde(default)]
+    pub cost_usd: f64,
 }
 
 impl std::fmt::Display for TeamError {
@@ -66,6 +80,8 @@ impl TeamError {
             code: code.into(),
             message: message.into(),
             agent_id: None,
+            tokens_used: 0,
+            cost_usd: 0.0,
         }
     }
 
@@ -79,7 +95,30 @@ impl TeamError {
             code: code.into(),
             message: message.into(),
             agent_id: Some(agent_id.into()),
+            tokens_used: 0,
+            cost_usd: 0.0,
         }
+    }
+
+    /// Attach the partial spend recorded up to the failure (the terminal
+    /// Result never arrives once `EngineEvent::Error` fires).
+    pub fn with_spend(mut self, tokens_used: u64, cost_usd: f64) -> Self {
+        self.tokens_used = tokens_used;
+        self.cost_usd = cost_usd;
+        self
+    }
+}
+
+/// Record `budget_exhausted: true` in the agent's metadata when it died at
+/// its resource budget. The metadata flows into the team result and the
+/// TeamTool output so orchestrators can re-dispatch with a narrower scope.
+fn mark_budget_exhausted(agent: &mut SubAgent, error: &TeamError) {
+    if error.code == BUDGET_EXCEEDED_CODE {
+        agent
+            .metadata
+            .insert("budget_exhausted".to_string(), "true".to_string());
+        agent.tokens_used = agent.tokens_used.max(error.tokens_used);
+        agent.cost_usd = agent.cost_usd.max(error.cost_usd);
     }
 }
 
@@ -374,6 +413,8 @@ impl TeamExecutor {
                     team.status
                 ),
                 agent_id: None,
+                tokens_used: 0,
+                cost_usd: 0.0,
             });
         }
 
@@ -398,6 +439,8 @@ impl TeamExecutor {
                     team.status
                 ),
                 agent_id: None,
+                tokens_used: 0,
+                cost_usd: 0.0,
             });
         }
 
@@ -677,6 +720,7 @@ impl TeamExecutor {
             let agent_policy = Self::build_agent_policy(&team_policy, team.get_agent(&agent_id));
             let kit = self.kit.clone();
             let team_task_clone = team_task.clone();
+            let event_tx_clone = self.event_tx.clone();
 
             join_set.spawn(async move {
                 let result = Self::execute_single_agent(
@@ -692,6 +736,7 @@ impl TeamExecutor {
                     role,
                     team_task_clone,
                     Some(sid),
+                    event_tx_clone,
                 )
                 .await;
 
@@ -763,9 +808,10 @@ impl TeamExecutor {
                                     &self.kit.memory_store,
                                 )
                                 .await;
+                                mark_budget_exhausted(agent, &e);
                                 agent.fail(err_text);
                                 any_failed = true;
-                                (false, 0, 0)
+                                (false, e.tokens_used, 0)
                             }
                         }
                     } else {
@@ -1026,6 +1072,7 @@ impl TeamExecutor {
                 role,
                 team_task,
                 Some(session_id),
+                self.event_tx.clone(),
             )
             .await;
 
@@ -1078,10 +1125,11 @@ impl TeamExecutor {
                         &self.kit.memory_store,
                     )
                     .await;
+                    mark_budget_exhausted(agent, &e);
                     agent.fail(err_text);
                     any_failed = true;
                     previous_result = None;
-                    (false, 0, 0)
+                    (false, e.tokens_used, 0)
                 }
             };
 
@@ -1411,6 +1459,7 @@ impl TeamExecutor {
                 let agent_id_for_result = agent_id.clone();
                 let kit = self.kit.clone();
                 let agent_abort_rx = abort_rx.clone();
+                let event_tx_clone = self.event_tx.clone();
 
                 join_set.spawn(async move {
                     let result = Self::execute_single_agent(
@@ -1426,6 +1475,7 @@ impl TeamExecutor {
                         role,
                         team_task,
                         Some(session_id),
+                        event_tx_clone,
                     )
                     .await;
 
@@ -1572,6 +1622,7 @@ impl TeamExecutor {
                                             &self.kit.memory_store,
                                         )
                                         .await;
+                                        mark_budget_exhausted(agent, &e);
                                         agent.fail(err_text);
                                     }
 
@@ -1580,7 +1631,7 @@ impl TeamExecutor {
                                             team_id: team.id.clone(),
                                             agent_id: agent_id.clone(),
                                             success: false,
-                                            tokens: 0,
+                                            tokens: e.tokens_used,
                                             duration_ms: 0,
                                         });
                                     }
@@ -2438,6 +2489,7 @@ impl TeamExecutor {
         role: Option<String>,
         team_task: Option<String>,
         session_id: Option<String>,
+        event_tx: Option<broadcast::Sender<TeamEvent>>,
     ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
         use crate::engine::team::policy::{AgentResult, AgentUsage};
 
@@ -2483,6 +2535,13 @@ impl TeamExecutor {
         );
 
         let resolved_session_id = session_id.unwrap_or_else(|| format!("team-{}", agent_id));
+        // team-{team_id}-{agent_id} (or team-{agent_id} for the legacy
+        // fallback) — the team_id prefix is needed to route budget
+        // telemetry into the team event stream.
+        let team_id_for_events = resolved_session_id
+            .strip_prefix("team-")
+            .and_then(|s| s.split_once('-'))
+            .map(|(tid, _)| tid.to_string());
 
         let config = QueryEngineConfig {
             tool_registry: None,
@@ -2529,14 +2588,19 @@ impl TeamExecutor {
         let mut total_input_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
         let mut total_cost: f64 = 0.0;
-        let turns: u32 = 0;
+        // Per-turn usage from TurnEnd events. The terminal Result never
+        // arrives once EngineEvent::Error (budget_exceeded) fires, so this
+        // is the only spend record on the error path.
+        let mut turn_input_tokens: u64 = 0;
+        let mut turn_output_tokens: u64 = 0;
+        let mut turn_count: u32 = 0;
         let _tools_used: Vec<String> = Vec::new();
         let _files_read: Vec<String> = Vec::new();
         let _files_written: Vec<String> = Vec::new();
         let _commands_executed: Vec<String> = Vec::new();
 
         // Policy wall-clock timeout wraps the whole event pump so agents
-        // inherit `agent_timeout_secs` from the team policy (default 300s).
+        // inherit `agent_timeout_secs` from the team policy.
         let pump = async {
             loop {
                 tokio::select! {
@@ -2551,6 +2615,8 @@ impl TeamExecutor {
                             code: "aborted".to_string(),
                             message: "Agent execution was aborted".to_string(),
                             agent_id: Some(agent_id.clone()),
+                            tokens_used: turn_input_tokens + turn_output_tokens,
+                            cost_usd: total_cost,
                         });
                     }
 
@@ -2560,14 +2626,40 @@ impl TeamExecutor {
                             Some(EngineEvent::AssistantChunk { content, .. }) => {
                                 final_text.push_str(&content);
                             }
+                            Some(EngineEvent::TurnEnd {
+                                turn_id,
+                                input_tokens,
+                                output_tokens,
+                                ..
+                            }) => {
+                                turn_count = turn_count.max(turn_id);
+                                turn_input_tokens += input_tokens;
+                                turn_output_tokens += output_tokens;
+                            }
+                            // Budget telemetry (50/75/90% crossings) and
+                            // other non-fatal warnings surface in the team
+                            // event stream so the cockpit shows pressure
+                            // before an agent dies.
+                            Some(EngineEvent::SystemWarning { message }) => {
+                                if let Some(ref tx) = event_tx {
+                                    let _ = tx.send(TeamEvent::AgentProgress {
+                                        team_id: team_id_for_events.clone().unwrap_or_default(),
+                                        agent_id: agent_id.clone(),
+                                        status: message,
+                                        current_tool: None,
+                                        turns: turn_count,
+                                    });
+                                }
+                            }
                             Some(EngineEvent::Result(result)) => {
                                 if let Some(text) = result.text {
                                     final_text = text;
                                 }
-                                total_input_tokens += result.usage.input_tokens;
-                                total_output_tokens += result.usage.output_tokens;
-                                total_cost += result.total_cost_usd;
-                                // turns tracking is not available in QueryResult
+                                // The Result usage is the authoritative
+                                // cumulative total for the whole query.
+                                total_input_tokens = result.usage.input_tokens;
+                                total_output_tokens = result.usage.output_tokens;
+                                total_cost = result.total_cost_usd;
                                 break;
                             }
                             Some(EngineEvent::Error(err)) => {
@@ -2575,6 +2667,8 @@ impl TeamExecutor {
                                     code: err.code,
                                     message: err.message,
                                     agent_id: Some(agent_id.clone()),
+                                    tokens_used: turn_input_tokens + turn_output_tokens,
+                                    cost_usd: total_cost,
                                 });
                             }
                             None => break,
@@ -2597,6 +2691,8 @@ impl TeamExecutor {
                         code: "agent_timeout".to_string(),
                         message: format!("Agent exceeded its {}s timeout", secs),
                         agent_id: Some(agent_id.clone()),
+                        tokens_used: turn_input_tokens + turn_output_tokens,
+                        cost_usd: total_cost,
                     })
                 }
             }
@@ -2643,7 +2739,7 @@ impl TeamExecutor {
             .with_usage(usage)
             .with_cost(total_cost)
             .with_duration(duration_ms)
-            .with_turns(turns);
+            .with_turns(turn_count);
 
         Ok(result)
     }
@@ -2747,7 +2843,8 @@ impl TeamExecutor {
         self.teams.write().await.remove(team_id)
     }
 
-    /// Build an agent policy, respecting any per-agent overrides in metadata (`allowed_tools`, `max_turns`).
+    /// Build an agent policy, respecting any per-agent overrides in metadata
+    /// (`allowed_tools`, `max_turns`, `max_tokens`, `timeout_secs`).
     pub fn build_agent_policy(
         team_policy: &crate::engine::team::policy::TeamPolicy,
         agent: Option<&SubAgent>,
@@ -2767,6 +2864,18 @@ impl TeamExecutor {
             if let Some(turns_str) = agent.metadata.get("max_turns") {
                 if let Ok(turns) = turns_str.parse::<u32>() {
                     policy.max_turns = turns;
+                }
+            }
+            if let Some(tokens_str) = agent.metadata.get("max_tokens") {
+                if let Ok(tokens) = tokens_str.parse::<u64>() {
+                    policy.max_tokens = Some(tokens);
+                }
+            }
+            if let Some(secs_str) = agent.metadata.get("timeout_secs") {
+                if let Ok(secs) = secs_str.parse::<u64>() {
+                    if secs > 0 {
+                        policy.timeout_secs = secs;
+                    }
                 }
             }
         }
@@ -3025,6 +3134,8 @@ mod tests {
             code: "test_error".to_string(),
             message: "Something went wrong".to_string(),
             agent_id: Some("agent-1".to_string()),
+            tokens_used: 0,
+            cost_usd: 0.0,
         };
 
         let display = format!("{}", error);
@@ -3290,6 +3401,7 @@ mod tests {
             Some("Researcher".to_string()),
             Some("Overall task".to_string()),
             Some(session_id.clone()),
+            None,
         )
         .await;
 
@@ -3385,6 +3497,53 @@ mod tests {
         assert!(policy.is_tool_allowed("FileReadTool"));
         assert!(policy.is_tool_allowed("GrepTool"));
         assert!(!policy.is_tool_allowed("BashTool"));
+    }
+
+    #[test]
+    fn test_build_agent_policy_per_agent_token_and_timeout_overrides() {
+        let team_policy = crate::engine::team::policy::TeamPolicy::default();
+
+        let mut agent = SubAgent::new("heavy_worker", "Edit files and run tests");
+        agent
+            .metadata
+            .insert("max_tokens".to_string(), "400000".to_string());
+        agent
+            .metadata
+            .insert("timeout_secs".to_string(), "1800".to_string());
+
+        let policy = TeamExecutor::build_agent_policy(&team_policy, Some(&agent));
+        assert_eq!(policy.max_tokens, Some(400_000));
+        assert_eq!(policy.timeout_secs, 1800);
+
+        // Team-level defaults still apply when the agent overrides nothing.
+        let plain = SubAgent::new("plain_worker", "Simple task");
+        let policy = TeamExecutor::build_agent_policy(&team_policy, Some(&plain));
+        assert_eq!(policy.max_tokens, team_policy.max_tokens_per_agent);
+        assert_eq!(policy.timeout_secs, team_policy.agent_timeout_secs);
+    }
+
+    #[test]
+    fn test_mark_budget_exhausted_flags_only_budget_deaths() {
+        let mut agent = SubAgent::new("worker", "Task");
+
+        let budget_death = TeamError::with_agent(
+            crate::engine::team::executor::BUDGET_EXCEEDED_CODE,
+            "worker",
+            "Query reached: stopped after 6 turn(s), 50000 tokens",
+        )
+        .with_spend(80_000, 0.26);
+        mark_budget_exhausted(&mut agent, &budget_death);
+        assert_eq!(
+            agent.metadata.get("budget_exhausted").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(agent.tokens_used, 80_000);
+
+        // Generic failures must not carry the marker.
+        let mut agent = SubAgent::new("worker", "Task");
+        let other = TeamError::with_agent("api_error", "worker", "boom");
+        mark_budget_exhausted(&mut agent, &other);
+        assert!(!agent.metadata.contains_key("budget_exhausted"));
     }
 
     #[test]
