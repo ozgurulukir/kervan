@@ -198,18 +198,58 @@ mod tests {
 
     #[test]
     fn test_is_valid_uuid_v4() {
+        // Valid UUID v4 cases
         assert!(is_valid_uuid_v4("550e8400-e29b-41d4-a716-446655440000"));
         assert!(is_valid_uuid_v4("6ba7b810-9dad-41d4-80b4-00c04fd430c8"));
-        // Invalid: wrong version
+
+        // Valid variant characters: 8, 9, a, b, A, B
+        assert!(is_valid_uuid_v4("f47ac10b-58cc-4372-8567-0e02b2c3d479"));
+        assert!(is_valid_uuid_v4("f47ac10b-58cc-4372-9567-0e02b2c3d479"));
+        assert!(is_valid_uuid_v4("f47ac10b-58cc-4372-a567-0e02b2c3d479"));
+        assert!(is_valid_uuid_v4("f47ac10b-58cc-4372-b567-0e02b2c3d479"));
+        assert!(is_valid_uuid_v4("f47ac10b-58cc-4372-A567-0e02b2c3d479"));
+        assert!(is_valid_uuid_v4("f47ac10b-58cc-4372-B567-0e02b2c3d479"));
+
+        // Uppercase hex digits
+        assert!(is_valid_uuid_v4("550E8400-E29B-41D4-A716-446655440000"));
+
+        // Invalid: wrong version (v1, v2, v3, v5)
+        assert!(!is_valid_uuid_v4("550e8400-e29b-11d4-a716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-21d4-a716-446655440000"));
         assert!(!is_valid_uuid_v4("550e8400-e29b-31d4-a716-446655440000"));
-        // Invalid: wrong variant
+        assert!(!is_valid_uuid_v4("550e8400-e29b-51d4-a716-446655440000"));
+
+        // Invalid: wrong variant (0..7, c..f, C..F)
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-0716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-7716-446655440000"));
         assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-c716-446655440000"));
-        // Invalid: wrong length
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-f716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-C716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-F716-446655440000"));
+
+        // Invalid: segment counts / missing hyphens
+        assert!(!is_valid_uuid_v4("550e8400e29b41d4a716446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-a716-446655440000-1234"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-a716"));
+
+        // Invalid: segment length mismatch
+        assert!(!is_valid_uuid_v4("550e84000-e29b-41d4-a716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b0-41d4-a716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d40-a716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-a7160-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-a716-4466554400000"));
         assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-a716-44665544000"));
-        // Invalid: not hex
+
+        // Invalid: non-hex characters
         assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-a716-44665544000g"));
-        // Empty
+        assert!(!is_valid_uuid_v4("550e840z-e29b-41d4-a716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29x-41d4-a716-446655440000"));
+
+        // Invalid: whitespace / empty
         assert!(!is_valid_uuid_v4(""));
+        assert!(!is_valid_uuid_v4(" 550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-a716-446655440000 "));
+        assert!(!is_valid_uuid_v4("550e8400-e29b-41d4-a716-446655440000\n"));
     }
 
     #[test]
