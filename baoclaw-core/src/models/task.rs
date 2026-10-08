@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn test_is_valid_task_id_invalid_length() {
         assert!(!is_valid_task_id(""));
-        assert!(!is_valid_task_id("b1234567"));  // 8 chars
+        assert!(!is_valid_task_id("b1234567")); // 8 chars
         assert!(!is_valid_task_id("b123456789")); // 10 chars
     }
 
@@ -203,7 +203,6 @@ mod tests {
         assert!(!is_valid_task_id("b1234!678")); // Exclamation mark
         assert!(!is_valid_task_id("b1234567ñ")); // Non-ASCII char
     }
-
 
     // --- is_terminal tests ---
 
@@ -319,7 +318,7 @@ mod tests {
                     assert_eq!(ch, 'b');
                 } else {
                     assert!(
-                        ch.is_ascii_digit() || (ch >= 'a' && ch <= 'z'),
+                        ch.is_ascii_digit() || ch.is_ascii_lowercase(),
                         "Character {} at position {} in ID {} is outside valid range [0-9a-z]",
                         ch,
                         idx,
