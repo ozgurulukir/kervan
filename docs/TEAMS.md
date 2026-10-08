@@ -405,7 +405,43 @@ Each agent within a team can independently declare execution boundaries and arti
 
 - `allowed_tools`: An array of tool names or aliases allowed for this sub-agent (all unlisted tools are blocked).
 - `max_turns`: Cap on the maximum query loop turns allocated to this specific sub-agent.
+- `max_tokens`: Token cap for this sub-agent, overriding the team-level limit (use for cheap recon agents; leave unset for tool-heavy work).
+- `timeout_secs`: Wall-clock timeout in seconds for this sub-agent, overriding the team-level timeout.
 - `output_file`: Relative destination file within the team's working directory (`cwd`) where the sub-agent's deliverable will be saved automatically upon successful completion.
+
+#### Sub-Agent Budgets & Timeouts
+
+Per-agent limits are configurable in `~/.baoclaw/config.json` (read at
+daemon startup) and overridable per TeamTool call:
+
+| Knob                         | Default | Meaning                                                                                                                                                                               |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `teams.max_tokens_per_agent` | unset   | Token cap per sub-agent. Unset by default: a tight cap (e.g. 50k) kills tool-heavy agents mid-recon before they produce any work. Turns, cost, and the timeout still bound execution. |
+| `teams.max_cost_per_agent`   | `1.0`   | Cost cap in USD per sub-agent.                                                                                                                                                        |
+| `teams.agent_timeout_secs`   | `900`   | Wall-clock timeout per sub-agent — sized for test suites and builds, not just single tool calls.                                                                                      |
+
+A TeamTool call can override these per call with the top-level `policy`
+object (keys left out inherit the config; unknown keys fail validation):
+
+```json
+{
+  "task": "Fix the flaky test and run the suite",
+  "mode": "parallel",
+  "agents": [{ "id": "fixer", "prompt": "..." }],
+  "policy": { "max_tokens_per_agent": 250000, "agent_timeout_secs": 1800 },
+  "max_turns": 30
+}
+```
+
+**Budget exhaustion & telemetry.** When an agent reaches a budget, the
+query loop grants one grace turn whose final answer is a structured
+handoff (files touched, exact remaining steps, findings to keep). The
+agent's entry in the team result is then marked `budget_exhausted: true`,
+and the TeamTool output lists those agent ids under
+`budget_exhausted_agents` so orchestrators can re-dispatch surgically
+instead of blind. While an agent runs, `system_warning` events announce
+50% / 75% / 90% crossings of its token and cost budgets; the team cockpit
+surfaces them as agent progress lines.
 
 #### Sub-Agent Tool Permissions (`teams.tool_permissions`)
 

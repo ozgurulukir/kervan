@@ -64,7 +64,7 @@ fn default_max_turns() -> u32 {
 }
 
 fn default_timeout_secs() -> u64 {
-    300 // 5 minutes
+    900 // 15 minutes — room for test suites and builds, not just single tool calls
 }
 
 impl Default for TeamPolicy {
@@ -73,7 +73,12 @@ impl Default for TeamPolicy {
             tool_whitelist: HashSet::new(),
             tool_blacklist: HashSet::new(),
             max_cost_per_agent: Some(1.0),
-            max_tokens_per_agent: Some(50_000),
+            // No token cap by default: a 50k cap kills tool-heavy agents
+            // (system prompt + one source read ≈ 10-20k tokens) mid-recon
+            // before they produce any work. Turns, cost, and the wall-clock
+            // timeout still bound execution; `teams.max_tokens_per_agent`
+            // restores a hard cap where one is wanted.
+            max_tokens_per_agent: None,
             max_turns_per_agent: default_max_turns(),
             agent_timeout_secs: default_timeout_secs(),
         }
@@ -541,8 +546,30 @@ mod tests {
         assert!(policy.tool_whitelist.is_empty());
         assert!(policy.tool_blacklist.is_empty());
         assert!(policy.max_cost_per_agent.is_some());
-        assert!(policy.max_tokens_per_agent.is_some());
+        // No token cap by default — turns/cost/timeout bound execution.
+        assert!(policy.max_tokens_per_agent.is_none());
         assert_eq!(policy.max_turns_per_agent, 10);
+        assert_eq!(policy.agent_timeout_secs, 900);
+    }
+
+    #[test]
+    fn test_team_policy_deserializes_legacy_defaults() {
+        // A policy serialized before the defaults were relaxed (50k tokens,
+        // 300s timeout) must still parse to exactly those values.
+        let legacy = serde_json::json!({
+            "max_cost_per_agent": 1.0,
+            "max_tokens_per_agent": 50_000u64,
+            "max_turns_per_agent": 10,
+            "agent_timeout_secs": 300
+        });
+        let policy: TeamPolicy = serde_json::from_value(legacy).unwrap();
+        assert_eq!(policy.max_tokens_per_agent, Some(50_000));
+        assert_eq!(policy.agent_timeout_secs, 300);
+
+        // A missing token field parses to no cap, not the old 50k.
+        let policy: TeamPolicy = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(policy.max_tokens_per_agent.is_none());
+        assert_eq!(policy.agent_timeout_secs, 900);
     }
 
     #[test]

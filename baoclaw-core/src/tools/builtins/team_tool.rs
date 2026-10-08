@@ -286,6 +286,14 @@ impl Tool for TeamTool {
                                 "type": "integer",
                                 "description": "Maximum tool turns for this sub-agent."
                             },
+                            "max_tokens": {
+                                "type": "integer",
+                                "description": "Optional token cap for this sub-agent, overriding the team-level limit (use for cheap recon agents; leave unset for tool-heavy work)."
+                            },
+                            "timeout_secs": {
+                                "type": "integer",
+                                "description": "Optional wall-clock timeout in seconds for this sub-agent, overriding the team-level timeout."
+                            },
                             "output_file": {
                                 "type": "string",
                                 "description": "Optional relative destination path (e.g. 'docs/history/audit.md') where this sub-agent's deliverable will be saved, versioned, and cataloged."
@@ -305,6 +313,24 @@ impl Tool for TeamTool {
                 "max_turns": {
                     "type": "integer",
                     "description": "Default maximum turns per sub-agent (default 10)."
+                },
+                "policy": {
+                    "type": "object",
+                    "properties": {
+                        "max_tokens_per_agent": {
+                            "type": "integer",
+                            "description": "Token cap per sub-agent. Omit to inherit teams.max_tokens_per_agent (default: no token cap)."
+                        },
+                        "max_cost_per_agent": {
+                            "type": "number",
+                            "description": "Cost cap in USD per sub-agent. Omit to inherit teams.max_cost_per_agent (default $1.00)."
+                        },
+                        "agent_timeout_secs": {
+                            "type": "integer",
+                            "description": "Wall-clock timeout in seconds per sub-agent. Omit to inherit teams.agent_timeout_secs (default 900s)."
+                        }
+                    },
+                    "description": "Optional per-call execution limits for sub-agents, overriding the teams config. Raise budgets for tool-heavy work (edit files, run tests) that dies at tight caps."
                 },
                 "if_stale": {
                     "type": "boolean",
@@ -434,6 +460,51 @@ impl Tool for TeamTool {
             }
         }
 
+        if let Some(policy_val) = input.get("policy") {
+            if !policy_val.is_object() {
+                return ValidationResult::Invalid {
+                    message: "'policy' must be an object with optional keys max_tokens_per_agent, max_cost_per_agent, agent_timeout_secs.".to_string(),
+                    code: Some("invalid_policy".to_string()),
+                };
+            }
+            match serde_json::from_value::<TeamPolicyOverride>(policy_val.clone()) {
+                Ok(ov) => {
+                    if ov.max_tokens_per_agent == Some(0) {
+                        return ValidationResult::Invalid {
+                            message: "'policy.max_tokens_per_agent' must be at least 1 token."
+                                .to_string(),
+                            code: Some("invalid_policy".to_string()),
+                        };
+                    }
+                    if ov
+                        .max_cost_per_agent
+                        .map(|cost| !cost.is_finite() || cost < 0.0)
+                        .unwrap_or(false)
+                    {
+                        return ValidationResult::Invalid {
+                            message:
+                                "'policy.max_cost_per_agent' must be a non-negative finite number."
+                                    .to_string(),
+                            code: Some("invalid_policy".to_string()),
+                        };
+                    }
+                    if ov.agent_timeout_secs.is_some_and(|secs| secs == 0) {
+                        return ValidationResult::Invalid {
+                            message: "'policy.agent_timeout_secs' must be at least 1 second."
+                                .to_string(),
+                            code: Some("invalid_policy".to_string()),
+                        };
+                    }
+                }
+                Err(e) => {
+                    return ValidationResult::Invalid {
+                        message: format!("Invalid 'policy' object: {}", e),
+                        code: Some("invalid_policy".to_string()),
+                    }
+                }
+            }
+        }
+
         ValidationResult::Ok
     }
 
@@ -460,11 +531,6 @@ impl Tool for TeamTool {
             "dag" => TeamMode::Dag,
             _ => TeamMode::Parallel,
         };
-
-        let default_turns = input
-            .get("max_turns")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(self.config.default_turn_limit as u64) as u32;
 
         let model = context.model.clone();
 
@@ -582,6 +648,18 @@ impl Tool for TeamTool {
                     sub_agent
                         .metadata
                         .insert("max_turns".to_string(), turns.to_string());
+                }
+
+                if let Some(tokens) = agent_val.get("max_tokens").and_then(|v| v.as_u64()) {
+                    sub_agent
+                        .metadata
+                        .insert("max_tokens".to_string(), tokens.to_string());
+                }
+
+                if let Some(secs) = agent_val.get("timeout_secs").and_then(|v| v.as_u64()) {
+                    sub_agent
+                        .metadata
+                        .insert("timeout_secs".to_string(), secs.to_string());
                 }
 
                 if let Some(out_file) = agent_val.get("output_file").and_then(|v| v.as_str()) {
@@ -732,10 +810,7 @@ impl Tool for TeamTool {
             self.tools
                 .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
 
-        let policy = crate::engine::team::policy::TeamPolicy {
-            max_turns_per_agent: default_turns,
-            ..Default::default()
-        };
+        let policy = build_team_policy(&self.config, &input);
 
         let mut team_kit = self.kit.clone();
         if let Some(store) = custom_memory_store {
@@ -792,6 +867,17 @@ impl Tool for TeamTool {
                 "\n**{} [{}] ({})**\n",
                 agent_icon, agent.id, agent.name
             ));
+            if agent
+                .metadata
+                .get("budget_exhausted")
+                .map(|v| v == "true")
+                .unwrap_or(false)
+            {
+                output.push_str(
+                    "*💸 Budget exhausted mid-task — the agent spent its limit before finishing; \
+                     re-dispatch the remaining handoff steps with a raised policy.*\n",
+                );
+            }
             if let Some(ref res) = agent.result {
                 output.push_str(&format!("{}\n", res.trim()));
             } else if let Some(ref err) = agent.error {
@@ -822,6 +908,23 @@ impl Tool for TeamTool {
             "status": result.team.status.to_string(),
             "target_cwd": cwd_path.to_string_lossy(),
         });
+        // Structured signal for orchestrators: which agents died at their
+        // resource budget (re-dispatch surgically instead of blind).
+        let budget_exhausted_agents: Vec<&str> = result
+            .team
+            .agents
+            .iter()
+            .filter(|a| {
+                a.metadata
+                    .get("budget_exhausted")
+                    .map(|v| v == "true")
+                    .unwrap_or(false)
+            })
+            .map(|a| a.id.as_str())
+            .collect();
+        if !budget_exhausted_agents.is_empty() {
+            data_obj["budget_exhausted_agents"] = json!(budget_exhausted_agents);
+        }
         if let Some(ref p) = effective_project_label
             .as_ref()
             .or(target_project_name.as_ref())
@@ -834,6 +937,55 @@ impl Tool for TeamTool {
             is_error: !result.success,
         })
     }
+}
+
+/// Per-call policy overrides accepted in the TeamTool `policy` input.
+/// Keys left out keep the value derived from the `teams` config. Unknown
+/// keys are rejected so prompt-generated typos fail validation instead of
+/// silently doing nothing.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TeamPolicyOverride {
+    max_tokens_per_agent: Option<u64>,
+    max_cost_per_agent: Option<f64>,
+    agent_timeout_secs: Option<u64>,
+}
+
+/// Resolve the effective TeamPolicy for one TeamTool call: the `teams`
+/// config provides the baseline (turns, tokens, cost, timeout) and the tool
+/// input's `max_turns` / `policy` object override it per call.
+fn build_team_policy(
+    config: &TeamsConfig,
+    input: &Value,
+) -> crate::engine::team::policy::TeamPolicy {
+    let mut policy = crate::engine::team::policy::TeamPolicy {
+        max_turns_per_agent: input
+            .get("max_turns")
+            .and_then(|v| v.as_u64())
+            .map(|t| t as u32)
+            .unwrap_or(config.default_turn_limit),
+        max_tokens_per_agent: config.max_tokens_per_agent,
+        max_cost_per_agent: config.max_cost_per_agent,
+        agent_timeout_secs: config.agent_timeout_secs,
+        tool_whitelist: Default::default(),
+        tool_blacklist: Default::default(),
+    };
+
+    if let Some(override_val) = input.get("policy").filter(|v| v.is_object()) {
+        if let Ok(ov) = serde_json::from_value::<TeamPolicyOverride>(override_val.clone()) {
+            if let Some(tokens) = ov.max_tokens_per_agent {
+                policy.max_tokens_per_agent = Some(tokens);
+            }
+            if let Some(cost) = ov.max_cost_per_agent {
+                policy.max_cost_per_agent = Some(cost);
+            }
+            if let Some(secs) = ov.agent_timeout_secs.filter(|secs| *secs > 0) {
+                policy.agent_timeout_secs = secs;
+            }
+        }
+    }
+
+    policy
 }
 
 /// Applies a pre-configured team archetype template to an AgentTeam.
@@ -1414,6 +1566,114 @@ mod tests {
             .get("properties")
             .expect("agent properties present");
         assert!(item_props.get("output_file").is_some());
+    }
+
+    #[test]
+    fn test_team_tool_schema_includes_policy_and_per_agent_budget_fields() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+        let properties = tool.input_schema().properties.expect("properties present");
+
+        let policy_prop = properties.get("policy").expect("policy present");
+        let policy_keys = policy_prop.get("properties").expect("policy keys present");
+        assert!(policy_keys.get("max_tokens_per_agent").is_some());
+        assert!(policy_keys.get("max_cost_per_agent").is_some());
+        assert!(policy_keys.get("agent_timeout_secs").is_some());
+
+        let agent_props = properties
+            .get("agents")
+            .and_then(|a| a.get("items"))
+            .and_then(|i| i.get("properties"))
+            .expect("agent item properties present");
+        assert!(agent_props.get("max_tokens").is_some());
+        assert!(agent_props.get("timeout_secs").is_some());
+    }
+
+    #[test]
+    fn test_build_team_policy_config_baseline_and_input_override() {
+        let config = TeamsConfig {
+            default_turn_limit: 20,
+            max_tokens_per_agent: Some(400_000),
+            max_cost_per_agent: Some(2.0),
+            agent_timeout_secs: 1800,
+            ..Default::default()
+        };
+
+        // No input: config baseline wins.
+        let policy = build_team_policy(&config, &json!({}));
+        assert_eq!(policy.max_turns_per_agent, 20);
+        assert_eq!(policy.max_tokens_per_agent, Some(400_000));
+        assert_eq!(policy.max_cost_per_agent, Some(2.0));
+        assert_eq!(policy.agent_timeout_secs, 1800);
+
+        // Input max_turns + policy object override per call; untouched
+        // keys keep the config value.
+        let input = json!({
+            "max_turns": 30,
+            "policy": { "max_tokens_per_agent": 250_000 }
+        });
+        let policy = build_team_policy(&config, &input);
+        assert_eq!(policy.max_turns_per_agent, 30);
+        assert_eq!(policy.max_tokens_per_agent, Some(250_000));
+        assert_eq!(policy.max_cost_per_agent, Some(2.0));
+        assert_eq!(policy.agent_timeout_secs, 1800);
+
+        // Default config: no token cap, $1 cost, 900s timeout.
+        let policy = build_team_policy(&TeamsConfig::default(), &json!({}));
+        assert_eq!(policy.max_tokens_per_agent, None);
+        assert_eq!(policy.max_cost_per_agent, Some(1.0));
+        assert_eq!(policy.agent_timeout_secs, 900);
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_policy_validation() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+        let ctx = make_context();
+
+        // Valid policy passes
+        let res = tool
+            .validate_input(
+                &json!({"task": "X", "policy": {"max_tokens_per_agent": 400_000, "agent_timeout_secs": 1800}}),
+                &ctx,
+            )
+            .await;
+        assert!(matches!(res, ValidationResult::Ok));
+
+        // Non-object policy rejected
+        let res = tool
+            .validate_input(&json!({"task": "X", "policy": 5}), &ctx)
+            .await;
+        assert!(matches!(res, ValidationResult::Invalid { .. }));
+
+        // Zero timeout rejected
+        let res = tool
+            .validate_input(
+                &json!({"task": "X", "policy": {"agent_timeout_secs": 0}}),
+                &ctx,
+            )
+            .await;
+        assert!(matches!(res, ValidationResult::Invalid { .. }));
+
+        // Negative cost rejected
+        let res = tool
+            .validate_input(
+                &json!({"task": "X", "policy": {"max_cost_per_agent": -1.0}}),
+                &ctx,
+            )
+            .await;
+        assert!(matches!(res, ValidationResult::Invalid { .. }));
+
+        // Unknown keys rejected by serde (typo protection)
+        let res = tool
+            .validate_input(
+                &json!({"task": "X", "policy": {"max_tokens_per_agent_typo": 10}}),
+                &ctx,
+            )
+            .await;
+        assert!(matches!(res, ValidationResult::Invalid { .. }));
     }
 
     #[tokio::test]

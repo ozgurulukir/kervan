@@ -34,6 +34,22 @@ const MAX_EMPTY_STREAM_RETRIES: u32 = 2;
 /// history fits inside the keep-recent window).
 const MAX_OVERFLOW_COMPACT_RETRIES: u32 = 2;
 
+/// Resource-budget telemetry thresholds, in percent of the query's token or
+/// cost budget. Each crossing is reported once per query so headless
+/// consumers (teams, cron) see budget pressure before the hard stop.
+const BUDGET_TELEMETRY_LEVELS: [u64; 3] = [50, 75, 90];
+
+/// First telemetry threshold newly crossed by `percent`, or None when no new
+/// threshold fired. `announced` counts the thresholds already reported for
+/// this resource, so each level fires at most once per query.
+fn newly_crossed_budget_level(percent: u64, announced: usize) -> Option<u64> {
+    BUDGET_TELEMETRY_LEVELS
+        .iter()
+        .skip(announced)
+        .find(|&&level| percent >= level)
+        .copied()
+}
+
 /// Append a transcript entry; failures are logged, never fatal
 /// (a broken transcript must not take down the query loop).
 async fn append_transcript(writer: &mut Option<TranscriptWriter>, entry: &TranscriptEntry) {
@@ -86,6 +102,11 @@ pub async fn run_query_loop(
     // (None = not yet hit). Hard stop happens once a full turn has elapsed
     // past the grace point with the budget still exceeded.
     let mut budget_grace_turn: Option<u32> = None;
+
+    // How many budget-telemetry thresholds (50/75/90%) have been announced
+    // for the token and cost budgets — each level fires at most once.
+    let mut token_telemetry_announced: usize = 0;
+    let mut cost_telemetry_announced: usize = 0;
 
     // Consecutive empty-stream retries (see MAX_EMPTY_STREAM_RETRIES).
     let mut empty_stream_retries: u32 = 0;
@@ -241,6 +262,48 @@ pub async fn run_query_loop(
                 .max_budget_usd
                 .is_some_and(|b| cost_tracker.current_query_cost() >= b);
             let token_hit = config.max_tokens_budget.is_some_and(|t| tokens_used >= t);
+
+            // ── Budget telemetry: surface 50/75/90% crossings before the
+            // hard stop so headless consumers see the pressure coming ──
+            if let Some(level) = config.max_tokens_budget.and_then(|b| {
+                newly_crossed_budget_level(
+                    tokens_used.saturating_mul(100) / b.max(1),
+                    token_telemetry_announced,
+                )
+            }) {
+                token_telemetry_announced = BUDGET_TELEMETRY_LEVELS
+                    .iter()
+                    .position(|&l| l == level)
+                    .unwrap_or(0)
+                    + 1;
+                let message = format!(
+                    "Token budget warning: {}% used ({}/{} tokens)",
+                    level,
+                    tokens_used,
+                    config.max_tokens_budget.unwrap_or(0)
+                );
+                eprintln!("⚠ {}", message);
+                let _ = tx.send(EngineEvent::SystemWarning { message }).await;
+            }
+            if let Some(level) = config.max_budget_usd.filter(|b| *b > 0.0).and_then(|b| {
+                let percent = (cost_tracker.current_query_cost() / b * 100.0) as u64;
+                newly_crossed_budget_level(percent, cost_telemetry_announced)
+            }) {
+                cost_telemetry_announced = BUDGET_TELEMETRY_LEVELS
+                    .iter()
+                    .position(|&l| l == level)
+                    .unwrap_or(0)
+                    + 1;
+                let message = format!(
+                    "Cost budget warning: {}% used (${:.4} of ${:.4})",
+                    level,
+                    cost_tracker.current_query_cost(),
+                    config.max_budget_usd.unwrap_or(0.0)
+                );
+                eprintln!("⚠ {}", message);
+                let _ = tx.send(EngineEvent::SystemWarning { message }).await;
+            }
+
             if cost_hit || token_hit {
                 if budget_grace_turn.is_some_and(|grace| turn_count > grace) {
                     let which = if cost_hit && token_hit {
@@ -301,7 +364,7 @@ pub async fn run_query_loop(
                             message: ApiUserMessage {
                                 role: "user".to_string(),
                                 content: Value::String(
-                                    "[System: Resource budget EXHAUSTED (cost/token limit). You MUST produce your final response NOW. Do NOT use any tools.]"
+                                    "[System: Resource budget EXHAUSTED (cost/token limit). You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF for the next agent: (1) every file you created or modified, (2) the exact remaining steps to complete the task, (3) findings the next agent must not lose.]"
                                         .to_string(),
                                 ),
                             },
@@ -375,7 +438,7 @@ pub async fn run_query_loop(
                         message: ApiUserMessage {
                             role: "user".to_string(),
                             content: Value::String(
-                                "[System: Iteration budget EXHAUSTED. You MUST produce your final response NOW. Do NOT use any tools.]".to_string()
+                                "[System: Iteration budget EXHAUSTED. You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF: (1) files you created or modified, (2) the exact remaining steps, (3) findings that must not be lost.]".to_string()
                             ),
                         },
                         is_meta: false,
@@ -1680,5 +1743,22 @@ mod context_hygiene_tests {
             },
             _ => panic!("expected user message"),
         }
+    }
+
+    #[test]
+    fn budget_telemetry_fires_each_level_once_in_order() {
+        // Nothing announced: only the first crossed threshold fires even if
+        // usage jumps straight past 90%.
+        assert_eq!(newly_crossed_budget_level(0, 0), None);
+        assert_eq!(newly_crossed_budget_level(49, 0), None);
+        assert_eq!(newly_crossed_budget_level(50, 0), Some(50));
+        assert_eq!(newly_crossed_budget_level(95, 0), Some(50));
+
+        // After 50% is announced, 75% is next; then 90%; then nothing new.
+        assert_eq!(newly_crossed_budget_level(95, 1), Some(75));
+        assert_eq!(newly_crossed_budget_level(95, 2), Some(90));
+        assert_eq!(newly_crossed_budget_level(95, 3), None);
+        // A level can only fire after the previous one was announced.
+        assert_eq!(newly_crossed_budget_level(95, 2), Some(90));
     }
 }
