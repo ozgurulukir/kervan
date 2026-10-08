@@ -33,8 +33,10 @@ fn default_max_tokens() -> u32 {
 }
 
 /// Default hard ceiling for a single Bash invocation, in milliseconds.
+/// Sized for release builds and full test suites, not just quick commands;
+/// the per-call default stays 120s unless the model asks for more.
 fn default_bash_max_timeout_ms() -> u64 {
-    300_000
+    600_000
 }
 
 /// Default cap on how many concurrency-safe tools run in parallel.
@@ -148,7 +150,7 @@ pub struct BaoclawConfig {
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
     /// Hard ceiling for a single Bash invocation in milliseconds; a tool-call
-    /// `timeout` above it is clamped down (default 300_000).
+    /// `timeout` above it is clamped down (default 600_000).
     #[serde(default = "default_bash_max_timeout_ms")]
     pub bash_max_timeout_ms: u64,
     /// Maximum number of concurrency-safe tools executed in parallel per
@@ -225,11 +227,18 @@ fn default_teams_max_subagents() -> usize {
 }
 
 fn default_teams_max_budget() -> f64 {
-    2.0
+    // Must exceed max_subagents_per_team × max_cost_per_agent (8 × $1) or the
+    // team-total cap — not the per-agent cap — becomes the binding constraint
+    // on a fully-staffed team.
+    10.0
 }
 
 fn default_teams_turn_limit() -> u32 {
-    10
+    // Delegates to the one shared constant (TeamPolicy serde default + the
+    // executor's no-policy fallback) so the config baseline cannot drift
+    // from what an agent actually runs with; the cost cap and wall-clock
+    // timeout stay the real safety bounds.
+    crate::engine::team::policy::default_max_turns()
 }
 
 fn default_teams_max_cost_per_agent() -> Option<f64> {
@@ -672,7 +681,15 @@ mod tests {
         assert_eq!(config.teams, TeamsConfig::default());
         assert!(config.teams.enabled);
         assert_eq!(config.teams.max_subagents_per_team, 8);
-        assert_eq!(config.teams.default_turn_limit, 10);
+        // Agentic-safe defaults: the turn limit must not bind before the
+        // per-agent cost cap or wall-clock timeout; the team-total budget
+        // must cover a fully-staffed team at the per-agent cap.
+        assert_eq!(config.teams.default_turn_limit, 50);
+        assert_eq!(config.teams.max_total_budget_usd, 10.0);
+        assert_eq!(config.teams.max_cost_per_agent, Some(1.0));
+        assert_eq!(config.teams.agent_timeout_secs, 900);
+        assert_eq!(config.teams.max_tokens_per_agent, None);
+        assert_eq!(config.bash_max_timeout_ms, 600_000);
         assert!(config.extra.is_empty());
     }
 

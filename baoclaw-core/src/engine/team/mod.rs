@@ -46,7 +46,7 @@
 //! // Create a team for parallel execution with policy
 //! let policy = TeamPolicy::default()
 //!     .with_max_cost_per_agent(0.5)
-//!     .with_max_turns_per_agent(10);
+//!     .with_max_turns_per_agent(50);
 //!
 //! let mut team = executor.create_team("Analyze codebase".to_string(), TeamConfig {
 //!     mode: TeamMode::Parallel,

@@ -202,7 +202,7 @@ impl Default for TeamConfig {
             budget: None,
             cwd: None,
             model: None,
-            max_turns: Some(10),
+            max_turns: Some(crate::engine::team::policy::default_max_turns()),
             policy: None,
             worktree: None,
         }
@@ -2511,7 +2511,10 @@ impl TeamExecutor {
         let start_time = std::time::Instant::now();
 
         // Get policy constraints or use defaults
-        let max_turns = agent_policy.as_ref().map(|p| p.max_turns).unwrap_or(10);
+        let max_turns = agent_policy
+            .as_ref()
+            .map(|p| p.max_turns)
+            .unwrap_or_else(crate::engine::team::policy::default_max_turns);
         let max_budget = agent_policy.as_ref().and_then(|p| p.max_cost_usd);
         let max_tokens_budget = agent_policy.as_ref().and_then(|p| p.max_tokens);
         let agent_timeout_secs = agent_policy.as_ref().map(|p| p.timeout_secs);
@@ -3167,7 +3170,7 @@ mod tests {
         assert!(config.budget.is_none());
         assert!(config.cwd.is_none());
         assert!(config.model.is_none());
-        assert_eq!(config.max_turns, Some(10));
+        assert_eq!(config.max_turns, Some(50));
     }
 
     #[tokio::test]

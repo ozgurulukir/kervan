@@ -122,7 +122,12 @@ impl TaskManager {
                 api_client,
                 model,
                 thinking_config: ThinkingConfig::Disabled,
-                max_turns: Some(20),
+                // Same per-agent turn budget as team sub-agents: recon +
+                // edit + verify needs dozens of rounds, not a handful. No
+                // dollar cap by default — spend is bounded by the turn
+                // limit alone unless max_budget_usd is configured on the
+                // daemon.
+                max_turns: Some(crate::engine::team::policy::default_max_turns()),
                 max_budget_usd: kit.max_budget_usd,
                 verbose: false,
                 custom_system_prompt: Some(

@@ -419,6 +419,8 @@ daemon startup) and overridable per TeamTool call:
 | `teams.max_tokens_per_agent` | unset   | Token cap per sub-agent. Unset by default: a tight cap (e.g. 50k) kills tool-heavy agents mid-recon before they produce any work. Turns, cost, and the timeout still bound execution. |
 | `teams.max_cost_per_agent`   | `1.0`   | Cost cap in USD per sub-agent.                                                                                                                                                        |
 | `teams.agent_timeout_secs`   | `900`   | Wall-clock timeout per sub-agent — sized for test suites and builds, not just single tool calls.                                                                                      |
+| `teams.default_turn_limit`   | `50`    | Baseline per-agent turn cap (one turn = one model round-trip; recon alone costs ~5). Intentionally loose: the cost cap and timeout are the real safety bounds.                        |
+| `teams.max_total_budget_usd` | `10.0`  | Team-total cost ceiling. Kept above `max_subagents_per_team × max_cost_per_agent` so a fully-staffed team is limited per agent, not by the shared pot.                                |
 
 A TeamTool call can override these per call with the top-level `policy`
 object (keys left out inherit the config; unknown keys fail validation).
