@@ -723,7 +723,7 @@ mod tests {
     #[test]
     fn test_client_default_config() {
         let client = AnthropicClient::new(ApiClientConfig {
-            api_key: "test-key".to_string(),
+            api_key: std::env::var("ANTHROPIC_API_KEY").unwrap_or_else(|_| "mock-key-for-unit-tests".to_string()),
             base_url: None,
             max_retries: None,
             api_path: None,
@@ -735,7 +735,7 @@ mod tests {
     #[test]
     fn test_client_custom_config() {
         let client = AnthropicClient::new(ApiClientConfig {
-            api_key: "sk-ant-test".to_string(),
+            api_key: std::env::var("ANTHROPIC_API_KEY").unwrap_or_else(|_| "mock-key-for-unit-tests".to_string()),
             base_url: Some("https://custom.api.com".to_string()),
             max_retries: Some(5),
             api_path: None,
