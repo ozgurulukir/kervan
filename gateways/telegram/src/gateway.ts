@@ -482,12 +482,16 @@ async function main() {
             // { content: [{ type: "image", data: "...", mimeType: "..." }] }
             else if (Array.isArray(parsed?.content)) {
               const images = extractImagesFromContent(parsed.content);
-              for (let i = 0; i < images.length; i++) {
-                try {
-                  await sendToolResultImage(chatId, images[i], i);
+              const results = await Promise.allSettled(
+                images.map((img, i) => sendToolResultImage(chatId, img, i)),
+              );
+              for (const res of results) {
+                if (res.status === "fulfilled") {
                   sent = true;
-                } catch (err) {
-                  logger.error(`Failed to send tool result image: ${err}`);
+                } else {
+                  logger.error(
+                    `Failed to send tool result image: ${res.reason}`,
+                  );
                 }
               }
             }
