@@ -50,10 +50,8 @@ pub struct TeamError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
-    /// Token spend recorded up to the failure. The terminal Result event
-    /// never arrives once `EngineEvent::Error` fires, so this partial
-    /// record is all that survives for budget/timeout deaths — without it
-    /// the team total under-reports the spend that produced zero work.
+    /// Token spend recorded up to the failure. Without a partial record the
+    /// team total under-reports the spend that produced zero work.
     #[serde(default)]
     pub tokens_used: u64,
     /// Cost spend recorded up to the failure (see `tokens_used`).
@@ -100,8 +98,10 @@ impl TeamError {
         }
     }
 
-    /// Attach the partial spend recorded up to the failure (the terminal
-    /// Result never arrives once `EngineEvent::Error` fires).
+    /// Attach the spend recorded up to the failure. The terminal `Result`
+    /// that follows `EngineEvent::Error` carries the authoritative
+    /// cumulative numbers; per-turn sums are the fallback when no `Result`
+    /// arrives (e.g. the pump was cancelled by the wall-clock timeout).
     pub fn with_spend(mut self, tokens_used: u64, cost_usd: f64) -> Self {
         self.tokens_used = tokens_used;
         self.cost_usd = cost_usd;
@@ -120,6 +120,21 @@ fn mark_budget_exhausted(agent: &mut SubAgent, error: &TeamError) {
         agent.tokens_used = agent.tokens_used.max(error.tokens_used);
         agent.cost_usd = agent.cost_usd.max(error.cost_usd);
     }
+}
+
+/// Assemble the `TeamError` for a stashed `EngineEvent::Error`. The terminal
+/// `Result` that follows the Error carries the authoritative cumulative
+/// spend, so its totals win when they arrived; per-turn sums are the
+/// fallback for error paths where no `Result` follows (cost then stays 0).
+fn finalize_team_error(
+    err: crate::engine::query_engine::EngineError,
+    agent_id: &str,
+    turn_tokens: u64,
+    result_tokens: u64,
+    result_cost: f64,
+) -> TeamError {
+    TeamError::with_agent(err.code, agent_id, err.message)
+        .with_spend(turn_tokens.max(result_tokens), result_cost)
 }
 
 /// Tools strictly excluded from sub-agent toolsets.
@@ -406,16 +421,13 @@ impl TeamExecutor {
         prompt_prefix: &str,
     ) -> Result<(), TeamError> {
         if team.status != TeamStatus::Pending {
-            return Err(TeamError {
-                code: "invalid_state".to_string(),
-                message: format!(
+            return Err(TeamError::new(
+                "invalid_state",
+                format!(
                     "Team is already {} and cannot accept new agents",
                     team.status
                 ),
-                agent_id: None,
-                tokens_used: 0,
-                cost_usd: 0.0,
-            });
+            ));
         }
 
         team.create_parallel_agents(count, prompt_prefix);
@@ -432,16 +444,13 @@ impl TeamExecutor {
     /// Add a sub-agent to a team.
     pub async fn add_agent(&self, team: &mut AgentTeam, agent: SubAgent) -> Result<(), TeamError> {
         if team.status != TeamStatus::Pending {
-            return Err(TeamError {
-                code: "invalid_state".to_string(),
-                message: format!(
+            return Err(TeamError::new(
+                "invalid_state",
+                format!(
                     "Team is already {} and cannot accept new agents",
                     team.status
                 ),
-                agent_id: None,
-                tokens_used: 0,
-                cost_usd: 0.0,
-            });
+            ));
         }
 
         team.add_agent(agent);
@@ -720,6 +729,7 @@ impl TeamExecutor {
             let agent_policy = Self::build_agent_policy(&team_policy, team.get_agent(&agent_id));
             let kit = self.kit.clone();
             let team_task_clone = team_task.clone();
+            let team_id_clone = team.id.clone();
             let event_tx_clone = self.event_tx.clone();
 
             join_set.spawn(async move {
@@ -736,6 +746,7 @@ impl TeamExecutor {
                     role,
                     team_task_clone,
                     Some(sid),
+                    Some(team_id_clone),
                     event_tx_clone,
                 )
                 .await;
@@ -1072,6 +1083,7 @@ impl TeamExecutor {
                 role,
                 team_task,
                 Some(session_id),
+                Some(team.id.clone()),
                 self.event_tx.clone(),
             )
             .await;
@@ -1459,6 +1471,7 @@ impl TeamExecutor {
                 let agent_id_for_result = agent_id.clone();
                 let kit = self.kit.clone();
                 let agent_abort_rx = abort_rx.clone();
+                let team_id_clone = team.id.clone();
                 let event_tx_clone = self.event_tx.clone();
 
                 join_set.spawn(async move {
@@ -1475,6 +1488,7 @@ impl TeamExecutor {
                         role,
                         team_task,
                         Some(session_id),
+                        Some(team_id_clone),
                         event_tx_clone,
                     )
                     .await;
@@ -2489,6 +2503,7 @@ impl TeamExecutor {
         role: Option<String>,
         team_task: Option<String>,
         session_id: Option<String>,
+        team_id: Option<String>,
         event_tx: Option<broadcast::Sender<TeamEvent>>,
     ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
         use crate::engine::team::policy::{AgentResult, AgentUsage};
@@ -2535,13 +2550,11 @@ impl TeamExecutor {
         );
 
         let resolved_session_id = session_id.unwrap_or_else(|| format!("team-{}", agent_id));
-        // team-{team_id}-{agent_id} (or team-{agent_id} for the legacy
-        // fallback) — the team_id prefix is needed to route budget
-        // telemetry into the team event stream.
-        let team_id_for_events = resolved_session_id
-            .strip_prefix("team-")
-            .and_then(|s| s.split_once('-'))
-            .map(|(tid, _)| tid.to_string());
+        // Caller-provided team id (not parsed back out of the session id —
+        // ids contain dashes, so the round-trip is ambiguous). Routes budget
+        // telemetry into the team event stream and parents the agent's
+        // persisted session under the team.
+        let team_id_for_events = team_id.unwrap_or_default();
 
         let config = QueryEngineConfig {
             tool_registry: None,
@@ -2588,12 +2601,14 @@ impl TeamExecutor {
         let mut total_input_tokens: u64 = 0;
         let mut total_output_tokens: u64 = 0;
         let mut total_cost: f64 = 0.0;
-        // Per-turn usage from TurnEnd events. The terminal Result never
-        // arrives once EngineEvent::Error (budget_exceeded) fires, so this
-        // is the only spend record on the error path.
+        // Per-turn usage from TurnEnd events. Fallback spend record for
+        // error paths where the terminal Result never arrives.
         let mut turn_input_tokens: u64 = 0;
         let mut turn_output_tokens: u64 = 0;
         let mut turn_count: u32 = 0;
+        // Stashed on EngineEvent::Error; the terminal Result that follows
+        // it carries the authoritative spend, so the pump keeps draining.
+        let mut pending_error: Option<crate::engine::query_engine::EngineError> = None;
         let _tools_used: Vec<String> = Vec::new();
         let _files_read: Vec<String> = Vec::new();
         let _files_written: Vec<String> = Vec::new();
@@ -2611,13 +2626,12 @@ impl TeamExecutor {
                     // busy-spin the whole agent run.
                     _ = crate::engine::wait_for_abort(abort_rx.clone()) => {
                         engine.abort();
-                        return Err(TeamError {
-                            code: "aborted".to_string(),
-                            message: "Agent execution was aborted".to_string(),
-                            agent_id: Some(agent_id.clone()),
-                            tokens_used: turn_input_tokens + turn_output_tokens,
-                            cost_usd: total_cost,
-                        });
+                        return Err(TeamError::with_agent(
+                            "aborted",
+                            agent_id.clone(),
+                            "Agent execution was aborted",
+                        )
+                        .with_spend(turn_input_tokens + turn_output_tokens, total_cost));
                     }
 
                     // Process events
@@ -2643,7 +2657,7 @@ impl TeamExecutor {
                             Some(EngineEvent::SystemWarning { message }) => {
                                 if let Some(ref tx) = event_tx {
                                     let _ = tx.send(TeamEvent::AgentProgress {
-                                        team_id: team_id_for_events.clone().unwrap_or_default(),
+                                        team_id: team_id_for_events.clone(),
                                         agent_id: agent_id.clone(),
                                         status: message,
                                         current_tool: None,
@@ -2663,19 +2677,25 @@ impl TeamExecutor {
                                 break;
                             }
                             Some(EngineEvent::Error(err)) => {
-                                return Err(TeamError {
-                                    code: err.code,
-                                    message: err.message,
-                                    agent_id: Some(agent_id.clone()),
-                                    tokens_used: turn_input_tokens + turn_output_tokens,
-                                    cost_usd: total_cost,
-                                });
+                                // Not terminal for the pump: the query loop
+                                // sends the authoritative Result right after
+                                // (send_terminal_result), so keep draining.
+                                pending_error = Some(err);
                             }
                             None => break,
                             _ => {}
                         }
                     }
                 }
+            }
+            if let Some(err) = pending_error {
+                return Err(finalize_team_error(
+                    err,
+                    &agent_id,
+                    turn_input_tokens + turn_output_tokens,
+                    total_input_tokens + total_output_tokens,
+                    total_cost,
+                ));
             }
             Ok(())
         };
@@ -2687,13 +2707,12 @@ impl TeamExecutor {
                     // The dropped pump no longer drains events; stop the engine
                     // so the spawned query loop winds down too.
                     engine.abort();
-                    Err(TeamError {
-                        code: "agent_timeout".to_string(),
-                        message: format!("Agent exceeded its {}s timeout", secs),
-                        agent_id: Some(agent_id.clone()),
-                        tokens_used: turn_input_tokens + turn_output_tokens,
-                        cost_usd: total_cost,
-                    })
+                    Err(TeamError::with_agent(
+                        "agent_timeout",
+                        agent_id.clone(),
+                        format!("Agent exceeded its {}s timeout", secs),
+                    )
+                    .with_spend(turn_input_tokens + turn_output_tokens, total_cost))
                 }
             }
         } else {
@@ -2708,10 +2727,11 @@ impl TeamExecutor {
             .clone()
             .unwrap_or_else(crate::engine::session_persistence::default_sessions_dir);
         let now = chrono::Utc::now().to_rfc3339();
-        let parent_id = resolved_session_id
-            .strip_prefix("team-")
-            .and_then(|s| s.split_once('-'))
-            .map(|(tid, _)| tid.to_string());
+        let parent_id = if team_id_for_events.is_empty() {
+            None
+        } else {
+            Some(team_id_for_events.clone())
+        };
         let state = crate::engine::session_persistence::PersistedSession {
             schema_version: crate::engine::session_persistence::CURRENT_SCHEMA_VERSION,
             session_id: resolved_session_id.clone(),
@@ -3130,13 +3150,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_team_error_display() {
-        let error = TeamError {
-            code: "test_error".to_string(),
-            message: "Something went wrong".to_string(),
-            agent_id: Some("agent-1".to_string()),
-            tokens_used: 0,
-            cost_usd: 0.0,
-        };
+        let error = TeamError::with_agent("test_error", "agent-1", "Something went wrong");
 
         let display = format!("{}", error);
         assert!(display.contains("test_error"));
@@ -3401,6 +3415,7 @@ mod tests {
             Some("Researcher".to_string()),
             Some("Overall task".to_string()),
             Some(session_id.clone()),
+            Some("team-test".to_string()),
             None,
         )
         .await;
@@ -3435,7 +3450,8 @@ mod tests {
             loaded.session_type,
             crate::engine::session_persistence::SessionType::TeamAgent
         );
-        assert_eq!(loaded.parent_id, Some("test1".to_string()));
+        // The agent session is parented under the caller-provided team id.
+        assert_eq!(loaded.parent_id, Some("team-test".to_string()));
     }
 
     #[tokio::test]
@@ -3544,6 +3560,33 @@ mod tests {
         let other = TeamError::with_agent("api_error", "worker", "boom");
         mark_budget_exhausted(&mut agent, &other);
         assert!(!agent.metadata.contains_key("budget_exhausted"));
+    }
+
+    #[test]
+    fn test_finalize_team_error_prefers_authoritative_result_spend() {
+        // Budget death: the terminal Result followed the Error, so its
+        // cumulative cost/tokens win over the per-turn sums.
+        let err = crate::engine::query_engine::EngineError {
+            code: crate::engine::team::executor::BUDGET_EXCEEDED_CODE.to_string(),
+            message: "Query cost budget reached: stopped after 6 turn(s)".to_string(),
+            details: None,
+        };
+        let team_error = finalize_team_error(err, "worker", 40_000, 82_000, 0.31);
+        assert_eq!(team_error.code, "budget_exceeded");
+        assert_eq!(team_error.agent_id.as_deref(), Some("worker"));
+        assert_eq!(team_error.tokens_used, 82_000);
+        assert!((team_error.cost_usd - 0.31).abs() < 1e-9);
+
+        // Fatal death with no following Result: per-turn sums are the
+        // fallback and cost stays at its recorded (zero) value.
+        let err = crate::engine::query_engine::EngineError {
+            code: "api_error".to_string(),
+            message: "boom".to_string(),
+            details: None,
+        };
+        let team_error = finalize_team_error(err, "worker", 12_345, 0, 0.0);
+        assert_eq!(team_error.tokens_used, 12_345);
+        assert_eq!(team_error.cost_usd, 0.0);
     }
 
     #[test]

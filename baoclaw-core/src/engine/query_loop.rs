@@ -1758,7 +1758,8 @@ mod context_hygiene_tests {
         assert_eq!(newly_crossed_budget_level(95, 1), Some(75));
         assert_eq!(newly_crossed_budget_level(95, 2), Some(90));
         assert_eq!(newly_crossed_budget_level(95, 3), None);
-        // A level can only fire after the previous one was announced.
-        assert_eq!(newly_crossed_budget_level(95, 2), Some(90));
+        // Once every level is announced, even a saturated percentage is quiet
+        // (percent math uses saturating_mul, so it cannot overflow).
+        assert_eq!(newly_crossed_budget_level(u64::MAX, 3), None);
     }
 }

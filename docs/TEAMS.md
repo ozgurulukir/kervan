@@ -421,7 +421,12 @@ daemon startup) and overridable per TeamTool call:
 | `teams.agent_timeout_secs`   | `900`   | Wall-clock timeout per sub-agent — sized for test suites and builds, not just single tool calls.                                                                                      |
 
 A TeamTool call can override these per call with the top-level `policy`
-object (keys left out inherit the config; unknown keys fail validation):
+object (keys left out inherit the config; unknown keys fail validation).
+A `policy.max_cost_per_agent` override may raise the per-agent cap but is
+clamped to `teams.max_total_budget_usd` — one agent must not out-spend
+the whole team. Per-agent `max_tokens` / `timeout_secs` must be at least
+1; zero values fail validation instead of killing the agent at its first
+budget check.
 
 ```json
 {
@@ -439,9 +444,13 @@ handoff (files touched, exact remaining steps, findings to keep). The
 agent's entry in the team result is then marked `budget_exhausted: true`,
 and the TeamTool output lists those agent ids under
 `budget_exhausted_agents` so orchestrators can re-dispatch surgically
-instead of blind. While an agent runs, `system_warning` events announce
-50% / 75% / 90% crossings of its token and cost budgets; the team cockpit
-surfaces them as agent progress lines.
+instead of blind. The agent's final spend (including its cost) is
+recorded in the team totals even on the failure path. While an agent
+runs, `system_warning` events announce 50% / 75% / 90% crossings of its
+token and cost budgets: the `bao-team` cockpit and the `team.execute`
+IPC stream surface them as agent progress lines, and a TeamTool run
+collects them into a "Budget Pressure During Run" section of its output
+(and `budget_warnings` in the structured data).
 
 #### Sub-Agent Tool Permissions (`teams.tool_permissions`)
 
