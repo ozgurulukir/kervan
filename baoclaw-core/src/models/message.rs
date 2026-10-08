@@ -254,10 +254,50 @@ mod tests {
 
     #[test]
     fn test_is_valid_iso8601() {
+        // Valid RFC 3339 / ISO 8601 timestamps
         assert!(is_valid_iso8601("2024-01-15T10:30:00Z"));
+        assert!(is_valid_iso8601("2024-01-15T10:30:00z"));
+        assert!(is_valid_iso8601("2024-01-15t10:30:00Z"));
         assert!(is_valid_iso8601("2024-01-15T10:30:00+08:00"));
+        assert!(is_valid_iso8601("2024-01-15T10:30:00+05:30"));
+        assert!(is_valid_iso8601("2024-01-15T10:30:00-05:00"));
+        assert!(is_valid_iso8601("2024-01-15T10:30:00.1Z"));
         assert!(is_valid_iso8601("2024-01-15T10:30:00.123Z"));
-        assert!(!is_valid_iso8601("2024-01-15"));
+        assert!(is_valid_iso8601("2024-01-15T10:30:00.123456Z"));
+        assert!(is_valid_iso8601("2024-01-15T10:30:00.123456789+00:00"));
+        assert!(is_valid_iso8601("2024-02-29T12:00:00Z")); // Leap year valid
+        assert!(is_valid_iso8601("2023-12-31T23:59:59Z"));
+        assert!(is_valid_iso8601("2024-01-01T00:00:00Z"));
+
+        // Invalid formats & missing parts
+        assert!(!is_valid_iso8601("2024-01-15")); // Missing time and offset
+        assert!(!is_valid_iso8601("2024-01-15T10:30:00")); // Missing offset
+        assert!(!is_valid_iso8601("2024-01-15 10:30:00")); // Space separator and missing offset
+        assert!(!is_valid_iso8601("10:30:00Z")); // Missing date
+        assert!(!is_valid_iso8601("2024/01/15T10:30:00Z")); // Slash date format
+
+        // Invalid date ranges
+        assert!(!is_valid_iso8601("2024-00-15T10:30:00Z")); // Month 00
+        assert!(!is_valid_iso8601("2024-13-15T10:30:00Z")); // Month 13
+        assert!(!is_valid_iso8601("2024-01-00T10:30:00Z")); // Day 00
+        assert!(!is_valid_iso8601("2024-01-32T10:30:00Z")); // Day 32
+        assert!(!is_valid_iso8601("2023-02-29T10:30:00Z")); // Non-leap year Feb 29
+        assert!(!is_valid_iso8601("2024-02-30T10:30:00Z")); // Feb 30
+
+        // Invalid time ranges
+        assert!(!is_valid_iso8601("2024-01-15T25:00:00Z")); // Hour 25
+        assert!(!is_valid_iso8601("2024-01-15T10:60:00Z")); // Minute 60
+        assert!(!is_valid_iso8601("2024-01-15T10:30:61Z")); // Second 61
+
+        // Invalid timezone offsets
+        assert!(!is_valid_iso8601("2024-01-15T10:30:00+08")); // Missing minutes in offset
+        assert!(!is_valid_iso8601("2024-01-15T10:30:00+0800")); // Missing colon in offset
+        assert!(!is_valid_iso8601("2024-01-15T10:30:00+25:00")); // Offset hour out of range
+
+        // Malformed strings & extra characters
+        assert!(!is_valid_iso8601("2024-0A-15T10:30:00Z"));
+        assert!(!is_valid_iso8601("2024-01-15T10:30:00Z extra"));
+        assert!(!is_valid_iso8601("prefix 2024-01-15T10:30:00Z"));
         assert!(!is_valid_iso8601("not a date"));
         assert!(!is_valid_iso8601(""));
     }
