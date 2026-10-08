@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::api::unified::UnifiedClient;
+use crate::engine::team::events::TeamEvent;
 use crate::engine::team::types::{AgentTeam, SubAgent, SubAgentStatus, TeamBudget, TeamMode};
 use crate::engine::team::TeamExecutor;
 use crate::tools::registry::{ToolRegistryHandle, ToolSource};
@@ -458,6 +459,23 @@ impl Tool for TeamTool {
                     code: Some("exceeds_max_subagents".to_string()),
                 };
             }
+
+            // A zero budget override would kill the agent at its first
+            // budget check; reject it up front like the policy object does.
+            for (idx, agent_val) in agents.iter().enumerate() {
+                if agent_val.get("max_tokens").and_then(|v| v.as_u64()) == Some(0) {
+                    return ValidationResult::Invalid {
+                        message: format!("agents[{}].max_tokens must be at least 1 token.", idx),
+                        code: Some("invalid_policy".to_string()),
+                    };
+                }
+                if agent_val.get("timeout_secs").and_then(|v| v.as_u64()) == Some(0) {
+                    return ValidationResult::Invalid {
+                        message: format!("agents[{}].timeout_secs must be at least 1 second.", idx),
+                        code: Some("invalid_policy".to_string()),
+                    };
+                }
+            }
         }
 
         if let Some(policy_val) = input.get("policy") {
@@ -817,6 +835,15 @@ impl Tool for TeamTool {
             team_kit.memory_store = Some(store);
         }
 
+        // Budget telemetry has no live TeamEvent sink on this path (the
+        // daemon has no team cockpit attached to a tool call), so the
+        // executor's event stream is drained into a buffer and surfaced in
+        // this tool's output instead.
+        let (event_tx, event_rx) = tokio::sync::broadcast::channel(64);
+        let warnings: Arc<std::sync::Mutex<Vec<(String, String)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let drainer = tokio::spawn(Self::drain_team_events(event_rx, Arc::clone(&warnings)));
+
         let executor = TeamExecutor::with_policy(
             Arc::clone(&self.api_client),
             subagent_tools,
@@ -824,10 +851,15 @@ impl Tool for TeamTool {
             model,
             policy,
             team_kit,
-        );
+        )
+        .with_event_sender(event_tx);
 
         // Execute team
         let result = executor.execute(team).await;
+        drop(executor);
+        // All senders are gone; the drainer exits after flushing what it saw.
+        let _ = drainer.await;
+        let budget_warnings = warnings.lock().map(|w| w.clone()).unwrap_or_default();
 
         // Format user-facing output
         let status_emoji = if result.success { "✅" } else { "❌" };
@@ -885,6 +917,13 @@ impl Tool for TeamTool {
             }
         }
 
+        if !budget_warnings.is_empty() {
+            output.push_str("\n#### Budget Pressure During Run:\n");
+            for (agent_id, message) in &budget_warnings {
+                output.push_str(&format!("- **{}**: {}\n", agent_id, message));
+            }
+        }
+
         if !result.team.shared_state.data.is_empty() {
             output.push_str("\n#### Shared State Key-Values:\n");
             for (k, v) in &result.team.shared_state.data {
@@ -925,6 +964,12 @@ impl Tool for TeamTool {
         if !budget_exhausted_agents.is_empty() {
             data_obj["budget_exhausted_agents"] = json!(budget_exhausted_agents);
         }
+        if !budget_warnings.is_empty() {
+            data_obj["budget_warnings"] = json!(budget_warnings
+                .iter()
+                .map(|(agent_id, message)| json!({"agent_id": agent_id, "message": message}))
+                .collect::<Vec<_>>());
+        }
         if let Some(ref p) = effective_project_label
             .as_ref()
             .or(target_project_name.as_ref())
@@ -949,6 +994,36 @@ struct TeamPolicyOverride {
     max_tokens_per_agent: Option<u64>,
     max_cost_per_agent: Option<f64>,
     agent_timeout_secs: Option<u64>,
+}
+
+impl TeamTool {
+    /// Drain the executor's team events while a run is in flight, keeping
+    /// only budget telemetry (`AgentProgress` carries the 50/75/90%
+    /// warnings relayed from sub-agent `SystemWarning`s). Bounded so a
+    /// noisy run cannot bloat the tool output.
+    async fn drain_team_events(
+        mut rx: tokio::sync::broadcast::Receiver<TeamEvent>,
+        buffer: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    ) {
+        const MAX_ENTRIES: usize = 20;
+        loop {
+            match rx.recv().await {
+                Ok(TeamEvent::AgentProgress {
+                    agent_id, status, ..
+                }) => {
+                    if let Ok(mut buf) = buffer.lock() {
+                        if buf.len() < MAX_ENTRIES {
+                            buf.push((agent_id, status));
+                        }
+                    }
+                }
+                Ok(_) => {}
+                // Overrun only drops events we already capped; keep draining.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
 }
 
 /// Resolve the effective TeamPolicy for one TeamTool call: the `teams`
@@ -977,7 +1052,13 @@ fn build_team_policy(
                 policy.max_tokens_per_agent = Some(tokens);
             }
             if let Some(cost) = ov.max_cost_per_agent {
-                policy.max_cost_per_agent = Some(cost);
+                // One agent must not out-spend the whole team: the per-call
+                // override can raise the per-agent cap, but never above the
+                // configured team-total ceiling.
+                policy.max_cost_per_agent = Some(match config.max_total_budget_usd {
+                    ceiling if ceiling > 0.0 => cost.min(ceiling),
+                    _ => cost,
+                });
             }
             if let Some(secs) = ov.agent_timeout_secs.filter(|secs| *secs > 0) {
                 policy.agent_timeout_secs = secs;
@@ -1674,6 +1755,33 @@ mod tests {
             )
             .await;
         assert!(matches!(res, ValidationResult::Invalid { .. }));
+
+        // Zero per-agent budget overrides rejected (would kill the agent at
+        // its first budget check)
+        let res = tool
+            .validate_input(
+                &json!({"task": "X", "agents": [{"name": "a", "prompt": "p", "max_tokens": 0}]}),
+                &ctx,
+            )
+            .await;
+        assert!(matches!(res, ValidationResult::Invalid { .. }));
+
+        let res = tool
+            .validate_input(
+                &json!({"task": "X", "agents": [{"name": "a", "prompt": "p", "timeout_secs": 0}]}),
+                &ctx,
+            )
+            .await;
+        assert!(matches!(res, ValidationResult::Invalid { .. }));
+
+        // Positive per-agent overrides pass
+        let res = tool
+            .validate_input(
+                &json!({"task": "X", "agents": [{"name": "a", "prompt": "p", "max_tokens": 400_000, "timeout_secs": 1800}]}),
+                &ctx,
+            )
+            .await;
+        assert!(matches!(res, ValidationResult::Ok));
     }
 
     #[tokio::test]
@@ -1824,5 +1932,65 @@ mod tests {
             .unwrap();
         assert_eq!(deliverables.len(), 1);
         assert_eq!(deliverables[0].as_str(), Some("docs/report.md"));
+    }
+
+    #[test]
+    fn test_build_team_policy_clamps_cost_to_team_total() {
+        let config = TeamsConfig {
+            max_total_budget_usd: 2.0,
+            max_tokens_per_agent: None,
+            max_cost_per_agent: Some(1.0),
+            agent_timeout_secs: 900,
+            ..Default::default()
+        };
+
+        // A per-call override may raise the per-agent cap, but never above
+        // the configured team-total ceiling: one agent must not out-spend
+        // the whole team.
+        let policy = build_team_policy(&config, &json!({"policy": {"max_cost_per_agent": 50.0}}));
+        assert_eq!(policy.max_cost_per_agent, Some(2.0));
+
+        // Raising within the ceiling is allowed.
+        let policy = build_team_policy(&config, &json!({"policy": {"max_cost_per_agent": 1.5}}));
+        assert_eq!(policy.max_cost_per_agent, Some(1.5));
+
+        // A non-positive ceiling (misconfiguration) must not clamp to zero.
+        let open = TeamsConfig {
+            max_total_budget_usd: 0.0,
+            ..config.clone()
+        };
+        let policy = build_team_policy(&open, &json!({"policy": {"max_cost_per_agent": 3.0}}));
+        assert_eq!(policy.max_cost_per_agent, Some(3.0));
+    }
+
+    #[tokio::test]
+    async fn test_drain_team_events_buffers_budget_progress_only() {
+        let (tx, rx) = tokio::sync::broadcast::channel(8);
+        let buffer: Arc<std::sync::Mutex<Vec<(String, String)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let drainer = tokio::spawn(TeamTool::drain_team_events(rx, Arc::clone(&buffer)));
+
+        tx.send(TeamEvent::AgentProgress {
+            team_id: "team-x".to_string(),
+            agent_id: "worker".to_string(),
+            status: "Token budget warning: 50% used (25000/50000 tokens)".to_string(),
+            current_tool: None,
+            turns: 2,
+        })
+        .unwrap();
+        // Lifecycle events are not budget telemetry; the drainer ignores them.
+        tx.send(TeamEvent::WaveStarted {
+            team_id: "team-x".to_string(),
+            wave_index: 0,
+            agent_ids: vec!["worker".to_string()],
+        })
+        .unwrap();
+        drop(tx);
+        drainer.await.unwrap();
+
+        let buf = buffer.lock().unwrap();
+        assert_eq!(buf.len(), 1);
+        assert_eq!(buf[0].0, "worker");
+        assert!(buf[0].1.contains("50%"));
     }
 }
