@@ -198,18 +198,52 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_format_case_insensitivity() {
+        assert!(validate_format(Path::new("test.PDF")).is_ok());
+        assert!(validate_format(Path::new("test.DOCX")).is_ok());
+        assert!(validate_format(Path::new("test.Pdf")).is_ok());
+        assert!(validate_format(Path::new("test.DocX")).is_ok());
+    }
+
+    #[test]
+    fn test_validate_format_multiple_dots() {
+        assert!(validate_format(Path::new("my.doc.file.pdf")).is_ok());
+        assert!(validate_format(Path::new("archive.v1.2.docx")).is_ok());
+
+        let res = validate_format(Path::new("document.pdf.txt"));
+        assert!(matches!(res, Err(DocError::UnsupportedFormat(ref ext)) if ext == "txt"));
+    }
+
+    #[test]
     fn test_validate_format_unsupported() {
         let path = Path::new("test.txt");
-        assert!(validate_format(path).is_err());
+        assert!(
+            matches!(validate_format(path), Err(DocError::UnsupportedFormat(ref ext)) if ext == "txt")
+        );
 
-        let path = Path::new("test.jpg");
-        assert!(validate_format(path).is_err());
+        let path = Path::new("test.JPG");
+        assert!(
+            matches!(validate_format(path), Err(DocError::UnsupportedFormat(ref ext)) if ext == "jpg")
+        );
     }
 
     #[test]
     fn test_validate_format_no_extension() {
         let path = Path::new("noext");
-        assert!(validate_format(path).is_err());
+        assert!(
+            matches!(validate_format(path), Err(DocError::UnsupportedFormat(ref ext)) if ext.is_empty())
+        );
+
+        let path = Path::new("folder/noext");
+        assert!(
+            matches!(validate_format(path), Err(DocError::UnsupportedFormat(ref ext)) if ext.is_empty())
+        );
+    }
+
+    #[test]
+    fn test_validate_format_full_path() {
+        assert!(validate_format(Path::new("/tmp/uploads/document.pdf")).is_ok());
+        assert!(validate_format(Path::new("../relative/path/document.DOCX")).is_ok());
     }
 
     #[test]
