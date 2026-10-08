@@ -275,17 +275,26 @@ pub async fn execute_tool_with_permission(
                 // boundary (whole-tool allow rules never do).
             }
 
-            // Non-interactive engines (team sub-agents, cron, background
-            // tasks) have no human to answer a prompt: an uncovered Ask
-            // fails closed immediately instead of parking on the gate for
+            // A headless bridge (only team sub-agents carry one today; cron
+            // and background tasks run permission-None on the direct path)
+            // has no human to answer a prompt: an uncovered Ask fails
+            // closed immediately instead of parking on the gate for
             // ask_timeout_secs. Pre-approved paths (allow rules, granted
             // dirs) never reach this point — they returned above.
             if !permission.bridge.interactive {
+                // The remedy differs by ask flavor: a boundary extension
+                // (search_grant/write_grant set) can only be widened by a
+                // granted dir — a whole-tool allow rule never does.
+                let remedy = if search_grant.is_some() || write_grant.is_some() {
+                    "Extend the boundary via permissions.additional_search_dirs / permissions.additional_write_dirs"
+                } else {
+                    "Cover it with an allow rule (permissions.always_allow_rules)"
+                };
                 return ToolExecutionResult {
                     tool_use_id,
                     tool_name: tool_name.clone(),
                     output: Value::String(format!(
-                        "Permission denied: tool '{}' requires user approval and this engine runs non-interactive (no permission prompt channel). Cover it with an allow rule (permissions.always_allow_rules) or raise teams.tool_permissions to 'inherit' or 'bypass'",
+                        "Permission denied: tool '{}' requires user approval and this engine runs non-interactive (no permission prompt channel). {remedy}, or raise teams.tool_permissions to 'inherit' or 'bypass'",
                         tool_name
                     )),
                     is_error: true,
@@ -2328,7 +2337,38 @@ mod tests {
             execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
 
         assert!(result.is_error);
-        assert!(result.output.as_str().unwrap().contains("non-interactive"));
+        let msg = result.output.as_str().unwrap();
+        assert!(msg.contains("non-interactive"));
+        // A boundary extension can only be remedied by a granted dir — the
+        // message must not point at a whole-tool allow rule, which never
+        // widens the boundary.
+        assert!(msg.contains("additional_search_dirs"), "message: {msg}");
+        assert!(!msg.contains("allow rule"), "message: {msg}");
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        assert!(event_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn headless_out_of_cwd_write_denied_without_prompt() {
+        // Out-of-boundary writes are prompt-bound (only a human can extend
+        // the write boundary); headless denial must hint at the write-dir
+        // grant knobs, not an allow rule.
+        let tool = MockTool::new("FileWrite");
+        let ctx = make_context(); // cwd = /tmp
+        let progress = MockProgressSender;
+        let mut request = make_request("req-headless-7", "FileWrite");
+        request.input = json!({"file_path": "/etc/baoclaw-write-probe.txt", "content": "x"});
+
+        let (channels, mut event_rx) = make_headless_channels(manager_ctx_with_timeout(300));
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        assert!(result.is_error);
+        let msg = result.output.as_str().unwrap();
+        assert!(msg.contains("non-interactive"));
+        assert!(msg.contains("additional_write_dirs"), "message: {msg}");
+        assert!(!msg.contains("allow rule"), "message: {msg}");
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
         assert!(event_rx.try_recv().is_err());
     }
