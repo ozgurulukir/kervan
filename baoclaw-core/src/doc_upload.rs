@@ -171,12 +171,18 @@ mod tests {
     #[test]
     fn test_validate_file_size_within_limit() {
         assert!(validate_file_size(0).is_ok());
+        assert!(validate_file_size(1).is_ok());
+        assert!(validate_file_size(MAX_FILE_SIZE - 1).is_ok());
         assert!(validate_file_size(MAX_FILE_SIZE).is_ok());
     }
 
     #[test]
     fn test_validate_file_size_exceeds_limit() {
-        assert!(validate_file_size(MAX_FILE_SIZE + 1).is_err());
+        let res = validate_file_size(MAX_FILE_SIZE + 1);
+        assert!(matches!(res, Err(DocError::FileTooLarge)));
+
+        let res_max = validate_file_size(u64::MAX);
+        assert!(matches!(res_max, Err(DocError::FileTooLarge)));
     }
 
     #[test]
