@@ -241,7 +241,7 @@ mod tests {
         let available = PrManager::is_gh_available().await;
         // gh may or may not be installed in test env — both outcomes are valid
         // We just verify it returns a boolean
-        assert!(available || !available);
+        let _ = available;
     }
 
     // The CWD_LOCK guard must stay held across the await so the process-wide cwd

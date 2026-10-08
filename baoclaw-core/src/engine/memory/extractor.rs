@@ -161,7 +161,7 @@ impl DecisionExtractor {
         let has_consequences =
             lower.contains("## consequences") || lower.contains("### consequences");
 
-        if (has_context && has_decision) || (has_decision && has_consequences) {
+        if has_decision && (has_context || has_consequences) {
             return true;
         }
 
