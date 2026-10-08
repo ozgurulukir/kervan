@@ -91,4 +91,48 @@ mod tests {
         assert_eq!(config.initial_delay_ms, 1000);
         assert_eq!(config.max_delay_ms, 30_000);
     }
+
+    #[test]
+    fn test_calculate_backoff_zero_initial_delay() {
+        let config = RetryConfig {
+            max_retries: 3,
+            initial_delay_ms: 0,
+            max_delay_ms: 30_000,
+        };
+        assert_eq!(calculate_backoff(0, &config), Duration::from_millis(0));
+        assert_eq!(calculate_backoff(5, &config), Duration::from_millis(0));
+    }
+
+    #[test]
+    fn test_calculate_backoff_initial_delay_greater_than_max() {
+        let config = RetryConfig {
+            max_retries: 3,
+            initial_delay_ms: 5000,
+            max_delay_ms: 1000,
+        };
+        assert_eq!(calculate_backoff(0, &config), Duration::from_millis(1000));
+        assert_eq!(calculate_backoff(1, &config), Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn test_calculate_backoff_u32_max_attempt() {
+        let config = RetryConfig {
+            max_retries: u32::MAX,
+            initial_delay_ms: 1000,
+            max_delay_ms: 30_000,
+        };
+        let delay = calculate_backoff(u32::MAX, &config);
+        assert_eq!(delay, Duration::from_millis(30_000));
+    }
+
+    #[test]
+    fn test_calculate_backoff_exact_max_boundary() {
+        let config = RetryConfig {
+            max_retries: 5,
+            initial_delay_ms: 1000,
+            max_delay_ms: 4000,
+        };
+        assert_eq!(calculate_backoff(2, &config), Duration::from_millis(4000));
+        assert_eq!(calculate_backoff(3, &config), Duration::from_millis(4000));
+    }
 }
