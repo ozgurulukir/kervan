@@ -678,6 +678,7 @@ mod tests {
     fn test_not_retryable_auth_error() {
         let err = ApiError::AuthError;
         assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
     }
 
     #[test]
@@ -686,36 +687,68 @@ mod tests {
             message: "invalid model".to_string(),
         };
         assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
     }
 
     #[test]
     fn test_not_retryable_parse_error() {
         let err = ApiError::ParseError("bad json".to_string());
         assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
     }
 
     #[test]
     fn test_not_retryable_network_error() {
         let err = ApiError::NetworkError("connection refused".to_string());
         assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
+    }
+
+    #[test]
+    fn test_not_retryable_http_error() {
+        let err = ApiError::HttpError {
+            status: 403,
+            message: "Forbidden".to_string(),
+        };
+        assert!(!err.is_retryable());
+        assert!(!is_retryable(&err));
     }
 
     #[test]
     fn test_is_auth_error() {
-        assert!(ApiError::AuthError.is_auth_error());
-        assert!(is_auth_error(&ApiError::AuthError));
+        let auth_err = ApiError::AuthError;
+        assert!(auth_err.is_auth_error());
+        assert!(is_auth_error(&auth_err));
     }
 
     #[test]
     fn test_is_not_auth_error() {
-        assert!(!ApiError::RateLimited.is_auth_error());
-        assert!(!ApiError::ServerError { status: 500 }.is_auth_error());
-        assert!(!ApiError::BadRequest {
-            message: "bad".to_string()
+        let errors = vec![
+            ApiError::HttpError {
+                status: 403,
+                message: "Forbidden".to_string(),
+            },
+            ApiError::NetworkError("timeout".to_string()),
+            ApiError::ParseError("invalid json".to_string()),
+            ApiError::RateLimited,
+            ApiError::ServerError { status: 500 },
+            ApiError::BadRequest {
+                message: "bad request".to_string(),
+            },
+        ];
+
+        for err in errors {
+            assert!(
+                !err.is_auth_error(),
+                "Expected is_auth_error to be false for {:?}",
+                err
+            );
+            assert!(
+                !is_auth_error(&err),
+                "Expected is_auth_error standalone helper to be false for {:?}",
+                err
+            );
         }
-        .is_auth_error());
-        assert!(!ApiError::NetworkError("err".to_string()).is_auth_error());
-        assert!(!ApiError::ParseError("err".to_string()).is_auth_error());
     }
 
     // --- Client construction tests ---
