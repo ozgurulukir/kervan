@@ -311,6 +311,62 @@ mod tests {
     }
 
     #[test]
+    fn test_generate_task_id_suffix_character_set() {
+        for _ in 0..50 {
+            let id = generate_task_id(&TaskType::LocalBash);
+            for (idx, ch) in id.chars().enumerate() {
+                if idx == 0 {
+                    assert_eq!(ch, 'b');
+                } else {
+                    assert!(
+                        ch.is_ascii_digit() || (ch >= 'a' && ch <= 'z'),
+                        "Character {} at position {} in ID {} is outside valid range [0-9a-z]",
+                        ch,
+                        idx,
+                        id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_generate_task_id_batch_uniqueness_and_distribution() {
+        use std::collections::HashSet;
+        let mut generated_ids = HashSet::new();
+        let mut found_digit = false;
+        let mut found_letter = false;
+
+        for _ in 0..1000 {
+            let id = generate_task_id(&TaskType::LocalAgent);
+            assert_eq!(id.len(), 9);
+            assert!(id.starts_with('a'));
+            assert!(
+                generated_ids.insert(id.clone()),
+                "Duplicate ID generated: {}",
+                id
+            );
+
+            for ch in id[1..].chars() {
+                if ch.is_ascii_digit() {
+                    found_digit = true;
+                } else if ch.is_ascii_lowercase() {
+                    found_letter = true;
+                }
+            }
+        }
+
+        assert!(
+            found_digit,
+            "Generated 1000 IDs without any numeric digits in suffix"
+        );
+        assert!(
+            found_letter,
+            "Generated 1000 IDs without any lowercase letters in suffix"
+        );
+    }
+
+    #[test]
     fn test_generate_task_id_uniqueness() {
         let id1 = generate_task_id(&TaskType::LocalBash);
         let id2 = generate_task_id(&TaskType::LocalBash);
