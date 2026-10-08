@@ -552,9 +552,10 @@ resolve:
   300-second stall.
 - `"bypass"` — everything not matched by a deny rule is allowed;
   `always_ask` rules are skipped. The snapshot is taken at daemon startup
-  and never flips the interactive session's own mode. The out-of-cwd
-  write boundary (`additional_write_dirs`) still applies at the tools'
-  validators.
+  and never flips the interactive session's own mode. Being a copy, it does
+  not see runtime rule changes — mid-session grants and denies reach team
+  workers only in `inherit` mode. The out-of-cwd write boundary
+  (`additional_write_dirs`) still applies at the tools' validators.
 
 ```json
 {
