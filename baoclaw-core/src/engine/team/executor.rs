@@ -2000,8 +2000,16 @@ impl TeamExecutor {
         };
 
         if let Some(cat_store) = catalog {
-            let project_slug =
-                crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await;
+            // A dispatch-stamped catalog slug is authoritative: it carries
+            // the registry identity cross-project URN lookups resolve
+            // against, which cwd-based detection can diverge from (git
+            // toplevel basename vs. registered subdirectory).
+            let project_slug = match cat_store.project_slug().await {
+                Some(stamped) => stamped,
+                None => {
+                    crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await
+                }
+            };
             let (git_branch, git_commit, git_dirty) =
                 crate::engine::catalog::NamingTemplateEngine::detect_git_context(cwd).await;
 
@@ -2111,9 +2119,18 @@ impl TeamExecutor {
             _ => return,
         };
 
-        // Detect project slug and git context
-        let project_slug =
-            crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await;
+        // Detect project slug and git context. A dispatch-stamped catalog
+        // slug is authoritative: it carries the registry identity that
+        // cross-project URN lookups resolve against.
+        let project_slug = match catalog {
+            Some(cat_store) => match cat_store.project_slug().await {
+                Some(stamped) => stamped,
+                None => {
+                    crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await
+                }
+            },
+            None => crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await,
+        };
         let (git_branch, git_commit, git_dirty) =
             crate::engine::catalog::NamingTemplateEngine::detect_git_context(cwd).await;
 
