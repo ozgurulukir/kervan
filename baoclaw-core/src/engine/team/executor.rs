@@ -582,7 +582,11 @@ impl TeamExecutor {
         }
 
         // Event-driven wake: terminal team states feed the daemon's wake
-        // subscriptions (issue: teams were silent unless polled).
+        // subscriptions (teams were silent unless polled). A dispatch-scoped
+        // `wake_completion_hook` (stashed by TeamTool) redirects the wake:
+        // an exact subscription name triggers only that subscription, any
+        // other text runs as an inline follow-up — mirroring TaskTool's
+        // `on_completion` semantics.
         if let Some(ref wake) = self.kit.wake {
             let team_label = result
                 .team
@@ -600,28 +604,49 @@ impl TeamExecutor {
                         "team finished with failures".to_string()
                     }
                 });
-            Arc::clone(wake)
-                .publish(crate::engine::wake::WakeEvent {
-                    kind: "team.completed".to_string(),
-                    source: team_label,
-                    summary: format!(
-                        "{}: {} ({} agents, ${:.4})",
-                        result.team.id,
-                        if result.success { "success" } else { "failed" },
-                        result.team.agents.len(),
-                        result.team.total_cost_usd
-                    ),
-                    payload: serde_json::json!({
-                        "team_id": result.team.id,
-                        "success": result.success,
-                        "mode": result.team.mode.to_string(),
-                        "agents": result.team.agents.len(),
-                        "total_tokens": result.team.total_tokens,
-                        "total_cost_usd": result.team.total_cost_usd,
-                        "summary": summary_text,
-                    }),
-                })
+            let event = crate::engine::wake::WakeEvent {
+                kind: "team.completed".to_string(),
+                source: team_label.clone(),
+                summary: format!(
+                    "{}: {} ({} agents, ${:.4})",
+                    result.team.id,
+                    if result.success { "success" } else { "failed" },
+                    result.team.agents.len(),
+                    result.team.total_cost_usd
+                ),
+                payload: serde_json::json!({
+                    "team_id": result.team.id,
+                    "success": result.success,
+                    "mode": result.team.mode.to_string(),
+                    "agents": result.team.agents.len(),
+                    "total_tokens": result.team.total_tokens,
+                    "total_cost_usd": result.team.total_cost_usd,
+                    "summary": summary_text,
+                }),
+            };
+            let hook = result
+                .team
+                .metadata
+                .get("wake_completion_hook")
+                .map(|h| h.trim())
+                .filter(|h| !h.is_empty());
+            if let Some(hook) = hook {
+                let follow_up = format!(
+                    "{}\n\n---\nTeam \"{}\" ({}) finished: {}.\n\nOutcome summary:\n{}",
+                    hook, team_label, result.team.id, event.summary, summary_text
+                );
+                crate::engine::wake::dispatch_completion_hook(
+                    wake,
+                    event,
+                    hook,
+                    follow_up,
+                    team_label,
+                    result.team.cwd.clone(),
+                )
                 .await;
+            } else {
+                Arc::clone(wake).publish(event).await;
+            }
         }
 
         TeamResult {

@@ -320,28 +320,19 @@ impl TaskManager {
         };
 
         if let Some(hook) = on_completion.map(str::trim).filter(|h| !h.is_empty()) {
-            // Subscription-name hooks win over inline prompts: names are
-            // unique by construction, so an exact match is unambiguous.
-            let names_match = wake
-                .list_subscriptions()
-                .await
-                .iter()
-                .any(|s| s.name.eq_ignore_ascii_case(hook));
-            if names_match {
-                let _ = Arc::clone(wake).trigger(hook, event).await;
-                return;
-            }
             let follow_up = format!(
                 "{}\n\n---\nBackground task \"{}\" ({}) finished with status: {}.\n\nTask output:\n{}",
                 hook, description, task_id, status_line, result_snippet
             );
-            let _ = Arc::clone(wake)
-                .fire_inline(
-                    description.to_string(),
-                    follow_up,
-                    task_cwd.map(str::to_string),
-                )
-                .await;
+            crate::engine::wake::dispatch_completion_hook(
+                wake,
+                event,
+                hook,
+                follow_up,
+                description.to_string(),
+                task_cwd.map(str::to_string),
+            )
+            .await;
             return;
         }
 
