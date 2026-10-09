@@ -74,6 +74,9 @@ pub struct HeadlessEngineKit {
     pub conflict_policy: crate::engine::catalog::ConflictPolicy,
     /// Optional cron manager for periodic background tasks and reminders.
     pub cron: Option<Arc<crate::engine::cron::CronManager>>,
+    /// Optional wake manager for event-driven session spawning. Task/team
+    /// completion paths publish their terminal events through it.
+    pub wake: Option<Arc<crate::engine::wake::WakeManager>>,
     /// Optional background task manager for querying and launching asynchronous jobs.
     pub task_manager: Option<Arc<crate::engine::task_manager::TaskManager>>,
     /// Non-interactive permission bridge for team sub-agents, resolved from
@@ -109,6 +112,7 @@ impl HeadlessEngineKit {
             conflict_policy: crate::engine::catalog::ConflictPolicy::default(),
             cron: None,
             task_manager: None,
+            wake: None,
             permission: None,
         }
     }

@@ -212,6 +212,10 @@ pub struct BaoclawConfig {
     /// Ecosystem catalog and deliverable concurrency configuration.
     #[serde(default)]
     pub catalog: CatalogConfig,
+    /// Event-driven wake-up configuration (subscriptions, guardrails,
+    /// optional webhook listener).
+    #[serde(default)]
+    pub wake: WakeConfig,
 
     /// Preserve unknown fields for forward compatibility.
     #[serde(flatten)]
@@ -374,6 +378,88 @@ impl Default for CatalogConfig {
     }
 }
 
+fn default_wake_max_turns() -> u32 {
+    // Same room as cron jobs: a woken session must read the event, run
+    // tools, and write its result unattended.
+    30
+}
+
+fn default_wake_max_cost_usd() -> f64 {
+    // Matches the cron per-run ceiling; every wake is an unattended run.
+    1.0
+}
+
+fn default_wake_max_concurrent() -> usize {
+    2
+}
+
+fn default_wake_min_interval_secs() -> u64 {
+    // Per-subscription default rate limit — chatty event sources must not
+    // spawn a session per event.
+    60
+}
+
+fn default_wake_max_payload_chars() -> usize {
+    4_000
+}
+
+fn default_wake_history_limit() -> usize {
+    50
+}
+
+/// Event-driven wake-up configuration. Subscriptions persist in
+/// ~/.baoclaw/wake.json; this section tunes the guardrails and the optional
+/// webhook listener. The webhook token never lives here — it is read from
+/// the `BAOCLAW_WAKE_WEBHOOK_TOKEN` environment variable only.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WakeConfig {
+    /// Master switch. When false, matched events never spawn sessions.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Turn budget per woken session (mirrors the cron scheduler).
+    #[serde(default = "default_wake_max_turns")]
+    pub max_turns: u32,
+    /// Per-wake cost ceiling in USD.
+    #[serde(default = "default_wake_max_cost_usd")]
+    pub max_cost_usd: f64,
+    /// Daemon-wide cap on concurrently running wake sessions; excess events
+    /// are skipped (and recorded) instead of queued.
+    #[serde(default = "default_wake_max_concurrent")]
+    pub max_concurrent: usize,
+    /// Rate limit applied to subscriptions that do not set their own
+    /// min_interval_secs (0 = no default rate limit).
+    #[serde(default = "default_wake_min_interval_secs")]
+    pub default_min_interval_secs: u64,
+    /// Event payload characters injected into the wake prompt after
+    /// truncation.
+    #[serde(default = "default_wake_max_payload_chars")]
+    pub max_payload_chars: usize,
+    /// Wake history rows kept for the status surface.
+    #[serde(default = "default_wake_history_limit")]
+    pub history_limit: usize,
+    /// Webhook listener bind address, e.g. "127.0.0.1:8199". None (default)
+    /// = no listener. Bind to loopback unless a gateway fronts the port;
+    /// requests are rejected unless `BAOCLAW_WAKE_WEBHOOK_TOKEN` is set and
+    /// presented by the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_bind: Option<String>,
+}
+
+impl Default for WakeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_true(),
+            max_turns: default_wake_max_turns(),
+            max_cost_usd: default_wake_max_cost_usd(),
+            max_concurrent: default_wake_max_concurrent(),
+            default_min_interval_secs: default_wake_min_interval_secs(),
+            max_payload_chars: default_wake_max_payload_chars(),
+            history_limit: default_wake_history_limit(),
+            webhook_bind: None,
+        }
+    }
+}
+
 fn default_api_type() -> String {
     "anthropic".to_string()
 }
@@ -466,6 +552,7 @@ impl Default for BaoclawConfig {
             fallback_profiles: Vec::new(),
             teams: TeamsConfig::default(),
             catalog: CatalogConfig::default(),
+            wake: WakeConfig::default(),
             extra: HashMap::new(),
         }
     }
@@ -863,6 +950,7 @@ mod tests {
             fallback_profiles: Vec::new(),
             teams: TeamsConfig::default(),
             catalog: CatalogConfig::default(),
+            wake: WakeConfig::default(),
             extra: {
                 let mut m = HashMap::new();
                 m.insert(

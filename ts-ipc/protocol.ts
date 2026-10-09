@@ -64,6 +64,13 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "cronToggle",
   "cronList",
 
+  // Event-driven wake-ups
+  "wakeAdd",
+  "wakeRemove",
+  "wakeToggle",
+  "wakeList",
+  "wakeStatus",
+
   // Projects
   "projectsList",
   "projectsSwitch",

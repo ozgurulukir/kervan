@@ -216,6 +216,21 @@ export interface CronParams {
   id: string;
 }
 
+export interface WakeAddParams {
+  name: string;
+  /** Comma-separated event patterns: "team.completed", "task.*", "*" */
+  event_pattern: string;
+  prompt: string;
+  cwd?: string;
+  min_interval_secs?: number;
+  dedup_window_secs?: number;
+  quiet_hours?: string;
+}
+
+export interface WakeParams {
+  id: string;
+}
+
 export interface ProjectsSwitchParams {
   id_prefix: string;
 }

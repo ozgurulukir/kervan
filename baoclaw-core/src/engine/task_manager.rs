@@ -25,6 +25,10 @@ pub struct BackgroundTask {
     pub created_at: String,
     pub completed_at: Option<String>,
     pub result: Option<String>,
+    /// Optional completion hook: an existing wake subscription name (exact,
+    /// case-insensitive) that is triggered on terminal status, or any other
+    /// text, which is run as a follow-up prompt in a fresh session.
+    pub on_completion: Option<String>,
 }
 
 /// Manages background tasks with independent QueryEngine instances.
@@ -37,6 +41,10 @@ pub struct TaskManager {
     /// evolution, memory, caches, tool health) — same capabilities as the
     /// interactive engine.
     kit: crate::engine::kit::HeadlessEngineKit,
+    /// Wake manager for event-driven wake-ups: terminal task statuses are
+    /// published as `task.completed` events and completion hooks spawn
+    /// follow-up sessions through it.
+    wake: Option<Arc<crate::engine::wake::WakeManager>>,
 }
 
 impl TaskManager {
@@ -52,6 +60,7 @@ impl TaskManager {
             api_client,
             tools: crate::tools::registry::ToolSource::Static(tools),
             kit,
+            wake: None,
         }
     }
 
@@ -67,7 +76,14 @@ impl TaskManager {
             api_client,
             tools: crate::tools::registry::ToolSource::Registry(registry),
             kit,
+            wake: None,
         }
+    }
+
+    /// Attach the wake manager (called once at daemon startup).
+    pub fn with_wake(mut self, wake: Option<Arc<crate::engine::wake::WakeManager>>) -> Self {
+        self.wake = wake;
+        self
     }
 
     /// Create and spawn a background task. Returns the task ID.
@@ -77,6 +93,20 @@ impl TaskManager {
         prompt: String,
         cwd: std::path::PathBuf,
         model: String,
+    ) -> String {
+        self.create_task_with_hook(description, prompt, cwd, model, None)
+            .await
+    }
+
+    /// [`TaskManager::create_task`] with a completion hook — a wake
+    /// subscription name or an inline follow-up prompt.
+    pub async fn create_task_with_hook(
+        &self,
+        description: String,
+        prompt: String,
+        cwd: std::path::PathBuf,
+        model: String,
+        on_completion: Option<String>,
     ) -> String {
         let task_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
         let now = chrono::Utc::now().to_rfc3339();
@@ -88,6 +118,7 @@ impl TaskManager {
             created_at: now,
             completed_at: None,
             result: None,
+            on_completion: on_completion.clone(),
         };
 
         // Store the task
@@ -106,6 +137,7 @@ impl TaskManager {
         let tasks = Arc::clone(&self.tasks);
         let abort_handles = Arc::clone(&self.abort_handles);
         let api_client = Arc::clone(&self.api_client);
+        let wake = self.wake.clone();
         // Anti-forkbomb safety: exclude TaskTool from spawned background child engines
         let tools = self.tools.resolve_without(&["TaskTool"]);
         let tid = task_id.clone();
@@ -113,6 +145,9 @@ impl TaskManager {
         kit.task_manager = None;
 
         tokio::spawn(async move {
+            // The inline completion hook runs its follow-up in the same
+            // workspace as the task it shadows.
+            let task_cwd = cwd.to_string_lossy().to_string();
             let config = QueryEngineConfig {
                 tool_health: Some(Arc::clone(&kit.tool_health)),
                 cwd,
@@ -203,18 +238,40 @@ impl TaskManager {
 
             // Update task status
             let now = chrono::Utc::now().to_rfc3339();
-            let mut tasks_guard = tasks.write().await;
-            if let Some(task) = tasks_guard.get_mut(&tid) {
-                if task.status == BgTaskStatus::Aborted {
-                    // Already aborted, don't overwrite
-                } else if let Some(err) = error_msg {
-                    task.status = BgTaskStatus::Failed(err);
-                    task.completed_at = Some(now);
+            let terminal = {
+                let mut tasks_guard = tasks.write().await;
+                if let Some(task) = tasks_guard.get_mut(&tid) {
+                    if task.status == BgTaskStatus::Aborted {
+                        // Already aborted, don't overwrite
+                        None
+                    } else if let Some(err) = error_msg {
+                        task.status = BgTaskStatus::Failed(err);
+                        task.completed_at = Some(now);
+                        Some(task.status.clone())
+                    } else {
+                        task.status = BgTaskStatus::Completed;
+                        task.result = Some(final_text.clone());
+                        task.completed_at = Some(now);
+                        Some(task.status.clone())
+                    }
                 } else {
-                    task.status = BgTaskStatus::Completed;
-                    task.result = Some(final_text);
-                    task.completed_at = Some(now);
+                    None
                 }
+            };
+
+            // Event-driven wake: notify pattern subscribers and run the
+            // completion hook (subscription name or inline follow-up).
+            if let Some(status) = terminal {
+                Self::notify_wake(
+                    wake.as_ref(),
+                    &tid,
+                    &description,
+                    &status,
+                    &final_text,
+                    on_completion.as_deref(),
+                    Some(&task_cwd),
+                )
+                .await;
             }
 
             // Clean up abort handle
@@ -222,6 +279,73 @@ impl TaskManager {
         });
 
         task_id
+    }
+
+    /// Publish `task.completed` to pattern subscribers and honor the
+    /// completion hook. A hook that names an existing subscription targets
+    /// ONLY that subscription (no double-fire); any other text runs as an
+    /// inline follow-up prompt seeded with the task output.
+    async fn notify_wake(
+        wake: Option<&Arc<crate::engine::wake::WakeManager>>,
+        task_id: &str,
+        description: &str,
+        status: &BgTaskStatus,
+        result_text: &str,
+        on_completion: Option<&str>,
+        task_cwd: Option<&str>,
+    ) {
+        let Some(wake) = wake else {
+            return;
+        };
+        if matches!(status, BgTaskStatus::Aborted) {
+            return;
+        }
+        let status_line = match status {
+            BgTaskStatus::Completed => "completed".to_string(),
+            BgTaskStatus::Failed(err) => format!("failed: {err}"),
+            BgTaskStatus::Aborted => "aborted".to_string(),
+            BgTaskStatus::Running => "running".to_string(),
+        };
+        let result_snippet: String = result_text.chars().take(2_000).collect();
+        let event = crate::engine::wake::WakeEvent {
+            kind: "task.completed".to_string(),
+            source: description.to_string(),
+            summary: format!("{description}: {status_line}"),
+            payload: serde_json::json!({
+                "task_id": task_id,
+                "description": description,
+                "status": status,
+                "result": result_snippet,
+            }),
+        };
+
+        if let Some(hook) = on_completion.map(str::trim).filter(|h| !h.is_empty()) {
+            // Subscription-name hooks win over inline prompts: names are
+            // unique by construction, so an exact match is unambiguous.
+            let names_match = wake
+                .list_subscriptions()
+                .await
+                .iter()
+                .any(|s| s.name.eq_ignore_ascii_case(hook));
+            if names_match {
+                let _ = Arc::clone(wake).trigger(hook, event).await;
+                return;
+            }
+            let follow_up = format!(
+                "{}\n\n---\nBackground task \"{}\" ({}) finished with status: {}.\n\nTask output:\n{}",
+                hook, description, task_id, status_line, result_snippet
+            );
+            let _ = Arc::clone(wake)
+                .fire_inline(
+                    description.to_string(),
+                    follow_up,
+                    task_cwd.map(str::to_string),
+                )
+                .await;
+            return;
+        }
+
+        Arc::clone(wake).publish(event).await;
     }
 
     /// List all tasks.
@@ -458,6 +582,7 @@ mod tests {
             created_at: "2024-01-01T00:00:00Z".to_string(),
             completed_at: None,
             result: None,
+            on_completion: None,
         };
         let json = serde_json::to_value(&task).unwrap();
         assert_eq!(json["id"], "abc12345");
@@ -469,5 +594,146 @@ mod tests {
         };
         let json = serde_json::to_value(&failed).unwrap();
         assert_eq!(json["status"]["Failed"], "oops");
+    }
+
+    #[tokio::test]
+    async fn test_notify_wake_publishes_terminal_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let wake = Arc::new(crate::engine::wake::WakeManager::new_with_path(
+            dir.path().join("wake.json"),
+        ));
+        wake.add_subscription(
+            "on-task-done".to_string(),
+            "task.*".to_string(),
+            "react".to_string(),
+            None,
+            Some(0),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fired_clone = Arc::clone(&fired);
+        let runner: crate::engine::wake::WakeRunner =
+            Arc::new(move |_: String, _: Option<String>| {
+                fired_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move { "done".to_string() })
+            });
+        wake.set_runner(runner);
+
+        TaskManager::notify_wake(
+            Some(&wake),
+            "t1",
+            "build docs",
+            &BgTaskStatus::Completed,
+            "all good",
+            None,
+            None,
+        )
+        .await;
+        for _ in 0..100 {
+            if fired.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Aborted tasks never wake anyone.
+        TaskManager::notify_wake(
+            Some(&wake),
+            "t2",
+            "build docs",
+            &BgTaskStatus::Aborted,
+            "",
+            None,
+            None,
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_notify_wake_inline_hook_runs_follow_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let wake = Arc::new(crate::engine::wake::WakeManager::new_with_path(
+            dir.path().join("wake.json"),
+        ));
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let prompts_clone = Arc::clone(&prompts);
+        let runner: crate::engine::wake::WakeRunner = Arc::new(move |prompt: String, _| {
+            prompts_clone.lock().unwrap().push(prompt);
+            tokio::spawn(async move { "ok".to_string() })
+        });
+        wake.set_runner(runner);
+
+        TaskManager::notify_wake(
+            Some(&wake),
+            "t9",
+            "nightly sweep",
+            &BgTaskStatus::Failed("boom".to_string()),
+            "partial output",
+            Some("triage the failure"),
+            None,
+        )
+        .await;
+        for _ in 0..100 {
+            if !prompts.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let follow_up = prompts.lock().unwrap()[0].clone();
+        assert!(follow_up.starts_with("triage the failure"));
+        assert!(follow_up.contains("finished with status: failed: boom"));
+        assert!(follow_up.contains("partial output"));
+    }
+
+    #[tokio::test]
+    async fn test_notify_wake_hook_by_subscription_name_targets_only_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let wake = Arc::new(crate::engine::wake::WakeManager::new_with_path(
+            dir.path().join("wake.json"),
+        ));
+        // The targeted subscription does NOT match task.* — trigger ignores
+        // the pattern, and pattern subscribers must not double-fire.
+        wake.add_subscription(
+            "handoff".to_string(),
+            "team.completed".to_string(),
+            "take over".to_string(),
+            None,
+            Some(0),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fired_clone = Arc::clone(&fired);
+        let runner: crate::engine::wake::WakeRunner = Arc::new(move |_: String, _| {
+            fired_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move { "ok".to_string() })
+        });
+        wake.set_runner(runner);
+
+        TaskManager::notify_wake(
+            Some(&wake),
+            "t3",
+            "sweep",
+            &BgTaskStatus::Completed,
+            "out",
+            Some("handoff"),
+            None,
+        )
+        .await;
+        for _ in 0..100 {
+            if fired.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

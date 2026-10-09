@@ -9,12 +9,12 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 ### Rust core (`baoclaw-core/`)
 
 - **baoclaw-core/src/main.rs** — daemon entry point: a short startup sequence plus connection handshake and session lifecycle cleanup.
-- **baoclaw-core/src/startup.rs** — startup phases: CLI options, socket bind + announce (Linux `$XDG_RUNTIME_DIR/baoclaw.sock`, flat; macOS/Windows `baoclaw-sockets/baoclaw.sock`), config/API client, engine tools, prompts/memory/user profile, shared state assembly, cron scheduler, accept loop.
-- **baoclaw-core/src/shared_client/** — the shared-session RPC loop decomposed into domain submodules (`types.rs`, `router.rs`, `system.rs`, `turn.rs`, `sessions.rs`, `tools.rs`, `cron.rs`, `skills.rs`, `team.rs`, `mcp.rs`, `config.rs`, `memory.rs`) with one named `scm_*` handler per `ClientMethod`.
+- **baoclaw-core/src/startup.rs** — startup phases: CLI options, socket bind + announce (Linux `$XDG_RUNTIME_DIR/baoclaw.sock`, flat; macOS/Windows `baoclaw-sockets/baoclaw.sock`), config/API client, engine tools, prompts/memory/user profile, shared state assembly, the shared headless-session runner plus cron scheduler, the event-driven wake system (event bridges + optional webhook listener), accept loop.
+- **baoclaw-core/src/shared_client/** — the shared-session RPC loop decomposed into domain submodules (`types.rs`, `router.rs`, `system.rs`, `turn.rs`, `sessions.rs`, `tools.rs`, `cron.rs`, `wake.rs`, `skills.rs`, `team.rs`, `mcp.rs`, `config.rs`, `memory.rs`) with one named `scm_*` handler per `ClientMethod`.
 - **baoclaw-core/src/ipc/router.rs** — JSON-RPC method parsing and dispatch of incoming IPC requests.
 - **baoclaw-core/src/tools/executor.rs** — the `execute_tool_with_permission` pipeline: validate → permission check → allow/deny/ask.
 - **baoclaw-core/src/permissions/manager.rs** — `ToolPermissionContext`, permission rules, and knobs (`auto_allow_channels`, `ask_timeout_secs`, `persist_grants`).
-- **baoclaw-core/src/engine/** — the query engine: `query_engine.rs`/`query_loop/` (agent loop, split into `context.rs`, `model.rs`, `overflow.rs`, `tool_execution.rs`, `turn_records.rs`), `memory/store.rs` (async global long-term memory at `~/.baoclaw/memory.jsonl`), `catalog/` (central asset index, dynamic deliverable naming & provenance engine at `.baoclaw/catalog.jsonl`), `transcript.rs` (async session transcripts), `session_persistence.rs` (async state snapshots), and `cron.rs` (scheduled jobs persisted to `~/.baoclaw/cron.json`).
+- **baoclaw-core/src/engine/** — the query engine: `query_engine.rs`/`query_loop/` (agent loop, split into `context.rs`, `model.rs`, `overflow.rs`, `tool_execution.rs`, `turn_records.rs`), `memory/store.rs` (async global long-term memory at `~/.baoclaw/memory.jsonl`), `catalog/` (central asset index, dynamic deliverable naming & provenance engine at `.baoclaw/catalog.jsonl`), `transcript.rs` (async session transcripts), `session_persistence.rs` (async state snapshots), `cron.rs` (scheduled jobs persisted to `~/.baoclaw/cron.json`), and `wake.rs`/`wake_webhook.rs` (event-driven wake subscriptions at `~/.baoclaw/wake.json` with an opt-in authenticated webhook listener).
 
 ### TypeScript IPC SDK (`ts-ipc/`, package `baoclaw-ipc`)
 
@@ -55,7 +55,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 ### User state at runtime (not in the repo)
 
-- **~/.baoclaw/** — per-user daemon state: `config.json`, `sessions/`, memories (`memory.jsonl`), catalog (`catalog.jsonl`), the user profile (`USER.md`), `evolution/`, `telemetry.db`, `cross_session.db` (search index, backfilled from `sessions/` snapshots at daemon startup), and `cron.json`.
+- **~/.baoclaw/** — per-user daemon state: `config.json`, `sessions/`, memories (`memory.jsonl`), catalog (`catalog.jsonl`), the user profile (`USER.md`), `evolution/`, `telemetry.db`, `cross_session.db` (search index, backfilled from `sessions/` snapshots at daemon startup), `cron.json`, and `wake.json`.
 
 ---
 

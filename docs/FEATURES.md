@@ -43,6 +43,18 @@ A closed learning loop:
 - **Autonomous `CronTool`** — agents can schedule recurring checks and reminders via `CronTool(operation: "add", schedule: "every 2h", prompt: "...")`, inspect with `operation: "list"`, or remove/toggle by job ID
 - **Autonomous `TaskTool`** — agents can launch long-running builds, tests, or benchmarks in the background via `TaskTool(operation: "start", description: "...", prompt: "...")`, inspect progress with `operation: "status"`, list tasks with `operation: "list"`, and cancel jobs with `operation: "stop"`
 
+### ⚡ Event-Driven Wake-Ups
+
+- **Wake subscriptions** — daemon events spawn fresh agent sessions: `team.completed`, `task.completed`, `artifact.created`, `artifact.updated`, `cron.job_finished`, and inbound webhooks
+- **Event patterns** — exact kinds (`team.completed`), prefix wildcards (`task.*`), or `*`, comma-separated
+- **Payload-aware prompts** — the woken session receives the subscription prompt plus the event payload as context; results broadcast to all clients
+- **Completion hooks** — `TaskTool(operation: "start", ..., on_completion: "<subscription name or follow-up prompt>")` reacts to a task's result the moment it lands — no poll-status loop
+- **Webhook trigger** — authenticated `POST /wake/<name>` endpoint (opt-in `wake.webhook_bind`, token from `BAOCLAW_WAKE_WEBHOOK_TOKEN` env only)
+- **Guardrails** — per-subscription rate limit and dedup window, quiet hours, daemon-wide concurrent-wake cap, per-wake turn/cost budget, capped wake history (`/wake history`)
+- **Persistent** — subscriptions saved in `~/.baoclaw/wake.json`, survive daemon restarts
+- **Autonomous `WakeTool`** — agents register subscriptions via `WakeTool(operation: "add", name: "...", event_pattern: "team.completed", prompt: "...")` and inspect recent wakes with `operation: "history"`
+- **Details** — see [Event-Driven Wake-Ups](EVENT-WAKEUPS.md)
+
 ### 📄 Document Q&A
 
 - **Upload files** — PDF, DOCX, and images via Telegram or CLI (`@file.pdf`)
@@ -65,23 +77,24 @@ A closed learning loop:
 
 ### 🛠️ Built-in Tools
 
-| Tool                            | Description                                                   |
-| ------------------------------- | ------------------------------------------------------------- |
-| Bash                            | Shell commands (respects project cwd)                         |
-| FileRead / FileWrite / FileEdit | File operations with path validation                          |
-| Grep / Glob                     | Code search and file discovery                                |
-| WebSearch                       | Brave Search API with retry on rate limits                    |
-| WebFetch                        | Fetch and parse web pages                                     |
-| Memory / MemorySearch           | Long-term memory save and keyword recall                      |
-| Agent                           | Sub-agent for parallel tasks                                  |
-| Evolve                          | Self-improvement: create/improve skills, export training data |
-| Todo                            | Task list management                                          |
-| Notebook                        | Jupyter notebook editing                                      |
-| ProjectNote                     | Project-level notes                                           |
-| ToolSearch                      | Search across all registered tools                            |
-| ProjectTool                     | Multi-workspace discovery and project registry management     |
-| CronTool                        | Autonomous periodic job scheduling and reminder management    |
-| TaskTool                        | Autonomous asynchronous background task management            |
+| Tool                            | Description                                                       |
+| ------------------------------- | ----------------------------------------------------------------- |
+| Bash                            | Shell commands (respects project cwd)                             |
+| FileRead / FileWrite / FileEdit | File operations with path validation                              |
+| Grep / Glob                     | Code search and file discovery                                    |
+| WebSearch                       | Brave Search API with retry on rate limits                        |
+| WebFetch                        | Fetch and parse web pages                                         |
+| Memory / MemorySearch           | Long-term memory save and keyword recall                          |
+| Agent                           | Sub-agent for parallel tasks                                      |
+| Evolve                          | Self-improvement: create/improve skills, export training data     |
+| Todo                            | Task list management                                              |
+| Notebook                        | Jupyter notebook editing                                          |
+| ProjectNote                     | Project-level notes                                               |
+| ToolSearch                      | Search across all registered tools                                |
+| ProjectTool                     | Multi-workspace discovery and project registry management         |
+| CronTool                        | Autonomous periodic job scheduling and reminder management        |
+| TaskTool                        | Autonomous asynchronous background task management                |
+| WakeTool                        | Event-driven wake subscriptions (spawn sessions on daemon events) |
 
 ### 🔌 Extensible
 
@@ -267,37 +280,38 @@ loop — each carries an inline status note and a tracking issue.
 
 ### CLI Commands
 
-| Command                   | Description                                      |
-| ------------------------- | ------------------------------------------------ |
-| `/projects`, `/project`   | Fleet management: list, focus, status, new, desc |
-| `/tools`                  | List registered tools                            |
-| `/mcp [refresh [server]]` | List MCP servers · refresh/reconnect one or all  |
-| `/skills`                 | List loaded skills                               |
-| `/plugins`                | List installed plugins                           |
-| `/model [name]`           | Show or switch model                             |
-| `/think`                  | Toggle extended thinking mode                    |
-| `/compact`                | Compress conversation context                    |
-| `/memory`                 | Long-term memory: list, add, delete, clear       |
-| `/cron`                   | Scheduled tasks: add, list, remove, toggle       |
-| `/diff`                   | Git diff summary                                 |
-| `/commit <msg>`           | Stage all and commit                             |
-| `/git`                    | Git status (branch, changes)                     |
-| `/task`                   | Background tasks: run, list, status, stop        |
-| `/tasks`                  | Full alias of `/task`                            |
-| `/team`, `/teams`         | Multi-agent team orchestration: list, run, etc.  |
-| `/spec`                   | Spec workflow: list, new, show, status, run      |
-| `/search`                 | Search conversation history: /search <query>     |
-| `/export [p]`             | Export transcript to Markdown                    |
-| `/status`                 | Daemon connection & session overview             |
-| `/voice`                  | Voice input (requires whisper.cpp)               |
-| `/telegram`               | Manage Telegram gateway: start, stop, status     |
-| `/telemetry`              | Telemetry: status, on/off, stats, trends         |
-| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)          |
-| `/abort`                  | Cancel current request (or press Ctrl+C)         |
-| `/clear`                  | Clear screen                                     |
-| `/help`                   | Show all commands                                |
-| `/quit`                   | Disconnect (daemon keeps running)                |
-| `/shutdown`               | Stop the daemon process                          |
+| Command                   | Description                                        |
+| ------------------------- | -------------------------------------------------- |
+| `/projects`, `/project`   | Fleet management: list, focus, status, new, desc   |
+| `/tools`                  | List registered tools                              |
+| `/mcp [refresh [server]]` | List MCP servers · refresh/reconnect one or all    |
+| `/skills`                 | List loaded skills                                 |
+| `/plugins`                | List installed plugins                             |
+| `/model [name]`           | Show or switch model                               |
+| `/think`                  | Toggle extended thinking mode                      |
+| `/compact`                | Compress conversation context                      |
+| `/memory`                 | Long-term memory: list, add, delete, clear         |
+| `/cron`                   | Scheduled tasks: add, list, remove, toggle         |
+| `/wake`                   | Event wake-ups: add, list, history, remove, toggle |
+| `/diff`                   | Git diff summary                                   |
+| `/commit <msg>`           | Stage all and commit                               |
+| `/git`                    | Git status (branch, changes)                       |
+| `/task`                   | Background tasks: run, list, status, stop          |
+| `/tasks`                  | Full alias of `/task`                              |
+| `/team`, `/teams`         | Multi-agent team orchestration: list, run, etc.    |
+| `/spec`                   | Spec workflow: list, new, show, status, run        |
+| `/search`                 | Search conversation history: /search <query>       |
+| `/export [p]`             | Export transcript to Markdown                      |
+| `/status`                 | Daemon connection & session overview               |
+| `/voice`                  | Voice input (requires whisper.cpp)                 |
+| `/telegram`               | Manage Telegram gateway: start, stop, status       |
+| `/telemetry`              | Telemetry: status, on/off, stats, trends           |
+| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)            |
+| `/abort`                  | Cancel current request (or press Ctrl+C)           |
+| `/clear`                  | Clear screen                                       |
+| `/help`                   | Show all commands                                  |
+| `/quit`                   | Disconnect (daemon keeps running)                  |
+| `/shutdown`               | Stop the daemon process                            |
 
 ### Telegram Commands
 
@@ -312,6 +326,7 @@ The following CLI commands are also available in Telegram:
 | `/compact`                    | Compress context                                 |
 | `/memory`                     | Manage memories                                  |
 | `/cron`                       | Manage scheduled tasks                           |
+| `/wake`                       | Event wake-ups: list, history, toggle, remove    |
 | `/team`                       | Multi-agent team workflow orchestration          |
 | `/projects` `/project`        | Fleet management: list, focus, status, new, desc |
 | `/task`                       | Manage background tasks                          |

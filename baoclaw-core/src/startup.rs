@@ -31,7 +31,7 @@ use state::manager::{CoreState, StateManager};
 use tools::builtins::{
     BashTool, CronTool, FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, ImageGenTool,
     MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, ProjectTool, TaskTool,
-    TeamTool, TodoWriteTool, ToolSearchTool, WebFetchTool, WebSearchTool,
+    TeamTool, TodoWriteTool, ToolSearchTool, WakeTool, WebFetchTool, WebSearchTool,
 };
 
 use crate::{resolve_daemon_socket, SharedState};
@@ -446,6 +446,11 @@ pub(super) async fn build_engine_registry(
         .clone()
         .unwrap_or_else(|| Arc::new(engine::cron::CronManager::new()));
     core_tools.push(Arc::new(CronTool::new(cron_mgr)));
+    let wake_mgr = kit
+        .wake
+        .clone()
+        .unwrap_or_else(|| Arc::new(engine::wake::WakeManager::new()));
+    core_tools.push(Arc::new(WakeTool::new(wake_mgr)));
     let registry = tools::registry::ToolRegistry::new(core_tools);
 
     // MCP buckets publish into the registry before the tail exists; the
@@ -456,11 +461,10 @@ pub(super) async fn build_engine_registry(
         eprintln!("MCP tools registered: {published}");
     }
 
-    let task_manager = Arc::new(TaskManager::with_registry(
-        Arc::clone(api_client),
-        registry.clone(),
-        kit.clone(),
-    ));
+    let task_manager = Arc::new(
+        TaskManager::with_registry(Arc::clone(api_client), registry.clone(), kit.clone())
+            .with_wake(kit.wake.clone()),
+    );
 
     registry.install_tail(vec![
         Arc::new(
@@ -499,6 +503,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Anti-Forkbomb Guarantee:** Sub-agents execute in sandboxed isolation and cannot recursively spawn nested teams.\n\
      - **Multi-Workspace & Project Discovery:** Use `ProjectTool(operation: \"list\" | \"get\")` to discover registered repositories and resolve workspace directories before dispatching work to other projects via `TeamTool(project: \"<id_or_name>\", ...)`.\n\
      - **Scheduled & Periodic Tasks:** When the user asks for scheduled recurring checks, periodic audits, or future reminders, use `CronTool(operation: \"add\", name: \"...\", schedule: \"...\", prompt: \"...\")`. Use `CronTool(operation: \"list\")` to inspect scheduled jobs.\n\
+     - **Event-Driven Wake-ups:** When the user wants something to happen automatically when an event fires (a team or background task finishing, a catalog artifact appearing, a cron job ending, an inbound webhook), use `WakeTool(operation: \"add\", name: \"...\", event_pattern: \"team.completed|task.completed|artifact.created|cron.job_finished|*\", prompt: \"...\")` instead of scheduling a polling cron job. Pass `TaskTool(operation: \"start\", ..., on_completion: \"<subscription name or follow-up prompt>\")` to react to a task's result the moment it lands. Inspect recent wakes with `WakeTool(operation: \"history\")`.\n\
      - **Background & Asynchronous Tasks:** When the user asks to run long-running builds, tests, or benchmarks in the background while continuing conversation, use `TaskTool(operation: \"start\", description: \"...\", prompt: \"...\")`. Inspect progress or fetch finished results with `TaskTool(operation: \"status\", task_id: \"...\")` or `TaskTool(operation: \"list\")`, and cancel tasks with `TaskTool(operation: \"stop\", task_id: \"...\")`.\n\
      - **Self-Improvement & Rules:** Use `EvolveTool(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
@@ -908,7 +913,6 @@ pub(super) async fn assemble_shared_state(
         baoclaw_config,
         cli_thinking_config,
         _cli_resume_session_id: cli_resume_session_id,
-        session_id: session_id.clone(),
         should_exit: Arc::clone(&should_exit),
         session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
         skill_prompt: combined_append_prompt,
@@ -922,6 +926,10 @@ pub(super) async fn assemble_shared_state(
             .cron
             .clone()
             .unwrap_or_else(|| Arc::new(engine::cron::CronManager::new())),
+        wake_manager: headless_kit
+            .wake
+            .clone()
+            .unwrap_or_else(|| Arc::new(engine::wake::WakeManager::new())),
         project_registry: headless_kit
             .project_registry
             .clone()
@@ -943,119 +951,273 @@ pub(super) async fn assemble_shared_state(
 const CRON_MAX_TURNS: u32 = 30;
 const CRON_MAX_BUDGET_USD: f64 = 1.0;
 
+/// Fresh-session runner shared by the cron scheduler and the wake system:
+/// every invocation builds a brand-new headless QueryEngine (snapshotting
+/// the live tool registry, failing closed on permissions) and returns a
+/// handle to its final text. `label` prefixes the session id and tags the
+/// engine (e.g. "cron", "wake") so sessions stay attributable.
+pub(super) fn build_headless_runner(
+    registry: tools::registry::ToolRegistryHandle,
+    api_client: Arc<UnifiedClient>,
+    model: String,
+    thinking_config: ThinkingConfig,
+    kit: engine::kit::HeadlessEngineKit,
+    label: &'static str,
+    max_turns: u32,
+    max_budget_usd: f64,
+) -> Arc<dyn Fn(String, Option<String>) -> tokio::task::JoinHandle<String> + Send + Sync> {
+    Arc::new(move |prompt: String, cwd: Option<String>| {
+        let tools = registry.snapshot();
+        let api_client = Arc::clone(&api_client);
+        let model = model.clone();
+        let thinking_config = thinking_config.clone();
+        let append_prompt = kit.append_system_prompt.clone();
+        let headless_kit = kit.clone();
+
+        let job_session_id = format!("{label}-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+
+        tokio::spawn(async move {
+            let cwd_path = cwd.map(PathBuf::from).unwrap_or_else(|| {
+                std::env::var("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| PathBuf::from("/tmp"))
+            });
+
+            let mut engine = QueryEngine::new(QueryEngineConfig {
+                cwd: cwd_path,
+                tool_registry: None,
+                tools,
+                excluded_tools: vec![],
+                api_client,
+                model,
+                tool_health: Some(Arc::clone(&headless_kit.tool_health)),
+                thinking_config,
+                max_turns: Some(max_turns),
+                max_budget_usd: Some(max_budget_usd),
+                verbose: false,
+                custom_system_prompt: None,
+                append_system_prompt: append_prompt,
+                session_id: Some(job_session_id),
+                fallback_models: headless_kit.fallback_models.clone(),
+                max_retries_per_model: headless_kit.max_retries_per_model,
+                context_window: headless_kit.context_window,
+                auto_compact_threshold_ratio: headless_kit.auto_compact_threshold_ratio,
+                max_tokens: headless_kit.max_tokens,
+                micro_compact: headless_kit.micro_compact,
+                max_tokens_budget: None,
+                parent_turn_id: None,
+                agent_label: Some(label.to_string()),
+                session_memory: None,
+                file_cache: headless_kit.file_cache.clone(),
+                tool_result_store: headless_kit.tool_result_store.clone(),
+                // Headless cron jobs and wakes must never hang on an
+                // interactive permission prompt — mutating tools fail
+                // closed instead.
+                permission: None,
+                telemetry: headless_kit.telemetry.clone(),
+                evolution: headless_kit.evolution.clone(),
+                memory_store: headless_kit.memory_store.clone(),
+                sessions_dir: headless_kit.sessions_dir.clone(),
+            });
+
+            let mut rx = engine.submit_message(prompt).await;
+            let mut result = String::new();
+            let mut error_msg: Option<String> = None;
+            while let Some(event) = rx.recv().await {
+                match event {
+                    EngineEvent::AssistantChunk { content, .. } => result.push_str(&content),
+                    EngineEvent::Result(qr) => {
+                        if let Some(text) = qr.text {
+                            if !text.is_empty() && result.is_empty() {
+                                result = text;
+                            }
+                        }
+                        // Terminal Result can now carry the failure
+                        // (status Error with a structured error) — a
+                        // failed run must not broadcast "(no output)"
+                        // as if it succeeded.
+                        if qr.status == QueryStatus::Error {
+                            if let Some(err) = &qr.error {
+                                error_msg = Some(format!("{}: {}", err.code, err.message));
+                            }
+                        }
+                        break;
+                    }
+                    EngineEvent::Error(err) => {
+                        error_msg = Some(format!("{}: {}", err.code, err.message));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if result.is_empty() {
+                result = match error_msg {
+                    Some(msg) => format!("(failed: {msg})"),
+                    None => "(no output)".to_string(),
+                };
+            }
+            result
+        })
+    })
+}
+
 /// Start cron scheduler — runs periodic jobs in background.
 /// Each job gets a fresh QueryEngine to execute its prompt,
 /// and results are broadcast to all connected clients.
 pub(super) async fn start_cron_scheduler(shared: &SharedState) {
     {
         let cron_manager = Arc::clone(&shared.cron_manager);
-        let cron_registry = Arc::clone(&shared.tool_registry);
-        let cron_api_client = Arc::clone(&shared.api_client);
-        let cron_model = shared.baoclaw_config.model.clone();
-        let cron_thinking_config = shared.cli_thinking_config.clone();
-        let cron_headless_kit = shared.headless_kit.clone();
-        let cron_session_id = shared.session_id.clone();
-
-        let run_fn: Arc<
-            dyn Fn(String, Option<String>) -> tokio::task::JoinHandle<String> + Send + Sync,
-        > = Arc::new(move |prompt: String, cwd: Option<String>| {
-            let tools = cron_registry.snapshot();
-            let api_client = Arc::clone(&cron_api_client);
-            let model = cron_model.clone();
-            let thinking_config = cron_thinking_config.clone();
-            let append_prompt = cron_headless_kit.append_system_prompt.clone();
-            let _session_id = cron_session_id.clone();
-            let headless_kit = cron_headless_kit.clone();
-
-            let job_session_id = format!("cron-{}", &uuid::Uuid::new_v4().to_string()[..8]);
-
-            tokio::spawn(async move {
-                let cwd_path = cwd.map(PathBuf::from).unwrap_or_else(|| {
-                    std::env::var("HOME")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|_| PathBuf::from("/tmp"))
-                });
-
-                let mut engine = QueryEngine::new(QueryEngineConfig {
-                    cwd: cwd_path,
-                    tool_registry: None,
-                    tools,
-                    excluded_tools: vec![],
-                    api_client,
-                    model,
-                    tool_health: Some(Arc::clone(&headless_kit.tool_health)),
-                    thinking_config,
-                    max_turns: Some(CRON_MAX_TURNS),
-                    max_budget_usd: Some(CRON_MAX_BUDGET_USD),
-                    verbose: false,
-                    custom_system_prompt: None,
-                    append_system_prompt: append_prompt,
-                    session_id: Some(job_session_id),
-                    fallback_models: headless_kit.fallback_models.clone(),
-                    max_retries_per_model: headless_kit.max_retries_per_model,
-                    context_window: headless_kit.context_window,
-                    auto_compact_threshold_ratio: headless_kit.auto_compact_threshold_ratio,
-                    max_tokens: headless_kit.max_tokens,
-                    micro_compact: headless_kit.micro_compact,
-                    max_tokens_budget: None,
-                    parent_turn_id: None,
-                    agent_label: Some("cron".to_string()),
-                    session_memory: None,
-                    file_cache: headless_kit.file_cache.clone(),
-                    tool_result_store: headless_kit.tool_result_store.clone(),
-                    // Headless cron jobs must never hang on an interactive
-                    // permission prompt — mutating tools fail closed instead.
-                    permission: None,
-                    telemetry: headless_kit.telemetry.clone(),
-                    evolution: headless_kit.evolution.clone(),
-                    memory_store: headless_kit.memory_store.clone(),
-                    sessions_dir: headless_kit.sessions_dir.clone(),
-                });
-
-                let mut rx = engine.submit_message(prompt).await;
-                let mut result = String::new();
-                let mut error_msg: Option<String> = None;
-                while let Some(event) = rx.recv().await {
-                    match event {
-                        EngineEvent::AssistantChunk { content, .. } => result.push_str(&content),
-                        EngineEvent::Result(qr) => {
-                            if let Some(text) = qr.text {
-                                if !text.is_empty() && result.is_empty() {
-                                    result = text;
-                                }
-                            }
-                            // Terminal Result can now carry the failure
-                            // (status Error with a structured error) — a
-                            // failed cron run must not broadcast "(no
-                            // output)" as if it succeeded.
-                            if qr.status == QueryStatus::Error {
-                                if let Some(err) = &qr.error {
-                                    error_msg = Some(format!("{}: {}", err.code, err.message));
-                                }
-                            }
-                            break;
-                        }
-                        EngineEvent::Error(err) => {
-                            error_msg = Some(format!("{}: {}", err.code, err.message));
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                if result.is_empty() {
-                    result = match error_msg {
-                        Some(msg) => format!("(failed: {msg})"),
-                        None => "(no output)".to_string(),
-                    };
-                }
-                result
-            })
-        });
+        let run_fn = build_headless_runner(
+            Arc::clone(&shared.tool_registry),
+            Arc::clone(&shared.api_client),
+            shared.baoclaw_config.model.clone(),
+            shared.cli_thinking_config.clone(),
+            shared.headless_kit.clone(),
+            "cron",
+            CRON_MAX_TURNS,
+            CRON_MAX_BUDGET_USD,
+        );
 
         tokio::spawn(async move {
             cron_manager.start_scheduler(run_fn).await;
         });
     }
+}
+
+/// Start the event-driven wake system: install the fresh-session runner on
+/// the wake manager, bridge the daemon event sources that cannot publish
+/// for themselves (cron finishes, fleet catalog artifacts) into it, and —
+/// when `wake.webhook_bind` is configured — open the authenticated webhook
+/// listener. Task and team completion paths publish their own events; all
+/// wakes run through the guardrails and broadcast results to clients.
+pub(super) fn start_wake_system(shared: &SharedState) {
+    if !shared.baoclaw_config.wake.enabled {
+        eprintln!("Wake: disabled by config (wake.enabled = false)");
+        return;
+    }
+    let wake = Arc::clone(&shared.wake_manager);
+
+    let run_fn = build_headless_runner(
+        Arc::clone(&shared.tool_registry),
+        Arc::clone(&shared.api_client),
+        shared.baoclaw_config.model.clone(),
+        shared.cli_thinking_config.clone(),
+        shared.headless_kit.clone(),
+        "wake",
+        shared.baoclaw_config.wake.max_turns,
+        shared.baoclaw_config.wake.max_cost_usd,
+    );
+    wake.set_runner(run_fn);
+
+    // Bridge: cron job finishes → cron.job_finished events. Cron results
+    // already broadcast to clients; this mirrors them onto the wake bus so
+    // subscriptions can chain ("when the nightly sweep ends, triage it").
+    {
+        let wake = Arc::clone(&wake);
+        let mut cron_rx = shared.cron_manager.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match cron_rx.recv().await {
+                    Ok(result) => {
+                        let summary: String = result
+                            .text
+                            .replace(['\n', '\r'], " ")
+                            .chars()
+                            .take(200)
+                            .collect();
+                        Arc::clone(&wake)
+                            .publish(engine::wake::WakeEvent {
+                                kind: "cron.job_finished".to_string(),
+                                source: result.job_name.clone(),
+                                summary: format!("cron job '{}': {}", result.job_name, summary),
+                                payload: serde_json::json!({
+                                    "job_id": result.job_id,
+                                    "job_name": result.job_name,
+                                    "text": result.text,
+                                }),
+                            })
+                            .await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        eprintln!("Wake: cron bridge lagged by {n} events");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    // Bridge: fleet catalog registrations/updates → artifact events
+    // (artifact category only; skills and prompts stay out of the wake bus).
+    {
+        let wake = Arc::clone(&wake);
+        let mut fleet_rx = shared.fleet_event_bus.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match fleet_rx.recv().await {
+                    Ok(envelope) => {
+                        let (kind, urn, path) = match &envelope.event {
+                            engine::catalog::CatalogEvent::EntryRegistered {
+                                urn,
+                                path,
+                                category,
+                                ..
+                            } if *category == engine::catalog::IndexCategory::Artifact => {
+                                ("artifact.created", urn, path)
+                            }
+                            engine::catalog::CatalogEvent::EntryUpdated {
+                                urn,
+                                path,
+                                category,
+                            } if *category == engine::catalog::IndexCategory::Artifact => {
+                                ("artifact.updated", urn, path)
+                            }
+                            _ => continue,
+                        };
+                        Arc::clone(&wake)
+                            .publish(engine::wake::WakeEvent {
+                                kind: kind.to_string(),
+                                source: envelope.source_project.clone(),
+                                summary: format!("{urn} ({})", envelope.source_project),
+                                payload: serde_json::json!({
+                                    "urn": urn,
+                                    "path": path,
+                                    "source_project": envelope.source_project,
+                                }),
+                            })
+                            .await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        eprintln!("Wake: fleet bridge lagged by {n} events");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    // Optional webhook listener (opt-in via wake.webhook_bind; the bearer
+    // token is read from the environment only, never from config files).
+    if let Some(bind) = shared.baoclaw_config.wake.webhook_bind.clone() {
+        match bind.parse::<std::net::SocketAddr>() {
+            Ok(addr) => {
+                let token = std::env::var(engine::wake_webhook::WEBHOOK_TOKEN_ENV).ok();
+                let wake = Arc::clone(&wake);
+                tokio::spawn(async move {
+                    if let Err(error) =
+                        engine::wake_webhook::start_webhook_listener(addr, token, wake).await
+                    {
+                        eprintln!("Wake: webhook listener on {addr} failed: {error}");
+                    }
+                });
+            }
+            Err(error) => {
+                eprintln!("Wake: invalid wake.webhook_bind '{bind}': {error}");
+            }
+        }
+    }
+
+    eprintln!("Wake: event-driven wake system started");
 }
 
 /// Start memory cleanup scheduler and install the graceful-shutdown signal

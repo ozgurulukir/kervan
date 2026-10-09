@@ -120,6 +120,28 @@ pub enum ClientMethod {
     CronToggle { id: String },
     #[serde(rename = "cronList")]
     CronList,
+    #[serde(rename = "wakeAdd")]
+    WakeAdd {
+        name: String,
+        event_pattern: String,
+        prompt: String,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        min_interval_secs: Option<u64>,
+        #[serde(default)]
+        dedup_window_secs: Option<u64>,
+        #[serde(default)]
+        quiet_hours: Option<String>,
+    },
+    #[serde(rename = "wakeRemove")]
+    WakeRemove { id: String },
+    #[serde(rename = "wakeToggle")]
+    WakeToggle { id: String },
+    #[serde(rename = "wakeList")]
+    WakeList,
+    #[serde(rename = "wakeStatus")]
+    WakeStatus,
     #[serde(rename = "projectsList")]
     ProjectsList,
     #[serde(rename = "projectsSwitch")]

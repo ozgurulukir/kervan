@@ -123,6 +123,30 @@ export interface CronJob {
   last_run?: string;
 }
 
+export interface WakeSubscription {
+  id: string;
+  name: string;
+  event_pattern: string;
+  prompt: string;
+  enabled: boolean;
+  cwd?: string;
+  min_interval_secs?: number;
+  dedup_window_secs?: number;
+  quiet_hours?: string;
+  last_fired?: string;
+  last_result?: string;
+}
+
+export interface WakeHistoryEntry {
+  id: string;
+  timestamp: string;
+  subscription: string;
+  event_kind: string;
+  action: "fired" | "skipped";
+  detail?: string;
+  result?: string;
+}
+
 export interface ActiveTeamSummary {
   id: string;
   task: string;

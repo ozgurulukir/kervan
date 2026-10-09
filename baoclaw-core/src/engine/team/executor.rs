@@ -581,6 +581,49 @@ impl TeamExecutor {
             });
         }
 
+        // Event-driven wake: terminal team states feed the daemon's wake
+        // subscriptions (issue: teams were silent unless polled).
+        if let Some(ref wake) = self.kit.wake {
+            let team_label = result
+                .team
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("team {}", result.team.id));
+            let summary_text = result
+                .error
+                .clone()
+                .or_else(|| result.team.agents.first().and_then(|a| a.result.clone()))
+                .unwrap_or_else(|| {
+                    if result.success {
+                        "all agents finished".to_string()
+                    } else {
+                        "team finished with failures".to_string()
+                    }
+                });
+            Arc::clone(wake)
+                .publish(crate::engine::wake::WakeEvent {
+                    kind: "team.completed".to_string(),
+                    source: team_label,
+                    summary: format!(
+                        "{}: {} ({} agents, ${:.4})",
+                        result.team.id,
+                        if result.success { "success" } else { "failed" },
+                        result.team.agents.len(),
+                        result.team.total_cost_usd
+                    ),
+                    payload: serde_json::json!({
+                        "team_id": result.team.id,
+                        "success": result.success,
+                        "mode": result.team.mode.to_string(),
+                        "agents": result.team.agents.len(),
+                        "total_tokens": result.team.total_tokens,
+                        "total_cost_usd": result.team.total_cost_usd,
+                        "summary": summary_text,
+                    }),
+                })
+                .await;
+        }
+
         TeamResult {
             team: result.team,
             success: result.success,

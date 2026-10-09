@@ -29,6 +29,8 @@ import type {
   TeamDetail,
   TeamSummary,
   ToolInfo,
+  WakeHistoryEntry,
+  WakeSubscription,
 } from "./types.js";
 import {
   formatMcpServers,
@@ -87,6 +89,10 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/cron": {
     description: "Scheduled cron jobs",
     usage: "/cron list|add|remove|toggle",
+  },
+  "/wake": {
+    description: "Event-driven wake subscriptions",
+    usage: "/wake list|add|history|remove|toggle",
   },
   "/projects": {
     description: "Manage projects and background fleet",
@@ -251,6 +257,8 @@ export class GatewayCommandBridge {
         return this.handleTaskStop(args);
       case "/cron":
         return this.handleCron(args);
+      case "/wake":
+        return this.handleWake(args);
       case "/spec":
         return this.handleSpec(args);
       case "/memory":
@@ -599,6 +607,7 @@ export class GatewayCommandBridge {
         "/task",
         "/tasks",
         "/cron",
+        "/wake",
         "/memory",
         "/spec",
         "/team",
@@ -1082,6 +1091,99 @@ export class GatewayCommandBridge {
       `• ${this.formatter.code("/cron toggle <id>")} — enable/pause a job\n` +
       `• ${this.formatter.code("/cron remove <id>")} — delete a job`
     );
+  }
+
+  async handleWake(args = ""): Promise<string> {
+    const parts = args.trim().split(/\s+/).filter(Boolean);
+    const sub = parts[0]?.toLowerCase();
+
+    if (!sub || sub === "list") {
+      const res = await this.client.request<{
+        subscriptions: WakeSubscription[];
+      }>("wakeList");
+      const subs = res?.subscriptions ?? [];
+      return this.formatWakeList(subs);
+    }
+
+    if (sub === "history" || sub === "status") {
+      const res = await this.client.request<{
+        history: WakeHistoryEntry[];
+        fired_total: number;
+        skipped_total: number;
+      }>("wakeStatus");
+      const history = res?.history ?? [];
+      let out = `⚡ ${this.formatter.bold("Wake History")} (fired ${res?.fired_total ?? 0}, skipped ${res?.skipped_total ?? 0})\n\n`;
+      if (history.length === 0) {
+        out += "No wake activity yet.";
+      }
+      for (const h of history.slice(-15).reverse()) {
+        const icon = h.action === "fired" ? "✅" : "⏭️";
+        out += `${icon} ${this.formatter.bold(h.subscription)} ${this.formatter.code(`[${h.event_kind}]`)}\n`;
+        const detail = h.result ?? h.detail;
+        if (detail) {
+          out += `  ${detail.slice(0, 120)}\n`;
+        }
+      }
+      return this.formatter.truncate(out.trimEnd());
+    }
+
+    if (sub === "remove" || sub === "rm") {
+      const id = parts[1];
+      if (!id) {
+        return this.formatError(
+          "Missing subscription ID",
+          `Usage: ${this.formatter.code("/wake remove <id>")}`,
+        );
+      }
+      const res = await this.client.request<{ removed: boolean }>(
+        "wakeRemove",
+        {
+          id,
+        },
+      );
+      return res?.removed
+        ? `🗑️ ${this.formatter.bold("Wake Subscription Removed")}\n\nID: ${id}`
+        : `⚠️ Wake subscription ${id} not found.`;
+    }
+
+    if (sub === "toggle") {
+      const id = parts[1];
+      if (!id) {
+        return this.formatError(
+          "Missing subscription ID",
+          `Usage: ${this.formatter.code("/wake toggle <id>")}`,
+        );
+      }
+      const res = await this.client.request<{ enabled: boolean }>(
+        "wakeToggle",
+        { id },
+      );
+      const state = res.enabled ? "enabled" : "paused";
+      return `⚡ ${this.formatter.bold("Wake Subscription Toggled")}\n\nID: ${id} is now ${state}.`;
+    }
+
+    return (
+      `⚡ ${this.formatter.bold("Wake Commands")}\n\n` +
+      `• ${this.formatter.code("/wake list")} — list event subscriptions\n` +
+      `• ${this.formatter.code("/wake history")} — recent fired/skipped wakes\n` +
+      `• ${this.formatter.code("/wake toggle <id>")} — enable/pause a subscription\n` +
+      `• ${this.formatter.code("/wake remove <id>")} — delete a subscription\n\n` +
+      `Create subscriptions from the agent via WakeTool, e.g. event patterns: team.completed, task.completed, artifact.created, cron.job_finished`
+    );
+  }
+
+  formatWakeList(subs: WakeSubscription[]): string {
+    if (subs.length === 0) return "No wake subscriptions configured.";
+    let out = `⚡ ${this.formatter.bold("Wake Subscriptions")} (${subs.length})\n\n`;
+    for (const s of subs) {
+      const state = s.enabled ? "🟢 active" : "⏸️ paused";
+      out += `• ${this.formatter.bold(s.name)} (${this.formatter.code(s.id)})\n`;
+      out += `  Events: ${this.formatter.code(s.event_pattern)} [${state}]\n`;
+      out += `  Prompt: ${s.prompt}\n`;
+      if (s.last_fired) out += `  Last fired: ${s.last_fired}\n`;
+      out += "\n";
+    }
+    return this.formatter.truncate(out.trimEnd());
   }
 
   async handleSpec(args = ""): Promise<string> {
