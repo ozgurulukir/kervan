@@ -1321,6 +1321,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sessions_dir: None,
         project_registry: Some(Arc::clone(&project_registry)),
         catalog: Some(Arc::clone(&catalog_store)),
+        fleet_bus: Some(Arc::clone(&fleet_event_bus)),
         conflict_policy: baoclaw_config.catalog.conflict_policy,
         cron: Some(Arc::clone(&cron_manager)),
         task_manager: None,

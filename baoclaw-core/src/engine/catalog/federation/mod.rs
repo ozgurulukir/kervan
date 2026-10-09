@@ -15,7 +15,7 @@ use tokio::sync::RwLock;
 use crate::engine::catalog::entry::IndexEntry;
 use crate::engine::catalog::history::WhyExplanation;
 use crate::engine::catalog::policy::FreshnessStatus;
-use crate::engine::catalog::store::CatalogStore;
+use crate::engine::catalog::store::{CatalogQuery, CatalogStore};
 use crate::engine::catalog::CatalogError;
 use crate::engine::projects::ProjectRegistry;
 
@@ -250,6 +250,55 @@ impl FederatedCatalog {
         fleet_query::aggregate_fleet_status(self).await
     }
 
+    /// Fan a catalog query over every registered project's store, tagging each
+    /// entry with the serving project's slug. Projects without a catalog store
+    /// are skipped; duplicate URNs keep their first occurrence (registry
+    /// order). Per-store `query` limits are applied after the global
+    /// newest-first merge.
+    pub async fn query_all(&self, query: &CatalogQuery) -> Vec<(String, IndexEntry)> {
+        let mut out: Vec<(String, IndexEntry)> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        for proj in self.registry.list().await {
+            let store = match self.get_store_for_project(&proj.id).await {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let slug = slug_for_cwd(&proj.cwd, &proj.id);
+            let mut entries = store.query(query).await;
+            entries.sort_by_key(|b| std::cmp::Reverse(b.created_at));
+            for entry in entries {
+                if seen.insert(entry.urn.clone()) {
+                    out.push((slug.clone(), entry));
+                }
+            }
+        }
+
+        if let Some(limit) = query.limit {
+            out.truncate(limit);
+        }
+        out
+    }
+
+    /// Find an entry by relative path across all registered project stores.
+    /// Returns the serving store, the entry, and the project's workspace root
+    /// (the freshness evaluation root for that entry).
+    pub async fn find_by_path_across(
+        &self,
+        path: &Path,
+    ) -> Option<(CatalogStore, IndexEntry, PathBuf)> {
+        for proj in self.registry.list().await {
+            let store = match self.get_store_for_project(&proj.id).await {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            if let Some(entry) = store.find_by_path(path).await {
+                return Some((store, entry, PathBuf::from(&proj.cwd)));
+            }
+        }
+        None
+    }
+
     /// Propagate an upstream deliverable invalidation event to all dependent fleet projects.
     /// Only writable stores (such as the active local workspace) can persist invalidations directly;
     /// read-only foreign stores are skipped to maintain strict workspace isolation.
@@ -267,5 +316,192 @@ impl FederatedCatalog {
         }
 
         all_invalidated
+    }
+}
+
+/// Display slug for a registered project workspace: the directory basename,
+/// falling back to the registry id.
+pub(crate) fn slug_for_cwd(cwd: &str, id: &str) -> String {
+    Path::new(cwd)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(id)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::catalog::entry::{IndexCategory, Provenance};
+    use chrono::Utc;
+    use serde_json::json;
+
+    /// Create a project workspace with a file-backed catalog store holding a
+    /// single fresh artifact. The store is dropped (and its WAL checkpointed)
+    /// before returning so read-only opens succeed afterwards.
+    async fn seed_project(root: &Path, urn: &str, name: &str, rel: &str) {
+        let cat_path = root.join(".baoclaw").join("catalog.jsonl");
+        let store = CatalogStore::open(&cat_path).await.unwrap();
+
+        let file = root.join(rel);
+        tokio::fs::create_dir_all(file.parent().unwrap())
+            .await
+            .unwrap();
+        let content = format!("# {name}");
+        tokio::fs::write(&file, content.as_bytes()).await.unwrap();
+
+        let entry = IndexEntry {
+            urn: urn.to_string(),
+            category: IndexCategory::Artifact,
+            name: name.to_string(),
+            relative_path: PathBuf::from(rel),
+            content_hash: IndexEntry::compute_sha256(content.as_bytes()),
+            size_bytes: content.len() as u64,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: json!({}),
+        };
+        store.insert(entry).await.unwrap();
+    }
+
+    async fn registry_with(temp: &Path, projects: &[(&Path, &str)]) -> Arc<ProjectRegistry> {
+        let reg = Arc::new(ProjectRegistry::new_with_path(temp.join("projects.json")));
+        for (cwd, description) in projects {
+            reg.register(cwd.to_string_lossy().to_string(), description.to_string())
+                .await
+                .unwrap();
+        }
+        reg
+    }
+
+    #[tokio::test]
+    async fn test_query_all_fans_out_tags_and_skips_storeless_projects() {
+        let temp = tempfile::tempdir().unwrap();
+        let alpha = temp.path().join("alpha");
+        let beta = temp.path().join("beta");
+        let gamma = temp.path().join("gamma"); // registered, no catalog store
+        tokio::fs::create_dir_all(&gamma).await.unwrap();
+
+        seed_project(
+            &alpha,
+            "urn:baoclaw:artifact:alpha:doc",
+            "alpha-doc",
+            "docs/a.md",
+        )
+        .await;
+        seed_project(
+            &beta,
+            "urn:baoclaw:artifact:beta:doc",
+            "beta-doc",
+            "docs/b.md",
+        )
+        .await;
+
+        let reg = registry_with(
+            temp.path(),
+            &[(&alpha, "Alpha"), (&beta, "Beta"), (&gamma, "Gamma")],
+        )
+        .await;
+
+        let fed = FederatedCatalog::new(reg);
+        let query = CatalogQuery {
+            limit: Some(10),
+            ..Default::default()
+        };
+        let tagged = fed.query_all(&query).await;
+
+        assert_eq!(tagged.len(), 2, "storeless project must be skipped");
+        let by_slug: std::collections::HashMap<&str, &str> = tagged
+            .iter()
+            .map(|(slug, e)| (slug.as_str(), e.urn.as_str()))
+            .collect();
+        assert_eq!(
+            by_slug.get("alpha"),
+            Some(&"urn:baoclaw:artifact:alpha:doc")
+        );
+        assert_eq!(by_slug.get("beta"), Some(&"urn:baoclaw:artifact:beta:doc"));
+    }
+
+    #[tokio::test]
+    async fn test_query_all_applies_keyword_and_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let alpha = temp.path().join("alpha");
+        let beta = temp.path().join("beta");
+        seed_project(
+            &alpha,
+            "urn:baoclaw:artifact:alpha:audit",
+            "audit-report",
+            "docs/audit.md",
+        )
+        .await;
+        seed_project(
+            &beta,
+            "urn:baoclaw:artifact:beta:doc",
+            "beta-doc",
+            "docs/b.md",
+        )
+        .await;
+
+        let reg = registry_with(temp.path(), &[(&alpha, "Alpha"), (&beta, "Beta")]).await;
+        let fed = FederatedCatalog::new(reg);
+
+        let query = CatalogQuery {
+            keyword: Some("audit".to_string()),
+            ..Default::default()
+        };
+        let tagged = fed.query_all(&query).await;
+        assert_eq!(tagged.len(), 1);
+        assert_eq!(tagged[0].1.urn, "urn:baoclaw:artifact:alpha:audit");
+
+        let query = CatalogQuery {
+            limit: Some(1),
+            ..Default::default()
+        };
+        let tagged = fed.query_all(&query).await;
+        assert_eq!(tagged.len(), 1, "global limit applies after the merge");
+    }
+
+    #[tokio::test]
+    async fn test_find_by_path_across_returns_owning_project_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let alpha = temp.path().join("alpha");
+        let beta = temp.path().join("beta");
+        seed_project(
+            &alpha,
+            "urn:baoclaw:artifact:alpha:doc",
+            "alpha-doc",
+            "docs/a.md",
+        )
+        .await;
+        seed_project(
+            &beta,
+            "urn:baoclaw:artifact:beta:doc",
+            "beta-doc",
+            "docs/b.md",
+        )
+        .await;
+
+        let reg = registry_with(temp.path(), &[(&alpha, "Alpha"), (&beta, "Beta")]).await;
+        let fed = FederatedCatalog::new(reg);
+
+        let (store, entry, project_root) = fed
+            .find_by_path_across(Path::new("docs/b.md"))
+            .await
+            .expect("entry must resolve across stores");
+        assert_eq!(entry.urn, "urn:baoclaw:artifact:beta:doc");
+        assert_eq!(project_root, beta);
+
+        // The serving store can evaluate freshness against the owning root.
+        let status = store
+            .check_freshness_local(&entry, &project_root, None)
+            .await;
+        assert!(status.is_fresh());
+
+        assert!(fed
+            .find_by_path_across(Path::new("docs/missing.md"))
+            .await
+            .is_none());
     }
 }
