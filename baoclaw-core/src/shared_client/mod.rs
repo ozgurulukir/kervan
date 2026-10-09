@@ -21,6 +21,7 @@ pub(crate) mod team;
 pub(crate) mod telemetry;
 pub(crate) mod template;
 pub(crate) mod tools;
+pub(crate) mod wake;
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -52,6 +53,7 @@ use self::team::*;
 use self::telemetry::*;
 use self::template::*;
 use self::tools::*;
+use self::wake::*;
 
 /// Loop control returned by `scm_*` handlers that contain early exits.
 pub(super) enum ScmFlow {
@@ -108,6 +110,42 @@ pub(super) async fn handle_shared_client(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     eprintln!("Cron result receiver lagged by {} events", n);
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    break;
+                }
+            }
+        }
+    });
+
+    // Spawn background task to forward wake results to this client.
+    // Wake sessions run independently (not tied to any session), so their
+    // results ride a separate broadcast channel, mirroring cron results.
+    let conn_for_wake = Arc::clone(&writer);
+    let mut wake_rx = shared.wake_manager.subscribe();
+    let wake_broadcast_handle = tokio::spawn(async move {
+        loop {
+            match wake_rx.recv().await {
+                Ok(wake_result) => {
+                    let mut conn_guard = conn_for_wake.lock().await;
+                    let params = serde_json::json!({
+                        "subscription_id": wake_result.subscription_id,
+                        "subscription_name": wake_result.subscription_name,
+                        "event_kind": wake_result.event_kind,
+                        "text": wake_result.text,
+                        "timestamp": wake_result.timestamp,
+                    });
+                    if conn_guard
+                        .send_notification("wake_result", params)
+                        .await
+                        .is_err()
+                    {
+                        break; // Client disconnected
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    eprintln!("Wake result receiver lagged by {} events", n);
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -306,6 +344,41 @@ pub(super) async fn handle_shared_client(
                         }
                         ClientMethod::CronList => {
                             scm_cron_list(&shared, &writer, id).await;
+                        }
+                        ClientMethod::WakeAdd {
+                            name,
+                            event_pattern,
+                            prompt,
+                            cwd,
+                            min_interval_secs,
+                            dedup_window_secs,
+                            quiet_hours,
+                        } => {
+                            scm_wake_add(
+                                &shared,
+                                &writer,
+                                id,
+                                name,
+                                event_pattern,
+                                prompt,
+                                cwd,
+                                min_interval_secs,
+                                dedup_window_secs,
+                                quiet_hours,
+                            )
+                            .await;
+                        }
+                        ClientMethod::WakeRemove { id: sub_id } => {
+                            scm_wake_remove(&shared, &writer, id, sub_id).await;
+                        }
+                        ClientMethod::WakeToggle { id: sub_id } => {
+                            scm_wake_toggle(&shared, &writer, id, sub_id).await;
+                        }
+                        ClientMethod::WakeList => {
+                            scm_wake_list(&shared, &writer, id).await;
+                        }
+                        ClientMethod::WakeStatus => {
+                            scm_wake_status(&shared, &writer, id).await;
                         }
                         ClientMethod::ProjectsList => {
                             scm_projects_list(&shared, &writer, id).await;
@@ -749,6 +822,7 @@ pub(super) async fn handle_shared_client(
     // Cancel the broadcast receiver tasks
     broadcast_handle.abort();
     cron_broadcast_handle.abort();
+    wake_broadcast_handle.abort();
     if let Some(h) = catalog_sub_handle {
         h.abort();
     }

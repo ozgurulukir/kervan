@@ -127,6 +127,10 @@ impl Tool for TaskTool {
                     "type": "string",
                     "description": "Optional model override for the background task (defaults to caller's model)"
                 },
+                "on_completion": {
+                    "type": "string",
+                    "description": "Optional completion hook for 'start': the name of an existing wake subscription to trigger at terminal status, OR any other text, which runs as a follow-up prompt in a fresh session seeded with the task output. Replaces poll-status loops."
+                },
                 "query": {
                     "type": "string",
                     "description": "Optional search filter for operation 'list'"
@@ -143,6 +147,7 @@ impl Tool for TaskTool {
     fn prompt(&self) -> String {
         "Launch and manage asynchronous background tasks in the BaoClaw daemon. \
          Use operation 'start' with 'description' and 'prompt' to offload long-running builds, tests, or benchmarks to the background without blocking conversation. \
+         Pass 'on_completion' (a wake subscription name or a follow-up prompt) so a fresh session reacts to the result automatically instead of polling status. \
          Use 'status' with 'task_id' to inspect execution state and retrieve final output. \
          Use 'list' to see all active and completed background tasks. \
          Use 'stop' with 'task_id' to abort a running task."
@@ -250,10 +255,23 @@ impl Tool for TaskTool {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| context.model.clone());
+                let on_completion = input
+                    .get("on_completion")
+                    .or_else(|| input.get("on_finish"))
+                    .or_else(|| input.get("callback"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
 
                 let task_id = self
                     .task_manager
-                    .create_task(description.to_string(), prompt.to_string(), cwd, model)
+                    .create_task_with_hook(
+                        description.to_string(),
+                        prompt.to_string(),
+                        cwd,
+                        model,
+                        on_completion,
+                    )
                     .await;
 
                 Ok(ToolResult {

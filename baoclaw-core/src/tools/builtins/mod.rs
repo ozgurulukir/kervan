@@ -49,6 +49,8 @@ pub mod cron_tool;
 pub use cron_tool::CronTool;
 pub mod task_tool;
 pub use task_tool::TaskTool;
+pub mod wake_tool;
+pub use wake_tool::WakeTool;
 pub mod cron_tool_tests;
 pub mod evolve_tool_tests;
 pub mod memory_tool_tests;

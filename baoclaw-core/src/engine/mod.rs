@@ -21,6 +21,8 @@ pub mod query_engine;
 pub mod shared_session;
 pub mod task_manager;
 pub mod transcript;
+pub mod wake;
+pub mod wake_webhook;
 // Moved to the leaf `infra` module; re-exported for backward-compatible paths.
 pub use crate::infra::file_cache;
 pub mod session_memory;

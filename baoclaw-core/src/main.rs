@@ -57,7 +57,6 @@ struct SharedState {
     baoclaw_config: BaoclawConfig,
     cli_thinking_config: ThinkingConfig,
     _cli_resume_session_id: Option<String>,
-    session_id: String,
     should_exit: Arc<AtomicBool>,
     session_registry: Arc<SessionRegistry>,
     skill_prompt: Option<String>,
@@ -69,6 +68,8 @@ struct SharedState {
     memory_cleanup: Arc<engine::memory::MemoryCleanupScheduler>,
     evolution_engine: Arc<engine::evolution::EvolutionEngine>,
     cron_manager: Arc<engine::cron::CronManager>,
+    /// Event-driven wake subscriptions (~/.baoclaw/wake.json).
+    wake_manager: Arc<engine::wake::WakeManager>,
     project_registry: Arc<engine::projects::ProjectRegistry>,
     /// Shared file cache (LRU) for reducing redundant file reads.
     file_cache: Arc<tokio::sync::Mutex<engine::file_cache::FileCache>>,
@@ -1259,6 +1260,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // bridge (they must never hang on a prompt).
     let project_registry = Arc::new(engine::projects::ProjectRegistry::new());
     let cron_manager = Arc::new(engine::cron::CronManager::new());
+    let wake_manager = Arc::new(engine::wake::WakeManager::with_options(
+        engine::wake::default_wake_path(),
+        baoclaw_config.wake.max_concurrent,
+        baoclaw_config.wake.max_payload_chars,
+        baoclaw_config.wake.history_limit,
+        baoclaw_config.wake.default_min_interval_secs,
+    ));
     let catalog_path = std::path::Path::new(&opts.cwd_str)
         .join(".baoclaw")
         .join("catalog.jsonl");
@@ -1324,6 +1332,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         fleet_bus: Some(Arc::clone(&fleet_event_bus)),
         conflict_policy: baoclaw_config.catalog.conflict_policy,
         cron: Some(Arc::clone(&cron_manager)),
+        wake: Some(Arc::clone(&wake_manager)),
         task_manager: None,
         permission: None,
     };
@@ -1433,8 +1442,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = lc_restore_session_history(&home_session, is_new, resumed, &home_cwd, "home").await;
     }
 
-    // Start cron scheduler, memory cleanup, and shutdown signal handlers
+    // Start cron scheduler, event-driven wake system, memory cleanup, and
+    // shutdown signal handlers
     startup::start_cron_scheduler(&shared).await;
+    startup::start_wake_system(&shared);
     startup::start_background_tasks(&shared);
 
     // Main accept loop — one task per client connection

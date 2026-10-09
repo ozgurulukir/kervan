@@ -65,6 +65,8 @@ import type {
   TaskStatusParams,
   TaskStopParams,
   TaskStopResult,
+  WakeAddParams,
+  WakeParams,
   TeamInjectStateParams,
   TeamParams,
   TeamResumeParams,
@@ -140,6 +142,26 @@ export interface IpcMethodMap {
   cronRemove: { params: CronParams; result: { removed: boolean } };
   cronToggle: { params: CronParams; result: { enabled: boolean } };
   cronList: { params: void; result: { jobs: unknown[] } };
+
+  // ── Event-Driven Wake-ups ──
+  wakeAdd: { params: WakeAddParams; result: { subscription: unknown } };
+  wakeRemove: { params: WakeParams; result: { removed: boolean } };
+  wakeToggle: { params: WakeParams; result: { enabled: boolean } };
+  wakeList: {
+    params: void;
+    result: { subscriptions: unknown[]; count: number };
+  };
+  wakeStatus: {
+    params: void;
+    result: {
+      subscriptions: unknown[];
+      count: number;
+      history: unknown[];
+      fired_total: number;
+      skipped_total: number;
+      wake_slots_available: number;
+    };
+  };
 
   // ── Projects ──
   projectsList: { params: void; result: { projects: unknown[] } };
