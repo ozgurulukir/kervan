@@ -453,6 +453,10 @@ impl Tool for TeamTool {
                     "type": "boolean",
                     "description": "Optional: If true, checks if all declared agent output_file or deliverables artifacts are already fresh on disk. If all are fresh, skips execution immediately to save tokens."
                 },
+                "on_completion": {
+                    "type": "string",
+                    "description": "Optional completion hook: the name of an existing wake subscription to trigger when the team reaches terminal status, OR any other text, which runs as a follow-up prompt in a fresh session seeded with the team outcome."
+                },
                 "deliverables": {
                     "type": "array",
                     "items": {
@@ -694,6 +698,16 @@ impl Tool for TeamTool {
         let mut team = AgentTeam::new(team_id.clone(), task.clone())
             .with_mode(mode)
             .with_cwd(cwd_path.to_string_lossy().to_string());
+        if let Some(hook) = input
+            .get("on_completion")
+            .or_else(|| input.get("on_finish"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            team.metadata
+                .insert("wake_completion_hook".to_string(), hook.to_string());
+        }
 
         let budget_usd = self
             .kit

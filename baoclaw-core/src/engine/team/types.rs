@@ -387,6 +387,12 @@ pub struct AgentTeam {
     /// Worktree isolation configuration for parallel tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::engine::team::worktree::WorktreeConfig>,
+
+    /// Dispatch-scoped annotations carried through execution (e.g. the
+    /// `wake_completion_hook` stashed by TeamTool for the executor's wake
+    /// publication).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub metadata: HashMap<String, String>,
 }
 
 impl AgentTeam {
@@ -408,6 +414,7 @@ impl AgentTeam {
             total_cost_usd: 0.0,
             cwd: None,
             worktree: None,
+            metadata: HashMap::new(),
         }
     }
 
@@ -872,6 +879,27 @@ mod tests {
         assert_eq!(
             team.agents[2].session_id,
             Some("team-alpha-agent-3".to_string())
+        );
+    }
+
+    #[test]
+    fn test_team_metadata_default_omitted_and_roundtrips() {
+        let plain = AgentTeam::new("t", "task");
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("metadata").is_none(), "empty metadata is omitted");
+
+        let mut hooked = AgentTeam::new("t", "task");
+        hooked
+            .metadata
+            .insert("wake_completion_hook".to_string(), "handoff".to_string());
+        let json = serde_json::to_value(&hooked).unwrap();
+        assert_eq!(json["metadata"]["wake_completion_hook"], "handoff");
+        let back: AgentTeam = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            back.metadata
+                .get("wake_completion_hook")
+                .map(String::as_str),
+            Some("handoff")
         );
     }
 }

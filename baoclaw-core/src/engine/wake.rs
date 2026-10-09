@@ -124,6 +124,33 @@ pub struct WakeStatus {
 
 // ── Pattern & guard helpers ──
 
+/// Shared completion-hook semantics (TaskTool `on_completion` and the
+/// TeamTool equivalent): a hook text that exactly names an existing
+/// subscription triggers ONLY that subscription (no double-fire through the
+/// pattern path); any other text runs as an inline follow-up session with
+/// the caller-supplied prompt (already seeded with the outcome) and cwd.
+pub async fn dispatch_completion_hook(
+    wake: &Arc<WakeManager>,
+    event: WakeEvent,
+    hook: &str,
+    follow_up_prompt: String,
+    label: String,
+    cwd: Option<String>,
+) {
+    let names_match = wake
+        .list_subscriptions()
+        .await
+        .iter()
+        .any(|s| s.name.eq_ignore_ascii_case(hook));
+    if names_match {
+        let _ = Arc::clone(wake).trigger(hook, event).await;
+        return;
+    }
+    let _ = Arc::clone(wake)
+        .fire_inline(label, follow_up_prompt, cwd)
+        .await;
+}
+
 /// Match a comma-separated pattern list against an event kind. A pattern is
 /// "*" (any), an exact kind ("team.completed"), or a prefix wildcard
 /// ("task.*"). An empty pattern matches nothing.
@@ -1316,5 +1343,80 @@ mod tests {
         assert_eq!(secs_since(&Some("not-a-time".to_string()), &now), None);
         let past = (now - chrono::Duration::seconds(30)).to_rfc3339();
         assert_eq!(secs_since(&Some(past), &now), Some(30));
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_completion_hook_by_name_triggers_only_subscription() {
+        let (_dir, manager) = temp_manager();
+        // The named subscription does NOT match the event pattern — the hook
+        // must bypass pattern matching, and pattern subscribers must not
+        // double-fire.
+        manager
+            .add_subscription(
+                "handoff".to_string(),
+                "team.completed".to_string(),
+                "take over".to_string(),
+                None,
+                Some(0),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let counter = Arc::new(AtomicUsize::new(0));
+        manager.set_runner(counting_runner(Arc::clone(&counter)).0);
+
+        dispatch_completion_hook(
+            &manager,
+            task_event("x"),
+            "handoff",
+            "ignored inline prompt".to_string(),
+            "label".to_string(),
+            None,
+        )
+        .await;
+        for _ in 0..100 {
+            if counter.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_completion_hook_inline_fallback() {
+        let (_dir, manager) = temp_manager();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let prompts_clone = Arc::clone(&prompts);
+        let runner: WakeRunner = Arc::new(move |prompt: String, cwd: Option<String>| {
+            prompts_clone.lock().unwrap().push((prompt, cwd));
+            tokio::spawn(async move { "ok".to_string() })
+        });
+        manager.set_runner(runner);
+
+        dispatch_completion_hook(
+            &manager,
+            task_event("x"),
+            "triage the failure",
+            "triage the failure\n\noutcome here".to_string(),
+            "nightly sweep".to_string(),
+            Some("/tmp".to_string()),
+        )
+        .await;
+        for _ in 0..100 {
+            if !prompts.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (prompt, cwd) = prompts.lock().unwrap()[0].clone();
+        assert_eq!(prompt, "triage the failure\n\noutcome here");
+        assert_eq!(cwd.as_deref(), Some("/tmp"));
+        let status = manager.status().await;
+        assert!(status
+            .history
+            .iter()
+            .any(|h| h.subscription == "inline:nightly sweep"));
     }
 }
