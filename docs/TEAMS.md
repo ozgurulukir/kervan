@@ -224,6 +224,24 @@ Or via `CatalogTool`:
 }
 ```
 
+#### Cross-Project Queries & Dispatch Cataloging
+
+Each registered workspace owns its own catalog store (`<project>/.baoclaw/catalog-events.db`). `CatalogTool` reaches beyond the local store in two ways:
+
+- `project: "<slug>"` routes the whole query to that registered project's store (freshness evaluated against the project's workspace root).
+- `cross_project: true` fans the query out over every registered project's store and labels each result with its serving `project` slug.
+
+```json
+{
+  "action": "search",
+  "query": "audit",
+  "category": "artifact",
+  "cross_project": true
+}
+```
+
+When a team is dispatched with `project: "<slug>"`, deliverables declared via `output_file` are cataloged in the **target project's** store (not the dispatching workspace's), so the target project can query its own deliverables back via `CatalogTool`, `if_stale`, and `required_deliverables`. The `required_deliverables` and `if_stale` gates consult the target project's store for the duration of the dispatch.
+
 ### 3.7 Auto-Decision Memory Extraction from Deliverables
 
 When a sub-agent team authors design documents, ADRs, or RFCs, the daemon automatically harvests architectural decisions directly into `MemoryStore` under `category: "decision"` with provenance `source: "deliverable:<urn>"`:

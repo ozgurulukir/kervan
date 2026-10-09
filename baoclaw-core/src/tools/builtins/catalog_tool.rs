@@ -3,7 +3,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::engine::catalog::{CatalogQuery, CatalogStore, IndexCategory};
+use crate::engine::catalog::federation::{find_project_by_slug, slug_for_cwd, FederatedCatalog};
+use crate::engine::catalog::{CatalogQuery, CatalogStore, IndexCategory, IndexEntry};
 use crate::tools::trait_def::*;
 
 /// Built-in tool for querying and discovering registered catalog items
@@ -15,6 +16,472 @@ pub struct CatalogTool {
 impl CatalogTool {
     pub fn new(catalog: Arc<CatalogStore>) -> Self {
         Self { catalog }
+    }
+
+    /// The attached federation coordinator, or an ad-hoc one over the user's
+    /// project registry for stores that have none attached (one-shot CLI,
+    /// in-memory test stores).
+    async fn federation_or_fallback(&self, context_cwd: &Path) -> Arc<FederatedCatalog> {
+        if let Some(fed) = self.catalog.federation().await {
+            return fed;
+        }
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new());
+        let local_slug = context_cwd
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("current");
+        Arc::new(FederatedCatalog::new(reg).with_local_store(local_slug, (*self.catalog).clone()))
+    }
+}
+
+/// Strip the caller's workspace cwd (and any leading "./") from a
+/// user-supplied path so relative catalog lookups match stored keys.
+fn clean_relative_path<'a>(p: &'a str, context_cwd: &Path) -> &'a Path {
+    let path_obj = Path::new(p);
+    let p1 = path_obj.strip_prefix(context_cwd).unwrap_or(path_obj);
+    p1.strip_prefix("./").unwrap_or(p1)
+}
+
+/// Serialize an entry with the serving project's slug attached, so
+/// cross-project result lists identify where each entry came from.
+fn tagged_entry_json(project: &str, entry: &IndexEntry) -> Value {
+    let mut v = serde_json::to_value(entry).unwrap_or_default();
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("project".to_string(), json!(project));
+    }
+    v
+}
+
+/// Execute a catalog action against a single store. `freshness_cwd` is the
+/// workspace root used to resolve relative paths and evaluate file freshness:
+/// the caller's cwd for local queries, or the target project's root for
+/// project-scoped ones.
+async fn run_local_action(
+    catalog: &CatalogStore,
+    action: &str,
+    input: &Value,
+    freshness_cwd: &Path,
+) -> Result<ToolResult, ToolError> {
+    match action {
+        "get" => {
+            let urn = input.get("urn").and_then(|v| v.as_str());
+            let path = input.get("path").and_then(|v| v.as_str());
+
+            let entry = if let Some(urn_str) = urn {
+                catalog.get(urn_str).await
+            } else if let Some(p) = path {
+                let clean_p = clean_relative_path(p, freshness_cwd);
+                match catalog.find_by_path(clean_p).await {
+                    Some(e) => Some(e),
+                    None => catalog.find_by_path(Path::new(p)).await,
+                }
+            } else {
+                return Err(ToolError::ExecutionFailed(
+                    "Action 'get' requires either 'urn' or 'path' argument".to_string(),
+                ));
+            };
+
+            match entry {
+                Some(item) => Ok(ToolResult {
+                    data: serde_json::to_value(&item).unwrap_or_default(),
+                    is_error: false,
+                }),
+                None => Err(ToolError::ExecutionFailed(format!(
+                    "Catalog item not found (urn: {:?}, path: {:?})",
+                    urn, path
+                ))),
+            }
+        }
+        "list" => {
+            let cat_str = input.get("category").and_then(|v| v.as_str());
+            let entries = if let Some(cs) = cat_str {
+                match cs.parse::<IndexCategory>() {
+                    Ok(cat) => catalog.list_category(cat).await,
+                    Err(e) => return Err(ToolError::ExecutionFailed(e.to_string())),
+                }
+            } else {
+                catalog.list_all().await
+            };
+
+            Ok(ToolResult {
+                data: serde_json::to_value(&entries).unwrap_or_default(),
+                is_error: false,
+            })
+        }
+        "status" | "freshness" => {
+            let urn = input.get("urn").and_then(|v| v.as_str());
+            let path = input.get("path").and_then(|v| v.as_str());
+
+            let status = if let Some(urn_str) = urn {
+                catalog.check_freshness(urn_str, freshness_cwd, None).await
+            } else if let Some(p) = path {
+                let clean_p = clean_relative_path(p, freshness_cwd);
+                match catalog
+                    .find_freshness_by_path(clean_p, freshness_cwd, None)
+                    .await
+                {
+                    Some(s) => Some(s),
+                    None => {
+                        catalog
+                            .find_freshness_by_path(Path::new(p), freshness_cwd, None)
+                            .await
+                    }
+                }
+            } else {
+                return Err(ToolError::ExecutionFailed(
+                    "Action 'status' requires either 'urn' or 'path' argument".to_string(),
+                ));
+            };
+
+            match status {
+                Some(st) => Ok(ToolResult {
+                    data: json!({
+                        "status": st,
+                        "is_fresh": st.is_fresh()
+                    }),
+                    is_error: false,
+                }),
+                None => Err(ToolError::ExecutionFailed(format!(
+                    "Catalog item not found (urn: {:?}, path: {:?})",
+                    urn, path
+                ))),
+            }
+        }
+        "history" => {
+            let urn = input.get("urn").and_then(|v| v.as_str());
+            let path = input.get("path").and_then(|v| v.as_str());
+            let at = input.get("at").and_then(|v| v.as_str());
+            let limit = input
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(20);
+
+            let target_urn = if let Some(urn_str) = urn {
+                urn_str.to_string()
+            } else if let Some(p) = path {
+                let clean_p = clean_relative_path(p, freshness_cwd);
+                let entry = match catalog.find_by_path(clean_p).await {
+                    Some(e) => Some(e),
+                    None => catalog.find_by_path(Path::new(p)).await,
+                };
+                match entry {
+                    Some(e) => e.urn,
+                    None => {
+                        return Err(ToolError::ExecutionFailed(format!(
+                            "Catalog item not found for path: {p}"
+                        )));
+                    }
+                }
+            } else {
+                return Err(ToolError::ExecutionFailed(
+                    "Action 'history' requires either 'urn' or 'path' argument".to_string(),
+                ));
+            };
+
+            let max_seq = match at {
+                Some(spec) => {
+                    let replay = catalog.state_at(spec).map_err(|e| {
+                        ToolError::ExecutionFailed(format!(
+                            "Invalid time-travel specifier '{spec}': {e}"
+                        ))
+                    })?;
+                    Some(replay.info.effective_seq)
+                }
+                None => None,
+            };
+
+            match catalog.history(&target_urn, max_seq) {
+                Ok(mut records) => {
+                    if limit > 0 && records.len() > limit {
+                        records.truncate(limit);
+                    }
+                    let count = records.len();
+                    Ok(ToolResult {
+                        data: json!({
+                            "urn": target_urn,
+                            "count": count,
+                            "events": records,
+                        }),
+                        is_error: false,
+                    })
+                }
+                Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
+            }
+        }
+        "why" => {
+            let urn = input.get("urn").and_then(|v| v.as_str());
+            let path = input.get("path").and_then(|v| v.as_str());
+            let at = input.get("at").and_then(|v| v.as_str());
+
+            let target_urn = if let Some(urn_str) = urn {
+                urn_str.to_string()
+            } else if let Some(p) = path {
+                let clean_p = clean_relative_path(p, freshness_cwd);
+                let entry = match catalog.find_by_path(clean_p).await {
+                    Some(e) => Some(e),
+                    None => catalog.find_by_path(Path::new(p)).await,
+                };
+                match entry {
+                    Some(e) => e.urn,
+                    None => {
+                        return Err(ToolError::ExecutionFailed(format!(
+                            "Catalog item not found for path: {p}"
+                        )));
+                    }
+                }
+            } else {
+                return Err(ToolError::ExecutionFailed(
+                    "Action 'why' requires either 'urn' or 'path' argument".to_string(),
+                ));
+            };
+
+            match catalog.why(&target_urn, at).await {
+                Ok(explanation) => Ok(ToolResult {
+                    data: serde_json::to_value(&explanation).unwrap_or_default(),
+                    is_error: false,
+                }),
+                Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
+            }
+        }
+        // Default: keyword search
+        _ => {
+            let query_kw = input
+                .get("query")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let cat = input
+                .get("category")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<IndexCategory>().ok());
+            let limit = input
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .or(Some(20));
+
+            let query = CatalogQuery {
+                category: cat,
+                keyword: query_kw,
+                limit,
+                ..Default::default()
+            };
+
+            let results = catalog.query(&query).await;
+            Ok(ToolResult {
+                data: serde_json::to_value(&results).unwrap_or_default(),
+                is_error: false,
+            })
+        }
+    }
+}
+
+/// Execute a catalog action across every registered fleet project store,
+/// merging and labeling results per project.
+async fn run_cross_project_action(
+    fed: &Arc<FederatedCatalog>,
+    action: &str,
+    input: &Value,
+    context_cwd: &Path,
+) -> Result<ToolResult, ToolError> {
+    match action {
+        "get" => {
+            let urn = input.get("urn").and_then(|v| v.as_str());
+            let path = input.get("path").and_then(|v| v.as_str());
+
+            let (entry, project) = if let Some(urn_str) = urn {
+                let entry = fed.get(urn_str).await.ok_or_else(|| {
+                    ToolError::ExecutionFailed(format!(
+                        "Catalog item not found (urn: {:?})",
+                        urn_str
+                    ))
+                })?;
+                let project = crate::engine::catalog::federation::extract_project_from_urn(urn_str)
+                    .unwrap_or_else(|_| "unknown".to_string());
+                (entry, project)
+            } else if let Some(p) = path {
+                let clean_p = clean_relative_path(p, context_cwd);
+                let (_, entry, project_root) =
+                    fed.find_by_path_across(clean_p).await.ok_or_else(|| {
+                        ToolError::ExecutionFailed(format!(
+                            "Catalog item not found (path: {:?})",
+                            p
+                        ))
+                    })?;
+                let project = slug_for_cwd(&project_root.to_string_lossy(), "unknown");
+                (entry, project)
+            } else {
+                return Err(ToolError::ExecutionFailed(
+                    "Action 'get' requires either 'urn' or 'path' argument".to_string(),
+                ));
+            };
+
+            Ok(ToolResult {
+                data: tagged_entry_json(&project, &entry),
+                is_error: false,
+            })
+        }
+        "status" | "freshness" => {
+            let urn = input.get("urn").and_then(|v| v.as_str());
+            let path = input.get("path").and_then(|v| v.as_str());
+
+            let status = if let Some(urn_str) = urn {
+                fed.check_freshness(urn_str).await
+            } else if let Some(p) = path {
+                let clean_p = clean_relative_path(p, context_cwd);
+                let (store, entry, project_root) =
+                    fed.find_by_path_across(clean_p).await.ok_or_else(|| {
+                        ToolError::ExecutionFailed(format!(
+                            "Catalog item not found (path: {:?})",
+                            p
+                        ))
+                    })?;
+                Some(
+                    store
+                        .check_freshness_local(&entry, &project_root, None)
+                        .await,
+                )
+            } else {
+                return Err(ToolError::ExecutionFailed(
+                    "Action 'status' requires either 'urn' or 'path' argument".to_string(),
+                ));
+            };
+
+            match status {
+                Some(st) => Ok(ToolResult {
+                    data: json!({
+                        "status": st,
+                        "is_fresh": st.is_fresh()
+                    }),
+                    is_error: false,
+                }),
+                None => Err(ToolError::ExecutionFailed(format!(
+                    "Catalog item not found (urn: {:?}, path: {:?})",
+                    urn, path
+                ))),
+            }
+        }
+        "history" => {
+            let urn = input.get("urn").and_then(|v| v.as_str());
+            let path = input.get("path").and_then(|v| v.as_str());
+            let at = input.get("at").and_then(|v| v.as_str());
+            let limit = input
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(20);
+
+            let (store, target_urn) = if let Some(urn_str) = urn {
+                let (store, entry) = fed.resolve_urn(urn_str).await.map_err(|e| {
+                    ToolError::ExecutionFailed(format!(
+                        "Catalog item not found (urn: {:?}): {}",
+                        urn_str, e
+                    ))
+                })?;
+                (store, entry.urn)
+            } else if let Some(p) = path {
+                let clean_p = clean_relative_path(p, context_cwd);
+                let (store, entry, _) =
+                    fed.find_by_path_across(clean_p).await.ok_or_else(|| {
+                        ToolError::ExecutionFailed(format!("Catalog item not found for path: {p}"))
+                    })?;
+                (store, entry.urn)
+            } else {
+                return Err(ToolError::ExecutionFailed(
+                    "Action 'history' requires either 'urn' or 'path' argument".to_string(),
+                ));
+            };
+
+            let max_seq = match at {
+                Some(spec) => {
+                    let replay = store.state_at(spec).map_err(|e| {
+                        ToolError::ExecutionFailed(format!(
+                            "Invalid time-travel specifier '{spec}': {e}"
+                        ))
+                    })?;
+                    Some(replay.info.effective_seq)
+                }
+                None => None,
+            };
+
+            match store.history(&target_urn, max_seq) {
+                Ok(mut records) => {
+                    if limit > 0 && records.len() > limit {
+                        records.truncate(limit);
+                    }
+                    let count = records.len();
+                    Ok(ToolResult {
+                        data: json!({
+                            "urn": target_urn,
+                            "count": count,
+                            "events": records,
+                        }),
+                        is_error: false,
+                    })
+                }
+                Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
+            }
+        }
+        "why" => {
+            let urn = input.get("urn").and_then(|v| v.as_str());
+            let path = input.get("path").and_then(|v| v.as_str());
+            let at = input.get("at").and_then(|v| v.as_str());
+
+            let target_urn = if let Some(urn_str) = urn {
+                urn_str.to_string()
+            } else if let Some(p) = path {
+                let clean_p = clean_relative_path(p, context_cwd);
+                let (_, entry, _) = fed.find_by_path_across(clean_p).await.ok_or_else(|| {
+                    ToolError::ExecutionFailed(format!("Catalog item not found for path: {p}"))
+                })?;
+                entry.urn
+            } else {
+                return Err(ToolError::ExecutionFailed(
+                    "Action 'why' requires either 'urn' or 'path' argument".to_string(),
+                ));
+            };
+
+            match fed.why(&target_urn, at).await {
+                Ok(explanation) => Ok(ToolResult {
+                    data: serde_json::to_value(&explanation).unwrap_or_default(),
+                    is_error: false,
+                }),
+                Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
+            }
+        }
+        // Default + 'list': merged, project-labeled result list across stores
+        _ => {
+            let query_kw = input
+                .get("query")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let cat = input
+                .get("category")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<IndexCategory>().ok());
+            let limit = input
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .or(Some(20));
+
+            let query = CatalogQuery {
+                category: cat,
+                keyword: query_kw,
+                limit,
+                ..Default::default()
+            };
+
+            let tagged = fed.query_all(&query).await;
+            let data: Vec<Value> = tagged
+                .iter()
+                .map(|(project, entry)| tagged_entry_json(project, entry))
+                .collect();
+            Ok(ToolResult {
+                data: json!(data),
+                is_error: false,
+            })
+        }
     }
 }
 
@@ -48,11 +515,11 @@ impl Tool for CatalogTool {
                 },
                 "project": {
                     "type": "string",
-                    "description": "Optional target project slug for cross-project queries"
+                    "description": "Optional target project slug: routes the whole query to that registered project's catalog store"
                 },
                 "cross_project": {
                     "type": "boolean",
-                    "description": "When true, enables searching or resolving across all fleet workspaces"
+                    "description": "When true, searches or resolves across all fleet workspaces and labels each result with its serving project"
                 },
                 "urn": {
                     "type": "string",
@@ -108,255 +575,55 @@ impl Tool for CatalogTool {
             .and_then(|v| v.as_str())
             .unwrap_or("search");
 
-        match action {
-            "get" => {
-                let urn = input.get("urn").and_then(|v| v.as_str());
-                let path = input.get("path").and_then(|v| v.as_str());
-
-                let entry = if let Some(urn_str) = urn {
-                    self.catalog.get(urn_str).await
-                } else if let Some(p) = path {
-                    let path_obj = Path::new(p);
-                    let p1 = path_obj.strip_prefix(&_context.cwd).unwrap_or(path_obj);
-                    let clean_p = p1.strip_prefix("./").unwrap_or(p1);
-                    match self.catalog.find_by_path(clean_p).await {
-                        Some(e) => Some(e),
-                        None => self.catalog.find_by_path(path_obj).await,
-                    }
-                } else {
-                    return Err(ToolError::ExecutionFailed(
-                        "Action 'get' requires either 'urn' or 'path' argument".to_string(),
-                    ));
-                };
-
-                match entry {
-                    Some(item) => Ok(ToolResult {
-                        data: serde_json::to_value(&item).unwrap_or_default(),
-                        is_error: false,
-                    }),
-                    None => Err(ToolError::ExecutionFailed(format!(
-                        "Catalog item not found (urn: {:?}, path: {:?})",
-                        urn, path
-                    ))),
-                }
-            }
-            "list" => {
-                let cat_str = input.get("category").and_then(|v| v.as_str());
-                let entries = if let Some(cs) = cat_str {
-                    match cs.parse::<IndexCategory>() {
-                        Ok(cat) => self.catalog.list_category(cat).await,
-                        Err(e) => return Err(ToolError::ExecutionFailed(e.to_string())),
-                    }
-                } else {
-                    self.catalog.list_all().await
-                };
-
-                Ok(ToolResult {
-                    data: serde_json::to_value(&entries).unwrap_or_default(),
-                    is_error: false,
-                })
-            }
-            "status" | "freshness" => {
-                let urn = input.get("urn").and_then(|v| v.as_str());
-                let path = input.get("path").and_then(|v| v.as_str());
-
-                let status = if let Some(urn_str) = urn {
-                    self.catalog
-                        .check_freshness(urn_str, &_context.cwd, None)
-                        .await
-                } else if let Some(p) = path {
-                    let path_obj = Path::new(p);
-                    let p1 = path_obj.strip_prefix(&_context.cwd).unwrap_or(path_obj);
-                    let clean_p = p1.strip_prefix("./").unwrap_or(p1);
-                    match self
-                        .catalog
-                        .find_freshness_by_path(clean_p, &_context.cwd, None)
-                        .await
-                    {
-                        Some(s) => Some(s),
-                        None => {
-                            self.catalog
-                                .find_freshness_by_path(path_obj, &_context.cwd, None)
-                                .await
-                        }
-                    }
-                } else {
-                    return Err(ToolError::ExecutionFailed(
-                        "Action 'status' requires either 'urn' or 'path' argument".to_string(),
-                    ));
-                };
-
-                match status {
-                    Some(st) => Ok(ToolResult {
-                        data: json!({
-                            "status": st,
-                            "is_fresh": st.is_fresh()
-                        }),
-                        is_error: false,
-                    }),
-                    None => Err(ToolError::ExecutionFailed(format!(
-                        "Catalog item not found (urn: {:?}, path: {:?})",
-                        urn, path
-                    ))),
-                }
-            }
-            "history" => {
-                let urn = input.get("urn").and_then(|v| v.as_str());
-                let path = input.get("path").and_then(|v| v.as_str());
-                let at = input.get("at").and_then(|v| v.as_str());
-                let limit = input
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize)
-                    .unwrap_or(20);
-
-                let target_urn = if let Some(urn_str) = urn {
-                    urn_str.to_string()
-                } else if let Some(p) = path {
-                    let path_obj = Path::new(p);
-                    let p1 = path_obj.strip_prefix(&_context.cwd).unwrap_or(path_obj);
-                    let clean_p = p1.strip_prefix("./").unwrap_or(p1);
-                    let entry = match self.catalog.find_by_path(clean_p).await {
-                        Some(e) => Some(e),
-                        None => self.catalog.find_by_path(path_obj).await,
-                    };
-                    match entry {
-                        Some(e) => e.urn,
-                        None => {
-                            return Err(ToolError::ExecutionFailed(format!(
-                                "Catalog item not found for path: {p}"
-                            )));
-                        }
-                    }
-                } else {
-                    return Err(ToolError::ExecutionFailed(
-                        "Action 'history' requires either 'urn' or 'path' argument".to_string(),
-                    ));
-                };
-
-                let max_seq = match at {
-                    Some(spec) => {
-                        let replay = self.catalog.state_at(spec).map_err(|e| {
-                            ToolError::ExecutionFailed(format!(
-                                "Invalid time-travel specifier '{spec}': {e}"
-                            ))
-                        })?;
-                        Some(replay.info.effective_seq)
-                    }
-                    None => None,
-                };
-
-                match self.catalog.history(&target_urn, max_seq) {
-                    Ok(mut records) => {
-                        if limit > 0 && records.len() > limit {
-                            records.truncate(limit);
-                        }
-                        let count = records.len();
-                        Ok(ToolResult {
-                            data: json!({
-                                "urn": target_urn,
-                                "count": count,
-                                "events": records,
-                            }),
-                            is_error: false,
-                        })
-                    }
-                    Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
-                }
-            }
-            "why" => {
-                let urn = input.get("urn").and_then(|v| v.as_str());
-                let path = input.get("path").and_then(|v| v.as_str());
-                let at = input.get("at").and_then(|v| v.as_str());
-
-                let target_urn = if let Some(urn_str) = urn {
-                    urn_str.to_string()
-                } else if let Some(p) = path {
-                    let path_obj = Path::new(p);
-                    let p1 = path_obj.strip_prefix(&_context.cwd).unwrap_or(path_obj);
-                    let clean_p = p1.strip_prefix("./").unwrap_or(p1);
-                    let entry = match self.catalog.find_by_path(clean_p).await {
-                        Some(e) => Some(e),
-                        None => self.catalog.find_by_path(path_obj).await,
-                    };
-                    match entry {
-                        Some(e) => e.urn,
-                        None => {
-                            return Err(ToolError::ExecutionFailed(format!(
-                                "Catalog item not found for path: {p}"
-                            )));
-                        }
-                    }
-                } else {
-                    return Err(ToolError::ExecutionFailed(
-                        "Action 'why' requires either 'urn' or 'path' argument".to_string(),
-                    ));
-                };
-
-                match self.catalog.why(&target_urn, at).await {
-                    Ok(explanation) => Ok(ToolResult {
-                        data: serde_json::to_value(&explanation).unwrap_or_default(),
-                        is_error: false,
-                    }),
-                    Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
-                }
-            }
-            "fleet" => {
-                let fed = match self.catalog.federation().await {
-                    Some(f) => f,
-                    None => {
-                        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new());
-                        let local_slug = _context
-                            .cwd
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("current");
-                        Arc::new(
-                            crate::engine::catalog::FederatedCatalog::new(reg)
-                                .with_local_store(local_slug, (*self.catalog).clone()),
-                        )
-                    }
-                };
-                let report = fed.fleet_status().await.map_err(|e| {
-                    ToolError::ExecutionFailed(format!("Failed to retrieve fleet status: {}", e))
-                })?;
-                Ok(ToolResult {
-                    data: json!({
-                        "summary": report.render_text(),
-                        "report": report
-                    }),
-                    is_error: false,
-                })
-            }
-            _ => {
-                let query_kw = input
-                    .get("query")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                let cat = input
-                    .get("category")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<IndexCategory>().ok());
-                let limit = input
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize)
-                    .or(Some(20));
-
-                let query = CatalogQuery {
-                    category: cat,
-                    keyword: query_kw,
-                    limit,
-                    ..Default::default()
-                };
-
-                let results = self.catalog.query(&query).await;
-                Ok(ToolResult {
-                    data: serde_json::to_value(&results).unwrap_or_default(),
-                    is_error: false,
-                })
-            }
+        if action == "fleet" {
+            let fed = self.federation_or_fallback(&_context.cwd).await;
+            let report = fed.fleet_status().await.map_err(|e| {
+                ToolError::ExecutionFailed(format!("Failed to retrieve fleet status: {}", e))
+            })?;
+            return Ok(ToolResult {
+                data: json!({
+                    "summary": report.render_text(),
+                    "report": report
+                }),
+                is_error: false,
+            });
         }
+
+        // Route the whole query to one registered project's store.
+        let project_param = input
+            .get("project")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(slug) = project_param {
+            let fed = self.federation_or_fallback(&_context.cwd).await;
+            let projects = fed.registry().list().await;
+            let entry = find_project_by_slug(&projects, &slug).ok_or_else(|| {
+                ToolError::ExecutionFailed(format!(
+                    "Cannot resolve project '{}' in the workspace registry (~/.baoclaw/projects.json). Use ProjectTool(operation: \"list\") to inspect available fleet workspaces.",
+                    slug
+                ))
+            })?;
+            let store = fed.get_store_for_project(&entry.id).await.map_err(|e| {
+                ToolError::ExecutionFailed(format!(
+                    "Cannot open catalog store for project '{}': {}",
+                    slug, e
+                ))
+            })?;
+            return run_local_action(&store, action, &input, Path::new(&entry.cwd)).await;
+        }
+
+        // Fan the query out over every registered project's store.
+        let cross_project = input
+            .get("cross_project")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if cross_project {
+            let fed = self.federation_or_fallback(&_context.cwd).await;
+            return run_cross_project_action(&fed, action, &input, &_context.cwd).await;
+        }
+
+        run_local_action(&self.catalog, action, &input, &_context.cwd).await
     }
 }
 
@@ -645,5 +912,196 @@ mod tests {
             res_why.data.get("target_urn").and_then(|v| v.as_str()),
             Some("urn:baoclaw:artifact:test:target")
         );
+    }
+
+    /// Create a workspace with a file-backed catalog store holding one fresh
+    /// artifact; the store is dropped so foreign read-only opens succeed.
+    async fn seed_workspace(root: &Path, urn: &str, name: &str, rel: &str) {
+        let cat_path = root.join(".baoclaw").join("catalog.jsonl");
+        let store = CatalogStore::open(&cat_path).await.unwrap();
+
+        let file = root.join(rel);
+        tokio::fs::create_dir_all(file.parent().unwrap())
+            .await
+            .unwrap();
+        let content = format!("# {name}");
+        tokio::fs::write(&file, content.as_bytes()).await.unwrap();
+
+        let entry = IndexEntry {
+            urn: urn.to_string(),
+            category: IndexCategory::Artifact,
+            name: name.to_string(),
+            relative_path: std::path::PathBuf::from(rel),
+            content_hash: IndexEntry::compute_sha256(content.as_bytes()),
+            size_bytes: content.len() as u64,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: json!({}),
+        };
+        store.insert(entry).await.unwrap();
+    }
+
+    async fn cross_project_fixture(
+        temp: &Path,
+    ) -> (
+        Arc<CatalogStore>,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
+        use crate::engine::catalog::FederatedCatalog;
+
+        let local_root = temp.join("local-ws");
+        let alpha = temp.join("alpha");
+        let beta = temp.join("beta");
+
+        seed_workspace(
+            &local_root,
+            "urn:baoclaw:artifact:local-ws:report",
+            "local-report",
+            "docs/local.md",
+        )
+        .await;
+        seed_workspace(
+            &alpha,
+            "urn:baoclaw:artifact:alpha:doc",
+            "alpha-doc",
+            "docs/a.md",
+        )
+        .await;
+        seed_workspace(
+            &beta,
+            "urn:baoclaw:artifact:beta:doc",
+            "beta-doc",
+            "docs/b.md",
+        )
+        .await;
+
+        let local_store = Arc::new(
+            CatalogStore::open(&local_root.join(".baoclaw").join("catalog.jsonl"))
+                .await
+                .unwrap(),
+        );
+
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new_with_path(
+            temp.join("projects.json"),
+        ));
+        for cwd in [&local_root, &alpha, &beta] {
+            reg.register(cwd.to_string_lossy().to_string(), "fixture".to_string())
+                .await
+                .unwrap();
+        }
+
+        let fed = FederatedCatalog::new(reg).with_local_store("local-ws", (*local_store).clone());
+        local_store.set_federation(Arc::new(fed)).await;
+
+        (local_store, local_root, alpha, beta)
+    }
+
+    #[tokio::test]
+    async fn test_catalog_tool_cross_project_list_search_and_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let (local_store, local_root, _alpha, _beta) = cross_project_fixture(temp.path()).await;
+
+        let tool = CatalogTool::new(local_store);
+        let mut ctx = make_test_context();
+        ctx.cwd = local_root.clone();
+        let prog = NoopProgress;
+
+        // cross_project list merges every project's store, labeled per project
+        let res = tool
+            .call(
+                json!({"action": "list", "cross_project": true}),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        let arr = res.data.as_array().unwrap();
+        assert_eq!(arr.len(), 3, "one entry per seeded workspace");
+        assert!(arr.iter().all(|e| e.get("project").is_some()));
+
+        // cross_project keyword search filters across stores
+        let res = tool
+            .call(
+                json!({"action": "search", "query": "beta-doc", "cross_project": true}),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        let arr = res.data.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0].get("project").and_then(|v| v.as_str()), Some("beta"));
+        assert_eq!(
+            arr[0].get("urn").and_then(|v| v.as_str()),
+            Some("urn:baoclaw:artifact:beta:doc")
+        );
+
+        // cross_project freshness by path evaluates against the owning root
+        let res = tool
+            .call(
+                json!({"action": "status", "path": "docs/b.md", "cross_project": true}),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        assert_eq!(
+            res.data.get("is_fresh").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        // project-scoped list routes to exactly one store
+        let res = tool
+            .call(json!({"action": "list", "project": "alpha"}), &ctx, &prog)
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        let arr = res.data.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(
+            arr[0].get("urn").and_then(|v| v.as_str()),
+            Some("urn:baoclaw:artifact:alpha:doc")
+        );
+
+        // Unknown project slugs fail with an actionable error
+        let res = tool
+            .call(json!({"action": "list", "project": "nope"}), &ctx, &prog)
+            .await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_catalog_tool_cross_project_get_by_path_labels_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let (local_store, local_root, _alpha, beta) = cross_project_fixture(temp.path()).await;
+
+        let tool = CatalogTool::new(local_store);
+        let mut ctx = make_test_context();
+        ctx.cwd = local_root.clone();
+        let prog = NoopProgress;
+
+        let res = tool
+            .call(
+                json!({"action": "get", "path": "docs/b.md", "cross_project": true}),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        assert_eq!(
+            res.data.get("project").and_then(|v| v.as_str()),
+            Some("beta")
+        );
+        assert_eq!(
+            res.data.get("urn").and_then(|v| v.as_str()),
+            Some("urn:baoclaw:artifact:beta:doc")
+        );
+        assert_eq!(beta.file_name().and_then(|n| n.to_str()), Some("beta"));
     }
 }

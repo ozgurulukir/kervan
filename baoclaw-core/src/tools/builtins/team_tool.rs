@@ -81,6 +81,59 @@ impl TeamTool {
         self
     }
 
+    /// Resolve the catalog store a dispatch should use: the kit's store when
+    /// the team stays in the store's own workspace, otherwise a store rooted
+    /// at `<target>/.baoclaw/` so deliverables land in the project they
+    /// belong to instead of the dispatching workspace's store.
+    async fn catalog_store_for_target(
+        &self,
+        target_cwd: &std::path::Path,
+    ) -> Option<Arc<crate::engine::catalog::CatalogStore>> {
+        let dispatch_catalog = self.kit.catalog.as_ref()?;
+        let target_db = target_cwd.join(".baoclaw").join("catalog-events.db");
+        if let crate::engine::catalog::store::StoreBackend::File {
+            ref events_db_path, ..
+        } = dispatch_catalog.backend()
+        {
+            if events_db_path == &target_db {
+                return None;
+            }
+        }
+
+        let store = match crate::engine::catalog::CatalogStore::open(&target_db).await {
+            Ok(s) => Arc::new(s),
+            Err(e) => {
+                eprintln!(
+                    "[team] Cannot open catalog store for target workspace '{}': {} — deliverables will be cataloged in the dispatching workspace's store",
+                    target_cwd.display(),
+                    e
+                );
+                return None;
+            }
+        };
+
+        // Join the fleet: federation resolves cross-project URN lookups
+        // inside the dispatch, and the shared bus relays deliverable events
+        // to the daemon's federation listener.
+        let registry = self
+            .project_registry
+            .clone()
+            .or_else(|| self.kit.project_registry.clone());
+        if let Some(reg) = registry {
+            let slug =
+                crate::engine::catalog::NamingTemplateEngine::detect_project_slug(target_cwd).await;
+            let mut fed = crate::engine::catalog::FederatedCatalog::new(reg)
+                .with_local_store(slug.clone(), (*store).clone());
+            if let Some(bus) = self.kit.fleet_bus.clone() {
+                fed = fed.with_fleet_bus(Arc::clone(&bus));
+                store.set_fleet_bus(&slug, bus).await;
+            }
+            store.set_federation(Arc::new(fed)).await;
+        }
+
+        Some(store)
+    }
+
     /// Helper to resolve target project cwd and memory store for execution or testing.
     pub async fn resolve_target_project(
         &self,
@@ -562,6 +615,17 @@ impl Tool for TeamTool {
             .resolve_target_project(target_project_name.as_deref(), &context.cwd)
             .await?;
 
+        // Deliverables produced in a target project must be cataloged in
+        // that project's own store; the freshness/required-deliverable gates
+        // below must consult the same store the executor will write to.
+        let mut team_kit = self.kit.clone();
+        if let Some(target_store) = self.catalog_store_for_target(&cwd_path).await {
+            team_kit.catalog = Some(target_store);
+        }
+        if let Some(store) = custom_memory_store {
+            team_kit.memory_store = Some(store);
+        }
+
         // Build TeamConfig
         let team_id = format!("team-{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let mut team = AgentTeam::new(team_id.clone(), task.clone())
@@ -718,7 +782,7 @@ impl Tool for TeamTool {
             .get("required_deliverables")
             .and_then(|v| v.as_array())
         {
-            if let Some(ref catalog) = self.kit.catalog {
+            if let Some(ref catalog) = team_kit.catalog {
                 for req in req_delivs {
                     if let Some(urn_str) = req.as_str() {
                         let trimmed = urn_str.trim();
@@ -781,7 +845,7 @@ impl Tool for TeamTool {
             output_files.dedup();
 
             if !output_files.is_empty() {
-                if let Some(ref catalog) = self.kit.catalog {
+                if let Some(ref catalog) = team_kit.catalog {
                     let mut all_fresh = true;
                     let mut fresh_files = Vec::new();
                     for rel_file in &output_files {
@@ -829,11 +893,6 @@ impl Tool for TeamTool {
                 .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
 
         let policy = build_team_policy(&self.config, &input);
-
-        let mut team_kit = self.kit.clone();
-        if let Some(store) = custom_memory_store {
-            team_kit.memory_store = Some(store);
-        }
 
         // Budget telemetry has no live TeamEvent sink on this path (the
         // daemon has no team cockpit attached to a tool call), so the
@@ -1992,5 +2051,174 @@ mod tests {
         assert_eq!(buf.len(), 1);
         assert_eq!(buf[0].0, "worker");
         assert!(buf[0].1.contains("50%"));
+    }
+
+    #[tokio::test]
+    async fn test_catalog_store_for_target_roots_at_target_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon_ws = temp.path().join("daemon-ws");
+        let target = temp.path().join("target-ws");
+        tokio::fs::create_dir_all(daemon_ws.join(".baoclaw"))
+            .await
+            .unwrap();
+
+        let cat_file = daemon_ws.join(".baoclaw").join("catalog.jsonl");
+        let store = Arc::new(
+            crate::engine::catalog::CatalogStore::open(&cat_file)
+                .await
+                .unwrap(),
+        );
+
+        let client = make_api_client();
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.catalog = Some(store);
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+
+        // Same workspace: keep the dispatching store.
+        assert!(tool.catalog_store_for_target(&daemon_ws).await.is_none());
+
+        // Different workspace: a writable store rooted at the target's .baoclaw.
+        let target_store = tool.catalog_store_for_target(&target).await.unwrap();
+        assert!(!target_store.is_read_only());
+        match target_store.backend() {
+            crate::engine::catalog::store::StoreBackend::File { events_db_path, .. } => {
+                assert_eq!(
+                    events_db_path,
+                    &target.join(".baoclaw").join("catalog-events.db")
+                );
+            }
+            _ => panic!("expected file-backed target store"),
+        }
+
+        // Entries written through the dispatch store persist in the target
+        // workspace, not the dispatching one.
+        let content = b"# Target Deliverable";
+        let entry = crate::engine::catalog::IndexEntry {
+            urn: "urn:baoclaw:artifact:target-ws:doc".into(),
+            category: crate::engine::catalog::IndexCategory::Artifact,
+            name: "doc".into(),
+            relative_path: std::path::PathBuf::from("docs/doc.md"),
+            content_hash: crate::engine::catalog::IndexEntry::compute_sha256(content),
+            size_bytes: content.len() as u64,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            provenance: crate::engine::catalog::Provenance::default(),
+            metadata: serde_json::json!({}),
+        };
+        target_store.insert(entry).await.unwrap();
+        drop(target_store);
+
+        let reopened = crate::engine::catalog::CatalogStore::open(
+            &target.join(".baoclaw").join("catalog-events.db"),
+        )
+        .await
+        .unwrap();
+        assert!(reopened
+            .get("urn:baoclaw:artifact:target-ws:doc")
+            .await
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_if_stale_checks_target_project_store() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon_ws = temp.path().join("daemon-ws");
+        let target = temp.path().join("target-app");
+        tokio::fs::create_dir_all(daemon_ws.join(".baoclaw"))
+            .await
+            .unwrap();
+
+        // Dispatching workspace store stays empty: the fresh deliverable
+        // lives only in the target project's store.
+        let cat_file = daemon_ws.join(".baoclaw").join("catalog.jsonl");
+        let daemon_store = Arc::new(
+            crate::engine::catalog::CatalogStore::open(&cat_file)
+                .await
+                .unwrap(),
+        );
+
+        let report_path = target.join("docs").join("report.md");
+        tokio::fs::create_dir_all(report_path.parent().unwrap())
+            .await
+            .unwrap();
+        let content = b"# Security Report";
+        tokio::fs::write(&report_path, content).await.unwrap();
+
+        let target_cat = target.join(".baoclaw").join("catalog.jsonl");
+        let target_store = crate::engine::catalog::CatalogStore::open(&target_cat)
+            .await
+            .unwrap();
+        target_store
+            .insert(crate::engine::catalog::IndexEntry {
+                urn: "urn:baoclaw:artifact:target-app:report".into(),
+                category: crate::engine::catalog::IndexCategory::Artifact,
+                name: "report.md".into(),
+                relative_path: std::path::PathBuf::from("docs/report.md"),
+                content_hash: crate::engine::catalog::IndexEntry::compute_sha256(content),
+                size_bytes: content.len() as u64,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                provenance: crate::engine::catalog::Provenance {
+                    project_slug: "target-app".into(),
+                    ..Default::default()
+                },
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        drop(target_store);
+
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new_with_path(
+            temp.path().join("projects.json"),
+        ));
+        reg.register(
+            target.to_string_lossy().to_string(),
+            "Target App".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let client = make_api_client();
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.catalog = Some(daemon_store);
+        kit.project_registry = Some(Arc::clone(&reg));
+
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+        let mut ctx = make_context();
+        ctx.cwd = daemon_ws;
+
+        let input = serde_json::json!({
+            "task": "Security audit",
+            "project": "target-app",
+            "if_stale": true,
+            "agents": [
+                {
+                    "id": "auditor",
+                    "prompt": "Run audit",
+                    "output_file": "docs/report.md"
+                }
+            ]
+        });
+
+        struct NoopProgress;
+        #[async_trait::async_trait]
+        impl ProgressSender for NoopProgress {
+            async fn send_progress(&self, _tool_use_id: &str, _data: serde_json::Value) {}
+        }
+
+        let dummy_progress = NoopProgress;
+        let res = tool.call(input, &ctx, &dummy_progress).await.unwrap();
+        assert_eq!(
+            res.data.get("status").and_then(|v| v.as_str()),
+            Some("skipped"),
+            "freshness gate must consult the target project's store"
+        );
+        let deliverables = res
+            .data
+            .get("deliverables")
+            .and_then(|v| v.as_array())
+            .unwrap();
+        assert_eq!(deliverables.len(), 1);
+        assert_eq!(deliverables[0].as_str(), Some("docs/report.md"));
     }
 }

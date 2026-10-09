@@ -66,6 +66,10 @@ pub struct HeadlessEngineKit {
     pub project_registry: Option<Arc<crate::engine::projects::ProjectRegistry>>,
     /// Central catalog store for indexed artifacts, skills, prompts and plugins.
     pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
+    /// Daemon-wide fleet event bus. Target-rooted dispatch catalogs attach it
+    /// so deliverable events from cross-project teams still reach the
+    /// daemon's federation listener.
+    pub fleet_bus: Option<Arc<crate::engine::catalog::FleetEventBus>>,
     /// Conflict resolution policy for deliverables.
     pub conflict_policy: crate::engine::catalog::ConflictPolicy,
     /// Optional cron manager for periodic background tasks and reminders.
@@ -101,6 +105,7 @@ impl HeadlessEngineKit {
             sessions_dir: None,
             project_registry: None,
             catalog: None,
+            fleet_bus: None,
             conflict_policy: crate::engine::catalog::ConflictPolicy::default(),
             cron: None,
             task_manager: None,
