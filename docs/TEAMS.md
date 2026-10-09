@@ -228,8 +228,8 @@ Or via `CatalogTool`:
 
 Each registered workspace owns its own catalog store (`<project>/.baoclaw/catalog-events.db`). `CatalogTool` reaches beyond the local store in two ways:
 
-- `project: "<slug>"` routes the whole query to that registered project's store (freshness evaluated against the project's workspace root).
-- `cross_project: true` fans the query out over every registered project's store and labels each result with its serving `project` slug.
+- `project: "<slug>"` routes the whole query to that registered project's store (freshness evaluated against the project's workspace root). Takes precedence over `cross_project` when both are given.
+- `cross_project: true` fans the query out over every registered project's store and labels each result with its serving `project` slug. Cross-project `search` defaults to 20 results; `list` is unbounded like the local action.
 
 ```json
 {
@@ -240,7 +240,7 @@ Each registered workspace owns its own catalog store (`<project>/.baoclaw/catalo
 }
 ```
 
-When a team is dispatched with `project: "<slug>"`, deliverables declared via `output_file` are cataloged in the **target project's** store (not the dispatching workspace's), so the target project can query its own deliverables back via `CatalogTool`, `if_stale`, and `required_deliverables`. The `required_deliverables` and `if_stale` gates consult the target project's store for the duration of the dispatch.
+When a team is dispatched with `project: "<slug>"`, deliverables declared via `output_file` are cataloged in the **target project's** store (not the dispatching workspace's), so the target project can query its own deliverables back via `CatalogTool`, `if_stale`, and `required_deliverables`. Deliverable URNs are minted with the target's registry slug, so `get`/`status`/`history`/`why` by URN resolve to the target store from any workspace. The `required_deliverables` and `if_stale` gates consult the target project's store for the duration of the dispatch.
 
 ### 3.7 Auto-Decision Memory Extraction from Deliverables
 

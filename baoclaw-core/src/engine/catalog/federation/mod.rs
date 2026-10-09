@@ -70,9 +70,14 @@ impl FederatedCatalog {
         };
 
         if is_foreign {
-            // Evict foreign store from federation cache so next access reloads fresh state
+            // Evict every cached foreign store so next access reloads fresh
+            // state. Events can arrive under any alias of the source project
+            // (slug or registry id), so selective eviction by the envelope's
+            // source slug alone could strand stale entries under the others.
+            // The cache only ever holds foreign stores, and deliverable
+            // events are low-frequency, so a full clear stays bounded.
             let mut cache = self.stores.write().await;
-            cache.remove(&envelope.source_project);
+            cache.clear();
         }
 
         // If a URN is affected and we have a local store, invalidate any local entries depending on it
@@ -157,7 +162,11 @@ impl FederatedCatalog {
         {
             let cache = self.stores.read().await;
             if let Some(store) = cache.get(project_slug) {
-                let _ = store.refresh().await;
+                // Cached foreign stores are read-only and never mutated here;
+                // freshness across processes is the fleet event bus's job
+                // (handle_fleet_event evicts on foreign deliverable events),
+                // so cache hits must not re-read and re-replay the whole
+                // event log on every query.
                 return Ok(store.clone());
             }
         }
@@ -252,12 +261,15 @@ impl FederatedCatalog {
 
     /// Fan a catalog query over every registered project's store, tagging each
     /// entry with the serving project's slug. Projects without a catalog store
-    /// are skipped; duplicate URNs keep their first occurrence (registry
-    /// order). Per-store `query` limits are applied after the global
-    /// newest-first merge.
+    /// are skipped. Stores are queried without a limit so the requested limit
+    /// binds exactly once, after the global newest-first merge; duplicate URNs
+    /// keep their newest occurrence.
     pub async fn query_all(&self, query: &CatalogQuery) -> Vec<(String, IndexEntry)> {
+        let store_query = CatalogQuery {
+            limit: None,
+            ..query.clone()
+        };
         let mut out: Vec<(String, IndexEntry)> = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for proj in self.registry.list().await {
             let store = match self.get_store_for_project(&proj.id).await {
@@ -265,15 +277,13 @@ impl FederatedCatalog {
                 Err(_) => continue,
             };
             let slug = slug_for_cwd(&proj.cwd, &proj.id);
-            let mut entries = store.query(query).await;
-            entries.sort_by_key(|b| std::cmp::Reverse(b.created_at));
-            for entry in entries {
-                if seen.insert(entry.urn.clone()) {
-                    out.push((slug.clone(), entry));
-                }
+            for entry in store.query(&store_query).await {
+                out.push((slug.clone(), entry));
             }
         }
 
+        out.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.created_at));
+        out.dedup_by(|a, b| a.1.urn == b.1.urn);
         if let Some(limit) = query.limit {
             out.truncate(limit);
         }
@@ -282,7 +292,9 @@ impl FederatedCatalog {
 
     /// Find an entry by relative path across all registered project stores.
     /// Returns the serving store, the entry, and the project's workspace root
-    /// (the freshness evaluation root for that entry).
+    /// (the freshness evaluation root for that entry). Relative paths are
+    /// ambiguous across projects, so the first registered project holding the
+    /// path wins.
     pub async fn find_by_path_across(
         &self,
         path: &Path,
@@ -503,5 +515,54 @@ mod tests {
             .find_by_path_across(Path::new("docs/missing.md"))
             .await
             .is_none());
+    }
+
+    /// Regression: the global merge must be newest-first across projects, so
+    /// a fresh entry in a later-registered project outranks an older entry in
+    /// an earlier one even under a tight limit.
+    #[tokio::test]
+    async fn test_query_all_limit_applies_after_global_newest_first_merge() {
+        let temp = tempfile::tempdir().unwrap();
+        let alpha = temp.path().join("alpha");
+        let beta = temp.path().join("beta");
+        seed_project(
+            &alpha,
+            "urn:baoclaw:artifact:alpha:old",
+            "old-entry",
+            "docs/old.md",
+        )
+        .await;
+        seed_project(
+            &beta,
+            "urn:baoclaw:artifact:beta:new",
+            "new-entry",
+            "docs/new.md",
+        )
+        .await;
+        // Backdate alpha's entry so it is strictly older than beta's.
+        {
+            let cat_path = alpha.join(".baoclaw").join("catalog.jsonl");
+            let store = CatalogStore::open(&cat_path).await.unwrap();
+            let entry = store.get("urn:baoclaw:artifact:alpha:old").await.unwrap();
+            let mut backdated = entry.clone();
+            backdated.created_at = entry.created_at - chrono::Duration::hours(2);
+            backdated.updated_at = backdated.created_at;
+            store.insert(backdated).await.unwrap();
+        }
+
+        let reg = registry_with(temp.path(), &[(&alpha, "Alpha"), (&beta, "Beta")]).await;
+        let fed = FederatedCatalog::new(reg);
+
+        let query = CatalogQuery {
+            limit: Some(1),
+            ..Default::default()
+        };
+        let tagged = fed.query_all(&query).await;
+        assert_eq!(tagged.len(), 1);
+        assert_eq!(
+            tagged[0].1.urn, "urn:baoclaw:artifact:beta:new",
+            "the newest entry must win regardless of registry order"
+        );
+        assert_eq!(tagged[0].0, "beta");
     }
 }

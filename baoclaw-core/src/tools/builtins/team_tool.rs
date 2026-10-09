@@ -84,7 +84,10 @@ impl TeamTool {
     /// Resolve the catalog store a dispatch should use: the kit's store when
     /// the team stays in the store's own workspace, otherwise a store rooted
     /// at `<target>/.baoclaw/` so deliverables land in the project they
-    /// belong to instead of the dispatching workspace's store.
+    /// belong to instead of the dispatching workspace's store. The target
+    /// store is stamped with the registry-derived project slug so deliverable
+    /// URNs and fleet events carry the identity cross-project lookups resolve
+    /// against.
     async fn catalog_store_for_target(
         &self,
         target_cwd: &std::path::Path,
@@ -95,7 +98,7 @@ impl TeamTool {
             ref events_db_path, ..
         } = dispatch_catalog.backend()
         {
-            if events_db_path == &target_db {
+            if same_file_path(events_db_path, &target_db).await {
                 return None;
             }
         }
@@ -119,9 +122,40 @@ impl TeamTool {
             .project_registry
             .clone()
             .or_else(|| self.kit.project_registry.clone());
+
+        // Slug identity rule: a registered target takes its registry slug
+        // (what find_project_by_slug matches), so URNs minted during the run
+        // resolve back to this store from any workspace. Unregistered targets
+        // fall back to cwd-based detection.
+        let slug = match registry.as_ref() {
+            Some(reg) => {
+                let projects = reg.list().await;
+                let mut registered_slug = None;
+                for p in &projects {
+                    if same_file_path(std::path::Path::new(&p.cwd), target_cwd).await {
+                        registered_slug = Some(crate::engine::catalog::federation::slug_for_cwd(
+                            &p.cwd, &p.id,
+                        ));
+                        break;
+                    }
+                }
+                match registered_slug {
+                    Some(slug) => slug,
+                    None => {
+                        crate::engine::catalog::NamingTemplateEngine::detect_project_slug(
+                            target_cwd,
+                        )
+                        .await
+                    }
+                }
+            }
+            None => {
+                crate::engine::catalog::NamingTemplateEngine::detect_project_slug(target_cwd).await
+            }
+        };
+        store.set_project_slug(&slug).await;
+
         if let Some(reg) = registry {
-            let slug =
-                crate::engine::catalog::NamingTemplateEngine::detect_project_slug(target_cwd).await;
             let mut fed = crate::engine::catalog::FederatedCatalog::new(reg)
                 .with_local_store(slug.clone(), (*store).clone());
             if let Some(bus) = self.kit.fleet_bus.clone() {
@@ -271,6 +305,35 @@ impl TeamTool {
 
             Ok((caller_cwd.to_path_buf(), None, None))
         }
+    }
+}
+
+/// Compare two file paths for identity, canonicalizing so symlinked or
+/// differently spelled workspaces still match. Falls back to comparing
+/// through canonicalized parents when either path does not exist yet (e.g.
+/// the target workspace has no `.baoclaw/` dir on first dispatch).
+async fn same_file_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(a_canon), Ok(b_canon)) = (
+        tokio::fs::canonicalize(a).await,
+        tokio::fs::canonicalize(b).await,
+    ) {
+        return a_canon == b_canon;
+    }
+    let (Some(a_parent), Some(b_parent)) = (a.parent(), b.parent()) else {
+        return false;
+    };
+    let (Some(a_name), Some(b_name)) = (a.file_name(), b.file_name()) else {
+        return false;
+    };
+    match (
+        tokio::fs::canonicalize(a_parent).await,
+        tokio::fs::canonicalize(b_parent).await,
+    ) {
+        (Ok(a_canon), Ok(b_canon)) => a_canon.join(a_name) == b_canon.join(b_name),
+        _ => false,
     }
 }
 
@@ -2117,6 +2180,63 @@ mod tests {
             .get("urn:baoclaw:artifact:target-ws:doc")
             .await
             .is_some());
+    }
+
+    /// Regression: a registered target takes its registry slug (what
+    /// `find_project_by_slug` matches) even when addressed through a
+    /// different path spelling, so deliverable URNs minted during the
+    /// dispatch resolve back to this store from any workspace. Path
+    /// identity itself must be canonical, not textual, or symlinked
+    /// workspaces would dispatch with the wrong slug — or open a second
+    /// store on the daemon's own database.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_catalog_store_for_target_uses_registry_slug_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon_ws = temp.path().join("daemon-ws");
+        let target_real = temp.path().join("target-real");
+        let target_link = temp.path().join("target-link");
+        tokio::fs::create_dir_all(daemon_ws.join(".baoclaw"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(&target_real).await.unwrap();
+        std::os::unix::fs::symlink(&target_real, &target_link).unwrap();
+
+        let cat_file = daemon_ws.join(".baoclaw").join("catalog.jsonl");
+        let store = Arc::new(
+            crate::engine::catalog::CatalogStore::open(&cat_file)
+                .await
+                .unwrap(),
+        );
+
+        let reg = Arc::new(crate::engine::projects::ProjectRegistry::new_with_path(
+            temp.path().join("projects.json"),
+        ));
+        reg.register(
+            target_link.to_string_lossy().to_string(),
+            "Target".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let client = make_api_client();
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.catalog = Some(store);
+        kit.project_registry = Some(Arc::clone(&reg));
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+
+        // Same workspace addressed through an aliased path still resolves to
+        // the dispatching store (no second store on the same database).
+        let daemon_link = temp.path().join("daemon-link");
+        std::os::unix::fs::symlink(&daemon_ws, &daemon_link).unwrap();
+        assert!(tool.catalog_store_for_target(&daemon_link).await.is_none());
+
+        let target_store = tool.catalog_store_for_target(&target_real).await.unwrap();
+        assert_eq!(
+            target_store.project_slug().await.as_deref(),
+            Some("target-link"),
+            "slug must come from the registry entry, not cwd detection"
+        );
     }
 
     #[tokio::test]

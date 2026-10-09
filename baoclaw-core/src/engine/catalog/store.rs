@@ -302,6 +302,15 @@ impl CatalogStore {
         *self.fleet_bus.write().unwrap() = Some(bus);
     }
 
+    /// Stamp the project slug this store publishes fleet events under.
+    /// Deliverable URNs are minted from this slug, so it must be derived from
+    /// the same registry identity cross-project lookups resolve against —
+    /// cwd-based detection alone can diverge from it (git toplevel basename
+    /// vs. registered subdirectory).
+    pub async fn set_project_slug(&self, project_slug: impl Into<String>) {
+        *self.project_slug.write().unwrap() = Some(project_slug.into());
+    }
+
     /// Access the attached fleet event bus, if any.
     pub async fn fleet_bus(&self) -> Option<Arc<super::event_bus::FleetEventBus>> {
         self.fleet_bus.read().unwrap().clone()
