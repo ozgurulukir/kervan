@@ -705,8 +705,10 @@ impl Tool for TeamTool {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
         {
-            team.metadata
-                .insert("wake_completion_hook".to_string(), hook.to_string());
+            team.metadata.insert(
+                crate::engine::wake::WAKE_COMPLETION_HOOK_KEY.to_string(),
+                hook.to_string(),
+            );
         }
 
         let budget_usd = self

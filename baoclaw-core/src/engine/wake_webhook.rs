@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
 use super::wake::{WakeEvent, WakeManager};
 
@@ -30,6 +31,17 @@ pub const MAX_WEBHOOK_BODY_BYTES: usize = 256 * 1024;
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 /// Per-read timeout; a silent client cannot hold a connection open.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Cap on simultaneously open connections — each spawns a task before
+/// authentication, so the count must stay bounded.
+const MAX_CONCURRENT_CONNS: usize = 64;
+
+/// `None` stays `None`; a set-but-empty or whitespace token is treated as
+/// unset so a misconfigured environment cannot mint an empty credential.
+fn effective_token(token: Option<String>) -> Option<String> {
+    token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
 
 /// Bind the webhook listener and serve forever. Called from the daemon's
 /// startup when `wake.webhook_bind` is configured.
@@ -38,6 +50,7 @@ pub async fn start_webhook_listener(
     token: Option<String>,
     wake: Arc<WakeManager>,
 ) -> std::io::Result<()> {
+    let token = effective_token(token);
     let listener = TcpListener::bind(addr).await?;
     if token.is_some() {
         eprintln!("Wake: webhook listener on {}", listener.local_addr()?);
@@ -54,12 +67,20 @@ pub async fn start_webhook_listener(
 
 /// Serve webhook requests on an already-bound listener (test seam).
 pub async fn serve(listener: TcpListener, token: Option<String>, wake: Arc<WakeManager>) {
+    let token = effective_token(token);
+    let conn_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
         match listener.accept().await {
             Ok((stream, peer)) => {
+                let Ok(permit) = Arc::clone(&conn_slots).try_acquire_owned() else {
+                    // Over capacity: shed the connection before reading.
+                    drop(stream);
+                    continue;
+                };
                 let wake = Arc::clone(&wake);
                 let token = token.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let _ = handle_conn(stream, peer, token, wake).await;
                 });
             }
@@ -99,51 +120,40 @@ async fn handle_conn(
     let request = match parse_request(&head) {
         Ok(request) => request,
         Err((status, reason)) => {
-            respond!(
-                status,
-                reason,
-                format!("{{\"error\": \"{}\"}}", reason.to_lowercase())
-            );
+            let body = serde_json::json!({ "error": reason.to_lowercase() }).to_string();
+            respond!(status, reason, body);
             return Ok(());
         }
     };
 
     // Fail closed: without a configured token nothing passes.
     let Some(expected) = token.as_deref() else {
-        respond!(
-            403,
-            "Forbidden",
-            "{\"error\": \"webhook token not configured\"}"
-        );
+        let body = serde_json::json!({ "error": "webhook token not configured" }).to_string();
+        respond!(403, "Forbidden", body);
         return Ok(());
     };
     if !authorized(&request, expected) {
         eprintln!("Wake: webhook auth rejected from {peer}");
-        respond!(401, "Unauthorized", "{\"error\": \"invalid token\"}");
+        let body = serde_json::json!({ "error": "invalid token" }).to_string();
+        respond!(401, "Unauthorized", body);
         return Ok(());
     }
 
     // resolve first so an unknown subscription is a clean 404.
     if wake.resolve_subscription(&request.target).await.is_err() {
-        respond!(
-            404,
-            "Not Found",
-            format!(
-                "{{\"error\": \"no wake subscription named '{}'\"}}",
-                request.target
-            )
-        );
+        let body = serde_json::json!({
+            "error": format!("no wake subscription named '{}'", request.target)
+        })
+        .to_string();
+        respond!(404, "Not Found", body);
         return Ok(());
     }
 
     let body = match read_body(&mut stream, request.content_length, &mut leftover).await {
         Ok(body) => body,
         Err((status, reason)) => {
-            respond!(
-                status,
-                reason,
-                format!("{{\"error\": \"{}\"}}", reason.to_lowercase())
-            );
+            let body = serde_json::json!({ "error": reason.to_lowercase() }).to_string();
+            respond!(status, reason, body);
             return Ok(());
         }
     };
@@ -159,14 +169,12 @@ async fn handle_conn(
 
     match Arc::clone(&wake).trigger(&request.target, event).await {
         Ok(()) => {
-            respond!(
-                202,
-                "Accepted",
-                format!(
-                    "{{\"triggered\": true, \"subscription\": \"{}\"}}",
-                    request.target
-                )
-            );
+            let body = serde_json::json!({
+                "triggered": true,
+                "subscription": request.target
+            })
+            .to_string();
+            respond!(202, "Accepted", body);
         }
         Err(reason) => {
             let (status, code) = if reason.contains("rate limited") {
@@ -174,6 +182,7 @@ async fn handle_conn(
             } else {
                 (409, "skipped")
             };
+            let body = serde_json::json!({ "triggered": false, "reason": code }).to_string();
             respond!(
                 status,
                 if status == 429 {
@@ -181,7 +190,7 @@ async fn handle_conn(
                 } else {
                     "Conflict"
                 },
-                format!("{{\"triggered\": false, \"reason\": \"{}\"}}", code)
+                body
             );
         }
     }
@@ -195,7 +204,6 @@ struct WebRequest {
     target: String,
     auth_header: Option<String>,
     explicit_token_header: Option<String>,
-    query_token: Option<String>,
     content_length: Option<usize>,
 }
 
@@ -254,10 +262,12 @@ fn parse_request(head: &[u8]) -> Result<WebRequest, ParseError> {
         return Err((405, "Method Not Allowed"));
     }
 
-    let (path, query) = match target_with_query.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (target_with_query, None),
-    };
+    // The query string is stripped and ignored: the token must travel in a
+    // header, never in a URL that proxies and logs record verbatim.
+    let path = target_with_query
+        .split('?')
+        .next()
+        .unwrap_or(target_with_query);
     let target = path
         .strip_prefix("/wake/")
         .map(percent_decode)
@@ -290,13 +300,6 @@ fn parse_request(head: &[u8]) -> Result<WebRequest, ParseError> {
         }
     }
 
-    let query_token = query.and_then(|q| {
-        q.split('&').find_map(|pair| {
-            let (k, v) = pair.split_once('=')?;
-            (k == "token").then(|| percent_decode(v))
-        })
-    });
-
     if chunked {
         return Err((400, "Chunked Encoding Not Supported"));
     }
@@ -308,7 +311,6 @@ fn parse_request(head: &[u8]) -> Result<WebRequest, ParseError> {
         target,
         auth_header,
         explicit_token_header,
-        query_token,
         content_length,
     })
 }
@@ -338,7 +340,7 @@ async fn read_body(
     Ok(body)
 }
 
-/// Token match across the three accepted transports. Comparison folds XOR
+/// Token match across the accepted header transports. Comparison folds XOR
 /// over the byte pairs so timing does not reveal a prefix match.
 fn authorized(request: &WebRequest, expected: &str) -> bool {
     let bearer = request.auth_header.as_deref().and_then(|value| {
@@ -350,7 +352,6 @@ fn authorized(request: &WebRequest, expected: &str) -> bool {
     [
         bearer,
         request.explicit_token_header.as_deref().map(str::trim),
-        request.query_token.as_deref().map(str::trim),
     ]
     .into_iter()
     .flatten()
@@ -492,9 +493,29 @@ mod tests {
         assert!(authorized(&req, "secret"));
 
         req.explicit_token_header = None;
-        req.query_token = Some("secret".to_string());
-        assert!(authorized(&req, "secret"));
-        assert!(!authorized(&req, "Secret"));
+        assert!(!authorized(&req, "secret"));
+
+        // The query string is not a token transport — URLs leak verbatim
+        // into proxies and access logs.
+        let query_req = request_with(
+            "POST",
+            "/wake/x",
+            &[("Content-Length", "0")],
+            Some("token=secret"),
+        )
+        .unwrap();
+        assert!(!authorized(&query_req, "secret"));
+    }
+
+    #[test]
+    fn test_effective_token_ignores_empty_and_whitespace() {
+        assert_eq!(effective_token(None), None);
+        assert_eq!(effective_token(Some(String::new())), None);
+        assert_eq!(effective_token(Some("   ".to_string())), None);
+        assert_eq!(
+            effective_token(Some(" hush ".to_string())),
+            Some("hush".to_string())
+        );
     }
 
     #[test]
@@ -555,7 +576,7 @@ mod tests {
         sock.write_all(&req).await.unwrap();
         let response = read_response(&mut sock).await;
         assert!(response.starts_with("HTTP/1.1 202"), "got: {response}");
-        assert!(response.contains("\"triggered\": true"));
+        assert!(response.contains("\"triggered\":true"));
 
         for _ in 0..100 {
             if fired.load(Ordering::SeqCst) == 1 {
@@ -572,6 +593,48 @@ mod tests {
         sock2.write_all(bad).await.unwrap();
         let response2 = read_response(&mut sock2).await;
         assert!(response2.starts_with("HTTP/1.1 401"), "got: {response2}");
+
+        // Query-string tokens are not a transport → 401 even with the right
+        // secret in the URL.
+        let via_query =
+            b"POST /wake/gh-pr?token=hush HTTP/1.1\r\nHost: t\r\nContent-Length: 2\r\n\r\n{}";
+        let mut sock3 = TcpStream::connect(addr).await.unwrap();
+        sock3.write_all(via_query).await.unwrap();
+        let response3 = read_response(&mut sock3).await;
+        assert!(response3.starts_with("HTTP/1.1 401"), "got: {response3}");
+    }
+
+    #[tokio::test]
+    async fn test_webhook_without_token_fails_closed_403() {
+        let dir = tempfile::tempdir().unwrap();
+        let wake = Arc::new(WakeManager::new_with_path(dir.path().join("wake.json")));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, None, Arc::clone(&wake)));
+
+        let req = b"POST /wake/whatever HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer guess\r\nContent-Length: 2\r\n\r\n{}";
+        let mut sock = TcpStream::connect(addr).await.unwrap();
+        sock.write_all(req).await.unwrap();
+        let response = read_response(&mut sock).await;
+        assert!(response.starts_with("HTTP/1.1 403"), "got: {response}");
+        assert!(response.contains("webhook token not configured"));
+    }
+
+    #[tokio::test]
+    async fn test_webhook_empty_token_behaves_like_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let wake = Arc::new(WakeManager::new_with_path(dir.path().join("wake.json")));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // A set-but-empty token must not become a valid empty credential.
+        tokio::spawn(serve(listener, Some(String::new()), Arc::clone(&wake)));
+
+        let empty_bearer =
+            b"POST /wake/x HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer \r\nContent-Length: 2\r\n\r\n{}";
+        let mut sock = TcpStream::connect(addr).await.unwrap();
+        sock.write_all(empty_bearer).await.unwrap();
+        let response = read_response(&mut sock).await;
+        assert!(response.starts_with("HTTP/1.1 403"), "got: {response}");
     }
 
     /// Read until the server closes the connection (Connection: close).

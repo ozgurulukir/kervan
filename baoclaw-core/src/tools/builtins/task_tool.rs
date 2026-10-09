@@ -258,7 +258,6 @@ impl Tool for TaskTool {
                 let on_completion = input
                     .get("on_completion")
                     .or_else(|| input.get("on_finish"))
-                    .or_else(|| input.get("callback"))
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());

@@ -56,5 +56,7 @@ pub mod evolve_tool_tests;
 pub mod memory_tool_tests;
 pub mod project_note_tool_tests;
 pub mod project_tool_tests;
+// task_tool_tests has top-level imports, so it must stay cfg(test)-gated.
 #[cfg(test)]
 pub mod task_tool_tests;
+pub mod wake_tool_tests;

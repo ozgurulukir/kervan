@@ -310,7 +310,7 @@ impl Tool for WakeTool {
                     ))),
                 }
             }
-            "history" | "status" => {
+            "history" => {
                 let status = self.wake.status().await;
                 Ok(ToolResult {
                     data: json!({
