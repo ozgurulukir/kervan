@@ -197,6 +197,7 @@ Environment variables:
 - `TELEGRAM_BOT_TOKEN` — fallback for `telegram.token`
 - `BAOCLAW_TELEGRAM_CWD` — Telegram gateway: project directory override
 - `BAOCLAW_WEB_TOKEN` / `BAOCLAW_WEB_HOST` — Web gateway auth token and bind host (port comes from the `--port` flag)
+- `BAOCLAW_WAKE_WEBHOOK_TOKEN` — wake webhook listener bearer token (env only, never in config files); unset or empty = every request rejected
 - `BAOCLAW_HOME` — Web gateway: `~/.baoclaw` location override
 - `XDG_RUNTIME_DIR` — daemon socket location on Linux
 

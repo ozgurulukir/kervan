@@ -593,7 +593,9 @@ impl TeamExecutor {
                 .name
                 .clone()
                 .unwrap_or_else(|| format!("team {}", result.team.id));
-            let summary_text = result
+            // The outcome is model-generated text headed into a follow-up
+            // prompt; cap it like the background-task path does.
+            let raw_summary = result
                 .error
                 .clone()
                 .or_else(|| result.team.agents.first().and_then(|a| a.result.clone()))
@@ -604,6 +606,10 @@ impl TeamExecutor {
                         "team finished with failures".to_string()
                     }
                 });
+            let summary_text: String = raw_summary
+                .chars()
+                .take(crate::engine::wake::FOLLOWUP_SNIPPET_CHARS)
+                .collect();
             let event = crate::engine::wake::WakeEvent {
                 kind: "team.completed".to_string(),
                 source: team_label.clone(),
@@ -627,7 +633,7 @@ impl TeamExecutor {
             let hook = result
                 .team
                 .metadata
-                .get("wake_completion_hook")
+                .get(crate::engine::wake::WAKE_COMPLETION_HOOK_KEY)
                 .map(|h| h.trim())
                 .filter(|h| !h.is_empty());
             if let Some(hook) = hook {
@@ -3003,6 +3009,75 @@ mod tests {
             max_retries: None,
             api_path: None,
         }))
+    }
+
+    #[tokio::test]
+    async fn test_execute_metadata_hook_runs_inline_follow_up() {
+        // (follow-up prompt, cwd) captured per spawned wake session.
+        type CapturedRuns = Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let wake_dir = tempfile::tempdir().unwrap();
+        let wake = Arc::new(crate::engine::wake::WakeManager::new_with_path(
+            wake_dir.path().join("wake.json"),
+        ));
+        let prompts: CapturedRuns = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let prompts_clone = Arc::clone(&prompts);
+        let runner: crate::engine::wake::WakeRunner =
+            Arc::new(move |prompt: String, cwd: Option<String>| {
+                prompts_clone.lock().unwrap().push((prompt, cwd));
+                tokio::spawn(async move { "ok".to_string() })
+            });
+        wake.set_runner(runner);
+
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.wake = Some(wake);
+        let executor = TeamExecutor::new(
+            make_api_client(),
+            vec![],
+            temp_dir.path().to_path_buf(),
+            "test-model".to_string(),
+            kit,
+        );
+
+        let mut team = executor
+            .create_team("Hooked team".to_string(), TeamConfig::default())
+            .await
+            .unwrap();
+        executor
+            .add_parallel_agents(&mut team, 1, "analyze the tree")
+            .await
+            .unwrap();
+        team.metadata.insert(
+            crate::engine::wake::WAKE_COMPLETION_HOOK_KEY.to_string(),
+            "summarize what happened".to_string(),
+        );
+        // create_team defaults the cwd to the executor's default_cwd
+        // (temp_dir here) — the inline follow-up must run there.
+        let expected_cwd = team.cwd.clone();
+
+        let _result = executor.execute(team).await;
+
+        // The hook text names no subscription: it must run as an inline
+        // follow-up seeded with the team outcome and the team's cwd.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if !prompts.lock().unwrap().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "inline follow-up never ran"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let (prompt, cwd) = prompts.lock().unwrap()[0].clone();
+        assert!(prompt.starts_with("summarize what happened"));
+        assert!(prompt.contains("finished"), "got: {prompt}");
+        assert_eq!(
+            cwd.as_deref(),
+            expected_cwd.as_deref(),
+            "follow-up must run in the team's cwd"
+        );
     }
 
     fn make_executor() -> TeamExecutor {

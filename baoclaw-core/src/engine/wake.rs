@@ -16,13 +16,21 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex, Semaphore};
 
-use crate::fs_atomic::write_atomic;
+use crate::fs_atomic::write_atomic_async;
 
 const WAKE_FILE: &str = "wake.json";
+/// `AgentTeam.metadata` / `BackgroundTask` key carrying an `on_completion`
+/// hook through to the terminal-status publisher.
+pub const WAKE_COMPLETION_HOOK_KEY: &str = "wake_completion_hook";
+/// Characters of model-generated outcome text embedded in an inline
+/// completion-hook follow-up prompt (matches the task path's cap).
+pub const FOLLOWUP_SNIPPET_CHARS: usize = 2_000;
 /// Daemon-wide cap on simultaneously running wake sessions (default).
 const DEFAULT_MAX_CONCURRENT: usize = 2;
 /// Event payload characters injected into a wake prompt after truncation.
@@ -116,7 +124,9 @@ pub struct WakeHistoryEntry {
 pub struct WakeStatus {
     pub subscriptions: Vec<WakeSubscription>,
     pub history: Vec<WakeHistoryEntry>,
+    /// Lifetime fired-wake count (the history log alone is capped).
     pub fired_total: usize,
+    /// Lifetime skipped-event count.
     pub skipped_total: usize,
     /// Free slots under the daemon-wide concurrent-wake cap.
     pub wake_slots_available: usize,
@@ -137,18 +147,25 @@ pub async fn dispatch_completion_hook(
     label: String,
     cwd: Option<String>,
 ) {
-    let names_match = wake
+    // Resolve by name here and trigger by id: `trigger` resolves ID-prefixes
+    // first, so a hook text that prefixes some other subscription's id must
+    // not fire the wrong subscription.
+    let named = wake
         .list_subscriptions()
         .await
-        .iter()
-        .any(|s| s.name.eq_ignore_ascii_case(hook));
-    if names_match {
-        let _ = Arc::clone(wake).trigger(hook, event).await;
+        .into_iter()
+        .find(|s| s.name.eq_ignore_ascii_case(hook));
+    if let Some(sub) = named {
+        let _ = Arc::clone(wake).trigger(&sub.id, event).await;
         return;
     }
-    let _ = Arc::clone(wake)
+    if let Err(reason) = Arc::clone(wake)
         .fire_inline(label, follow_up_prompt, cwd)
-        .await;
+        .await
+    {
+        // fire_inline already recorded the skip in the history.
+        eprintln!("Wake: inline completion hook not fired: {reason}");
+    }
 }
 
 /// Match a comma-separated pattern list against an event kind. A pattern is
@@ -163,7 +180,10 @@ pub fn pattern_matches(pattern: &str, kind: &str) -> bool {
             if p == "*" {
                 true
             } else if let Some(prefix) = p.strip_suffix('*') {
-                kind.starts_with(prefix)
+                // Case-insensitive like exact patterns: "Task.*" must match
+                // "task.completed".
+                kind.to_ascii_lowercase()
+                    .starts_with(&prefix.to_ascii_lowercase())
             } else {
                 p.eq_ignore_ascii_case(kind)
             }
@@ -173,14 +193,14 @@ pub fn pattern_matches(pattern: &str, kind: &str) -> bool {
 /// Parse a "HH:MM-HH:MM" quiet-hours window and test a UTC time against it.
 /// Windows may span midnight. Invalid windows fail open (never quiet).
 pub fn in_quiet_hours(window: &str, now: &chrono::DateTime<chrono::Utc>) -> bool {
+    use chrono::Timelike;
     let Some((start, end)) = window.split_once('-') else {
         return false;
     };
     let (Some(start_min), Some(end_min)) = (parse_hhmm(start), parse_hhmm(end)) else {
         return false;
     };
-    let now_min = now.format("%H").to_string().parse::<u32>().unwrap_or(0) * 60
-        + now.format("%M").to_string().parse::<u32>().unwrap_or(0);
+    let now_min = now.hour() * 60 + now.minute();
     if start_min <= end_min {
         now_min >= start_min && now_min < end_min
     } else {
@@ -257,6 +277,9 @@ pub struct WakeManager {
     wake_slots: Arc<Semaphore>,
     /// Session spawner, installed once the daemon tool registry exists.
     runner: std::sync::Mutex<Option<WakeRunner>>,
+    /// Lifetime counters — the history log is capped, these are not.
+    fired_total: AtomicUsize,
+    skipped_total: AtomicUsize,
     max_payload_chars: usize,
     history_limit: usize,
     /// Rate limit inherited by subscriptions added without an explicit one.
@@ -312,6 +335,8 @@ impl WakeManager {
             dedup_state: Mutex::new(HashMap::new()),
             wake_slots: Arc::new(Semaphore::new(max_concurrent.max(1))),
             runner: std::sync::Mutex::new(None),
+            fired_total: AtomicUsize::new(0),
+            skipped_total: AtomicUsize::new(0),
             max_payload_chars: max_payload_chars.max(256),
             history_limit: history_limit.max(1),
             default_min_interval_secs,
@@ -362,7 +387,15 @@ impl WakeManager {
             return Err("Prompt must not be empty".to_string());
         }
         if let Some(ref window) = quiet_hours {
-            if !window.contains('-') || !in_quiet_hours_is_parseable(window) {
+            // start == end would silently define an empty window; reject it
+            // as the likely user error it is.
+            let valid = match window.split_once('-') {
+                Some((start, end)) => {
+                    start.trim() != end.trim() && in_quiet_hours_is_parseable(window)
+                }
+                None => false,
+            };
+            if !valid {
                 return Err(format!(
                     "Invalid quiet hours '{}'. Expected HH:MM-HH:MM (UTC), e.g. 23:00-07:00",
                     window
@@ -370,7 +403,7 @@ impl WakeManager {
             }
         }
 
-        let mut subscriptions = self.subscriptions.lock().await;
+        let subscriptions = self.subscriptions.lock().await;
         if subscriptions
             .iter()
             .any(|s| s.name.eq_ignore_ascii_case(&name))
@@ -397,41 +430,51 @@ impl WakeManager {
             last_result: None,
         };
 
+        // Persist before the in-memory insert so a failed save leaves the
+        // manager untouched; the lock is dropped across the disk write.
         let mut persisted = subscriptions.clone();
         persisted.push(sub.clone());
-        self.save_subscriptions(&persisted)?;
-        subscriptions.push(sub.clone());
+        drop(subscriptions);
+        self.save_subscriptions_async(&persisted).await?;
+        self.subscriptions.lock().await.push(sub.clone());
         Ok(sub)
     }
 
     /// Remove a subscription by ID.
     pub async fn remove_subscription(&self, id: &str) -> bool {
-        let mut subscriptions = self.subscriptions.lock().await;
-        let before = subscriptions.len();
-        subscriptions.retain(|s| s.id != id);
-        if subscriptions.len() < before {
-            if let Err(error) = self.save_subscriptions(&subscriptions) {
+        let (removed, snapshot) = {
+            let mut subscriptions = self.subscriptions.lock().await;
+            let before = subscriptions.len();
+            subscriptions.retain(|s| s.id != id);
+            (subscriptions.len() < before, subscriptions.clone())
+        };
+        if removed {
+            // Dead dedup state keyed by a removed id would never be consulted
+            // again; drop it so the map stays bounded by live subscriptions.
+            self.dedup_state.lock().await.remove(id);
+            if let Err(error) = self.save_subscriptions_async(&snapshot).await {
                 eprintln!("Wake: failed to persist removed subscription: {error}");
             }
-            true
-        } else {
-            false
         }
+        removed
     }
 
     /// Enable/disable a subscription.
     pub async fn toggle_subscription(&self, id: &str) -> Option<bool> {
-        let mut subscriptions = self.subscriptions.lock().await;
-        let mut result = None;
-        for sub in subscriptions.iter_mut() {
-            if sub.id == id {
-                sub.enabled = !sub.enabled;
-                result = Some(sub.enabled);
-                break;
+        let (result, snapshot) = {
+            let mut subscriptions = self.subscriptions.lock().await;
+            let mut result = None;
+            for sub in subscriptions.iter_mut() {
+                if sub.id == id {
+                    sub.enabled = !sub.enabled;
+                    result = Some(sub.enabled);
+                    break;
+                }
             }
-        }
+            (result, subscriptions.clone())
+        };
         if result.is_some() {
-            if let Err(error) = self.save_subscriptions(&subscriptions) {
+            if let Err(error) = self.save_subscriptions_async(&snapshot).await {
                 eprintln!("Wake: failed to persist toggled subscription: {error}");
             }
         }
@@ -524,7 +567,13 @@ impl WakeManager {
     /// Force-fire one subscription by ID or name regardless of its pattern —
     /// the webhook entry point and completion-hook "subscription name" mode.
     pub async fn trigger(self: Arc<Self>, target: &str, event: WakeEvent) -> Result<(), String> {
-        let sub = self.resolve_subscription(target).await?;
+        let sub = match self.resolve_subscription(target).await {
+            Ok(sub) => sub,
+            Err(reason) => {
+                self.record_skip(target, &event.kind, &reason).await;
+                return Err(reason);
+            }
+        };
         match Arc::clone(&self).try_fire(&sub, &event).await {
             Ok(()) => Ok(()),
             Err(reason) => {
@@ -536,21 +585,28 @@ impl WakeManager {
 
     /// Spawn a follow-up session directly (completion-hook inline mode) —
     /// no subscription required, still capped by the concurrent-wake limit
-    /// and recorded in the history.
+    /// and recorded in the history. Rejections are recorded as skips so a
+    /// dropped callback is never silent.
     pub async fn fire_inline(
         self: Arc<Self>,
         label: String,
         prompt: String,
         cwd: Option<String>,
     ) -> Result<(), String> {
+        let inline_name = format!("inline:{label}");
         let Some(runner) = self.current_runner() else {
-            return Err("Wake runner is not installed yet".to_string());
+            let reason = "wake runner not installed".to_string();
+            self.record_skip(&inline_name, "callback", &reason).await;
+            return Err(reason);
         };
-        let permit = self
-            .wake_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| "max concurrent wakes busy".to_string())?;
+        let permit = match self.wake_slots.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                let reason = "max concurrent wakes busy".to_string();
+                self.record_skip(&inline_name, "callback", &reason).await;
+                return Err(reason);
+            }
+        };
 
         let entry = self
             .push_history(WakeHistoryEntry {
@@ -587,14 +643,9 @@ impl WakeManager {
     pub async fn status(&self) -> WakeStatus {
         let subscriptions = self.subscriptions.lock().await.clone();
         let history = self.history.lock().await.clone();
-        let fired_total = history
-            .iter()
-            .filter(|h| h.action == WakeAction::Fired)
-            .count();
-        let skipped_total = history.len() - fired_total;
         WakeStatus {
-            fired_total,
-            skipped_total,
+            fired_total: self.fired_total.load(Ordering::Relaxed),
+            skipped_total: self.skipped_total.load(Ordering::Relaxed),
             wake_slots_available: self.wake_slots.available_permits(),
             subscriptions,
             history: history.into_iter().collect(),
@@ -604,7 +655,11 @@ impl WakeManager {
     // ── Fire path ──
 
     /// Apply the guardrail stack and spawn the wake session. `Ok` means a
-    /// session was spawned; `Err` carries the skip reason.
+    /// session was spawned; `Err` carries the skip reason. Rejections before
+    /// the rate-limit stamp (quiet hours, missing runner, concurrency cap)
+    /// consume neither the rate-limit window nor a dedup slot; a
+    /// dedup-blocked event may refresh the stamp, which only delays — never
+    /// drops — the next distinct fire.
     async fn try_fire(
         self: Arc<Self>,
         sub: &WakeSubscription,
@@ -619,24 +674,6 @@ impl WakeManager {
                 return Err(format!("quiet hours ({window})"));
             }
         }
-        if sub.min_interval_secs > 0 {
-            if let Some(secs) = secs_since(&sub.last_fired, &now) {
-                if secs < sub.min_interval_secs {
-                    return Err(format!(
-                        "rate limited (fired {}s ago, min interval {}s)",
-                        secs, sub.min_interval_secs
-                    ));
-                }
-            }
-        }
-        if let Some(window_secs) = sub.dedup_window_secs {
-            if self.dedup_hit(&sub.id, event, window_secs, &now).await {
-                return Err(format!(
-                    "duplicate summary within {}s dedup window",
-                    window_secs
-                ));
-            }
-        }
         let Some(runner) = self.current_runner() else {
             return Err("wake runner not installed".to_string());
         };
@@ -646,9 +683,20 @@ impl WakeManager {
             .try_acquire_owned()
             .map_err(|_| "max concurrent wakes busy".to_string())?;
 
-        // Guards passed — stamp rate-limit state and spawn.
-        self.stamp_fired(&sub.id, &now).await;
+        // Rate-limit check and stamp share one lock acquisition so two
+        // concurrent events cannot both pass the window.
+        self.check_and_stamp_fired(&sub.id, sub.min_interval_secs, &now)
+            .await?;
+        if let Some(window_secs) = sub.dedup_window_secs {
+            if self.dedup_hit(&sub.id, event, window_secs, &now).await {
+                return Err(format!(
+                    "duplicate summary within {}s dedup window",
+                    window_secs
+                ));
+            }
+        }
 
+        self.fired_total.fetch_add(1, Ordering::Relaxed);
         let prompt = build_wake_prompt(&sub.prompt, event, self.max_payload_chars);
         let handle = runner(prompt, sub.cwd.clone());
 
@@ -709,33 +757,56 @@ impl WakeManager {
         false
     }
 
-    async fn stamp_fired(&self, sub_id: &str, now: &chrono::DateTime<chrono::Utc>) {
-        let mut subscriptions = self.subscriptions.lock().await;
-        for sub in subscriptions.iter_mut() {
-            if sub.id == sub_id {
-                sub.last_fired = Some(now.to_rfc3339());
-                break;
+    /// Atomically rate-limit-check and stamp `last_fired`: check and stamp
+    /// share one lock acquisition so two concurrent events cannot both pass
+    /// the window. The disk write happens after the guard drops.
+    async fn check_and_stamp_fired(
+        &self,
+        sub_id: &str,
+        min_interval_secs: u64,
+        now: &chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), String> {
+        let snapshot = {
+            let mut subscriptions = self.subscriptions.lock().await;
+            let Some(sub) = subscriptions.iter_mut().find(|s| s.id == sub_id) else {
+                return Err("subscription was removed".to_string());
+            };
+            if min_interval_secs > 0 {
+                if let Some(secs) = secs_since(&sub.last_fired, now) {
+                    if secs < min_interval_secs {
+                        return Err(format!(
+                            "rate limited (fired {secs}s ago, min interval {min_interval_secs}s)"
+                        ));
+                    }
+                }
             }
-        }
-        if let Err(error) = self.save_subscriptions(&subscriptions) {
+            sub.last_fired = Some(now.to_rfc3339());
+            subscriptions.clone()
+        };
+        if let Err(error) = self.save_subscriptions_async(&snapshot).await {
             eprintln!("Wake: failed to persist fire timestamp: {error}");
         }
+        Ok(())
     }
 
     async fn stamp_result(&self, sub_id: &str, text: &str) {
-        let mut subscriptions = self.subscriptions.lock().await;
-        for sub in subscriptions.iter_mut() {
-            if sub.id == sub_id {
-                sub.last_result = Some(truncate_chars(text, HISTORY_RESULT_SNIPPET_CHARS));
-                break;
+        let snapshot = {
+            let mut subscriptions = self.subscriptions.lock().await;
+            for sub in subscriptions.iter_mut() {
+                if sub.id == sub_id {
+                    sub.last_result = Some(truncate_chars(text, HISTORY_RESULT_SNIPPET_CHARS));
+                    break;
+                }
             }
-        }
-        if let Err(error) = self.save_subscriptions(&subscriptions) {
+            subscriptions.clone()
+        };
+        if let Err(error) = self.save_subscriptions_async(&snapshot).await {
             eprintln!("Wake: failed to persist result: {error}");
         }
     }
 
     async fn record_skip(&self, subscription: &str, event_kind: &str, reason: &str) {
+        self.skipped_total.fetch_add(1, Ordering::Relaxed);
         self.push_history(WakeHistoryEntry {
             id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
             timestamp: chrono::Utc::now().to_rfc3339(),
@@ -796,20 +867,26 @@ impl WakeManager {
         }
     }
 
-    fn save_subscriptions(&self, subscriptions: &[WakeSubscription]) -> Result<(), String> {
+    /// Persist subscriptions: atomic async write (the subscriptions lock
+    /// must NOT be held across this), then the file is locked down to the
+    /// owner — subscription prompts and result snippets are session-derived
+    /// content.
+    async fn save_subscriptions_async(
+        &self,
+        subscriptions: &[WakeSubscription],
+    ) -> Result<(), String> {
         let json = serde_json::to_string_pretty(subscriptions).map_err(|error| {
             format!("Cannot save wake subscriptions because serialization failed: {error}")
         })?;
-        if let Some(parent) = self.config_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                format!("Cannot save wake subscriptions because directory creation failed: {error}")
+        write_atomic_async(self.config_path.clone(), json.into_bytes())
+            .await
+            .map_err(|error| {
+                format!(
+                    "Cannot save wake subscriptions because the state file could not be written: {error}"
+                )
             })?;
-        }
-        write_atomic(&self.config_path, json.as_bytes()).map_err(|error| {
-            format!(
-                "Cannot save wake subscriptions because the state file could not be written: {error}"
-            )
-        })
+        let _ = std::fs::set_permissions(&self.config_path, std::fs::Permissions::from_mode(0o600));
+        Ok(())
     }
 }
 
@@ -891,6 +968,10 @@ mod tests {
             "artifact.created"
         ));
         assert!(!pattern_matches("cron.job_finished", "cron.job_started"));
+        // Prefix wildcards match case-insensitively like exact patterns.
+        assert!(pattern_matches("Task.*", "task.completed"));
+        assert!(pattern_matches("TASK.*", "TASK.COMPLETED"));
+        assert!(pattern_matches("TEAM.completed", "team.completed"));
     }
 
     #[test]
@@ -1291,6 +1372,16 @@ mod tests {
             .trigger("no-such-sub", task_event("x"))
             .await;
         assert!(unknown.is_err());
+        // A failed resolve is recorded so the history shows why nothing fired.
+        let status = manager.status().await;
+        assert!(status.history.iter().any(|h| {
+            h.subscription == "no-such-sub"
+                && h.action == WakeAction::Skipped
+                && h.detail
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("No wake subscription")
+        }));
     }
 
     #[tokio::test]
@@ -1346,6 +1437,150 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_add_subscription_rejects_degenerate_quiet_window() {
+        let (_dir, manager) = temp_manager();
+        assert!(manager
+            .add_subscription(
+                "never-quiet".to_string(),
+                "*".to_string(),
+                "p".to_string(),
+                None,
+                None,
+                None,
+                Some("00:00-00:00".to_string()),
+            )
+            .await
+            .is_err());
+        // A real window (spanning midnight) is accepted.
+        assert!(manager
+            .add_subscription(
+                "nightly".to_string(),
+                "*".to_string(),
+                "p".to_string(),
+                None,
+                None,
+                None,
+                Some("23:00-07:00".to_string()),
+            )
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_check_and_stamp_rate_limit_is_atomic() {
+        let (_dir, manager) = temp_manager();
+        manager
+            .add_subscription(
+                "throttled".to_string(),
+                "*".to_string(),
+                "p".to_string(),
+                None,
+                Some(3600),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let now = chrono::Utc::now();
+        let sub_id = &manager.list_subscriptions().await[0].id;
+
+        // First call passes and stamps; an immediate second call must see
+        // the stamp even though no other code ran in between.
+        manager
+            .check_and_stamp_fired(sub_id, 3600, &now)
+            .await
+            .unwrap();
+        let second = manager.check_and_stamp_fired(sub_id, 3600, &now).await;
+        assert!(second.unwrap_err().contains("rate limited"));
+
+        // Zero disables the rate limit entirely.
+        manager
+            .check_and_stamp_fired(sub_id, 0, &now)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_fire_inline_errors_are_recorded_as_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        // Capacity 1, and initially no runner at all.
+        let manager = Arc::new(WakeManager::with_options(
+            dir.path().join("wake.json"),
+            1,
+            DEFAULT_MAX_PAYLOAD_CHARS,
+            DEFAULT_HISTORY_LIMIT,
+            0,
+        ));
+
+        // No runner: the callback is dropped, but not silently.
+        assert!(Arc::clone(&manager)
+            .fire_inline("task a".to_string(), "follow up".to_string(), None)
+            .await
+            .is_err());
+        let status = manager.status().await;
+        assert_eq!(status.skipped_total, 1);
+        assert!(status.history.iter().any(|h| {
+            h.subscription == "inline:task a"
+                && h.action == WakeAction::Skipped
+                && h.detail
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("runner not installed")
+        }));
+
+        // A runner whose session never completes holds the only slot; the
+        // next inline callback hits the cap and is recorded too.
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let gate_clone = Arc::clone(&gate);
+        let runner: WakeRunner = Arc::new(move |_prompt: String, _cwd: Option<String>| {
+            let gate = Arc::clone(&gate_clone);
+            tokio::spawn(async move {
+                gate.notified().await;
+                "done".to_string()
+            })
+        });
+        manager.set_runner(runner);
+        Arc::clone(&manager)
+            .fire_inline("task b".to_string(), "follow up".to_string(), None)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(Arc::clone(&manager)
+            .fire_inline("task c".to_string(), "follow up".to_string(), None)
+            .await
+            .is_err());
+        let status = manager.status().await;
+        assert_eq!(status.skipped_total, 2);
+        assert!(status.history.iter().any(|h| {
+            h.subscription == "inline:task c"
+                && h.detail.as_deref().unwrap_or("").contains("max concurrent")
+        }));
+    }
+
+    #[tokio::test]
+    async fn test_remove_subscription_clears_dedup_state() {
+        let (_dir, manager) = temp_manager();
+        let sub = manager
+            .add_subscription(
+                "deduped".to_string(),
+                "task.completed".to_string(),
+                "p".to_string(),
+                None,
+                Some(0),
+                Some(600),
+                None,
+            )
+            .await
+            .unwrap();
+        manager.set_runner(counting_runner(Arc::new(AtomicUsize::new(0))).0);
+        Arc::clone(&manager).publish(task_event("once")).await;
+        assert_eq!(manager.dedup_state.lock().await.len(), 1);
+
+        assert!(manager.remove_subscription(&sub.id).await);
+        assert!(manager.dedup_state.lock().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn test_dispatch_completion_hook_by_name_triggers_only_subscription() {
         let (_dir, manager) = temp_manager();
         // The named subscription does NOT match the event pattern — the hook
@@ -1382,6 +1617,48 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_completion_hook_named_pattern_does_not_double_fire() {
+        let (_dir, manager) = temp_manager();
+        // The named subscription's pattern ALSO matches the event. A
+        // regression that publishes and then triggers would fire twice; the
+        // hook path must fire exactly once.
+        manager
+            .add_subscription(
+                "handoff".to_string(),
+                "task.*".to_string(),
+                "take over".to_string(),
+                None,
+                Some(0),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let counter = Arc::new(AtomicUsize::new(0));
+        manager.set_runner(counting_runner(Arc::clone(&counter)).0);
+
+        dispatch_completion_hook(
+            &manager,
+            task_event("x"),
+            "handoff",
+            "ignored inline prompt".to_string(),
+            "label".to_string(),
+            None,
+        )
+        .await;
+        for _ in 0..100 {
+            if counter.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        let status = manager.status().await;
+        assert_eq!(status.fired_total, 1);
     }
 
     #[tokio::test]

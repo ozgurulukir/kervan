@@ -92,7 +92,7 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   },
   "/wake": {
     description: "Event-driven wake subscriptions",
-    usage: "/wake list|add|history|remove|toggle",
+    usage: "/wake list|history|remove|toggle",
   },
   "/projects": {
     description: "Manage projects and background fleet",

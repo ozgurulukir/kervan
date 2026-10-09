@@ -48,7 +48,7 @@ A closed learning loop:
 - **Wake subscriptions** — daemon events spawn fresh agent sessions: `team.completed`, `task.completed`, `artifact.created`, `artifact.updated`, `cron.job_finished`, and inbound webhooks
 - **Event patterns** — exact kinds (`team.completed`), prefix wildcards (`task.*`), or `*`, comma-separated
 - **Payload-aware prompts** — the woken session receives the subscription prompt plus the event payload as context; results broadcast to all clients
-- **Completion hooks** — `TaskTool(operation: "start", ..., on_completion: "<subscription name or follow-up prompt>")` reacts to a task's result the moment it lands — no poll-status loop
+- **Completion hooks** — `TaskTool` starts and `TeamTool` dispatches accept `on_completion: "<subscription name or follow-up prompt>"` and react to the result the moment it lands — no poll-status loop
 - **Webhook trigger** — authenticated `POST /wake/<name>` endpoint (opt-in `wake.webhook_bind`, token from `BAOCLAW_WAKE_WEBHOOK_TOKEN` env only)
 - **Guardrails** — per-subscription rate limit and dedup window, quiet hours, daemon-wide concurrent-wake cap, per-wake turn/cost budget, capped wake history (`/wake history`)
 - **Persistent** — subscriptions saved in `~/.baoclaw/wake.json`, survive daemon restarts
@@ -326,7 +326,6 @@ The following CLI commands are also available in Telegram:
 | `/compact`                    | Compress context                                 |
 | `/memory`                     | Manage memories                                  |
 | `/cron`                       | Manage scheduled tasks                           |
-| `/wake`                       | Event wake-ups: list, history, toggle, remove    |
 | `/team`                       | Multi-agent team workflow orchestration          |
 | `/projects` `/project`        | Fleet management: list, focus, status, new, desc |
 | `/task`                       | Manage background tasks                          |

@@ -66,13 +66,23 @@ Every fire and every skip lands in the in-memory wake history (capped at
 ## Completion hooks (`on_completion`)
 
 `TaskTool(operation: "start", ..., on_completion: "...")` attaches a
-callback to a background task, replacing the poll-status loop:
+callback to a background task, and `TeamTool` dispatches accept the same
+parameter, replacing the poll-status loop:
 
 - If the text is the **name of an existing wake subscription**, that
-  subscription is triggered with the task event — even if its pattern would
-  not match — and nothing else fires.
+  subscription is triggered with the task/team event — even if its pattern
+  would not match — and nothing else fires. Note the suppression is total:
+  while a hook is attached, other matching subscriptions (e.g. an audit
+  subscription on `task.*`) are not evaluated for that event.
 - Any other text runs as an **inline follow-up prompt** in a fresh session
-  seeded with the task output.
+  seeded with the task output (capped at 2,000 characters) or the team
+  outcome, in the task's/team's working directory.
+- Inline follow-ups and targeted triggers pass the same guardrails and
+  budget as any wake; rejections (rate limit, concurrency cap, missing
+  runner) are recorded in the wake history as skips.
+- A hook only runs when the task/team actually executes: tasks that are
+  aborted stay silent, and team dispatches rejected before execution never
+  reach the wake block.
 
 ## Webhook trigger (opt-in)
 
@@ -98,9 +108,13 @@ curl -s -X POST "http://127.0.0.1:8199/wake/pr-review" \
 ```
 
 - `202` — subscription triggered; `404` — unknown subscription; `401` — bad
-  token; `429` — rate limited; `409` — skipped by another guardrail.
-- The token is read from `BAOCLAW_WAKE_WEBHOOK_TOKEN` at startup. Without
-  it the listener rejects every request (fail closed).
+  token; `403` — listener up but `BAOCLAW_WAKE_WEBHOOK_TOKEN` not set; `429`
+  — rate limited; `409` — skipped by another guardrail.
+- The token is read from `BAOCLAW_WAKE_WEBHOOK_TOKEN` at startup and must be
+  presented in the `Authorization: Bearer` header or the
+  `X-Baoclaw-Token` header — query strings are not a token transport. A
+  set-but-empty variable counts as unset. Without a token the listener
+  rejects every request (fail closed).
 - Bind to loopback unless a gateway fronts the port.
 
 ## Surfaces
@@ -110,10 +124,10 @@ curl -s -X POST "http://127.0.0.1:8199/wake/pr-review" \
   free. Headless engines fail closed on the mutations.
 - **CLI** — `/wake add "name" "pattern" prompt`, `/wake list`,
   `/wake history`, `/wake toggle <id>`, `/wake remove <id>`.
-- **Gateways** — `/wake` via the shared command bridge (Telegram, Feishu,
-  WhatsApp, Web).
 - **RPC** — `wakeAdd`, `wakeRemove`, `wakeToggle`, `wakeList`, `wakeStatus`,
-  plus the `wake_result` notification.
+  plus the `wake_result` notification. The shared gateway command bridge
+  exposes `/wake list|history|remove|toggle` for gateway surfaces; the four
+  bundled gateways do not register it yet — use the CLI or WakeTool there.
 
 ## Configuration
 
@@ -134,11 +148,14 @@ curl -s -X POST "http://127.0.0.1:8199/wake/pr-review" \
 
 ## Feedback loops
 
-Wake sessions run the full tool registry, so a woken session may dispatch
-teams or tasks whose completion publishes again. Rate limits and the
-concurrency cap bound the loop, but design subscriptions so the woken work
-does not re-produce the triggering event. A subscription cannot wake itself
-within its own rate-limit window — the history shows any suppressed chain.
+Wake sessions run the full tool registry, but their permission posture is
+fail-closed: mutating tools (including `TaskTool` and `TeamTool`) prompt,
+and unattended sessions cannot answer, so a woken session cannot dispatch
+follow-up work unless the operator has explicitly granted those tools. Read
+paths still chain — a wake whose session writes an artifact publishes a
+further `artifact.created` event. Rate limits and the concurrency cap bound
+such chains, and a subscription cannot wake itself within its own
+rate-limit window — the history shows any suppressed chain.
 
 ## See also
 

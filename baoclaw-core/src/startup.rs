@@ -1104,8 +1104,10 @@ pub(super) fn start_wake_system(shared: &SharedState) {
         shared.cli_thinking_config.clone(),
         shared.headless_kit.clone(),
         "wake",
-        shared.baoclaw_config.wake.max_turns,
-        shared.baoclaw_config.wake.max_cost_usd,
+        // A zero turn budget or negative cost ceiling would silently disable
+        // every wake session; clamp to usable floors like the manager knobs.
+        shared.baoclaw_config.wake.max_turns.max(1),
+        shared.baoclaw_config.wake.max_cost_usd.max(0.0),
     );
     wake.set_runner(run_fn);
 

@@ -28,6 +28,7 @@ pub struct BackgroundTask {
     /// Optional completion hook: an existing wake subscription name (exact,
     /// case-insensitive) that is triggered on terminal status, or any other
     /// text, which is run as a follow-up prompt in a fresh session.
+    #[serde(default)]
     pub on_completion: Option<String>,
 }
 
@@ -725,6 +726,53 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_notify_wake_named_hook_with_matching_pattern_fires_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let wake = Arc::new(crate::engine::wake::WakeManager::new_with_path(
+            dir.path().join("wake.json"),
+        ));
+        // The named subscription's pattern ALSO matches task.completed. If
+        // the hook path ever published AND triggered, this would fire twice.
+        wake.add_subscription(
+            "handoff".to_string(),
+            "task.*".to_string(),
+            "take over".to_string(),
+            None,
+            Some(0),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fired_clone = Arc::clone(&fired);
+        let runner: crate::engine::wake::WakeRunner = Arc::new(move |_: String, _| {
+            fired_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move { "ok".to_string() })
+        });
+        wake.set_runner(runner);
+
+        TaskManager::notify_wake(
+            Some(&wake),
+            "t4",
+            "sweep",
+            &BgTaskStatus::Completed,
+            "out",
+            Some("handoff"),
+            None,
+        )
+        .await;
+        for _ in 0..100 {
+            if fired.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
