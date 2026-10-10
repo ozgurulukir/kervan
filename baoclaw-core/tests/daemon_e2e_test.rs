@@ -496,3 +496,77 @@ async fn permission_flow_deny_allow_and_persist() {
         "allow_always rule must be persisted, config: {config}"
     );
 }
+
+// ── audit F4: stream/event ownership contract ──────────────��────────────────
+
+#[tokio::test]
+#[ignore = "makes real LLM calls; run with: cargo test --test daemon_e2e_test -- --ignored"]
+async fn stream_events_are_stamped_with_owning_client_id() {
+    let guard = start_daemon("own").await.unwrap_or_else(|e| panic!("{e}"));
+    let a = Client::connect(&guard.socket_path).await;
+    let b = Client::connect(&guard.socket_path).await;
+
+    let init = |tag: &str| {
+        json!({
+            "cwd": guard.cwd.to_string_lossy(),
+            "settings": {},
+            "shared_session_id": tag,
+        })
+    };
+    let init_a = a
+        .request("initialize", init("own"))
+        .await
+        .expect("initialize A ok");
+    let init_b = b
+        .request("initialize", init("own"))
+        .await
+        .expect("initialize B ok");
+    let id_a = init_a["client_id"]
+        .as_u64()
+        .expect("client_id in initialize A");
+    let id_b = init_b["client_id"]
+        .as_u64()
+        .expect("client_id in initialize B");
+    assert_ne!(id_a, id_b, "initialize must hand out distinct client ids");
+
+    // A runs a turn; B only listens. The submitMessage response resolves at
+    // end of turn.
+    let submit_a = a
+        .request(
+            "submitMessage",
+            json!({"prompt": "Write a short paragraph (about 150 words) about the sea. Do not use any tools, just prose."}),
+        )
+        .await
+        .expect("A's submit resolves");
+    assert_eq!(submit_a["status"], "complete");
+
+    // B must have seen A's mirrored terminal event before we snapshot.
+    b.wait_for_event(
+        |e| e["type"] == "result",
+        Duration::from_secs(15),
+        "B sees A's result",
+    )
+    .await;
+
+    // Every event B received must be stamped with A's id: foreign turns carry
+    // a different id and background runs stay untagged — B must see neither
+    // during A's turn.
+    let b_events = b.events.lock().await.clone();
+    assert!(!b_events.is_empty(), "B must receive A's broadcast stream");
+    for e in &b_events {
+        assert_eq!(
+            e["client_id"], id_a,
+            "B's mirrored events must carry A's client id, got: {e}"
+        );
+    }
+
+    // A's own (hand-delivered) stream is stamped too.
+    let a_events = a.events.lock().await.clone();
+    assert!(!a_events.is_empty(), "A must receive its own stream");
+    for e in &a_events {
+        assert_eq!(
+            e["client_id"], id_a,
+            "A's own events must carry its client id, got: {e}"
+        );
+    }
+}
