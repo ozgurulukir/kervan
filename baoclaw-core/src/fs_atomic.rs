@@ -25,6 +25,29 @@ pub fn validate_path_safety(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Validates a path fragment that callers will join under a project root.
+/// Absolute fragments would replace the join base and parent-directory
+/// fragments would climb out of it, so both are rejected outright.
+pub fn validate_in_tree_rel(rel: &Path) -> std::io::Result<()> {
+    validate_path_safety(rel)?;
+    if rel.is_absolute() || rel.has_root() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Path must be relative",
+        ));
+    }
+    if rel
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Path cannot contain '..' components",
+        ));
+    }
+    Ok(())
+}
+
 /// Atomically write bytes to disk via temporary file and atomic rename.
 /// Guarantees that readers never observe empty or partially written files.
 pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
@@ -147,5 +170,28 @@ mod tests {
         let bad = Path::new("artifacts/\0bad.txt");
         assert!(validate_path_safety(bad).is_err());
         assert!(write_atomic(bad, b"test").is_err());
+    }
+
+    #[test]
+    fn test_validate_in_tree_rel_accepts_plain_relative_paths() {
+        assert!(validate_in_tree_rel(Path::new("docs/artifacts/a.txt")).is_ok());
+        assert!(validate_in_tree_rel(Path::new("a.txt")).is_ok());
+    }
+
+    #[test]
+    fn test_validate_in_tree_rel_rejects_parent_directory_components() {
+        assert!(validate_in_tree_rel(Path::new("../escape.txt")).is_err());
+        assert!(validate_in_tree_rel(Path::new("docs/../../escape.txt")).is_err());
+        assert!(validate_in_tree_rel(Path::new("docs/../..")).is_err());
+    }
+
+    #[test]
+    fn test_validate_in_tree_rel_rejects_absolute_paths() {
+        assert!(validate_in_tree_rel(Path::new("/etc/passwd")).is_err());
+        // Path::join semantics: an absolute fragment replaces the base
+        // outright — exactly the escape this guard exists to close.
+        let abs = format!("/etc/{}", "passwd");
+        let joined = Path::new("/project/root").join(abs);
+        assert_eq!(joined, Path::new("/etc/passwd"));
     }
 }

@@ -693,6 +693,7 @@ When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned 
 
 - **Event Sourcing**: The single source of truth is an append-only SQLite WAL event log at `.baoclaw/catalog-events.db` (`synchronous=FULL`, `busy_timeout=5000`). Events (`EntryRecorded`, `EntryRemoved`, `EntryInvalidated`, `EntryRevalidated`, `DeliverableVersionRecorded`) are recorded with monotonic `seq` positions and per-stream versioning.
 - **Deliverable Stream Identity**: Deliverables use stable stream keys formatted as `deliverable/<project_slug>/<pointer_rel_path>`.
+- **Rel-Path Boundary**: `record_deliverable` validates `pointer_rel`/`versioned_rel` with `fs_atomic::validate_in_tree_rel` before joining them under the project `cwd`; absolute fragments (which would replace the join base) and `..` components are rejected with `CatalogError::InvalidPath`.
 - **Optimistic Concurrency (`append_if`)**: Writes enforce `Compare` precondition checks asserting that the stream is at the expected `base_version` captured when agent execution begins. Multi-stream comparisons run atomically inside a single `BEGIN IMMEDIATE` transaction.
 - **Conflict Resolution Policies**:
   - `keep_both` (default): Preserves the newly written versioned file on disk for inspection without updating the pointer; emits `TeamEvent::ArtifactConflict`.
