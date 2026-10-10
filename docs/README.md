@@ -15,6 +15,7 @@ This directory contains the user manuals, architectural references, and operatio
 - [Important Files Tour](IMPORTANT_FILES.md) — Annotated map of the codebase
 - [Daemon Architecture & Migration](DAEMON_MIGRATION.md) — Socket conventions, daemon discovery, and upgrade paths
 - [Operations Runbook](OPERATIONS_RUNBOOK.md) — Deployment, health monitoring, and troubleshooting
+- [Security Findings Disposition](SECURITY_FINDINGS_DISPOSITION.md) — Triage record of the 2026-10-10 Mimosa deep scan: fixed, false-positive, and accepted-risk findings
 - [Release Process](RELEASE.md) — Versioning, tag automation, and release checklist
 
 ---
