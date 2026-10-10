@@ -2,7 +2,12 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { saveBase64Image, ensureImageDir, IMAGE_DIR } from "./images.js";
+import {
+  saveBase64Image,
+  ensureImageDir,
+  IMAGE_DIR,
+  imageFileExt,
+} from "./images.js";
 
 describe("images.ts - image saving and directory management", () => {
   const testFilesToClean: string[] = [];
@@ -50,19 +55,64 @@ describe("images.ts - image saving and directory management", () => {
   });
 
   it("saveBase64Image extracts custom extensions like webp and gif", () => {
-    const base64Webp = saveBase64Image(Buffer.from("webp").toString("base64"), "image/webp");
+    const base64Webp = saveBase64Image(
+      Buffer.from("webp").toString("base64"),
+      "image/webp",
+    );
     testFilesToClean.push(base64Webp);
     assert.ok(base64Webp.endsWith(".webp"));
 
-    const base64Gif = saveBase64Image(Buffer.from("gif").toString("base64"), "image/gif");
+    const base64Gif = saveBase64Image(
+      Buffer.from("gif").toString("base64"),
+      "image/gif",
+    );
     testFilesToClean.push(base64Gif);
     assert.ok(base64Gif.endsWith(".gif"));
   });
 
   it("saveBase64Image falls back to png when mediaType has no slash", () => {
-    const savedPath = saveBase64Image(Buffer.from("fallback").toString("base64"), "invalidMediaType");
+    const savedPath = saveBase64Image(
+      Buffer.from("fallback").toString("base64"),
+      "invalidMediaType",
+    );
     testFilesToClean.push(savedPath);
 
     assert.ok(savedPath.endsWith(".png"));
+  });
+
+  it("saveBase64Image never escapes IMAGE_DIR even with traversal-bearing mediaType", () => {
+    // Regression: mediaType comes from model/API output; "../" segments used to
+    // survive into the generated filename and escape the IMAGE_DIR join.
+    const savedPath = saveBase64Image(
+      Buffer.from("payload").toString("base64"),
+      "image/../../baoclaw-evil",
+    );
+    testFilesToClean.push(savedPath);
+
+    assert.ok(
+      path.resolve(savedPath).startsWith(path.resolve(IMAGE_DIR) + path.sep),
+    );
+    assert.ok(savedPath.endsWith(".png"));
+  });
+});
+
+describe("imageFileExt", () => {
+  it("maps supported media types to their safe extensions", () => {
+    assert.equal(imageFileExt("image/png"), "png");
+    assert.equal(imageFileExt("image/jpeg"), "jpg");
+    assert.equal(imageFileExt("image/gif"), "gif");
+    assert.equal(imageFileExt("image/webp"), "webp");
+  });
+
+  it("normalizes case", () => {
+    assert.equal(imageFileExt("image/PNG"), "png");
+  });
+
+  it("falls back to png for traversal-bearing or unknown media types", () => {
+    assert.equal(imageFileExt("image/../../evil"), "png");
+    assert.equal(imageFileExt("image/png/../../evil"), "png");
+    assert.equal(imageFileExt("image/"), "png");
+    assert.equal(imageFileExt("application/pdf"), "png");
+    assert.equal(imageFileExt(""), "png");
   });
 });
