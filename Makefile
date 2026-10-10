@@ -49,7 +49,7 @@ check-all: check clippy fmt check-web ## All quality checks (no tests)
 run: ## Start the BaoClaw daemon
 	cd baoclaw-core && cargo run -- --daemon --cwd $(shell pwd)
 
-tui: ## Start the TUI (requires daemon running)
+tui: ## Start the TUI (FROZEN — unmaintained; see ts-ipc/tui/README.md)
 	@SOCK=$$(find /tmp -name "baoclaw*.sock" -user $$USER 2>/dev/null | head -1); \
 	if [ -z "$$SOCK" ]; then \
 		echo "ERROR: No daemon socket found. Start daemon first: make run"; \
