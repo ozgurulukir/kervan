@@ -1611,202 +1611,363 @@ $("btn-download-pdf").onclick = () => {
   connectTab(initialCwd);
 })();
 
+// Helper sub-handlers for handleTabMessage
+function handleTabInitMessage(tab, msg, cwd, s, isActive) {
+  s.sessionId = msg.data.session_id || "";
+  s.msgCount = msg.data.message_count || 0;
+  if (isActive()) {
+    updateSessionInfo(tab, cwd);
+    setStatus("Connected", "connected");
+  }
+  loadProjects();
+  if (tab.ws?.readyState === 1) {
+    tab.ws.send(JSON.stringify({ action: "rpc", method: "session.tokens" }));
+    if (s.msgCount > 0)
+      tab.ws.send(
+        JSON.stringify({
+          action: "rpc",
+          method: "talkTail",
+          params: { count: 100 },
+        }),
+      );
+  }
+}
+
+function handleTabStreamEvent(tab, e, cwd, s, isActive) {
+  switch (e.type) {
+    case "assistant_chunk": {
+      // If we were in thinking mode, finalize the thinking block
+      if (s._thinkingEl && s.thinkingText) {
+        const summary = s._thinkingEl.querySelector("summary");
+        if (summary)
+          summary.textContent =
+            "\u{1F4AD} Thought (" +
+            Math.round(s.thinkingText.length / 4) +
+            "tok)";
+        endThinkingPulse(s);
+        s._thinkingEl = null;
+      }
+      s.currentText += e.content || "";
+      s.isStreaming = true;
+      s.lastStreamType = "chunk";
+      if (isActive()) requestStreamRender();
+      break;
+    }
+    case "thinking_chunk": {
+      s.thinkingText += e.content || "";
+      s.isStreaming = true;
+      if (isActive()) {
+        // P2-6: beginStick MUST run inside isActive() — it measures
+        // getActiveMsgEl() of the ACTIVE tab; outside the guard it
+        // would gate this tab's mutation on another tab's container.
+        const stickTh = beginStick();
+        const container = ensureAssistantMessage();
+        if (!s._thinkingEl) {
+          s._thinkingEl = document.createElement("details");
+          s._thinkingEl.className = "thinking-block";
+          s._thinkingEl.open = false;
+          s._thinkingEl.innerHTML =
+            '<summary>\u{1F4AD} Thinking...</summary><div class="thinking-body"></div>';
+          container.appendChild(s._thinkingEl);
+          s._thinkingEl.classList.add("is-thinking");
+        }
+        const body = s._thinkingEl.querySelector(".thinking-body");
+        if (body) body.textContent = s.thinkingText;
+        // Update summary with char count
+        const summary = s._thinkingEl.querySelector("summary");
+        if (summary)
+          summary.textContent =
+            "\u{1F4AD} Thinking... (" +
+            Math.round(s.thinkingText.length / 4) +
+            "tok)";
+        endStick(stickTh);
+      }
+      break;
+    }
+    case "tool_use":
+      if (isActive()) flushStreamSegment();
+      s.toolCount++;
+      s.currentText = "";
+      // I1: the reset must invalidate the settle cache too. In a
+      // BACKGROUND tab flushStreamSegment() is skipped (no full render,
+      // no cache clear), so a surviving cache would keep settledIdx
+      // pointing into the pre-tool text and the post-switch catch-up
+      // render would drop the new turn's head into limbo.
+      s._streamCache = null;
+      // Detect new loop: if last event was tool_result (or first tool), it's a new loop
+      if (s.lastStreamType !== "tool_use") {
+        s.loopNum++;
+        s.loopToolCount = 0;
+        if (isActive()) {
+          const container = ensureAssistantMessage();
+          const hdr = document.createElement("div");
+          hdr.className = "loop-header";
+          hdr.textContent = "\u{1F504} loop " + s.loopNum;
+          container.appendChild(hdr);
+        }
+      }
+      s.loopToolCount++;
+      s.lastStreamType = "tool_use";
+      if (isActive()) addToolCall(e.tool_name, e.input, e.tool_use_id);
+      break;
+    case "tool_result": {
+      s.lastStreamType = "tool_result";
+      if (isActive()) addToolResult(e.tool_use_id, e.output, e.is_error);
+      const outStr =
+        typeof e.output === "string"
+          ? e.output
+          : JSON.stringify(e.output || "");
+      if (
+        outStr.includes("@@") ||
+        outStr.startsWith("diff --git") ||
+        outStr.includes("--- a/") ||
+        outStr.includes("+++ b/")
+      ) {
+        showDiffPreview("📄 Tool Diff: " + (e.tool_name || "Git"), outStr);
+      }
+      break;
+    }
+    case "permission_request":
+      if (isActive())
+        addPermissionRequest(
+          e.tool_name,
+          e.input,
+          e.tool_use_id,
+          e.target_path,
+        );
+      break;
+    case "result":
+      if (e.total_cost_usd !== undefined) s.totalCost = e.total_cost_usd;
+      if (isActive()) {
+        // Guarantee: pending frame flushed, full final render exactly once.
+        flushStreamSegment();
+        addStatsBar(e);
+        updateSessionInfo(tab, cwd);
+        if (tab.ws?.readyState === 1)
+          tab.ws.send(
+            JSON.stringify({ action: "rpc", method: "session.tokens" }),
+          );
+      }
+      s.currentText = "";
+      s.thinkingText = "";
+      s._thinkingEl = null;
+      s.isStreaming = false;
+      s.toolCount = 0;
+      s.currentAssistantEl = null;
+      s._currentTextEl = null;
+      s.queryStartTime = 0;
+      s.loopNum = 0;
+      s.loopToolCount = 0;
+      s.lastStreamType = "";
+      if (isActive()) setBusy(false);
+      break;
+    case "error":
+      if (isActive()) flushStreamSegment();
+      if (isActive()) {
+        ensureAssistantMessage().innerHTML +=
+          '<div style="color:var(--red)">\u2717 [' +
+          (e.code || "Error") +
+          "] " +
+          esc(e.message || "") +
+          "</div>";
+      }
+      s.currentText = "";
+      s.isStreaming = false;
+      s.currentAssistantEl = null;
+      s.queryStartTime = 0;
+      if (isActive()) setBusy(false);
+      break;
+    case "state_update": {
+      const p = e.patch || e;
+      if (p.total_cost_usd !== undefined) s.totalCost = p.total_cost_usd;
+      if (isActive()) updateSessionInfo(tab, cwd);
+      break;
+    }
+    case "model_fallback":
+      if (isActive())
+        ensureAssistantMessage().innerHTML +=
+          '<div style="color:var(--yellow)">\u26A0 ' +
+          esc(e.from_model) +
+          " \u2192 " +
+          esc(e.to_model) +
+          "</div>";
+      break;
+  }
+}
+
+function handleTabTalkTail(msg, tab, cwd, s, isActive) {
+  const ms = msg.data.messages || [];
+  if (!ms.length) return;
+  const container = getActiveMsgEl();
+  const isEmpty = container.querySelectorAll(".msg").length === 0;
+  if (isEmpty) {
+    let loopNum = 0;
+    for (const m of ms) {
+      const txt = (m.text || "").trim();
+      const tools = m.tools || [];
+      if (m.role === "user") {
+        // Skip tool-result-only messages (they are part of the loop, not user input)
+        if (!txt) continue;
+        loopNum = 0;
+        addUserMessage(txt);
+      } else if (m.role === "assistant") {
+        s.currentAssistantEl = null;
+        s._currentTextEl = null;
+        const hasTools = tools.length > 0;
+        // If this assistant message has tools, it is a loop iteration
+        if (hasTools) {
+          loopNum++;
+          // Add loop header
+          const container = ensureAssistantMessage();
+          const hdr = document.createElement("div");
+          hdr.style.cssText =
+            "font-size:11px;color:var(--text-dim);margin:4px 0;";
+          hdr.textContent =
+            "\u{1F504} loop " +
+            loopNum +
+            " (" +
+            tools.length +
+            " tool" +
+            (tools.length > 1 ? "s" : "") +
+            ")";
+          container.appendChild(hdr);
+          for (const t of tools) {
+            const tn = typeof t === "string" ? t : t.name || "?";
+            const detail = typeof t === "object" && t.detail ? t.detail : "";
+            const d = document.createElement("details");
+            d.className = "tool-call";
+            const label =
+              tn === "Bash" && detail
+                ? "$ " + esc(detail)
+                : [
+                      "FileRead",
+                      "Read",
+                      "FileWrite",
+                      "Write",
+                      "FileEdit",
+                      "Edit",
+                    ].includes(tn) && detail
+                  ? esc(tn) + " " + esc(detail)
+                  : esc(tn) + (detail ? " " + esc(detail) : "");
+            d.innerHTML =
+              "<summary>\u26A1 " +
+              label +
+              '</summary><div class="tool-body" style="color:var(--text-dim)">' +
+              (detail ? esc(detail) : "(no detail)") +
+              "</div>";
+            container.appendChild(d);
+          }
+        }
+        if (txt) {
+          s.currentText = txt;
+          ensureTextSegment();
+          renderAssistantText();
+          s.currentText = "";
+        }
+        s.currentAssistantEl = null;
+        s._currentTextEl = null;
+      }
+    }
+    return;
+  }
+  let h =
+    '<div style="font-size:13px">\u{1F4DC} <b>History</b> (' +
+    msg.data.count +
+    "/" +
+    msg.data.total +
+    ')</div><div style="margin-top:8px;border-left:2px solid var(--border);padding-left:10px">';
+  for (const m of ms) {
+    const ts = m.timestamp ? m.timestamp.slice(11, 19) : "";
+    const txt = (m.text || "").trim();
+    if (m.role === "user")
+      h +=
+        '<div style="margin:6px 0"><span style="color:var(--text-dim);font-size:11px">' +
+        ts +
+        '</span> <b style="color:var(--text-bright)">You</b><div style="margin-top:2px;color:var(--text)">' +
+        (txt
+          ? esc(txt.slice(0, 200)) + (txt.length > 200 ? "\u2026" : "")
+          : "(attachment)") +
+        "</div></div>";
+    else if (m.role === "assistant")
+      h +=
+        '<div style="margin:6px 0"><span style="color:var(--text-dim);font-size:11px">' +
+        ts +
+        '</span> <b style="color:var(--accent)">BC</b>' +
+        (m.tools && m.tools.length
+          ? ' <span style="color:var(--cyan);font-size:11px">\u26A1' +
+            m.tools.length +
+            "</span>"
+          : "") +
+        '<div style="margin-top:2px;color:var(--text-dim)">' +
+        (txt
+          ? esc(txt.slice(0, 200)) + (txt.length > 200 ? "\u2026" : "")
+          : m.tools && m.tools.length
+            ? m.tools.join(", ")
+            : "...") +
+        "</div></div>";
+  }
+  h += "</div>";
+  addSystemMessage(h);
+}
+
+function handleTabSearchHistory(msg) {
+  const sr = msg.data.results || [];
+  if (!sr.length) return;
+  // Append backend results to search overlay
+  const existing = searchResults.innerHTML;
+  let bh =
+    '<div style="padding:8px 0;font-size:11px;color:var(--text-dim);border-top:1px solid var(--border);margin-top:8px">Session history matches (' +
+    sr.length +
+    ")</div>";
+  for (const r of sr) {
+    const ts = r.timestamp ? r.timestamp.slice(11, 19) : "";
+    const role = r.role === "user" ? "You" : "BC";
+    bh +=
+      '<div class="search-hit"><div class="hit-role">' +
+      ts +
+      " " +
+      role +
+      '</div><div class="hit-text">' +
+      esc(r.snippet || r.text || "").replace(
+        new RegExp(esc(msg.data.query || ""), "gi"),
+        (m) => "<mark>" + m + "</mark>",
+      ) +
+      "</div></div>";
+  }
+  searchResults.innerHTML = existing + bh;
+  searchOverlay.classList.remove("hidden");
+}
+
+function handleTabRpcResult(tab, msg, cwd, s, isActive) {
+  if (msg.method === "session.tokens" && isActive()) {
+    s.contextTokens = msg.data.current_tokens || 0;
+    updateSessionInfo(tab, cwd);
+  } else if (msg.method === "projectsList" && isActive()) {
+    renderProjects(msg.data.projects || []);
+  } else if (msg.method === "talkTail" && isActive()) {
+    handleTabTalkTail(msg, tab, cwd, s, isActive);
+  } else if (msg.method === "searchHistory" && isActive()) {
+    handleTabSearchHistory(msg);
+  }
+}
+
 // Shared message handler for all tabs (used by connectTab and init)
 function handleTabMessage(tab, msg) {
   const cwd = tab.cwd,
     s = tab.state;
   const isActive = () => activeTab === cwd;
   switch (msg.type) {
-    case "init": {
-      s.sessionId = msg.data.session_id || "";
-      s.msgCount = msg.data.message_count || 0;
+    case "init":
+      handleTabInitMessage(tab, msg, cwd, s, isActive);
+      break;
+    case "stream":
+      if (msg.data?.type) {
+        handleTabStreamEvent(tab, msg.data, cwd, s, isActive);
+      }
+      break;
+    case "compactDone":
       if (isActive()) {
-        updateSessionInfo(tab, cwd);
-        setStatus("Connected", "connected");
-      }
-      loadProjects();
-      if (tab.ws?.readyState === 1) {
-        tab.ws.send(
-          JSON.stringify({ action: "rpc", method: "session.tokens" }),
-        );
-        if (s.msgCount > 0)
-          tab.ws.send(
-            JSON.stringify({
-              action: "rpc",
-              method: "talkTail",
-              params: { count: 100 },
-            }),
-          );
-      }
-      break;
-    }
-    case "stream": {
-      const e = msg.data;
-      if (!e?.type) break;
-      switch (e.type) {
-        case "assistant_chunk": {
-          // If we were in thinking mode, finalize the thinking block
-          if (s._thinkingEl && s.thinkingText) {
-            const summary = s._thinkingEl.querySelector("summary");
-            if (summary)
-              summary.textContent =
-                "\u{1F4AD} Thought (" +
-                Math.round(s.thinkingText.length / 4) +
-                "tok)";
-            endThinkingPulse(s);
-            s._thinkingEl = null;
-          }
-          s.currentText += e.content || "";
-          s.isStreaming = true;
-          s.lastStreamType = "chunk";
-          if (isActive()) requestStreamRender();
-          break;
-        }
-        case "thinking_chunk": {
-          s.thinkingText += e.content || "";
-          s.isStreaming = true;
-          if (isActive()) {
-            // P2-6: beginStick MUST run inside isActive() — it measures
-            // getActiveMsgEl() of the ACTIVE tab; outside the guard it
-            // would gate this tab's mutation on another tab's container.
-            const stickTh = beginStick();
-            const container = ensureAssistantMessage();
-            if (!s._thinkingEl) {
-              s._thinkingEl = document.createElement("details");
-              s._thinkingEl.className = "thinking-block";
-              s._thinkingEl.open = false;
-              s._thinkingEl.innerHTML =
-                '<summary>\u{1F4AD} Thinking...</summary><div class="thinking-body"></div>';
-              container.appendChild(s._thinkingEl);
-              s._thinkingEl.classList.add("is-thinking");
-            }
-            const body = s._thinkingEl.querySelector(".thinking-body");
-            if (body) body.textContent = s.thinkingText;
-            // Update summary with char count
-            const summary = s._thinkingEl.querySelector("summary");
-            if (summary)
-              summary.textContent =
-                "\u{1F4AD} Thinking... (" +
-                Math.round(s.thinkingText.length / 4) +
-                "tok)";
-            endStick(stickTh);
-          }
-          break;
-        }
-        case "tool_use":
-          if (isActive()) flushStreamSegment();
-          s.toolCount++;
-          s.currentText = "";
-          // I1: the reset must invalidate the settle cache too. In a
-          // BACKGROUND tab flushStreamSegment() is skipped (no full render,
-          // no cache clear), so a surviving cache would keep settledIdx
-          // pointing into the pre-tool text and the post-switch catch-up
-          // render would drop the new turn's head into limbo.
-          s._streamCache = null;
-          // Detect new loop: if last event was tool_result (or first tool), it's a new loop
-          if (s.lastStreamType !== "tool_use") {
-            s.loopNum++;
-            s.loopToolCount = 0;
-            if (isActive()) {
-              const container = ensureAssistantMessage();
-              const hdr = document.createElement("div");
-              hdr.className = "loop-header";
-              hdr.textContent = "\u{1F504} loop " + s.loopNum;
-              container.appendChild(hdr);
-            }
-          }
-          s.loopToolCount++;
-          s.lastStreamType = "tool_use";
-          if (isActive()) addToolCall(e.tool_name, e.input, e.tool_use_id);
-          break;
-        case "tool_result": {
-          s.lastStreamType = "tool_result";
-          if (isActive()) addToolResult(e.tool_use_id, e.output, e.is_error);
-          const outStr =
-            typeof e.output === "string"
-              ? e.output
-              : JSON.stringify(e.output || "");
-          if (
-            outStr.includes("@@") ||
-            outStr.startsWith("diff --git") ||
-            outStr.includes("--- a/") ||
-            outStr.includes("+++ b/")
-          ) {
-            showDiffPreview("📄 Tool Diff: " + (e.tool_name || "Git"), outStr);
-          }
-          break;
-        }
-        case "permission_request":
-          if (isActive())
-            addPermissionRequest(
-              e.tool_name,
-              e.input,
-              e.tool_use_id,
-              e.target_path,
-            );
-          break;
-        case "result":
-          if (e.total_cost_usd !== undefined) s.totalCost = e.total_cost_usd;
-          if (isActive()) {
-            // Guarantee: pending frame flushed, full final render exactly once.
-            flushStreamSegment();
-            addStatsBar(e);
-            updateSessionInfo(tab, cwd);
-            if (tab.ws?.readyState === 1)
-              tab.ws.send(
-                JSON.stringify({ action: "rpc", method: "session.tokens" }),
-              );
-          }
-          s.currentText = "";
-          s.thinkingText = "";
-          s._thinkingEl = null;
-          s.isStreaming = false;
-          s.toolCount = 0;
-          s.currentAssistantEl = null;
-          s._currentTextEl = null;
-          s.queryStartTime = 0;
-          s.loopNum = 0;
-          s.loopToolCount = 0;
-          s.lastStreamType = "";
-          if (isActive()) setBusy(false);
-          break;
-        case "error":
-          if (isActive()) flushStreamSegment();
-          if (isActive()) {
-            ensureAssistantMessage().innerHTML +=
-              '<div style="color:var(--red)">\u2717 [' +
-              (e.code || "Error") +
-              "] " +
-              esc(e.message || "") +
-              "</div>";
-          }
-          s.currentText = "";
-          s.isStreaming = false;
-          s.currentAssistantEl = null;
-          s.queryStartTime = 0;
-          if (isActive()) setBusy(false);
-          break;
-        case "state_update": {
-          const p = e.patch || e;
-          if (p.total_cost_usd !== undefined) s.totalCost = p.total_cost_usd;
-          if (isActive()) updateSessionInfo(tab, cwd);
-          break;
-        }
-        case "model_fallback":
-          if (isActive())
-            ensureAssistantMessage().innerHTML +=
-              '<div style="color:var(--yellow)">\u26A0 ' +
-              esc(e.from_model) +
-              " \u2192 " +
-              esc(e.to_model) +
-              "</div>";
-          break;
-      }
-      break;
-    }
-    case "compactDone": {
-      const r = msg.data;
-      if (isActive())
+        const r = msg.data;
         addSystemMessage(
           "\u{1F5DC}\uFE0F Compacted: " +
             r.tokens_before.toLocaleString() +
@@ -1814,157 +1975,11 @@ function handleTabMessage(tab, msg) {
             r.tokens_after.toLocaleString() +
             " tokens",
         );
-      break;
-    }
-    case "rpcResult": {
-      if (msg.method === "session.tokens" && isActive()) {
-        s.contextTokens = msg.data.current_tokens || 0;
-        updateSessionInfo(tab, cwd);
-      } else if (msg.method === "projectsList" && isActive())
-        renderProjects(msg.data.projects || []);
-      else if (msg.method === "talkTail" && isActive()) {
-        const ms = msg.data.messages || [];
-        if (!ms.length) break;
-        const container = getActiveMsgEl();
-        const isEmpty = container.querySelectorAll(".msg").length === 0;
-        if (isEmpty) {
-          let loopNum = 0;
-          for (const m of ms) {
-            const txt = (m.text || "").trim();
-            const tools = m.tools || [];
-            if (m.role === "user") {
-              // Skip tool-result-only messages (they are part of the loop, not user input)
-              if (!txt) continue;
-              loopNum = 0;
-              addUserMessage(txt);
-            } else if (m.role === "assistant") {
-              s.currentAssistantEl = null;
-              s._currentTextEl = null;
-              const hasTools = tools.length > 0;
-              // If this assistant message has tools, it's a loop iteration
-              if (hasTools) {
-                loopNum++;
-                // Add loop header
-                const container = ensureAssistantMessage();
-                const hdr = document.createElement("div");
-                hdr.style.cssText =
-                  "font-size:11px;color:var(--text-dim);margin:4px 0;";
-                hdr.textContent =
-                  "\u{1F504} loop " +
-                  loopNum +
-                  " (" +
-                  tools.length +
-                  " tool" +
-                  (tools.length > 1 ? "s" : "") +
-                  ")";
-                container.appendChild(hdr);
-                for (const t of tools) {
-                  const tn = typeof t === "string" ? t : t.name || "?";
-                  const detail =
-                    typeof t === "object" && t.detail ? t.detail : "";
-                  const d = document.createElement("details");
-                  d.className = "tool-call";
-                  const label =
-                    tn === "Bash" && detail
-                      ? "$ " + esc(detail)
-                      : [
-                            "FileRead",
-                            "Read",
-                            "FileWrite",
-                            "Write",
-                            "FileEdit",
-                            "Edit",
-                          ].includes(tn) && detail
-                        ? esc(tn) + " " + esc(detail)
-                        : esc(tn) + (detail ? " " + esc(detail) : "");
-                  d.innerHTML =
-                    "<summary>\u26A1 " +
-                    label +
-                    '</summary><div class="tool-body" style="color:var(--text-dim)">' +
-                    (detail ? esc(detail) : "(no detail)") +
-                    "</div>";
-                  container.appendChild(d);
-                }
-              }
-              if (txt) {
-                s.currentText = txt;
-                ensureTextSegment();
-                renderAssistantText();
-                s.currentText = "";
-              }
-              s.currentAssistantEl = null;
-              s._currentTextEl = null;
-            }
-          }
-          break;
-        }
-        let h =
-          '<div style="font-size:13px">\u{1F4DC} <b>History</b> (' +
-          msg.data.count +
-          "/" +
-          msg.data.total +
-          ')</div><div style="margin-top:8px;border-left:2px solid var(--border);padding-left:10px">';
-        for (const m of ms) {
-          const ts = m.timestamp ? m.timestamp.slice(11, 19) : "";
-          const txt = (m.text || "").trim();
-          if (m.role === "user")
-            h +=
-              '<div style="margin:6px 0"><span style="color:var(--text-dim);font-size:11px">' +
-              ts +
-              '</span> <b style="color:var(--text-bright)">You</b><div style="margin-top:2px;color:var(--text)">' +
-              (txt
-                ? esc(txt.slice(0, 200)) + (txt.length > 200 ? "\u2026" : "")
-                : "(attachment)") +
-              "</div></div>";
-          else if (m.role === "assistant")
-            h +=
-              '<div style="margin:6px 0"><span style="color:var(--text-dim);font-size:11px">' +
-              ts +
-              '</span> <b style="color:var(--accent)">BC</b>' +
-              (m.tools && m.tools.length
-                ? ' <span style="color:var(--cyan);font-size:11px">\u26A1' +
-                  m.tools.length +
-                  "</span>"
-                : "") +
-              '<div style="margin-top:2px;color:var(--text-dim)">' +
-              (txt
-                ? esc(txt.slice(0, 200)) + (txt.length > 200 ? "\u2026" : "")
-                : m.tools && m.tools.length
-                  ? m.tools.join(", ")
-                  : "...") +
-              "</div></div>";
-        }
-        h += "</div>";
-        addSystemMessage(h);
-      } else if (msg.method === "searchHistory" && isActive()) {
-        const sr = msg.data.results || [];
-        if (!sr.length) break;
-        // Append backend results to search overlay
-        const existing = searchResults.innerHTML;
-        let bh =
-          '<div style="padding:8px 0;font-size:11px;color:var(--text-dim);border-top:1px solid var(--border);margin-top:8px">Session history matches (' +
-          sr.length +
-          ")</div>";
-        for (const r of sr) {
-          const ts = r.timestamp ? r.timestamp.slice(11, 19) : "";
-          const role = r.role === "user" ? "You" : "BC";
-          bh +=
-            '<div class="search-hit"><div class="hit-role">' +
-            ts +
-            " " +
-            role +
-            '</div><div class="hit-text">' +
-            esc(r.snippet || r.text || "").replace(
-              new RegExp(esc(msg.data.query || ""), "gi"),
-              (m) => "<mark>" + m + "</mark>",
-            ) +
-            "</div></div>";
-        }
-        searchResults.innerHTML = existing + bh;
-        searchOverlay.classList.remove("hidden");
       }
       break;
-    }
+    case "rpcResult":
+      handleTabRpcResult(tab, msg, cwd, s, isActive);
+      break;
     case "error":
       if (isActive()) setStatus(msg.message, "error");
       break;
