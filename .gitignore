@@ -56,3 +56,8 @@ pr_review_*_result.md
 
 # Throwaway smoke-test scripts
 .smoke-*.mjs
+
+# Mimosa transient hook/scan state (root security-policy.json stays tracked)
+.mimosa/*
+!.mimosa/security-policy.json
+**/.mimosa/
