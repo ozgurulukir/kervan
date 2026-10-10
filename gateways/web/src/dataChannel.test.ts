@@ -1,0 +1,262 @@
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  MAX_DATA_FILE_BYTES,
+  closeDataWatchers,
+  handleDataAction,
+  parseDataFile,
+  safeDataPath,
+  type DataSocket,
+} from "./dataChannel.js";
+
+class FakeSocket implements DataSocket {
+  sent: string[] = [];
+  send(data: string): void {
+    this.sent.push(data);
+  }
+  replies(): Array<Record<string, unknown>> {
+    return this.sent.map((m) => JSON.parse(m) as Record<string, unknown>);
+  }
+}
+
+function makeRoot(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "smartui-data-"));
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function until(fn: () => boolean, ms = 5000): Promise<void> {
+  const start = Date.now();
+  while (!fn()) {
+    if (Date.now() - start > ms) throw new Error("condition not reached");
+    await sleep(25);
+  }
+}
+
+describe("safeDataPath", () => {
+  test("accepts paths inside the root", () => {
+    const root = makeRoot();
+    assert.equal(
+      safeDataPath(root, path.join(root, "memory.jsonl")),
+      path.join(root, "memory.jsonl"),
+    );
+    assert.equal(
+      safeDataPath(root, path.join(root, "sub", "x.json")),
+      path.join(root, "sub", "x.json"),
+    );
+    assert.equal(
+      safeDataPath(root, path.join(root, "missing.json")),
+      path.join(root, "missing.json"),
+    );
+  });
+
+  test("rejects traversal outside the root", () => {
+    const root = makeRoot();
+    assert.equal(safeDataPath(root, "/etc/passwd"), null);
+    assert.equal(safeDataPath(root, "../etc/passwd"), null);
+    assert.equal(
+      safeDataPath(root, path.join(root, "..", "..", "etc", "passwd")),
+      null,
+    );
+    assert.equal(safeDataPath(root, "config.json"), null);
+    assert.equal(safeDataPath(root, "~"), null);
+    assert.equal(safeDataPath(root, ""), null);
+    assert.equal(safeDataPath(root, 42), null);
+  });
+
+  test("rejects a symlink escaping the root", () => {
+    const root = makeRoot();
+    const link = path.join(root, "escape");
+    fs.symlinkSync("/etc/passwd", link);
+    assert.equal(safeDataPath(root, link), null);
+    fs.mkdirSync(path.join(root, "nested"));
+    fs.symlinkSync("/etc/passwd", path.join(root, "nested", "escape"));
+    assert.equal(safeDataPath(root, path.join(root, "nested", "escape")), null);
+  });
+
+  test("accepts a symlink staying inside the root", () => {
+    const root = makeRoot();
+    const target = path.join(root, "real.json");
+    fs.writeFileSync(target, "{}");
+    fs.symlinkSync(target, path.join(root, "alias.json"));
+    assert.equal(
+      safeDataPath(root, path.join(root, "alias.json")),
+      path.join(root, "alias.json"),
+    );
+  });
+});
+
+describe("parseDataFile", () => {
+  test("parses .json", async () => {
+    const root = makeRoot();
+    const p = path.join(root, "a.json");
+    fs.writeFileSync(p, '{"v": 1}');
+    assert.deepEqual(await parseDataFile(p), { v: 1 });
+  });
+
+  test("rejects malformed .json", async () => {
+    const root = makeRoot();
+    const p = path.join(root, "bad.json");
+    fs.writeFileSync(p, "{nope");
+    await assert.rejects(() => parseDataFile(p));
+  });
+
+  test("parses .jsonl, tolerating unparseable lines", async () => {
+    const root = makeRoot();
+    const p = path.join(root, "a.jsonl");
+    fs.writeFileSync(p, '{"v": 1}\n\nnot json\n{"v": 2}\n');
+    assert.deepEqual(await parseDataFile(p), [
+      { v: 1 },
+      { line: "not json" },
+      { v: 2 },
+    ]);
+  });
+
+  test("returns other extensions as raw text", async () => {
+    const root = makeRoot();
+    const txt = path.join(root, "a.txt");
+    fs.writeFileSync(txt, "hello");
+    assert.equal(await parseDataFile(txt), "hello");
+    const noExt = path.join(root, "a");
+    fs.writeFileSync(noExt, "raw");
+    assert.equal(await parseDataFile(noExt), "raw");
+  });
+
+  test("enforces the size cap", async () => {
+    const root = makeRoot();
+    const p = path.join(root, "big.json");
+    fs.writeFileSync(p, "x".repeat(MAX_DATA_FILE_BYTES + 1));
+    await assert.rejects(() => parseDataFile(p), /byte cap/);
+  });
+});
+
+describe("handleDataAction", () => {
+  test("replies with an error outside the allowed root", async () => {
+    const root = makeRoot();
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      id: "t",
+      op: "watch",
+      path: "/etc/passwd",
+    });
+    const [reply] = ws.replies();
+    assert.equal(reply.op, "error");
+    assert.match(String(reply.message), /outside allowed root/);
+  });
+
+  test("snapshot + live update across an atomic rename", async () => {
+    const root = makeRoot();
+    const file = path.join(root, "memory.json");
+    fs.writeFileSync(file, JSON.stringify({ v: 1 }));
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "t1", op: "watch", path: file });
+    assert.deepEqual(ws.replies()[0], {
+      type: "data",
+      id: "t1",
+      op: "snapshot",
+      path: file,
+      body: { v: 1 },
+    });
+
+    // The daemon persists state via write-temp + rename, which swaps the
+    // inode — the update must still arrive.
+    const tmp = file + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify({ v: 2 }));
+    fs.renameSync(tmp, file);
+
+    await until(() => ws.replies().some((m) => m.op === "update"));
+    const update = ws.replies().find((m) => m.op === "update");
+    assert.equal(update?.id, "t1");
+    assert.equal(update?.path, file);
+    assert.deepEqual(update?.body, { v: 2 });
+    closeDataWatchers(ws);
+  });
+
+  test("re-reads after an in-place append", async () => {
+    const root = makeRoot();
+    const file = path.join(root, "log.jsonl");
+    fs.writeFileSync(file, '{"n": 1}\n');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "t1", op: "watch", path: file });
+    fs.appendFileSync(file, '{"n": 2}\n');
+    await until(() => ws.replies().some((m) => m.op === "update"));
+    assert.deepEqual(ws.replies().find((m) => m.op === "update")?.body, [
+      { n: 1 },
+      { n: 2 },
+    ]);
+    closeDataWatchers(ws);
+  });
+
+  test("unwatch stops update pushes", async () => {
+    const root = makeRoot();
+    const file = path.join(root, "w.json");
+    fs.writeFileSync(file, '{"v": 1}');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "a", op: "watch", path: file });
+    await handleDataAction(root, ws, { id: "b", op: "unwatch", path: file });
+
+    const tmp = file + ".tmp";
+    fs.writeFileSync(tmp, '{"v": 2}');
+    fs.renameSync(tmp, file);
+    await sleep(700);
+    assert.equal(
+      ws.replies().some((m) => m.op === "update"),
+      false,
+    );
+  });
+
+  test("unwatch for an unknown path is a no-op", async () => {
+    const root = makeRoot();
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      id: "b",
+      op: "unwatch",
+      path: path.join(root, "none.json"),
+    });
+    assert.deepEqual(ws.replies(), []);
+  });
+
+  test("read errors are reported per request id", async () => {
+    const root = makeRoot();
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      id: "t9",
+      op: "watch",
+      path: path.join(root, "gone.json"),
+    });
+    const [reply] = ws.replies();
+    assert.equal(reply.id, "t9");
+    assert.equal(reply.op, "error");
+  });
+
+  test("messages without an id are ignored", async () => {
+    const root = makeRoot();
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      op: "watch",
+      path: path.join(root, "a.json"),
+    });
+    assert.deepEqual(ws.replies(), []);
+  });
+
+  test("closeDataWatchers releases every socket watcher", async () => {
+    const root = makeRoot();
+    const file = path.join(root, "c.json");
+    fs.writeFileSync(file, '{"v": 1}');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "a", op: "watch", path: file });
+    closeDataWatchers(ws);
+
+    const tmp = file + ".tmp";
+    fs.writeFileSync(tmp, '{"v": 2}');
+    fs.renameSync(tmp, file);
+    await sleep(700);
+    assert.equal(
+      ws.replies().some((m) => m.op === "update"),
+      false,
+    );
+  });
+});

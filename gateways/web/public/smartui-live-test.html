@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <title>SmartUI Live Binding Test</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="smartui.js"></script>
+  </head>
+  <body>
+    <div id="msgs"></div>
+    <pre style="display: none" id="st-snapshot">beklemede</pre>
+    <pre style="display: none" id="st-update">beklemede</pre>
+
+    <script>
+      // Gerçek WS köprüsü (app.js'in smartui:rpc/data bridge'i ile birebir aynı)
+      const tok = new URLSearchParams(location.search).get("token") || "";
+      const ws = new WebSocket(
+        (location.protocol === "https:" ? "wss:" : "ws:") +
+          "//" +
+          location.host +
+          "/?token=" +
+          encodeURIComponent(tok),
+      );
+      ws.onopen = () => console.log("ws open");
+      ws.onmessage = (evt) => {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "data")
+          window.dispatchEvent(
+            new CustomEvent("smartui:data", { detail: msg }),
+          );
+      };
+      window.addEventListener("smartui:rpc", (e) => {
+        const m = e.detail || {};
+        if (!m.id || ws.readyState !== 1) return;
+        ws.send(JSON.stringify(m));
+      });
+      // server'ın çözdüğü absolute path'i yakala (simülasyon için)
+      let snapPath = null;
+      window.addEventListener("smartui:data", (e) => {
+        if (e.detail.op === "snapshot") snapPath = e.detail.path;
+      });
+
+      // Canlı bound spec: metrics ← {{live.*}}, chart/status ← $ref
+      const spec = {
+        data: { live: { path: "~/.baoclaw/workspace/smartui/live-demo.json" } },
+        children: [
+          {
+            type: "card",
+            title: "Canlı Sweep Paneli (binding: live-demo.json)",
+            tone: "accent",
+            children: [
+              {
+                type: "metrics",
+                items: [
+                  { label: "PR sayısı", value: "{{live.summary.prs}}" },
+                  { label: "Bloklu", value: "{{live.summary.blocked}}" },
+                  { label: "Maliyet", value: "${{live.summary.cost}}" },
+                ],
+              },
+              {
+                type: "chart",
+                title: "Tur trendi",
+                labels: { $ref: "live.trend.labels" },
+                values: { $ref: "live.trend.values" },
+              },
+              { type: "status", items: { $ref: "live.statuses" } },
+              {
+                type: "form",
+                name: "sweep_filter",
+                action: "filter_sweep",
+                title: "Sweep filtresi",
+                fields: [
+                  {
+                    name: "repo",
+                    label: "Repo",
+                    type: "select",
+                    options: [
+                      "renAI",
+                      "tandem-code-intelligence",
+                      "BaoClaw-personal",
+                    ],
+                  },
+                  {
+                    name: "only_nits",
+                    label: "Sadece NITS",
+                    type: "checkbox",
+                    value: true,
+                  },
+                ],
+                submit: "Uygula",
+              },
+            ],
+          },
+        ],
+      };
+
+      const box = document.getElementById("msgs");
+      const tmp = document.createElement("div");
+      tmp.innerHTML =
+        '<pre><code class="language-smartui">' +
+        JSON.stringify(spec).replace(/&/g, "&amp;").replace(/</g, "&lt;") +
+        "</code></pre>";
+      box.appendChild(tmp);
+      SmartUI.render(box);
+
+      // snapshot doğrulama: POLLING (virtual-time yarışına karşı) — bound değerler DOM'a gelince işaretle
+      let tries = 0;
+      const poll = setInterval(() => {
+        tries++;
+        const txt = box.textContent || "";
+        const ok =
+          txt.includes("8") &&
+          txt.includes("2.68") &&
+          box.querySelectorAll(".sui-chart-bar").length === 4 &&
+          box.querySelectorAll(".sui-dot").length >= 2;
+        if (ok) {
+          clearInterval(poll);
+          document.getElementById("st-snapshot").textContent = "PASS";
+          // update doğrulama: modified body'yi smartui:data üzerinden push et
+          // (simülasyon — yalnızca client re-render yolu; gerçek fs.watch push'ı
+          // hermetik node:test suite'de doğrulanır: src/dataChannel.test.ts)
+          if (snapPath) {
+            window.dispatchEvent(
+              new CustomEvent("smartui:data", {
+                detail: {
+                  type: "data",
+                  id: "sim",
+                  op: "update",
+                  path: snapPath,
+                  body: {
+                    updated: "sim",
+                    summary: { prs: 42, blocked: 1, cost: 9.99 },
+                    trend: { labels: ["A", "B"], values: [10, 20] },
+                    statuses: [
+                      { label: "sim", state: "ok", detail: "güncellendi" },
+                    ],
+                  },
+                },
+              }),
+            );
+            setTimeout(() => {
+              const t2 = box.textContent || "";
+              const ok2 =
+                t2.includes("42") &&
+                t2.includes("9.99") &&
+                box.querySelectorAll(".sui-chart-bar").length === 2;
+              document.getElementById("st-update").textContent = ok2
+                ? "PASS"
+                : "FAIL: " + t2.slice(0, 120);
+            }, 400);
+          } else {
+            document.getElementById("st-update").textContent =
+              "FAIL: snapshot path yakalanamadı";
+          }
+        } else if (tries > 60) {
+          clearInterval(poll);
+          document.getElementById("st-snapshot").textContent =
+            "FAIL(timeout): ws=" +
+            ws.readyState +
+            " snap=" +
+            (snapPath ? "var" : "yok");
+        }
+      }, 250);
+    </script>
+  </body>
+</html>

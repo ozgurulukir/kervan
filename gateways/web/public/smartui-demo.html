@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BaoClaw SmartUI Demo</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="smartui.js"></script>
+    <style>
+      body {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 24px;
+        font-family: system-ui, sans-serif;
+      }
+      h1 {
+        font-size: 1.3em;
+      }
+      h1 small {
+        opacity: 0.6;
+        font-weight: 400;
+      }
+      .demo-box {
+        border: 1px dashed var(--border);
+        border-radius: 12px;
+        padding: 18px;
+        margin: 18px 0;
+        background: var(--bg-msg-ai);
+      }
+      .demo-label {
+        font-size: 0.8em;
+        opacity: 0.6;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        margin-bottom: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>BaoClaw SmartUI demo <small>— agent mesajı içinde zengin UI</small></h1>
+    <p style="opacity: 0.7; font-size: 0.9em">
+      Agent cevabında <code>```smartui</code> fence'i içine JSON spec yazınca bu
+      bileşenler çizilir. Telegram/WhatsApp gateway'lerinde aynı spec düz metne
+      flatten edilebilir.
+    </p>
+
+    <div class="demo-box">
+      <div class="demo-label">
+        Örnek 1 — PR Sweep Dashboard (bugünün gerçek verisi)
+      </div>
+      <div id="demo1"></div>
+    </div>
+
+    <div class="demo-box">
+      <div class="demo-label">
+        Örnek 2 — Issue Arc Timeline + aksiyon butonları
+      </div>
+      <div id="demo2"></div>
+    </div>
+
+    <div class="demo-box">
+      <div class="demo-label">
+        Örnek 4 — chart + form (Level 2: yapılandırılmış action)
+      </div>
+      <div id="demo4"></div>
+    </div>
+
+    <div class="demo-box">
+      <div class="demo-label">
+        Örnek 3 — flat {root, elements} spec uyumu (aynı format, farklı yazım)
+      </div>
+      <div id="demo3"></div>
+    </div>
+
+    <script type="application/json" id="spec1">
+      {
+        "children": [
+          {
+            "type": "card",
+            "title": "PR DAG Sweep — 9 Ekim 2026",
+            "tone": "ok",
+            "children": [
+              {
+                "type": "metrics",
+                "items": [
+                  { "label": "Review'lanan PR", "value": "8" },
+                  { "label": "Verdict", "value": "8×WN", "delta": "+0 blok" },
+                  {
+                    "label": "Ekip maliyeti",
+                    "value": "$2.68",
+                    "delta": "-31%"
+                  },
+                  { "label": "Merge edilen", "value": "0", "tone": "info" }
+                ]
+              },
+              {
+                "type": "table",
+                "columns": [
+                  { "label": "PR", "width": 12 },
+                  { "label": "Konu", "width": 48 },
+                  { "label": "Jules", "width": 14, "align": "center" },
+                  { "label": "Durum", "width": 26 }
+                ],
+                "rows": [
+                  [
+                    "#163",
+                    "Test altyapısı refactor",
+                    { "text": "fix push", "tone": "info" },
+                    { "text": "APPROVE_WITH_NITS", "tone": "ok" }
+                  ],
+                  [
+                    "#167",
+                    "Metrics aggregation",
+                    { "text": "fix push", "tone": "info" },
+                    { "text": "APPROVE_WITH_NITS", "tone": "ok" }
+                  ],
+                  [
+                    "#169",
+                    "Executor refactor + CI bulgusu",
+                    { "text": "review", "tone": "warn" },
+                    { "text": "APPROVE_WITH_NITS", "tone": "ok" }
+                  ],
+                  [
+                    "#170",
+                    "WebSocket backpressure",
+                    { "text": "—", "tone": "default" },
+                    { "text": "APPROVE_WITH_NITS", "tone": "ok" }
+                  ]
+                ]
+              },
+              {
+                "type": "progress",
+                "label": "Sweep turları tamamlandı",
+                "value": 8,
+                "max": 8,
+                "tone": "ok"
+              },
+              {
+                "type": "alert",
+                "tone": "warn",
+                "title": "Bulgular",
+                "text": "12:00 OS cron çakışması — flock single-instance guard eklendi. CI workflow startup_failure (issue #171 önerildi)."
+              },
+              {
+                "type": "links",
+                "items": [
+                  {
+                    "label": "#163",
+                    "href": "https://github.com/ozgurulukir/renAI/pull/163"
+                  },
+                  {
+                    "label": "#167",
+                    "href": "https://github.com/ozgurulukir/renAI/pull/167"
+                  },
+                  {
+                    "label": "#169",
+                    "href": "https://github.com/ozgurulukir/renAI/pull/169"
+                  },
+                  {
+                    "label": "Sweep raporu",
+                    "href": "https://github.com/ozgurulukir/renAI/pull/170"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+
+    <script type="application/json" id="spec2">
+      {
+        "children": [
+          {
+            "type": "timeline",
+            "items": [
+              {
+                "title": "#61 — sub-agent izinleri",
+                "when": "08 Ekim",
+                "detail": "tool_permissions=inherit ile çözüldü (04c7b6d)",
+                "tone": "ok"
+              },
+              {
+                "title": "#62 — hardcode bütçe",
+                "when": "08 Ekim",
+                "detail": "policy.rs:76 — TeamTool policy override ile aşıldı",
+                "tone": "ok"
+              },
+              {
+                "title": "#63 + #64 — katalog & wake",
+                "when": "09 Ekim",
+                "detail": "5 commit ile kapandı; cross_project list = 12 kayıt",
+                "tone": "ok"
+              },
+              {
+                "title": "SmartUI — bu demoyu izliyorsun",
+                "when": "şimdi",
+                "detail": "Web gateway'e vanilla renderer eklendi, no-build",
+                "tone": "accent"
+              }
+            ]
+          },
+          {
+            "type": "kv",
+            "items": [
+              { "k": "Daemon", "v": "systemctl --user (baoclaw.service)" },
+              { "k": "Sürüm", "v": "21:08 restart, yeni binary" },
+              {
+                "k": "Wake abonelikleri",
+                "v": "0 aktif — ilki sweep-complete olabilir"
+              }
+            ]
+          },
+          {
+            "type": "actions",
+            "items": [
+              {
+                "label": "Sweep cron durumunu göster",
+                "prompt": "renai-pr-manager cron işlerinin son çalışma durumlarını göster"
+              },
+              {
+                "label": "Faz 2 issue taslağı hazırla",
+                "prompt": "SmartUI Faz 2 için BaoClaw'a feature issue taslağı hazırla: agent yanıtlarında yapılandırılmış smartui spec'i üretme + diğer gatewaylere flatten"
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+
+    <script type="application/json" id="spec4">
+      {
+        "children": [
+          {
+            "type": "chart",
+            "title": "Sweep tur maliyeti ($)",
+            "tone": "accent",
+            "labels": ["T1", "T2", "T3", "T4", "T5"],
+            "values": [3.9, 4.2, 2.68, 3.1, 2.9]
+          },
+          {
+            "type": "form",
+            "name": "sweep_filter",
+            "action": "filter_sweep",
+            "title": "Sweep filtresi (form → yapılandırılmış action)",
+            "fields": [
+              {
+                "name": "repo",
+                "label": "Repo",
+                "type": "select",
+                "options": [
+                  "renAI",
+                  "tandem-code-intelligence",
+                  "BaoClaw-personal"
+                ]
+              },
+              {
+                "name": "state",
+                "label": "Durum",
+                "type": "select",
+                "options": ["all", "nits", "blocked"],
+                "value": "nits"
+              },
+              {
+                "name": "only_mine",
+                "label": "Sadece jules PR",
+                "type": "checkbox",
+                "value": true
+              }
+            ],
+            "submit": "Uygula"
+          }
+        ]
+      }
+    </script>
+
+    <script type="application/json" id="spec3">
+      {
+        "root": "card-1",
+        "elements": {
+          "card-1": {
+            "type": "Card",
+            "props": { "title": "flat {root, elements} format" },
+            "children": ["st-1", "tx-1"]
+          },
+          "st-1": {
+            "type": "Status",
+            "props": {
+              "items": [
+                { "label": "Web gateway", "state": "ok", "detail": "canlı" },
+                {
+                  "label": "Telegram",
+                  "state": "running",
+                  "detail": "flatten bekliyor"
+                },
+                { "label": "WhatsApp", "state": "info", "detail": "aynı spec" }
+              ]
+            },
+            "children": []
+          },
+          "tx-1": {
+            "type": "Text",
+            "props": {
+              "text": "Bu blok flat {root, elements} formatında yazıldı — renderer otomatik iç içe ağaca çevirdi."
+            },
+            "children": []
+          }
+        }
+      }
+    </script>
+
+    <script>
+      // Her spec'i gerçek mesaj akışındaki gibi <pre><code class="language-smartui"> olarak enjekte et,
+      // sonra renderer'ı çalıştır (app.js'tekiyle birebir aynı yol).
+      for (const [sid, did] of [
+        ["spec1", "demo1"],
+        ["spec2", "demo2"],
+        ["spec3", "demo3"],
+        ["spec4", "demo4"],
+      ]) {
+        const box = document.getElementById(did);
+        const tmp = document.createElement("div");
+        tmp.innerHTML =
+          '<pre><code class="language-smartui">' +
+          document
+            .getElementById(sid)
+            .textContent.replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;") +
+          "</code></pre>";
+        box.appendChild(tmp);
+        SmartUI.render(box);
+      }
+    </script>
+  </body>
+</html>

@@ -8,6 +8,7 @@ This directory contains the user manuals, architectural references, and operatio
 - [Features & Commands](FEATURES.md) — Comprehensive command reference and capabilities walkthrough
 - [Multi-Agent Teams](TEAMS.md) — DAG workflows, multi-agent teams, hybrid cockpit, and `/team` slash commands
 - [Event-Driven Wake-Ups](EVENT-WAKEUPS.md) — wake subscriptions that spawn sessions from daemon events, webhooks, and completion hooks
+- [SmartUI](SMARTUI.md) — rich in-chat UI components with live data binding for the web gateway
 - [Configuration Reference](CONFIGURATION.md) — Configuration schema, model profiles, and environment variables
 - [Permission System](PERMISSIONS.md) — Fine-grained tool permissions, auto-allow rules, and channels
 - [Engine Internals](INTERNALS.md) — Architecture, query loop, tool execution, and memory persistence
