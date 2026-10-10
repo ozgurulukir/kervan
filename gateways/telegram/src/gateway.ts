@@ -92,12 +92,16 @@ async function main() {
   let sessionState: SessionState;
   let daemonConnector: DaemonConnector;
   let control: ControlChannel;
+  // This connection's shared-session client id. null = legacy daemon that
+  // never assigned one (ownership filtering disabled).
+  let ownClientId: number | null = null;
   try {
     const conn = await connectToDaemon();
     ipcClient = conn.client;
     daemonInfo = conn.info;
     daemonConnector = conn.connector;
     sessionState = conn.sessionState;
+    ownClientId = conn.clientId;
     // Abort must not wait behind an in-flight turn on the serial main
     // connection — deliver it via the dedicated control channel.
     control = await attachControlChannel({
@@ -260,6 +264,14 @@ async function main() {
   ipcClient.onNotification("stream/event", async (params: unknown) => {
     const event = params as Record<string, unknown>;
     if (!event || typeof event !== "object") return;
+    // Ownership gate (audit F2): a shared-session daemon fans every run's
+    // stream to ALL connected IPC clients. Keep only events produced by this
+    // connection's own run — other clients' turns carry a different
+    // client_id, and background runs (cron/wake/team) are untagged. With a
+    // legacy daemon that never assigned an id, keep the old accept-all
+    // behavior.
+    const eventClientId = (event as { client_id?: number }).client_id;
+    if (ownClientId !== null && eventClientId !== ownClientId) return;
     const chatId = activeChatId;
     if (chatId === null) return;
 
@@ -543,6 +555,10 @@ async function main() {
 
       case "error": {
         const err = event as { code: string; message: string };
+        // Resolve FIRST: an orphaned error (no pending turn here — e.g. a
+        // late duplicate) must not spam the chat with ❌ noise.
+        const resolver = resultResolvers.get(chatId);
+        if (!resolver) break;
         try {
           await sendMessage(
             chatId,
@@ -550,15 +566,21 @@ async function main() {
           );
         } catch {}
         // Signal completion
-        const resolver = resultResolvers.get(chatId);
-        if (resolver) {
-          resultResolvers.delete(chatId);
-          resolver();
-        }
+        resultResolvers.delete(chatId);
+        resolver();
         break;
       }
 
       case "result": {
+        // Never send a completion with no pending resolver: a late/foreign
+        // result would flush a stale or half-accumulated buffer into the
+        // chat. Drop the leftovers instead.
+        const resolver = resultResolvers.get(chatId);
+        if (!resolver) {
+          accumulators.delete(chatId);
+          thinkingAccumulators.delete(chatId);
+          break;
+        }
         const accumulated = accumulators.get(chatId) ?? "";
         if (accumulated.length > 0) {
           // Extract and send base64 images as real photos
@@ -607,13 +629,23 @@ async function main() {
         accumulators.delete(chatId);
         thinkingAccumulators.delete(chatId);
         // Signal completion
-        const resolver = resultResolvers.get(chatId);
-        if (resolver) {
-          resultResolvers.delete(chatId);
-          resolver();
-        }
+        resultResolvers.delete(chatId);
+        resolver();
         break;
       }
+    }
+  });
+
+  // The daemon reassigns this connection's client id when the shared session
+  // is switched (/project switch). The notification is written through the
+  // same ordered socket BEFORE the switch RPC response, so updating here is
+  // race-free: the next submitted turn is already attributed to the new id
+  // (audit F5).
+  ipcClient.onNotification("client_id_changed", (params: unknown) => {
+    const next = (params as { client_id?: number } | null)?.client_id;
+    if (typeof next === "number") {
+      logger.info(`Daemon switched this connection to client_id=${next}`);
+      ownClientId = next;
     }
   });
 
@@ -682,6 +714,15 @@ async function main() {
         params.attachments = attachments;
       }
       await ipcClient.request("submitMessage", params);
+      // Backstop (audit F2): the RPC response is the authoritative
+      // end-of-turn signal server-side. Resolve any still-pending result
+      // resolver here so the queue can never wedge waiting for a terminal
+      // stream/event that was dropped or lost.
+      const backstop = resultResolvers.get(chatId);
+      if (backstop) {
+        resultResolvers.delete(chatId);
+        backstop();
+      }
       // Wait for the stream to complete (result or error event)
       await resultPromise;
     } catch (err: any) {
