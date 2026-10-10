@@ -1,6 +1,22 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { copyToClipboard } from "./clipboard.js";
+import { copyToClipboard, MAX_CLIPBOARD_CHARS } from "./clipboard.js";
+
+// Stubs process.stdout.write to capture escape-sequence output and always
+// restores the original, so a failing assertion cannot leak the stub.
+function withStubbedStdout<T>(run: () => T): { result: T; written: string } {
+  const originalWrite = process.stdout.write;
+  let written = "";
+  process.stdout.write = ((chunk: any) => {
+    written += chunk.toString();
+    return true;
+  }) as any;
+  try {
+    return { result: run(), written };
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+}
 
 describe("copyToClipboard", () => {
   test("returns false when given an empty string", () => {
@@ -8,46 +24,26 @@ describe("copyToClipboard", () => {
   });
 
   test("encodes text to base64 and writes OSC 52 sequence to process.stdout.write", () => {
-    const originalWrite = process.stdout.write;
-    let writtenData = "";
-    process.stdout.write = ((chunk: any) => {
-      writtenData += chunk.toString();
-      return true;
-    }) as any;
-
-    try {
-      const input = "Hello, World!";
-      const result = copyToClipboard(input);
-      const expectedBase64 = Buffer.from(input, "utf-8").toString("base64");
-      const expectedOSC52 = `\x1b]52;c;${expectedBase64}\x07`;
-
-      assert.equal(result, true);
-      assert.equal(writtenData, expectedOSC52);
-    } finally {
-      process.stdout.write = originalWrite;
-    }
+    // Pinned literal so a regression in the encoder cannot pass by
+    // recomputing the same wrong value on both sides.
+    const { result, written } = withStubbedStdout(() =>
+      copyToClipboard("Hello, World!"),
+    );
+    assert.equal(result, true);
+    assert.equal(written, "\x1b]52;c;SGVsbG8sIFdvcmxkIQ==\x07");
   });
 
-  test("truncates text exceeding MAX_CLIPBOARD_CHARS (65536)", () => {
-    const originalWrite = process.stdout.write;
-    let writtenData = "";
-    process.stdout.write = ((chunk: any) => {
-      writtenData += chunk.toString();
-      return true;
-    }) as any;
-
-    try {
-      const longInput = "a".repeat(70000);
-      const result = copyToClipboard(longInput);
-      const truncated = longInput.slice(0, 65536);
-      const expectedBase64 = Buffer.from(truncated, "utf-8").toString("base64");
-      const expectedOSC52 = `\x1b]52;c;${expectedBase64}\x07`;
-
-      assert.equal(result, true);
-      assert.equal(writtenData, expectedOSC52);
-    } finally {
-      process.stdout.write = originalWrite;
-    }
+  test("truncates text exceeding MAX_CLIPBOARD_CHARS", () => {
+    const longInput = "a".repeat(MAX_CLIPBOARD_CHARS + 1000);
+    const { result, written } = withStubbedStdout(() =>
+      copyToClipboard(longInput),
+    );
+    const expectedBase64 = Buffer.from(
+      longInput.slice(0, MAX_CLIPBOARD_CHARS),
+      "utf-8",
+    ).toString("base64");
+    assert.equal(result, true);
+    assert.equal(written, `\x1b]52;c;${expectedBase64}\x07`);
   });
 
   test("returns false when process.stdout.write throws an error", () => {
@@ -55,10 +51,8 @@ describe("copyToClipboard", () => {
     process.stdout.write = (() => {
       throw new Error("stdout write error");
     }) as any;
-
     try {
-      const result = copyToClipboard("test error");
-      assert.equal(result, false);
+      assert.equal(copyToClipboard("test error"), false);
     } finally {
       process.stdout.write = originalWrite;
     }
