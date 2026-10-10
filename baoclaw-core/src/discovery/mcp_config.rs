@@ -133,7 +133,7 @@ async fn scan_plugin_mcp(plugins_dir: &Path) -> Vec<McpServerInfo> {
 
 /// A missing file is normal (silent); a file that EXISTS but fails to parse
 /// is a misconfiguration the operator must see.
-async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerInfo> {
+pub(super) async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerInfo> {
     let content = match fs::read_to_string(path).await {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
@@ -149,12 +149,18 @@ async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerInfo> {
             return Vec::new();
         }
     };
-    let config_path = path.to_string_lossy().to_string();
+    if config.mcp_servers.is_empty() {
+        return Vec::new();
+    }
+
+    let total = config.mcp_servers.len();
+    let mut config_path = path.to_string_lossy().into_owned();
 
     config
         .mcp_servers
         .into_iter()
-        .map(|(name, entry)| {
+        .enumerate()
+        .map(|(i, (name, entry))| {
             let server_type = entry.server_type.unwrap_or_else(|| {
                 if entry.url.is_some() {
                     "sse".to_string()
@@ -162,6 +168,12 @@ async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerInfo> {
                     "stdio".to_string()
                 }
             });
+
+            let item_config_path = if i + 1 == total {
+                std::mem::take(&mut config_path)
+            } else {
+                config_path.clone()
+            };
 
             McpServerInfo {
                 name,
@@ -171,7 +183,7 @@ async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerInfo> {
                 url: entry.url,
                 disabled: entry.disabled,
                 source: source.to_string(),
-                config_path: config_path.clone(),
+                config_path: item_config_path,
                 env: entry.env,
                 headers: entry.headers,
             }

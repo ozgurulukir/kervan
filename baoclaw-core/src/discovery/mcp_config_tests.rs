@@ -208,4 +208,31 @@ mod tests {
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0].name, "good");
     }
+
+    #[tokio::test]
+    async fn test_bench_load_mcp_config() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let mut servers_json = String::from("{\"mcpServers\": {");
+        for i in 0..50 {
+            if i > 0 {
+                servers_json.push_str(",");
+            }
+            servers_json.push_str(&format!(
+                "\"server-{}\": {{\"command\": \"node\", \"args\": [\"index.js\"], \"type\": \"stdio\"}}",
+                i
+            ));
+        }
+        servers_json.push_str("}}");
+        fs::write(&path, servers_json).await.unwrap();
+
+        let start = std::time::Instant::now();
+        let iterations = 5000;
+        for _ in 0..iterations {
+            let servers = load_mcp_config(&path, "project").await;
+            assert_eq!(servers.len(), 50);
+        }
+        let elapsed = start.elapsed();
+        println!("load_mcp_config 5000 iterations for 50 servers: {:?}", elapsed);
+    }
 }
