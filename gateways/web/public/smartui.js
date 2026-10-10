@@ -1,0 +1,574 @@
+/** BaoClaw SmartUI — rich in-chat UI renderer (vanilla, no-build)
+ *  Protocol: ```smartui fenced JSON (nested tree; a flat {root,elements}
+ *  spec is converted automatically)
+ *  Level 2: form component → structured action payload round-trip
+ *  Level 3: live binding — spec.data binds a whitelisted file; the gateway
+ *  watches it and pushes updates over the existing WebSocket
+ *  Security: all dynamic content via textContent; href restricted to
+ *  http(s); server-side path whitelist.
+ *  Theme: uses style.css variables → dark/light compatible.
+ */
+(function () {
+  "use strict";
+
+  // ── helpers ──────────────────────────────────────────────────
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = String(text);
+    return n;
+  };
+  const escHref = (href) =>
+    /^https?:\/\//i.test(String(href)) ? String(href) : "#";
+  const TONES = ["ok", "warn", "error", "info", "accent"];
+  // enum tolerance: accept "OK"/"Warn" etc. as well as the lowercase forms
+  const lower = (v) => (typeof v === "string" ? v.toLowerCase() : v);
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+
+  // flat {root, elements} spec → nested tree
+  function flatToTree(spec) {
+    const build = (id) => {
+      const e = spec.elements[id];
+      if (!e) return null;
+      const node = Object.assign(
+        { type: String(e.type).toLowerCase() },
+        e.props || {},
+      );
+      if (e.children && e.children.length)
+        node.children = e.children.map(build).filter(Boolean);
+      return node;
+    };
+    return build(spec.root);
+  }
+
+  // ── Live data: transport + dataset store + interpolation ─────
+  const pending = new Map();
+  let reqSeq = 0;
+  const datasets = new Map(); // declaredPath → { resolved, value, specs:Set<entry> }
+
+  function dataRequest(msg) {
+    return new Promise((resolve, reject) => {
+      // ids only need uniqueness within this page — a counter suffices
+      const id = "d" + ++reqSeq;
+      const entry = {
+        resolve,
+        timer: setTimeout(() => {
+          clearInterval(entry.iv);
+          if (pending.has(id)) {
+            pending.delete(id);
+            reject(
+              new Error("data channel timeout (transport may not be ready)"),
+            );
+          }
+        }, 8000),
+        iv: 0,
+      };
+      pending.set(id, entry);
+      // The WS may not be open yet (first render, tab opening) → retry until
+      // the transport is ready. The response clears pending; a duplicate
+      // snapshot reply is harmless (the server keeps one watcher per path).
+      const envelope = () =>
+        window.dispatchEvent(
+          new CustomEvent("smartui:rpc", {
+            detail: Object.assign({ id, op: "watch" }, msg),
+          }),
+        );
+      envelope();
+      entry.iv = setInterval(envelope, 600);
+    });
+  }
+
+  window.addEventListener("smartui:data", (e) => {
+    const m = e.detail || {};
+    const p = pending.get(m.id);
+    if (p) {
+      clearTimeout(p.timer);
+      clearInterval(p.iv);
+      pending.delete(m.id);
+      if (m.op === "error") p.reject(new Error(m.message || "data error"));
+      else p.resolve(m);
+    }
+    if (m.op === "update") onDatasetUpdate(m);
+  });
+
+  // Fire-and-forget unwatch: the gateway keeps one fs watcher per bound path
+  // per socket, so a spec whose message left the DOM must release it.
+  let unwatchSeq = 0;
+  function sendUnwatch(ds) {
+    window.dispatchEvent(
+      new CustomEvent("smartui:rpc", {
+        detail: {
+          id: "u" + ++unwatchSeq,
+          action: "data",
+          op: "unwatch",
+          path: ds.resolved,
+        },
+      }),
+    );
+  }
+
+  const buildCtx = (spec) => {
+    const ctx = {};
+    const decls = spec.data || {};
+    for (const name of Object.keys(decls)) {
+      const p = String((decls[name] || {}).path ?? "");
+      const ds = datasets.get(p);
+      if (ds) ctx[name] = ds.value;
+    }
+    return ctx;
+  };
+
+  function onDatasetUpdate(m) {
+    let matched = false;
+    for (const [key, ds] of datasets) {
+      if (ds.resolved !== m.path) continue;
+      matched = true;
+      ds.value = m.body;
+      ds.specs.forEach((entry) => {
+        if (!entry.holder.isConnected) {
+          ds.specs.delete(entry);
+          return;
+        }
+        entry.holder.innerHTML = "";
+        entry.holder.appendChild(renderSpec(entry.spec, buildCtx(entry.spec)));
+      });
+      if (ds.specs.size === 0) {
+        // last render of this binding left the DOM — release the watcher
+        datasets.delete(key);
+        sendUnwatch(ds);
+      }
+    }
+    return matched;
+  }
+
+  const lookup = (obj, dotted) =>
+    String(dotted)
+      .split(".")
+      .reduce((a, k) => (a == null ? undefined : a[k]), obj);
+
+  function substString(s, ctx) {
+    return String(s).replace(
+      /\{\{\s*([\w.-]+(?:\.[\w.-]+)*)\s*\}\}/g,
+      (_, expr) => {
+        const v = lookup(ctx, expr);
+        if (v === undefined || v === null) return "—";
+        return typeof v === "object" ? JSON.stringify(v) : String(v);
+      },
+    );
+  }
+
+  function subst(node, ctx) {
+    if (typeof node === "string") return substString(node, ctx);
+    if (Array.isArray(node)) return node.map((n) => subst(n, ctx));
+    if (node && typeof node === "object") {
+      const keys = Object.keys(node);
+      if (keys.length === 1 && keys[0] === "$ref") {
+        const v = lookup(ctx, String(node.$ref));
+        if (v !== undefined && v !== null) return v;
+        // unresolved → empty for collection fields, placeholder otherwise
+        const fallback = /\b(rows|items|children|values|labels|options)\b/.test(
+          String(node.$ref),
+        )
+          ? []
+          : "—";
+        return node.$default !== undefined ? node.$default : fallback;
+      }
+      const out = {};
+      for (const k of keys) out[k] = subst(node[k], ctx);
+      return out;
+    }
+    return node;
+  }
+
+  // ── bileşenler ───────────────────────────────────────────────
+  const C = {};
+
+  const HEADING_LEVELS = [1, 2, 3, 4, 5, 6];
+
+  C.heading = (n) =>
+    el(
+      "div",
+      "sui-heading" +
+        (HEADING_LEVELS.includes(n.level) ? " sui-h" + n.level : ""),
+      n.text,
+    );
+
+  C.text = (n) => el("p", "sui-text", n.text);
+
+  C.card = (n) => {
+    const tone = TONES.includes(lower(n.tone)) ? lower(n.tone) : "default";
+    const c = el("div", "sui-card sui-tone-" + tone);
+    if (n.title) c.appendChild(el("div", "sui-card-title", n.title));
+    (n.children || []).forEach((ch) => c.appendChild(renderNode(ch)));
+    return c;
+  };
+
+  C.metrics = (n) => {
+    const row = el("div", "sui-metrics");
+    (n.items || []).forEach((m) => {
+      const t = el(
+        "div",
+        "sui-metric" +
+          (m.tone && TONES.includes(lower(m.tone))
+            ? " sui-tone-" + lower(m.tone)
+            : ""),
+      );
+      t.appendChild(el("div", "sui-metric-value", m.value));
+      t.appendChild(el("div", "sui-metric-label", m.label));
+      if (m.delta) {
+        const d = el(
+          "div",
+          "sui-metric-delta " +
+            (String(m.delta).startsWith("-") ? "sui-neg" : "sui-pos"),
+          m.delta,
+        );
+        t.appendChild(d);
+      }
+      row.appendChild(t);
+    });
+    return row;
+  };
+
+  C.table = (n) => {
+    const wrap = el("div", "sui-table-wrap");
+    const t = el("table", "sui-table");
+    const thead = el("thead");
+    const trh = el("tr");
+    (n.columns || []).forEach((c) => {
+      const th = el("th", null, c.label);
+      if (c.width)
+        th.style.width =
+          typeof c.width === "number" ? c.width + "%" : String(c.width);
+      if (c.align === "right" || c.align === "center")
+        th.style.textAlign = c.align;
+      trh.appendChild(th);
+    });
+    thead.appendChild(trh);
+    t.appendChild(thead);
+    const tb = el("tbody");
+    (n.rows || []).forEach((r) => {
+      const tr = el("tr");
+      (Array.isArray(r) ? r : []).forEach((cell, i) => {
+        const col = (n.columns || [])[i] || {};
+        const td = el("td");
+        const o =
+          typeof cell === "object" && cell !== null ? cell : { text: cell };
+        if (o.tone && TONES.includes(lower(o.tone)))
+          td.appendChild(
+            el("span", "sui-badge sui-tone-" + lower(o.tone), o.text),
+          );
+        else td.appendChild(document.createTextNode(String(o.text ?? "")));
+        if (col.align === "right" || col.align === "center")
+          td.style.textAlign = col.align;
+        tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb);
+    wrap.appendChild(t);
+    return wrap;
+  };
+
+  C.status = (n) => {
+    const box = el("div", "sui-status");
+    (n.items || []).forEach((s) => {
+      const state = ["ok", "warn", "error", "info", "running"].includes(
+        lower(s.state),
+      )
+        ? lower(s.state)
+        : "info";
+      const icon = { ok: "✓", warn: "!", error: "✕", info: "i", running: "…" }[
+        state
+      ];
+      const row = el("div", "sui-status-row");
+      row.appendChild(el("span", "sui-dot sui-state-" + state, icon));
+      row.appendChild(el("span", "sui-status-label", s.label));
+      if (s.detail) row.appendChild(el("span", "sui-status-detail", s.detail));
+      box.appendChild(row);
+    });
+    return box;
+  };
+
+  C.alert = (n) => {
+    const tone = TONES.includes(lower(n.tone)) ? lower(n.tone) : "info";
+    const a = el("div", "sui-alert sui-tone-" + tone);
+    if (n.title) a.appendChild(el("div", "sui-alert-title", n.title));
+    if (n.text) a.appendChild(el("div", "sui-alert-text", n.text));
+    return a;
+  };
+
+  C.progress = (n) => {
+    const max = Number(n.max) || 100;
+    const v = Math.max(0, Math.min(max, Number(n.value) || 0));
+    const tone = TONES.includes(lower(n.tone)) ? lower(n.tone) : "accent";
+    const w = el("div", "sui-progress");
+    const head = el("div", "sui-progress-head");
+    head.appendChild(el("span", null, n.label));
+    head.appendChild(el("span", "sui-progress-val", v + " / " + max));
+    w.appendChild(head);
+    const bar = el("div", "sui-progress-bar");
+    const fill = el("div", "sui-progress-fill sui-tone-" + tone);
+    fill.style.width = (v / max) * 100 + "%";
+    bar.appendChild(fill);
+    w.appendChild(bar);
+    return w;
+  };
+
+  C.list = (n) => {
+    const l = el(n.ordered ? "ol" : "ul", "sui-list");
+    (n.items || []).forEach((it) => {
+      const o = typeof it === "object" && it !== null ? it : { text: it };
+      const li = el("li");
+      if (o.href) {
+        const a = el("a", null, o.text);
+        a.href = escHref(o.href);
+        a.target = "_blank";
+        a.rel = "noopener";
+        li.appendChild(a);
+      } else li.textContent = String(o.text ?? "");
+      li.appendChild(document.createTextNode(o.detail ? " — " + o.detail : ""));
+      l.appendChild(li);
+    });
+    return l;
+  };
+
+  C.links = (n) => {
+    const row = el("div", "sui-links");
+    (n.items || []).forEach((l) => {
+      const a = el("a", "sui-chip", l.label);
+      a.href = escHref(l.href);
+      a.target = "_blank";
+      a.rel = "noopener";
+      row.appendChild(a);
+    });
+    return row;
+  };
+
+  C.actions = (n) => {
+    const row = el("div", "sui-actions");
+    (n.items || []).forEach((a) => {
+      const b = el("button", "sui-btn", a.label);
+      b.type = "button";
+      b.onclick = () =>
+        window.dispatchEvent(
+          new CustomEvent("smartui:send", { detail: a.prompt ?? a.label }),
+        );
+      row.appendChild(b);
+    });
+    return row;
+  };
+
+  C.kv = (n) => {
+    const g = el("div", "sui-kv");
+    (n.items || []).forEach((kv) => {
+      g.appendChild(el("div", "sui-kv-k", kv.k));
+      g.appendChild(el("div", "sui-kv-v", kv.v));
+    });
+    return g;
+  };
+
+  C.timeline = (n) => {
+    const t = el("div", "sui-timeline");
+    (n.items || []).forEach((it) => {
+      const tone = TONES.includes(lower(it.tone)) ? lower(it.tone) : "default";
+      const row = el("div", "sui-tl-row");
+      row.appendChild(el("span", "sui-tl-dot sui-tone-" + tone));
+      const body = el("div", "sui-tl-body");
+      const head = el("div", "sui-tl-head");
+      head.appendChild(el("span", "sui-tl-title", it.title));
+      if (it.when) head.appendChild(el("span", "sui-tl-when", it.when));
+      body.appendChild(head);
+      if (it.detail) body.appendChild(el("div", "sui-tl-detail", it.detail));
+      row.appendChild(body);
+      t.appendChild(row);
+    });
+    return t;
+  };
+
+  // Level 3: chart — pure CSS bar chart; values/labels can bind live via $ref
+  C.chart = (n) => {
+    const labels = Array.isArray(n.labels) ? n.labels.map(String) : [];
+    const values = Array.isArray(n.values)
+      ? n.values.map(Number).filter((x) => Number.isFinite(x))
+      : [];
+    const max = Math.max(1, ...values);
+    const box = el("div", "sui-chart");
+    if (n.title) box.appendChild(el("div", "sui-chart-title", n.title));
+    const plot = el("div", "sui-chart-plot");
+    labels.forEach((lb, i) => {
+      const v = values[i] || 0;
+      const col = el("div", "sui-chart-col");
+      const bar = el(
+        "div",
+        "sui-chart-bar sui-tone-" +
+          (TONES.includes(lower(n.tone)) ? lower(n.tone) : "accent"),
+      );
+      bar.style.height = Math.max(3, Math.round((v / max) * 100)) + "%";
+      bar.title = lb + ": " + v;
+      col.appendChild(bar);
+      col.appendChild(el("span", "sui-chart-lab", lb));
+      plot.appendChild(col);
+    });
+    box.appendChild(plot);
+    // a11y summary: text alternative describing the bars for screen readers
+    box.setAttribute("role", "img");
+    box.setAttribute(
+      "aria-label",
+      (n.title ? n.title + " — " : "") +
+        "chart, " +
+        values.length +
+        " points: " +
+        labels.map((l, i) => l + " " + (values[i] ?? 0)).join(", "),
+    );
+    return box;
+  };
+
+  // Level 2: form — structured action round-trip
+  C.form = (n) => {
+    const f = el("div", "sui-form");
+    if (n.title) f.appendChild(el("div", "sui-card-title", n.title));
+    const state = {};
+    (n.fields || []).forEach((fd) => {
+      const row = el("label", "sui-field");
+      row.appendChild(el("span", "sui-field-label", fd.label ?? fd.name));
+      let input;
+      if (fd.type === "select") {
+        input = el("select", "sui-input");
+        (fd.options || []).forEach((o) => {
+          const ov = typeof o === "object" && o !== null ? o.value : o;
+          const ol = typeof o === "object" && o !== null ? o.label : o;
+          const opt = el("option", null, ol);
+          opt.value = ov;
+          if (String(fd.value) === String(ov)) opt.selected = true;
+          input.appendChild(opt);
+        });
+      } else if (fd.type === "checkbox") {
+        input = el("input", "sui-check");
+        input.type = "checkbox";
+        input.checked = !!fd.value;
+      } else {
+        input = el("input", "sui-input");
+        input.type = "text";
+        if (fd.placeholder) input.placeholder = fd.placeholder;
+        if (fd.value != null) input.value = fd.value;
+      }
+      const name = fd.name ?? "field" + Object.keys(state).length;
+      state[name] = () =>
+        fd.type === "checkbox" ? input.checked : input.value;
+      row.appendChild(input);
+      f.appendChild(row);
+    });
+    const btn = el("button", "sui-btn sui-form-submit", n.submit ?? "Submit");
+    btn.type = "button";
+    btn.onclick = () => {
+      const values = {};
+      Object.keys(state).forEach((k) => {
+        values[k] = state[k]();
+      });
+      const payload = {
+        form: n.name ?? "form",
+        action: n.action ?? "submit",
+        values,
+      };
+      window.dispatchEvent(
+        new CustomEvent("smartui:send", {
+          detail: "[smartui:form] " + JSON.stringify(payload),
+        }),
+      );
+    };
+    f.appendChild(btn);
+    return f;
+  };
+
+  function renderNode(node) {
+    if (!node || typeof node !== "object")
+      return document.createTextNode(String(node ?? ""));
+    const fn = C[node.type];
+    if (!fn) return el("div", "sui-unknown", "unknown component: " + node.type);
+    try {
+      return fn(node);
+    } catch (e) {
+      return el("div", "sui-unknown", "render error: " + e.message);
+    }
+  }
+
+  function renderSpec(spec, ctx) {
+    let tree = spec;
+    if (spec && spec.elements && spec.root) tree = flatToTree(spec);
+    const effective =
+      ctx && Object.keys(ctx).length ? subst(clone(tree), ctx) : tree;
+    const root = el("div", "sui-root");
+    // A bare children list renders each entry; a typed node (e.g. a root
+    // card) renders itself — its component draws the children.
+    const nodes = Array.isArray(effective)
+      ? effective
+      : effective.type
+        ? [effective]
+        : effective.children || [effective];
+    nodes.forEach((n) => root.appendChild(renderNode(n)));
+    return root;
+  }
+
+  // ── Live hydration ───────────────────────────────────────────
+  async function hydrateSpec(spec, pre) {
+    const holder = el("div", "sui-root sui-live");
+    holder.appendChild(el("div", "sui-shimmer", "connecting live data…"));
+    pre.replaceWith(holder);
+    const entry = { spec, holder };
+    const decls = spec.data || {};
+    await Promise.all(
+      Object.keys(decls).map(async (name) => {
+        const rawPath = String((decls[name] || {}).path ?? "");
+        let ds = datasets.get(rawPath);
+        if (!ds) {
+          ds = { resolved: rawPath, value: undefined, specs: new Set() };
+          datasets.set(rawPath, ds);
+        }
+        ds.specs.add(entry);
+        try {
+          const res = await dataRequest({ action: "data", path: rawPath });
+          ds.resolved = res.path || rawPath;
+          ds.value = res.body;
+        } catch (err) {
+          ds.value = { __error: String((err && err.message) || err) };
+        }
+      }),
+    );
+    if (!holder.isConnected) return; // message was removed
+    holder.innerHTML = "";
+    holder.appendChild(renderSpec(spec, buildCtx(spec)));
+  }
+
+  // ── entry: find ```smartui fences and replace them ───────────
+  function render(container) {
+    if (!container) return;
+    const blocks = container.querySelectorAll("pre code.language-smartui");
+    blocks.forEach((code) => {
+      const pre = code.parentElement;
+      if (pre.dataset.suiDone) return;
+      let spec;
+      try {
+        spec = JSON.parse(code.textContent);
+      } catch (e) {
+        pre.dataset.suiDone = "error";
+        const badge = el(
+          "span",
+          "lang-badge sui-err-badge",
+          "smartui ✕ JSON error",
+        );
+        pre.appendChild(badge);
+        return;
+      }
+      pre.dataset.suiDone = "1";
+      if (spec && spec.data && Object.keys(spec.data).length)
+        hydrateSpec(spec, pre);
+      else pre.replaceWith(renderSpec(spec));
+    });
+  }
+
+  window.SmartUI = {
+    render,
+    send: (p) =>
+      window.dispatchEvent(new CustomEvent("smartui:send", { detail: p })),
+  };
+})();
