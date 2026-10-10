@@ -1,11 +1,12 @@
 // Universal Terminal Clipboard utility using OSC 52 ANSI escape codes.
 // Supports modern terminals (iTerm2, Alacritty, Kitty, WezTerm, VS Code, Windows Terminal).
 
+// 64KB safe limit for OSC 52 sequence across standard terminal emulators
+export const MAX_CLIPBOARD_CHARS = 65536;
+
 export function copyToClipboard(text: string): boolean {
   if (!text) return false;
   try {
-    // 64KB safe limit for OSC 52 sequence across standard terminal emulators
-    const MAX_CLIPBOARD_CHARS = 65536;
     const truncated =
       text.length > MAX_CLIPBOARD_CHARS
         ? text.slice(0, MAX_CLIPBOARD_CHARS)
