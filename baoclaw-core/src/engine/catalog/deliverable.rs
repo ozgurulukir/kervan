@@ -111,6 +111,14 @@ pub fn record_deliverable(
     params: DeliverableParams<'_>,
     log: &CatalogEventLog,
 ) -> Result<DeliverableOutcome, CatalogError> {
+    // `pointer_rel`/`versioned_rel` originate from agent-declared output paths;
+    // without this check an absolute fragment would replace the `cwd` join base
+    // and a `..` fragment would climb out of the project tree entirely.
+    fs_atomic::validate_in_tree_rel(params.pointer_rel)
+        .map_err(|e| CatalogError::InvalidPath(format!("pointer_rel: {}", e)))?;
+    fs_atomic::validate_in_tree_rel(params.versioned_rel)
+        .map_err(|e| CatalogError::InvalidPath(format!("versioned_rel: {}", e)))?;
+
     let full_versioned = params.cwd.join(params.versioned_rel);
     let full_pointer = params.cwd.join(params.pointer_rel);
     let stream_id = deliverable_stream_id(params.project_slug, params.pointer_rel);
@@ -349,3 +357,95 @@ pub async fn reconcile_pointers_async(
 }
 
 use sha2::Digest;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn params<'a>(
+        cwd: &'a Path,
+        pointer_rel: &'a Path,
+        versioned_rel: &'a Path,
+        content: &'a [u8],
+    ) -> DeliverableParams<'a> {
+        DeliverableParams {
+            cwd,
+            project_slug: "proj",
+            pointer_rel,
+            versioned_rel,
+            content,
+            base_version: None,
+            policy: ConflictPolicy::default(),
+            urn: None,
+            causation_id: None,
+            correlation_id: None,
+        }
+    }
+
+    #[test]
+    fn record_deliverable_rejects_parent_directory_rels() {
+        let dir = tempdir().unwrap();
+        let log = CatalogEventLog::open(dir.path().join("log.db")).unwrap();
+
+        let result = record_deliverable(
+            params(
+                dir.path(),
+                Path::new("docs/latest.txt"),
+                Path::new("../../escape.txt"),
+                b"content",
+            ),
+            &log,
+        );
+
+        match result {
+            Err(CatalogError::InvalidPath(msg)) => assert!(msg.contains("versioned_rel")),
+            other => panic!("expected InvalidPath, got {:?}", other.map(|_| ())),
+        }
+        assert!(!dir.path().parent().unwrap().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn record_deliverable_rejects_absolute_pointer_rel() {
+        let dir = tempdir().unwrap();
+        let log = CatalogEventLog::open(dir.path().join("log.db")).unwrap();
+
+        // cwd.join("/abs") replaces the base entirely, and the stream-id slug
+        // cleanup would mask the absoluteness — rejection must happen first.
+        let outside = Path::new("/tmp/baoclaw-deliverable-escape-test");
+        let result = record_deliverable(
+            params(
+                dir.path(),
+                outside,
+                Path::new("docs/artifact.txt"),
+                b"content",
+            ),
+            &log,
+        );
+
+        match result {
+            Err(CatalogError::InvalidPath(msg)) => assert!(msg.contains("pointer_rel")),
+            other => panic!("expected InvalidPath, got {:?}", other.map(|_| ())),
+        }
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn record_deliverable_accepts_in_tree_rels() {
+        let dir = tempdir().unwrap();
+        let log = CatalogEventLog::open(dir.path().join("log.db")).unwrap();
+
+        let result = record_deliverable(
+            params(
+                dir.path(),
+                Path::new("docs/latest.txt"),
+                Path::new("docs/artifacts/a.txt"),
+                b"content",
+            ),
+            &log,
+        );
+
+        assert!(matches!(result, Ok(DeliverableOutcome::Recorded { .. })));
+        assert!(dir.path().join("docs/latest.txt").exists());
+    }
+}
