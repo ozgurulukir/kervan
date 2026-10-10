@@ -68,6 +68,8 @@ export interface InitializeResult {
   resumed: boolean;
   message_count: number;
   shared?: boolean;
+  /** This connection's shared-session client id (absent on legacy daemons). */
+  client_id?: number;
 }
 
 export interface SessionState {

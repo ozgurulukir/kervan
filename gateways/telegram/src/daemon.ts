@@ -30,6 +30,8 @@ export async function connectToDaemon(
   sessionState: SessionState;
   connector: DaemonConnector;
   initParams: Record<string, unknown>;
+  /** This connection's shared-session id (null on legacy daemons). */
+  clientId: number | null;
 }> {
   const connector = new DaemonConnector({ sessionTag: "telegram" });
   const deadline = Date.now() + maxWaitMs;
@@ -58,13 +60,22 @@ export async function connectToDaemon(
           "initialize",
           initParams,
         );
+        const clientId =
+          typeof result?.client_id === "number" ? result.client_id : null;
         const sessionState: SessionState = {
           resumed: Boolean(result?.resumed),
           messageCount: result?.message_count ?? 0,
           sessionId: result?.session_id ?? telegramSession,
           shared: Boolean(result?.shared),
         };
-        return { client, info: fixedInfo, sessionState, connector, initParams };
+        return {
+          client,
+          info: fixedInfo,
+          sessionState,
+          connector,
+          initParams,
+          clientId,
+        };
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
         logger.info(
@@ -89,6 +100,8 @@ export async function connectToDaemon(
           "initialize",
           initParams,
         );
+        const clientId =
+          typeof result?.client_id === "number" ? result.client_id : null;
         let sessionState: SessionState = {
           resumed: false,
           messageCount: 0,
@@ -115,7 +128,14 @@ export async function connectToDaemon(
         } catch {
           // Resume extraction failed — silently degrade to new session
         }
-        return { client, info: best, sessionState, connector, initParams };
+        return {
+          client,
+          info: best,
+          sessionState,
+          connector,
+          initParams,
+          clientId,
+        };
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
         logger.info(`Connection attempt failed: ${err}. Retrying...`);
