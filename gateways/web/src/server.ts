@@ -10,6 +10,12 @@ import * as crypto from "crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { isOriginAllowed } from "./origin.js";
 import {
+  closeDataWatchers,
+  handleDataAction,
+  resolveDataRoot,
+  type DataMsg,
+} from "./dataChannel.js";
+import {
   IpcClient,
   attachControlChannel,
   type DaemonInfo,
@@ -17,6 +23,11 @@ import {
   resolveFixedSocket,
   selectNewestDaemon,
 } from "baoclaw-ipc";
+
+// ── SmartUI live data channel ─────────────────────────────────────
+// Specs bind live to whitelisted local files (BAOCLAW_HOME subtree);
+// gateway-only feature, the daemon is not involved.
+const DATA_ALLOWED_ROOT = resolveDataRoot();
 
 // ─── Server defaults ────────────────────────────────────────────
 const DEFAULT_WEB_HOST = "127.0.0.1";
@@ -430,6 +441,11 @@ async function main() {
             );
             break;
           }
+          case "data": {
+            // SmartUI live binding: read/watch a whitelisted file
+            void handleDataAction(DATA_ALLOWED_ROOT, ws, msg as DataMsg);
+            break;
+          }
           case "permission": {
             // Via the control channel so the gate resolves mid-turn
             // instead of auto-denying.
@@ -455,6 +471,7 @@ async function main() {
 
     ws.on("close", () => {
       console.log("WebSocket client disconnected");
+      closeDataWatchers(ws);
       ipc.disconnect();
       control.close();
     });

@@ -339,6 +339,8 @@ function renderAssistantText() {
   });
   // 渲染 Mermaid 图表
   renderMermaidBlocks(body);
+  // SmartUI: ```smartui fence'lerini zengin bileşenlere çevir
+  if (window.SmartUI) window.SmartUI.render(body);
   scrollToBottom();
 }
 
@@ -801,6 +803,10 @@ function connectTab(cwd) {
   };
   w.onmessage = (evt) => {
     const msg = JSON.parse(evt.data);
+    // SmartUI live-data yanıtları → renderer
+    if (msg.type === "data") {
+      window.dispatchEvent(new CustomEvent("smartui:data", { detail: msg }));
+    }
     if ((isDefault || isHome) && msg.type === "init") {
       const isHomeSession = msg.data?.session_id === "home";
       if (isHomeSession) {
@@ -1093,6 +1099,28 @@ function setBusy(b) {
   inputEl.disabled = b;
   if (!b) inputEl.focus();
 }
+
+// SmartUI actionable butonlar → chat input + gönder
+window.addEventListener("smartui:send", (e) => {
+  try {
+    inputEl.value = String(e.detail ?? "");
+    sendMessage();
+  } catch (err) {
+    console.error("smartui:send", err);
+  }
+});
+
+// SmartUI live-data RPC köprüsü: dataset isteklerini aktif WS üzerinden taşı
+window.addEventListener("smartui:rpc", (e) => {
+  try {
+    const m = e.detail || {};
+    const w = getActiveWs();
+    if (!w || w.readyState !== 1 || !m.id) return;
+    w.send(JSON.stringify(m));
+  } catch (err) {
+    console.error("smartui:rpc", err);
+  }
+});
 
 function sendMessage() {
   const t = inputEl.value.trim(),
