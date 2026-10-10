@@ -30,8 +30,12 @@ pub struct SharedSession {
     /// longer skips the event and the submitting client receives the
     /// Result/Error twice — chat gateways show the assistant answer twice.
     terminal_handoff: Mutex<Option<ClientId>>,
-    /// Broadcast sender for engine events.
-    event_tx: broadcast::Sender<EngineEvent>,
+    /// Broadcast sender for engine events. The payload pairs the event with
+    /// the id of the client whose run produced it (`None` for background
+    /// runs — cron/wake/team — or legacy unowned producers), so per-client
+    /// forwarders can stamp ownership onto outgoing `stream/event`
+    /// notifications without mutating the frozen `EngineEvent` wire format.
+    event_tx: broadcast::Sender<(EngineEvent, Option<ClientId>)>,
     /// Set of currently connected client IDs.
     connected_clients: Mutex<HashSet<ClientId>>,
     /// Monotonic counter for generating unique client IDs.
@@ -86,7 +90,12 @@ impl SharedSession {
     }
 
     /// Register a new client. Returns the assigned ClientId and a broadcast receiver.
-    pub async fn add_client(&self) -> (ClientId, broadcast::Receiver<EngineEvent>) {
+    pub async fn add_client(
+        &self,
+    ) -> (
+        ClientId,
+        broadcast::Receiver<(EngineEvent, Option<ClientId>)>,
+    ) {
         let id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
         self.connected_clients.lock().await.insert(id);
         let rx = self.event_tx.subscribe();
@@ -179,11 +188,23 @@ impl SharedSession {
         self.engine.write().await
     }
 
-    /// Broadcast an event to all connected clients.
+    /// Broadcast an event to all connected clients WITHOUT an owner stamp.
     ///
-    /// Errors from lagged receivers are silently ignored.
-    pub fn broadcast(&self, event: EngineEvent) {
-        let _ = self.event_tx.send(event);
+    /// untagged = background runs (cron/wake/team); clients treat untagged
+    /// stream events as not-theirs. Events produced by a connected client's
+    /// turn MUST use [`Self::broadcast_as`] so receivers can attribute
+    /// ownership. Scoped to the crate (audit F6) so external producers
+    /// cannot reintroduce anonymous stream events.
+    #[cfg_attr(not(test), allow(dead_code))] // reserved for background producers
+    pub(crate) fn broadcast(&self, event: EngineEvent) {
+        self.broadcast_as(event, None);
+    }
+
+    /// Broadcast an event together with the id of the client whose run
+    /// produced it. Forwarding tasks turn `owner` into a `client_id` field on
+    /// the outgoing `stream/event` notification; `None` stays untagged.
+    pub fn broadcast_as(&self, event: EngineEvent, owner: Option<ClientId>) {
+        let _ = self.event_tx.send((event, owner));
     }
 
     /// Get the number of currently connected clients.
@@ -357,7 +378,7 @@ impl SessionRegistry {
         (
             Arc<SharedSession>,
             ClientId,
-            tokio::sync::broadcast::Receiver<EngineEvent>,
+            tokio::sync::broadcast::Receiver<(EngineEvent, Option<ClientId>)>,
         ),
         String,
     > {
@@ -1087,5 +1108,45 @@ mod tests {
         session.remove_client(submitter).await;
         assert!(!session.take_terminal_handoff(submitter).await);
         assert!(!session.take_terminal_handoff(observer).await);
+    }
+
+    // --- ownership-stamped broadcast (audit F4) ---
+
+    #[tokio::test]
+    async fn broadcast_as_delivers_event_with_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SharedSession::new(make_engine(dir.path().to_path_buf(), "own-a"), 16);
+        let (_, mut rx) = session.add_client().await;
+        let (owner, _) = session.add_client().await;
+
+        session.broadcast_as(
+            EngineEvent::AssistantChunk {
+                content: "hi".to_string(),
+                tool_use_id: None,
+            },
+            Some(owner),
+        );
+
+        let (event, got) = rx.recv().await.expect("event delivered");
+        let is_ours =
+            matches!(event, EngineEvent::AssistantChunk { ref content, .. } if content == "hi");
+        assert!(is_ours, "unexpected event payload");
+        assert_eq!(got, Some(owner));
+    }
+
+    #[tokio::test]
+    async fn broadcast_delivers_event_untagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SharedSession::new(make_engine(dir.path().to_path_buf(), "own-b"), 16);
+        let (_, mut rx) = session.add_client().await;
+
+        session.broadcast(EngineEvent::Progress {
+            tool_use_id: "tu_1".to_string(),
+            data: serde_json::json!({"percent": 50}),
+        });
+
+        let (event, owner) = rx.recv().await.expect("event delivered");
+        assert!(matches!(event, EngineEvent::Progress { .. }));
+        assert_eq!(owner, None, "background broadcast must stay untagged");
     }
 }

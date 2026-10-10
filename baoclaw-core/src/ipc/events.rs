@@ -11,13 +11,35 @@ pub fn engine_event_to_notification(event: &EngineEvent) -> JsonRpcNotification 
     )
 }
 
-/// Helper to send an EngineEvent over a connection's write half.
-pub async fn send_engine_event(
+/// Serialize an EngineEvent into `stream/event` params, optionally stamping
+/// the id of the client whose run produced it.
+///
+/// The stamp is additive (`client_id` on the params object): existing clients
+/// ignore unknown JSON fields, so the frozen TUI keeps working. Receivers use
+/// the stamp to answer "is this event mine?" — a connected client's own turn
+/// is tagged with its id, foreign IPC-client runs carry a different id, and
+/// background runs (cron/wake/team) stay untagged.
+pub fn engine_event_params_with_owner(event: &EngineEvent, owner: Option<u64>) -> Value {
+    let mut params = serde_json::to_value(event).unwrap_or(Value::Null);
+    if let (Some(owner), Some(obj)) = (owner, params.as_object_mut()) {
+        obj.insert("client_id".to_string(), Value::from(owner));
+    }
+    params
+}
+
+/// Send an EngineEvent stamped with the owning client's id (see
+/// [`engine_event_params_with_owner`]). The turn drain uses this for the
+/// direct write to the submitting client so the gateway can verify that
+/// every accumulated event really belongs to its own run. Pass `None` only
+/// for genuinely unowned producers — clients treat untagged stream events
+/// as not-theirs.
+pub async fn send_engine_event_owned(
     writer: &mut crate::ipc::server::IpcWriter,
     event: &EngineEvent,
+    owner: Option<u64>,
 ) -> std::io::Result<()> {
     let notif = engine_event_to_notification(event);
-    let params = serde_json::to_value(&notif.params).unwrap_or(Value::Null);
+    let params = engine_event_params_with_owner(event, owner);
     writer.send_notification(&notif.method, params).await
 }
 
@@ -288,5 +310,29 @@ mod tests {
             "urn:baoclaw:artifact:shared-sdk:types.d.ts"
         );
         assert_eq!(notif.params["event"]["type"], "entry_invalidated");
+    }
+    // --- engine_event_params_with_owner tests (audit F4) ---
+
+    #[test]
+    fn test_params_with_owner_stamps_client_id() {
+        let event = EngineEvent::AssistantChunk {
+            content: "x".to_string(),
+            tool_use_id: None,
+        };
+        let params = engine_event_params_with_owner(&event, Some(7));
+        assert_eq!(params["client_id"], 7);
+        assert_eq!(params["type"], "assistant_chunk");
+        assert_eq!(params["content"], "x");
+    }
+
+    #[test]
+    fn test_params_without_owner_omits_client_id() {
+        let event = EngineEvent::AssistantChunk {
+            content: "x".to_string(),
+            tool_use_id: None,
+        };
+        let params = engine_event_params_with_owner(&event, None);
+        assert!(params.get("client_id").is_none());
+        assert_eq!(params["type"], "assistant_chunk");
     }
 }

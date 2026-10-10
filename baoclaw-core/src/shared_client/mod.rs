@@ -68,7 +68,7 @@ pub(super) async fn handle_shared_client(
     shared: SharedState,
     mut session: Arc<SharedSession>,
     mut client_id: ClientId,
-    broadcast_rx: tokio::sync::broadcast::Receiver<EngineEvent>,
+    broadcast_rx: tokio::sync::broadcast::Receiver<(EngineEvent, Option<ClientId>)>,
     mut work_cwd: PathBuf,
     mut session_id: String,
 ) -> (Arc<SharedSession>, ClientId, String, PathBuf) {
