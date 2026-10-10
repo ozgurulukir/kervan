@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use baoclaw_core::engine::query_engine::{EngineEvent, ThinkingConfig};
-use baoclaw_core::ipc::events::send_engine_event;
+use baoclaw_core::ipc::events::send_engine_event_owned;
 use baoclaw_core::ipc::protocol::RequestId;
 use baoclaw_core::permissions::gate::PermissionDecision;
 
@@ -112,13 +112,20 @@ pub(super) async fn scm_submit_message(
                     .map(|e| (e.code.clone(), e.message.clone())),
                 _ => None,
             };
-            // Broadcast to all clients
-            task_session.broadcast(event.clone());
+            // Broadcast to all clients, stamped with this run's owner so
+            // every observer can tell whose turn produced the event. Without
+            // the stamp, chat gateways accumulate and replay OTHER runs'
+            // events (telegram message duplication).
+            task_session.broadcast_as(event.clone(), Some(task_client_id));
 
-            // Also send directly to the submitting client
+            // Also send directly to the submitting client — stamped with its
+            // own id so the gateway can prove the event belongs to its run.
             {
                 let mut conn_guard = task_writer.lock().await;
-                if send_engine_event(&mut conn_guard, &event).await.is_err() {
+                if send_engine_event_owned(&mut conn_guard, &event, Some(task_client_id))
+                    .await
+                    .is_err()
+                {
                     disconnected = true;
                     turn_finished = terminal_event;
                     break;

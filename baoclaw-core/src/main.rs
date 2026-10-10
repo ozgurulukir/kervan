@@ -30,7 +30,7 @@ use config::BaoclawConfig;
 use engine::query_engine::{EngineEvent, QueryEngine, QueryEngineConfig, ThinkingConfig};
 use engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use engine::task_manager::TaskManager;
-use ipc::events::engine_event_to_notification;
+use ipc::events::{engine_event_params_with_owner, engine_event_to_notification};
 use ipc::protocol::JsonRpcMessage;
 use ipc::router::{parse_client_method, ClientMethod};
 use ipc::server::{IpcConnection, IpcError, IpcWriter};
@@ -335,12 +335,12 @@ fn spawn_shared_broadcast(
     writer: Arc<TokioMutex<IpcWriter>>,
     session: Arc<SharedSession>,
     client_id: ClientId,
-    mut rx: tokio::sync::broadcast::Receiver<EngineEvent>,
+    mut rx: tokio::sync::broadcast::Receiver<(EngineEvent, Option<ClientId>)>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
-                Ok(event) => {
+                Ok((event, owner)) => {
                     // Terminal events are hand-delivered to the submitting
                     // client by its turn drain. Consume the hand-off first:
                     // once `release_submitter` has run, the check below no
@@ -356,8 +356,12 @@ fn spawn_shared_broadcast(
                         continue;
                     }
                     let notif = engine_event_to_notification(&event);
-                    let params =
-                        serde_json::to_value(&notif.params).unwrap_or(serde_json::Value::Null);
+                    // Stamp the notification with the owning client's id so
+                    // gateways can drop other runs' events (telegram message
+                    // duplication). Background runs broadcast with `owner ==
+                    // None` and stay untagged — distinguishable from any
+                    // connected client's run.
+                    let params = engine_event_params_with_owner(&event, owner);
                     let mut conn_guard = writer.lock().await;
                     if conn_guard
                         .send_notification(&notif.method, params)
@@ -442,6 +446,23 @@ async fn switch_shared_client(
         *client_id,
         new_broadcast_rx,
     );
+    // Tell this connection its new client identity BEFORE the switch RPC
+    // response (audit F5). Both notifications traverse the same mutex-guarded
+    // writer on one ordered socket, so the client can never observe the
+    // response — and submit a turn attributed to the old id — before this
+    // update. Single edit point: covers every scm_projects_switch call site
+    // (projects.rs) without touching them.
+    if let Err(e) = writer
+        .lock()
+        .await
+        .send_notification(
+            "client_id_changed",
+            serde_json::json!({ "client_id": *client_id }),
+        )
+        .await
+    {
+        eprintln!("client_id_changed notification failed: {e}");
+    }
     shared.memory_store.switch_project(&target_cwd).await;
     if !is_target_home {
         shared
@@ -583,6 +604,9 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 serde_json::json!({
                     "capabilities": { "tools": true, "streaming": true, "permissions": true },
                     "session_id": &session_id_clone,
+                    // Additive: lets the client attribute stream/event
+                    // notifications to runs (its own vs foreign vs background).
+                    "client_id": client_id,
                     "shared": true,
                     "reconnected": msg_count > 0,
                     "resumed": resumed,
