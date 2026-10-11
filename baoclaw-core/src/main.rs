@@ -54,7 +54,7 @@ struct SharedState {
     tool_health: std::sync::Arc<engine::tool_health::ToolHealthTracker>,
     task_manager: Arc<TaskManager>,
     state_manager: Arc<StateManager>,
-    baoclaw_config: BaoclawConfig,
+    baoclaw_config: Arc<std::sync::RwLock<BaoclawConfig>>,
     cli_thinking_config: ThinkingConfig,
     _cli_resume_session_id: Option<String>,
     should_exit: Arc<AtomicBool>,
@@ -85,6 +85,12 @@ struct SharedState {
     mcp_manager: Arc<baoclaw_core::mcp::ConnectionManager>,
     /// Internal fleet event bus for cross-workspace real-time pub/sub.
     fleet_event_bus: Arc<baoclaw_core::engine::catalog::FleetEventBus>,
+}
+
+impl SharedState {
+    pub fn config(&self) -> BaoclawConfig {
+        self.baoclaw_config.read().unwrap().clone()
+    }
 }
 
 /// Socket directory for all BaoClaw daemon instances
@@ -285,6 +291,7 @@ fn build_shared_engine(
         )
     };
 
+    let cfg = shared.config();
     QueryEngine::new(QueryEngineConfig {
         cwd,
         tools,
@@ -294,8 +301,8 @@ fn build_shared_engine(
         model,
         thinking_config: shared.cli_thinking_config.clone(),
         tool_health: Some(std::sync::Arc::clone(&shared.tool_health)),
-        max_turns: shared.baoclaw_config.max_turns,
-        max_budget_usd: shared.baoclaw_config.max_budget_usd,
+        max_turns: cfg.max_turns,
+        max_budget_usd: cfg.max_budget_usd,
         verbose: false,
         custom_system_prompt: None,
         append_system_prompt: startup::resolve_append_prompt(
@@ -303,12 +310,12 @@ fn build_shared_engine(
             &session_id,
         ),
         session_id: Some(session_id.clone()),
-        fallback_models: shared.baoclaw_config.fallback_models.clone(),
-        max_retries_per_model: shared.baoclaw_config.max_retries_per_model,
-        context_window: shared.baoclaw_config.context_window,
-        auto_compact_threshold_ratio: shared.baoclaw_config.auto_compact_threshold_ratio,
-        max_tokens: shared.baoclaw_config.max_tokens,
-        micro_compact: engine::query_engine::MicroCompactConfig::from(&shared.baoclaw_config),
+        fallback_models: cfg.fallback_models.clone(),
+        max_retries_per_model: cfg.max_retries_per_model,
+        context_window: cfg.context_window,
+        auto_compact_threshold_ratio: cfg.auto_compact_threshold_ratio,
+        max_tokens: cfg.max_tokens,
+        micro_compact: engine::query_engine::MicroCompactConfig::from(&cfg),
         max_tokens_budget: None,
         telemetry: shared.telemetry.clone(),
         evolution: Some(Arc::clone(&shared.evolution_engine)),
@@ -328,7 +335,7 @@ fn build_shared_engine(
             interactive: true,
         }),
         sessions_dir: None,
-        api_timeout_secs: shared.baoclaw_config.network.api_timeout_secs,
+        api_timeout_secs: cfg.network.api_timeout_secs,
     })
 }
 
@@ -507,7 +514,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
 
     let model = init_model
         .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
-        .unwrap_or_else(|| shared.baoclaw_config.model.clone());
+        .unwrap_or_else(|| shared.baoclaw_config.read().unwrap().model.clone());
     let work_cwd = init_cwd;
 
     // ── Shared mode: session key is derived from cwd, not client-provided ID ──
@@ -1455,7 +1462,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let shared_for_home = shared.clone();
         let home_cwd = startup::home_directory();
-        let home_model = shared.baoclaw_config.model.clone();
+        let home_model = shared.baoclaw_config.read().unwrap().model.clone();
         let (home_session, is_new, resumed) = shared
             .session_registry
             .get_or_create_with_restore("home", || {

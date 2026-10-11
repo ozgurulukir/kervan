@@ -64,6 +64,14 @@ Edit `~/.baoclaw/config.json` using the `model_profiles` table (primary/fallback
 
 API key precedence: `model_profiles.*.api_key` > environment variables (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`).
 
+### Live Configuration Hot-Reload & Mutation
+
+Configuration can be dynamically reloaded or modified at runtime without restarting the daemon:
+
+- `/config` — View current running configuration (credentials automatically masked).
+- `/config reload` — Re-read `~/.baoclaw/config.json` from disk, syncing models, concurrency limits, and operational knobs without gateway disconnects.
+- `/config set <key> <value> [--confirm]` — Atomically mutate a configuration key on disk and in memory (e.g. `/config set max_parallel_tools 12`). Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `--confirm`.
+
 ---
 
 ## 3. Running the Daemon
@@ -209,7 +217,7 @@ baoclaw-whatsapp         # long-running process
 /cost        Show cost estimate
 /memory      Memory system info (/memory list to view entries)
 /model       Current model configuration (API keys masked automatically)
-/config      Full configuration JSON (API keys masked automatically)
+/config      View or mutate configuration: /config [reload | set <key> <value> [--confirm]]
 /session     Current session info
 /health      Tool health overview (/health all for every tracked tool)
 /rate       Rate the last interaction (good|bad|neutral) for preference data

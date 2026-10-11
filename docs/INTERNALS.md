@@ -881,6 +881,26 @@ To enforce physical **Cartridge Session Isolation** and eliminate concurrency ha
    - Successfully merged worktrees and ephemeral branches are immediately pruned (`git worktree remove --force` and `git branch -D`).
    - On daemon startup, `WorktreeManager::cleanup_orphans(cwd)` scans `.baoclaw/worktrees/` and removes any stale worktrees or dangling `baoclaw/worktree/*` branch references left behind by crashed processes or unclean system reboots.
 
+---
+
+### 10. 🔄 Dynamic Configuration Hot-Reload & Runtime Mutation Engine
+
+BaoClaw allows updating models, operational knobs, tool caps, and permissions without restarting the daemon process or disconnecting gateways (`telegram`, `feishu`, `whatsapp`, `web`):
+
+1. **Thread-Safe Live Atomics (`config.rs`)**:
+   - `TOOL_OUTPUT_THRESHOLD`, `BASH_MAX_TIMEOUT_MS`, and `MAX_PARALLEL_TOOLS` are backed by process-global `AtomicUsize` and `AtomicU64` atomics.
+   - Mutated values update atomically and are immediately observed across in-flight and future tool calls via `set_tool_output_threshold()`, `set_bash_max_timeout_ms()`, and `set_max_parallel_tools()`.
+
+2. **Non-Blocking Reader-Writer Lock (`SharedState.baoclaw_config`)**:
+   - `SharedState.baoclaw_config` is wrapped in `Arc<std::sync::RwLock<BaoclawConfig>>`.
+   - Access is mediated through `shared.config()`, which acquires a short-lived read lock, clones the configuration struct, and immediately drops the lock. No lock guard is ever held across async `.await` points or file I/O operations, strictly enforcing BaoClaw's concurrency invariants.
+   - Dynamic reload syncs the shared `PermissionManager` in-place (`pm.set_context(perms)`) and updates `MemoryStore` decay parameters without replacing the shared `Arc` pointers held by active team engines or sub-agents.
+
+3. **JSON-RPC IPC Mutation & Hot-Reload (`config.reload` / `config.set`)**:
+   - `config.reload`: Re-reads `~/.baoclaw/config.json` (or path via `BAOCLAW_CONFIG_PATH`), validates JSON syntax, updates atomics and in-memory caches, and broadcasts a `config/reloaded` notification. Non-reloadable fields (e.g. `wake.webhook_bind`, `openai_base_url`) are ignored and reported in `non_reloadable_ignored`.
+   - `config.set`: Atomically modifies a configuration key via dotted-path notation (`apply_json_path`), persists to disk via atomic temp file swap (`.json.tmp` rename with `0600` permissions), and updates in-memory atomics.
+   - **Security Guarantees**: Secret keys (`api_key`, `token`, `secret`, `password`) are strictly forbidden from modification over IPC (`ConfigMutationError::SecretNotAllowed`). Privileged configuration keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) fail closed unless an explicit `confirm: true` (or `--confirm`) flag is passed. All response envelopes mask secret values.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

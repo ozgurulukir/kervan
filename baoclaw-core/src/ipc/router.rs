@@ -363,6 +363,15 @@ pub enum ClientMethod {
     ConfigModel,
     #[serde(rename = "config.show")]
     ConfigShow,
+    #[serde(rename = "config.reload")]
+    ConfigReload,
+    #[serde(rename = "config.set")]
+    ConfigSet {
+        key: String,
+        value: Value,
+        #[serde(default)]
+        confirm: bool,
+    },
 
     // ── Catalog RPC ──
     #[serde(rename = "catalogList")]

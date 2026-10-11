@@ -258,8 +258,14 @@ pub(super) async fn scm_session_tokens(
     let engine = session.engine_read().await;
     let messages = engine.get_messages();
     let usage = engine.get_usage();
-    let context_window = shared.baoclaw_config.context_window;
-    let threshold_ratio = shared.baoclaw_config.auto_compact_threshold_ratio;
+    let (context_window, threshold_ratio, model) = {
+        let cfg = shared.baoclaw_config.read().unwrap();
+        (
+            cfg.context_window,
+            cfg.auto_compact_threshold_ratio,
+            cfg.model.clone(),
+        )
+    };
     let compact_threshold = (context_window as f64 * threshold_ratio) as u64;
 
     // Current estimated input tokens from TokenCounter
@@ -284,7 +290,7 @@ pub(super) async fn scm_session_tokens(
         "cache_creation_tokens": usage.cache_creation_input_tokens.unwrap_or(0),
         "cache_read_tokens": usage.cache_read_input_tokens.unwrap_or(0),
         "message_count": messages.len(),
-        "model": shared.baoclaw_config.model,
+        "model": model,
     });
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, result).await;
@@ -298,13 +304,13 @@ pub(super) async fn scm_session_cost(
 ) {
     let engine = session.engine_read().await;
     let usage = engine.get_usage();
-    let model = &shared.baoclaw_config.model;
+    let model = shared.baoclaw_config.read().unwrap().model.clone();
 
     let cost_tracker = engine::cost_tracker::CostTracker::new();
-    let session_cost = cost_tracker.calculate_cost(usage, model);
+    let session_cost = cost_tracker.calculate_cost(usage, &model);
 
     // Per-million unit prices in USD (single pricing-map access).
-    let (input_price, output_price) = cost_tracker.per_million_prices(model);
+    let (input_price, output_price) = cost_tracker.per_million_prices(&model);
 
     let result = serde_json::json!({
         "session_cost_usd": session_cost,
@@ -334,13 +340,14 @@ pub(super) async fn scm_session_info(
     let client_count = session.client_count().await;
     let created_at = session.created_at().to_string();
     let last_active = session.last_active().await;
+    let model = shared.baoclaw_config.read().unwrap().model.clone();
 
     let result = serde_json::json!({
         "session_id": session_id,
         "cwd": work_cwd.to_string_lossy(),
         "message_count": msg_count,
         "client_count": client_count,
-        "model": shared.baoclaw_config.model,
+        "model": model,
         "created_at": created_at,
         "last_active": last_active,
     });

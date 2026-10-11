@@ -8,6 +8,7 @@ import {
   FG_GREEN,
   FG_ORANGE,
   FG_RED,
+  FG_YELLOW,
   RESET,
 } from "../../colors.js";
 import { formatToolHealth, type ToolHealthData } from "../../toolHealth.js";
@@ -134,8 +135,79 @@ export const healthCommand: CliCommand = {
 export const configCommand: CliCommand = {
   name: "/config",
   section: "Session & Info",
-  description: "Show full config JSON (keys masked)",
-  execute: async (_args: string, ctx: CliContext): Promise<void> => {
+  description:
+    "View or mutate configuration: /config [reload | set <key> <value> [--confirm]]",
+  execute: async (args: string, ctx: CliContext): Promise<void> => {
+    const trimmed = args.trim();
+    if (trimmed === "reload") {
+      try {
+        const res = await ctx.client.request<any>("config.reload", {});
+        console.log(
+          `\n${FG_GREEN}✓ Configuration reloaded successfully${RESET}`,
+        );
+        if (
+          Array.isArray(res.non_reloadable_ignored) &&
+          res.non_reloadable_ignored.length > 0
+        ) {
+          for (const item of res.non_reloadable_ignored) {
+            console.log(
+              `  ${FG_ORANGE}⚠ Ignored (requires daemon restart):${RESET} ${DIM}${item}${RESET}`,
+            );
+          }
+        }
+        console.log();
+      } catch (err: any) {
+        console.error(
+          `\n${FG_RED}Failed to reload config: ${err.message || err}${RESET}\n`,
+        );
+      }
+      ctx.rl.prompt();
+      return;
+    }
+
+    if (trimmed.startsWith("set")) {
+      const rest = trimmed.slice(3).trim();
+      const tokens = rest.split(/\s+/);
+      const confirmIndex = tokens.findIndex(
+        (t) => t === "--confirm" || t === "-y",
+      );
+      const confirm = confirmIndex !== -1;
+      if (confirm) {
+        tokens.splice(confirmIndex, 1);
+      }
+      if (tokens.length < 2) {
+        console.log(
+          `\n${FG_YELLOW}Usage: /config set <key> <value> [--confirm]${RESET}\n`,
+        );
+        ctx.rl.prompt();
+        return;
+      }
+      const key = tokens[0];
+      const rawVal = tokens.slice(1).join(" ");
+      let parsedVal: unknown;
+      try {
+        parsedVal = JSON.parse(rawVal);
+      } catch {
+        parsedVal = rawVal;
+      }
+      try {
+        const res = await ctx.client.request<any>("config.set", {
+          key,
+          value: parsedVal,
+          confirm,
+        });
+        console.log(
+          `\n${FG_GREEN}✓ Configuration updated:${RESET} ${key} = ${JSON.stringify(res.value)}\n`,
+        );
+      } catch (err: any) {
+        console.error(
+          `\n${FG_RED}Failed to set config: ${err.message || err}${RESET}\n`,
+        );
+      }
+      ctx.rl.prompt();
+      return;
+    }
+
     try {
       const result = await ctx.client.request<any>("config.show", {});
       const maskKeys = (obj: any): any => {

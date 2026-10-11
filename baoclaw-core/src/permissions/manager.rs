@@ -379,6 +379,12 @@ impl PermissionManager {
         let mut ctx = self.write_context();
         ctx.mode = mode;
     }
+
+    /// Replace the active tool permission context in-place.
+    pub fn set_context(&self, context: ToolPermissionContext) {
+        let mut ctx = self.write_context();
+        *ctx = context;
+    }
 }
 
 impl Default for ToolPermissionContext {
