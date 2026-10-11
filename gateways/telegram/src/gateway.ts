@@ -44,6 +44,7 @@ import { connectToDaemon } from "./daemon.js";
 import { ChatQueue } from "./chatQueue.js";
 import { markdownToTelegramHtml, extractBase64Images } from "./media.js";
 import { createCommandHandlers } from "./handlers.js";
+import { pathToFileURL } from "url";
 
 const logger = createLogger("telegram");
 
@@ -63,6 +64,106 @@ const MAX_TG_MSG = 4096;
 const PREVIEW_CHARS = 200;
 /** Characters of tool output kept in error notifications. */
 const TOOL_OUTPUT_PREVIEW_CHARS = 500;
+
+// ═══════════════════════════════════════════════════════════════
+// Thinking-preview policy (💬 Thought previews)
+// ═══════════════════════════════════════════════════════════════
+
+/** How 💭 Thought previews are emitted across thinking→assistant transitions. */
+export type ThinkingPreviewMode = "off" | "capped" | "all";
+
+/**
+ * Map the BAOCLAW_TG_THINKING env value onto a preview policy:
+ * "off" → never send; "all" → old behavior (every transition);
+ * anything else (unset, "first", garbage) → capped at one per turn.
+ */
+export function resolveThinkingPreviewMode(
+  raw: string | undefined,
+): ThinkingPreviewMode {
+  if (raw === "off") return "off";
+  if (raw === "all") return "all";
+  return "capped";
+}
+
+/** Read once at gateway startup — per-process policy, not per-turn. */
+const THINKING_PREVIEW_MODE = resolveThinkingPreviewMode(
+  process.env.BAOCLAW_TG_THINKING,
+);
+
+/**
+ * Owns the 💭 Thought flush policy for thinking→assistant transitions.
+ *
+ * Encapsulates everything the `assistant_chunk` flush path needs so the
+ * decision logic is unit-testable without a live Telegram connection:
+ * the per-turn cap (one preview per telegram turn), the resolver guard
+ * (defense in depth against foreign events accepted by the legacy-daemon
+ * fallback), and the BAOCLAW_TG_THINKING knob. The accumulator is always
+ * dropped on flush, even when nothing is sent.
+ */
+export function createThinkingPreviewFlusher(deps: {
+  mode: ThinkingPreviewMode;
+  sendMessage: (
+    chatId: number,
+    text: string,
+    options?: Record<string, unknown>,
+  ) => Promise<unknown>;
+  /** True while a turn is pending for the chat (resultResolvers). */
+  hasPendingResolver: (chatId: number) => boolean;
+  /** Drops the chat's thinking accumulator. */
+  clearAccumulator: (chatId: number) => void;
+}) {
+  // Per-chat budget: at most one 💭 preview per telegram turn (capped mode).
+  const sentThisTurn = new Set<number>();
+  return {
+    /** Turn start: hand the chat a fresh one-preview budget. */
+    beginTurn(chatId: number): void {
+      sentThisTurn.delete(chatId);
+    },
+    /** Turn end / cleanup: drop the budget so the next turn starts fresh. */
+    endTurn(chatId: number): void {
+      sentThisTurn.delete(chatId);
+    },
+    /** Test/observability hook: has this chat spent its preview budget? */
+    isSent(chatId: number): boolean {
+      return sentThisTurn.has(chatId);
+    },
+    /**
+     * Flush accumulated thinking text (or discard it) per policy.
+     * Always clears the accumulator, even when no preview is sent.
+     */
+    async flush(chatId: number, acc: string | undefined): Promise<void> {
+      if (!acc || acc.length === 0) return;
+      // Resolver guard first: with the ownership gate active this is always
+      // true for reached events, but the legacy-daemon fallback (no
+      // client_id) still accepts foreign events — those must be discarded
+      // silently, without spending the budget or leaking reasoning text.
+      if (!deps.hasPendingResolver(chatId)) {
+        deps.clearAccumulator(chatId);
+        return;
+      }
+      if (deps.mode === "off") {
+        deps.clearAccumulator(chatId);
+        return;
+      }
+      if (deps.mode === "capped" && sentThisTurn.has(chatId)) {
+        deps.clearAccumulator(chatId);
+        return;
+      }
+      const thinkLen = Math.round(acc.length / 4);
+      const preview =
+        acc.length > PREVIEW_CHARS ? acc.slice(0, PREVIEW_CHARS) + "…" : acc;
+      try {
+        await deps.sendMessage(
+          chatId,
+          `💭 <i>Thought (${thinkLen}tok)</i>\n<blockquote>${preview.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</blockquote>`,
+          { parse_mode: "HTML" },
+        );
+      } catch {}
+      if (deps.mode === "capped") sentThisTurn.add(chatId);
+      deps.clearAccumulator(chatId);
+    },
+  };
+}
 
 // ═══════════════════════════════════════════════════════════════
 // Main gateway — bot construction, event wiring, shutdown
@@ -103,6 +204,14 @@ async function main() {
     daemonConnector = conn.connector;
     sessionState = conn.sessionState;
     ownClientId = conn.clientId;
+    // Observability: knowing whether stream/event filtering is actually
+    // enforced saves an entire diagnosis session when duplicate/foreign
+    // messages show up in the chat.
+    logger.info(
+      ownClientId !== null
+        ? `Ownership gate ACTIVE (client_id=${ownClientId})`
+        : "Ownership gate INACTIVE (legacy daemon, no client_id)",
+    );
     // Abort must not wait behind an in-flight turn on the serial main
     // connection — deliver it via the dedicated control channel.
     control = await attachControlChannel({
@@ -210,6 +319,16 @@ async function main() {
   const accumulators = new Map<number, string>();
   const thinkingAccumulators = new Map<number, string>();
   const resultResolvers = new Map<number, () => void>();
+  // 💭 Thought preview policy: cap/knob decisions live in one place so the
+  // flush path stays thin (see createThinkingPreviewFlusher above).
+  const thinkingPreviews = createThinkingPreviewFlusher({
+    mode: THINKING_PREVIEW_MODE,
+    sendMessage,
+    hasPendingResolver: (chatId) => resultResolvers.has(chatId),
+    clearAccumulator: (chatId) => {
+      thinkingAccumulators.delete(chatId);
+    },
+  });
   // Per-chat pending attachments (for document/image uploads)
   const pendingAttachments = new Map<number, Record<string, unknown>[]>();
   let activeChatId: number | null = null;
@@ -275,23 +394,9 @@ async function main() {
     switch (event.type) {
       case "assistant_chunk": {
         const content = (event as { content: string }).content || "";
-        // If we were accumulating thinking, send it first
-        const thinkingAcc = thinkingAccumulators.get(chatId);
-        if (thinkingAcc && thinkingAcc.length > 0) {
-          const thinkLen = Math.round(thinkingAcc.length / 4);
-          const preview =
-            thinkingAcc.length > PREVIEW_CHARS
-              ? thinkingAcc.slice(0, PREVIEW_CHARS) + "…"
-              : thinkingAcc;
-          try {
-            await sendMessage(
-              chatId,
-              `💭 <i>Thought (${thinkLen}tok)</i>\n<blockquote>${preview.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</blockquote>`,
-              { parse_mode: "HTML" },
-            );
-          } catch {}
-          thinkingAccumulators.delete(chatId);
-        }
+        // Flush accumulated thinking per policy (cap/knob/resolver guard
+        // live in the flusher) before the reply text starts arriving.
+        await thinkingPreviews.flush(chatId, thinkingAccumulators.get(chatId));
         const current = accumulators.get(chatId) ?? "";
         accumulators.set(chatId, current + content);
         break;
@@ -564,6 +669,7 @@ async function main() {
         } catch {}
         // Signal completion
         resultResolvers.delete(chatId);
+        thinkingPreviews.endTurn(chatId);
         resolver();
         break;
       }
@@ -576,6 +682,7 @@ async function main() {
         if (!resolver) {
           accumulators.delete(chatId);
           thinkingAccumulators.delete(chatId);
+          thinkingPreviews.endTurn(chatId);
           break;
         }
         const accumulated = accumulators.get(chatId) ?? "";
@@ -625,6 +732,7 @@ async function main() {
         }
         accumulators.delete(chatId);
         thinkingAccumulators.delete(chatId);
+        thinkingPreviews.endTurn(chatId);
         // Signal completion
         resultResolvers.delete(chatId);
         resolver();
@@ -698,6 +806,7 @@ async function main() {
     const previousChatId = activeChatId;
     activeChatId = chatId;
     accumulators.set(chatId, "");
+    thinkingPreviews.beginTurn(chatId);
 
     // Create a promise that resolves when result/error event arrives
     const resultPromise = new Promise<void>((resolve) => {
@@ -742,6 +851,7 @@ async function main() {
       accumulators.delete(chatId);
       thinkingAccumulators.delete(chatId);
       resultResolvers.delete(chatId);
+      thinkingPreviews.endTurn(chatId);
     }
 
     // Restore, don't null: an outer turn may still be streaming its events.
@@ -1002,7 +1112,15 @@ async function main() {
   await run(bot);
 }
 
-main().catch((err) => {
-  logger.error(`Gateway failed: ${err.message}`);
-  process.exit(1);
-});
+// Only auto-start when executed directly (npm start / tsx src/gateway.ts).
+// When imported as a module — e.g. by the unit tests — main() must not run.
+const invokedDirectly =
+  !!process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href &&
+  !process.env.NODE_TEST_CONTEXT;
+if (invokedDirectly) {
+  main().catch((err) => {
+    logger.error(`Gateway failed: ${err.message}`);
+    process.exit(1);
+  });
+}
