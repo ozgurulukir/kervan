@@ -21,6 +21,9 @@ import type {
   CatalogWhyParams,
   CatalogWhyResult,
   CompactResult,
+  ConfigReloadResult,
+  ConfigSetParams,
+  ConfigSetResult,
   CronAddParams,
   CronParams,
   DocUploadParams,
@@ -263,6 +266,8 @@ export interface IpcMethodMap {
     result: { model: string; [key: string]: unknown };
   };
   "config.show": { params: void; result: Record<string, unknown> };
+  "config.reload": { params: void; result: ConfigReloadResult };
+  "config.set": { params: ConfigSetParams; result: ConfigSetResult };
 
   // ── Central Catalog & Freshness ──
   catalogList: { params: CatalogListParams; result: CatalogEntry[] };

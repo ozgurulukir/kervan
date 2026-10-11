@@ -37,7 +37,7 @@ pub(super) async fn scm_config_model(shared: &SharedState, writer: WriterRef<'_>
     };
 
     // Check if using model_profiles format
-    let cfg = &shared.baoclaw_config;
+    let cfg = shared.config();
     let primary_model = if let Some(ref pname) = cfg.primary_profile {
         cfg.model_profiles
             .get(pname)
@@ -138,14 +138,146 @@ pub(super) async fn scm_config_model(shared: &SharedState, writer: WriterRef<'_>
 
 pub(super) async fn scm_config_show(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     // Serialize config with secret values masked
-    let mut config_json =
-        serde_json::to_value(&shared.baoclaw_config).unwrap_or(serde_json::json!({}));
+    let mut config_json = {
+        let cfg = shared.baoclaw_config.read().unwrap();
+        serde_json::to_value(&*cfg).unwrap_or(serde_json::json!({}))
+    };
     mask_secret_values(&mut config_json);
 
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
         .send_response(id, serde_json::json!({"config": config_json}))
         .await;
+}
+
+pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+    let config_path = baoclaw_core::config::config_path();
+    let (reload_result, updated_cfg) = {
+        let mut cfg_guard = shared.baoclaw_config.write().unwrap();
+        let res = baoclaw_core::config::reload_config_from_path(&mut cfg_guard, &config_path);
+        let cfg = if res.is_ok() {
+            Some(cfg_guard.clone())
+        } else {
+            None
+        };
+        (res, cfg)
+    };
+
+    match reload_result {
+        Ok(outcome) => {
+            let current_cfg = updated_cfg.expect("updated_cfg must be present on Ok");
+            shared
+                .memory_store
+                .set_decay_config(current_cfg.memory.clone());
+
+            if let Some(ref perms) = current_cfg.permissions {
+                let pm = shared.permission_manager.write().await;
+                pm.set_context(perms.clone());
+            }
+
+            let mut config_json =
+                serde_json::to_value(&current_cfg).unwrap_or(serde_json::json!({}));
+            mask_secret_values(&mut config_json);
+
+            let mut conn_guard = writer.lock().await;
+            let mut resp = serde_json::json!({
+                "success": true,
+                "config": config_json,
+            });
+            if !outcome.non_reloadable_ignored.is_empty() {
+                resp["non_reloadable_ignored"] =
+                    serde_json::to_value(&outcome.non_reloadable_ignored).unwrap();
+            }
+            let _ = conn_guard.send_response(id, resp).await;
+            let _ = conn_guard
+                .send_notification(
+                    "config/reloaded",
+                    serde_json::json!({
+                        "reloaded_at": chrono::Utc::now().to_rfc3339(),
+                    }),
+                )
+                .await;
+        }
+        Err(e) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32602, e.to_string()).await;
+        }
+    }
+}
+
+pub(super) async fn scm_config_set(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    key: String,
+    value: serde_json::Value,
+    confirm: bool,
+) {
+    let (mutation_result, updated_cfg) = {
+        let mut cfg_guard = shared.baoclaw_config.write().unwrap();
+        let mut cloned = cfg_guard.clone();
+        match baoclaw_core::config::apply_config_mutation(&mut cloned, &key, value.clone(), confirm)
+        {
+            Ok(ret_val) => {
+                if let Err(e) = cloned.save() {
+                    (
+                        Err(baoclaw_core::config::ConfigMutationError::IoError(
+                            e.to_string(),
+                        )),
+                        None,
+                    )
+                } else {
+                    *cfg_guard = cloned.clone();
+                    (Ok(ret_val), Some(cloned))
+                }
+            }
+            Err(e) => (Err(e), None),
+        }
+    };
+
+    match mutation_result {
+        Ok(ret_val) => {
+            if let Some(new_cfg) = updated_cfg {
+                shared.memory_store.set_decay_config(new_cfg.memory.clone());
+                if let Some(ref perms) = new_cfg.permissions {
+                    let pm = shared.permission_manager.write().await;
+                    pm.set_context(perms.clone());
+                }
+            }
+            let mut val_for_resp = ret_val;
+            mask_secret_values(&mut val_for_resp);
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "success": true,
+                        "key": key,
+                        "value": val_for_resp,
+                    }),
+                )
+                .await;
+            let _ = conn_guard
+                .send_notification(
+                    "config/reloaded",
+                    serde_json::json!({
+                        "key": key,
+                    }),
+                )
+                .await;
+        }
+        Err(e) => {
+            let mut conn_guard = writer.lock().await;
+            let code = match e {
+                baoclaw_core::config::ConfigMutationError::SecretNotAllowed => -32602,
+                baoclaw_core::config::ConfigMutationError::UnknownKey(_) => -32602,
+                baoclaw_core::config::ConfigMutationError::ConfirmationRequired(_) => -32602,
+                baoclaw_core::config::ConfigMutationError::InvalidValue { .. } => -32602,
+                baoclaw_core::config::ConfigMutationError::IoError(_) => -32000,
+            };
+            let _ = conn_guard.send_error(Some(id), code, e.to_string()).await;
+        }
+    }
 }
 
 pub(super) async fn scm_evolution_rate_trajectory(

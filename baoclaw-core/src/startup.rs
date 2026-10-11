@@ -921,7 +921,7 @@ pub(super) async fn assemble_shared_state(
         tool_health,
         task_manager,
         state_manager,
-        baoclaw_config,
+        baoclaw_config: Arc::new(std::sync::RwLock::new(baoclaw_config)),
         cli_thinking_config,
         _cli_resume_session_id: cli_resume_session_id,
         should_exit: Arc::clone(&should_exit),
@@ -1082,7 +1082,7 @@ pub(super) async fn start_cron_scheduler(shared: &SharedState) {
         let run_fn = build_headless_runner(
             Arc::clone(&shared.tool_registry),
             Arc::clone(&shared.api_client),
-            shared.baoclaw_config.model.clone(),
+            shared.baoclaw_config.read().unwrap().model.clone(),
             shared.cli_thinking_config.clone(),
             shared.headless_kit.clone(),
             "cron",
@@ -1103,7 +1103,16 @@ pub(super) async fn start_cron_scheduler(shared: &SharedState) {
 /// listener. Task and team completion paths publish their own events; all
 /// wakes run through the guardrails and broadcast results to clients.
 pub(super) fn start_wake_system(shared: &SharedState) {
-    if !shared.baoclaw_config.wake.enabled {
+    let (wake_enabled, model, max_turns, max_cost_usd) = {
+        let cfg = shared.baoclaw_config.read().unwrap();
+        (
+            cfg.wake.enabled,
+            cfg.model.clone(),
+            cfg.wake.max_turns.max(1),
+            cfg.wake.max_cost_usd.max(0.0),
+        )
+    };
+    if !wake_enabled {
         eprintln!("Wake: disabled by config (wake.enabled = false)");
         return;
     }
@@ -1112,14 +1121,14 @@ pub(super) fn start_wake_system(shared: &SharedState) {
     let run_fn = build_headless_runner(
         Arc::clone(&shared.tool_registry),
         Arc::clone(&shared.api_client),
-        shared.baoclaw_config.model.clone(),
+        model,
         shared.cli_thinking_config.clone(),
         shared.headless_kit.clone(),
         "wake",
         // A zero turn budget or negative cost ceiling would silently disable
         // every wake session; clamp to usable floors like the manager knobs.
-        shared.baoclaw_config.wake.max_turns.max(1),
-        shared.baoclaw_config.wake.max_cost_usd.max(0.0),
+        max_turns,
+        max_cost_usd,
     );
     wake.set_runner(run_fn);
 
@@ -1212,7 +1221,14 @@ pub(super) fn start_wake_system(shared: &SharedState) {
 
     // Optional webhook listener (opt-in via wake.webhook_bind; the bearer
     // token is read from the environment only, never from config files).
-    if let Some(bind) = shared.baoclaw_config.wake.webhook_bind.clone() {
+    if let Some(bind) = shared
+        .baoclaw_config
+        .read()
+        .unwrap()
+        .wake
+        .webhook_bind
+        .clone()
+    {
         match bind.parse::<std::net::SocketAddr>() {
             Ok(addr) => {
                 let token = std::env::var(engine::wake_webhook::WEBHOOK_TOKEN_ENV).ok();

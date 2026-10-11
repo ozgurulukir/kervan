@@ -217,6 +217,29 @@ Injected into the system prompt for every conversation in this project. Write an
 This is a Python web app using FastAPI + SQLAlchemy.
 ```
 
+### Dynamic Configuration Hot-Reload & Runtime Mutation
+
+BaoClaw allows updating models, operational knobs, tool caps, and permissions without restarting the daemon or disconnecting gateways.
+
+#### Interactive Commands (CLI / TUI)
+
+- `/config` (or `/config show`): Print full configuration with secret credentials (`api_key`, `token`, `password`) masked.
+- `/config reload`: Hot-reload `~/.baoclaw/config.json` from disk. Applies changes to all models, timeouts, concurrency limits, and in-memory caches immediately.
+- `/config set <key> <value> [--confirm]`: Atomically modify a configuration key and write it to `~/.baoclaw/config.json`. Dotted paths (`catalog.debounce_ms`, `network.api_timeout_secs`) are supported.
+
+#### JSON-RPC Methods
+
+- `config.reload`: Re-reads configuration from disk, validates JSON syntax, syncs live atomics, and broadcasts a `config/reloaded` notification.
+- `config.set`: Mutates a key/value pair. Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `"confirm": true`. Secret keys are forbidden via IPC.
+
+#### Operational Knobs & Live Atomics
+
+The following caps update immediately at runtime across all in-flight and future turns:
+
+- `max_parallel_tools` (`config::max_parallel_tools()`)
+- `bash_max_timeout_ms` (`config::bash_max_timeout_ms()`)
+- `tool_output_threshold_chars` (`config::tool_output_threshold()`)
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

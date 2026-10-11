@@ -1,0 +1,311 @@
+//! Hermetic integration tests for Dynamic Config Hot-Reload & IPC Mutation (Plan 20C).
+
+use baoclaw_core::config::{
+    apply_config_mutation, bash_max_timeout_ms, max_parallel_tools, reload_config_from_path,
+    set_max_parallel_tools, tool_output_threshold, BaoclawConfig, ConfigMutationError,
+    ConfigReloadError,
+};
+use baoclaw_core::ipc::protocol::{JsonRpcRequest, RequestId};
+use baoclaw_core::ipc::router::{parse_client_method, ClientMethod};
+use serde_json::json;
+use tempfile::TempDir;
+
+fn make_request(method: &str, params: serde_json::Value) -> JsonRpcRequest {
+    JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        method: method.to_string(),
+        params,
+        id: RequestId::Number(1),
+    }
+}
+
+#[test]
+fn test_router_parses_config_reload_and_set() {
+    // 1. config.reload with empty object
+    let req = make_request("config.reload", json!({}));
+    let parsed = parse_client_method(&req).expect("parses config.reload with {}");
+    assert_eq!(parsed, ClientMethod::ConfigReload);
+
+    // 2. config.reload with null params
+    let req_null = make_request("config.reload", serde_json::Value::Null);
+    let parsed_null = parse_client_method(&req_null).expect("parses config.reload with null");
+    assert_eq!(parsed_null, ClientMethod::ConfigReload);
+
+    // 3. config.set without confirm (defaults to false)
+    let req_set = make_request(
+        "config.set",
+        json!({
+            "key": "max_parallel_tools",
+            "value": 16
+        }),
+    );
+    let parsed_set = parse_client_method(&req_set).expect("parses config.set");
+    assert_eq!(
+        parsed_set,
+        ClientMethod::ConfigSet {
+            key: "max_parallel_tools".to_string(),
+            value: json!(16),
+            confirm: false,
+        }
+    );
+
+    // 4. config.set with confirm: true
+    let req_set_confirm = make_request(
+        "config.set",
+        json!({
+            "key": "network.api_timeout_secs",
+            "value": 60,
+            "confirm": true
+        }),
+    );
+    let parsed_set_confirm =
+        parse_client_method(&req_set_confirm).expect("parses config.set with confirm");
+    assert_eq!(
+        parsed_set_confirm,
+        ClientMethod::ConfigSet {
+            key: "network.api_timeout_secs".to_string(),
+            value: json!(60),
+            confirm: true,
+        }
+    );
+}
+
+#[test]
+fn test_config_set_updates_in_memory_atomics_and_disk() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+
+    let mut cfg = BaoclawConfig::default();
+    cfg.save_to(&config_path).unwrap();
+
+    // 1. Mutate max_parallel_tools
+    let res = apply_config_mutation(&mut cfg, "max_parallel_tools", json!(14), false);
+    assert!(res.is_ok());
+    assert_eq!(cfg.max_parallel_tools, 14);
+    assert_eq!(max_parallel_tools(), 14);
+
+    // Persist to disk and verify atomic read
+    cfg.save_to(&config_path).unwrap();
+    let disk_content = std::fs::read_to_string(&config_path).unwrap();
+    let on_disk: serde_json::Value = serde_json::from_str(&disk_content).unwrap();
+    assert_eq!(on_disk["max_parallel_tools"], 14);
+
+    // 2. Mutate bash_max_timeout_ms
+    let res = apply_config_mutation(&mut cfg, "bash_max_timeout_ms", json!(720_000), false);
+    assert!(res.is_ok());
+    assert_eq!(cfg.bash_max_timeout_ms, 720_000);
+    assert_eq!(bash_max_timeout_ms(), 720_000);
+
+    // 3. Mutate tool_output_threshold_chars
+    let res = apply_config_mutation(
+        &mut cfg,
+        "tool_output_threshold_chars",
+        json!(300_000),
+        false,
+    );
+    assert!(res.is_ok());
+    assert_eq!(cfg.tool_output_threshold_chars, 300_000);
+    assert_eq!(tool_output_threshold(), 300_000);
+}
+
+#[test]
+fn test_config_set_dotted_paths_and_coercion() {
+    let mut cfg = BaoclawConfig::default();
+
+    // Dotted path under catalog
+    let res = apply_config_mutation(&mut cfg, "catalog.debounce_ms", json!(250), false);
+    assert!(res.is_ok());
+    assert_eq!(cfg.catalog.debounce_ms, 250);
+
+    // Dotted path under teams
+    let res = apply_config_mutation(&mut cfg, "teams.max_team_duration_secs", json!(3600), false);
+    assert!(res.is_ok());
+    assert_eq!(cfg.teams.max_team_duration_secs, Some(3600));
+
+    // String coercion for numeric field
+    let res = apply_config_mutation(&mut cfg, "catalog.max_lag", json!("128"), false);
+    assert!(res.is_ok());
+    assert_eq!(cfg.catalog.max_lag, 128);
+
+    // Boolean coercion
+    let res = apply_config_mutation(&mut cfg, "catalog.search.enabled", json!("true"), false);
+    assert!(res.is_ok());
+    assert!(cfg.catalog.search.enabled);
+}
+
+#[test]
+fn test_config_set_security_forbidden_secrets_and_privileged_confirmation() {
+    let mut cfg = BaoclawConfig::default();
+
+    // 1. Secrets are forbidden
+    let res = apply_config_mutation(&mut cfg, "api_key", json!("sk-secret"), true);
+    assert_eq!(res, Err(ConfigMutationError::SecretNotAllowed));
+
+    let res = apply_config_mutation(
+        &mut cfg,
+        "gateways.telegram.token",
+        json!("1234:secret"),
+        true,
+    );
+    assert_eq!(res, Err(ConfigMutationError::SecretNotAllowed));
+
+    let res = apply_config_mutation(
+        &mut cfg,
+        "search.brave_api_key",
+        json!("brave-secret"),
+        true,
+    );
+    assert_eq!(res, Err(ConfigMutationError::SecretNotAllowed));
+
+    // 2. Privileged keys require confirm: true
+    let res = apply_config_mutation(&mut cfg, "network.api_timeout_secs", json!(90), false);
+    assert_eq!(
+        res,
+        Err(ConfigMutationError::ConfirmationRequired(
+            "network.api_timeout_secs".to_string()
+        ))
+    );
+
+    let res = apply_config_mutation(&mut cfg, "network.api_timeout_secs", json!(90), true);
+    assert!(res.is_ok());
+    assert_eq!(cfg.network.api_timeout_secs, 90);
+
+    let res = apply_config_mutation(&mut cfg, "permissions.mode", json!("Plan"), false);
+    assert_eq!(
+        res,
+        Err(ConfigMutationError::ConfirmationRequired(
+            "permissions.mode".to_string()
+        ))
+    );
+
+    let res = apply_config_mutation(&mut cfg, "permissions.mode", json!("Plan"), true);
+    assert!(res.is_ok());
+    assert_eq!(
+        cfg.permissions.as_ref().unwrap().mode,
+        baoclaw_core::permissions::manager::PermissionMode::Plan
+    );
+}
+
+#[test]
+fn test_config_set_rejects_invalid_types_without_corrupting_state() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+
+    let mut cfg = BaoclawConfig {
+        max_parallel_tools: 8,
+        ..Default::default()
+    };
+    cfg.save_to(&config_path).unwrap();
+
+    // Trying to assign an incompatible object to a numeric field
+    let res = apply_config_mutation(
+        &mut cfg,
+        "max_parallel_tools",
+        json!({"bad": "object"}),
+        false,
+    );
+    assert!(matches!(res, Err(ConfigMutationError::InvalidValue { .. })));
+
+    // State remains uncorrupted
+    assert_eq!(cfg.max_parallel_tools, 8);
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    assert_eq!(on_disk["max_parallel_tools"], 8);
+}
+
+#[test]
+fn test_config_reload_reflects_manual_disk_edits() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+
+    let mut running = BaoclawConfig {
+        model: "initial-model".to_string(),
+        max_parallel_tools: 4,
+        ..Default::default()
+    };
+    set_max_parallel_tools(4);
+    running.save_to(&config_path).unwrap();
+
+    // Simulate an operator manually editing ~/.baoclaw/config.json with a text editor
+    let mut edited = running.clone();
+    edited.model = "claude-3-opus-20240229".to_string();
+    edited.max_parallel_tools = 12;
+    edited.bash_max_timeout_ms = 450_000;
+    edited.memory.decay_rate = 0.05;
+    edited.save_to(&config_path).unwrap();
+
+    let outcome = reload_config_from_path(&mut running, &config_path).unwrap();
+    assert!(outcome.non_reloadable_ignored.is_empty());
+
+    // In-memory struct and live atomics immediately reflect the new values
+    assert_eq!(running.model, "claude-3-opus-20240229");
+    assert_eq!(running.max_parallel_tools, 12);
+    assert_eq!(max_parallel_tools(), 12);
+    assert_eq!(running.bash_max_timeout_ms, 450_000);
+    assert_eq!(bash_max_timeout_ms(), 450_000);
+    assert_eq!(running.memory.decay_rate, 0.05);
+}
+
+#[test]
+fn test_config_reload_preserves_non_reloadable_state_and_reports_warning() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+
+    let mut running = BaoclawConfig {
+        openai_base_url: Some("https://api.openai.com/v1".to_string()),
+        wake: baoclaw_core::config::WakeConfig {
+            webhook_bind: Some("127.0.0.1:9090".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    running.save_to(&config_path).unwrap();
+
+    // Manual edit modifies both reloadable and non-reloadable fields
+    let mut edited = running.clone();
+    edited.model = "new-model".to_string();
+    edited.wake.webhook_bind = Some("127.0.0.1:9999".to_string());
+    edited.openai_base_url = Some("https://custom.endpoint.com/v1".to_string());
+    edited.save_to(&config_path).unwrap();
+
+    let outcome = reload_config_from_path(&mut running, &config_path).unwrap();
+
+    // Outcome reports non-reloadable fields ignored
+    assert_eq!(outcome.non_reloadable_ignored.len(), 2);
+    assert!(outcome.non_reloadable_ignored[0].contains("wake.webhook_bind"));
+    assert!(outcome.non_reloadable_ignored[1].contains("openai_base_url"));
+
+    // Reloadable field updated
+    assert_eq!(running.model, "new-model");
+
+    // Non-reloadable fields kept at active running daemon value
+    assert_eq!(running.wake.webhook_bind.as_deref(), Some("127.0.0.1:9090"));
+    assert_eq!(
+        running.openai_base_url.as_deref(),
+        Some("https://api.openai.com/v1")
+    );
+}
+
+#[test]
+fn test_config_reload_fails_on_corrupt_json_without_corrupting_live_state() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+
+    let mut running = BaoclawConfig {
+        model: "stable-model".to_string(),
+        max_parallel_tools: 8,
+        ..Default::default()
+    };
+    set_max_parallel_tools(8);
+    running.save_to(&config_path).unwrap();
+
+    // Operator introduces a syntax error in the config file
+    std::fs::write(&config_path, "{ \"model\": \"broken\", ").unwrap();
+
+    let err = reload_config_from_path(&mut running, &config_path);
+    assert!(matches!(err, Err(ConfigReloadError::InvalidJson(_))));
+
+    // Running state remains completely untouched
+    assert_eq!(running.model, "stable-model");
+    assert_eq!(running.max_parallel_tools, 8);
+}

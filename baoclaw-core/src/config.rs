@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Default model name.
 fn default_model() -> String {
@@ -814,57 +815,64 @@ pub fn default_tool_output_threshold_chars() -> usize {
     200_000
 }
 
-static TOOL_OUTPUT_THRESHOLD: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+static TOOL_OUTPUT_THRESHOLD: AtomicUsize = AtomicUsize::new(200_000);
+
+/// Set the process-wide tool-output threshold.
+pub fn set_tool_output_threshold(chars: usize) {
+    TOOL_OUTPUT_THRESHOLD.store(chars, Ordering::Relaxed);
+}
 
 /// Initialize the process-wide tool-output threshold from the loaded config.
-/// Called once at daemon startup; later calls are no-ops (first value wins).
+/// Deprecated in favor of `set_tool_output_threshold`, kept for backwards compatibility.
 pub fn init_tool_output_threshold(chars: usize) {
-    let _ = TOOL_OUTPUT_THRESHOLD.set(chars);
+    set_tool_output_threshold(chars);
 }
 
 /// The effective global cap on a single tool output, in characters. The
 /// executor applies the smaller of this and the tool's own per-tool limit,
-/// so a tighter tool limit always wins. Falls back to the default until
-/// startup initializes it (tests, early call paths).
+/// so a tighter tool limit always wins.
 pub fn tool_output_threshold() -> usize {
-    *TOOL_OUTPUT_THRESHOLD
-        .get()
-        .unwrap_or(&default_tool_output_threshold_chars())
+    TOOL_OUTPUT_THRESHOLD.load(Ordering::Relaxed)
 }
 
-static BASH_MAX_TIMEOUT_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+static BASH_MAX_TIMEOUT_MS: AtomicU64 = AtomicU64::new(600_000);
+
+/// Set the process-wide Bash timeout ceiling.
+pub fn set_bash_max_timeout_ms(ms: u64) {
+    BASH_MAX_TIMEOUT_MS.store(ms, Ordering::Relaxed);
+}
 
 /// Initialize the process-wide Bash timeout ceiling from the loaded config.
-/// Called once at daemon startup; later calls are no-ops (first value wins).
+/// Deprecated in favor of `set_bash_max_timeout_ms`, kept for backwards compatibility.
 pub fn init_bash_max_timeout_ms(ms: u64) {
-    let _ = BASH_MAX_TIMEOUT_MS.set(ms);
+    set_bash_max_timeout_ms(ms);
 }
 
 /// The effective hard ceiling for a single Bash invocation, in milliseconds.
 /// The Bash tool clamps the per-call `timeout` input to this value, so a
 /// longer test suite or build can be allowed via config without code changes.
 pub fn bash_max_timeout_ms() -> u64 {
-    *BASH_MAX_TIMEOUT_MS
-        .get()
-        .unwrap_or(&default_bash_max_timeout_ms())
+    BASH_MAX_TIMEOUT_MS.load(Ordering::Relaxed)
 }
 
-static MAX_PARALLEL_TOOLS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+static MAX_PARALLEL_TOOLS: AtomicUsize = AtomicUsize::new(8);
+
+/// Set the process-wide parallel-tool cap. Clamped to minimum 1.
+pub fn set_max_parallel_tools(n: usize) {
+    MAX_PARALLEL_TOOLS.store(n.max(1), Ordering::Relaxed);
+}
 
 /// Initialize the process-wide parallel-tool cap from the loaded config.
-/// Called once at daemon startup; later calls are no-ops (first value wins).
+/// Deprecated in favor of `set_max_parallel_tools`, kept for backwards compatibility.
 pub fn init_max_parallel_tools(n: usize) {
-    let _ = MAX_PARALLEL_TOOLS.set(n);
+    set_max_parallel_tools(n);
 }
 
 /// The effective cap on how many concurrency-safe tools run in parallel per
-/// turn. Falls back to the default until startup initializes it. A configured
-/// 0 is clamped to 1 — a zero-permit semaphore would deadlock every tool call.
+/// turn. A configured 0 is clamped to 1 — a zero-permit semaphore would deadlock
+/// every tool call.
 pub fn max_parallel_tools() -> usize {
-    (*MAX_PARALLEL_TOOLS
-        .get()
-        .unwrap_or(&default_max_parallel_tools()))
-    .max(1)
+    MAX_PARALLEL_TOOLS.load(Ordering::Relaxed).max(1)
 }
 
 impl Default for BaoclawConfig {
@@ -912,8 +920,13 @@ impl Default for BaoclawConfig {
     }
 }
 
-/// Returns the config file path: ~/.baoclaw/config.json
+/// Returns the config file path: ~/.baoclaw/config.json (or BAOCLAW_CONFIG_PATH if set).
 pub fn config_path() -> PathBuf {
+    if let Ok(custom) = std::env::var("BAOCLAW_CONFIG_PATH") {
+        if !custom.is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string());
@@ -1112,6 +1125,255 @@ pub fn apply_env_override(config: &mut BaoclawConfig) {
             config.model = model;
         }
     }
+}
+
+/// Errors occurring during runtime configuration mutation (`config.set`).
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ConfigMutationError {
+    #[error("Modifying secrets via config.set is prohibited for security. Please edit ~/.baoclaw/config.json directly.")]
+    SecretNotAllowed,
+    #[error("Unknown or unmodifiable configuration key '{0}'")]
+    UnknownKey(String),
+    #[error("Modifying privileged key '{0}' requires confirm: true")]
+    ConfirmationRequired(String),
+    #[error("Invalid value for key '{key}': {detail}")]
+    InvalidValue { key: String, detail: String },
+    #[error("IO error saving config: {0}")]
+    IoError(String),
+}
+
+/// Errors occurring during configuration hot-reload (`config.reload`).
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ConfigReloadError {
+    #[error("Config file not found: {0}")]
+    NotFound(String),
+    #[error("IO error reading config file: {0}")]
+    IoError(String),
+    #[error("Invalid config JSON: {0}")]
+    InvalidJson(String),
+}
+
+/// Summary outcome of a configuration hot-reload.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReloadOutcome {
+    pub non_reloadable_ignored: Vec<String>,
+}
+
+/// Returns true if a key name contains secret credentials that should never be
+/// accepted or displayed via dynamic IPC mutation.
+pub fn is_secret_config_key(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("api-key")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+}
+
+/// Returns true if modifying the key requires explicit operator confirmation (`confirm: true`).
+pub fn is_privileged_config_key(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    lower.starts_with("permissions.")
+        || lower == "permissions"
+        || lower.starts_with("network.")
+        || lower == "network"
+        || lower.starts_with("wake.webhook_bind")
+        || lower == "teams.tool_permissions"
+}
+
+/// Returns true if the key is recognized and allowed to be mutated.
+pub fn is_allowed_config_key(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    if is_secret_config_key(&lower) {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "model"
+            | "max_turns"
+            | "max_budget_usd"
+            | "max_tokens"
+            | "context_window"
+            | "auto_compact_threshold_ratio"
+            | "max_retries_per_model"
+            | "tool_output_threshold_chars"
+            | "bash_max_timeout_ms"
+            | "max_parallel_tools"
+            | "primary_profile"
+            | "telemetry_enabled"
+            | "mcp_enabled"
+            | "mcp_startup_timeout_secs"
+            | "mcp_call_timeout_secs"
+            | "mcp_max_restarts"
+            | "micro_compact_min_age_secs"
+            | "micro_compact_min_chars"
+            | "system_prompt"
+            | "openai_base_url"
+            | "api_type"
+            | "teams.tool_permissions"
+            | "wake.webhook_bind"
+    ) || lower.starts_with("catalog.")
+        || lower.starts_with("teams.")
+        || lower.starts_with("search.")
+        || lower.starts_with("image.")
+        || lower.starts_with("memory.")
+        || lower.starts_with("network.")
+        || lower.starts_with("permissions.")
+        || lower.starts_with("gateways.")
+        || lower.starts_with("wake.")
+}
+
+/// Insert or update a value in a nested JSON structure via dot-separated path.
+pub fn apply_json_path(
+    root: &mut serde_json::Value,
+    path: &str,
+    value: serde_json::Value,
+) -> Result<(), String> {
+    let parts: Vec<&str> = path.split('.').collect();
+    if parts.is_empty() {
+        return Err("empty key".to_string());
+    }
+    let mut current = root;
+    for &part in &parts[..parts.len() - 1] {
+        if !current.is_object() {
+            *current = serde_json::json!({});
+        }
+        current = current
+            .as_object_mut()
+            .unwrap()
+            .entry(part)
+            .or_insert_with(|| serde_json::json!({}));
+    }
+    let last = parts[parts.len() - 1];
+    if !current.is_object() {
+        *current = serde_json::json!({});
+    }
+    current
+        .as_object_mut()
+        .unwrap()
+        .insert(last.to_string(), value);
+    Ok(())
+}
+
+/// Apply a mutation to `cfg`, validating keys, permissions, and deserialization.
+/// Also updates any corresponding process-wide atomics (`max_parallel_tools`,
+/// `bash_max_timeout_ms`, `tool_output_threshold_chars`).
+pub fn apply_config_mutation(
+    cfg: &mut BaoclawConfig,
+    key: &str,
+    value: serde_json::Value,
+    confirm: bool,
+) -> Result<serde_json::Value, ConfigMutationError> {
+    if is_secret_config_key(key) {
+        return Err(ConfigMutationError::SecretNotAllowed);
+    }
+    if !is_allowed_config_key(key) {
+        return Err(ConfigMutationError::UnknownKey(key.to_string()));
+    }
+    if is_privileged_config_key(key) && !confirm {
+        return Err(ConfigMutationError::ConfirmationRequired(key.to_string()));
+    }
+
+    let mut root = serde_json::to_value(&*cfg).map_err(|e| ConfigMutationError::InvalidValue {
+        key: key.to_string(),
+        detail: e.to_string(),
+    })?;
+
+    apply_json_path(&mut root, key, value.clone()).map_err(|e| {
+        ConfigMutationError::InvalidValue {
+            key: key.to_string(),
+            detail: e,
+        }
+    })?;
+
+    // Try deserializing. If it fails and value was a string, attempt string-to-number/bool coercion.
+    let mut parsed: Result<BaoclawConfig, serde_json::Error> = serde_json::from_value(root.clone());
+    if parsed.is_err() {
+        if let serde_json::Value::String(ref s) = value {
+            let mut coerced = None;
+            if let Ok(n) = s.parse::<u64>() {
+                coerced = Some(serde_json::Value::Number(n.into()));
+            } else if let Ok(f) = s.parse::<f64>() {
+                if let Some(num) = serde_json::Number::from_f64(f) {
+                    coerced = Some(serde_json::Value::Number(num));
+                }
+            } else if let Ok(b) = s.parse::<bool>() {
+                coerced = Some(serde_json::Value::Bool(b));
+            }
+
+            if let Some(coerced_val) = coerced {
+                let _ = apply_json_path(&mut root, key, coerced_val);
+                parsed = serde_json::from_value(root.clone());
+            }
+        }
+    }
+
+    let mut new_cfg = parsed.map_err(|e| ConfigMutationError::InvalidValue {
+        key: key.to_string(),
+        detail: e.to_string(),
+    })?;
+
+    // Sync gateways bidirectionally
+    sync_gateways(&mut new_cfg);
+
+    // Update live atomics if applicable
+    if key == "max_parallel_tools" {
+        set_max_parallel_tools(new_cfg.max_parallel_tools);
+    } else if key == "bash_max_timeout_ms" {
+        set_bash_max_timeout_ms(new_cfg.bash_max_timeout_ms);
+    } else if key == "tool_output_threshold_chars" {
+        set_tool_output_threshold(new_cfg.tool_output_threshold_chars);
+    }
+
+    *cfg = new_cfg;
+    Ok(value)
+}
+
+/// Reloads configuration from `path` into `current`.
+/// Validates JSON strictly, ignores non-reloadable changes (keeping active runtime state),
+/// updates atomics, and preserves live listeners.
+pub fn reload_config_from_path(
+    current: &mut BaoclawConfig,
+    path: &std::path::Path,
+) -> Result<ReloadOutcome, ConfigReloadError> {
+    if !path.exists() {
+        return Err(ConfigReloadError::NotFound(path.display().to_string()));
+    }
+    let content =
+        std::fs::read_to_string(path).map_err(|e| ConfigReloadError::IoError(e.to_string()))?;
+
+    let mut new_cfg: BaoclawConfig = serde_json::from_str(&content)
+        .map_err(|e| ConfigReloadError::InvalidJson(e.to_string()))?;
+
+    apply_env_override(&mut new_cfg);
+    sync_gateways(&mut new_cfg);
+
+    let mut non_reloadable_ignored = Vec::new();
+    if current.wake.webhook_bind != new_cfg.wake.webhook_bind {
+        non_reloadable_ignored
+            .push("wake.webhook_bind (requires daemon restart to rebind socket)".to_string());
+        new_cfg.wake.webhook_bind = current.wake.webhook_bind.clone();
+    }
+    if current.openai_base_url != new_cfg.openai_base_url {
+        non_reloadable_ignored
+            .push("openai_base_url (already built API client requires daemon restart)".to_string());
+        new_cfg.openai_base_url = current.openai_base_url.clone();
+    }
+    if current.api_type != new_cfg.api_type {
+        non_reloadable_ignored
+            .push("api_type (already built API client requires daemon restart)".to_string());
+        new_cfg.api_type = current.api_type.clone();
+    }
+
+    set_tool_output_threshold(new_cfg.tool_output_threshold_chars);
+    set_bash_max_timeout_ms(new_cfg.bash_max_timeout_ms);
+    set_max_parallel_tools(new_cfg.max_parallel_tools);
+
+    *current = new_cfg;
+    Ok(ReloadOutcome {
+        non_reloadable_ignored,
+    })
 }
 
 #[cfg(test)]
@@ -1437,5 +1699,147 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk["permissions"]["mode"], "Default");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_atomic_knob_setters_and_readers() {
+        set_tool_output_threshold(123_456);
+        assert_eq!(tool_output_threshold(), 123_456);
+
+        set_bash_max_timeout_ms(999_000);
+        assert_eq!(bash_max_timeout_ms(), 999_000);
+
+        set_max_parallel_tools(16);
+        assert_eq!(max_parallel_tools(), 16);
+
+        // Clamping 0 to 1
+        set_max_parallel_tools(0);
+        assert_eq!(max_parallel_tools(), 1);
+    }
+
+    #[test]
+    fn test_apply_config_mutation_allowlist_and_atomics() {
+        let mut cfg = BaoclawConfig::default();
+
+        // Mutating max_parallel_tools updates cfg and atomic
+        let res =
+            apply_config_mutation(&mut cfg, "max_parallel_tools", serde_json::json!(12), false);
+        assert!(res.is_ok());
+        assert_eq!(cfg.max_parallel_tools, 12);
+        assert_eq!(max_parallel_tools(), 12);
+
+        // Mutating bash_max_timeout_ms
+        let res = apply_config_mutation(
+            &mut cfg,
+            "bash_max_timeout_ms",
+            serde_json::json!(750_000),
+            false,
+        );
+        assert!(res.is_ok());
+        assert_eq!(cfg.bash_max_timeout_ms, 750_000);
+        assert_eq!(bash_max_timeout_ms(), 750_000);
+
+        // String coercion
+        let res = apply_config_mutation(
+            &mut cfg,
+            "tool_output_threshold_chars",
+            serde_json::json!("150000"),
+            false,
+        );
+        assert!(res.is_ok());
+        assert_eq!(cfg.tool_output_threshold_chars, 150_000);
+        assert_eq!(tool_output_threshold(), 150_000);
+
+        // Unknown key rejected
+        let res = apply_config_mutation(
+            &mut cfg,
+            "invalid_unknown_key",
+            serde_json::json!(42),
+            false,
+        );
+        assert_eq!(
+            res,
+            Err(ConfigMutationError::UnknownKey(
+                "invalid_unknown_key".into()
+            ))
+        );
+
+        // Secret key rejected
+        let res = apply_config_mutation(&mut cfg, "api_key", serde_json::json!("sk-test"), false);
+        assert_eq!(res, Err(ConfigMutationError::SecretNotAllowed));
+
+        let res = apply_config_mutation(
+            &mut cfg,
+            "gateways.telegram.token",
+            serde_json::json!("tok"),
+            true,
+        );
+        assert_eq!(res, Err(ConfigMutationError::SecretNotAllowed));
+
+        // Privileged key requires confirm: true
+        let res = apply_config_mutation(
+            &mut cfg,
+            "network.api_timeout_secs",
+            serde_json::json!(45),
+            false,
+        );
+        assert_eq!(
+            res,
+            Err(ConfigMutationError::ConfirmationRequired(
+                "network.api_timeout_secs".into()
+            ))
+        );
+
+        let res = apply_config_mutation(
+            &mut cfg,
+            "network.api_timeout_secs",
+            serde_json::json!(45),
+            true,
+        );
+        assert!(res.is_ok());
+        assert_eq!(cfg.network.api_timeout_secs, 45);
+    }
+
+    #[test]
+    fn test_reload_config_from_path() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+
+        let initial = BaoclawConfig {
+            model: "initial-model".to_string(),
+            ..Default::default()
+        };
+        initial.save_to(&path).unwrap();
+
+        let mut running = initial.clone();
+        assert_eq!(running.model, "initial-model");
+
+        // Manually edit file on disk
+        let mut disk_edited = initial.clone();
+        disk_edited.model = "reloaded-model".to_string();
+        disk_edited.max_parallel_tools = 24;
+        disk_edited.save_to(&path).unwrap();
+
+        let outcome = reload_config_from_path(&mut running, &path).unwrap();
+        assert!(outcome.non_reloadable_ignored.is_empty());
+        assert_eq!(running.model, "reloaded-model");
+        assert_eq!(running.max_parallel_tools, 24);
+        assert_eq!(max_parallel_tools(), 24);
+
+        // Non-reloadable field ignored
+        let mut disk_edited2 = running.clone();
+        disk_edited2.openai_base_url = Some("https://new.url".to_string());
+        disk_edited2.save_to(&path).unwrap();
+
+        let outcome2 = reload_config_from_path(&mut running, &path).unwrap();
+        assert!(!outcome2.non_reloadable_ignored.is_empty());
+        // running preserves initial openai_base_url (None)
+        assert_eq!(running.openai_base_url, None);
+
+        // Corrupt file on disk is rejected without corrupting running state
+        std::fs::write(&path, "{ invalid json").unwrap();
+        let err = reload_config_from_path(&mut running, &path);
+        assert!(matches!(err, Err(ConfigReloadError::InvalidJson(_))));
+        assert_eq!(running.model, "reloaded-model");
     }
 }

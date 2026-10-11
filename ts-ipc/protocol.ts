@@ -142,6 +142,8 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "session.info",
   "config.model",
   "config.show",
+  "config.reload",
+  "config.set",
 
   // Central Catalog & Freshness
   "catalogList",

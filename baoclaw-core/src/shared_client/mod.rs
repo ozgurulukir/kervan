@@ -718,6 +718,16 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::ConfigShow => {
                             scm_config_show(&shared, &writer, id).await;
                         }
+                        ClientMethod::ConfigReload => {
+                            scm_config_reload(&shared, &writer, id).await;
+                        }
+                        ClientMethod::ConfigSet {
+                            key,
+                            value,
+                            confirm,
+                        } => {
+                            scm_config_set(&shared, &writer, id, key, value, confirm).await;
+                        }
                         ClientMethod::ToolHealth => {
                             scm_tool_health(&shared, &writer, id).await;
                         }

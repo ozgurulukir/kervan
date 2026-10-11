@@ -6,10 +6,10 @@ import * as net from "node:net";
 import { ALL_IPC_METHODS, isIpcMethod, IpcClient } from "./index.js";
 
 describe("IPC Protocol Contract & Schema Parity", () => {
-  it("ALL_IPC_METHODS contains exactly 109 distinct RPC methods", () => {
-    assert.strictEqual(ALL_IPC_METHODS.length, 109);
+  it("ALL_IPC_METHODS contains exactly 111 distinct RPC methods", () => {
+    assert.strictEqual(ALL_IPC_METHODS.length, 111);
     const unique = new Set(ALL_IPC_METHODS);
-    assert.strictEqual(unique.size, 109, "All method names must be unique");
+    assert.strictEqual(unique.size, 111, "All method names must be unique");
   });
 
   it("isIpcMethod guard validates valid and invalid methods correctly", () => {
@@ -51,8 +51,8 @@ describe("IPC Protocol Contract & Schema Parity", () => {
 
     assert.strictEqual(
       rustMethods.length,
-      109,
-      `Expected 109 serde rename attributes in ClientMethod, found ${rustMethods.length}`,
+      111,
+      `Expected 111 serde rename attributes in ClientMethod, found ${rustMethods.length}`,
     );
 
     const rustSet = new Set(rustMethods);

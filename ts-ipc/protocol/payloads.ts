@@ -519,3 +519,21 @@ export interface CatalogUnsubscribeResult {
   unsubscribed: boolean;
   was_subscribed: boolean;
 }
+
+export interface ConfigReloadResult {
+  success: boolean;
+  config: Record<string, unknown>;
+  non_reloadable_ignored?: string[];
+}
+
+export interface ConfigSetParams {
+  key: string;
+  value: unknown;
+  confirm?: boolean;
+}
+
+export interface ConfigSetResult {
+  success: boolean;
+  key: string;
+  value: unknown;
+}
