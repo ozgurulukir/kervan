@@ -188,21 +188,12 @@ impl SharedSession {
         self.engine.write().await
     }
 
-    /// Broadcast an event to all connected clients WITHOUT an owner stamp.
-    ///
-    /// untagged = background runs (cron/wake/team); clients treat untagged
-    /// stream events as not-theirs. Events produced by a connected client's
-    /// turn MUST use [`Self::broadcast_as`] so receivers can attribute
-    /// ownership. Scoped to the crate (audit F6) so external producers
-    /// cannot reintroduce anonymous stream events.
-    #[cfg_attr(not(test), allow(dead_code))] // reserved for background producers
-    pub(crate) fn broadcast(&self, event: EngineEvent) {
-        self.broadcast_as(event, None);
-    }
-
     /// Broadcast an event together with the id of the client whose run
     /// produced it. Forwarding tasks turn `owner` into a `client_id` field on
-    /// the outgoing `stream/event` notification; `None` stays untagged.
+    /// the outgoing `stream/event` notification; `None` stays untagged —
+    /// reserved for genuinely unowned producers (background runs). Client
+    /// gateways treat untagged stream events as not-theirs, so any producer
+    /// of a connected client's turn MUST pass its `ClientId`.
     pub fn broadcast_as(&self, event: EngineEvent, owner: Option<ClientId>) {
         let _ = self.event_tx.send((event, owner));
     }
@@ -1135,15 +1126,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn broadcast_delivers_event_untagged() {
+    async fn broadcast_as_none_delivers_event_untagged() {
         let dir = tempfile::tempdir().unwrap();
         let session = SharedSession::new(make_engine(dir.path().to_path_buf(), "own-b"), 16);
         let (_, mut rx) = session.add_client().await;
 
-        session.broadcast(EngineEvent::Progress {
-            tool_use_id: "tu_1".to_string(),
-            data: serde_json::json!({"percent": 50}),
-        });
+        session.broadcast_as(
+            EngineEvent::Progress {
+                tool_use_id: "tu_1".to_string(),
+                data: serde_json::json!({"percent": 50}),
+            },
+            None,
+        );
 
         let (event, owner) = rx.recv().await.expect("event delivered");
         assert!(matches!(event, EngineEvent::Progress { .. }));
