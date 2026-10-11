@@ -24,6 +24,7 @@ import {
   selectNewestDaemon,
 } from "baoclaw-ipc";
 import {
+  createPendingTurnTracker,
   isOwnStreamEvent,
   mayForwardTerminalEvent,
 } from "./streamOwnership.js";
@@ -361,10 +362,13 @@ async function main() {
         ? `Ownership gate ACTIVE (client_id=${ownClientId}, session=${sharedSessionId})`
         : `Ownership gate INACTIVE (legacy daemon, no client_id, session=${sharedSessionId})`,
     );
-    // True while this tab has a run in flight (submit/compact RPC not yet
-    // resolved) — guards terminal stream events, mirroring telegram's
-    // pending-resolver check.
-    let pendingTurn = false;
+    // This tab's in-flight turns (submit/compact RPCs not yet resolved) —
+    // guards terminal stream events, mirroring telegram's pending-resolver
+    // check. A counter, not a boolean: the RPC lifetimes can overlap (a
+    // compact rejected as "session busy" settles while the submit it
+    // interrupted is still streaming) and the guard must outlive every
+    // in-flight RPC.
+    const pendingTurns = createPendingTurnTracker();
 
     const notifyDaemonDown = (err: Error) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -390,9 +394,11 @@ async function main() {
       // Response guard: never hand a terminal event (result/error) to a tab
       // with no run in flight — it would reset the tab's streaming state
       // mid-turn (telegram's pending-resolver check, adapted to web).
-      if (!mayForwardTerminalEvent(params, ownClientId, pendingTurn)) {
+      if (
+        !mayForwardTerminalEvent(params, ownClientId, pendingTurns.hasPending())
+      ) {
         console.log(
-          `[ownership] dropped foreign/unowned terminal stream event (client_id=${ownClientId})`,
+          `[ownership] dropped terminal stream event with no in-flight turn (client_id=${ownClientId})`,
         );
         return;
       }
@@ -471,7 +477,7 @@ async function main() {
             };
             if (msg.attachments) submitParams.attachments = msg.attachments;
             // A submit spans a whole agent turn — no timeout (0 disables).
-            pendingTurn = true;
+            pendingTurns.begin();
             try {
               const result = await ipc.request(
                 "submitMessage",
@@ -480,7 +486,7 @@ async function main() {
               );
               ws.send(JSON.stringify({ type: "submitDone", data: result }));
             } finally {
-              pendingTurn = false;
+              pendingTurns.end();
             }
             break;
           }
@@ -494,12 +500,12 @@ async function main() {
             // Compaction summarizes the whole context with an LLM call —
             // no timeout (0 disables). It can emit stream events of its own,
             // so it counts as a pending turn for the response guard.
-            pendingTurn = true;
+            pendingTurns.begin();
             try {
               const result = await ipc.request("compact", undefined, 0);
               ws.send(JSON.stringify({ type: "compactDone", data: result }));
             } finally {
-              pendingTurn = false;
+              pendingTurns.end();
             }
             break;
           }

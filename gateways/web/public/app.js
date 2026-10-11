@@ -3,7 +3,8 @@ const $ = (id) => document.getElementById(id);
 const messagesEl = $("messages"),
   inputEl = $("input"),
   btnSend = $("btn-send"),
-  btnAbort = $("btn-abort");
+  btnAbort = $("btn-abort"),
+  btnCompact = $("btn-compact");
 const sessionInfoEl = $("session-info"),
   statusTextEl = $("status-text"),
   projectListEl = $("project-list");
@@ -1096,6 +1097,9 @@ function clearPendingDocuments() {
 function setBusy(b) {
   btnSend.classList.toggle("hidden", b);
   btnAbort.classList.toggle("hidden", !b);
+  // The daemon rejects mid-turn compaction ("session busy") — say so up
+  // front instead of letting the RPC fail.
+  btnCompact.disabled = b;
   inputEl.disabled = b;
   if (!b) inputEl.focus();
 }
