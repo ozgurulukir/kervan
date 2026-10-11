@@ -23,6 +23,23 @@ import {
   resolveFixedSocket,
   selectNewestDaemon,
 } from "baoclaw-ipc";
+import {
+  isOwnStreamEvent,
+  mayForwardTerminalEvent,
+} from "./streamOwnership.js";
+
+/**
+ * initialize response. The additive `client_id` is this connection's
+ * shared-session id (absent on legacy daemons — see streamOwnership.ts);
+ * same field the telegram gateway consumes since PR #70.
+ */
+interface WebInitializeResult {
+  session_id?: string;
+  resumed?: boolean;
+  message_count?: number;
+  shared?: boolean;
+  client_id?: number;
+}
 
 // ── SmartUI live data channel ─────────────────────────────────────
 // Specs bind live to whitelisted local files (BAOCLAW_HOME subtree);
@@ -307,14 +324,18 @@ async function main() {
       shared_session_id: sharedSessionId,
     };
 
-    // Each WS connection gets its own IPC client to the daemon
+    // Each WS connection gets its own IPC client to the daemon — and thus
+    // its own shared-session client id. Two tabs never share a stream.
     const ipc = new IpcClient();
-    let initResult: unknown;
+    let initResult: WebInitializeResult;
     try {
       console.log(`Connecting to daemon socket: ${daemon.socket}`);
       await ipc.connect(daemon.socket);
       console.log("IPC connected, sending initialize...");
-      initResult = await ipc.request("initialize", initParams);
+      initResult = await ipc.request<WebInitializeResult>(
+        "initialize",
+        initParams,
+      );
     } catch (err: any) {
       console.error("IPC init failed:", err.message);
       ws.send(
@@ -326,6 +347,24 @@ async function main() {
       ws.close();
       return;
     }
+
+    // This connection's shared-session client id. null = legacy daemon that
+    // never assigned one (ownership filtering disabled, old accept-all
+    // behavior — mirrors the telegram gateway).
+    let ownClientId: number | null =
+      typeof initResult?.client_id === "number" ? initResult.client_id : null;
+    // Observability: knowing whether stream/event filtering is actually
+    // enforced saves an entire diagnosis session when foreign/other-tab
+    // events show up in a tab.
+    console.log(
+      ownClientId !== null
+        ? `Ownership gate ACTIVE (client_id=${ownClientId}, session=${sharedSessionId})`
+        : `Ownership gate INACTIVE (legacy daemon, no client_id, session=${sharedSessionId})`,
+    );
+    // True while this tab has a run in flight (submit/compact RPC not yet
+    // resolved) — guards terminal stream events, mirroring telegram's
+    // pending-resolver check.
+    let pendingTurn = false;
 
     const notifyDaemonDown = (err: Error) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -340,10 +379,40 @@ async function main() {
       }
     };
 
-    // Forward daemon stream events to browser
+    // Forward daemon stream events to browser (per-tab response stream).
+    // Ownership gate (port of telegram PR #70): a shared-session daemon fans
+    // every run's stream to ALL connected IPC clients. Keep only events
+    // produced by THIS tab's own run — foreign-tab and untagged background
+    // events are dropped. Global consumers (team/* DAG visualizer,
+    // catalog/event) below stay unfiltered on purpose.
     ipc.onNotification("stream/event", (params) => {
+      if (!isOwnStreamEvent(params, ownClientId)) return;
+      // Response guard: never hand a terminal event (result/error) to a tab
+      // with no run in flight — it would reset the tab's streaming state
+      // mid-turn (telegram's pending-resolver check, adapted to web).
+      if (!mayForwardTerminalEvent(params, ownClientId, pendingTurn)) {
+        console.log(
+          `[ownership] dropped foreign/unowned terminal stream event (client_id=${ownClientId})`,
+        );
+        return;
+      }
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "stream", data: params }));
+      }
+    });
+
+    // The daemon reassigns this connection's client id when the shared
+    // session switches projects (scm_projects_switch). Web is THE
+    // project-switching client. The notification is written through the same
+    // ordered socket BEFORE the switch RPC response, so updating here is
+    // race-free (audit F5 in the telegram port).
+    ipc.onNotification("client_id_changed", (params) => {
+      const next = (params as { client_id?: number } | null)?.client_id;
+      if (typeof next === "number") {
+        console.log(
+          `Daemon switched this connection to client_id=${next} (session=${sharedSessionId})`,
+        );
+        ownClientId = next;
       }
     });
 
@@ -402,8 +471,17 @@ async function main() {
             };
             if (msg.attachments) submitParams.attachments = msg.attachments;
             // A submit spans a whole agent turn — no timeout (0 disables).
-            const result = await ipc.request("submitMessage", submitParams, 0);
-            ws.send(JSON.stringify({ type: "submitDone", data: result }));
+            pendingTurn = true;
+            try {
+              const result = await ipc.request(
+                "submitMessage",
+                submitParams,
+                0,
+              );
+              ws.send(JSON.stringify({ type: "submitDone", data: result }));
+            } finally {
+              pendingTurn = false;
+            }
             break;
           }
           case "abort": {
@@ -414,9 +492,15 @@ async function main() {
           }
           case "compact": {
             // Compaction summarizes the whole context with an LLM call —
-            // no timeout (0 disables).
-            const result = await ipc.request("compact", undefined, 0);
-            ws.send(JSON.stringify({ type: "compactDone", data: result }));
+            // no timeout (0 disables). It can emit stream events of its own,
+            // so it counts as a pending turn for the response guard.
+            pendingTurn = true;
+            try {
+              const result = await ipc.request("compact", undefined, 0);
+              ws.send(JSON.stringify({ type: "compactDone", data: result }));
+            } finally {
+              pendingTurn = false;
+            }
             break;
           }
           case "rpc": {
