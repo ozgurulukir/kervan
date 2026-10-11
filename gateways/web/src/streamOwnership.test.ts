@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  createPendingTurnTracker,
   isOwnStreamEvent,
   mayForwardTerminalEvent,
 } from "./streamOwnership.js";
@@ -79,5 +80,35 @@ describe("mayForwardTerminalEvent", () => {
   test("handles non-object params", () => {
     assert.equal(mayForwardTerminalEvent(null, 7, false), true);
     assert.equal(mayForwardTerminalEvent(undefined, 7, true), true);
+  });
+});
+
+describe("createPendingTurnTracker", () => {
+  test("keeps the guard active while any in-flight RPC remains", () => {
+    // Regression (wedge): a second action that the daemon rejects as
+    // "session busy" settles while the turn it interrupted is still
+    // streaming — the terminal guard must stay active for the surviving
+    // run, whose own terminal event un-busies the tab.
+    const turns = createPendingTurnTracker();
+    turns.begin(); // submit in flight
+    turns.begin(); // compact arrives mid-turn, daemon rejects it immediately
+    turns.end(); // compact RPC settles with the error
+    assert.equal(turns.hasPending(), true);
+    turns.end(); // submit RPC settles
+    assert.equal(turns.hasPending(), false);
+  });
+
+  test("a single begin/end cycle clears the guard", () => {
+    const turns = createPendingTurnTracker();
+    turns.begin();
+    assert.equal(turns.hasPending(), true);
+    turns.end();
+    assert.equal(turns.hasPending(), false);
+  });
+
+  test("end() without begin() keeps the guard inactive", () => {
+    const turns = createPendingTurnTracker();
+    turns.end();
+    assert.equal(turns.hasPending(), false);
   });
 });
