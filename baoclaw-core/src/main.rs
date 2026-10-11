@@ -328,6 +328,7 @@ fn build_shared_engine(
             interactive: true,
         }),
         sessions_dir: None,
+        api_timeout_secs: shared.baoclaw_config.network.api_timeout_secs,
     })
 }
 
@@ -1220,6 +1221,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load skill prompt + long-term memory, combine into append_system_prompt
     let (combined_append_prompt, memory_store, user_profile) =
         startup::load_prompts_and_memory(&opts.cwd_str, baoclaw_config.teams.enabled).await;
+    memory_store.set_decay_config(baoclaw_config.memory.clone());
 
     // Reuse existing project session or create a new one
     let session_id = startup::resolve_session_id(&opts.cwd_str);
@@ -1304,9 +1306,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if baoclaw_config.catalog.reactive {
         let cwd_path = std::path::Path::new(&opts.cwd_str);
+        let debounce = std::time::Duration::from_millis(baoclaw_config.catalog.debounce_ms);
         let _ = catalog_store
             .projection()
-            .start_watcher(vec![cwd_path.to_path_buf()])
+            .start_watcher_with_debounce(vec![cwd_path.to_path_buf()], debounce)
             .await;
     }
 
@@ -1359,6 +1362,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         wake: Some(Arc::clone(&wake_manager)),
         task_manager: None,
         permission: None,
+        api_timeout_secs: Some(baoclaw_config.network.api_timeout_secs),
     };
 
     // Permission state and the granted-dir lists must exist before the tool
@@ -1408,7 +1412,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &headless_kit,
         &memory_store,
         &mcp_manager,
-        &baoclaw_config.teams,
+        &baoclaw_config,
         &granted_search_dirs,
         &granted_write_dirs,
     )

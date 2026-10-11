@@ -85,6 +85,8 @@ pub struct HeadlessEngineKit {
     /// own checks. NEVER the daemon's interactive bridge — headless engines
     /// must not prompt or park on the gate.
     pub permission: Option<crate::permissions::PermissionBridge>,
+    /// Configured API call timeout in seconds.
+    pub api_timeout_secs: Option<u64>,
 }
 
 impl HeadlessEngineKit {
@@ -114,6 +116,7 @@ impl HeadlessEngineKit {
             task_manager: None,
             wake: None,
             permission: None,
+            api_timeout_secs: None,
         }
     }
 }

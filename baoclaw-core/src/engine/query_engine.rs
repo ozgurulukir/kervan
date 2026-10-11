@@ -92,6 +92,8 @@ pub struct QueryEngineConfig {
     pub micro_compact: MicroCompactConfig,
     /// Optional custom sessions directory (defaults to ~/.baoclaw/sessions).
     pub sessions_dir: Option<PathBuf>,
+    /// Ceiling timeout for streaming model API calls in seconds (default 300).
+    pub api_timeout_secs: u64,
 }
 
 /// Thresholds governing `micro_compact`: a tool result is replaced with a
@@ -1241,6 +1243,7 @@ impl QueryEngine {
             telemetry: self.config.telemetry.clone(),
             evolution: self.config.evolution.clone(),
             sessions_dir: self.config.sessions_dir.clone(),
+            api_timeout_secs: self.config.api_timeout_secs,
         };
 
         let messages_shared = Arc::new(tokio::sync::Mutex::new(self.messages.clone()));
@@ -1332,6 +1335,8 @@ pub struct QueryLoopConfig {
     pub evolution: Option<Arc<crate::engine::evolution::EvolutionEngine>>,
     /// Custom sessions directory for transcripts and index persistence.
     pub sessions_dir: Option<PathBuf>,
+    /// Ceiling timeout for streaming model API calls in seconds (default 300).
+    pub api_timeout_secs: u64,
 }
 
 impl QueryLoopConfig {
@@ -1514,6 +1519,7 @@ mod tests {
             tool_health: None,
             micro_compact: MicroCompactConfig::default(),
             sessions_dir: None,
+            api_timeout_secs: 300,
         }
     }
 
@@ -2353,6 +2359,7 @@ mod tests {
             context_window: 200_000,
             auto_compact_threshold_ratio: 0.7,
             sessions_dir: None,
+            api_timeout_secs: 300,
         }
     }
 
@@ -2610,6 +2617,7 @@ mod cleanup_pass0_tests {
             memory_store: None,
             tool_health: None,
             sessions_dir: None,
+            api_timeout_secs: 300,
         };
         let mut engine = QueryEngine::new(config);
         engine.set_messages(messages);

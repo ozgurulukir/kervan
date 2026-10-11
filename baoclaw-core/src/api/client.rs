@@ -333,7 +333,7 @@ impl AnthropicClient {
             .user_agent("baoclaw/1.0.0");
 
         // Allow forcing HTTP/1.1 via env var for third-party gateways with HTTP/2 issues
-        if std::env::var("BAOCLAW_HTTP1_ONLY").ok().as_deref() == Some("1") {
+        if crate::config::is_http1_only_env() {
             builder = builder.http1_only();
         }
 

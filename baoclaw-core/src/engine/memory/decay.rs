@@ -128,6 +128,9 @@ impl DecayConfig {
 
     /// Load decay config from the main config file's "memory" section.
     /// Returns default config if not found or on error.
+    #[deprecated(
+        note = "Pass DecayConfig from BaoclawConfig or MemoryStore::decay_config() instead of reading disk"
+    )]
     pub fn load() -> Self {
         let config_path = crate::config::config_path();
         match std::fs::read_to_string(&config_path) {

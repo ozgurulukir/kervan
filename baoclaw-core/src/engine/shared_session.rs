@@ -747,6 +747,7 @@ mod tests {
             memory_store: None,
             tool_health: None,
             sessions_dir: None,
+            api_timeout_secs: 0,
         }
     }
 

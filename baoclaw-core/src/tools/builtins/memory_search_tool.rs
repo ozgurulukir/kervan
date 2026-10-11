@@ -2,7 +2,6 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::engine::memory::decay::DecayConfig;
 use crate::engine::memory::MemoryStore;
 use crate::tools::trait_def::*;
 
@@ -171,7 +170,8 @@ impl Tool for MemorySearchTool {
         // fresh last_recalled_at keep it ranking (and un-archived) longer.
         if !scored.is_empty() {
             let ids: Vec<String> = scored.iter().map(|(_, e)| e.id.clone()).collect();
-            store.record_recall(&ids, &DecayConfig::load()).await;
+            let decay_cfg = store.decay_config();
+            store.record_recall(&ids, &decay_cfg).await;
         }
 
         let results: Vec<Value> = scored

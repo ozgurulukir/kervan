@@ -25,24 +25,36 @@ impl Default for WebSearchTool {
 
 impl WebSearchTool {
     pub fn new() -> Self {
+        Self::with_config(None)
+    }
+
+    pub fn with_config(config: Option<&crate::config::SearchConfig>) -> Self {
+        let timeout_secs = config
+            .and_then(|c| c.timeout_secs)
+            .unwrap_or(SEARCH_TIMEOUT_SECS);
+
         let mut builder = reqwest::Client::builder()
             .user_agent("BaoClaw/1.0")
-            .timeout(std::time::Duration::from_secs(SEARCH_TIMEOUT_SECS))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .connect_timeout(std::time::Duration::from_secs(SEARCH_CONNECT_TIMEOUT_SECS))
             .pool_idle_timeout(std::time::Duration::from_secs(
                 SEARCH_POOL_IDLE_TIMEOUT_SECS,
             ));
 
         // Set BAOCLAW_HTTP1_ONLY=1 to force HTTP/1.1 (for networks with HTTP/2 issues)
-        if std::env::var("BAOCLAW_HTTP1_ONLY").is_ok() {
+        if crate::config::is_http1_only_env() {
             builder = builder.http1_only();
         }
 
         let http_client = builder.build().unwrap_or_else(|_| reqwest::Client::new());
 
+        let api_key = config
+            .and_then(|c| c.brave_api_key.clone())
+            .or_else(|| std::env::var("BRAVE_SEARCH_API_KEY").ok());
+
         Self {
             http_client,
-            api_key: std::env::var("BRAVE_SEARCH_API_KEY").ok(),
+            api_key,
         }
     }
 }

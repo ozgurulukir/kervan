@@ -11,6 +11,7 @@ const IMAGE_DOWNLOAD_TIMEOUT_SECS: u64 = 60;
 /// Image generation tool — calls CogView-4 via GLM OpenAI-compatible API
 pub struct ImageGenTool {
     http_client: reqwest::Client,
+    config: Option<crate::config::ImageConfig>,
 }
 
 impl Default for ImageGenTool {
@@ -21,8 +22,13 @@ impl Default for ImageGenTool {
 
 impl ImageGenTool {
     pub fn new() -> Self {
+        Self::with_config(None)
+    }
+
+    pub fn with_config(config: Option<crate::config::ImageConfig>) -> Self {
         Self {
             http_client: reqwest::Client::new(),
+            config,
         }
     }
 }
@@ -76,16 +82,24 @@ impl Tool for ImageGenTool {
         _context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
-        let api_key = std::env::var("OPENAI_API_KEY")
-            .or_else(|_| std::env::var("ANTHROPIC_API_KEY"))
-            .map_err(|_| {
+        let api_key = self
+            .config
+            .as_ref()
+            .and_then(|c| c.api_key.clone())
+            .or_else(|| std::env::var("OPENAI_API_KEY").ok())
+            .or_else(|| std::env::var("ANTHROPIC_API_KEY").ok())
+            .ok_or_else(|| {
                 ToolError::ExecutionFailed(
-                    "No API key found. Set OPENAI_API_KEY or ANTHROPIC_API_KEY.".to_string(),
+                    "No API key found. Configure image.api_key or set OPENAI_API_KEY / ANTHROPIC_API_KEY.".to_string(),
                 )
             })?;
 
-        let base_url = std::env::var("OPENAI_BASE_URL")
-            .unwrap_or_else(|_| "https://open.bigmodel.cn/api/paas/v4".to_string());
+        let base_url = self
+            .config
+            .as_ref()
+            .and_then(|c| c.base_url.clone())
+            .or_else(|| std::env::var("OPENAI_BASE_URL").ok())
+            .unwrap_or_else(|| "https://open.bigmodel.cn/api/paas/v4".to_string());
 
         let prompt = input
             .get("prompt")
@@ -97,8 +111,18 @@ impl Tool for ImageGenTool {
             .and_then(|v| v.as_str())
             .unwrap_or("1024x1024");
 
-        let model =
-            std::env::var("IMAGE_GEN_MODEL").unwrap_or_else(|_| "cogview-4-250304".to_string());
+        let model = self
+            .config
+            .as_ref()
+            .and_then(|c| c.model.clone())
+            .or_else(|| std::env::var("IMAGE_GEN_MODEL").ok())
+            .unwrap_or_else(|| "cogview-4-250304".to_string());
+
+        let timeout_secs = self
+            .config
+            .as_ref()
+            .and_then(|c| c.timeout_secs)
+            .unwrap_or(IMAGE_API_TIMEOUT_SECS);
 
         let url = format!("{}/images/generations", base_url.trim_end_matches('/'));
         let body = json!({
@@ -113,7 +137,7 @@ impl Tool for ImageGenTool {
             .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json")
             .json(&body)
-            .timeout(std::time::Duration::from_secs(IMAGE_API_TIMEOUT_SECS))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .send()
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("API request failed: {}", e)))?;

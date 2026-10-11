@@ -189,6 +189,7 @@ impl TaskManager {
                 evolution: kit.evolution.clone(),
                 memory_store: kit.memory_store.clone(),
                 sessions_dir: kit.sessions_dir.clone(),
+                api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
             };
 
             let mut engine = QueryEngine::new(config);

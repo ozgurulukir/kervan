@@ -33,7 +33,7 @@ impl OpenAiClient {
                 OPENAI_POOL_IDLE_TIMEOUT_SECS,
             ))
             .user_agent("baoclaw/1.0.0");
-        if std::env::var("BAOCLAW_HTTP1_ONLY").ok().as_deref() == Some("1") {
+        if crate::config::is_http1_only_env() {
             builder = builder.http1_only();
         }
         let http_client = builder.build().expect("Failed to build HTTP client");

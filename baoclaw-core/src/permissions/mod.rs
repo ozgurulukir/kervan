@@ -72,25 +72,27 @@ impl PermissionBridge {
 }
 
 /// Write the current permission rules to ~/.baoclaw/config.json
-/// (`extra["permissions"]`), preserving every other config field. Mirrors
+/// (`permissions`), preserving every other config field. Mirrors
 /// the idiom of the permission.* RPC handlers.
 pub fn persist_context_to_config(ctx: &manager::ToolPermissionContext) {
-    let ctx_json = match serde_json::to_value(ctx) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!(
-                "[permissions] WARN: could not serialize permission context: {}",
-                e
-            );
-            return;
-        }
-    };
     let mut cfg = crate::config::load_config();
-    cfg.extra.insert("permissions".to_string(), ctx_json);
+    cfg.permissions = Some(ctx.clone());
+    cfg.extra.remove("permissions");
     if let Err(e) = cfg.save() {
         eprintln!(
             "[permissions] WARN: could not persist allow-always rule to config: {}",
             e
         );
     }
+}
+
+/// Write the current permission rules to a specific config path.
+pub fn persist_context_to_config_at(
+    path: &std::path::Path,
+    ctx: &manager::ToolPermissionContext,
+) -> Result<(), std::io::Error> {
+    let mut cfg = crate::config::load_config_from(path);
+    cfg.permissions = Some(ctx.clone());
+    cfg.extra.remove("permissions");
+    crate::config::save_config_to(&cfg, path)
 }

@@ -11,7 +11,7 @@ pub enum PermissionMode {
     Auto,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionRule {
     pub tool_name: String,
     pub rule_content: Option<String>,
@@ -19,10 +19,10 @@ pub struct PermissionRule {
 
 pub type ToolPermissionRulesBySource = HashMap<String, Vec<PermissionRule>>;
 
-/// Deserialized from config `extra["permissions"]`. Field defaults let
+/// Deserialized from config `permissions` or legacy `extra["permissions"]`. Field defaults let
 /// hand-edited or partial JSON load instead of silently falling back to a
 /// fresh context (losing every rule).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolPermissionContext {
     pub mode: PermissionMode,

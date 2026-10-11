@@ -467,6 +467,15 @@ impl FreshnessProjection {
     }
 
     pub async fn start_watcher(&self, scope_prefixes: Vec<PathBuf>) -> Result<(), CatalogError> {
+        self.start_watcher_with_debounce(scope_prefixes, Duration::from_millis(DEFAULT_DEBOUNCE_MS))
+            .await
+    }
+
+    pub async fn start_watcher_with_debounce(
+        &self,
+        scope_prefixes: Vec<PathBuf>,
+        debounce: Duration,
+    ) -> Result<(), CatalogError> {
         if self.mode != ProjectionMode::Reactive {
             return Ok(());
         }
@@ -476,7 +485,7 @@ impl FreshnessProjection {
         let watcher = CatalogWatcher::start(
             self.workspace_root.clone(),
             scope_prefixes,
-            Duration::from_millis(DEFAULT_DEBOUNCE_MS),
+            debounce,
             move |evt| {
                 let h = handle.clone();
                 match evt {

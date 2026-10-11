@@ -216,6 +216,36 @@ pub struct BaoclawConfig {
     /// optional webhook listener).
     #[serde(default)]
     pub wake: WakeConfig,
+    /// Gateway configurations for external chat platforms.
+    #[serde(default)]
+    pub gateways: GatewaysConfig,
+    /// Telegram gateway configuration (flat format alias).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<TelegramConfig>,
+    /// Feishu gateway configuration (flat format alias).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feishu: Option<FeishuConfig>,
+    /// WhatsApp gateway configuration (flat format alias).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whatsapp: Option<WhatsAppConfig>,
+    /// Web gateway configuration (flat format alias).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebConfig>,
+    /// Search engine configuration (Brave Search credentials and timeouts).
+    #[serde(default)]
+    pub search: SearchConfig,
+    /// Image model configuration (CogView/DALL-E credentials, model and timeouts).
+    #[serde(default)]
+    pub image: ImageConfig,
+    /// Outbound network and proxy configuration.
+    #[serde(default)]
+    pub network: NetworkConfig,
+    /// Permissions and access control context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::permissions::manager::ToolPermissionContext>,
+    /// Long-term memory importance decay and prompt injection budget.
+    #[serde(default)]
+    pub memory: crate::engine::memory::DecayConfig,
 
     /// Preserve unknown fields for forward compatibility.
     #[serde(flatten)]
@@ -322,6 +352,13 @@ pub struct TeamsConfig {
     /// test suites and builds, not just single tool calls.
     #[serde(default = "default_teams_agent_timeout_secs")]
     pub agent_timeout_secs: u64,
+    /// Hard ceiling on total wall-clock duration for a team execution in seconds.
+    /// Distinct from per-agent `agent_timeout_secs`.
+    #[serde(
+        default = "default_teams_max_team_duration_secs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_team_duration_secs: Option<u64>,
     #[serde(default)]
     pub step_by_step_default: bool,
     #[serde(default)]
@@ -336,6 +373,10 @@ pub struct TeamsConfig {
     pub tool_permissions: TeamToolPermissions,
 }
 
+fn default_teams_max_team_duration_secs() -> Option<u64> {
+    Some(1800)
+}
+
 impl Default for TeamsConfig {
     fn default() -> Self {
         Self {
@@ -346,11 +387,51 @@ impl Default for TeamsConfig {
             max_tokens_per_agent: None,
             max_cost_per_agent: default_teams_max_cost_per_agent(),
             agent_timeout_secs: default_teams_agent_timeout_secs(),
+            max_team_duration_secs: default_teams_max_team_duration_secs(),
             step_by_step_default: false,
             isolate_worktrees: false,
             git_author: None,
             git_merge_strategy: GitMergeStrategy::default(),
             tool_permissions: TeamToolPermissions::ReadOnly,
+        }
+    }
+}
+
+fn default_catalog_debounce_ms() -> u64 {
+    300
+}
+
+fn default_catalog_max_lag() -> usize {
+    10_000
+}
+
+fn default_catalog_search_max_doc_bytes() -> usize {
+    65_536
+}
+
+/// Hybrid semantic search configuration for catalog deliverables (Plan 21).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatalogSearchConfig {
+    /// Master switch for hybrid semantic deliverable search (default: false).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Embedding provider: e.g. "openai" or "local".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Maximum document bytes indexed per deliverable excerpt (default: 65_536 = 64KB).
+    #[serde(
+        default = "default_catalog_search_max_doc_bytes",
+        alias = "maxDocBytes"
+    )]
+    pub max_doc_bytes: usize,
+}
+
+impl Default for CatalogSearchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: None,
+            max_doc_bytes: default_catalog_search_max_doc_bytes(),
         }
     }
 }
@@ -363,6 +444,15 @@ pub struct CatalogConfig {
     /// Whether the daemon uses reactive filesystem watching for catalog freshness (default true).
     #[serde(default = "default_catalog_reactive")]
     pub reactive: bool,
+    /// Debounce interval in milliseconds for filesystem watcher invalidation bursts (default 300).
+    #[serde(default = "default_catalog_debounce_ms", alias = "debounceMs")]
+    pub debounce_ms: u64,
+    /// Maximum event lag buffer before subscriber drops to degraded catch-up mode (default 10_000).
+    #[serde(default = "default_catalog_max_lag", alias = "maxLag")]
+    pub max_lag: usize,
+    /// Hybrid semantic search settings for deliverables (Plan 21).
+    #[serde(default)]
+    pub search: CatalogSearchConfig,
 }
 
 pub fn default_catalog_reactive() -> bool {
@@ -374,6 +464,9 @@ impl Default for CatalogConfig {
         Self {
             conflict_policy: crate::engine::catalog::ConflictPolicy::default(),
             reactive: true,
+            debounce_ms: default_catalog_debounce_ms(),
+            max_lag: default_catalog_max_lag(),
+            search: CatalogSearchConfig::default(),
         }
     }
 }
@@ -457,6 +550,257 @@ impl Default for WakeConfig {
             history_limit: default_wake_history_limit(),
             webhook_bind: None,
         }
+    }
+}
+
+/// Gateway configurations for external chat platforms.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct GatewaysConfig {
+    #[serde(default)]
+    pub telegram: TelegramConfig,
+    #[serde(default)]
+    pub feishu: FeishuConfig,
+    #[serde(default)]
+    pub whatsapp: WhatsAppConfig,
+    #[serde(default)]
+    pub web: WebConfig,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TelegramConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, alias = "allowedChatIds")]
+    pub allowed_chat_ids: Vec<i64>,
+    #[serde(
+        default,
+        alias = "thinkingPreviewChars",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub thinking_preview_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, alias = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FeishuConfig {
+    #[serde(default, alias = "appId", skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    #[serde(default, alias = "appSecret", skip_serializing_if = "Option::is_none")]
+    pub app_secret: Option<String>,
+    #[serde(default, alias = "allowedChatIds")]
+    pub allowed_chat_ids: Vec<String>,
+    #[serde(default, alias = "botOpenId", skip_serializing_if = "Option::is_none")]
+    pub bot_open_id: Option<String>,
+}
+
+fn default_whatsapp_dm_policy() -> String {
+    "allow_all".to_string()
+}
+
+fn default_whatsapp_group_policy() -> String {
+    "mention_only".to_string()
+}
+
+fn default_whatsapp_max_queue_size() -> usize {
+    100
+}
+
+fn default_whatsapp_reconnect_max_ms() -> u64 {
+    300_000
+}
+
+fn default_whatsapp_shared_session_id() -> String {
+    "whatsapp".to_string()
+}
+
+fn default_whatsapp_media_max_size_mb() -> usize {
+    50
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WhatsAppConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(
+        default,
+        alias = "phoneNumber",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub phone_number: Option<String>,
+    #[serde(default, alias = "allowFrom")]
+    pub allow_from: Vec<String>,
+    #[serde(default = "default_whatsapp_dm_policy", alias = "dmPolicy")]
+    pub dm_policy: String,
+    #[serde(default = "default_whatsapp_group_policy", alias = "groupPolicy")]
+    pub group_policy: String,
+    #[serde(default = "default_whatsapp_max_queue_size", alias = "maxQueueSize")]
+    pub max_queue_size: usize,
+    #[serde(
+        default = "default_whatsapp_reconnect_max_ms",
+        alias = "reconnectMaxMs"
+    )]
+    pub reconnect_max_ms: u64,
+    #[serde(
+        default = "default_whatsapp_shared_session_id",
+        alias = "sharedSessionId"
+    )]
+    pub shared_session_id: String,
+    #[serde(default = "default_true", alias = "mediaEnabled")]
+    pub media_enabled: bool,
+    #[serde(
+        default = "default_whatsapp_media_max_size_mb",
+        alias = "mediaMaxSizeMb"
+    )]
+    pub media_max_size_mb: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+}
+
+impl Default for WhatsAppConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            phone_number: None,
+            allow_from: Vec::new(),
+            dm_policy: default_whatsapp_dm_policy(),
+            group_policy: default_whatsapp_group_policy(),
+            max_queue_size: default_whatsapp_max_queue_size(),
+            reconnect_max_ms: default_whatsapp_reconnect_max_ms(),
+            shared_session_id: default_whatsapp_shared_session_id(),
+            media_enabled: true,
+            media_max_size_mb: default_whatsapp_media_max_size_mb(),
+            proxy: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+/// Brave search and web retrieval configuration.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchConfig {
+    /// Brave Search API key (falls back to `BRAVE_SEARCH_API_KEY` env var).
+    #[serde(
+        default,
+        alias = "braveApiKey",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub brave_api_key: Option<String>,
+    /// Request timeout in seconds (default: 10s).
+    #[serde(
+        default,
+        alias = "timeoutSecs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub timeout_secs: Option<u64>,
+}
+
+/// Image generation and editing configuration.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageConfig {
+    /// Image model API key (falls back to `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`).
+    #[serde(default, alias = "apiKey", skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Image model API base URL (falls back to `OPENAI_BASE_URL`).
+    #[serde(default, alias = "baseUrl", skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Image generation model name (falls back to `IMAGE_GEN_MODEL`, default `cogview-4-250304`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Request timeout in seconds (default: 60s).
+    #[serde(
+        default,
+        alias = "timeoutSecs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub timeout_secs: Option<u64>,
+}
+
+fn default_network_api_timeout_secs() -> u64 {
+    300
+}
+
+/// Network, proxy, and outbound transport configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetworkConfig {
+    /// Optional HTTP/HTTPS/SOCKS5 proxy URL for outbound requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// Force HTTP/1.1 for outbound model API and tool requests (default: false, or `BAOCLAW_HTTP1_ONLY=1`).
+    #[serde(default, alias = "http1Only")]
+    pub http1_only: bool,
+    /// Hard ceiling timeout in seconds for a single streaming model API call (default: 300).
+    #[serde(default = "default_network_api_timeout_secs", alias = "apiTimeoutSecs")]
+    pub api_timeout_secs: u64,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            proxy: None,
+            http1_only: false,
+            api_timeout_secs: default_network_api_timeout_secs(),
+        }
+    }
+}
+
+impl NetworkConfig {
+    /// Check whether HTTP/1.1 should be forced. Evaluates both the typed
+    /// `network.http1_only` knob and the `BAOCLAW_HTTP1_ONLY` environment variable
+    /// with unified semantics (`1`, `true`, `yes`).
+    pub fn should_force_http1(&self) -> bool {
+        if self.http1_only {
+            return true;
+        }
+        is_http1_only_env()
+    }
+}
+
+/// Helper to check the `BAOCLAW_HTTP1_ONLY` environment variable with normalized semantics.
+pub fn is_http1_only_env() -> bool {
+    if let Ok(val) = std::env::var("BAOCLAW_HTTP1_ONLY") {
+        let v = val.trim().to_ascii_lowercase();
+        v == "1" || v == "true" || v == "yes"
+    } else {
+        false
+    }
+}
+
+/// Sync gateway configs between top-level flat fields and the nested `gateways` struct.
+pub fn sync_gateways(config: &mut BaoclawConfig) {
+    if let Some(ref tg) = config.telegram {
+        config.gateways.telegram = tg.clone();
+    } else if config.gateways.telegram != TelegramConfig::default() {
+        config.telegram = Some(config.gateways.telegram.clone());
+    }
+
+    if let Some(ref fs) = config.feishu {
+        config.gateways.feishu = fs.clone();
+    } else if config.gateways.feishu != FeishuConfig::default() {
+        config.feishu = Some(config.gateways.feishu.clone());
+    }
+
+    if let Some(ref wa) = config.whatsapp {
+        config.gateways.whatsapp = wa.clone();
+    } else if config.gateways.whatsapp != WhatsAppConfig::default() {
+        config.whatsapp = Some(config.gateways.whatsapp.clone());
+    }
+
+    if let Some(ref wb) = config.web {
+        config.gateways.web = wb.clone();
+    } else if config.gateways.web != WebConfig::default() {
+        config.web = Some(config.gateways.web.clone());
     }
 }
 
@@ -553,6 +897,16 @@ impl Default for BaoclawConfig {
             teams: TeamsConfig::default(),
             catalog: CatalogConfig::default(),
             wake: WakeConfig::default(),
+            gateways: GatewaysConfig::default(),
+            telegram: None,
+            feishu: None,
+            whatsapp: None,
+            web: None,
+            search: SearchConfig::default(),
+            image: ImageConfig::default(),
+            network: NetworkConfig::default(),
+            permissions: None,
+            memory: crate::engine::memory::DecayConfig::default(),
             extra: HashMap::new(),
         }
     }
@@ -613,6 +967,21 @@ pub fn load_config_from(path: &std::path::Path) -> BaoclawConfig {
     normalize_profiles(&mut config);
     // Sync new format back to old format for backward compatibility
     sync_profiles_to_legacy(&mut config);
+    // Sync gateway fields between top-level flat format and gateways struct
+    sync_gateways(&mut config);
+    // Elevate legacy extra["permissions"] if config.permissions was omitted
+    if config.permissions.is_none() {
+        if let Some(perms_val) = config.extra.remove("permissions") {
+            if let Ok(ctx) = serde_json::from_value::<
+                crate::permissions::manager::ToolPermissionContext,
+            >(perms_val.clone())
+            {
+                config.permissions = Some(ctx);
+            } else {
+                config.extra.insert("permissions".to_string(), perms_val);
+            }
+        }
+    }
     config
 }
 
@@ -959,6 +1328,7 @@ mod tests {
                 );
                 m
             },
+            ..BaoclawConfig::default()
         };
 
         save_config_to(&original, &path).unwrap();
