@@ -718,7 +718,7 @@ impl Tool for TeamTool {
         team.budget = Some(TeamBudget {
             max_cost_usd: Some(budget_usd),
             max_tokens: None,
-            max_time_secs: Some(900),
+            max_time_secs: self.config.max_team_duration_secs,
         });
 
         let isolate_worktrees = input

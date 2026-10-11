@@ -501,7 +501,7 @@ impl TeamExecutor {
         self.abort_handles
             .write()
             .await
-            .insert(team.id.clone(), abort_tx);
+            .insert(team.id.clone(), abort_tx.clone());
 
         // Start the team
         team.start();
@@ -531,11 +531,47 @@ impl TeamExecutor {
             });
         }
 
-        // Execute based on mode
-        let result = match team.mode {
-            TeamMode::Parallel => self.execute_parallel(team, abort_rx).await,
-            TeamMode::Sequence => self.execute_sequence(team, abort_rx).await,
-            TeamMode::Dag => self.execute_dag(team, abort_rx).await,
+        // Execute based on mode with optional team-total wall-clock deadline
+        let max_time = team.budget.as_ref().and_then(|b| b.max_time_secs);
+        let result = if let Some(secs) = max_time {
+            let abort_tx_clone = abort_tx.clone();
+            let team_id = team.id.clone();
+            let team_clone = team.clone();
+            let mode = team.mode.clone();
+            match tokio::time::timeout(std::time::Duration::from_secs(secs), async {
+                match mode {
+                    TeamMode::Parallel => self.execute_parallel(team, abort_rx).await,
+                    TeamMode::Sequence => self.execute_sequence(team, abort_rx).await,
+                    TeamMode::Dag => self.execute_dag(team, abort_rx).await,
+                }
+            })
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => {
+                    let _ = abort_tx_clone.send(true);
+                    let mut timed_out_team =
+                        self.get_team_status(&team_id).await.unwrap_or(team_clone);
+                    let err_msg = format!("Team execution timed out after {}s", secs);
+                    timed_out_team.fail(&err_msg);
+                    self.teams
+                        .write()
+                        .await
+                        .insert(team_id, timed_out_team.clone());
+                    TeamResult {
+                        team: timed_out_team,
+                        success: false,
+                        error: Some(err_msg),
+                        duration_ms: start_time.elapsed().as_millis() as u64,
+                    }
+                }
+            }
+        } else {
+            match team.mode {
+                TeamMode::Parallel => self.execute_parallel(team, abort_rx).await,
+                TeamMode::Sequence => self.execute_sequence(team, abort_rx).await,
+                TeamMode::Dag => self.execute_dag(team, abort_rx).await,
+            }
         };
 
         // Clean up abort handle
@@ -2686,6 +2722,7 @@ impl TeamExecutor {
             evolution: kit.evolution.clone(),
             memory_store: kit.memory_store.clone(),
             sessions_dir: kit.sessions_dir.clone(),
+            api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
         };
 
         let mut engine = QueryEngine::new(config);

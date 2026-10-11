@@ -78,6 +78,7 @@ pub async fn call_api_with_fallback(
         max_tokens: config.max_tokens,
         micro_compact: config.micro_compact,
         sessions_dir: config.sessions_dir.clone(),
+        api_timeout_secs: config.api_timeout_secs,
     };
     let request = build_api_request(messages, &current_config);
 
@@ -95,8 +96,13 @@ pub async fn call_api_with_fallback(
         .await;
 
     // Call LLM API (streaming) with rate-limit fallback handling and timeout
+    let timeout_secs = if config.api_timeout_secs > 0 {
+        config.api_timeout_secs
+    } else {
+        API_CALL_TIMEOUT_SECS
+    };
     let stream_result = tokio::time::timeout(
-        std::time::Duration::from_secs(API_CALL_TIMEOUT_SECS),
+        std::time::Duration::from_secs(timeout_secs),
         config.api_client.create_message_stream(request),
     )
     .await;

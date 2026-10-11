@@ -136,6 +136,8 @@ pub struct MemoryStore {
     /// concurrently appended entry on disk (in-memory state would heal it
     /// only at the next rewrite — or lose it at process exit).
     persist: Mutex<()>,
+    /// Active memory decay and budget configuration.
+    decay_config: std::sync::RwLock<DecayConfig>,
 }
 
 impl MemoryStore {
@@ -159,7 +161,18 @@ impl MemoryStore {
             entries: Mutex::new(entries),
             file_path: Mutex::new(file_path),
             persist: Mutex::new(()),
+            decay_config: std::sync::RwLock::new(DecayConfig::default()),
         }
+    }
+
+    /// Returns the active decay configuration without disk I/O.
+    pub fn decay_config(&self) -> DecayConfig {
+        self.decay_config.read().unwrap().clone()
+    }
+
+    /// Sets the active decay configuration without disk I/O.
+    pub fn set_decay_config(&self, config: DecayConfig) {
+        *self.decay_config.write().unwrap() = config;
     }
 
     /// Load project-level memories from <cwd>/.baoclaw/memory.jsonl.
@@ -182,6 +195,7 @@ impl MemoryStore {
             entries: Mutex::new(entries),
             file_path: Mutex::new(file_path),
             persist: Mutex::new(()),
+            decay_config: std::sync::RwLock::new(DecayConfig::default()),
         }
     }
 
@@ -639,7 +653,7 @@ impl MemoryStore {
     /// stay reachable through the MemorySearch tool, which is pointed to in a
     /// trailing note. Returns None if no memories exist (or nothing fits).
     pub async fn build_prompt_fragment(&self) -> Option<String> {
-        let config = DecayConfig::load();
+        let config = self.decay_config();
         self.build_prompt_fragment_with(&config).await
     }
 

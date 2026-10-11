@@ -11,6 +11,7 @@ const IMAGE_DOWNLOAD_TIMEOUT_SECS: u64 = 60;
 /// Image editing tool — combines vision understanding with CogView-4 regeneration
 pub struct ImageEditTool {
     http_client: reqwest::Client,
+    config: Option<crate::config::ImageConfig>,
 }
 
 impl Default for ImageEditTool {
@@ -21,8 +22,13 @@ impl Default for ImageEditTool {
 
 impl ImageEditTool {
     pub fn new() -> Self {
+        Self::with_config(None)
+    }
+
+    pub fn with_config(config: Option<crate::config::ImageConfig>) -> Self {
         Self {
             http_client: reqwest::Client::new(),
+            config,
         }
     }
 }
@@ -80,12 +86,24 @@ impl Tool for ImageEditTool {
         _context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
-        let api_key = std::env::var("OPENAI_API_KEY")
-            .or_else(|_| std::env::var("ANTHROPIC_API_KEY"))
-            .map_err(|_| ToolError::ExecutionFailed("No API key found.".to_string()))?;
+        let api_key = self
+            .config
+            .as_ref()
+            .and_then(|c| c.api_key.clone())
+            .or_else(|| std::env::var("OPENAI_API_KEY").ok())
+            .or_else(|| std::env::var("ANTHROPIC_API_KEY").ok())
+            .ok_or_else(|| {
+                ToolError::ExecutionFailed(
+                    "No API key found. Configure image.api_key or set OPENAI_API_KEY / ANTHROPIC_API_KEY.".to_string(),
+                )
+            })?;
 
-        let base_url = std::env::var("OPENAI_BASE_URL")
-            .unwrap_or_else(|_| "https://open.bigmodel.cn/api/paas/v4".to_string());
+        let base_url = self
+            .config
+            .as_ref()
+            .and_then(|c| c.base_url.clone())
+            .or_else(|| std::env::var("OPENAI_BASE_URL").ok())
+            .unwrap_or_else(|| "https://open.bigmodel.cn/api/paas/v4".to_string());
 
         let instruction = input
             .get("instruction")
@@ -104,8 +122,18 @@ impl Tool for ImageEditTool {
             .and_then(|v| v.as_str())
             .unwrap_or("1024x1024");
 
-        let model =
-            std::env::var("IMAGE_GEN_MODEL").unwrap_or_else(|_| "cogview-4-250304".to_string());
+        let model = self
+            .config
+            .as_ref()
+            .and_then(|c| c.model.clone())
+            .or_else(|| std::env::var("IMAGE_GEN_MODEL").ok())
+            .unwrap_or_else(|| "cogview-4-250304".to_string());
+
+        let timeout_secs = self
+            .config
+            .as_ref()
+            .and_then(|c| c.timeout_secs)
+            .unwrap_or(IMAGE_API_TIMEOUT_SECS);
 
         // Combine description + edit instruction into a single generation prompt
         let combined_prompt = format!(
@@ -126,7 +154,7 @@ impl Tool for ImageEditTool {
             .header("Authorization", format!("Bearer {}", api_key))
             .header("Content-Type", "application/json")
             .json(&body)
-            .timeout(std::time::Duration::from_secs(IMAGE_API_TIMEOUT_SECS))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
             .send()
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("API request failed: {}", e)))?;

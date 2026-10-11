@@ -387,7 +387,7 @@ pub(super) async fn build_engine_registry(
     kit: &engine::kit::HeadlessEngineKit,
     memory_store: &Arc<engine::memory::MemoryStore>,
     mcp_manager: &Arc<baoclaw_core::mcp::ConnectionManager>,
-    teams_config: &crate::config::TeamsConfig,
+    baoclaw_config: &crate::config::BaoclawConfig,
     granted_search_dirs: &permissions::GrantedSearchDirs,
     granted_write_dirs: &permissions::GrantedWriteDirs,
 ) -> (tools::registry::ToolRegistryHandle, Arc<TaskManager>) {
@@ -415,9 +415,13 @@ pub(super) async fn build_engine_registry(
             granted_search_dirs,
         ))),
         Arc::new(WebFetchTool::new()),
-        Arc::new(WebSearchTool::new()),
-        Arc::new(ImageGenTool::new()),
-        Arc::new(ImageEditTool::new()),
+        Arc::new(WebSearchTool::with_config(Some(&baoclaw_config.search))),
+        Arc::new(ImageGenTool::with_config(Some(
+            baoclaw_config.image.clone(),
+        ))),
+        Arc::new(ImageEditTool::with_config(Some(
+            baoclaw_config.image.clone(),
+        ))),
         Arc::new(NotebookEditTool::new().with_granted_dirs(Arc::clone(granted_write_dirs))),
         Arc::new(TodoWriteTool::new()),
         // Memory tools share the daemon's long-lived store instance so saves
@@ -469,7 +473,7 @@ pub(super) async fn build_engine_registry(
     registry.install_tail(vec![
         Arc::new(
             TeamTool::new_with_registry(Arc::clone(api_client), registry.clone(), kit.clone())
-                .with_teams_config(teams_config.clone()),
+                .with_teams_config(baoclaw_config.teams.clone()),
         ),
         Arc::new(TaskTool::new(Arc::clone(&task_manager))),
         Arc::new(ToolSearchTool::with_registry(registry.clone())),
@@ -743,15 +747,22 @@ pub(super) async fn build_permission_state(
     let permission_manager = Arc::new(tokio::sync::RwLock::new(
         permissions::manager::PermissionManager::default(),
     ));
-    if let Some(perms_val) = baoclaw_config.extra.get("permissions") {
-        if let Ok(ctx) =
-            serde_json::from_value::<permissions::manager::ToolPermissionContext>(perms_val.clone())
-        {
-            // Startup has no contenders on the manager, so a plain async
-            // write is safe (blocking_write would panic inside the runtime).
-            let mgr = permission_manager.write().await;
-            mgr.update_context(|c| *c = ctx);
-        }
+    let perms_opt = baoclaw_config.permissions.clone().or_else(|| {
+        baoclaw_config
+            .extra
+            .get("permissions")
+            .and_then(|perms_val| {
+                serde_json::from_value::<permissions::manager::ToolPermissionContext>(
+                    perms_val.clone(),
+                )
+                .ok()
+            })
+    });
+    if let Some(ctx) = perms_opt {
+        // Startup has no contenders on the manager, so a plain async
+        // write is safe (blocking_write would panic inside the runtime).
+        let mgr = permission_manager.write().await;
+        mgr.update_context(|c| *c = ctx);
     }
     (permission_gate, permission_manager)
 }
@@ -893,7 +904,7 @@ pub(super) async fn assemble_shared_state(
 
     // Create memory archive and cleanup scheduler for periodic memory maintenance
     let memory_archive = Arc::new(engine::memory::MemoryArchive::load());
-    let memory_decay_config = engine::memory::DecayConfig::load();
+    let memory_decay_config = baoclaw_config.memory.clone();
     let memory_cleanup = Arc::new(engine::memory::MemoryCleanupScheduler::new(
         Arc::clone(&memory_store),
         Arc::clone(&memory_archive),
@@ -1018,6 +1029,7 @@ pub(super) fn build_headless_runner(
                 evolution: headless_kit.evolution.clone(),
                 memory_store: headless_kit.memory_store.clone(),
                 sessions_dir: headless_kit.sessions_dir.clone(),
+                api_timeout_secs: headless_kit.api_timeout_secs.unwrap_or(0),
             });
 
             let mut rx = engine.submit_message(prompt).await;

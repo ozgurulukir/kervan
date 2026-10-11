@@ -42,7 +42,7 @@ fn http_client() -> reqwest::Client {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("baoclaw-core/", env!("CARGO_PKG_VERSION")));
-    if std::env::var("BAOCLAW_HTTP1_ONLY").ok().as_deref() == Some("1") {
+    if crate::config::is_http1_only_env() {
         builder = builder.http1_only();
     }
     builder.build().expect("reqwest client builds")

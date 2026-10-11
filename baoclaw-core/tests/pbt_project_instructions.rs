@@ -80,6 +80,7 @@ proptest! {
             max_tokens: 16_384,
             micro_compact: baoclaw_core::engine::query_engine::MicroCompactConfig::default(),
             sessions_dir: None,
+            api_timeout_secs: 300,
         };
 
         let system = build_system_prompt(&config);
