@@ -29,6 +29,7 @@ import {
   type SessionState,
 } from "./commands.js";
 import { splitMessage } from "./messageSplitter.js";
+import { isOwnStreamEvent } from "./streamOwnership.js";
 import { isAllowedChat } from "./authorization.js";
 import {
   LATE_PERMISSION_ACK,
@@ -262,16 +263,12 @@ async function main() {
 
   // ── Stream event handler ──
   ipcClient.onNotification("stream/event", async (params: unknown) => {
-    const event = params as Record<string, unknown>;
-    if (!event || typeof event !== "object") return;
     // Ownership gate (audit F2): a shared-session daemon fans every run's
     // stream to ALL connected IPC clients. Keep only events produced by this
-    // connection's own run — other clients' turns carry a different
-    // client_id, and background runs (cron/wake/team) are untagged. With a
-    // legacy daemon that never assigned an id, keep the old accept-all
-    // behavior.
-    const eventClientId = (event as { client_id?: number }).client_id;
-    if (ownClientId !== null && eventClientId !== ownClientId) return;
+    // connection's own run — foreign and untagged events are dropped (see
+    // streamOwnership.ts for the legacy-daemon fallback).
+    if (!isOwnStreamEvent(params, ownClientId)) return;
+    const event = params as Record<string, unknown>;
     const chatId = activeChatId;
     if (chatId === null) return;
 
