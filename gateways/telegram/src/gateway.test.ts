@@ -52,7 +52,10 @@ describe("createThinkingPreviewFlusher", () => {
   });
 
   test("off: never sends, accumulator dropped on every flush", async () => {
-    const { flusher, sent, accs } = makeHarness("off");
+    const { flusher, sent, accs, resolvers } = makeHarness("off");
+    // Pending resolver, so the off branch itself is what discards — the
+    // no-resolver discard is the foreign-discard test's job.
+    resolvers.set(1, () => {});
     await flusher.flush(1, "first");
     await flusher.flush(1, "second");
     assert.equal(sent.length, 0);
@@ -99,10 +102,13 @@ describe("createThinkingPreviewFlusher", () => {
     assert.equal(sent.length, 0);
   });
 
-  test("endTurn drops the spent budget for cleanup paths", () => {
-    const { flusher, sent, resolvers } = makeHarness("capped");
+  test("endTurn drops the spent budget for cleanup paths", async () => {
+    const { flusher, resolvers } = makeHarness("capped");
     resolvers.set(1, () => {});
-    void flusher.flush(1, "thinking");
+    // Await the flush so the budget is actually spent before endTurn —
+    // a fire-and-forget flush is still suspended inside sendMessage here.
+    await flusher.flush(1, "thinking");
+    assert.equal(flusher.isSent(1), true);
     flusher.endTurn(1);
     assert.equal(flusher.isSent(1), false);
   });
