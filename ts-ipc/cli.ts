@@ -26,6 +26,12 @@ import {
 } from "./cli/index.js";
 import * as fs from "fs";
 import * as os from "os";
+import {
+  loadConfig,
+  resolveApiKey,
+  configPath,
+  maskSecretValues,
+} from "./config.js";
 // @ts-ignore — pdf-parse and mammoth loaded dynamically for CJS compat
 let pdf: any;
 let mammoth: any;
@@ -590,34 +596,13 @@ function formatResultText(
 // ═══════════════════════════════════════════════════════════════
 
 /**
- * True if an API key is available from either source the Rust core accepts:
- * 1. ANTHROPIC_API_KEY env var (legacy fallback)
- * 2. `api_key` of the primary model profile in ~/.baoclaw/config.json
- *    (preferred; matches core's resolve_api_key contract in main.rs)
- * Also honors OPENAI_API_KEY for openai-type profiles without a profile key.
+ * Check if an API key is available:
+ * 1. Environment variables (ANTHROPIC_API_KEY / OPENAI_API_KEY)
+ * 2. Profile key or legacy config key in ~/.baoclaw/config.json
+ * Delegates to canonical resolveApiKey in shared config SDK.
  */
 function hasApiKey(): boolean {
-  if (process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY) return true;
-  try {
-    const configPath = path.join(os.homedir(), ".baoclaw", "config.json");
-    const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-    const profileName = config.primary_profile ?? "primary";
-    const profile = config.model_profiles?.[profileName];
-    if (
-      profile &&
-      typeof profile.api_key === "string" &&
-      profile.api_key.trim() !== ""
-    ) {
-      return true;
-    }
-    // Legacy single-config form: top-level api_key
-    if (typeof config.api_key === "string" && config.api_key.trim() !== "") {
-      return true;
-    }
-  } catch {
-    // No config or unreadable — env was the only chance.
-  }
-  return false;
+  return resolveApiKey(loadConfig()) !== null;
 }
 
 /**
@@ -1110,13 +1095,11 @@ async function runDoctor(): Promise<void> {
   }
 
   // 2. Config & Profiles
-  const configPath = path.join(os.homedir(), ".baoclaw", "config.json");
-  if (fs.existsSync(configPath)) {
-    console.log(
-      `  ${FG_GREEN}✓${RESET} Config File: ${DIM}${configPath}${RESET}`,
-    );
+  const cfgPath = configPath();
+  if (fs.existsSync(cfgPath)) {
+    console.log(`  ${FG_GREEN}✓${RESET} Config File: ${DIM}${cfgPath}${RESET}`);
     try {
-      const cfg = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+      const cfg = loadConfig(cfgPath);
       const profile = cfg.primary_profile ?? "primary";
       const model =
         cfg.model_profiles?.[profile]?.model ?? cfg.model ?? "default";
@@ -1130,7 +1113,7 @@ async function runDoctor(): Promise<void> {
     }
   } else {
     console.log(
-      `  ${FG_YELLOW}○${RESET} Config File: ${DIM}Not created yet (~/.baoclaw/config.json)${RESET}`,
+      `  ${FG_YELLOW}○${RESET} Config File: ${DIM}Not created yet (${cfgPath})${RESET}`,
     );
   }
 
@@ -1543,12 +1526,7 @@ async function main() {
     process.env.ANTHROPIC_MODEL ||
     (() => {
       try {
-        const cfg = JSON.parse(
-          fs.readFileSync(
-            path.join(os.homedir(), ".baoclaw", "config.json"),
-            "utf-8",
-          ),
-        );
+        const cfg = loadConfig();
         // Prefer the active model profile (matches core's resolve order), then legacy fields.
         const profileName = cfg.primary_profile ?? "primary";
         const profileModel = cfg.model_profiles?.[profileName]?.model;
@@ -2800,24 +2778,14 @@ async function main() {
         return;
       }
       if (!modelArg) {
-        // Show current model, fallback chain, and config
-        const configPath = path.join(os.homedir(), ".baoclaw", "config.json");
-        let fallbackModels: string[] = [];
-        let maxRetries = 2;
-        let configModel = "claude-sonnet-4-20250514";
-        try {
-          const raw = fs.readFileSync(configPath, "utf-8");
-          const cfg = JSON.parse(raw);
-          const profileName = cfg.primary_profile ?? "primary";
-          configModel =
-            cfg.model_profiles?.[profileName]?.model ||
-            cfg.model ||
-            configModel;
-          fallbackModels = cfg.fallback_models || [];
-          maxRetries = cfg.max_retries_per_model ?? 2;
-        } catch {
-          /* use defaults */
-        }
+        const cfg = loadConfig();
+        const profileName = cfg.primary_profile ?? "primary";
+        const configModel =
+          cfg.model_profiles?.[profileName]?.model ||
+          cfg.model ||
+          "claude-sonnet-4-20250514";
+        const fallbackModels = cfg.fallback_models || [];
+        const maxRetries = cfg.max_retries_per_model ?? 2;
 
         // The daemon owns the truth about the active model (its env and
         // config are its own); the CLI process env is only a fallback.
@@ -6102,28 +6070,7 @@ async function main() {
 
       try {
         const result = await client.request<any>("config.show", {});
-        // Deep-clone and mask secrets (api keys, tokens, passwords,
-        // shared secrets) wherever they appear in the config tree.
-        const maskKeys = (obj: any): any => {
-          if (obj === null || typeof obj !== "object") return obj;
-          if (Array.isArray(obj)) return obj.map(maskKeys);
-          const masked: Record<string, any> = {};
-          for (const [k, v] of Object.entries(obj)) {
-            if (
-              typeof k === "string" &&
-              /(api[_-]?key|token|secret|password)/i.test(k) &&
-              typeof v === "string" &&
-              v.length > 0
-            ) {
-              masked[k] =
-                v.length > 8 ? `${v.slice(0, 4)}****${v.slice(-4)}` : "****";
-            } else {
-              masked[k] = maskKeys(v);
-            }
-          }
-          return masked;
-        };
-        const masked = maskKeys(result);
+        const masked = maskSecretValues(result);
         console.log(
           `\n${FG_ORANGE}${BOLD}⚙ Configuration${RESET} ${DIM}(keys masked)${RESET}\n`,
         );

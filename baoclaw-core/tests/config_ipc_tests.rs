@@ -2,13 +2,15 @@
 
 use baoclaw_core::config::{
     apply_config_mutation, bash_max_timeout_ms, max_parallel_tools, reload_config_from_path,
-    set_max_parallel_tools, tool_output_threshold, BaoclawConfig, ConfigMutationError,
-    ConfigReloadError,
+    tool_output_threshold, BaoclawConfig, ConfigMutationError, ConfigReloadError,
 };
 use baoclaw_core::ipc::protocol::{JsonRpcRequest, RequestId};
 use baoclaw_core::ipc::router::{parse_client_method, ClientMethod};
 use serde_json::json;
 use tempfile::TempDir;
+
+/// Serializes tests that mutate process-global atomics (max_parallel_tools, etc.)
+static ATOMIC_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn make_request(method: &str, params: serde_json::Value) -> JsonRpcRequest {
     JsonRpcRequest {
@@ -72,6 +74,7 @@ fn test_router_parses_config_reload_and_set() {
 
 #[test]
 fn test_config_set_updates_in_memory_atomics_and_disk() {
+    let _guard = ATOMIC_TEST_LOCK.lock().unwrap();
     let dir = TempDir::new().unwrap();
     let config_path = dir.path().join("config.json");
 
@@ -215,6 +218,7 @@ fn test_config_set_rejects_invalid_types_without_corrupting_state() {
 
 #[test]
 fn test_config_reload_reflects_manual_disk_edits() {
+    let _guard = ATOMIC_TEST_LOCK.lock().unwrap();
     let dir = TempDir::new().unwrap();
     let config_path = dir.path().join("config.json");
 
@@ -223,7 +227,6 @@ fn test_config_reload_reflects_manual_disk_edits() {
         max_parallel_tools: 4,
         ..Default::default()
     };
-    set_max_parallel_tools(4);
     running.save_to(&config_path).unwrap();
 
     // Simulate an operator manually editing ~/.baoclaw/config.json with a text editor
@@ -248,6 +251,7 @@ fn test_config_reload_reflects_manual_disk_edits() {
 
 #[test]
 fn test_config_reload_preserves_non_reloadable_state_and_reports_warning() {
+    let _guard = ATOMIC_TEST_LOCK.lock().unwrap();
     let dir = TempDir::new().unwrap();
     let config_path = dir.path().join("config.json");
 
@@ -288,6 +292,7 @@ fn test_config_reload_preserves_non_reloadable_state_and_reports_warning() {
 
 #[test]
 fn test_config_reload_fails_on_corrupt_json_without_corrupting_live_state() {
+    let _guard = ATOMIC_TEST_LOCK.lock().unwrap();
     let dir = TempDir::new().unwrap();
     let config_path = dir.path().join("config.json");
 
@@ -296,7 +301,6 @@ fn test_config_reload_fails_on_corrupt_json_without_corrupting_live_state() {
         max_parallel_tools: 8,
         ..Default::default()
     };
-    set_max_parallel_tools(8);
     running.save_to(&config_path).unwrap();
 
     // Operator introduces a syntax error in the config file

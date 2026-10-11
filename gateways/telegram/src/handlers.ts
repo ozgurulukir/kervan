@@ -47,7 +47,7 @@ import {
   defaultExportFilename,
   markdownToPdf,
 } from "./export.js";
-import { CONFIG_PATH } from "./config.js";
+import { loadConfig as loadSharedConfig } from "baoclaw-ipc/config";
 
 const logger = createLogger("telegram");
 
@@ -94,11 +94,9 @@ export function createCommandHandlers(
   let currentModel = "unknown";
   let fallbackModels: string[] = [];
   try {
-    const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8"));
-    currentModel = raw?.model || process.env.ANTHROPIC_MODEL || "unknown";
-    fallbackModels = Array.isArray(raw?.fallback_models)
-      ? raw.fallback_models
-      : [];
+    const cfg = loadSharedConfig();
+    currentModel = cfg.model || process.env.ANTHROPIC_MODEL || "unknown";
+    fallbackModels = cfg.fallback_models || [];
   } catch {
     /* use defaults */
   }

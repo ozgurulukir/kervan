@@ -6,6 +6,7 @@ import { createIpcConnection, attachTuiControlChannel } from "./ipc.js";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import { loadConfig } from "../config.js";
 
 /**
  * Resolve the daemon socket path.
@@ -52,22 +53,12 @@ async function main() {
   // Get model from config (prefer model_profiles over legacy model field)
   let model = "unknown";
   try {
-    const configPath = path.join(os.homedir(), ".baoclaw", "config.json");
-    if (fs.existsSync(configPath)) {
-      const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      // New format: model_profiles + primary_profile
-      if (config.primary_profile && config.model_profiles) {
-        const primary = config.model_profiles[config.primary_profile];
-        if (primary && primary.model) {
-          model = primary.model;
-        }
-      }
-      // Legacy fallback
-      if (model === "unknown") {
-        model = config.model || config.defaultModel || "unknown";
-      }
-    }
-  } catch (err) {
+    const cfg = loadConfig();
+    const primary = cfg.primary_profile
+      ? cfg.model_profiles?.[cfg.primary_profile]
+      : undefined;
+    model = primary?.model || cfg.model || "unknown";
+  } catch {
     // Ignore config read errors
   }
 

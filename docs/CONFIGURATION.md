@@ -204,7 +204,8 @@ Environment variables:
 - `BAOCLAW_TG_THINKING` — Telegram gateway: Thought (💭) preview policy; `off` = never send, `all` = one preview per thinking→assistant transition (legacy), unset or any other value = capped at one preview per turn (default)
 - `BAOCLAW_WEB_TOKEN` / `BAOCLAW_WEB_HOST` — Web gateway auth token and bind host (port comes from the `--port` flag)
 - `BAOCLAW_WAKE_WEBHOOK_TOKEN` — wake webhook listener bearer token (env only, never in config files); unset or empty = every request rejected
-- `BAOCLAW_HOME` — Web gateway: `~/.baoclaw` location override
+- `BAOCLAW_CONFIG_PATH` — explicit config file path override (takes highest precedence across core, CLI/TUI, and gateways)
+- `BAOCLAW_HOME` — directory containing `config.json` (`~/.baoclaw` override across core, CLI/TUI, and gateways)
 - `XDG_RUNTIME_DIR` — daemon socket location on Linux
 
 ### `<project>/.baoclaw/BAOCLAW.md` — Project Instructions
@@ -239,6 +240,18 @@ The following caps update immediately at runtime across all in-flight and future
 - `max_parallel_tools` (`config::max_parallel_tools()`)
 - `bash_max_timeout_ms` (`config::bash_max_timeout_ms()`)
 - `tool_output_threshold_chars` (`config::tool_output_threshold()`)
+
+### TypeScript Unified Config SDK (`baoclaw-ipc/config`)
+
+All TypeScript surfaces (`ts-ipc`, `tui`, `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`) share a single canonical configuration module exported from `baoclaw-ipc/config` (`ts-ipc/config.ts`).
+
+- **Typed Models**: Full parity with Rust `BaoclawConfig` and gateway sub-sections (`BaoClawConfig`, `ModelProfile`, `TelegramConfig`, `FeishuConfig`, `WhatsAppConfig`, `WebConfig`, `WakeConfig`, etc.).
+- **Operations**:
+  - `configPath(customPath?)`: Standardized resolution (`customPath` > `BAOCLAW_CONFIG_PATH` > `BAOCLAW_HOME/config.json` > `~/.baoclaw/config.json`).
+  - `loadConfig(customPath?)`: Safe deserialization, automatic profile normalization, and gateway configuration mapping.
+  - `saveConfig(config, customPath?)`: Atomic `.tmp` file write with strict `0600` permissions on Unix.
+  - `resolveApiKey(config, profileName?)`: Credential resolution matching Rust core precedence (profile key > legacy key > provider environment variables).
+  - `maskSecretValues(config)`: Recursive masking for API keys, tokens, secrets, and passwords.
 
 ## See also
 
