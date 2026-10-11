@@ -1,4 +1,3 @@
----
 # Telegram Event-Routing Fix — Audit Resolution Summary
 
 **Branch:** `fix/stream-event-routing` · **PR:** https://github.com/ozgurulukir/BaoClaw-personal/pull/70 · **Date:** 2026-10-10
