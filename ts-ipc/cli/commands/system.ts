@@ -12,6 +12,7 @@ import {
   RESET,
 } from "../../colors.js";
 import { formatToolHealth, type ToolHealthData } from "../../toolHealth.js";
+import { maskSecretValues } from "../../config.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 export const quitCommand: CliCommand = {
@@ -210,26 +211,7 @@ export const configCommand: CliCommand = {
 
     try {
       const result = await ctx.client.request<any>("config.show", {});
-      const maskKeys = (obj: any): any => {
-        if (obj === null || typeof obj !== "object") return obj;
-        if (Array.isArray(obj)) return obj.map(maskKeys);
-        const masked: Record<string, any> = {};
-        for (const [k, v] of Object.entries(obj)) {
-          if (
-            typeof k === "string" &&
-            /(api[_-]?key|token|secret|password)/i.test(k) &&
-            typeof v === "string" &&
-            v.length > 0
-          ) {
-            masked[k] =
-              v.length > 8 ? `${v.slice(0, 4)}****${v.slice(-4)}` : "****";
-          } else {
-            masked[k] = maskKeys(v);
-          }
-        }
-        return masked;
-      };
-      const masked = maskKeys(result);
+      const masked = maskSecretValues(result);
       console.log(
         `\n${FG_ORANGE}${BOLD}⚙ Configuration${RESET} ${DIM}(keys masked)${RESET}\n`,
       );

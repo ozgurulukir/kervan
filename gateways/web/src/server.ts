@@ -23,6 +23,7 @@ import {
   resolveFixedSocket,
   selectNewestDaemon,
 } from "baoclaw-ipc";
+import { loadConfig } from "baoclaw-ipc/config";
 import {
   createPendingTurnTracker,
   isOwnStreamEvent,
@@ -55,19 +56,13 @@ function loadExpectedToken(): string {
   if (process.env.BAOCLAW_WEB_TOKEN) {
     return process.env.BAOCLAW_WEB_TOKEN;
   }
-  const configPath = path.join(
-    process.env.BAOCLAW_HOME || path.join(os.homedir(), ".baoclaw"),
-    "config.json",
-  );
-  if (fs.existsSync(configPath)) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      const token = cfg.web?.token || cfg.extra?.web?.token;
-      if (typeof token === "string" && token.length > 0) {
-        return token;
-      }
-    } catch {}
-  }
+  try {
+    const cfg = loadConfig();
+    const token = cfg.web?.token;
+    if (typeof token === "string" && token.length > 0) {
+      return token;
+    }
+  } catch {}
   return crypto.randomBytes(16).toString("hex");
 }
 
@@ -192,6 +187,7 @@ async function serveStatic(res: http.ServerResponse, urlPath: string) {
 // Main
 // ═══════════════════════════════════════════════════════════════
 async function main() {
+  const cfg = loadConfig();
   const args = process.argv.slice(2);
   const hostIdx =
     args.indexOf("--host") !== -1
@@ -200,12 +196,12 @@ async function main() {
   const host =
     hostIdx >= 0 && args[hostIdx + 1]
       ? args[hostIdx + 1]
-      : (process.env.BAOCLAW_WEB_HOST ?? DEFAULT_WEB_HOST);
+      : (process.env.BAOCLAW_WEB_HOST ?? cfg.web?.host ?? DEFAULT_WEB_HOST);
   const portIdx = args.indexOf("--port");
   const port =
     portIdx >= 0 && args[portIdx + 1]
       ? parseInt(args[portIdx + 1], 10)
-      : DEFAULT_WEB_PORT;
+      : (cfg.web?.port ?? DEFAULT_WEB_PORT);
   const cwd = process.cwd();
   const expectedToken = loadExpectedToken();
 

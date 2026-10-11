@@ -901,6 +901,24 @@ BaoClaw allows updating models, operational knobs, tool caps, and permissions wi
    - `config.set`: Atomically modifies a configuration key via dotted-path notation (`apply_json_path`), persists to disk via atomic temp file swap (`.json.tmp` rename with `0600` permissions), and updates in-memory atomics.
    - **Security Guarantees**: Secret keys (`api_key`, `token`, `secret`, `password`) are strictly forbidden from modification over IPC (`ConfigMutationError::SecretNotAllowed`). Privileged configuration keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) fail closed unless an explicit `confirm: true` (or `--confirm`) flag is passed. All response envelopes mask secret values.
 
+---
+
+### 11. 📦 TypeScript Unified Config SDK & Gateway Consolidation (`baoclaw-ipc/config`)
+
+To eliminate duplicated configuration loaders across TypeScript client surfaces, `ts-ipc/config.ts` establishes a Single Source of Truth (SSOT):
+
+1. **Schema & Model Parity**:
+   - Mirrors `baoclaw_core::config::BaoclawConfig` models into strongly-typed TypeScript interfaces (`BaoClawConfig`, `ModelProfile`, `TelegramConfig`, `FeishuConfig`, `WhatsAppConfig`, `WebConfig`, `WakeConfig`, `TeamsConfig`, `CatalogConfig`, `MemoryDecayConfig`, `NetworkConfig`).
+2. **Standard Path Resolution**:
+   - Unifies path precedence across Rust and TypeScript: `customPath` > `BAOCLAW_CONFIG_PATH` > `BAOCLAW_HOME/config.json` > `~/.baoclaw/config.json`.
+3. **Atomic Persistence & File Security**:
+   - `saveConfig()` writes via a PID-and-timestamp-tagged `.tmp` file and performs an atomic rename, strictly enforcing `0600` file permissions on POSIX platforms.
+4. **Credential Resolution & Secret Masking**:
+   - `resolveApiKey()` mirrors the daemon's resolution hierarchy: profile key > top-level config key > provider-specific environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
+   - `maskSecretValues()` recursively traverses configuration trees and redacts secrets, tokens, passwords, and API keys.
+5. **Gateway & Tool Consolidation**:
+   - `ts-ipc/cli.ts`, `ts-ipc/tui`, `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, and `gateways/web` consume the shared SDK, ensuring coherent defaults, error handling, and permission semantics.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

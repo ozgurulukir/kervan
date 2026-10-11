@@ -16,6 +16,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import {
+  defaultConfigPath,
   loadWhatsAppConfig,
   validateAllowFrom,
   watchConfig,
@@ -90,8 +91,7 @@ export class WhatsAppGateway {
   private processingFlags = new Set<string>();
 
   constructor(options?: GatewayOptions) {
-    this.configPath =
-      options?.configPath ?? path.join(os.homedir(), ".baoclaw", "config.json");
+    this.configPath = options?.configPath ?? defaultConfigPath();
     this.pidFile =
       options?.pidFile ??
       path.join(os.homedir(), ".baoclaw", "whatsapp-gateway.pid");

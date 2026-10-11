@@ -1,0 +1,639 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { securePrivateFile } from "./security.js";
+
+export interface ModelProfile {
+  model: string;
+  api_type: "anthropic" | "openai" | string;
+  api_key?: string | null;
+  base_url?: string | null;
+  context_window?: number;
+  auto_compact_threshold_ratio?: number;
+  max_retries_per_model?: number;
+}
+
+export interface TelegramConfig {
+  token: string;
+  allowedChatIds: number[];
+}
+
+export interface FeishuConfig {
+  appId?: string;
+  appSecret?: string;
+  allowedChatIds: string[];
+}
+
+export interface WhatsAppConfig {
+  enabled: boolean;
+  phoneNumber: string | null;
+  allowFrom: string[];
+  dmPolicy: "allow" | "ignore";
+  groupPolicy: "allow" | "ignore";
+  maxQueueSize: number;
+  reconnectMaxMs: number;
+  sharedSessionId: string;
+  mediaEnabled: boolean;
+  mediaMaxSizeMb: number;
+  proxy: string | null;
+}
+
+export interface WebConfig {
+  token?: string;
+  host?: string;
+  port?: number;
+}
+
+export interface GatewaysConfig {
+  telegram?: TelegramConfig;
+  feishu?: FeishuConfig;
+  whatsapp?: WhatsAppConfig;
+  web?: WebConfig;
+}
+
+export interface WakeConfig {
+  enabled: boolean;
+  max_turns: number;
+  max_cost_usd: number;
+  max_concurrent: number;
+  min_interval_secs: number;
+  max_payload_chars: number;
+  history_limit: number;
+  webhook_bind?: string | null;
+}
+
+export interface TeamsConfig {
+  turn_limit: number;
+  max_cost_per_agent?: number | null;
+  agent_timeout_secs: number;
+  isolate_worktrees: boolean;
+  merge_strategy: "commit" | "squash";
+  tool_permissions: "read_only" | "inherit";
+  git_author?: {
+    name?: string | null;
+    email?: string | null;
+  };
+}
+
+export interface CatalogSearchConfig {
+  semantic_weight: number;
+  lexical_weight: number;
+  rrf_k: number;
+  dense_top_k: number;
+  lexical_top_k: number;
+}
+
+export interface CatalogConfig {
+  enabled: boolean;
+  reactive: boolean;
+  debounce_ms: number;
+  conflict_policy: "fail" | "overwrite" | "rename" | string;
+  auto_recompute: boolean;
+  search: CatalogSearchConfig;
+}
+
+export interface SearchConfig {
+  brave_api_key?: string | null;
+  brave_timeout_secs: number;
+}
+
+export interface ImageConfig {
+  api_key?: string | null;
+  model: string;
+  base_url?: string | null;
+  timeout_secs: number;
+}
+
+export interface NetworkConfig {
+  proxy_url?: string | null;
+  api_timeout_secs: number;
+  connect_timeout_secs: number;
+  max_idle_connections: number;
+  idle_timeout_secs: number;
+}
+
+export interface MemoryDecayConfig {
+  decay_rate: number;
+  half_life_days: number;
+  archive_threshold: number;
+  min_importance: number;
+  prompt_char_budget: number;
+}
+
+export interface BaoClawConfig {
+  model: string;
+  api_type: string;
+  api_key?: string | null;
+  openai_base_url?: string | null;
+  context_window: number;
+  auto_compact_threshold_ratio: number;
+  max_retries_per_model: number;
+  fallback_models: string[];
+  max_parallel_tools: number;
+  bash_max_timeout_ms: number;
+  tool_output_threshold_chars: number;
+  mcp_startup_timeout_secs: number;
+  mcp_max_restarts: number;
+  mcp_deferred_tools: boolean;
+  model_profiles: Record<string, ModelProfile>;
+  primary_profile?: string | null;
+  fallback_profiles: string[];
+  teams: TeamsConfig;
+  catalog: CatalogConfig;
+  wake: WakeConfig;
+  gateways: GatewaysConfig;
+  telegram?: TelegramConfig;
+  feishu?: FeishuConfig;
+  whatsapp?: WhatsAppConfig;
+  web?: WebConfig;
+  search: SearchConfig;
+  image: ImageConfig;
+  network: NetworkConfig;
+  permissions?: Record<string, unknown> | null;
+  memory: MemoryDecayConfig;
+  extra?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export const DEFAULT_WHATSAPP_CONFIG: WhatsAppConfig = {
+  enabled: false,
+  phoneNumber: null,
+  allowFrom: [],
+  dmPolicy: "allow",
+  groupPolicy: "ignore",
+  maxQueueSize: 100,
+  reconnectMaxMs: 300000,
+  sharedSessionId: "whatsapp",
+  mediaEnabled: true,
+  mediaMaxSizeMb: 50,
+  proxy: null,
+};
+
+export const DEFAULT_WAKE_CONFIG: WakeConfig = {
+  enabled: true,
+  max_turns: 30,
+  max_cost_usd: 1.0,
+  max_concurrent: 2,
+  min_interval_secs: 60,
+  max_payload_chars: 4000,
+  history_limit: 50,
+  webhook_bind: null,
+};
+
+export const DEFAULT_TEAMS_CONFIG: TeamsConfig = {
+  turn_limit: 30,
+  max_cost_per_agent: 1.0,
+  agent_timeout_secs: 900,
+  isolate_worktrees: false,
+  merge_strategy: "commit",
+  tool_permissions: "read_only",
+};
+
+export const DEFAULT_CATALOG_CONFIG: CatalogConfig = {
+  enabled: true,
+  reactive: true,
+  debounce_ms: 300,
+  conflict_policy: "fail",
+  auto_recompute: true,
+  search: {
+    semantic_weight: 0.6,
+    lexical_weight: 0.4,
+    rrf_k: 60,
+    dense_top_k: 20,
+    lexical_top_k: 20,
+  },
+};
+
+export const DEFAULT_NETWORK_CONFIG: NetworkConfig = {
+  proxy_url: null,
+  api_timeout_secs: 120,
+  connect_timeout_secs: 10,
+  max_idle_connections: 32,
+  idle_timeout_secs: 90,
+};
+
+export const DEFAULT_SEARCH_CONFIG: SearchConfig = {
+  brave_api_key: null,
+  brave_timeout_secs: 10,
+};
+
+export const DEFAULT_IMAGE_CONFIG: ImageConfig = {
+  api_key: null,
+  model: "cogview-3-plus",
+  base_url: null,
+  timeout_secs: 60,
+};
+
+export const DEFAULT_MEMORY_CONFIG: MemoryDecayConfig = {
+  decay_rate: 0.995,
+  half_life_days: 14.0,
+  archive_threshold: 0.1,
+  min_importance: 0.2,
+  prompt_char_budget: 6000,
+};
+
+export function createDefaultConfig(): BaoClawConfig {
+  return {
+    model: "claude-sonnet-4-20250514",
+    api_type: "anthropic",
+    api_key: null,
+    openai_base_url: null,
+    context_window: 200_000,
+    auto_compact_threshold_ratio: 0.7,
+    max_retries_per_model: 2,
+    fallback_models: [],
+    max_parallel_tools: 8,
+    bash_max_timeout_ms: 120_000,
+    tool_output_threshold_chars: 10_000,
+    mcp_startup_timeout_secs: 30,
+    mcp_max_restarts: 3,
+    mcp_deferred_tools: true,
+    model_profiles: {},
+    primary_profile: null,
+    fallback_profiles: [],
+    teams: { ...DEFAULT_TEAMS_CONFIG },
+    catalog: {
+      ...DEFAULT_CATALOG_CONFIG,
+      search: { ...DEFAULT_CATALOG_CONFIG.search },
+    },
+    wake: { ...DEFAULT_WAKE_CONFIG },
+    gateways: {},
+    telegram: {
+      token: "",
+      allowedChatIds: [],
+    },
+    feishu: {
+      allowedChatIds: [],
+    },
+    whatsapp: { ...DEFAULT_WHATSAPP_CONFIG },
+    web: {
+      token: "",
+      host: "127.0.0.1",
+      port: 8080,
+    },
+    search: { ...DEFAULT_SEARCH_CONFIG },
+    image: { ...DEFAULT_IMAGE_CONFIG },
+    network: { ...DEFAULT_NETWORK_CONFIG },
+    permissions: null,
+    memory: { ...DEFAULT_MEMORY_CONFIG },
+    extra: {},
+  };
+}
+
+export function configPath(customPath?: string): string {
+  if (customPath && customPath.trim() !== "") {
+    return customPath;
+  }
+  if (
+    process.env.BAOCLAW_CONFIG_PATH &&
+    process.env.BAOCLAW_CONFIG_PATH.trim() !== ""
+  ) {
+    return process.env.BAOCLAW_CONFIG_PATH;
+  }
+  if (process.env.BAOCLAW_HOME && process.env.BAOCLAW_HOME.trim() !== "") {
+    return path.join(process.env.BAOCLAW_HOME, "config.json");
+  }
+  const home =
+    process.env.HOME || process.env.USERPROFILE || os.homedir() || ".";
+  return path.join(home, ".baoclaw", "config.json");
+}
+
+export function normalizeProfiles(cfg: BaoClawConfig): void {
+  if (cfg.model_profiles && Object.keys(cfg.model_profiles).length > 0) {
+    return;
+  }
+  if (!cfg.model || cfg.model.trim() === "") {
+    return;
+  }
+
+  cfg.model_profiles = {};
+  const primaryName = "primary";
+  cfg.model_profiles[primaryName] = {
+    model: cfg.model,
+    api_type: cfg.api_type || "anthropic",
+    api_key: cfg.api_key ?? null,
+    base_url: cfg.openai_base_url ?? null,
+    context_window: cfg.context_window ?? 200_000,
+    auto_compact_threshold_ratio: cfg.auto_compact_threshold_ratio ?? 0.7,
+    max_retries_per_model: cfg.max_retries_per_model ?? 2,
+  };
+  cfg.primary_profile = primaryName;
+
+  cfg.fallback_profiles = [];
+  if (Array.isArray(cfg.fallback_models)) {
+    cfg.fallback_models.forEach((m, i) => {
+      const name = `fallback_${i}`;
+      cfg.model_profiles[name] = {
+        model: m,
+        api_type: cfg.api_type || "anthropic",
+        api_key: null,
+        base_url: cfg.openai_base_url ?? null,
+        context_window: cfg.context_window ?? 200_000,
+        auto_compact_threshold_ratio: cfg.auto_compact_threshold_ratio ?? 0.7,
+        max_retries_per_model: cfg.max_retries_per_model ?? 2,
+      };
+      cfg.fallback_profiles.push(name);
+    });
+  }
+}
+
+export function syncProfilesToLegacy(cfg: BaoClawConfig): void {
+  if (!cfg.model_profiles || Object.keys(cfg.model_profiles).length === 0) {
+    return;
+  }
+  if (cfg.primary_profile && cfg.model_profiles[cfg.primary_profile]) {
+    const primary = cfg.model_profiles[cfg.primary_profile];
+    cfg.model = primary.model;
+    cfg.api_type = primary.api_type;
+    if (primary.context_window !== undefined) {
+      cfg.context_window = primary.context_window;
+    }
+    if (primary.auto_compact_threshold_ratio !== undefined) {
+      cfg.auto_compact_threshold_ratio = primary.auto_compact_threshold_ratio;
+    }
+    if (primary.max_retries_per_model !== undefined) {
+      cfg.max_retries_per_model = primary.max_retries_per_model;
+    }
+  }
+  if (Array.isArray(cfg.fallback_profiles)) {
+    cfg.fallback_models = cfg.fallback_profiles
+      .map((name) => cfg.model_profiles[name]?.model)
+      .filter((m): m is string => typeof m === "string" && m.length > 0);
+  }
+}
+
+export function loadConfig(customPath?: string): BaoClawConfig {
+  const filePath = configPath(customPath);
+  securePrivateFile(filePath);
+
+  let raw: Record<string, any> = {};
+  try {
+    if (fs.existsSync(filePath)) {
+      raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+    }
+  } catch {
+    return createDefaultConfig();
+  }
+
+  const base = createDefaultConfig();
+  const cfg: BaoClawConfig = {
+    ...base,
+    ...raw,
+    teams: { ...base.teams, ...(raw.teams ?? {}) },
+    catalog: {
+      ...base.catalog,
+      ...(raw.catalog ?? {}),
+      search: { ...base.catalog.search, ...(raw.catalog?.search ?? {}) },
+    },
+    wake: { ...base.wake, ...(raw.wake ?? {}) },
+    search: { ...base.search, ...(raw.search ?? {}) },
+    image: { ...base.image, ...(raw.image ?? {}) },
+    network: { ...base.network, ...(raw.network ?? {}) },
+    memory: { ...base.memory, ...(raw.memory ?? {}) },
+    model_profiles: raw.model_profiles ? { ...raw.model_profiles } : {},
+    fallback_profiles: Array.isArray(raw.fallback_profiles)
+      ? [...raw.fallback_profiles]
+      : [],
+    fallback_models: Array.isArray(raw.fallback_models)
+      ? [...raw.fallback_models]
+      : [],
+  };
+
+  const tg =
+    raw.telegram ?? raw.gateways?.telegram ?? raw.extra?.telegram ?? {};
+  cfg.telegram = {
+    token:
+      typeof tg.token === "string"
+        ? tg.token
+        : (process.env.TELEGRAM_BOT_TOKEN ?? ""),
+    allowedChatIds: Array.isArray(tg.allowedChatIds)
+      ? tg.allowedChatIds.filter(
+          (id: unknown): id is number =>
+            typeof id === "number" && Number.isSafeInteger(id),
+        )
+      : [],
+  };
+
+  const feishu = raw.feishu ?? raw.gateways?.feishu ?? raw.extra?.feishu ?? {};
+  cfg.feishu = {
+    appId: typeof feishu.appId === "string" ? feishu.appId : undefined,
+    appSecret:
+      typeof feishu.appSecret === "string" ? feishu.appSecret : undefined,
+    allowedChatIds: Array.isArray(feishu.allowedChatIds)
+      ? feishu.allowedChatIds.filter(
+          (id: unknown): id is string =>
+            typeof id === "string" && id.length > 0,
+        )
+      : [],
+  };
+
+  const wa =
+    raw.whatsapp ?? raw.gateways?.whatsapp ?? raw.extra?.whatsapp ?? {};
+  cfg.whatsapp = {
+    enabled:
+      typeof wa.enabled === "boolean"
+        ? wa.enabled
+        : DEFAULT_WHATSAPP_CONFIG.enabled,
+    phoneNumber:
+      typeof wa.phoneNumber === "string"
+        ? wa.phoneNumber
+        : DEFAULT_WHATSAPP_CONFIG.phoneNumber,
+    allowFrom: Array.isArray(wa.allowFrom)
+      ? wa.allowFrom
+      : DEFAULT_WHATSAPP_CONFIG.allowFrom,
+    dmPolicy:
+      wa.dmPolicy === "allow" || wa.dmPolicy === "ignore"
+        ? wa.dmPolicy
+        : DEFAULT_WHATSAPP_CONFIG.dmPolicy,
+    groupPolicy:
+      wa.groupPolicy === "allow" || wa.groupPolicy === "ignore"
+        ? wa.groupPolicy
+        : DEFAULT_WHATSAPP_CONFIG.groupPolicy,
+    maxQueueSize:
+      typeof wa.maxQueueSize === "number" && wa.maxQueueSize > 0
+        ? wa.maxQueueSize
+        : DEFAULT_WHATSAPP_CONFIG.maxQueueSize,
+    reconnectMaxMs:
+      typeof wa.reconnectMaxMs === "number" && wa.reconnectMaxMs > 0
+        ? wa.reconnectMaxMs
+        : DEFAULT_WHATSAPP_CONFIG.reconnectMaxMs,
+    sharedSessionId:
+      typeof wa.sharedSessionId === "string" && wa.sharedSessionId.length > 0
+        ? wa.sharedSessionId
+        : DEFAULT_WHATSAPP_CONFIG.sharedSessionId,
+    mediaEnabled:
+      typeof wa.mediaEnabled === "boolean"
+        ? wa.mediaEnabled
+        : DEFAULT_WHATSAPP_CONFIG.mediaEnabled,
+    mediaMaxSizeMb:
+      typeof wa.mediaMaxSizeMb === "number" && wa.mediaMaxSizeMb > 0
+        ? wa.mediaMaxSizeMb
+        : DEFAULT_WHATSAPP_CONFIG.mediaMaxSizeMb,
+    proxy:
+      typeof wa.proxy === "string" && wa.proxy.length > 0
+        ? wa.proxy
+        : DEFAULT_WHATSAPP_CONFIG.proxy,
+  };
+
+  const web = raw.web ?? raw.gateways?.web ?? raw.extra?.web ?? {};
+  cfg.web = {
+    token:
+      typeof web.token === "string"
+        ? web.token
+        : (process.env.BAOCLAW_WEB_TOKEN ?? ""),
+    host:
+      typeof web.host === "string"
+        ? web.host
+        : (process.env.BAOCLAW_WEB_HOST ?? "127.0.0.1"),
+    port: typeof web.port === "number" ? web.port : 8080,
+  };
+
+  cfg.gateways = {
+    telegram: cfg.telegram,
+    feishu: cfg.feishu,
+    whatsapp: cfg.whatsapp,
+    web: cfg.web,
+  };
+
+  normalizeProfiles(cfg);
+  syncProfilesToLegacy(cfg);
+
+  return cfg;
+}
+
+export function saveConfig(config: BaoClawConfig, customPath?: string): void {
+  const filePath = configPath(customPath);
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {}
+  }
+
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+  const json = JSON.stringify(config, null, 2);
+  fs.writeFileSync(tmp, json, "utf-8");
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(tmp, 0o600);
+    } catch {}
+  }
+  fs.renameSync(tmp, filePath);
+  securePrivateFile(filePath);
+}
+
+export function resolveApiKey(
+  config: BaoClawConfig,
+  profileName?: string,
+): string | null {
+  const targetProfile =
+    profileName ??
+    config.primary_profile ??
+    Object.keys(config.model_profiles ?? {})[0];
+
+  const profile = targetProfile
+    ? config.model_profiles?.[targetProfile]
+    : undefined;
+
+  // 1. Check profile.api_key
+  if (
+    profile?.api_key &&
+    typeof profile.api_key === "string" &&
+    profile.api_key.trim() !== ""
+  ) {
+    return profile.api_key.trim();
+  }
+
+  // 2. Check top-level config.api_key (legacy fallback)
+  if (
+    config.api_key &&
+    typeof config.api_key === "string" &&
+    config.api_key.trim() !== ""
+  ) {
+    return config.api_key.trim();
+  }
+
+  // 3. Check environment variables by api_type
+  const apiType = (
+    profile?.api_type ||
+    config.api_type ||
+    "anthropic"
+  ).toLowerCase();
+  if (apiType === "openai") {
+    if (
+      process.env.OPENAI_API_KEY &&
+      process.env.OPENAI_API_KEY.trim() !== ""
+    ) {
+      return process.env.OPENAI_API_KEY.trim();
+    }
+  } else {
+    if (
+      process.env.ANTHROPIC_API_KEY &&
+      process.env.ANTHROPIC_API_KEY.trim() !== ""
+    ) {
+      return process.env.ANTHROPIC_API_KEY.trim();
+    }
+  }
+
+  // Cross-provider fallback
+  if (
+    process.env.ANTHROPIC_API_KEY &&
+    process.env.ANTHROPIC_API_KEY.trim() !== ""
+  ) {
+    return process.env.ANTHROPIC_API_KEY.trim();
+  }
+  if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim() !== "") {
+    return process.env.OPENAI_API_KEY.trim();
+  }
+
+  return null;
+}
+
+export function maskSecretValues(value: unknown): unknown {
+  const SHORT_MASK = "****";
+
+  function isSecretKey(key: string): boolean {
+    const lower = key.toLowerCase();
+    return (
+      lower.includes("api_key") ||
+      lower.includes("apikey") ||
+      lower.includes("api-key") ||
+      lower.includes("token") ||
+      lower.includes("secret") ||
+      lower.includes("password")
+    );
+  }
+
+  function maskString(s: string): string {
+    if (!s || s.includes(SHORT_MASK)) {
+      return s;
+    }
+    if (s.length > 8) {
+      return s.slice(0, 4) + SHORT_MASK + s.slice(-4);
+    }
+    return SHORT_MASK;
+  }
+
+  function traverse(item: any): any {
+    if (item === null || typeof item !== "object") {
+      return item;
+    }
+
+    if (Array.isArray(item)) {
+      return item.map(traverse);
+    }
+
+    const cloned: Record<string, any> = {};
+    for (const [key, val] of Object.entries(item)) {
+      if (isSecretKey(key) && typeof val === "string") {
+        cloned[key] = maskString(val);
+      } else {
+        cloned[key] = traverse(val);
+      }
+    }
+    return cloned;
+  }
+
+  return traverse(value);
+}

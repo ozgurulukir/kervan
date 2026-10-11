@@ -30,7 +30,7 @@ import {
   buildDaemonInitParams,
   type ControlChannel,
 } from "baoclaw-ipc";
-import { securePrivateFile } from "baoclaw-ipc/security";
+import { loadConfig } from "baoclaw-ipc/config";
 import { isAllowedChat } from "./authorization.js";
 import { logger, setLogLevel, setLogFile } from "./log.js";
 import {
@@ -96,19 +96,8 @@ const LOG_DIR = path.join(process.env.HOME || "/tmp", ".baoclaw", "logs");
 
 function loadAllowedChatIds(): string[] {
   try {
-    const configPath = path.join(
-      process.env.HOME || "/tmp",
-      ".baoclaw",
-      "config.json",
-    );
-    securePrivateFile(configPath);
-    const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-    return Array.isArray(raw?.feishu?.allowedChatIds)
-      ? raw.feishu.allowedChatIds.filter(
-          (id: unknown): id is string =>
-            typeof id === "string" && id.length > 0,
-        )
-      : [];
+    const cfg = loadConfig();
+    return cfg.feishu?.allowedChatIds ?? [];
   } catch {
     return [];
   }

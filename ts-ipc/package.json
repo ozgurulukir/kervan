@@ -9,6 +9,7 @@
     "./daemon": "./daemon.ts",
     "./logger": "./logger.ts",
     "./security": "./security.ts",
+    "./config": "./config.ts",
     "./gateway": "./gateway/index.ts"
   },
   "scripts": {

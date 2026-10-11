@@ -927,6 +927,11 @@ pub fn config_path() -> PathBuf {
             return PathBuf::from(custom);
         }
     }
+    if let Ok(baoclaw_home) = std::env::var("BAOCLAW_HOME") {
+        if !baoclaw_home.is_empty() {
+            return PathBuf::from(baoclaw_home).join("config.json");
+        }
+    }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string());
