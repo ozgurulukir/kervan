@@ -827,6 +827,7 @@ async function main() {
       const backstop = resultResolvers.get(chatId);
       if (backstop) {
         resultResolvers.delete(chatId);
+        thinkingPreviews.endTurn(chatId);
         backstop();
       }
       // Wait for the stream to complete (result or error event)
@@ -1114,9 +1115,19 @@ async function main() {
 
 // Only auto-start when executed directly (npm start / tsx src/gateway.ts).
 // When imported as a module — e.g. by the unit tests — main() must not run.
+// Node resolves ESM module URLs through symlinks, so argv[1] is realpathed
+// before the comparison or a symlinked install root silently skips main().
+function entryFileUrl(entryPath: string): string {
+  try {
+    return pathToFileURL(fs.realpathSync(entryPath)).href;
+  } catch {
+    return pathToFileURL(entryPath).href;
+  }
+}
+
 const invokedDirectly =
   !!process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href &&
+  import.meta.url === entryFileUrl(process.argv[1]) &&
   !process.env.NODE_TEST_CONTEXT;
 if (invokedDirectly) {
   main().catch((err) => {

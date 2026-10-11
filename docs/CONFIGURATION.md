@@ -196,6 +196,7 @@ Environment variables:
 - `BAOCLAW_FEISHU_BOT_OPEN_ID` — Feishu gateway: bot identity used to ignore message echoes (per-deployment override)
 - `TELEGRAM_BOT_TOKEN` — fallback for `telegram.token`
 - `BAOCLAW_TELEGRAM_CWD` — Telegram gateway: project directory override
+- `BAOCLAW_TG_THINKING` — Telegram gateway: Thought (💭) preview policy; `off` = never send, `all` = one preview per thinking→assistant transition (legacy), unset or any other value = capped at one preview per turn (default)
 - `BAOCLAW_WEB_TOKEN` / `BAOCLAW_WEB_HOST` — Web gateway auth token and bind host (port comes from the `--port` flag)
 - `BAOCLAW_WAKE_WEBHOOK_TOKEN` — wake webhook listener bearer token (env only, never in config files); unset or empty = every request rejected
 - `BAOCLAW_HOME` — Web gateway: `~/.baoclaw` location override
