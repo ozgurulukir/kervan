@@ -234,11 +234,14 @@ Each registered workspace owns its own catalog store (`<project>/.baoclaw/catalo
 ```json
 {
   "action": "search",
-  "query": "audit",
+  "query": "jwt authentication verifier",
   "category": "artifact",
-  "cross_project": true
+  "cross_project": true,
+  "hybrid": true
 }
 ```
+
+Passing `hybrid: true` (or enabling `catalog.search.enabled` in configuration) activates the fleet-wide hybrid semantic search engine (combining Okapi BM25 token matching with 128-dimensional dense vector similarity via Reciprocal Rank Fusion), prioritizing fresh deliverables (`🟢 Fresh`) over stale ones (`🔴 Stale`).
 
 When a team is dispatched with `project: "<slug>"`, deliverables declared via `output_file` are cataloged in the **target project's** store (not the dispatching workspace's), so the target project can query its own deliverables back via `CatalogTool`, `if_stale`, and `required_deliverables`. Deliverable URNs are minted with the target's registry slug, so `get`/`status`/`history`/`why` by URN resolve to the target store from any workspace. The `required_deliverables` and `if_stale` gates consult the target project's store for the duration of the dispatch.
 

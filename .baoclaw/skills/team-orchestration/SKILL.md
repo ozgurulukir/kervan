@@ -220,6 +220,20 @@ Sub-agent teams integrate directly with BaoClaw's event-sourced asset catalog (`
 3. **Time-Travel & Historical Replay:**
    Inspect how a deliverable evolved across past sequences using `action: "history"` or inspect state at a specific historical sequence using `"at": "<seq>"`.
 
+4. **Fleet-Wide Hybrid Semantic Discovery (`search` with `hybrid: true`):**
+   Discover deliverables across projects by natural language intent or technical identifiers:
+
+   ```json
+   {
+     "action": "search",
+     "query": "authentication bearer token verifier",
+     "cross_project": true,
+     "hybrid": true
+   }
+   ```
+
+   Combines Okapi BM25 token matching with 128-dim dense vector cosine similarity via Reciprocal Rank Fusion (RRF), automatically boosting fresh deliverables (`🟢 Fresh`) over stale ones (`🔴 Stale`).
+
 ---
 
 ## 7. CLI Workbench: `bao-team`

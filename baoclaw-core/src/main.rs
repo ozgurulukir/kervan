@@ -1332,8 +1332,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_fleet_bus(Arc::clone(&fleet_event_bus)),
     );
     let _bus_listener = federated_catalog.clone().spawn_bus_listener();
-    catalog_store.set_federation(federated_catalog).await;
+    catalog_store
+        .set_federation(federated_catalog.clone())
+        .await;
     catalog_store.set_memory_store(Arc::clone(&memory_store));
+
+    let search_engine = Arc::new(engine::catalog::CatalogSearchEngine::new(
+        &baoclaw_config.catalog.search,
+    ));
+    catalog_store
+        .set_search_engine(Arc::clone(&search_engine))
+        .await;
+
+    if baoclaw_config.catalog.search.enabled {
+        let search_engine_bg = Arc::clone(&search_engine);
+        let fed_bg = federated_catalog.clone();
+        tokio::spawn(async move {
+            let _ =
+                engine::catalog::search::index_all_fleet_projects(&fed_bg, &search_engine_bg).await;
+        });
+    }
 
     let _ = engine::catalog::reconcile_pointers_async(
         cwd_path.to_path_buf(),
