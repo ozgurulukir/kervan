@@ -110,6 +110,10 @@ impl FreshnessProjection {
         }
     }
 
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
     pub fn mode(&self) -> ProjectionMode {
         self.mode
     }

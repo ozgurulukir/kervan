@@ -76,6 +76,7 @@ pub struct CatalogStore {
     project_slug: Arc<StdRwLock<Option<String>>>,
     memory_store: Arc<StdRwLock<Option<Arc<crate::engine::memory::MemoryStore>>>>,
     incident_synthesizer: Arc<crate::engine::memory::IncidentSynthesizer>,
+    search_engine: Arc<StdRwLock<Option<Arc<super::search::CatalogSearchEngine>>>>,
 }
 
 impl CatalogStore {
@@ -160,6 +161,7 @@ impl CatalogStore {
             project_slug: Arc::new(StdRwLock::new(None)),
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
+            search_engine: Arc::new(StdRwLock::new(None)),
         })
     }
 
@@ -218,6 +220,7 @@ impl CatalogStore {
             project_slug: Arc::new(StdRwLock::new(None)),
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
+            search_engine: Arc::new(StdRwLock::new(None)),
         })
     }
 
@@ -248,6 +251,7 @@ impl CatalogStore {
             project_slug: Arc::new(StdRwLock::new(None)),
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
+            search_engine: Arc::new(StdRwLock::new(None)),
         }
     }
 
@@ -279,6 +283,22 @@ impl CatalogStore {
     /// Retrieve the attached federated catalog coordinator, if any.
     pub async fn federation(&self) -> Option<Arc<super::federation::FederatedCatalog>> {
         self.federation.read().unwrap().clone()
+    }
+
+    /// Attach a hybrid search engine to this store.
+    pub fn with_search_engine(self, engine: Arc<super::search::CatalogSearchEngine>) -> Self {
+        *self.search_engine.write().unwrap() = Some(engine);
+        self
+    }
+
+    /// Set a hybrid search engine asynchronously.
+    pub async fn set_search_engine(&self, engine: Arc<super::search::CatalogSearchEngine>) {
+        *self.search_engine.write().unwrap() = Some(engine);
+    }
+
+    /// Retrieve the attached hybrid search engine, if any.
+    pub fn search_engine(&self) -> Option<Arc<super::search::CatalogSearchEngine>> {
+        self.search_engine.read().unwrap().clone()
     }
 
     /// Attach an in-memory fleet event bus and project slug to this store.
@@ -506,7 +526,7 @@ impl CatalogStore {
         let path_str = entry.relative_path.display().to_string();
         let size_bytes = entry.size_bytes;
 
-        let event = UncommittedEvent::entry_recorded(entry, inputs, None, None)?;
+        let event = UncommittedEvent::entry_recorded(entry.clone(), inputs, None, None)?;
 
         let committed = self
             .log
@@ -551,6 +571,15 @@ impl CatalogStore {
             }
         };
         self.emit_catalog_event(broadcast_event).await;
+
+        if let Some(engine) = self.search_engine() {
+            let slug = self
+                .project_slug()
+                .await
+                .unwrap_or_else(|| "local".to_string());
+            let root = self.projection.workspace_root();
+            engine.index_entry(&slug, root, &entry, true).await;
+        }
 
         Ok(())
     }
@@ -719,6 +748,10 @@ impl CatalogStore {
         })
         .await;
 
+        if let Some(engine) = self.search_engine() {
+            engine.remove_entry(urn).await;
+        }
+
         Ok(Some(removed_entry))
     }
 
@@ -774,6 +807,10 @@ impl CatalogStore {
                     })
                     .await;
 
+                    if let Some(engine) = self.search_engine() {
+                        engine.update_freshness(&dep_urn, false).await;
+                    }
+
                     self.record_staleness_incident(
                         &current_urn,
                         &dep_urn,
@@ -822,6 +859,10 @@ impl CatalogStore {
         })
         .await;
 
+        if let Some(engine) = self.search_engine() {
+            engine.update_freshness(urn, false).await;
+        }
+
         Ok(())
     }
 
@@ -846,6 +887,11 @@ impl CatalogStore {
         }
 
         let _ = self.compact().await;
+
+        if let Some(engine) = self.search_engine() {
+            engine.update_freshness(urn, true).await;
+        }
+
         Ok(())
     }
 

@@ -78,6 +78,12 @@ impl FederatedCatalog {
             // events are low-frequency, so a full clear stays bounded.
             let mut cache = self.stores.write().await;
             cache.clear();
+
+            if let Some(ref local) = self.local_store {
+                if let Some(search_engine) = local.search_engine() {
+                    search_engine.remove_project(&envelope.source_project).await;
+                }
+            }
         }
 
         // If a URN is affected and we have a local store, invalidate any local entries depending on it
@@ -91,6 +97,9 @@ impl FederatedCatalog {
                     local.projection().invalidate_all().await;
                     if !local.is_read_only() {
                         local.invalidate_recursive(urn).await;
+                    }
+                    if let Some(search_engine) = local.search_engine() {
+                        search_engine.update_freshness(urn, false).await;
                     }
                     return true;
                 }

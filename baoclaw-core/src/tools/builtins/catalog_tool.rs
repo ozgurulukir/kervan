@@ -295,9 +295,39 @@ async fn run_local_action(
                 Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
             }
         }
-        // Default: keyword search
+        // Default: keyword or hybrid search
         _ => {
-            let query = build_catalog_query(input, Some(20));
+            let limit = input
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|l| l as usize)
+                .unwrap_or(20);
+            let use_hybrid = input
+                .get("hybrid")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || catalog
+                    .search_engine()
+                    .map(|e| e.is_enabled())
+                    .unwrap_or(false);
+
+            if use_hybrid {
+                if let Some(engine) = catalog.search_engine() {
+                    let kw = input
+                        .get("query")
+                        .or_else(|| input.get("keyword"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let proj_slug = catalog.project_slug().await;
+                    let results = engine.search(kw, proj_slug.as_deref(), limit).await;
+                    return Ok(ToolResult {
+                        data: serde_json::to_value(&results).unwrap_or_default(),
+                        is_error: false,
+                    });
+                }
+            }
+
+            let query = build_catalog_query(input, Some(limit));
 
             let results = catalog.query(&query).await;
             Ok(ToolResult {
@@ -448,6 +478,33 @@ async fn run_cross_project_action(
             let default_limit = if action == "list" { None } else { Some(20) };
             let query = build_catalog_query(input, default_limit);
 
+            let limit = query.limit.unwrap_or(20);
+            let use_hybrid = action == "search"
+                && (input
+                    .get("hybrid")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || fed
+                        .local_store()
+                        .and_then(|s| s.search_engine())
+                        .map(|e| e.is_enabled())
+                        .unwrap_or(false));
+
+            if use_hybrid {
+                if let Some(engine) = fed.local_store().and_then(|s| s.search_engine()) {
+                    let kw = input
+                        .get("query")
+                        .or_else(|| input.get("keyword"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let results = engine.search(kw, None, limit).await;
+                    return Ok(ToolResult {
+                        data: serde_json::to_value(&results).unwrap_or_default(),
+                        is_error: false,
+                    });
+                }
+            }
+
             let tagged = fed.query_all(&query).await;
             let data: Vec<Value> = tagged
                 .iter()
@@ -496,6 +553,10 @@ impl Tool for CatalogTool {
                 "cross_project": {
                     "type": "boolean",
                     "description": "When true, searches or resolves across all fleet workspaces and labels each result with its serving project"
+                },
+                "hybrid": {
+                    "type": "boolean",
+                    "description": "When true, enables hybrid BM25 + dense vector semantic search with RRF ranking (Plan 21)"
                 },
                 "urn": {
                     "type": "string",

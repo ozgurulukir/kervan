@@ -10,6 +10,7 @@ pub mod layers;
 pub mod naming;
 pub mod policy;
 pub mod projection;
+pub mod search;
 pub mod store;
 
 pub use deliverable::{
@@ -27,6 +28,7 @@ pub use freshness::FreshnessEngine;
 pub use layers::{default_layers, IndexLayer, LayerRegistry, SyncReport};
 pub use naming::{ArtifactRetention, NamingTemplateEngine};
 pub use policy::{FreshnessPolicy, FreshnessStatus, StalenessReason};
+pub use search::CatalogSearchEngine;
 pub use store::{CatalogEvent, CatalogQuery, CatalogStore};
 
 /// Errors encountered in catalog operations.
