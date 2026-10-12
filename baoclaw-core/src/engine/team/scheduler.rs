@@ -166,6 +166,14 @@ pub struct DagNode {
     /// Ephemeral git branch name associated with this node's worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+
+    /// Target node affinity for distributed fleet dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_affinity: Option<String>,
+
+    /// Specific capability tags required on the executing node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_capabilities: Vec<String>,
 }
 
 impl DagNode {
@@ -184,7 +192,21 @@ impl DagNode {
             metadata: HashMap::new(),
             worktree_path: None,
             worktree_branch: None,
+            node_affinity: None,
+            required_capabilities: Vec::new(),
         }
+    }
+
+    /// Sets target node affinity.
+    pub fn with_node_affinity(mut self, node_affinity: impl Into<String>) -> Self {
+        self.node_affinity = Some(node_affinity.into());
+        self
+    }
+
+    /// Sets required capability tags.
+    pub fn with_required_capabilities(mut self, caps: Vec<String>) -> Self {
+        self.required_capabilities = caps;
+        self
     }
 
     /// Set the name for this node.
@@ -250,6 +272,8 @@ impl From<SubAgent> for DagNode {
             metadata: agent.metadata,
             worktree_path: agent.worktree_path,
             worktree_branch: agent.worktree_branch,
+            node_affinity: agent.node_affinity,
+            required_capabilities: agent.required_capabilities,
         }
     }
 }

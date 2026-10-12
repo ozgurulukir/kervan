@@ -1010,6 +1010,15 @@ To enable multi-host distributed fleet communications across physical machines a
      - Upon restoring connectivity after network partitions, nodes exchange `EventSyncRequest` (opcode `0x0B`) and `EventSyncResponse` (opcode `0x0C`), replaying missed events from circular history buffers without triggering full-catalog retransmission.
    - **Telemetry & Status Visibility**: Live metrics (`bridge_active_peer_count`, `bridge_forwarded_event_count`, `bridge_received_event_count`) are exposed through `MeshStatus`, IPC `meshStatus`, and `baoclaw mesh status`.
 
+8. **Remote Team Task Dispatch, Cross-Box Agent Messaging & Federated Meta-Tools (`remote_proxy.rs`, `mailbox.rs`, `worker.rs`, `abort.rs`, `extraction.rs`, `distributed_gate.rs`, `remote.rs`)**:
+   - **Federated Meta-Tools (`RemoteToolProxy`)**: Surfaces remote capabilities as native implementations of the `Tool` trait. Dynamically injects cognitive teachings into `fn prompt(&self)` to inform LLM agents of remote execution latency, cost, and provenance, while propagating `ExecutionLocality::Remote { node_urn, node_alias, owner_pubkey_hex }` in `ToolContext`.
+   - **Cryptographic Call Attestation**: Worker execution results are wrapped in a `ToolAttestationEnvelope` signed by the remote node's Ed25519 identity over Stream `0x05` (`META_TOOL_STREAM_ID`). Tampered payloads or key mismatches fail closed. Private keys remain secluded under `#[serde(skip_serializing)]` and are never exposed to LLM context.
+   - **Distributed Consent Gate (Rıza Kapısı - `DistributedConsentGate`)**: Elevated or mutating actions crossing host boundaries require operator confirmation with a 120-second timeout ceiling. Operators can approve once, approve for the current daemon session (cached in an in-memory allowlist), or deny.
+   - **Cross-Box Agent Mailbox (`AgentMailbox`)**: Enables peer-to-peer agent communication over Stream `0x04` (`AGENT_MAILBOX_STREAM_ID`) with correlated request-response queries, real-time MPSC subscriptions, and offline inbox queuing.
+   - **Anti-Exfiltration & Worktree DLP (`ExtractionGuard`)**: Fast regex filtering scrubs credentials (`[REDACTED_SECRET]`), detects prompt injection/exfiltration attacks, and confines worker filesystem modifications to designated git worktrees (`assert_worktree_containment`).
+   - **Inbound Sandbox & Cancellation (`MeshWorker`, `DistributedAbortHandler`)**: Inbound requests run in an isolated worker sandbox. Task cancellation signals propagate across the fleet over Stream `0x07` (`CONSENT_GATE_STREAM_ID`), terminating local child processes without lingering orphans.
+   - **Team DAG Affinity & Capability Matching (`RemoteNodeSelector`)**: DAG tasks and sub-agents carrying `node_affinity` or `required_capabilities` are dynamically matched to appropriate connected peers or executed locally.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

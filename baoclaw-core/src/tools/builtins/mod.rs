@@ -63,3 +63,8 @@ pub mod project_tool_tests;
 #[cfg(test)]
 pub mod task_tool_tests;
 pub mod wake_tool_tests;
+
+pub mod remote_proxy;
+pub use remote_proxy::{
+    MetaToolRpcRequest, MetaToolRpcResponse, RemoteToolDispatcher, RemoteToolProxy,
+};

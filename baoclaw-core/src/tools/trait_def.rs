@@ -159,6 +159,18 @@ pub trait Tool: Send + Sync {
     }
 }
 
+/// Execution locality indicating where a tool or sub-agent executes (Plan 23D).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ExecutionLocality {
+    #[default]
+    Local,
+    Remote {
+        node_urn: String,         // e.g., "urn:baoclaw:node:8f2a..."
+        node_alias: String,       // e.g., "gpu-server-01"
+        owner_pubkey_hex: String, // Public key fingerprint for provenance
+    },
+}
+
 /// Context available to tools during execution
 #[derive(Clone)]
 pub struct ToolContext {
@@ -173,6 +185,57 @@ pub struct ToolContext {
     pub context_window: u64,
     /// Auto-compact threshold ratio — propagated from engine config.
     pub auto_compact_threshold_ratio: f64,
+    /// Execution locality (Local vs Remote node with owner provenance)
+    pub locality: ExecutionLocality,
+    /// Originating node URN of the caller, if dispatched across the mesh
+    pub caller_node_urn: Option<String>,
+}
+
+impl Default for ToolContext {
+    fn default() -> Self {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        Self {
+            cwd: PathBuf::new(),
+            model: String::new(),
+            abort_signal: Arc::new(rx),
+            file_cache: None,
+            tool_result_store: None,
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.8,
+            locality: ExecutionLocality::Local,
+            caller_node_urn: None,
+        }
+    }
+}
+
+impl ToolContext {
+    pub fn new(
+        cwd: PathBuf,
+        model: String,
+        abort_signal: Arc<tokio::sync::watch::Receiver<bool>>,
+    ) -> Self {
+        Self {
+            cwd,
+            model,
+            abort_signal,
+            file_cache: None,
+            tool_result_store: None,
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.8,
+            locality: ExecutionLocality::Local,
+            caller_node_urn: None,
+        }
+    }
+
+    pub fn with_locality(mut self, locality: ExecutionLocality) -> Self {
+        self.locality = locality;
+        self
+    }
+
+    pub fn with_caller(mut self, caller_node_urn: Option<String>) -> Self {
+        self.caller_node_urn = caller_node_urn;
+        self
+    }
 }
 
 /// Tool execution errors
