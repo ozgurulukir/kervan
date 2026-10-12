@@ -1,7 +1,7 @@
 # Stream-UX Polish — Implementation Notes (2026-10-12)
 
 Shortlist items 1-3 from `web-ui-polish-shortlist-2026-10-12.md`, implemented as one cohesive PR.
-Branch `fix/web-stream-ux-polish` · PR: PR_URL_PLACEHOLDER · Audit resolution: `web-stream-ux-polish-audit-2026-10-12.md`
+Branch `fix/web-stream-ux-polish` · PR: https://github.com/ozgurulukir/BaoClaw-personal/pull/74 · Audit resolution: `web-stream-ux-polish-audit-2026-10-12.md`
 
 ## Item 1 — Stick-to-bottom scroll + jump-to-latest pill
 
