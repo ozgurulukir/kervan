@@ -305,6 +305,49 @@ export interface IpcMethodMap {
     params: UnifiedSearchParams;
     result: UnifiedSearchResult;
   };
+
+  // ── Distributed Fleet Mesh (Plan 23A - 23E) ──
+  meshStatus: {
+    params: Record<string, unknown> | void;
+    result: Record<string, unknown>;
+  };
+  meshPeers: {
+    params: { filter?: string; tier?: string } | void;
+    result: { peers: Array<Record<string, unknown>> };
+  };
+  meshPending: {
+    params: void | Record<string, unknown>;
+    result: { pending: Array<Record<string, unknown>> };
+  };
+  meshScan: {
+    params: void | Record<string, unknown>;
+    result: { discovered: Array<Record<string, unknown>> };
+  };
+  meshPair: { params: { endpoint: string }; result: Record<string, unknown> };
+  meshApproveConsent: {
+    params: { node_id: string; tier?: string };
+    result: Record<string, unknown>;
+  };
+  meshRejectConsent: {
+    params: { node_id: string };
+    result: Record<string, unknown>;
+  };
+  meshBlock: {
+    params: { identifier: string };
+    result: Record<string, unknown>;
+  };
+  meshUnblock: {
+    params: { identifier: string; tier?: string };
+    result: Record<string, unknown>;
+  };
+  meshRemovePeer: {
+    params: { identifier: string };
+    result: Record<string, unknown>;
+  };
+  meshSetTier: {
+    params: { identifier: string; tier: string };
+    result: Record<string, unknown>;
+  };
 }
 
 export type IpcMethodName = keyof IpcMethodMap;

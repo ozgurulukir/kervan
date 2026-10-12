@@ -20,8 +20,14 @@ pub const AGENT_MAILBOX_STREAM_ID: u16 = 0x04;
 /// Logical stream identifier for federated meta-tool RPC execution (Plan 23D).
 pub const META_TOOL_STREAM_ID: u16 = 0x05;
 
+/// Logical stream identifier for content-addressed deliverable streaming (Plan 23E).
+pub const CAS_STREAM_ID: u16 = 0x06;
+
 /// Logical stream identifier for the distributed operator consent gate (Plan 23D).
 pub const CONSENT_GATE_STREAM_ID: u16 = 0x07;
+
+/// Logical stream identifier for federated omni-search scatter-gather (Plan 23E).
+pub const FEDERATED_SEARCH_STREAM_ID: u16 = 0x08;
 
 /// Maximum propagation hops allowed before dropping a broadcast envelope (anti-echo).
 pub const MAX_HOPS: u8 = 3;
@@ -42,6 +48,10 @@ pub enum MeshFrameType {
     SubscriptionFilter = 0x0A,
     EventSyncRequest = 0x0B,
     EventSyncResponse = 0x0C,
+    CasRequest = 0x0D,
+    CasChunk = 0x0E,
+    FederatedSearchRequest = 0x0F,
+    FederatedSearchResponse = 0x10,
 }
 
 impl MeshFrameType {
@@ -59,6 +69,10 @@ impl MeshFrameType {
             0x0A => Some(Self::SubscriptionFilter),
             0x0B => Some(Self::EventSyncRequest),
             0x0C => Some(Self::EventSyncResponse),
+            0x0D => Some(Self::CasRequest),
+            0x0E => Some(Self::CasChunk),
+            0x0F => Some(Self::FederatedSearchRequest),
+            0x10 => Some(Self::FederatedSearchResponse),
             _ => None,
         }
     }

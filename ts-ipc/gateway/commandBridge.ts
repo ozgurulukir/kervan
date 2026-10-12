@@ -136,7 +136,13 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/find": {
     description: "Omni-discovery across memory, decisions, and deliverables",
     usage:
-      "/find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]",
+      "/find <query> [--scope all|memory|deliverable|decision|incident|mesh] [--mesh] [--cross-project] [--limit N]",
+  },
+  "/mesh": {
+    description:
+      "Inspect fleet mesh status, discover peers, and manage trust tiers",
+    usage:
+      "/mesh [status|peers|scan|pending|approve <id>|reject <id>|block <id>|unblock <id>]",
   },
   "/spec": {
     description: "Spec-driven development workflow",
@@ -229,6 +235,8 @@ export class GatewayCommandBridge {
         return this.handleSearch(args);
       case "/find":
         return this.handleFind(args);
+      case "/mesh":
+        return this.handleMesh(args);
       case "/export":
         return this.handleExport();
       case "/abort":
@@ -778,6 +786,7 @@ export class GatewayCommandBridge {
     }
 
     let scope = "all";
+    let meshScope: string | undefined = undefined;
     let crossProject = false;
     let limit = 5;
 
@@ -790,6 +799,10 @@ export class GatewayCommandBridge {
         scope = parts[++i];
       } else if (p.startsWith("--scope=")) {
         scope = p.slice("--scope=".length);
+      } else if (p === "--mesh") {
+        meshScope = "mesh";
+      } else if (p.startsWith("--mesh=")) {
+        meshScope = p.slice("--mesh=".length);
       } else if (p === "--cross-project" || p === "--fleet") {
         crossProject = true;
       } else if (p === "--limit" && i + 1 < parts.length) {
@@ -823,11 +836,21 @@ export class GatewayCommandBridge {
           score: number;
           snippet: string;
           freshness_badge?: string;
+          locality?:
+            | "Local"
+            | {
+                Remote: {
+                  node_urn: string;
+                  node_alias: string;
+                  owner_pubkey_hex: string;
+                };
+              };
         }>;
         summary?: string;
       }>("unifiedSearch", {
         query,
         scope,
+        mesh_scope: meshScope,
         cross_project: crossProject,
         limit,
       });
@@ -845,13 +868,206 @@ export class GatewayCommandBridge {
       ];
       for (const hit of res.results) {
         const status = hit.freshness_badge ? ` ${hit.freshness_badge}` : "";
+        let localityBadge = "";
+        if (
+          hit.locality &&
+          typeof hit.locality === "object" &&
+          "Remote" in hit.locality
+        ) {
+          const remote = (hit.locality as { Remote: { node_alias: string } })
+            .Remote;
+          localityBadge = ` [Node: ${remote.node_alias}]`;
+        }
         lines.push(
-          `- **${hit.badge}** ${hit.title}${status} (Score: ${hit.score.toFixed(2)})\n  *Project*: \`${hit.project}\` | *Ref*: \`${hit.reference}\`\n  > ${hit.snippet}`,
+          `- **${hit.badge}** ${hit.title}${localityBadge}${status} (Score: ${hit.score.toFixed(2)})\n  *Project*: \`${hit.project}\` | *Ref*: \`${hit.reference}\`\n  > ${hit.snippet}`,
         );
       }
       return lines.join("\n");
     } catch (err: any) {
       return this.formatError("Search failed", err.message || String(err));
+    }
+  }
+
+  async handleMesh(args: string): Promise<string> {
+    const trimmed = args.trim();
+    const [subcommand, ...rest] = trimmed ? trimmed.split(/\s+/) : ["status"];
+    const sub = (subcommand || "status").toLowerCase();
+
+    try {
+      switch (sub) {
+        case "status": {
+          const res = await this.client.request<{
+            enabled: boolean;
+            node_id: string;
+            node_urn: string;
+            alias: string;
+            bind_addr: string;
+            listen_port: number;
+            active_peer_count: number;
+            pending_consent_count: number;
+            pinned_peer_count: number;
+            discovery_enabled?: boolean;
+            discovered_peer_count?: number;
+            bridge_active_peer_count?: number;
+            bridge_forwarded_event_count?: number;
+            bridge_received_event_count?: number;
+          }>("meshStatus", {});
+
+          const lines = [
+            `### Fleet Mesh Topology Status`,
+            `- **Node Alias**: ${this.formatter.code(res.alias)}`,
+            `- **Node URN**: ${this.formatter.code(res.node_urn)}`,
+            `- **Listen Socket**: \`${res.bind_addr}:${res.listen_port}\``,
+            `- **Active Peers**: ${res.active_peer_count} connected`,
+            `- **Pinned Peers**: ${res.pinned_peer_count}`,
+          ];
+          if (res.pending_consent_count > 0) {
+            lines.push(
+              `- **Consent Gate**: ${res.pending_consent_count} pending approval`,
+            );
+          }
+          if (res.discovery_enabled) {
+            lines.push(
+              `- **LAN Discovery**: ${res.discovered_peer_count ?? 0} discovered`,
+            );
+          }
+          if (res.bridge_forwarded_event_count !== undefined) {
+            lines.push(
+              `- **Event Bus Bridge**: ${res.bridge_active_peer_count ?? 0} attached, ${res.bridge_forwarded_event_count} forwarded, ${res.bridge_received_event_count} received`,
+            );
+          }
+          return lines.join("\n");
+        }
+
+        case "peers": {
+          const res = await this.client.request<{
+            peers: Array<{
+              node_id: string;
+              node_urn: string;
+              alias: string;
+              trust_tier: string;
+              endpoints: string[];
+              allowed_projects: string[];
+              last_seen_at: number;
+            }>;
+          }>("meshPeers", {});
+
+          if (!res.peers || res.peers.length === 0) {
+            return "No mesh peers registered in mesh_peers.json.";
+          }
+          const lines = [`### Trusted Mesh Peers (${res.peers.length} peers)`];
+          for (const peer of res.peers) {
+            const projs = peer.allowed_projects.join(", ") || "*";
+            lines.push(
+              `- **${peer.alias}** [${peer.trust_tier.toUpperCase()}] (${this.formatter.code(peer.node_urn)})\n  *Endpoints*: ${peer.endpoints.join(", ") || "none"} | *Projects*: ${projs}`,
+            );
+          }
+          return lines.join("\n");
+        }
+
+        case "scan": {
+          const res = await this.client.request<{
+            discovered: Array<{
+              alias: string;
+              node_id: string;
+              node_urn: string;
+              endpoint: string;
+              capabilities: string[];
+            }>;
+          }>("meshScan", {});
+
+          if (!res.discovered || res.discovered.length === 0) {
+            return "No active peers discovered on local subnet.";
+          }
+          const lines = [
+            `### Discovered Mesh Candidates (${res.discovered.length} found)`,
+          ];
+          for (const p of res.discovered) {
+            lines.push(
+              `- **${p.alias}** @ \`${p.endpoint}\` (${this.formatter.code(p.node_urn)})`,
+            );
+          }
+          return lines.join("\n");
+        }
+
+        case "pending": {
+          const res = await this.client.request<{
+            pending: Array<{
+              candidate_peer: {
+                alias: string;
+                node_urn: string;
+                node_id: string;
+              };
+              sas_code: string;
+              remote_addr: string;
+              created_at: number;
+            }>;
+          }>("meshPending", {});
+
+          if (!res.pending || res.pending.length === 0) {
+            return "No pending peers waiting at the Consent Gate.";
+          }
+          const lines = [`### Pending Consent Gate Authorizations`];
+          for (const item of res.pending) {
+            lines.push(
+              `- **${item.candidate_peer.alias}** (Addr: \`${item.remote_addr}\`)\n  *SAS PIN*: \`${item.sas_code}\` | *Node ID*: \`${item.candidate_peer.node_id}\`\n  Approve: \`/mesh approve ${item.candidate_peer.node_id} [worker|director|admin]\``,
+            );
+          }
+          return lines.join("\n");
+        }
+
+        case "approve": {
+          const targetId = rest[0];
+          const tier = rest[1] || "worker";
+          if (!targetId) {
+            return `Usage: /mesh approve <node_id|alias> [tier]`;
+          }
+          await this.client.request("meshApproveConsent", {
+            node_id: targetId,
+            tier,
+          });
+          return `Approved and pinned peer '${targetId}' with tier '${tier}'.`;
+        }
+
+        case "reject": {
+          const targetId = rest[0];
+          if (!targetId) {
+            return `Usage: /mesh reject <node_id|alias>`;
+          }
+          await this.client.request("meshRejectConsent", { node_id: targetId });
+          return `Rejected peer '${targetId}'.`;
+        }
+
+        case "block": {
+          const targetId = rest[0];
+          if (!targetId) {
+            return `Usage: /mesh block <node_id|alias>`;
+          }
+          await this.client.request("meshBlock", { identifier: targetId });
+          return `Blocked peer '${targetId}'.`;
+        }
+
+        case "unblock": {
+          const targetId = rest[0];
+          const tier = rest[1] || "worker";
+          if (!targetId) {
+            return `Usage: /mesh unblock <node_id|alias> [tier]`;
+          }
+          await this.client.request("meshUnblock", {
+            identifier: targetId,
+            tier,
+          });
+          return `Unblocked peer '${targetId}' with tier '${tier}'.`;
+        }
+
+        default:
+          return `Usage: /mesh [status|peers|scan|pending|approve <id>|reject <id>|block <id>|unblock <id>]`;
+      }
+    } catch (err: any) {
+      return this.formatError(
+        "Mesh command failed",
+        err.message || String(err),
+      );
     }
   }
 

@@ -1,6 +1,7 @@
 import type { CliCommand } from "../types.js";
 import { findCommands } from "./find.js";
 import { gitCommands } from "./git.js";
+import { meshCommands } from "./mesh.js";
 import { modelCommands } from "./model.js";
 import { projectCommands } from "./project.js";
 import { sessionCommands } from "./session.js";
@@ -11,6 +12,7 @@ import { toolsCommands } from "./tools.js";
 export * from "./system.js";
 export * from "./tools.js";
 export * from "./find.js";
+export * from "./mesh.js";
 export * from "./model.js";
 export * from "./session.js";
 export * from "./git.js";
@@ -21,6 +23,7 @@ export const allModularCommands: CliCommand[] = [
   ...systemCommands,
   ...toolsCommands,
   ...findCommands,
+  ...meshCommands,
   ...modelCommands,
   ...sessionCommands,
   ...gitCommands,

@@ -72,6 +72,21 @@ pub struct MeshPeer {
     pub last_seen_seq: u64,
 }
 
+impl MeshPeer {
+    /// Checks whether this peer is authorized to access the given project slug.
+    pub fn allows_project(&self, project: &str) -> bool {
+        if self.trust_tier == TrustTier::Untrusted {
+            return false;
+        }
+        if self.allowed_projects.iter().any(|p| p == "*") {
+            return true;
+        }
+        self.allowed_projects
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(project))
+    }
+}
+
 /// Verification outcome when authenticating a peer during handshake.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PeerKeyStatus {

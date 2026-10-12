@@ -18,6 +18,10 @@ pub struct UnifiedSearchHit {
     pub freshness_badge: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_fresh: Option<bool>,
+    #[serde(default)]
+    pub locality: crate::tools::trait_def::ExecutionLocality,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_pubkey_fingerprint: Option<String>,
     pub metadata: Value,
 }
 
@@ -58,6 +62,8 @@ pub fn classify_memory_entry(entry: &MemoryEntry, project: &str) -> UnifiedSearc
         snippet,
         freshness_badge: None,
         is_fresh: None,
+        locality: crate::tools::trait_def::ExecutionLocality::Local,
+        owner_pubkey_fingerprint: None,
         metadata: json!({
             "memory_id": entry.id,
             "source": entry.source,
@@ -126,6 +132,8 @@ pub fn match_deliverable_entry(
         snippet,
         freshness_badge: Some(freshness_badge.to_string()),
         is_fresh: Some(is_fresh),
+        locality: crate::tools::trait_def::ExecutionLocality::Local,
+        owner_pubkey_fingerprint: None,
         metadata: json!({
             "category": entry.category.to_string(),
             "path": entry.relative_path.display().to_string(),
@@ -148,10 +156,67 @@ pub fn format_unified_summary(query: &str, hits: &[UnifiedSearchHit]) -> String 
         } else {
             format!(" {}", status)
         };
+        let locality_part = match &hit.locality {
+            crate::tools::trait_def::ExecutionLocality::Remote { node_alias, .. } => {
+                format!(" [Locality: Remote @ {}]", node_alias)
+            }
+            crate::tools::trait_def::ExecutionLocality::Local => String::new(),
+        };
         lines.push(format!(
-            "- **{}** {}{} (Score: {:.2})\n  *Project*: `{}` | *Ref*: `{}`\n  > {}",
-            hit.badge, hit.title, status_part, hit.score, hit.project, hit.reference, hit.snippet
+            "- **{}** {}{}{} (Score: {:.2})\n  *Project*: `{}` | *Ref*: `{}`\n  > {}",
+            hit.badge,
+            hit.title,
+            locality_part,
+            status_part,
+            hit.score,
+            hit.project,
+            hit.reference,
+            hit.snippet
         ));
     }
     lines.join("\n")
+}
+
+impl From<&crate::mesh::search::UnifiedSearchResultItem> for UnifiedSearchHit {
+    fn from(item: &crate::mesh::search::UnifiedSearchResultItem) -> Self {
+        let badge = match item.category.as_str() {
+            "deliverable" | "artifact" => "[DELIVERABLE]",
+            "decision" => "[DECISION]",
+            "incident" => "[INCIDENT]",
+            "preference" => "[PREFERENCE]",
+            _ => "[FACT]",
+        };
+        UnifiedSearchHit {
+            kind: item.category.clone(),
+            badge: badge.to_string(),
+            title: item.title.clone(),
+            project: item.project.clone(),
+            reference: item.urn.clone(),
+            score: item.score,
+            snippet: item.summary.clone(),
+            freshness_badge: None,
+            is_fresh: None,
+            locality: item.locality.clone(),
+            owner_pubkey_fingerprint: item.owner_pubkey_fingerprint.clone(),
+            metadata: json!({
+                "locality": item.locality,
+                "owner_pubkey_fingerprint": item.owner_pubkey_fingerprint,
+            }),
+        }
+    }
+}
+
+impl From<&UnifiedSearchHit> for crate::mesh::search::UnifiedSearchResultItem {
+    fn from(hit: &UnifiedSearchHit) -> Self {
+        crate::mesh::search::UnifiedSearchResultItem {
+            urn: hit.reference.clone(),
+            title: hit.title.clone(),
+            summary: hit.snippet.clone(),
+            score: hit.score,
+            category: hit.kind.clone(),
+            project: hit.project.clone(),
+            locality: hit.locality.clone(),
+            owner_pubkey_fingerprint: hit.owner_pubkey_fingerprint.clone(),
+        }
+    }
 }

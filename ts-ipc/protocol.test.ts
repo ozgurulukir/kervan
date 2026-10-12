@@ -6,10 +6,10 @@ import * as net from "node:net";
 import { ALL_IPC_METHODS, isIpcMethod, IpcClient } from "./index.js";
 
 describe("IPC Protocol Contract & Schema Parity", () => {
-  it("ALL_IPC_METHODS contains exactly 112 distinct RPC methods", () => {
-    assert.strictEqual(ALL_IPC_METHODS.length, 112);
+  it("ALL_IPC_METHODS contains exactly 123 distinct RPC methods", () => {
+    assert.strictEqual(ALL_IPC_METHODS.length, 123);
     const unique = new Set(ALL_IPC_METHODS);
-    assert.strictEqual(unique.size, 112, "All method names must be unique");
+    assert.strictEqual(unique.size, 123, "All method names must be unique");
   });
 
   it("isIpcMethod guard validates valid and invalid methods correctly", () => {
@@ -25,6 +25,8 @@ describe("IPC Protocol Contract & Schema Parity", () => {
     assert.strictEqual(isIpcMethod("catalogSubscribe"), true);
     assert.strictEqual(isIpcMethod("catalogUnsubscribe"), true);
     assert.strictEqual(isIpcMethod("unifiedSearch"), true);
+    assert.strictEqual(isIpcMethod("meshStatus"), true);
+    assert.strictEqual(isIpcMethod("meshPeers"), true);
     assert.strictEqual(isIpcMethod("wakeAdd"), true);
     assert.strictEqual(isIpcMethod("wakeStatus"), true);
     assert.strictEqual(isIpcMethod("unknownMethod"), false);
@@ -43,7 +45,7 @@ describe("IPC Protocol Contract & Schema Parity", () => {
     const routerSource = fs.readFileSync(routerPath, "utf-8");
 
     // Extract all serde rename method names from ClientMethod enum
-    const regex = /#\[serde\(rename = "([^"]+)"\)\]/g;
+    const regex = /#\[serde\(rename = "([^"]+)"[^)]*\)\]/g;
     const rustMethods: string[] = [];
     let match: RegExpExecArray | null;
     while ((match = regex.exec(routerSource)) !== null) {
@@ -52,8 +54,8 @@ describe("IPC Protocol Contract & Schema Parity", () => {
 
     assert.strictEqual(
       rustMethods.length,
-      112,
-      `Expected 112 serde rename attributes in ClientMethod, found ${rustMethods.length}`,
+      123,
+      `Expected 123 serde rename attributes in ClientMethod, found ${rustMethods.length}`,
     );
 
     const rustSet = new Set(rustMethods);

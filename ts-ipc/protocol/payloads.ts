@@ -540,7 +540,15 @@ export interface ConfigSetResult {
 
 export interface UnifiedSearchParams {
   query: string;
-  scope?: "all" | "memory" | "deliverable" | "decision" | "incident" | string;
+  scope?:
+    | "all"
+    | "memory"
+    | "deliverable"
+    | "decision"
+    | "incident"
+    | "mesh"
+    | string;
+  mesh_scope?: "local" | "mesh" | "all" | string;
   cross_project?: boolean;
   limit?: number;
 }
@@ -555,12 +563,23 @@ export interface UnifiedSearchHit {
   snippet: string;
   freshness_badge?: string;
   is_fresh?: boolean;
+  locality?:
+    | "Local"
+    | {
+        Remote: {
+          node_urn: string;
+          node_alias: string;
+          owner_pubkey_hex: string;
+        };
+      };
+  owner_pubkey_fingerprint?: string;
   metadata?: Record<string, unknown>;
 }
 
 export interface UnifiedSearchResult {
   query: string;
   scope: string;
+  mesh_scope?: string;
   count: number;
   results: UnifiedSearchHit[];
   summary?: string;
