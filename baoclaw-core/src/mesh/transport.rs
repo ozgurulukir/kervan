@@ -1,0 +1,518 @@
+// TCP Transport Server, Client & Connection Management (Plan 23A)
+//
+// Invariant: Multiplexed async TCP transport over Tokio. Handles Noise XX handshakes,
+// First-Encounter Consent Gate quarantine, wire scrubbing, and bidirectional frame streaming.
+
+use super::framing::{MeshFrame, MeshFrameCodec, MeshFrameType};
+use super::identity::NodeIdentity;
+use super::noise::{
+    build_initiator, build_responder, compute_sas_code, evaluate_remote_hello, HandshakeHello,
+    HandshakeOutcome, NoiseSession,
+};
+use super::peers::{MeshPeer, PeerRegistry, TrustTier};
+use super::wire_scrubber::WireScrubber;
+use crate::config::MeshConfig;
+use futures::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, RwLock};
+use tokio_util::codec::Framed;
+
+/// Candidate peer awaiting operator Consent Gate approval.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingConsentItem {
+    pub candidate_peer: MeshPeer,
+    pub sas_code: String,
+    pub remote_addr: String,
+    pub created_at: u64,
+}
+
+pub type PendingConsentMap = HashMap<String, (PendingConsentItem, Arc<NoiseSession>)>;
+
+pub struct MeshServerState {
+    pub identity: NodeIdentity,
+    pub registry: Arc<RwLock<PeerRegistry>>,
+    pub scrubber: Arc<WireScrubber>,
+    pub pending_consent: Arc<RwLock<PendingConsentMap>>,
+    pub active_sessions: Arc<RwLock<HashMap<String, Arc<NoiseSession>>>>,
+}
+
+/// Daemon background TCP server accepting authenticated mesh connections.
+pub struct MeshTransportServer {
+    pub local_addr: SocketAddr,
+    pub state: Arc<MeshServerState>,
+    shutdown_notify: Arc<Notify>,
+}
+
+impl MeshTransportServer {
+    /// Starts the mesh transport server on the configured bind address and port.
+    pub async fn start(
+        identity: NodeIdentity,
+        registry: PeerRegistry,
+        config: &MeshConfig,
+        scrubber: WireScrubber,
+    ) -> Result<Self, io::Error> {
+        let bind_str = format!("{}:{}", config.bind_addr, config.listen_port);
+        let listener = TcpListener::bind(&bind_str).await?;
+        let local_addr = listener.local_addr()?;
+
+        let state = Arc::new(MeshServerState {
+            identity,
+            registry: Arc::new(RwLock::new(registry)),
+            scrubber: Arc::new(scrubber),
+            pending_consent: Arc::new(RwLock::new(HashMap::new())),
+            active_sessions: Arc::new(RwLock::new(HashMap::new())),
+        });
+
+        let shutdown_notify = Arc::new(Notify::new());
+        let s_notify = shutdown_notify.clone();
+        let s_state = state.clone();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = s_notify.notified() => break,
+                    accepted = listener.accept() => {
+                        match accepted {
+                            Ok((stream, remote_addr)) => {
+                                let c_state = s_state.clone();
+                                tokio::spawn(async move {
+                                    if let Err(e) = handle_incoming_connection(stream, remote_addr, c_state).await {
+                                        eprintln!("[mesh] Connection error from {remote_addr}: {e}");
+                                    }
+                                });
+                            }
+                            Err(e) => {
+                                eprintln!("[mesh] Accept error: {e}");
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            local_addr,
+            state,
+            shutdown_notify,
+        })
+    }
+
+    /// Operator Consent Gate approval: pins the peer and activates session.
+    pub async fn approve_consent(
+        &self,
+        node_id: &str,
+        trust_tier: TrustTier,
+    ) -> Result<MeshPeer, io::Error> {
+        let item_opt = self.state.pending_consent.write().await.remove(node_id);
+        let (item, session) = item_opt.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "No pending consent found for node")
+        })?;
+
+        let mut peer = item.candidate_peer;
+        peer.trust_tier = trust_tier;
+
+        {
+            let mut reg = self.state.registry.write().await;
+            reg.pin_peer(peer.clone())?;
+        }
+
+        self.state
+            .active_sessions
+            .write()
+            .await
+            .insert(peer.node_id.clone(), session);
+
+        Ok(peer)
+    }
+
+    /// Operator Consent Gate rejection: drops pending session.
+    pub async fn reject_consent(&self, node_id: &str) -> bool {
+        self.state
+            .pending_consent
+            .write()
+            .await
+            .remove(node_id)
+            .is_some()
+    }
+
+    /// Lists all candidates currently suspended at the Consent Gate.
+    pub async fn list_pending(&self) -> Vec<PendingConsentItem> {
+        self.state
+            .pending_consent
+            .read()
+            .await
+            .values()
+            .map(|(item, _)| item.clone())
+            .collect()
+    }
+
+    /// Looks up pending consent item by SAS PIN, node URN, alias, or node ID.
+    pub async fn find_pending_node_id(&self, identifier: &str) -> Option<String> {
+        let q = identifier.trim();
+        let stripped = q.strip_prefix("urn:baoclaw:node:").unwrap_or(q);
+        let pending = self.state.pending_consent.read().await;
+
+        for (node_id, (item, _)) in pending.iter() {
+            if item.sas_code == q
+                || node_id == stripped
+                || item.candidate_peer.node_urn == q
+                || item.candidate_peer.alias.eq_ignore_ascii_case(q)
+                || (stripped.len() >= 8 && node_id.starts_with(stripped))
+            {
+                return Some(node_id.clone());
+            }
+        }
+        None
+    }
+
+    /// Operator Consent Gate approval by SAS PIN, URN, alias, or node ID.
+    pub async fn approve_consent_flexible(
+        &self,
+        identifier: &str,
+        trust_tier: TrustTier,
+    ) -> Result<MeshPeer, io::Error> {
+        let node_id = self.find_pending_node_id(identifier).await.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("No pending consent found matching '{identifier}'"),
+            )
+        })?;
+        self.approve_consent(&node_id, trust_tier).await
+    }
+
+    /// Operator Consent Gate rejection by SAS PIN, URN, alias, or node ID.
+    pub async fn reject_consent_flexible(&self, identifier: &str) -> bool {
+        if let Some(node_id) = self.find_pending_node_id(identifier).await {
+            self.reject_consent(&node_id).await
+        } else {
+            false
+        }
+    }
+
+    /// Blocks a peer by query, sets tier to Untrusted, and severs any active session.
+    pub async fn block_peer(&self, query: &str) -> Result<Option<MeshPeer>, io::Error> {
+        let mut reg = self.state.registry.write().await;
+        let blocked = reg.block_peer(query)?;
+        if let Some(ref peer) = blocked {
+            // Immediately drop active session to sever connection
+            self.state
+                .active_sessions
+                .write()
+                .await
+                .remove(&peer.node_id);
+        }
+        Ok(blocked)
+    }
+
+    /// Restores a peer's trust tier from Untrusted back to specified tier.
+    pub async fn unblock_peer(
+        &self,
+        query: &str,
+        tier: TrustTier,
+    ) -> Result<Option<MeshPeer>, io::Error> {
+        let mut reg = self.state.registry.write().await;
+        reg.unblock_peer(query, tier)
+    }
+
+    /// Removes a peer from the registry and drops its active session.
+    pub async fn remove_peer(&self, query: &str) -> Result<Option<MeshPeer>, io::Error> {
+        let mut reg = self.state.registry.write().await;
+        if let Some(peer_id) = reg.find_peer_id(query) {
+            let removed = reg.get_peer(&peer_id).cloned();
+            reg.unpin_peer(&peer_id)?;
+            self.state.active_sessions.write().await.remove(&peer_id);
+            Ok(removed)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Updates an existing peer's trust tier.
+    pub async fn set_peer_tier(
+        &self,
+        query: &str,
+        tier: TrustTier,
+    ) -> Result<Option<MeshPeer>, io::Error> {
+        let mut reg = self.state.registry.write().await;
+        reg.set_tier(query, tier)
+    }
+
+    /// Returns list of node IDs with active established sessions.
+    pub async fn list_active_peers(&self) -> Vec<String> {
+        self.state
+            .active_sessions
+            .read()
+            .await
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// Shuts down the listener.
+    pub fn shutdown(&self) {
+        self.shutdown_notify.notify_waiters();
+    }
+}
+
+/// Mesh outbound client connecting to a remote node endpoint.
+pub struct MeshClient;
+
+impl MeshClient {
+    /// Connects to a remote peer endpoint and completes the Noise XX handshake.
+    pub async fn connect(
+        endpoint: &str,
+        identity: &NodeIdentity,
+        registry: Arc<RwLock<PeerRegistry>>,
+    ) -> Result<HandshakeOutcome, io::Error> {
+        let stream = TcpStream::connect(endpoint).await?;
+        let mut framed = Framed::new(stream, MeshFrameCodec);
+
+        let mut initiator =
+            build_initiator(identity).map_err(|e| io::Error::other(e.to_string()))?;
+
+        // 1. Send Handshake Message 1 (-> e)
+        let mut msg1_buf = [0u8; 1024];
+        let len1 = initiator
+            .write_message(&[], &mut msg1_buf)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        framed
+            .send(MeshFrame::new(
+                0,
+                MeshFrameType::Handshake,
+                msg1_buf[..len1].to_vec(),
+            ))
+            .await?;
+
+        // 2. Receive Handshake Message 2 (<- e, ee, s, es + Hello)
+        let frame2 = framed
+            .next()
+            .await
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "Connection closed"))??;
+        if frame2.frame_type != MeshFrameType::Handshake {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Expected handshake frame",
+            ));
+        }
+
+        let mut payload_buf = [0u8; 4096];
+        let len_hello = initiator
+            .read_message(&frame2.payload, &mut payload_buf)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+
+        let hello: HandshakeHello = serde_json::from_slice(&payload_buf[..len_hello])
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+
+        let remote_static = initiator
+            .get_remote_static()
+            .ok_or_else(|| io::Error::other("Missing remote static key"))?;
+        hello
+            .verify(remote_static)
+            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+
+        // 3. Send Handshake Message 3 (-> s, se + Hello)
+        let (_, local_pub) = identity.derive_noise_static_keypair();
+        let my_hello = HandshakeHello::create(identity, &local_pub)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let hello_json =
+            serde_json::to_vec(&my_hello).map_err(|e| io::Error::other(e.to_string()))?;
+
+        let mut msg3_buf = [0u8; 4096];
+        let len3 = initiator
+            .write_message(&hello_json, &mut msg3_buf)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        framed
+            .send(MeshFrame::new(
+                0,
+                MeshFrameType::Handshake,
+                msg3_buf[..len3].to_vec(),
+            ))
+            .await?;
+
+        let sas_code = compute_sas_code(initiator.get_handshake_hash());
+        let transport = initiator
+            .into_transport_mode()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+
+        let (peer, is_first_encounter) = {
+            let reg = registry.read().await;
+            evaluate_remote_hello(&hello, &reg, Some(endpoint))
+                .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?
+        };
+
+        let session = NoiseSession::new(transport, peer.clone());
+
+        // 4. Await Server Handshake Confirmation / Consent Signal / Error
+        let conf_frame = framed.next().await.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "Connection closed by remote peer",
+            )
+        })??;
+
+        if conf_frame.frame_type == MeshFrameType::Error {
+            let err_text = String::from_utf8_lossy(&conf_frame.payload).to_string();
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, err_text));
+        }
+
+        let is_server_quarantined = if conf_frame.frame_type == MeshFrameType::ConsentSignal {
+            let remote_sig = session
+                .decrypt(&conf_frame.payload)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            remote_sig == b"PENDING_CONSENT"
+        } else {
+            false
+        };
+
+        if is_first_encounter || is_server_quarantined {
+            Ok(HandshakeOutcome::Quarantined {
+                session,
+                candidate_peer: peer,
+                sas_code,
+            })
+        } else {
+            Ok(HandshakeOutcome::Established(session))
+        }
+    }
+}
+
+async fn handle_incoming_connection(
+    stream: TcpStream,
+    remote_addr: SocketAddr,
+    state: Arc<MeshServerState>,
+) -> Result<(), io::Error> {
+    let mut framed = Framed::new(stream, MeshFrameCodec);
+    let mut responder =
+        build_responder(&state.identity).map_err(|e| io::Error::other(e.to_string()))?;
+
+    // 1. Receive Handshake Message 1 (-> e)
+    let frame1 = framed
+        .next()
+        .await
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "EOF on handshake"))??;
+    let mut dummy_payload = [0u8; 1024];
+    responder
+        .read_message(&frame1.payload, &mut dummy_payload)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+
+    // 2. Send Handshake Message 2 (<- e, ee, s, es + Hello)
+    let (_, local_pub) = state.identity.derive_noise_static_keypair();
+    let my_hello = HandshakeHello::create(&state.identity, &local_pub)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let hello_json = serde_json::to_vec(&my_hello).map_err(|e| io::Error::other(e.to_string()))?;
+
+    let mut msg2_buf = [0u8; 4096];
+    let len2 = responder
+        .write_message(&hello_json, &mut msg2_buf)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    framed
+        .send(MeshFrame::new(
+            0,
+            MeshFrameType::Handshake,
+            msg2_buf[..len2].to_vec(),
+        ))
+        .await?;
+
+    // 3. Receive Handshake Message 3 (-> s, se + Hello)
+    let frame3 = framed
+        .next()
+        .await
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "EOF on msg 3"))??;
+    let mut payload_buf = [0u8; 4096];
+    let len3 = responder
+        .read_message(&frame3.payload, &mut payload_buf)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+
+    let remote_hello: HandshakeHello = serde_json::from_slice(&payload_buf[..len3])
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+
+    let remote_static = responder
+        .get_remote_static()
+        .ok_or_else(|| io::Error::other("Missing remote static key"))?;
+    remote_hello
+        .verify(remote_static)
+        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+
+    let sas_code = compute_sas_code(responder.get_handshake_hash());
+    let transport = responder
+        .into_transport_mode()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+
+    let eval_result = {
+        let reg = state.registry.read().await;
+        evaluate_remote_hello(&remote_hello, &reg, Some(&remote_addr.to_string()))
+    };
+
+    let (peer, is_first_encounter) = match eval_result {
+        Ok(res) => res,
+        Err(e) => {
+            let err_text = e.to_string();
+            let _ = framed
+                .send(MeshFrame::new(
+                    0,
+                    MeshFrameType::Error,
+                    err_text.as_bytes().to_vec(),
+                ))
+                .await;
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, err_text));
+        }
+    };
+
+    let session = Arc::new(NoiseSession::new(transport, peer.clone()));
+
+    if is_first_encounter {
+        let item = PendingConsentItem {
+            candidate_peer: peer.clone(),
+            sas_code,
+            remote_addr: remote_addr.to_string(),
+            created_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        };
+        state
+            .pending_consent
+            .write()
+            .await
+            .insert(peer.node_id.clone(), (item, session.clone()));
+
+        // Notify client of quarantined Consent Gate status
+        let ack = session
+            .encrypt(b"PENDING_CONSENT")
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        framed
+            .send(MeshFrame::new(0, MeshFrameType::ConsentSignal, ack))
+            .await?;
+
+        eprintln!(
+            "[mesh] First encounter connection from '{}' placed in Consent Gate",
+            peer.alias
+        );
+    } else {
+        state
+            .active_sessions
+            .write()
+            .await
+            .insert(peer.node_id.clone(), session.clone());
+
+        // Notify client of established status
+        let ack = session
+            .encrypt(b"ESTABLISHED")
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        framed
+            .send(MeshFrame::new(0, MeshFrameType::ConsentSignal, ack))
+            .await?;
+
+        eprintln!(
+            "[mesh] Established zero-touch session with trusted peer '{}'",
+            peer.alias
+        );
+    }
+
+    Ok(())
+}

@@ -1,0 +1,547 @@
+// Mesh IPC request handlers (Plan 23A)
+
+use baoclaw_core::ipc::protocol::RequestId;
+use baoclaw_core::mesh::{
+    HandshakeOutcome, MeshClient, MeshStatus, NodeIdentity, PeerRegistry, TrustTier,
+};
+use serde_json::json;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+
+use super::WriterRef;
+use crate::SharedState;
+
+pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+    let cfg = shared.config().mesh;
+    let home = crate::startup::home_directory();
+    let id_path = home.join(".baoclaw").join("mesh_identity.json");
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+
+    let identity = NodeIdentity::load_or_create(&id_path, cfg.node_alias.clone()).ok();
+    let peers = PeerRegistry::load_or_create(&peers_path).ok();
+
+    let (node_id, node_urn, alias) = if let Some(ref srv) = shared.mesh_server {
+        (
+            srv.state.identity.node_id.clone(),
+            srv.state.identity.node_urn.clone(),
+            srv.state.identity.alias.clone(),
+        )
+    } else {
+        match identity {
+            Some(ref id) => (id.node_id.clone(), id.node_urn.clone(), id.alias.clone()),
+            None => (
+                "".to_string(),
+                "".to_string(),
+                cfg.node_alias
+                    .unwrap_or_else(|| "uninitialized".to_string()),
+            ),
+        }
+    };
+
+    let pinned_peer_count = if let Some(ref srv) = shared.mesh_server {
+        srv.state.registry.read().await.list_peers().len()
+    } else {
+        peers.map(|p| p.list_peers().len()).unwrap_or(0)
+    };
+
+    let (active_peer_count, pending_consent_count) = if let Some(ref srv) = shared.mesh_server {
+        let active = srv.list_active_peers().await.len();
+        let pending = srv.list_pending().await.len();
+        (active, pending)
+    } else {
+        (0, 0)
+    };
+
+    let status = MeshStatus {
+        enabled: cfg.enabled,
+        node_id,
+        node_urn,
+        alias,
+        bind_addr: cfg.bind_addr,
+        listen_port: cfg.listen_port,
+        active_peer_count,
+        pending_consent_count,
+        pinned_peer_count,
+    };
+
+    let mut guard = writer.lock().await;
+    let _ = guard.send_response(id, json!(status)).await;
+}
+
+pub(super) async fn scm_mesh_peers(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    filter: Option<String>,
+    tier: Option<String>,
+) {
+    let peers = if let Some(ref srv) = shared.mesh_server {
+        let reg = srv.state.registry.read().await;
+        let mut list = match filter.as_deref() {
+            Some("approved") => reg.list_approved(),
+            Some("blocked") => reg.list_blocked(),
+            _ => reg.list_peers(),
+        };
+        if let Some(ref t_str) = tier {
+            if let Ok(target_tier) = t_str.parse::<TrustTier>() {
+                list.retain(|p| p.trust_tier == target_tier);
+            }
+        }
+        list
+    } else {
+        let home = crate::startup::home_directory();
+        let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+        match PeerRegistry::load_or_create(&peers_path) {
+            Ok(reg) => {
+                let mut list = match filter.as_deref() {
+                    Some("approved") => reg.list_approved(),
+                    Some("blocked") => reg.list_blocked(),
+                    _ => reg.list_peers(),
+                };
+                if let Some(ref t_str) = tier {
+                    if let Ok(target_tier) = t_str.parse::<TrustTier>() {
+                        list.retain(|p| p.trust_tier == target_tier);
+                    }
+                }
+                list
+            }
+            Err(_) => Vec::new(),
+        }
+    };
+
+    let mut guard = writer.lock().await;
+    let _ = guard.send_response(id, json!(peers)).await;
+}
+
+pub(super) async fn scm_mesh_pending(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+    let pending = if let Some(ref srv) = shared.mesh_server {
+        srv.list_pending().await
+    } else {
+        Vec::new()
+    };
+
+    let mut guard = writer.lock().await;
+    let _ = guard.send_response(id, json!(pending)).await;
+}
+
+pub(super) async fn scm_mesh_pair(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    endpoint: String,
+) {
+    let home = crate::startup::home_directory();
+    let id_path = home.join(".baoclaw").join("mesh_identity.json");
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+
+    let cfg = shared.config().mesh;
+    let identity = match NodeIdentity::load_or_create(&id_path, cfg.node_alias) {
+        Ok(id) => id,
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard
+                .send_error(Some(id), -32000, format!("Identity error: {e}"))
+                .await;
+            return;
+        }
+    };
+
+    let registry = match PeerRegistry::load_or_create(&peers_path) {
+        Ok(reg) => Arc::new(RwLock::new(reg)),
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard
+                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .await;
+            return;
+        }
+    };
+
+    match MeshClient::connect(&endpoint, &identity, registry.clone()).await {
+        Ok(outcome) => {
+            let mut guard = writer.lock().await;
+            match outcome {
+                HandshakeOutcome::Established(session) => {
+                    let _ = guard
+                        .send_response(
+                            id,
+                            json!({
+                                "status": "established",
+                                "peer": session.remote_peer,
+                            }),
+                        )
+                        .await;
+                }
+                HandshakeOutcome::Quarantined {
+                    candidate_peer,
+                    sas_code,
+                    ..
+                } => {
+                    let _ = guard
+                        .send_response(
+                            id,
+                            json!({
+                                "status": "pending_consent",
+                                "candidate_peer": candidate_peer,
+                                "sas_code": sas_code,
+                            }),
+                        )
+                        .await;
+                }
+            }
+        }
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard
+                .send_error(Some(id), -32000, format!("Pairing connection failed: {e}"))
+                .await;
+        }
+    }
+}
+
+pub(super) async fn scm_mesh_approve_consent(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    node_id: String,
+    tier_str: Option<String>,
+) {
+    let tier = tier_str
+        .as_deref()
+        .and_then(|s| s.parse::<TrustTier>().ok())
+        .unwrap_or(TrustTier::Worker);
+
+    if let Some(ref srv) = shared.mesh_server {
+        match srv.approve_consent_flexible(&node_id, tier).await {
+            Ok(peer) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "approved", "peer": peer }))
+                    .await;
+                return;
+            }
+            Err(_) => {
+                // Fall through to file-based update if not in pending memory
+            }
+        }
+    }
+
+    let home = crate::startup::home_directory();
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let mut reg = match PeerRegistry::load_or_create(&peers_path) {
+        Ok(reg) => reg,
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard
+                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .await;
+            return;
+        }
+    };
+
+    if let Some(mut peer) = reg.find_peer(&node_id).cloned() {
+        peer.trust_tier = tier;
+        let _ = reg.pin_peer(peer.clone());
+        let mut guard = writer.lock().await;
+        let _ = guard
+            .send_response(id, json!({ "status": "approved", "peer": peer }))
+            .await;
+    } else {
+        let mut guard = writer.lock().await;
+        let _ = guard
+            .send_error(
+                Some(id),
+                -32000,
+                format!("Peer or pending consent matching '{node_id}' not found"),
+            )
+            .await;
+    }
+}
+
+pub(super) async fn scm_mesh_reject_consent(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    node_id: String,
+) {
+    let mut dropped = false;
+    if let Some(ref srv) = shared.mesh_server {
+        dropped = srv.reject_consent_flexible(&node_id).await;
+    }
+
+    let home = crate::startup::home_directory();
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    if let Ok(mut reg) = PeerRegistry::load_or_create(&peers_path) {
+        if let Some(id_found) = reg.find_peer_id(&node_id) {
+            let _ = reg.unpin_peer(&id_found);
+            dropped = true;
+        }
+    }
+
+    let mut guard = writer.lock().await;
+    let _ = guard
+        .send_response(
+            id,
+            json!({ "status": "rejected", "node_id": node_id, "dropped": dropped }),
+        )
+        .await;
+}
+
+pub(super) async fn scm_mesh_block(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    identifier: String,
+) {
+    if let Some(ref srv) = shared.mesh_server {
+        match srv.block_peer(&identifier).await {
+            Ok(Some(peer)) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "blocked", "peer": peer }))
+                    .await;
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Failed to block peer: {e}"))
+                    .await;
+                return;
+            }
+        }
+    }
+
+    let home = crate::startup::home_directory();
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    match PeerRegistry::load_or_create(&peers_path) {
+        Ok(mut reg) => match reg.block_peer(&identifier) {
+            Ok(Some(peer)) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "blocked", "peer": peer }))
+                    .await;
+            }
+            Ok(None) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(
+                        Some(id),
+                        -32000,
+                        format!("Peer matching '{identifier}' not found in registry"),
+                    )
+                    .await;
+            }
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Disk write error: {e}"))
+                    .await;
+            }
+        },
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard
+                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .await;
+        }
+    }
+}
+
+pub(super) async fn scm_mesh_unblock(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    identifier: String,
+    tier_str: Option<String>,
+) {
+    let tier = tier_str
+        .as_deref()
+        .and_then(|s| s.parse::<TrustTier>().ok())
+        .unwrap_or(TrustTier::Worker);
+
+    if let Some(ref srv) = shared.mesh_server {
+        match srv.unblock_peer(&identifier, tier).await {
+            Ok(Some(peer)) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "unblocked", "peer": peer }))
+                    .await;
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Failed to unblock peer: {e}"))
+                    .await;
+                return;
+            }
+        }
+    }
+
+    let home = crate::startup::home_directory();
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    match PeerRegistry::load_or_create(&peers_path) {
+        Ok(mut reg) => match reg.unblock_peer(&identifier, tier) {
+            Ok(Some(peer)) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "unblocked", "peer": peer }))
+                    .await;
+            }
+            Ok(None) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(
+                        Some(id),
+                        -32000,
+                        format!("Peer matching '{identifier}' not found in registry"),
+                    )
+                    .await;
+            }
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Disk write error: {e}"))
+                    .await;
+            }
+        },
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard
+                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .await;
+        }
+    }
+}
+
+pub(super) async fn scm_mesh_remove_peer(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    identifier: String,
+) {
+    if let Some(ref srv) = shared.mesh_server {
+        match srv.remove_peer(&identifier).await {
+            Ok(Some(peer)) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "removed", "peer": peer }))
+                    .await;
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Failed to remove peer: {e}"))
+                    .await;
+                return;
+            }
+        }
+    }
+
+    let home = crate::startup::home_directory();
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    match PeerRegistry::load_or_create(&peers_path) {
+        Ok(mut reg) => {
+            if let Some(peer_id) = reg.find_peer_id(&identifier) {
+                let removed = reg.get_peer(&peer_id).cloned();
+                let _ = reg.unpin_peer(&peer_id);
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "removed", "peer": removed }))
+                    .await;
+            } else {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(
+                        Some(id),
+                        -32000,
+                        format!("Peer matching '{identifier}' not found in registry"),
+                    )
+                    .await;
+            }
+        }
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard
+                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .await;
+        }
+    }
+}
+
+pub(super) async fn scm_mesh_set_tier(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    identifier: String,
+    tier_str: String,
+) {
+    let tier = match tier_str.parse::<TrustTier>() {
+        Ok(t) => t,
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard.send_error(Some(id), -32000, e).await;
+            return;
+        }
+    };
+
+    if let Some(ref srv) = shared.mesh_server {
+        match srv.set_peer_tier(&identifier, tier).await {
+            Ok(Some(peer)) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "updated", "peer": peer }))
+                    .await;
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Failed to set tier: {e}"))
+                    .await;
+                return;
+            }
+        }
+    }
+
+    let home = crate::startup::home_directory();
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    match PeerRegistry::load_or_create(&peers_path) {
+        Ok(mut reg) => match reg.set_tier(&identifier, tier) {
+            Ok(Some(peer)) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_response(id, json!({ "status": "updated", "peer": peer }))
+                    .await;
+            }
+            Ok(None) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(
+                        Some(id),
+                        -32000,
+                        format!("Peer matching '{identifier}' not found in registry"),
+                    )
+                    .await;
+            }
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Disk write error: {e}"))
+                    .await;
+            }
+        },
+        Err(e) => {
+            let mut guard = writer.lock().await;
+            let _ = guard
+                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                .await;
+        }
+    }
+}

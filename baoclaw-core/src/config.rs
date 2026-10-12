@@ -247,6 +247,9 @@ pub struct BaoclawConfig {
     /// Long-term memory importance decay and prompt injection budget.
     #[serde(default)]
     pub memory: crate::engine::memory::DecayConfig,
+    /// Distributed Fleet Mesh configuration (Plan 23A).
+    #[serde(default)]
+    pub mesh: MeshConfig,
 
     /// Preserve unknown fields for forward compatibility.
     #[serde(flatten)]
@@ -768,6 +771,77 @@ impl NetworkConfig {
     }
 }
 
+fn default_mesh_bind_addr() -> String {
+    "0.0.0.0".to_string()
+}
+
+fn default_mesh_listen_port() -> u16 {
+    4242
+}
+
+fn default_mesh_max_peers() -> usize {
+    32
+}
+
+fn default_mesh_heartbeat_interval_secs() -> u64 {
+    15
+}
+
+fn default_mesh_connection_timeout_secs() -> u64 {
+    60
+}
+
+/// Distributed Fleet Mesh configuration (Plan 23A).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MeshConfig {
+    /// Whether multi-host fleet mesh is enabled (default: false).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Local IPv4/IPv6 address to bind the mesh transport listener to (default: "0.0.0.0").
+    #[serde(default = "default_mesh_bind_addr", alias = "bindAddr")]
+    pub bind_addr: String,
+    /// TCP port to listen for incoming mesh connections (default: 4242).
+    #[serde(default = "default_mesh_listen_port", alias = "listenPort")]
+    pub listen_port: u16,
+    /// Human-readable node alias (e.g. "laptop-dev", "gpu-worker").
+    /// If None, defaults to hostname.
+    #[serde(default, alias = "nodeAlias", skip_serializing_if = "Option::is_none")]
+    pub node_alias: Option<String>,
+    /// Whether local network mDNS discovery is enabled (Plan 23B, default: true).
+    #[serde(default = "default_true", alias = "discoveryEnabled")]
+    pub discovery_enabled: bool,
+    /// Maximum simultaneous peer connections (default: 32).
+    #[serde(default = "default_mesh_max_peers", alias = "maxPeers")]
+    pub max_peers: usize,
+    /// Heartbeat / ping interval in seconds (default: 15).
+    #[serde(
+        default = "default_mesh_heartbeat_interval_secs",
+        alias = "heartbeatIntervalSecs"
+    )]
+    pub heartbeat_interval_secs: u64,
+    /// Inactivity connection timeout in seconds (default: 60).
+    #[serde(
+        default = "default_mesh_connection_timeout_secs",
+        alias = "connectionTimeoutSecs"
+    )]
+    pub connection_timeout_secs: u64,
+}
+
+impl Default for MeshConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_addr: default_mesh_bind_addr(),
+            listen_port: default_mesh_listen_port(),
+            node_alias: None,
+            discovery_enabled: default_true(),
+            max_peers: default_mesh_max_peers(),
+            heartbeat_interval_secs: default_mesh_heartbeat_interval_secs(),
+            connection_timeout_secs: default_mesh_connection_timeout_secs(),
+        }
+    }
+}
+
 /// Helper to check the `BAOCLAW_HTTP1_ONLY` environment variable with normalized semantics.
 pub fn is_http1_only_env() -> bool {
     if let Ok(val) = std::env::var("BAOCLAW_HTTP1_ONLY") {
@@ -915,6 +989,7 @@ impl Default for BaoclawConfig {
             network: NetworkConfig::default(),
             permissions: None,
             memory: crate::engine::memory::DecayConfig::default(),
+            mesh: MeshConfig::default(),
             extra: HashMap::new(),
         }
     }
@@ -1506,6 +1581,8 @@ pub fn is_privileged_config_key(key: &str) -> bool {
         || lower == "network"
         || lower.starts_with("wake.webhook_bind")
         || lower == "teams.tool_permissions"
+        || lower.starts_with("mesh.")
+        || lower == "mesh"
 }
 
 /// Returns true if the key is recognized and allowed to be mutated.
@@ -1548,6 +1625,7 @@ pub fn is_allowed_config_key(key: &str) -> bool {
         || lower.starts_with("permissions.")
         || lower.starts_with("gateways.")
         || lower.starts_with("wake.")
+        || lower.starts_with("mesh.")
 }
 
 /// Insert or update a value in a nested JSON structure via dot-separated path.
@@ -1690,6 +1768,16 @@ pub fn reload_config_from_path(
         non_reloadable_ignored
             .push("api_type (already built API client requires daemon restart)".to_string());
         new_cfg.api_type = current.api_type.clone();
+    }
+    if current.mesh.bind_addr != new_cfg.mesh.bind_addr
+        || current.mesh.listen_port != new_cfg.mesh.listen_port
+    {
+        non_reloadable_ignored.push(
+            "mesh.bind_addr/listen_port (requires daemon restart to rebind mesh listener)"
+                .to_string(),
+        );
+        new_cfg.mesh.bind_addr = current.mesh.bind_addr.clone();
+        new_cfg.mesh.listen_port = current.mesh.listen_port;
     }
 
     set_tool_output_threshold(new_cfg.tool_output_threshold_chars);

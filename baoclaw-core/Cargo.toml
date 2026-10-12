@@ -34,8 +34,12 @@ petgraph = "0.8.3"
 notify = "8.2.0"
 notify-debouncer-full = "0.5.0"
 globset = "0.4"
-tokio-util = { version = "0.7", features = ["time"] }
+tokio-util = { version = "0.7", features = ["time", "codec"] }
 crossterm = "0.28"
+ed25519-dalek = { version = "2.1", features = ["rand_core", "serde"] }
+curve25519-dalek = "4.1"
+snow = "0.9"
+aho-corasick = "1.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-service = "0.7"

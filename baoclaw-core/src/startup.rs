@@ -876,6 +876,7 @@ pub(super) async fn assemble_shared_state(
     session_id: String,
     mcp_manager: Arc<baoclaw_core::mcp::ConnectionManager>,
     fleet_event_bus: Arc<baoclaw_core::engine::catalog::FleetEventBus>,
+    mesh_server: Option<Arc<baoclaw_core::mesh::MeshTransportServer>>,
 ) -> (SharedState, Arc<AtomicBool>) {
     let state_manager = Arc::new(StateManager::new(CoreState {
         session_id: session_id.clone(),
@@ -994,6 +995,7 @@ pub(super) async fn assemble_shared_state(
         team_executor,
         mcp_manager,
         fleet_event_bus,
+        mesh_server,
     };
 
     (shared, should_exit)
