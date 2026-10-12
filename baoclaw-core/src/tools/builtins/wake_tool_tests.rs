@@ -23,6 +23,8 @@ mod tests {
             tool_result_store: None,
             context_window: 100_000,
             auto_compact_threshold_ratio: 0.8,
+            locality: Default::default(),
+            caller_node_urn: None,
         }
     }
 

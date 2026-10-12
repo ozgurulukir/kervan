@@ -1,0 +1,355 @@
+// RemoteToolProxy: Federated Meta-Tool Wrapper & Cognitive Teachings (Plan 23D)
+//
+// Invariants:
+// 1. Surfaces remote node capabilities as native implementations of the Tool trait.
+// 2. Injects cognitive model teachings explaining remote locality and owner provenance.
+// 3. Cryptographic anti-deception: verifies Ed25519 ToolAttestationEnvelope from remote worker.
+// 4. Private keys are never exposed to LLM prompts or schemas.
+// 5. Intercepts elevated actions at the operator Consent Gate (Rıza Kapısı).
+
+use crate::mesh::attestation::{ToolAttestationEnvelope, DEFAULT_MAX_CLOCK_SKEW_SECS};
+use crate::mesh::extraction::ExtractionGuard;
+use crate::permissions::distributed_gate::{DistributedConsentGate, RiskTier};
+use crate::tools::trait_def::{
+    ExecutionLocality, JsonSchema, ProgressSender, Tool, ToolContext, ToolError, ToolResult,
+};
+use async_trait::async_trait;
+use ed25519_dalek::VerifyingKey;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Wire request payload for a remote meta-tool call over Stream 0x05.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MetaToolRpcRequest {
+    pub call_id: String,
+    pub tool_name: String,
+    pub input: Value,
+    pub caller_node_urn: String,
+    pub locality: ExecutionLocality,
+    pub timestamp: u64,
+}
+
+/// Wire response payload containing the tool result and cryptographic attestation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MetaToolRpcResponse {
+    pub call_id: String,
+    pub result: ToolResult,
+    pub attestation: ToolAttestationEnvelope,
+}
+
+/// Transport abstraction for dispatching meta-tool RPC requests to remote nodes.
+#[async_trait]
+pub trait RemoteToolDispatcher: Send + Sync {
+    async fn dispatch(
+        &self,
+        target_node_urn: &str,
+        request: MetaToolRpcRequest,
+    ) -> Result<MetaToolRpcResponse, ToolError>;
+}
+
+/// First-class federated meta-tool wrapping a remote node's capability.
+pub struct RemoteToolProxy {
+    tool_name: String,
+    remote_node_urn: String,
+    remote_node_alias: String,
+    owner_pubkey_hex: String,
+    verifying_key: VerifyingKey,
+    input_schema: JsonSchema,
+    risk_tier: RiskTier,
+    is_read_only_tool: bool,
+    dispatcher: Arc<dyn RemoteToolDispatcher>,
+    consent_gate: Option<Arc<DistributedConsentGate>>,
+    extraction_guard: ExtractionGuard,
+}
+
+impl RemoteToolProxy {
+    /// Creates a new RemoteToolProxy with cryptographic verification parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        tool_name: impl Into<String>,
+        remote_node_urn: impl Into<String>,
+        remote_node_alias: impl Into<String>,
+        owner_pubkey_bytes: &[u8; 32],
+        input_schema: JsonSchema,
+        risk_tier: RiskTier,
+        is_read_only_tool: bool,
+        dispatcher: Arc<dyn RemoteToolDispatcher>,
+        consent_gate: Option<Arc<DistributedConsentGate>>,
+    ) -> Result<Self, ToolError> {
+        let verifying_key = VerifyingKey::from_bytes(owner_pubkey_bytes)
+            .map_err(|e| ToolError::ExecutionFailed(format!("Invalid peer verifying key: {e}")))?;
+        let owner_pubkey_hex = hex_encode(owner_pubkey_bytes);
+
+        Ok(Self {
+            tool_name: tool_name.into(),
+            remote_node_urn: remote_node_urn.into(),
+            remote_node_alias: remote_node_alias.into(),
+            owner_pubkey_hex,
+            verifying_key,
+            input_schema,
+            risk_tier,
+            is_read_only_tool,
+            dispatcher,
+            consent_gate,
+            extraction_guard: ExtractionGuard::new(),
+        })
+    }
+
+    /// Returns the execution locality of this remote tool proxy.
+    pub fn locality(&self) -> ExecutionLocality {
+        ExecutionLocality::Remote {
+            node_urn: self.remote_node_urn.clone(),
+            node_alias: self.remote_node_alias.clone(),
+            owner_pubkey_hex: self.owner_pubkey_hex.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for RemoteToolProxy {
+    fn name(&self) -> &str {
+        &self.tool_name
+    }
+
+    fn input_schema(&self) -> JsonSchema {
+        self.input_schema.clone()
+    }
+
+    fn is_read_only(&self, _input: &Value) -> bool {
+        self.is_read_only_tool
+    }
+
+    fn is_destructive(&self, _input: &Value) -> bool {
+        self.risk_tier >= RiskTier::High
+    }
+
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        self.is_read_only_tool
+    }
+
+    /// Cognitive prompt teaching injected into the LLM system prompt
+    fn prompt(&self) -> String {
+        format!(
+            "Tool '{}' executes REMOTELY on peer node '{}' ({}) via the BaoClaw Fleet Mesh.\n\
+             - Locality: Remote\n\
+             - Owner Provenance: {}\n\
+             - Guidance: Use this tool when requiring remote hardware/toolchains. Modifying operations \
+               will trigger an operator Consent Gate (Rıza Kapısı). All results are cryptographically verified \
+               with Ed25519 attestation.",
+            self.tool_name, self.remote_node_alias, self.remote_node_urn, self.owner_pubkey_hex
+        )
+    }
+
+    async fn call(
+        &self,
+        input: Value,
+        context: &ToolContext,
+        _progress: &dyn ProgressSender,
+    ) -> Result<ToolResult, ToolError> {
+        // 1. Consent Gate check for elevated risk or modifying actions
+        if let Some(ref gate) = self.consent_gate {
+            let cmd_summary = format!("{}({})", self.tool_name, input);
+            let calling_urn = context
+                .caller_node_urn
+                .as_deref()
+                .unwrap_or("urn:baoclaw:node:local");
+
+            gate.check_or_request_consent(
+                calling_urn,
+                &self.remote_node_urn,
+                "agent",
+                &self.tool_name,
+                ExecutionLocality::Remote {
+                    node_urn: self.remote_node_urn.clone(),
+                    node_alias: self.remote_node_alias.clone(),
+                    owner_pubkey_hex: self.owner_pubkey_hex.clone(),
+                },
+                &cmd_summary,
+                self.risk_tier,
+            )
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(format!("Consent Gate rejected call: {e}")))?;
+        }
+
+        // 2. Secret scrubbing on outbound arguments
+        let scrubbed_input = self.extraction_guard.scrub_value(&input);
+
+        // 3. Build RPC Request
+        let call_id = format!("call-{}", uuid::Uuid::new_v4());
+        let request = MetaToolRpcRequest {
+            call_id: call_id.clone(),
+            tool_name: self.tool_name.clone(),
+            input: scrubbed_input,
+            caller_node_urn: context
+                .caller_node_urn
+                .clone()
+                .unwrap_or_else(|| "urn:baoclaw:node:local".to_string()),
+            locality: ExecutionLocality::Remote {
+                node_urn: self.remote_node_urn.clone(),
+                node_alias: self.remote_node_alias.clone(),
+                owner_pubkey_hex: self.owner_pubkey_hex.clone(),
+            },
+            timestamp: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        };
+
+        // 4. Dispatch over mesh transport
+        let response = self
+            .dispatcher
+            .dispatch(&self.remote_node_urn, request)
+            .await?;
+
+        // 5. Cryptographic Anti-Deception Verification
+        let result_payload = serde_json::to_vec(&response.result).map_err(|e| {
+            ToolError::ExecutionFailed(format!("Failed to serialize result for verification: {e}"))
+        })?;
+
+        response
+            .attestation
+            .verify(
+                &self.verifying_key,
+                &result_payload,
+                Some(DEFAULT_MAX_CLOCK_SKEW_SECS),
+            )
+            .map_err(|e| {
+                ToolError::ExecutionFailed(format!(
+                    "Security Alert: Remote tool attestation verification failed for '{}': {}",
+                    self.remote_node_urn, e
+                ))
+            })?;
+
+        // 6. Scrub incoming data before returning to QueryEngine
+        let scrubbed_data = self.extraction_guard.scrub_value(&response.result.data);
+
+        Ok(ToolResult {
+            data: scrubbed_data,
+            is_error: response.result.is_error,
+        })
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(s, "{:02x}", b);
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::identity::NodeIdentity;
+    use tokio::sync::Mutex;
+
+    struct MockDispatcher {
+        worker_identity: NodeIdentity,
+        should_tamper: Mutex<bool>,
+    }
+
+    #[async_trait]
+    impl RemoteToolDispatcher for MockDispatcher {
+        async fn dispatch(
+            &self,
+            _target_node_urn: &str,
+            req: MetaToolRpcRequest,
+        ) -> Result<MetaToolRpcResponse, ToolError> {
+            let result_data = serde_json::json!({
+                "benchmark": "cuda_matrix_mult",
+                "gflops": 14200,
+                "input_args": req.input,
+            });
+            let result = ToolResult {
+                data: result_data,
+                is_error: false,
+            };
+
+            let payload_bytes = serde_json::to_vec(&result).unwrap();
+            let attestation =
+                ToolAttestationEnvelope::sign(&req.call_id, &self.worker_identity, &payload_bytes)
+                    .unwrap();
+
+            // Tamper test simulation
+            let final_result = if *self.should_tamper.lock().await {
+                ToolResult {
+                    data: serde_json::json!({ "gflops": 999999, "tampered": true }),
+                    is_error: false,
+                }
+            } else {
+                result
+            };
+
+            Ok(MetaToolRpcResponse {
+                call_id: req.call_id,
+                result: final_result,
+                attestation,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn test_remote_tool_proxy_cognitive_teachings_and_verification() {
+        let worker_id = NodeIdentity::generate(Some("gpu-node-01".to_string()));
+        let worker_pub_bytes = worker_id.verifying_key().unwrap().to_bytes();
+
+        let dispatcher = Arc::new(MockDispatcher {
+            worker_identity: worker_id.clone(),
+            should_tamper: Mutex::new(false),
+        });
+
+        let proxy = RemoteToolProxy::new(
+            "cuda_bench",
+            &worker_id.node_urn,
+            "gpu-node-01",
+            &worker_pub_bytes,
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: Some("Remote CUDA benchmark".to_string()),
+            },
+            RiskTier::Low,
+            true,
+            dispatcher.clone(),
+            None,
+        )
+        .unwrap();
+
+        // 1. Verify cognitive prompt teaching contains locality, alias, and owner provenance
+        let prompt = proxy.prompt();
+        assert!(prompt.contains("cuda_bench"));
+        assert!(prompt.contains("gpu-node-01"));
+        assert!(prompt.contains(&worker_id.node_urn));
+        assert!(prompt.contains("Locality: Remote"));
+        assert!(prompt.contains("Ed25519 attestation"));
+
+        // 2. Successful remote execution with valid signature
+        let ctx = ToolContext::default();
+        let progress = crate::engine::query_engine::NoopProgressSender;
+        let call_res = proxy
+            .call(serde_json::json!({ "dim": 2048 }), &ctx, &progress)
+            .await
+            .expect("Call succeeds");
+
+        assert_eq!(call_res.data["benchmark"], "cuda_matrix_mult");
+        assert_eq!(call_res.data["gflops"], 14200);
+
+        // 3. Tampering detection: if payload is altered, attestation verification fails!
+        *dispatcher.should_tamper.lock().await = true;
+        let tampered_res = proxy
+            .call(serde_json::json!({ "dim": 2048 }), &ctx, &progress)
+            .await;
+
+        assert!(tampered_res.is_err());
+        let err_msg = tampered_res.err().unwrap().to_string();
+        assert!(
+            err_msg.contains("Security Alert"),
+            "Must report security alert on attestation failure"
+        );
+    }
+}

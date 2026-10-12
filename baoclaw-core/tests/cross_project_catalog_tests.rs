@@ -32,6 +32,8 @@ fn make_test_context(cwd: PathBuf) -> ToolContext {
         tool_result_store: None,
         context_window: 200_000,
         auto_compact_threshold_ratio: 0.7,
+        locality: Default::default(),
+        caller_node_urn: None,
     }
 }
 

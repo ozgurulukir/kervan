@@ -252,6 +252,8 @@ mod tests {
             tool_result_store: None,
             context_window: 200_000,
             auto_compact_threshold_ratio: 0.7,
+            locality: Default::default(),
+            caller_node_urn: None,
         };
         let progress = NoopProgress;
         let result = Tool::call(&b, serde_json::json!({}), &context, &progress)

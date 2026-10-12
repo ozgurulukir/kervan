@@ -1,7 +1,13 @@
 // Permission system - tool execution permission management
 
+pub mod distributed_gate;
 pub mod gate;
 pub mod manager;
+
+pub use distributed_gate::{
+    ConsentDecision, CrossNodeConsentRequest, DistributedConsentError, DistributedConsentGate,
+    RiskTier, DEFAULT_CONSENT_TIMEOUT_SECS,
+};
 
 use std::sync::Arc;
 

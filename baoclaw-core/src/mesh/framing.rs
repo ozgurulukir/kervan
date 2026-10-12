@@ -14,6 +14,15 @@ pub const MAX_FRAME_PAYLOAD_SIZE: usize = 16 * 1024 * 1024;
 /// Logical stream identifier for the distributed fleet event bus (Plan 23C).
 pub const EVENT_BUS_STREAM_ID: u16 = 0x03;
 
+/// Logical stream identifier for cross-box inter-agent dialogue (Plan 23D).
+pub const AGENT_MAILBOX_STREAM_ID: u16 = 0x04;
+
+/// Logical stream identifier for federated meta-tool RPC execution (Plan 23D).
+pub const META_TOOL_STREAM_ID: u16 = 0x05;
+
+/// Logical stream identifier for the distributed operator consent gate (Plan 23D).
+pub const CONSENT_GATE_STREAM_ID: u16 = 0x07;
+
 /// Maximum propagation hops allowed before dropping a broadcast envelope (anti-echo).
 pub const MAX_HOPS: u8 = 3;
 

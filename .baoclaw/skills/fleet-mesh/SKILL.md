@@ -114,3 +114,41 @@ The Fleet Event Bus connects sovereign daemons across network boundaries:
    - On reconnection after network splits, nodes exchange `EventSyncRequest` (`0x0B`) and `EventSyncResponse` (`0x0C`) to replay missed events from circular history buffers without full catalog resync.
 6. **Live Visibility & Telemetry**:
    - Operators inspect event bridge health via `baoclaw mesh status`, which displays active bridge peer count, forwarded events, and received events.
+
+---
+
+## 7. Remote Task Dispatch, Cross-Box Messaging & Federated Meta-Tools
+
+Distributed multi-agent team workflows allow agents on one machine to dispatch tasks, communicate with peers, and invoke tools across the fleet:
+
+1. **Federated Meta-Tools & Cognitive Teachings (`RemoteToolProxy`)**:
+   - Remote node capabilities are registered locally as first-class `Tool` instances.
+   - The tool prompt (`fn prompt(&self)`) injects cognitive teachings into the LLM system prompt:
+     - Clarifies that the tool executes remotely on a target peer node.
+     - Outlines network latency overhead and advises batching arguments.
+     - Details ownership provenance (`owner_pubkey_hex`) and execution locality.
+   - Calls carry `ExecutionLocality::Remote { node_urn, node_alias, owner_pubkey_hex }` and caller node URN in `ToolContext`.
+2. **Cryptographic Call Attestation Envelope (`STREAM 0x05`)**:
+   - Inbound and outbound tool execution results are wrapped in a `ToolAttestationEnvelope` signed by the executing host's Ed25519 identity.
+   - The calling node cryptographically verifies payload integrity and signature validity against the pinned peer public key before returning data to the model.
+   - Tampered outputs fail closed with signature verification errors. Private keys remain secluded under `#[serde(skip_serializing)]`.
+3. **Interactive Operator Consent Gate (Rıza Kapısı - `DistributedConsentGate`)**:
+   - Elevated, destructive, or mutating tool calls across node boundaries are suspended at the Consent Gate.
+   - The human operator is prompted for interactive confirmation with a 120-second timeout ceiling.
+   - Available decisions:
+     - **`AllowOnce`**: Permits the single in-flight tool invocation.
+     - **`AllowSession`**: Caches approval in an in-memory session allowlist for repeated invocations within the same daemon lifecycle.
+     - **`Deny`**: Aborts execution fail-closed.
+4. **Cross-Box Agent Mailbox (`STREAM 0x04`)**:
+   - Peer agents communicate via `AgentMailbox` envelopes (`AgentMessage`) over Stream `0x04`.
+   - Supports synchronous correlated Q&A (`mailbox.query(...)` <-> `mailbox.reply(...)`), real-time MPSC event subscriptions, and offline inbox queue buffering with FIFO eviction.
+5. **Anti-Exfiltration & Ephemeral Worktree DLP (`ExtractionGuard`)**:
+   - Fast regex scanning scrubs sensitive tokens (Bearer, `sk-*`, `xox*`, `baoclaw-*`, and private key blocks) with `[REDACTED_SECRET]`.
+   - Prompt exfiltration and override injections are intercepted and rejected.
+   - Remote worker execution is strictly confined to assigned ephemeral git worktrees via `assert_worktree_containment`, preventing directory traversal escapes (`../`).
+6. **Task Cancellation & Distributed Abort (`STREAM 0x07`)**:
+   - Abort commands triggered locally or by a supervisor propagate fleet-wide over Stream `0x07` (`CONSENT_GATE_STREAM_ID`).
+   - `DistributedAbortHandler` cancels in-flight worker tasks and tears down child processes without leaving orphan processes or hanging worktrees.
+7. **DAG Task Affinity & Capability Matching (`RemoteNodeSelector`)**:
+   - Sub-agent definitions (`SubAgent`) and DAG scheduler nodes (`DagNode`) support `node_affinity` and `required_capabilities` (e.g. `cuda`, `rustc`, `docker`).
+   - `RemoteNodeSelector` automatically routes nodes to connected peers offering matching hardware/toolchains or falls back gracefully to local execution.

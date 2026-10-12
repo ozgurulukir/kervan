@@ -158,6 +158,14 @@ pub struct SubAgent {
     /// Ephemeral git branch name associated with this agent's worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+
+    /// Target node affinity for distributed fleet execution (e.g. node alias or URN).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_affinity: Option<String>,
+
+    /// Hardware/toolchain capability tags required for execution (e.g. ["cuda", "cargo"]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_capabilities: Vec<String>,
 }
 
 impl SubAgent {
@@ -180,7 +188,21 @@ impl SubAgent {
             output_file: None,
             worktree_path: None,
             worktree_branch: None,
+            node_affinity: None,
+            required_capabilities: Vec::new(),
         }
+    }
+
+    /// Sets the target node affinity for this sub-agent.
+    pub fn with_node_affinity(mut self, node_affinity: impl Into<String>) -> Self {
+        self.node_affinity = Some(node_affinity.into());
+        self
+    }
+
+    /// Sets required capability tags for this sub-agent.
+    pub fn with_required_capabilities(mut self, caps: Vec<String>) -> Self {
+        self.required_capabilities = caps;
+        self
     }
 
     /// Set the name for this agent.
