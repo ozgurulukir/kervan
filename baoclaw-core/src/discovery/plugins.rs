@@ -24,7 +24,7 @@ struct PluginManifest {
 }
 
 /// Discover plugins from standard directories.
-/// Plugins are directories in .claude/plugins/ containing a plugin.json manifest.
+/// Plugins are directories in .baoclaw/plugins/ containing a plugin.json manifest.
 pub async fn discover_plugins(cwd: &Path) -> Vec<PluginInfo> {
     let mut plugins = Vec::new();
 

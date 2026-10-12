@@ -1,4 +1,4 @@
-// Distributed Consent Gate ("Rıza Kapısı") - Plan 23D
+// Distributed Consent Gate - Plan 23D
 //
 // Invariant: Privileged or system-mutating tool executions across node boundaries
 // require operator approval. Execution suspends and presents an interactive prompt

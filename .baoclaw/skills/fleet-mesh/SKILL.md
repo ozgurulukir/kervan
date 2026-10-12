@@ -15,7 +15,7 @@ In a distributed BaoClaw fleet connecting physical machines (developer workstati
 
 1. **Every Node is Sovereign**: Each daemon maintains its own Ed25519 identity keypair in `~/.baoclaw/mesh_identity.json` (mode `0600`). Daemons are addressed by immutable cryptographic URNs (`urn:baoclaw:node:<hex_public_key>`) and human aliases.
 2. **Private Key Seclusion Invariant**: A node's private key NEVER enters LLM context windows, prompt templates, tool schemas, or telemetry streams. Cryptographic operations (signing, handshake, attestation) occur strictly inside compiled core binaries.
-3. **First-Encounter Consent Gate (Rıza Kapısı)**: Nodes exchanging public keys for the first time are quarantined in `PendingConsent` until the operator explicitly verifies the Short Authentication String (SAS PIN) and approves pairing.
+3. **First-Encounter Consent Gate**: Nodes exchanging public keys for the first time are quarantined in `PendingConsent` until the operator explicitly verifies the Short Authentication String (SAS PIN) and approves pairing.
 4. **Zero-Touch Reconnection**: Once approved, public keys are pinned into `~/.baoclaw/mesh_peers.json`. All subsequent connections re-authenticate automatically without prompting the operator.
 5. **Fail-Closed on Tamper or Block**: Any key alteration or connection from an `untrusted` / blocked peer fails closed immediately.
 
@@ -132,7 +132,7 @@ Distributed multi-agent team workflows allow agents on one machine to dispatch t
    - Inbound and outbound tool execution results are wrapped in a `ToolAttestationEnvelope` signed by the executing host's Ed25519 identity.
    - The calling node cryptographically verifies payload integrity and signature validity against the pinned peer public key before returning data to the model.
    - Tampered outputs fail closed with signature verification errors. Private keys remain secluded under `#[serde(skip_serializing)]`.
-3. **Interactive Operator Consent Gate (Rıza Kapısı - `DistributedConsentGate`)**:
+3. **Interactive Operator Consent Gate (`DistributedConsentGate`)**:
    - Elevated, destructive, or mutating tool calls across node boundaries are suspended at the Consent Gate.
    - The human operator is prompted for interactive confirmation with a 120-second timeout ceiling.
    - Available decisions:

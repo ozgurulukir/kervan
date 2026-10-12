@@ -186,6 +186,12 @@ if [ -d "$SCRIPT_DIR/baoclaw-core/tests/fixtures" ]; then
   echo "✓ DAG templates & fixtures → $INSTALL_DIR/fixtures/"
 fi
 
+# 7b. Sync Domain Skills Guide into workspace BAOCLAW.md
+if [ -x "$SCRIPT_DIR/scripts/sync-skills-catalog.sh" ]; then
+  "$SCRIPT_DIR/scripts/sync-skills-catalog.sh" "$INSTALL_DIR/workspace/BAOCLAW.md"
+  echo "✓ Domain Skills Guide synced → $INSTALL_DIR/workspace/BAOCLAW.md"
+fi
+
 # 8. Launcher functions
 make_launcher() {
   local name="$1" target_subpath="$2" help="$3"

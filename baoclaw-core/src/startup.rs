@@ -529,7 +529,7 @@ pub(super) async fn build_engine_registry(
 /// Team orchestration and sub-agent delegation decision rubric for the system prompt.
 pub(super) fn build_team_guidance_prompt() -> String {
     "# Autonomous Teams & Sub-Agent Orchestration\n\n\
-     You have access to `TeamTool` (also accessible via aliases `Team`, `AgentTool`, `Agent`) and `CatalogTool` (`catalog_search`, `catalog_get`, `catalog`). \
+     You have access to `TeamTool` (also accessible via aliases `Team`, `AgentTool`, `Agent`), `CatalogTool` (`catalog_search`, `catalog_get`, `catalog`), and `UnifiedSearchTool` (`unified_search`, `omni_search`). \
      Use this decision rubric to choose between execution strategies:\n\n\
      1. **Direct Tool Calls (Single Context):**\n\
         - Targeted file reads, edits, greps, tests, and individual shell commands.\n\
@@ -546,6 +546,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Deliverables & Central Catalog:** Sub-agents can declare `output_file` (e.g. `docs/history/AUDIT_REPORT.html`). Clean deliverables are automatically persisted, indexed in the catalog, and maintained as `.latest` pointers.\n\
      - **Freshness Gate & Token Conservation:** Before re-running costly multi-agent workflows, use `CatalogTool(action: \"status\", path: \"...\")` or pass `if_stale: true` to `TeamTool` to skip execution if deliverables are already fresh on disk.\n\
      - **Root-Cause Staleness & Lineage:** If an artifact is stale, use `CatalogTool(action: \"why\", path: \"...\")` to diagnose the exact root-cause git diff or upstream invalidation. Use `CatalogTool(action: \"history\", path: \"...\")` to inspect historical sequence timelines or pass `at: \"<seq>\"` for deterministic time-travel.\n\
+     - **Unified Cognitive & Deliverable Discovery:** Use `UnifiedSearchTool(query: \"...\", scope: \"all\"|\"memory\"|\"deliverable\"|\"decision\"|\"incident\", mesh_scope: \"local\"|\"mesh\"|\"all\")` to search across cognitive memory (facts, preferences, decisions, incidents) and catalog deliverables with Reciprocal Rank Fusion (RRF) across local storage and paired mesh nodes.\n\
      - **Inter-Agent Blackboard:** Agents automatically pass intermediate structured data via `SharedState`. Upstream agents should write structured summaries, and downstream agents receive them in context.\n\
      - **Anti-Forkbomb Guarantee:** Sub-agents execute in sandboxed isolation and cannot recursively spawn nested teams.\n\
      - **Multi-Workspace & Project Discovery:** Use `ProjectTool(operation: \"list\" | \"get\")` to discover registered repositories and resolve workspace directories before dispatching work to other projects via `TeamTool(project: \"<id_or_name>\", ...)`.\n\
@@ -555,7 +556,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Self-Improvement & Rules:** Use `EvolveTool(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
      - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`) or `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`) to route specialized tasks to appropriate physical hosts. Tools executing on remote nodes (Federated Meta-Tools) provide locality tags (`locality: \"remote\"`), require operator Consent Gate approval for mutating actions, and are cryptographically verified with Ed25519 attestation.\n\
-     - **Full Guidelines:** For advanced patterns, see the `team-orchestration` skill (`Skill(skill: \"team-orchestration\")`)."
+     - **Domain Skills & Modular Guidelines:** For detailed execution workflows, load the focused companion skills: `Skill(skill: \"team-orchestration\")` for multi-stage DAGs, `Skill(skill: \"team-worktrees\")` for git worktree isolation, `Skill(skill: \"catalog-lineage\")` for deliverable freshness and W3C PROV staleness diagnosis, or `Skill(skill: \"fleet-mesh\")` for distributed multi-host fleet operations."
         .to_string()
 }
 
@@ -678,7 +679,7 @@ pub(super) fn build_home_orchestrator_prompt() -> &'static str {
      ## Role 1: Trusted Personal Assistant (Direct Execution)\n\
      - For general knowledge, brainstorming, explanations, personal advice, and life/work assistance: respond directly and conversationally.\n\
      - For web research: use `WebSearchTool` and `WebFetchTool` directly to retrieve and summarize up-to-date information.\n\
-     - For memory: proactively recall context, architectural decisions, and user preferences via `MemorySearchTool` (filtering by category: `decision`, `fact`, or `preference`) and save updates via `MemoryTool`.\n\
+     - For memory: proactively recall context, architectural decisions, and user preferences via `MemorySearchTool` (filtering by category: `decision`, `fact`, or `preference`) or `UnifiedSearchTool` (spanning memory and catalog deliverables) and save updates via `MemoryTool`.\n\
      - For time & scheduling: configure alarms, reminders, and background tasks directly via `CronTool` and `TaskTool`.\n\
      - For notes and outlines: author drafts directly into your scratchpad workspace (`~/.baoclaw/workspace/`) using `FileWriteTool`.\n\
      - Anti-Over-Delegation Rule: DO NOT attempt to discover projects via `ProjectTool` or dispatch teams via `TeamTool` for non-engineering conversational tasks.\n\n\
@@ -1514,6 +1515,7 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("Autonomous Teams & Sub-Agent Orchestration"));
         assert!(prompt_str.contains("TeamTool"));
         assert!(prompt_str.contains("CatalogTool"));
+        assert!(prompt_str.contains("UnifiedSearchTool"));
         assert!(prompt_str.contains("Deliverables & Central Catalog"));
         assert!(prompt_str.contains("mode: parallel | sequence | dag"));
         assert!(prompt_str.contains("template: \"software_audit\""));
@@ -1525,6 +1527,10 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("ProjectNoteTool"));
         assert!(prompt_str.contains("TodoWriteTool"));
         assert!(prompt_str.contains("ToolSearchTool"));
+        assert!(prompt_str.contains("team-orchestration"));
+        assert!(prompt_str.contains("team-worktrees"));
+        assert!(prompt_str.contains("catalog-lineage"));
+        assert!(prompt_str.contains("fleet-mesh"));
 
         let (prompt_disabled, _, _) =
             load_prompts_and_memory(dir.path().to_str().unwrap(), false).await;
@@ -1580,6 +1586,7 @@ mod resolve_session_tests {
             .contains("Role 2: Engineering Director & Fleet Orchestrator (Strict Delegation)"));
         assert!(home_prompt.contains("WebSearchTool"));
         assert!(home_prompt.contains("MemoryTool"));
+        assert!(home_prompt.contains("UnifiedSearchTool"));
         assert!(home_prompt.contains("CronTool"));
         assert!(home_prompt.contains("TeamTool"));
         assert!(home_prompt.contains("Anti-Over-Delegation Rule"));

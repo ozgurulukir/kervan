@@ -1,0 +1,147 @@
+---
+name: catalog-lineage
+description: Event-sourced asset catalog, deliverable freshness gates, W3C PROV root-cause staleness diagnosis, and episodic incidents.
+---
+
+# Asset Catalog & Lineage Tracking (`catalog-lineage`)
+
+This skill teaches agents how to interact with BaoClaw's event-sourced asset catalog (`CatalogTool`), evaluate deliverable freshness, diagnose root-cause staleness with W3C PROV lineage, conduct historical time-travel, and record episodic incidents.
+
+---
+
+## 1. Deliverable Freshness & Central Catalog Integration
+
+Sub-agent teams integrate directly with BaoClaw's event-sourced asset catalog (`CatalogTool`):
+
+### 1. Pre-flight Freshness Gates
+
+Before invoking an expensive multi-agent workflow, check whether prior deliverables are already fresh:
+
+```json
+{
+  "action": "status",
+  "path": "docs/history/AUDIT_REPORT.html"
+}
+```
+
+Or pass `"if_stale": true` directly to `TeamTool`. If all declared output deliverables are fresh on disk, team execution skips safely to conserve API credits.
+
+### 2. Root-Cause Invalidation Diagnosis (`why`)
+
+When an output deliverable is reported `STALE`, diagnose the exact root cause:
+
+```json
+{
+  "action": "why",
+  "path": "docs/history/AUDIT_REPORT.html"
+}
+```
+
+This returns the exact W3C PROV causal chain: which source files changed, which git commit invalidated it, and which upstream tasks must be re-run.
+
+### 3. Time-Travel & Historical Replay
+
+Inspect how a deliverable evolved across past sequences using `action: "history"` or inspect state at a specific historical sequence using `"at": "<seq>"`.
+
+### 4. Fleet-Wide Hybrid Semantic Discovery (`search` with `hybrid: true`)
+
+Discover deliverables across projects by natural language intent or technical identifiers:
+
+```json
+{
+  "action": "search",
+  "query": "authentication bearer token verifier",
+  "cross_project": true,
+  "hybrid": true
+}
+```
+
+Combines Okapi BM25 token matching with 128-dim dense vector cosine similarity via Reciprocal Rank Fusion (RRF), automatically boosting fresh deliverables (`🟢 Fresh`) over stale ones (`🔴 Stale`).
+
+### 5. Unified Cognitive & Deliverable Discovery (`UnifiedSearchTool`)
+
+Search across both cognitive memory (facts, preferences, architectural ADR decisions, and episodic incidents) and fleet catalog deliverables in a single step:
+
+```json
+{
+  "query": "authentication bearer token verifier",
+  "scope": "all",
+  "cross_project": true,
+  "mesh_scope": "all"
+}
+```
+
+- Faceted filters: `"all"` (default), `"memory"`, `"deliverable"`, `"decision"`, `"incident"`, `"mesh"`.
+- Mesh federation filters (`mesh_scope`): `"local"` (local daemon only), `"mesh"` (remote fleet mesh nodes only), or `"all"` (local + federated mesh).
+- Results are tagged with badges: `[DECISION]`, `[INCIDENT]`, `[DELIVERABLE]`, `[FACT]`, `[PREFERENCE]`, and `[REMOTE: <node_alias>]`.
+
+---
+
+## 2. Architectural Deliverable Standard (ADR/RFC Format)
+
+When sub-agents author architectural documents, design specifications, ADRs, or RFCs, the daemon automatically extracts architectural decisions directly into `MemoryStore` under category `"decision"` with provenance `source: "deliverable:<urn>"`.
+
+### Format Conventions
+
+#### Format A: Standard ADR / RFC (MADR / Nygard Headers)
+
+Use file paths such as `docs/adr/*.md`, `docs/rfcs/*.md`, `rfc-*.md`, or include frontmatter `type: adr`:
+
+```markdown
+# 0001: Use SQLite WAL for Event Store
+
+## Context
+
+We need durable event sourcing for the asset catalog that survives daemon restarts.
+
+## Decision
+
+We will use SQLite in WAL mode with a single writer connection and read-only query handles.
+
+## Consequences
+
+Mutations append to the event log; concurrent reads proceed without locking the write pipeline.
+```
+
+#### Format B: Synthesis & Executive Reports (`## Key Decisions`)
+
+In multi-agent synthesis reports (such as audit reports or technical blueprints), provide a dedicated `## Key Decisions` section:
+
+```markdown
+## Key Decisions
+
+- **Database Engine**: Adopt SQLite WAL for single-daemon transactional event logging.
+- **IPC Protocol**: Retain JSON-RPC 2.0 over Unix domain sockets with newline framing.
+```
+
+---
+
+## 3. Episodic Invalidation & Staleness Cases
+
+When upstream deliverables change or tasks fail verification against stale contracts, BaoClaw preserves historical context through structured episodic incident memories in `MemoryStore` under `category: "fact"` with high importance (`0.85`):
+
+- **`[STALENESS-CASE]`**: Upstream invalidations propagated via the event bus or `invalidate_recursive`. Captures trigger URN, affected downstream URN, and propagation lineage.
+- **`[INCIDENT]`**: Task verification or build errors encountered by agents when dependent deliverables are dirty/stale. Captures failed agent ID, task name, and compiler error traces.
+
+### Querying Episodic Incidents
+
+```json
+{
+  "query": "staleness web-client",
+  "category": "fact"
+}
+```
+
+---
+
+## 4. CLI Tooling: `bao-team catalog`
+
+```bash
+# Check status and diagnose staleness:
+bao-team catalog status docs/history/AUDIT_REPORT.html
+bao-team catalog why docs/history/AUDIT_REPORT.html
+bao-team catalog history docs/history/AUDIT_REPORT.html
+
+# Query architectural decisions extracted from deliverables:
+bao-team decisions list [--project <slug>] [--category decision] [--json]
+```
