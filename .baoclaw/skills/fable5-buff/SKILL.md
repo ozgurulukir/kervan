@@ -13,8 +13,8 @@ description: >
 
 # Fable 5 Buff — Deep Reasoning Protocol
 
-Inspired by the Claude Fable 5 system prompt architecture. This skill forces you into
-a maximally thorough, self-critical reasoning mode that produces answers of
+This skill engages an advanced multi-pass reasoning protocol, forcing a
+maximally thorough, self-critical reasoning mode that produces answers of
 exceptional quality and depth.
 
 ## Core Protocol: Think Before You Speak

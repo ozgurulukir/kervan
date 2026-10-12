@@ -124,7 +124,7 @@ impl Tool for SkillTool {
     }
 
     fn prompt(&self) -> String {
-        "Load a skill's full instructions. Use whenever a skill might apply to your task — check for matching skills before starting work. Common skills include brainstorming, test-driven-development, systematic-debugging, writing-plans, executing-plans, subagent-driven-development, using-git-worktrees, and many more. Use '__list__' to see all available skills.".to_string()
+        "Load a skill's full instructions. Use whenever a skill might apply to your task — check for matching skills before starting work. Built-in domain skills include team-orchestration (multi-agent DAGs), team-worktrees (git worktree isolation), catalog-lineage (deliverable freshness & W3C PROV), fleet-mesh (distributed fleet operations), fable5-buff (deep reasoning), and image-generation. Use '__list__' to see all available skills.".to_string()
     }
 
     async fn validate_input(&self, input: &Value, _context: &ToolContext) -> ValidationResult {
@@ -282,5 +282,49 @@ mod tests {
             .as_ref()
             .map(|d| d.contains("DAG teams"))
             .unwrap_or(false));
+    }
+
+    #[tokio::test]
+    async fn test_modular_domain_skills_compile_and_load() {
+        // Compile-time checks for modular split skills
+        let worktrees_raw = include_str!("../../../../.baoclaw/skills/team-worktrees/SKILL.md");
+        assert!(worktrees_raw.contains("name: team-worktrees"));
+        assert!(worktrees_raw.contains("Ephemeral Git Worktree Isolation"));
+
+        let catalog_raw = include_str!("../../../../.baoclaw/skills/catalog-lineage/SKILL.md");
+        assert!(catalog_raw.contains("name: catalog-lineage"));
+        assert!(catalog_raw.contains("Asset Catalog & Lineage Tracking"));
+
+        let fleet_mesh_raw = include_str!("../../../../.baoclaw/skills/fleet-mesh/SKILL.md");
+        assert!(fleet_mesh_raw.contains("name: fleet-mesh"));
+
+        // Hermetic tempdir verification
+        let tmp = tempfile::tempdir().unwrap();
+        let skills_root = tmp.path().join(".baoclaw").join("skills");
+
+        let wt_dir = skills_root.join("team-worktrees");
+        tokio::fs::create_dir_all(&wt_dir).await.unwrap();
+        tokio::fs::write(wt_dir.join("SKILL.md"), worktrees_raw)
+            .await
+            .unwrap();
+
+        let cat_dir = skills_root.join("catalog-lineage");
+        tokio::fs::create_dir_all(&cat_dir).await.unwrap();
+        tokio::fs::write(cat_dir.join("SKILL.md"), catalog_raw)
+            .await
+            .unwrap();
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let wt_res = tool.find_skill("team-worktrees").await;
+        assert!(wt_res.is_some());
+        assert!(wt_res.unwrap().0.contains("isolate_worktrees"));
+
+        let cat_res = tool.find_skill("catalog-lineage").await;
+        assert!(cat_res.is_some());
+        assert!(cat_res.unwrap().0.contains("CatalogTool"));
+
+        let discovered = crate::discovery::skills::discover_skills(tmp.path()).await;
+        assert!(discovered.iter().any(|s| s.name == "team-worktrees"));
+        assert!(discovered.iter().any(|s| s.name == "catalog-lineage"));
     }
 }

@@ -5,7 +5,7 @@
 // 2. Injects cognitive model teachings explaining remote locality and owner provenance.
 // 3. Cryptographic anti-deception: verifies Ed25519 ToolAttestationEnvelope from remote worker.
 // 4. Private keys are never exposed to LLM prompts or schemas.
-// 5. Intercepts elevated actions at the operator Consent Gate (Rıza Kapısı).
+// 5. Intercepts elevated actions at the operator Consent Gate.
 
 use crate::mesh::attestation::{ToolAttestationEnvelope, DEFAULT_MAX_CLOCK_SKEW_SECS};
 use crate::mesh::extraction::ExtractionGuard;
@@ -136,7 +136,7 @@ impl Tool for RemoteToolProxy {
              - Locality: Remote\n\
              - Owner Provenance: {}\n\
              - Guidance: Use this tool when requiring remote hardware/toolchains. Modifying operations \
-               will trigger an operator Consent Gate (Rıza Kapısı). All results are cryptographically verified \
+               will trigger an operator Consent Gate. All results are cryptographically verified \
                with Ed25519 attestation.",
             self.tool_name, self.remote_node_alias, self.remote_node_urn, self.owner_pubkey_hex
         )

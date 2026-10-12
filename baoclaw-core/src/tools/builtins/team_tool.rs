@@ -511,6 +511,8 @@ impl Tool for TeamTool {
          Supports parallel execution (broad scans), sequential execution (chained stages), \
          and DAG dependency graphs (analysis waves followed by synthesis). \
          Specify 'project' to dispatch the team directly into another registered project repository. \
+         Pass 'isolate_worktrees: true' to allocate dedicated git worktree sandboxes per agent with automatic conflict checking. \
+         In multi-host fleet meshes, sub-agents can declare 'node_affinity' or 'required_capabilities' for remote node routing. \
          Sub-agents share a blackboard state (SharedState) for passing structured findings and \
          can declare 'output_file' for deliverable persistence. Pass 'if_stale: true' to skip execution \
          if target deliverables are already fresh. Supports 'required_deliverables: [\"urn:baoclaw:artifact:...\"]' \

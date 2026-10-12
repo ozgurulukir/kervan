@@ -12,7 +12,7 @@ pub struct SkillInfo {
 }
 
 /// Scan for skills in standard directories relative to cwd and home.
-/// Skills are markdown files in .claude/skills/ directories.
+/// Skills are markdown files in .baoclaw/skills/ directories.
 /// Directory format: skill-name/SKILL.md or skill-name.md
 pub async fn discover_skills(cwd: &Path) -> Vec<SkillInfo> {
     let mut skills = Vec::new();
