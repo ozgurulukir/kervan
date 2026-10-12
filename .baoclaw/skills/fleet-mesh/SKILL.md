@@ -30,12 +30,13 @@ The operator and agent can inspect and govern the local mesh via the `baoclaw me
 - **`baoclaw mesh id`**: Prints the local sovereign node URN, 64-character hex ID, human alias, Base64 public key, and creation timestamp.
 - **`baoclaw mesh status`**: Checks whether mesh networking is enabled, active listener port, count of active TCP sessions, quarantined pending requests, and pinned peers. Queries the live running daemon over IPC, falling back to disk if offline.
 
-### B. Consent Gate & First-Encounter Pairing
+### B. Zero-Conf LAN Discovery & First-Encounter Pairing
 
+- **`baoclaw mesh scan`**: Scans the local network for active BaoClaw fleet nodes discovered via mDNS (`_baoclaw-mesh._tcp.local.`) or signed UDP multicast fallback (`239.255.42.99:53535`). Displays node aliases, endpoints, hardware/toolchain capabilities (`cuda`, `docker`, `rust`), and pairing status (`[quarantined/unapproved]`, `[pinned]`, or `[blocked]`).
 - **`baoclaw mesh pending`**: Lists all incoming connection requests suspended at the Consent Gate awaiting operator authorization, displaying node alias, URN, remote IP, and 6-digit SAS PIN (e.g. `742-109`).
 - **`baoclaw mesh approve <pin|urn|alias> [--tier <tier>]`**: Authorizes a candidate peer. Can be approved using either the 6-digit SAS PIN or node identifier. Automatically pins the remote public key into `mesh_peers.json` and transitions the connection to active transport.
 - **`baoclaw mesh reject <pin|urn|alias>`**: Explicitly drops and rejects a candidate node.
-- **`baoclaw mesh pair <host:port>`**: Initiates an outbound Noise XX handshake with a remote node.
+- **`baoclaw mesh pair <endpoint|alias>`**: Initiates an outbound Noise XX handshake with a remote node by address (`host:port`) or discovered alias (`desktop-gpu`). Unknown peers trigger the Consent Gate; already-pinned peers authenticate and connect zero-touch.
 
 ### C. Peer Inspection & Filtering
 

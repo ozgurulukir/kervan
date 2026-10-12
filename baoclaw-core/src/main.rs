@@ -87,6 +87,8 @@ struct SharedState {
     fleet_event_bus: Arc<baoclaw_core::engine::catalog::FleetEventBus>,
     /// Distributed Fleet Mesh transport server.
     pub(crate) mesh_server: Option<Arc<baoclaw_core::mesh::MeshTransportServer>>,
+    /// Distributed Fleet Mesh LAN discovery manager (Plan 23B).
+    pub(crate) mesh_discovery: Option<Arc<baoclaw_core::mesh::MeshDiscoveryManager>>,
 }
 
 impl SharedState {
@@ -1456,8 +1458,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Write metadata file for discovery by CLI
     write_meta(&socket_path, &opts.cwd_str, &session_id);
 
-    // Distributed Fleet Mesh Transport Server (Plan 23A)
-    let mesh_server = if baoclaw_config.mesh.enabled {
+    // Distributed Fleet Mesh Transport Server & LAN Discovery (Plans 23A, 23B)
+    let (mesh_server, mesh_discovery) = if baoclaw_config.mesh.enabled {
         let home = startup::home_directory();
         let id_path = home.join(".baoclaw").join("mesh_identity.json");
         let peers_path = home.join(".baoclaw").join("mesh_peers.json");
@@ -1467,9 +1469,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ) {
             Ok(identity) => match baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path) {
                 Ok(registry) => {
+                    let reg_arc = Arc::new(tokio::sync::RwLock::new(registry.clone()));
                     let scrubber = baoclaw_core::mesh::WireScrubber::new(&[]);
-                    match baoclaw_core::mesh::MeshTransportServer::start(
-                        identity,
+                    let server_opt = match baoclaw_core::mesh::MeshTransportServer::start(
+                        identity.clone(),
                         registry,
                         &baoclaw_config.mesh,
                         scrubber,
@@ -1487,20 +1490,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             eprintln!("[mesh] Failed to bind mesh listener: {}", e);
                             None
                         }
-                    }
+                    };
+
+                    let discovery_opt = match baoclaw_core::mesh::MeshDiscoveryManager::start(
+                        identity,
+                        baoclaw_config.mesh.clone(),
+                        reg_arc,
+                        server_opt.clone(),
+                    )
+                    .await
+                    {
+                        Ok(disc) => Some(disc),
+                        Err(e) => {
+                            eprintln!("[mesh-discovery] Failed to start discovery manager: {}", e);
+                            None
+                        }
+                    };
+
+                    (server_opt, discovery_opt)
                 }
                 Err(e) => {
                     eprintln!("[mesh] Failed to initialize peer registry: {}", e);
-                    None
+                    (None, None)
                 }
             },
             Err(e) => {
                 eprintln!("[mesh] Failed to load node identity: {}", e);
-                None
+                (None, None)
             }
         }
     } else {
-        None
+        (None, None)
     };
 
     // Assemble the daemon SharedState
@@ -1529,6 +1549,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mcp_manager,
         fleet_event_bus,
         mesh_server,
+        mesh_discovery,
     )
     .await;
 
@@ -1667,6 +1688,15 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
                 println!("  Active Sessions:  {}", status.active_peer_count);
                 println!("  Pending Consent:  {}", status.pending_consent_count);
                 println!("  Pinned Peers:     {}", status.pinned_peer_count);
+                println!(
+                    "  Discovery:        {}",
+                    if status.discovery_enabled {
+                        "Enabled (mDNS/UDP)"
+                    } else {
+                        "Disabled"
+                    }
+                );
+                println!("  Discovered LAN:   {}", status.discovered_peer_count);
             } else {
                 let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
                 let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
@@ -1678,6 +1708,46 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
                 println!("  Note:         Live daemon not running; start with 'baoclaw --daemon'");
             }
         }
+
+        "scan" => match call_daemon_rpc("meshScan", serde_json::json!({})).await {
+            Ok(resp) => {
+                let items: Vec<baoclaw_core::mesh::DiscoveredPeer> = serde_json::from_value(resp)?;
+                if items.is_empty() {
+                    println!("No BaoClaw peers discovered on local network.");
+                    println!("Ensure remote daemons have mesh enabled: 'mesh.enabled = true' in config.json.");
+                } else {
+                    println!("Discovered BaoClaw Peers on LAN ({}):", items.len());
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    for p in &items {
+                        let elapsed = now.saturating_sub(p.last_seen_at);
+                        let status_str = if p.is_blocked {
+                            "BLOCKED"
+                        } else if p.is_pinned {
+                            "Pinned (Trusted)"
+                        } else {
+                            "Discovered (First Encounter / Un-pinned)"
+                        };
+                        println!("  - Alias:        {}", p.alias);
+                        println!("    Node URN:     {}", p.node_urn);
+                        println!("    Endpoints:    {:?}", p.endpoints);
+                        println!("    Capabilities: {:?}", p.capabilities);
+                        println!("    Status:       {}", status_str);
+                        println!("    Last Seen:    {}s ago", elapsed);
+                    }
+                    println!("\nPair with: baoclaw mesh pair <endpoint|alias>");
+                }
+            }
+            Err(_) => {
+                println!("BaoClaw daemon is not running.");
+                println!(
+                    "Active zero-conf discovery runs as a background service inside the daemon."
+                );
+                println!("Start daemon with mesh enabled: baoclaw --daemon");
+            }
+        },
 
         "pending" => match call_daemon_rpc("meshPending", serde_json::json!({})).await {
             Ok(resp) => {
@@ -1984,13 +2054,40 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         }
 
         "pair" => {
-            let endpoint = args.get(1).ok_or("Usage: baoclaw mesh pair <host:port>")?;
+            let target = args
+                .get(1)
+                .ok_or("Usage: baoclaw mesh pair <host:port | alias>")?;
             let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
             let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
             let reg_lock = std::sync::Arc::new(tokio::sync::RwLock::new(reg));
 
+            // If target does not contain ':' (not a host:port), check if it matches a discovered peer's alias or URN
+            let endpoint = if !target.contains(':') {
+                if let Ok(resp) = call_daemon_rpc("meshScan", serde_json::json!({})).await {
+                    let items: Vec<baoclaw_core::mesh::DiscoveredPeer> =
+                        serde_json::from_value(resp).unwrap_or_default();
+                    if let Some(p) = items.iter().find(|p| {
+                        p.alias.eq_ignore_ascii_case(target)
+                            || p.node_urn == *target
+                            || p.node_id.starts_with(target)
+                    }) {
+                        if let Some(ep) = p.endpoints.first() {
+                            ep.clone()
+                        } else {
+                            target.clone()
+                        }
+                    } else {
+                        target.clone()
+                    }
+                } else {
+                    target.clone()
+                }
+            } else {
+                target.clone()
+            };
+
             println!("Initiating Noise XX handshake to {}...", endpoint);
-            match baoclaw_core::mesh::MeshClient::connect(endpoint, &id, reg_lock.clone()).await {
+            match baoclaw_core::mesh::MeshClient::connect(&endpoint, &id, reg_lock.clone()).await {
                 Ok(baoclaw_core::mesh::HandshakeOutcome::Established(session)) => {
                     println!(
                         "Already paired with trusted peer '{}' ({})",
@@ -2036,6 +2133,7 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             println!(
                 "    status                       Show mesh transport listener status and peer stats"
             );
+            println!("    scan                         Scan local area network for BaoClaw instances via mDNS/UDP");
             println!("    pending                      List connection requests awaiting Consent Gate approval");
             println!("    approve <pin|urn|alias>      Approve pending peer into mesh (--tier admin|director|worker|observer)");
             println!(
@@ -2048,7 +2146,7 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             println!("    unblock <alias|urn|id>       Restore trust for peer (--tier admin|director|worker|observer)");
             println!("    set-tier <alias|urn|id> <t>  Change peer trust tier");
             println!("    remove <alias|urn|id>        Unpin peer from registry (next encounter requires Consent Gate)");
-            println!("    pair <host:port>             Initiate outbound Noise XX handshake with remote node");
+            println!("    pair <host:port|alias>       Initiate outbound Noise XX handshake with remote node");
             println!("    help                         Show this help menu");
         }
 
