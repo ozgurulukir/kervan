@@ -43,6 +43,9 @@ pub(super) struct CliOptions {
     pub(super) cli_resume_session_id: Option<String>,
     pub(super) cli_thinking_config: ThinkingConfig,
     pub(super) sandbox_config: Option<Arc<engine::sandbox::SandboxConfig>>,
+    pub(super) config_path: Option<PathBuf>,
+    pub(super) cli_model: Option<String>,
+    pub(super) cli_profile: Option<String>,
 }
 
 /// Parse CLI flags: --daemon, --cwd, --resume, --think, --sandbox.
@@ -183,12 +186,39 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliOptions, Box<dyn s
         }
     }
 
+    // Helper to extract flag value (--flag val or --flag=val)
+    let get_arg_val = |flag: &str| -> Option<String> {
+        for (i, a) in args.iter().enumerate() {
+            if a == flag {
+                if let Some(next) = args.get(i + 1) {
+                    if !next.starts_with("--") {
+                        return Some(next.clone());
+                    }
+                }
+                return None;
+            }
+            if let Some(rest) = a.strip_prefix(&format!("{}=", flag)) {
+                if !rest.is_empty() {
+                    return Some(rest.to_string());
+                }
+            }
+        }
+        None
+    };
+
+    let config_path = get_arg_val("--config").map(PathBuf::from);
+    let cli_model = get_arg_val("--model");
+    let cli_profile = get_arg_val("--profile");
+
     Ok(CliOptions {
         is_daemon,
         cwd_str,
         cli_resume_session_id,
         cli_thinking_config,
         sandbox_config,
+        config_path,
+        cli_model,
+        cli_profile,
     })
 }
 
@@ -254,12 +284,19 @@ pub(super) async fn bind_and_announce(
     Ok((socket_path, server))
 }
 
-/// Load BaoClaw config from ~/.baoclaw/config.json, resolve the primary model
-/// profile, and construct (plus pre-warm) the unified API client.
-pub(super) fn load_config_and_api_client() -> (BaoclawConfig, Arc<UnifiedClient>) {
-    // Load BaoClaw config from ~/.baoclaw/config.json
-    let mut baoclaw_config = config::load_config();
-    config::apply_env_override(&mut baoclaw_config);
+/// Load BaoClaw config following the 5-tier hierarchical precedence:
+/// Defaults < Global Config < Project Config < Environment Variables < CLI Flags.
+/// Resolves the primary model profile, and constructs (plus pre-warms) the unified API client.
+pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (BaoclawConfig, Arc<UnifiedClient>) {
+    let cli_overrides = config::ConfigCliOverrides {
+        model: opts.cli_model.clone(),
+        profile: opts.cli_profile.clone(),
+    };
+    let baoclaw_config = config::load_hierarchical_config(
+        opts.config_path.as_deref(),
+        std::path::Path::new(&opts.cwd_str),
+        Some(&cli_overrides),
+    );
     // The executor reads the tool-output cap through this process-wide
     // accessor (it has no config handle at the truncation sites).
     config::init_tool_output_threshold(baoclaw_config.tool_output_threshold_chars);
@@ -1715,5 +1752,39 @@ mod team_permission_tests {
                 .check_permission("Bash", Some("git push")),
             PermissionResult::Allow
         );
+    }
+
+    #[test]
+    fn test_parse_cli_options_parses_config_model_profile_flags() {
+        let args = vec![
+            "baoclaw-core".to_string(),
+            "--config".to_string(),
+            "/etc/baoclaw/custom.json".to_string(),
+            "--model".to_string(),
+            "claude-3-opus-20240229".to_string(),
+            "--profile".to_string(),
+            "production".to_string(),
+        ];
+        let opts = parse_cli_options(&args).unwrap();
+        assert_eq!(
+            opts.config_path,
+            Some(PathBuf::from("/etc/baoclaw/custom.json"))
+        );
+        assert_eq!(opts.cli_model, Some("claude-3-opus-20240229".to_string()));
+        assert_eq!(opts.cli_profile, Some("production".to_string()));
+    }
+
+    #[test]
+    fn test_parse_cli_options_equals_syntax() {
+        let args = vec![
+            "baoclaw-core".to_string(),
+            "--config=/tmp/custom.json".to_string(),
+            "--model=gpt-4o".to_string(),
+            "--profile=fast".to_string(),
+        ];
+        let opts = parse_cli_options(&args).unwrap();
+        assert_eq!(opts.config_path, Some(PathBuf::from("/tmp/custom.json")));
+        assert_eq!(opts.cli_model, Some("gpt-4o".to_string()));
+        assert_eq!(opts.cli_profile, Some("fast".to_string()));
     }
 }

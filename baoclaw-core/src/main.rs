@@ -1223,7 +1223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (socket_path, server) = startup::bind_and_announce(&opts.cwd_str, opts.is_daemon).await?;
 
     // Load config, resolve model profile, build and pre-warm the API client
-    let (baoclaw_config, api_client) = startup::load_config_and_api_client();
+    let (baoclaw_config, api_client) = startup::load_config_and_api_client(&opts);
 
     // Load skill prompt + long-term memory, combine into append_system_prompt
     let (combined_append_prompt, memory_store, user_profile) =

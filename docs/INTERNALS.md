@@ -919,6 +919,32 @@ To eliminate duplicated configuration loaders across TypeScript client surfaces,
 5. **Gateway & Tool Consolidation**:
    - `ts-ipc/cli.ts`, `ts-ipc/tui`, `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, and `gateways/web` consume the shared SDK, ensuring coherent defaults, error handling, and permission semantics.
 
+---
+
+### 12. 🌐 Hierarchical Configuration Scoping & Launch Flags
+
+To support flexible deployments, per-repository workspace configurations, and isolated automated testing, `baoclaw-core` implements a deterministic 5-tier configuration hierarchy:
+
+$$\text{Defaults} \prec \text{Global Config} \prec \text{Project Config} \prec \text{Environment Variables} \prec \text{CLI Flags}$$
+
+1. **Resolution Pipeline (`load_hierarchical_config`)**:
+   - **Tier 1 (Defaults)**: Baseline built-in settings (`BaoclawConfig::default()`).
+   - **Tier 2 (Global User Config)**: `~/.baoclaw/config.json` (or custom path via `--config <path>` or `BAOCLAW_CONFIG_PATH`).
+   - **Tier 3 (Project-Local Config)**: `<cwd>/.baoclaw/config.json` merged via `merge_project_override`. If canonical path matches Tier 2, self-merge is deduplicated.
+   - **Tier 4 (Environment Variables)**: `BAOCLAW_PROFILE`, `BAOCLAW_MODEL` (fallback `ANTHROPIC_MODEL`), `BAOCLAW_API_TYPE`, `BAOCLAW_MAX_TURNS`, `BAOCLAW_MAX_BUDGET_USD` applied via `apply_env_override`.
+   - **Tier 5 (CLI Launch Flags)**: `--model <name>` and `--profile <name>` applied with highest priority.
+
+2. **Security & Untrusted Repository Trust Model (`PROJECT_OVERRIDABLE_KEYS`)**:
+   - Because `<cwd>/.baoclaw/config.json` is repository-controlled and untrusted, a blind deep-merge is forbidden to prevent credential exfiltration or permission boundary bypass.
+   - Merging is strictly restricted to an allowlist SSOT: `model`, `primary_profile` (must reference an existing global profile name), `max_turns`, `max_budget_usd`, `teams.default_turn_limit`, `teams.max_subagents_per_team`, `teams.max_total_budget_usd`, `teams.max_cost_per_agent`, `teams.isolate_worktrees`, `teams.git_merge_strategy`.
+   - All denied keys (`api_key`, `base_url`, `openai_base_url`, `model_profiles`, `network`, `wake`, `permissions`, `teams.tool_permissions`, `teams.git_author`, MCP, gateways) are rejected with a warning naming only the key, never the value.
+
+3. **Daemon CLI Launch Flags (`startup.rs`)**:
+   - `--config <path>`: Directs the daemon to load from a custom file path rather than `~/.baoclaw/config.json`.
+   - `--model <name>`: Overrides the active model across all tiers and syncs the model inside the active profile.
+   - `--profile <name>`: Switches the active model profile at startup.
+   - Supports both space-separated syntax (`--flag value`) and equals syntax (`--flag=value`).
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

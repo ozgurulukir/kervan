@@ -31,6 +31,7 @@
 └── telegram-gateway.log             # Telegram gateway log
 
 <project>/.baoclaw/                  # Project-level
+├── config.json                      # Project-local config overrides (allowlist only: model, profile, turns, budgets)
 ├── BAOCLAW.md                       # Project instructions → system prompt
 ├── mcp.json                         # Project MCP servers
 ├── mcp.local.json                   # Local MCP overrides (gitignored)
@@ -189,8 +190,13 @@ their full schema for the rest of a query once used or surfaced by tool
 search. See also the `mcp_*` knobs in the main table above.
 Environment variables:
 
+- `BAOCLAW_MODEL` — overrides the active model name (fallback: `ANTHROPIC_MODEL`)
+- `BAOCLAW_API_TYPE` — overrides the primary API protocol (`anthropic`, `openai`, `gemini`)
+- `BAOCLAW_MAX_TURNS` — hard ceiling on turns per query
+- `BAOCLAW_MAX_BUDGET_USD` — per-query cost ceiling in USD
+- `BAOCLAW_PROFILE` — selects primary model profile by name (must exist in `model_profiles`)
 - `ANTHROPIC_API_KEY` — API key, used when the active profile has no `api_key`
-- `ANTHROPIC_MODEL` — overrides the active model name
+- `ANTHROPIC_MODEL` — overrides the active model name (fallback if `BAOCLAW_MODEL` unset)
 - `ANTHROPIC_BASE_URL` — used as the base URL when `base_url` / `openai_base_url` is not set in config
 - `ANTHROPIC_API_PATH` — overrides the Anthropic messages path
 - `OPENAI_API_KEY` / `OPENAI_BASE_URL` — credentials for `api_type: "openai"` profiles without a profile key
@@ -207,6 +213,37 @@ Environment variables:
 - `BAOCLAW_CONFIG_PATH` — explicit config file path override (takes highest precedence across core, CLI/TUI, and gateways)
 - `BAOCLAW_HOME` — directory containing `config.json` (`~/.baoclaw` override across core, CLI/TUI, and gateways)
 - `XDG_RUNTIME_DIR` — daemon socket location on Linux
+
+### 5-Tier Configuration Hierarchy
+
+BaoClaw resolves its runtime configuration via a deterministic 5-tier precedence order:
+
+$$\text{Defaults} \prec \text{Global Config} \prec \text{Project Config} \prec \text{Environment Variables} \prec \text{CLI Flags}$$
+
+1. **Tier 1 (Builtin Defaults)**: Compiled fallback values in `BaoclawConfig::default()`.
+2. **Tier 2 (Global User Config)**: `~/.baoclaw/config.json` (or custom path via `--config <path>` or `BAOCLAW_CONFIG_PATH`).
+3. **Tier 3 (Project-Local Config)**: `<cwd>/.baoclaw/config.json` (strict allowlist only).
+4. **Tier 4 (Environment Variables)**: `BAOCLAW_MODEL`, `BAOCLAW_API_TYPE`, `BAOCLAW_MAX_TURNS`, `BAOCLAW_MAX_BUDGET_USD`, `BAOCLAW_PROFILE` (and `ANTHROPIC_MODEL`).
+5. **Tier 5 (CLI Launch Flags)**: `--model <name>`, `--profile <name>` (highest priority).
+
+### `<project>/.baoclaw/config.json` — Project-Local Configuration Overrides
+
+Repositories can supply workspace-specific settings in `<cwd>/.baoclaw/config.json`. Because repo-controlled files are untrusted, BaoClaw enforces a strict Single Source of Truth (SSOT) allowlist (`PROJECT_OVERRIDABLE_KEYS`):
+
+- **Permitted Keys**:
+  - `model` (model name string)
+  - `primary_profile` (profile name string; must exist in global `model_profiles`)
+  - `max_turns` (turn ceiling integer)
+  - `max_budget_usd` (budget ceiling float)
+  - `teams.default_turn_limit` / `teams.turn_limit`
+  - `teams.max_subagents_per_team`
+  - `teams.max_total_budget_usd`
+  - `teams.max_cost_per_agent`
+  - `teams.isolate_worktrees`
+  - `teams.git_merge_strategy` / `teams.merge_strategy` (`commit` | `squash`)
+- **Denied by Construction**:
+  All security-critical, network, wake, credential, permission, and MCP settings are strictly ignored with a warning naming the key (never the value):
+  `api_key`, `base_url`, `openai_base_url`, `model_profiles`, `network`, `wake`, `permissions`, `teams.tool_permissions`, `teams.git_author`, `mcp_servers`, `telegram`, `feishu`, `whatsapp`, `web`.
 
 ### `<project>/.baoclaw/BAOCLAW.md` — Project Instructions
 
