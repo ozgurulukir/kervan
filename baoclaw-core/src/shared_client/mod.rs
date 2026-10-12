@@ -821,6 +821,7 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::UnifiedSearch {
                             query,
                             scope,
+                            mesh_scope,
                             cross_project,
                             limit,
                         } => {
@@ -830,6 +831,7 @@ pub(super) async fn handle_shared_client(
                                 id,
                                 query,
                                 scope,
+                                mesh_scope,
                                 cross_project,
                                 limit,
                             )

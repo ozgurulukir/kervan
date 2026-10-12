@@ -610,6 +610,7 @@ pub(super) async fn scm_unified_search(
     id: RequestId,
     query: String,
     scope: String,
+    mesh_scope: Option<String>,
     cross_project: bool,
     limit: usize,
 ) {
@@ -640,12 +641,21 @@ pub(super) async fn scm_unified_search(
         async fn send_progress(&self, _id: &str, _data: serde_json::Value) {}
     }
 
-    let input = serde_json::json!({
-        "query": query,
-        "scope": scope,
-        "cross_project": cross_project,
-        "limit": limit,
-    });
+    let mut input_map = serde_json::Map::new();
+    input_map.insert("query".to_string(), serde_json::Value::String(query));
+    input_map.insert("scope".to_string(), serde_json::Value::String(scope));
+    if let Some(ms) = mesh_scope {
+        input_map.insert("mesh_scope".to_string(), serde_json::Value::String(ms));
+    }
+    input_map.insert(
+        "cross_project".to_string(),
+        serde_json::Value::Bool(cross_project),
+    );
+    input_map.insert(
+        "limit".to_string(),
+        serde_json::Value::Number(serde_json::Number::from(limit)),
+    );
+    let input = serde_json::Value::Object(input_map);
 
     let res = tool.call(input, &ctx, &NoopProg).await;
     let mut conn_guard = writer.lock().await;

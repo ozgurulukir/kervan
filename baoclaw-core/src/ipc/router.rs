@@ -452,6 +452,8 @@ pub enum ClientMethod {
         #[serde(default = "default_unified_search_scope")]
         scope: String,
         #[serde(default)]
+        mesh_scope: Option<String>,
+        #[serde(default)]
         cross_project: bool,
         #[serde(default = "default_unified_search_limit")]
         limit: usize,
@@ -1493,11 +1495,13 @@ mod tests {
             ClientMethod::UnifiedSearch {
                 query,
                 scope,
+                mesh_scope,
                 cross_project,
                 limit,
             } => {
                 assert_eq!(query, "jwt verifier");
                 assert_eq!(scope, "deliverable");
+                assert_eq!(mesh_scope, None);
                 assert!(cross_project);
                 assert_eq!(limit, 10);
             }

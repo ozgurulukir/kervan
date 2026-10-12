@@ -152,3 +152,30 @@ Distributed multi-agent team workflows allow agents on one machine to dispatch t
 7. **DAG Task Affinity & Capability Matching (`RemoteNodeSelector`)**:
    - Sub-agent definitions (`SubAgent`) and DAG scheduler nodes (`DagNode`) support `node_affinity` and `required_capabilities` (e.g. `cuda`, `rustc`, `docker`).
    - `RemoteNodeSelector` automatically routes nodes to connected peers offering matching hardware/toolchains or falls back gracefully to local execution.
+
+---
+
+## 8. Content-Addressed Deliverable Transfer & Federated Omni-Search
+
+Fleet nodes transfer deliverables with cryptographic verification and perform unified search across machines:
+
+1. **Content-Addressed Storage (CAS) Streaming (`STREAM 0x06`)**:
+   - Large deliverables (binaries, test reports, diff bundles) are transferred on demand over Stream `0x06` in 256 KB chunk frames.
+   - Verified against the catalog's SHA-256 hash using the `sha2` crate.
+   - Staged in temporary `.tmp-<uuid>` files and atomically committed to `.baoclaw/cache/cas/<sha256>`.
+   - Any corruption or digest mismatch aborts the transfer and deletes the staging file immediately.
+2. **Tenant Boundary Enforcement**:
+   - Remote queries and artifact downloads are strictly gated by `MeshPeer::allows_project(&project)`.
+   - Peers assigned to specific project scopes cannot access deliverables or search results from unlisted projects.
+3. **Extraction-Guarded Federated Omni-Search (`STREAM 0x08`)**:
+   - Agents and operators search across connected peers using `/find --mesh <query>` or `UnifiedSearchTool(mesh_scope="all")`.
+   - Outbound search hits pass through `ExtractionGuard` to scrub sensitive credentials (`[REDACTED_SECRET]`).
+   - Results from multiple nodes are combined using Reciprocal Rank Fusion ($k=60$) and tagged with locality badges (`[Locality: Remote @ <alias>]`).
+4. **Interactive Mesh Commands**:
+   - `/mesh status` — View active mesh transport, bridge, and CAS metrics.
+   - `/mesh peers` — View connected and pinned peers.
+   - `/mesh scan` — Discover nearby nodes on LAN.
+   - `/mesh pending` — Inspect quarantined nodes at the Consent Gate.
+   - `/mesh approve <pin>` / `/mesh reject <pin>` — Manage pending authorizations.
+   - `/mesh block <id>` / `/mesh unblock <id>` — Sever connections and adjust access tiers.
+   - `/find --mesh <query>` — Search memory decisions and catalog deliverables across all connected nodes.

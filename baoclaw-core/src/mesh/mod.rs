@@ -7,6 +7,7 @@ pub mod abort;
 pub mod attestation;
 pub mod beacon;
 pub mod bridge;
+pub mod cas;
 pub mod dedup;
 pub mod discovery;
 pub mod extraction;
@@ -16,6 +17,7 @@ pub mod mailbox;
 pub mod noise;
 pub mod pairing;
 pub mod peers;
+pub mod search;
 pub mod sync;
 pub mod transport;
 pub mod wire_scrubber;
@@ -25,12 +27,17 @@ pub use abort::DistributedAbortHandler;
 pub use attestation::{AttestationError, ToolAttestationEnvelope};
 pub use beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel, DEFAULT_MULTICAST_ADDR};
 pub use bridge::{ActivePeerBridge, MeshEventBridge, MeshSubscriptionFilter};
+pub use cas::{
+    ArtifactChunkFrame, CasError, CasStagingReceiver, CasStore, FetchArtifactRequest,
+    CAS_CHUNK_SIZE,
+};
 pub use dedup::DedupRingBuffer;
 pub use discovery::{MeshDiscoveryManager, MESH_SERVICE_TYPE};
 pub use extraction::{ExtractionError, ExtractionGuard};
 pub use framing::{
-    MeshFrame, MeshFrameCodec, MeshFrameType, AGENT_MAILBOX_STREAM_ID, CONSENT_GATE_STREAM_ID,
-    EVENT_BUS_STREAM_ID, MAX_HOPS, META_TOOL_STREAM_ID,
+    MeshFrame, MeshFrameCodec, MeshFrameType, AGENT_MAILBOX_STREAM_ID, CAS_STREAM_ID,
+    CONSENT_GATE_STREAM_ID, EVENT_BUS_STREAM_ID, FEDERATED_SEARCH_STREAM_ID, MAX_HOPS,
+    META_TOOL_STREAM_ID,
 };
 pub use identity::NodeIdentity;
 pub use mailbox::{
@@ -44,6 +51,10 @@ pub use pairing::{
     detect_system_capabilities, DiscoveredPeer, FirstEncounterConsentRequest, PairingState,
 };
 pub use peers::{MeshPeer, PeerKeyStatus, PeerRegistry, TrustTier};
+pub use search::{
+    merge_with_rrf, FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
+    FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
+};
 pub use sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};
 pub use transport::{MeshClient, MeshServerState, MeshTransportServer, PendingConsentItem};
 pub use wire_scrubber::WireScrubber;

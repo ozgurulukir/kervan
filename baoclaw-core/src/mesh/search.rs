@@ -1,0 +1,263 @@
+// Federated Omni-Search & Extraction-Guarded Scatter-Gather (Plan 23E)
+//
+// Invariants:
+// 1. Scatters queries across connected peers over authenticated transport.
+// 2. Peer records are strictly filtered against requesting peer's allowed_projects.
+// 3. Outbound snippets and summaries pass through ExtractionGuard secret scrubbing.
+// 4. Heterogeneous search rankings are fused via Reciprocal Rank Fusion (RRF):
+//    RRF(d) = \sum \frac{1}{60 + rank(d)}.
+// 5. Locality badges and owner public key provenance are preserved in unified hit items.
+
+use super::extraction::ExtractionGuard;
+use super::identity::NodeIdentity;
+use super::peers::MeshPeer;
+use crate::tools::trait_def::ExecutionLocality;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
+
+fn default_search_top_k() -> usize {
+    10
+}
+
+/// Parameters for a cross-node federated search scatter query.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FederatedSearchRequest {
+    pub query: String,
+    #[serde(default)]
+    pub categories: Vec<String>, // ["decision", "artifact", "incident", "all"]
+    #[serde(default = "default_search_top_k")]
+    pub top_k: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_filter: Option<String>,
+}
+
+/// A search item with provenance and locality attribution.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UnifiedSearchResultItem {
+    pub urn: String,
+    pub title: String,
+    pub summary: String,
+    pub score: f64,
+    pub category: String,
+    pub project: String,
+    pub locality: ExecutionLocality,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_pubkey_fingerprint: Option<String>,
+}
+
+/// Bundled response from a single node's local search execution.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FederatedSearchResponse {
+    pub peer_node_id: String,
+    pub peer_alias: String,
+    pub results: Vec<UnifiedSearchResultItem>,
+    pub execution_ms: u64,
+}
+
+/// Reciprocal Rank Fusion (RRF) algorithm merging heterogeneous rankings.
+///
+/// Formula: RRF(d) = \sum_{m} \frac{1}{60 + rank_m(d)}
+pub fn merge_with_rrf(
+    result_sets: Vec<Vec<UnifiedSearchResultItem>>,
+    limit: usize,
+) -> Vec<UnifiedSearchResultItem> {
+    const RRF_K: f64 = 60.0;
+    let mut score_map: HashMap<String, (f64, UnifiedSearchResultItem)> = HashMap::new();
+
+    for list in result_sets {
+        for (rank_0, item) in list.into_iter().enumerate() {
+            let rank = (rank_0 + 1) as f64;
+            let rrf_boost = 1.0 / (RRF_K + rank);
+            let entry = score_map
+                .entry(item.urn.clone())
+                .or_insert_with(|| (0.0, item));
+            entry.0 += rrf_boost;
+        }
+    }
+
+    let mut merged: Vec<UnifiedSearchResultItem> = score_map
+        .into_values()
+        .map(|(score, mut item)| {
+            item.score = score;
+            item
+        })
+        .collect();
+
+    merged.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    if merged.len() > limit {
+        merged.truncate(limit);
+    }
+
+    merged
+}
+
+/// Remote transport dispatcher sending search queries to a connected peer.
+#[async_trait]
+pub trait FederatedSearchDispatcher: Send + Sync {
+    async fn dispatch_search(
+        &self,
+        target_node_urn: &str,
+        request: &FederatedSearchRequest,
+    ) -> Result<FederatedSearchResponse, io::Error>;
+}
+
+/// Scatter-gather search orchestrator scattering queries across mesh peers.
+#[derive(Clone)]
+pub struct FederatedSearchScatter {
+    identity: NodeIdentity,
+    dispatchers: Arc<RwLock<HashMap<String, Arc<dyn FederatedSearchDispatcher>>>>,
+}
+
+impl FederatedSearchScatter {
+    pub fn new(identity: NodeIdentity) -> Self {
+        Self {
+            identity,
+            dispatchers: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub fn identity(&self) -> &NodeIdentity {
+        &self.identity
+    }
+
+    pub async fn register_peer(
+        &self,
+        node_urn: &str,
+        dispatcher: Arc<dyn FederatedSearchDispatcher>,
+    ) {
+        self.dispatchers
+            .write()
+            .await
+            .insert(node_urn.to_string(), dispatcher);
+    }
+
+    pub async fn unregister_peer(&self, node_urn: &str) {
+        self.dispatchers.write().await.remove(node_urn);
+    }
+
+    pub async fn list_peers(&self) -> Vec<String> {
+        self.dispatchers.read().await.keys().cloned().collect()
+    }
+
+    /// Scatters the search query to all active peers in parallel with a timeout.
+    pub async fn scatter_and_gather(
+        &self,
+        request: &FederatedSearchRequest,
+        timeout: Duration,
+    ) -> Vec<FederatedSearchResponse> {
+        let peers = {
+            let guard = self.dispatchers.read().await;
+            guard.clone()
+        };
+
+        if peers.is_empty() {
+            return Vec::new();
+        }
+
+        let mut futures = Vec::new();
+        for (node_urn, dispatcher) in peers {
+            let req = request.clone();
+            let fut = async move {
+                match tokio::time::timeout(timeout, dispatcher.dispatch_search(&node_urn, &req))
+                    .await
+                {
+                    Ok(Ok(resp)) => Some(resp),
+                    _ => None,
+                }
+            };
+            futures.push(fut);
+        }
+
+        futures::future::join_all(futures)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+}
+
+/// Server-side search handler executing extraction-guarded searches for peers.
+#[derive(Clone)]
+pub struct FederatedSearchHandler {
+    identity: NodeIdentity,
+    guard: ExtractionGuard,
+}
+
+impl FederatedSearchHandler {
+    pub fn new(identity: NodeIdentity) -> Self {
+        Self {
+            identity,
+            guard: ExtractionGuard::new(),
+        }
+    }
+
+    /// Executes local search candidate evaluation with project tenant filtering & secret scrubbing.
+    pub fn handle_query<F>(
+        &self,
+        request: &FederatedSearchRequest,
+        peer: &MeshPeer,
+        local_search: F,
+    ) -> FederatedSearchResponse
+    where
+        F: FnOnce(&FederatedSearchRequest) -> Vec<UnifiedSearchResultItem>,
+    {
+        let start = Instant::now();
+
+        // 1. Tenant boundary check on explicit project filter
+        if let Some(ref proj) = request.project_filter {
+            if !peer.allows_project(proj) {
+                return FederatedSearchResponse {
+                    peer_node_id: self.identity.node_id.clone(),
+                    peer_alias: self.identity.alias.clone(),
+                    results: Vec::new(),
+                    execution_ms: start.elapsed().as_millis() as u64,
+                };
+            }
+        }
+
+        // 2. Execute candidate search
+        let raw_results = local_search(request);
+
+        // 3. Filter by peer's allowed projects and scrub secrets
+        let mut results = Vec::new();
+        for mut item in raw_results {
+            if !peer.allows_project(&item.project) {
+                continue;
+            }
+
+            // Scrub secret tokens from title and summary
+            item.title = self.guard.scrub_text(&item.title);
+            item.summary = self.guard.scrub_text(&item.summary);
+
+            // Assign remote locality relative to querying peer
+            item.locality = ExecutionLocality::Remote {
+                node_urn: self.identity.node_urn.clone(),
+                node_alias: self.identity.alias.clone(),
+                owner_pubkey_hex: self.identity.node_id.clone(),
+            };
+            item.owner_pubkey_fingerprint = Some(self.identity.node_id.chars().take(16).collect());
+
+            results.push(item);
+            if results.len() >= request.top_k {
+                break;
+            }
+        }
+
+        FederatedSearchResponse {
+            peer_node_id: self.identity.node_id.clone(),
+            peer_alias: self.identity.alias.clone(),
+            results,
+            execution_ms: start.elapsed().as_millis() as u64,
+        }
+    }
+}

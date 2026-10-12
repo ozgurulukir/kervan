@@ -158,6 +158,19 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "catalogSubscribe",
   "catalogUnsubscribe",
   "unifiedSearch",
+
+  // Distributed Fleet Mesh (Plan 23A - 23E)
+  "meshStatus",
+  "meshPeers",
+  "meshPending",
+  "meshScan",
+  "meshPair",
+  "meshApproveConsent",
+  "meshRejectConsent",
+  "meshBlock",
+  "meshUnblock",
+  "meshRemovePeer",
+  "meshSetTier",
 ] as const;
 
 const METHOD_SET: ReadonlySet<string> = new Set(ALL_IPC_METHODS);

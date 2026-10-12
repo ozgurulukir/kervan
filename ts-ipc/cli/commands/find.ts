@@ -21,13 +21,14 @@ export const findCommand: CliCommand = {
     const trimmed = args.trim();
     if (!trimmed) {
       console.log(
-        `\n${FG_YELLOW}Usage: /find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]${RESET}\n`,
+        `\n${FG_YELLOW}Usage: /find <query> [--scope all|memory|deliverable|decision|incident|mesh] [--mesh] [--cross-project] [--limit N]${RESET}\n`,
       );
       ctx.rl.prompt();
       return;
     }
 
     let scope = "all";
+    let meshScope: string | undefined = undefined;
     let crossProject = false;
     let limit = 5;
 
@@ -40,6 +41,10 @@ export const findCommand: CliCommand = {
         scope = parts[++i];
       } else if (p.startsWith("--scope=")) {
         scope = p.slice("--scope=".length);
+      } else if (p === "--mesh") {
+        meshScope = "mesh";
+      } else if (p.startsWith("--mesh=")) {
+        meshScope = p.slice("--mesh=".length);
       } else if (p === "--cross-project" || p === "--fleet") {
         crossProject = true;
       } else if (p === "--limit" && i + 1 < parts.length) {
@@ -65,6 +70,7 @@ export const findCommand: CliCommand = {
       const res = (await ctx.client.call("unifiedSearch", {
         query,
         scope,
+        mesh_scope: meshScope,
         cross_project: crossProject,
         limit,
       })) as {
@@ -78,6 +84,15 @@ export const findCommand: CliCommand = {
           score: number;
           snippet: string;
           freshness_badge?: string;
+          locality?:
+            | "Local"
+            | {
+                Remote: {
+                  node_urn: string;
+                  node_alias: string;
+                  owner_pubkey_hex: string;
+                };
+              };
         }>;
         summary?: string;
       };
@@ -105,8 +120,22 @@ export const findCommand: CliCommand = {
           const freshPart = hit.freshness_badge
             ? ` ${hit.freshness_badge}`
             : "";
+          let localityBadge = "";
+          if (
+            hit.locality &&
+            typeof hit.locality === "object" &&
+            "Remote" in hit.locality
+          ) {
+            const remote = (
+              hit.locality as {
+                Remote: { node_alias: string; node_urn: string };
+              }
+            ).Remote;
+            localityBadge = ` ${FG_ORANGE}[Node: ${remote.node_alias}]${RESET}`;
+          }
+
           console.log(
-            `  ${badgeColor}${BOLD}${hit.badge}${RESET} ${FG_WHITE}${BOLD}${hit.title}${RESET}${freshPart} ${DIM}(Score: ${hit.score.toFixed(2)})${RESET}`,
+            `  ${badgeColor}${BOLD}${hit.badge}${RESET} ${FG_WHITE}${BOLD}${hit.title}${RESET}${localityBadge}${freshPart} ${DIM}(Score: ${hit.score.toFixed(2)})${RESET}`,
           );
           console.log(
             `  ${DIM}Project:${RESET} ${hit.project}  ${DIM}Ref:${RESET} ${FG_GRAY}${hit.reference}${RESET}`,

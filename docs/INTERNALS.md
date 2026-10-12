@@ -1019,6 +1019,17 @@ To enable multi-host distributed fleet communications across physical machines a
    - **Inbound Sandbox & Cancellation (`MeshWorker`, `DistributedAbortHandler`)**: Inbound requests run in an isolated worker sandbox. Task cancellation signals propagate across the fleet over Stream `0x07` (`CONSENT_GATE_STREAM_ID`), terminating local child processes without lingering orphans.
    - **Team DAG Affinity & Capability Matching (`RemoteNodeSelector`)**: DAG tasks and sub-agents carrying `node_affinity` or `required_capabilities` are dynamically matched to appropriate connected peers or executed locally.
 
+9. **Content-Addressed Deliverable Transfer & Extraction-Guarded Federated Omni-Search (`cas.rs`, `search.rs`, `framing.rs`)**:
+   - **Content-Addressed Storage (CAS) Protocol (`CAS_STREAM_ID = 0x06`)**: Delivers build deliverables, diff bundles, and binary artifacts across nodes in fixed 256 KB chunk frames (`ArtifactChunkFrame`). Chunks are streamed over Stream `0x06` and verified against the asset's canonical SHA-256 digest (`sha2` crate) from its catalog `IndexEntry`.
+   - **Atomic Staging & Corruption Defense (`CasStagingReceiver`)**: Inbound streams are staged in temporary files (`.tmp-<uuid>`) within `.baoclaw/cache/cas/`. The final atomic rename to `cas/<sha256>` executes only after full stream consumption matches `expected_sha256`. Byte corruption, truncated streams, or hash mismatches trigger immediate file purge via drop cleanup and return a fail-closed error.
+   - **Strict Tenant Boundary Authorization**: `MeshPeer::allows_project(&project)` is enforced prior to reading artifact bytes or returning search records. Untrusted peers or requests targeting unlisted projects are rejected with a tenant boundary error.
+   - **Extraction-Guarded Federated Omni-Search (`FEDERATED_SEARCH_STREAM_ID = 0x08`)**:
+     - Parallel scatter-gather search queries across connected and authorized peers using `FederatedSearchScatter`.
+     - Outbound result snippets from local `CatalogStore` and `MemoryStore` pass through `ExtractionGuard` to redact credentials and tokens (`[REDACTED_SECRET]`) before leaving the host.
+     - Multi-node results are combined using Reciprocal Rank Fusion ($k=60$), prioritizing multi-peer hits and normalizing scoring variations across machines.
+     - Results carry execution locality provenance badges (`[Locality: Remote @ <alias>]`) indicating origin peer identity.
+   - **Tool & Interface Parity**: `UnifiedSearchTool` supports `scope: "mesh"` and `mesh_scope: "local" | "mesh" | "all"`. Slash commands and gateway bridges expose `/find --mesh <query>` and `/mesh` command suite (`status`, `peers`, `scan`, `pending`, `approve`, `reject`, `block`, `unblock`) across CLI, TUI, Telegram, WhatsApp, Feishu, and Web surfaces.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

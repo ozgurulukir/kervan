@@ -22,6 +22,7 @@ pub struct UnifiedSearchTool {
     memory_store: Arc<MemoryStore>,
     catalog_store: Option<Arc<CatalogStore>>,
     project_registry: Option<Arc<ProjectRegistry>>,
+    mesh_scatter: Option<Arc<crate::mesh::search::FederatedSearchScatter>>,
 }
 
 impl UnifiedSearchTool {
@@ -34,7 +35,16 @@ impl UnifiedSearchTool {
             memory_store,
             catalog_store,
             project_registry,
+            mesh_scatter: None,
         }
+    }
+
+    pub fn with_mesh_scatter(
+        mut self,
+        scatter: Arc<crate::mesh::search::FederatedSearchScatter>,
+    ) -> Self {
+        self.mesh_scatter = Some(scatter);
+        self
     }
 
     async fn resolve_local_project(&self) -> String {
@@ -146,6 +156,8 @@ impl UnifiedSearchTool {
                             snippet,
                             freshness_badge: Some(item.freshness_badge),
                             is_fresh: Some(is_fresh),
+                            locality: crate::tools::trait_def::ExecutionLocality::Local,
+                            owner_pubkey_fingerprint: None,
                             metadata: json!({
                                 "category": item.category,
                                 "path": item.path,
@@ -220,8 +232,13 @@ impl Tool for UnifiedSearchTool {
                 },
                 "scope": {
                     "type": "string",
-                    "enum": ["all", "memory", "deliverable", "decision", "incident"],
-                    "description": "Search facet filter: 'all' (default), 'memory', 'deliverable', 'decision', or 'incident'"
+                    "enum": ["all", "memory", "deliverable", "decision", "incident", "mesh"],
+                    "description": "Search facet filter: 'all' (default), 'memory', 'deliverable', 'decision', 'incident', or 'mesh' for fleet-wide federated search"
+                },
+                "mesh_scope": {
+                    "type": "string",
+                    "enum": ["local", "mesh", "all"],
+                    "description": "Federated search boundary: 'local' (machine only), 'mesh' (remote connected peers only), or 'all' (fused local and mesh peers)"
                 },
                 "cross_project": {
                     "type": "boolean",
@@ -243,7 +260,8 @@ impl Tool for UnifiedSearchTool {
     fn prompt(&self) -> String {
         "Search across both cognitive memory (facts, preferences, architectural ADR decisions, and episodic incidents) \
          and fleet catalog deliverables (code assets, API specifications, and RFCs) in a single call. \
-         Use scope ('all', 'memory', 'deliverable', 'decision', 'incident') to narrow results when desired."
+         Use scope ('all', 'memory', 'deliverable', 'decision', 'incident', 'mesh') to narrow results when desired, \
+         or mesh_scope ('local', 'mesh', 'all') to query connected fleet mesh nodes."
             .to_string()
     }
 
@@ -280,6 +298,10 @@ impl Tool for UnifiedSearchTool {
         }
 
         let scope = input.get("scope").and_then(|v| v.as_str()).unwrap_or("all");
+        let mesh_scope = input
+            .get("mesh_scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or(if scope == "mesh" { "mesh" } else { "all" });
         let cross_project = input
             .get("cross_project")
             .and_then(|v| v.as_bool())
@@ -290,11 +312,16 @@ impl Tool for UnifiedSearchTool {
             .map(|l| (l as usize).clamp(1, 20))
             .unwrap_or(DEFAULT_LIMIT);
 
-        let search_memory = matches!(scope, "all" | "memory" | "decision" | "incident");
-        let search_deliverables = matches!(scope, "all" | "deliverable");
+        let search_local = mesh_scope != "mesh";
+        let search_mesh = (mesh_scope == "mesh" || mesh_scope == "all" || scope == "mesh")
+            && self.mesh_scatter.is_some();
         let local_project = self.resolve_local_project().await;
 
-        // 1. Parallel execution: Memory Search & Deliverable Search
+        let search_memory =
+            search_local && matches!(scope, "all" | "memory" | "decision" | "incident");
+        let search_deliverables = search_local && matches!(scope, "all" | "deliverable");
+
+        // 1. Parallel execution: Memory Search, Deliverable Search, and Mesh Scatter Search
         let memory_fut = async {
             if search_memory {
                 self.search_memory_layer(query, scope, cross_project, limit, &local_project)
@@ -313,21 +340,72 @@ impl Tool for UnifiedSearchTool {
             }
         };
 
-        let ((mem_hits, local_mem_ids), del_hits) = tokio::join!(memory_fut, deliverable_fut);
+        let mesh_fut = async {
+            if search_mesh {
+                if let Some(ref scatter) = self.mesh_scatter {
+                    let req = crate::mesh::search::FederatedSearchRequest {
+                        query: query.to_string(),
+                        categories: if scope == "mesh" || scope == "all" {
+                            vec!["all".to_string()]
+                        } else {
+                            vec![scope.to_string()]
+                        },
+                        top_k: limit * 2,
+                        project_filter: if cross_project {
+                            None
+                        } else {
+                            Some(local_project.clone())
+                        },
+                    };
+                    scatter
+                        .scatter_and_gather(&req, std::time::Duration::from_secs(5))
+                        .await
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        };
 
-        // 2. Merge and rank results by score descending
-        let mut combined = Vec::with_capacity(mem_hits.len() + del_hits.len());
-        combined.extend(mem_hits);
-        combined.extend(del_hits);
+        let ((mem_hits, local_mem_ids), del_hits, mesh_responses) =
+            tokio::join!(memory_fut, deliverable_fut, mesh_fut);
 
-        combined.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        if combined.len() > limit {
-            combined.truncate(limit);
-        }
+        // 2. Combine results (applying RRF if mesh results are present)
+        let combined = if !mesh_responses.is_empty() {
+            let mut result_sets = Vec::new();
+            if search_local {
+                let mut local_combined = Vec::with_capacity(mem_hits.len() + del_hits.len());
+                local_combined.extend(mem_hits);
+                local_combined.extend(del_hits);
+                local_combined.sort_by(|a, b| {
+                    b.score
+                        .partial_cmp(&a.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let local_items: Vec<crate::mesh::search::UnifiedSearchResultItem> =
+                    local_combined.iter().map(|h| h.into()).collect();
+                result_sets.push(local_items);
+            }
+            for resp in mesh_responses {
+                result_sets.push(resp.results);
+            }
+            let merged_items = crate::mesh::search::merge_with_rrf(result_sets, limit);
+            merged_items.iter().map(|item| item.into()).collect()
+        } else {
+            let mut local_combined = Vec::with_capacity(mem_hits.len() + del_hits.len());
+            local_combined.extend(mem_hits);
+            local_combined.extend(del_hits);
+            local_combined.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if local_combined.len() > limit {
+                local_combined.truncate(limit);
+            }
+            local_combined
+        };
 
         // 3. Record recall boost for local memory entries in the final result set
         let final_local_recalled: Vec<String> = combined
@@ -356,6 +434,7 @@ impl Tool for UnifiedSearchTool {
             data: json!({
                 "query": query,
                 "scope": scope,
+                "mesh_scope": mesh_scope,
                 "count": combined.len(),
                 "results": combined,
                 "summary": summary,
