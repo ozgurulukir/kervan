@@ -4,6 +4,7 @@
   box-sizing: border-box;
 }
 :root {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #1a1a2e;
   --bg-secondary: #16213e;
@@ -36,6 +37,7 @@
 
 /* ── Catppuccin — soft pastel, low contrast (github.com/catppuccin) ── */
 [data-theme="catppuccin-latte"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
   color-scheme: light;
   --bg: #eff1f5;
   --bg-secondary: #e6e9ef;
@@ -60,6 +62,7 @@
   --mermaid-bg: var(--bg-secondary);
 }
 [data-theme="catppuccin-frappe"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #303446;
   --bg-secondary: #292c3c;
@@ -84,6 +87,7 @@
   --mermaid-bg: #ffffff;
 }
 [data-theme="catppuccin-macchiato"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #24273a;
   --bg-secondary: #1e2030;
@@ -108,6 +112,7 @@
   --mermaid-bg: #ffffff;
 }
 [data-theme="catppuccin-mocha"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #1e1e2e;
   --bg-secondary: #181825;
@@ -134,6 +139,7 @@
 
 /* ── Tokyo Night — tokyonight.nvim (github.com/folke/tokyonight.nvim) ── */
 [data-theme="tokyo-night"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #1a1b26;
   --bg-secondary: #16161e;
@@ -158,6 +164,7 @@
   --mermaid-bg: #ffffff;
 }
 [data-theme="tokyo-night-storm"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #24283b;
   --bg-secondary: #1f2335;
@@ -182,6 +189,7 @@
   --mermaid-bg: var(--bg-secondary);
 }
 [data-theme="tokyo-night-day"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
   color-scheme: light;
   --bg: #e1e2e7;
   --bg-secondary: #d5d6db;
@@ -208,6 +216,7 @@
 
 /* ── Dracula (github.com/dracula/dracula-theme) ── */
 [data-theme="dracula"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #282a36;
   --bg-secondary: #21222c;
@@ -234,6 +243,7 @@
 
 /* ── Nord (nordtheme.com) ── */
 [data-theme="nord"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #2e3440;
   --bg-secondary: #292e39;
@@ -260,6 +270,7 @@
 
 /* ── Gruvbox (github.com/morhetz/gruvbox-contrib) ── */
 [data-theme="gruvbox-dark"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
   color-scheme: dark;
   --bg: #282828;
   --bg-secondary: #1d2021;
@@ -284,6 +295,7 @@
   --mermaid-bg: var(--bg-secondary);
 }
 [data-theme="gruvbox-light"] {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
   color-scheme: light;
   --bg: #fbf1c7;
   --bg-secondary: #f2e5bc;
@@ -311,6 +323,7 @@
 /* ── System light — clean minimal counterpart for "auto" on light OS ── */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
+  --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
     color-scheme: light;
     --bg: #f5f5f7;
     --bg-secondary: #ffffff;
@@ -1907,3 +1920,73 @@ input#graph-scrub-slider {
   background: linear-gradient(90deg, var(--bg-secondary) 25%, var(--hover-overlay) 50%, var(--bg-secondary) 75%);
   background-size: 200% 100%; animation: sui-shimmer 1.4s infinite; }
 @keyframes sui-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+/* ═══════════════════════════════════════════════════════════════
+   Stream UX (web-ui-polish-shortlist-2026-10-12.md items 1-3)
+   All colors via existing design tokens — no hardcoded theme colors.
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── Item 1: jump-to-latest pill ── */
+.jump-latest {
+  position: absolute;
+  bottom: 16px;
+  left: 50%; /* P2-5: sane first paint if positionJumpPill can't measure yet */
+  transform: translateX(-50%);
+  z-index: 30;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  box-shadow: var(--shadow-lift);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.jump-latest:hover {
+  background: var(--bg-msg-user);
+  color: var(--text-bright);
+  border-color: var(--accent);
+}
+
+/* Streaming segment spacing across settle boundaries */
+.msg-content .msg-body .stream-segment > :last-child {
+  margin-bottom: 8px;
+}
+
+/* ── Item 3: streaming caret (CSS-only, on the live tail) ── */
+/* P2-7: `> :last-child::after` lands INSIDE an open-fence <pre> when the
+   tail ends mid-code-block (marked emits <pre> as the last child, and the
+   ::after box starts on its own line inside the pre). So: prose tails keep
+   the inline typewriter caret on their last block; a tail ending in an
+   open <pre> gets the caret at container level, BELOW the code block.
+   (:has() support matches the color-mix() already used above.) */
+.msg-content .msg-body .stream-tail.is-streaming:not(:has(> pre:last-child)) > :last-child::after,
+.msg-content .msg-body .stream-tail.is-streaming:has(> pre:last-child)::after {
+  content: "\2588";
+  margin-left: 2px;
+  color: var(--accent);
+  animation: streamCaretBlink 1.1s steps(1, end) infinite;
+}
+@keyframes streamCaretBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+/* ── Item 3: thinking pulse ── */
+.thinking-block.is-thinking > summary {
+  animation: thinkingPulse 1.6s ease-in-out infinite;
+}
+@keyframes thinkingPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+/* ── Reduced motion: static caret, no pulse, no pill transition ── */
+@media (prefers-reduced-motion: reduce) {
+  .msg-content .msg-body .stream-tail.is-streaming:not(:has(> pre:last-child)) > :last-child::after,
+  .msg-content .msg-body .stream-tail.is-streaming:has(> pre:last-child)::after { animation: none; }
+  .thinking-block.is-thinking > summary { animation: none; }
+  .jump-latest { transition: none; }
+}

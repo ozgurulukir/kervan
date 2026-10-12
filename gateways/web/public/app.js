@@ -69,10 +69,94 @@ async function renderMermaidBlocks(container) {
   }
 }
 
-function scrollToBottom() {
-  const el = getActiveMsgEl();
-  el.scrollTop = el.scrollHeight;
+// ── Stick-to-bottom scrolling + jump-to-latest pill (shortlist item 1) ──
+// Docs: docs/history/web-ui-polish-shortlist-2026-10-12.md
+const SU = window.StreamUX || null;
+const STREAM_STICK_THRESHOLD_PX = SU ? SU.STREAM_STICK_THRESHOLD_PX : 96;
+
+function isNearBottomEl(el) {
+  if (!el) return true;
+  if (SU) return SU.isNearBottom(el, STREAM_STICK_THRESHOLD_PX);
+  return (
+    el.scrollHeight - el.scrollTop - el.clientHeight <=
+    STREAM_STICK_THRESHOLD_PX
+  );
 }
+
+// Proximity is computed BEFORE a mutation (append) and the actual
+// scroll happens AFTER it — see endStick(). Calling scrollToBottom()
+// after an append would always measure the post-append gap and never
+// stick, so mutating helpers capture the intent at entry instead.
+function beginStick() {
+  return isNearBottomEl(getActiveMsgEl());
+}
+function endStick(stick) {
+  const el = getActiveMsgEl();
+  if (stick) {
+    hideJumpPill();
+    el.scrollTop = el.scrollHeight;
+  } else {
+    showJumpPill();
+  }
+}
+
+// Unconditional jump (user action / history load / pill click).
+function scrollToBottom() {
+  hideJumpPill();
+  getActiveMsgEl().scrollTop = getActiveMsgEl().scrollHeight;
+}
+
+// ── Jump-to-latest pill ──
+const jumpPillEl = $("jump-latest");
+function positionJumpPill() {
+  if (!jumpPillEl) return;
+  const el = getActiveMsgEl();
+  const parent = jumpPillEl.offsetParent;
+  if (!parent) return;
+  const r = el.getBoundingClientRect();
+  const pr = parent.getBoundingClientRect();
+  jumpPillEl.style.left = r.left - pr.left + r.width / 2 + "px";
+}
+function showJumpPill() {
+  if (!jumpPillEl) return;
+  // P2-5: un-hide BEFORE positioning. offsetParent is null while the
+  // .hidden class (display:none !important) is set, so positioning
+  // first would silently bail and the pill's first appearance would
+  // use the CSS left:50% fallback at the wrong spot.
+  jumpPillEl.classList.remove("hidden");
+  positionJumpPill();
+}
+function hideJumpPill() {
+  if (jumpPillEl) jumpPillEl.classList.add("hidden");
+}
+function updateJumpPill() {
+  if (!jumpPillEl) return;
+  const el = getActiveMsgEl();
+  if (!el || isNearBottomEl(el)) {
+    hideJumpPill();
+  } else {
+    showJumpPill();
+  }
+}
+function jumpToLatest() {
+  const el = getActiveMsgEl();
+  hideJumpPill();
+  if (el.scrollTo) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  else el.scrollTop = el.scrollHeight;
+}
+
+// Scroll events → pill visibility, throttled to one update per frame.
+let pillScrollRaf = false;
+function onMsgScroll() {
+  if (pillScrollRaf) return;
+  pillScrollRaf = true;
+  requestAnimationFrame(() => {
+    pillScrollRaf = false;
+    updateJumpPill();
+  });
+}
+if (jumpPillEl) jumpPillEl.addEventListener("click", jumpToLatest);
+messagesEl.addEventListener("scroll", onMsgScroll);
 function setStatus(t, c) {
   statusTextEl.textContent = t;
   statusTextEl.className = c || "";
@@ -100,6 +184,7 @@ let activeTab = null; // cwd of active tab
 function createTab(cwd, label) {
   const msgEl = document.createElement("div");
   msgEl.className = "tab-messages";
+  msgEl.addEventListener("scroll", onMsgScroll);
   msgEl.style.display = "none";
   messagesEl.parentNode.insertBefore(msgEl, messagesEl);
   const state = {
@@ -178,6 +263,7 @@ function activateTab(cwd) {
   });
   // Restore busy state for this tab
   setBusy(tab.state.queryStartTime > 0);
+  updateJumpPill();
   // ── Persist open tabs to localStorage ──
   function saveTabState() {
     const openTabs = [...tabs.entries()].map(([cwd, t]) => ({
@@ -309,11 +395,8 @@ function ensureTextSegment() {
   return s._currentTextEl;
 }
 
-function renderAssistantText() {
-  const body = ensureTextSegment(),
-    s = getActiveState();
-  body.innerHTML = marked.parse(s.currentText);
-  body.querySelectorAll("pre").forEach((pre) => {
+function attachCodeCopyButtons(scope) {
+  scope.querySelectorAll("pre").forEach((pre) => {
     if (pre.querySelector(".copy-btn")) return;
     pre.style.position = "relative";
     const c = pre.querySelector("code"),
@@ -334,19 +417,158 @@ function renderAssistantText() {
     };
     pre.appendChild(btn);
   });
-  body.querySelectorAll("img").forEach((img) => {
+}
+
+function attachMediaHandlers(scope) {
+  scope.querySelectorAll("img").forEach((img) => {
     img.classList.add("tool-image");
     img.onclick = () => showImageModal(img.src);
   });
+}
+
+// Full render: re-parses the whole segment and runs the heavy
+// post-processing (mermaid, SmartUI). Used at turn boundaries —
+// NOT per stream chunk (see renderAssistantStreaming).
+function renderAssistantText() {
+  const body = ensureTextSegment(),
+    s = getActiveState();
+  const stick = beginStick(); // pre-mutation proximity
+  s._streamCache = null; // drop any incremental streaming state
+  body.innerHTML = marked.parse(s.currentText);
+  attachCodeCopyButtons(body);
+  attachMediaHandlers(body);
   // 渲染 Mermaid 图表
   renderMermaidBlocks(body);
   // SmartUI: ```smartui fence'lerini zengin bileşenlere çevir
   if (window.SmartUI) window.SmartUI.render(body);
-  scrollToBottom();
+  endStick(stick);
+}
+
+// ── rAF-coalesced streaming renderer (shortlist item 2) ──
+// Per assistant_chunk we only mark dirty; at most ONE render runs per
+// animation frame. Heavy work is tail-only: text already past the
+// fence-aware settle boundary lives in immutable ".stream-segment"
+// divs (parsed once, copy buttons attached once, never re-highlighted);
+// only the still-growing tail (".stream-tail") is re-parsed per frame.
+// Mermaid + SmartUI stay out of the hot path and run in the full
+// render at segment/turn boundaries.
+const streamScheduler = SU
+  ? SU.createRenderScheduler((cb) => requestAnimationFrame(cb))
+  : null;
+
+function requestStreamRender() {
+  if (streamScheduler) {
+    streamScheduler.request(renderAssistantStreaming);
+    return;
+  }
+  renderAssistantStreaming(); // fallback: synchronous (StreamUX missing)
+}
+
+function cancelStreamRender() {
+  if (streamScheduler) streamScheduler.cancel();
+}
+
+// Synchronously run any pending frame render, then do a FULL render
+// of the segment (mermaid + SmartUI included) — exactly once. Called
+// at tool_use / result / error so the final DOM never misses a tail.
+function flushStreamSegment() {
+  const s = getActiveState();
+  cancelStreamRender();
+  // P1-4: key on TEXT, not on _streamCache — the cache only exists after
+  // the first rendered frame, and a fast turn or a background tab (rAF
+  // paused) can reach result/error before any frame fired. With text
+  // pending we must full-render; with no text there is nothing to show.
+  if (s.currentText) renderAssistantText();
+  endThinkingPulse(s);
+}
+
+// Remove live-stream affordances (caret, thinking pulse) from a
+// finished/aborted assistant message.
+function endStreamAffordance(s) {
+  cancelStreamRender();
+  endThinkingPulse(s);
+  const root = s.currentAssistantEl;
+  if (!root) return;
+  root
+    .querySelectorAll(".stream-tail.is-streaming")
+    .forEach((el) => el.classList.remove("is-streaming"));
+}
+
+function endThinkingPulse(s) {
+  if (s?._thinkingEl) s._thinkingEl.classList.remove("is-thinking");
+}
+
+// Per-frame streaming render of the active tab's current segment.
+function renderAssistantStreaming() {
+  const s = getActiveState();
+  // P0-1: gate ONLY on isStreaming. `_currentTextEl` is never created in
+  // the live path (sendMessage() nulls it; assistant_chunk only appends
+  // text), so gating on it here meant the first frame could never run
+  // ensureTextSegment() → nothing ever rendered. The first frame creates
+  // the segment itself.
+  if (!s.isStreaming) return; // aborted / turn ended
+  const body = ensureTextSegment();
+  const text = s.currentText;
+  let cache = s._streamCache;
+  if (!cache || cache.body !== body) {
+    cache = s._streamCache = {
+      body,
+      settledIdx: 0,
+      tailDiv: null,
+      tailText: null,
+    };
+  }
+  const msgEl = getActiveMsgEl();
+  const stick = beginStick(); // pre-mutation proximity
+
+  // 1) Settle: move newly final text into its own immutable div.
+  const settleIdx = SU ? SU.findSettleIndex(text) : 0;
+  if (settleIdx > cache.settledIdx) {
+    const seg = document.createElement("div");
+    seg.className = "stream-segment";
+    seg.innerHTML = marked.parse(text.slice(cache.settledIdx, settleIdx));
+    attachCodeCopyButtons(seg);
+    attachMediaHandlers(seg);
+    // P0-2: the settled slice INCLUDES what the old tail div displayed;
+    // leaving it attached would duplicate that text forever. Take its
+    // place first (insertBefore with a detached ref would throw), then
+    // remove the orphan.
+    const orphanTail = cache.tailDiv;
+    body.insertBefore(seg, orphanTail);
+    orphanTail?.remove();
+    cache.settledIdx = settleIdx;
+    cache.tailDiv = null;
+    cache.tailText = null;
+  }
+
+  // 2) Tail: re-parse only the still-growing region (last paragraph
+  //    and/or the still-open code fence).
+  const tail = text.slice(cache.settledIdx);
+  if (cache.tailText !== tail) {
+    if (!cache.tailDiv) {
+      cache.tailDiv = document.createElement("div");
+      cache.tailDiv.className = "stream-tail";
+      body.appendChild(cache.tailDiv);
+    }
+    cache.tailDiv.innerHTML = marked.parse(tail);
+    cache.tailText = tail;
+  }
+
+  // 3) Live affordance: blinking caret at the end of the tail.
+  if (cache.tailDiv) cache.tailDiv.classList.add("is-streaming");
+
+  // 4) Stick-to-bottom (post-mutation).
+  if (stick) {
+    hideJumpPill();
+    msgEl.scrollTop = msgEl.scrollHeight;
+  } else {
+    showJumpPill();
+  }
 }
 
 function addToolCall(toolName, input, toolUseId) {
   const s2 = getActiveState();
+  const stick = beginStick();
   // Flush current text segment before inserting tool
   if (s2._currentTextEl) {
     s2._currentTextEl = null;
@@ -384,12 +606,13 @@ function addToolCall(toolName, input, toolUseId) {
     input: inp,
     el: d,
   });
-  scrollToBottom();
+  endStick(stick);
 }
 
 function addToolResult(toolUseId, output, isError) {
   const st = getActiveState(),
     tool = st.pendingTools.get(toolUseId);
+  const stick = beginStick();
   st.pendingTools.delete(toolUseId);
   const el = tool?.el?.querySelector(".tool-body");
   if (!el) return;
@@ -420,7 +643,7 @@ function addToolResult(toolUseId, output, isError) {
             "</span></div>",
         )
         .join("");
-      scrollToBottom();
+      endStick(stick);
       return;
     }
   }
@@ -450,7 +673,7 @@ function addToolResult(toolUseId, output, isError) {
       cap.textContent = output.prompt;
       el.appendChild(cap);
     }
-    scrollToBottom();
+    endStick(stick);
     return;
   }
   // Case 2: Content array (MCP format): {content:[{type:"image", data:"...", mimeType:"..."}]}
@@ -475,7 +698,7 @@ function addToolResult(toolUseId, output, isError) {
         ie.onclick = () => showImageModal(ie.src);
         el.appendChild(ie);
       }
-      scrollToBottom();
+      endStick(stick);
       return;
     }
   }
@@ -494,7 +717,7 @@ function addToolResult(toolUseId, output, isError) {
     ie.className = "tool-image";
     ie.onclick = () => showImageModal(ie.src);
     el.appendChild(ie);
-    scrollToBottom();
+    endStick(stick);
     return;
   }
   // Generic text
@@ -527,10 +750,11 @@ function addToolResult(toolUseId, output, isError) {
   }
   el.className = "tool-body " + cls;
   el.textContent = pfx + text;
-  scrollToBottom();
+  endStick(stick);
 }
 
 function addStatsBar(result) {
+  const stick = beginStick();
   const s = getActiveState();
   if (!s.currentAssistantEl) return;
   const bar = document.createElement("div");
@@ -563,11 +787,12 @@ function addStatsBar(result) {
       ((Date.now() - s.queryStartTime) / 1000).toFixed(1) +
       "s</span>";
   s.currentAssistantEl.appendChild(bar);
-  scrollToBottom();
+  endStick(stick);
 }
 
 function addPermissionRequest(toolName, input, toolUseId, targetPath) {
   const s3 = getActiveState();
+  const stick = beginStick();
   if (s3._currentTextEl) s3._currentTextEl = null;
   const body = ensureAssistantMessage(),
     div = document.createElement("div");
@@ -609,10 +834,11 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
     };
   });
   body.appendChild(div);
-  scrollToBottom();
+  endStick(stick);
 }
 
 function addSystemMessage(html) {
+  const stick = beginStick();
   const el = document.createElement("div");
   el.className = "msg assistant";
   el.innerHTML =
@@ -620,7 +846,7 @@ function addSystemMessage(html) {
     html +
     "</div>";
   getActiveMsgEl().appendChild(el);
-  scrollToBottom();
+  endStick(stick);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1215,6 +1441,7 @@ function sendMessage() {
   s.isStreaming = false;
   s.toolCount = 0;
   s.currentAssistantEl = null;
+  s._streamCache = null;
   s.queryStartTime = Date.now();
   setBusy(true);
   const msg = { action: "submit", prompt: t || "" };
@@ -1239,6 +1466,8 @@ function doAbort() {
   if (w?.readyState === 1) w.send(JSON.stringify({ action: "abort" }));
   addSystemMessage("\u26A0 Aborted");
   const s = getActiveState();
+  endStreamAffordance(s);
+  s._streamCache = null;
   s.currentText = "";
   s.thinkingText = "";
   s._thinkingEl = null;
@@ -1362,18 +1591,23 @@ function handleTabMessage(tab, msg) {
                 "\u{1F4AD} Thought (" +
                 Math.round(s.thinkingText.length / 4) +
                 "tok)";
+            endThinkingPulse(s);
             s._thinkingEl = null;
           }
           s.currentText += e.content || "";
           s.isStreaming = true;
           s.lastStreamType = "chunk";
-          if (isActive()) renderAssistantText();
+          if (isActive()) requestStreamRender();
           break;
         }
         case "thinking_chunk": {
           s.thinkingText += e.content || "";
           s.isStreaming = true;
           if (isActive()) {
+            // P2-6: beginStick MUST run inside isActive() — it measures
+            // getActiveMsgEl() of the ACTIVE tab; outside the guard it
+            // would gate this tab's mutation on another tab's container.
+            const stickTh = beginStick();
             const container = ensureAssistantMessage();
             if (!s._thinkingEl) {
               s._thinkingEl = document.createElement("details");
@@ -1382,6 +1616,7 @@ function handleTabMessage(tab, msg) {
               s._thinkingEl.innerHTML =
                 '<summary>\u{1F4AD} Thinking...</summary><div class="thinking-body"></div>';
               container.appendChild(s._thinkingEl);
+              s._thinkingEl.classList.add("is-thinking");
             }
             const body = s._thinkingEl.querySelector(".thinking-body");
             if (body) body.textContent = s.thinkingText;
@@ -1392,11 +1627,12 @@ function handleTabMessage(tab, msg) {
                 "\u{1F4AD} Thinking... (" +
                 Math.round(s.thinkingText.length / 4) +
                 "tok)";
-            scrollToBottom();
+            endStick(stickTh);
           }
           break;
         }
         case "tool_use":
+          if (isActive()) flushStreamSegment();
           s.toolCount++;
           s.currentText = "";
           // Detect new loop: if last event was tool_result (or first tool), it's a new loop
@@ -1444,6 +1680,8 @@ function handleTabMessage(tab, msg) {
         case "result":
           if (e.total_cost_usd !== undefined) s.totalCost = e.total_cost_usd;
           if (isActive()) {
+            // Guarantee: pending frame flushed, full final render exactly once.
+            flushStreamSegment();
             addStatsBar(e);
             updateSessionInfo(tab, cwd);
             if (tab.ws?.readyState === 1)
@@ -1465,6 +1703,7 @@ function handleTabMessage(tab, msg) {
           if (isActive()) setBusy(false);
           break;
         case "error":
+          if (isActive()) flushStreamSegment();
           if (isActive()) {
             ensureAssistantMessage().innerHTML +=
               '<div style="color:var(--red)">\u2717 [' +
