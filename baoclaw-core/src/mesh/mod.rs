@@ -4,17 +4,25 @@
 // first-encounter Consent Gate pinning, call attestation, and wire secret scrubbing.
 
 pub mod attestation;
+pub mod beacon;
+pub mod discovery;
 pub mod framing;
 pub mod identity;
 pub mod noise;
+pub mod pairing;
 pub mod peers;
 pub mod transport;
 pub mod wire_scrubber;
 
 pub use attestation::{AttestationError, ToolAttestationEnvelope};
+pub use beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel, DEFAULT_MULTICAST_ADDR};
+pub use discovery::{MeshDiscoveryManager, MESH_SERVICE_TYPE};
 pub use framing::{MeshFrame, MeshFrameCodec, MeshFrameType};
 pub use identity::NodeIdentity;
 pub use noise::{compute_sas_code, HandshakeHello, HandshakeOutcome, NoiseError, NoiseSession};
+pub use pairing::{
+    detect_system_capabilities, DiscoveredPeer, FirstEncounterConsentRequest, PairingState,
+};
 pub use peers::{MeshPeer, PeerKeyStatus, PeerRegistry, TrustTier};
 pub use transport::{MeshClient, MeshServerState, MeshTransportServer, PendingConsentItem};
 pub use wire_scrubber::WireScrubber;
@@ -33,4 +41,8 @@ pub struct MeshStatus {
     pub active_peer_count: usize,
     pub pending_consent_count: usize,
     pub pinned_peer_count: usize,
+    #[serde(default)]
+    pub discovery_enabled: bool,
+    #[serde(default)]
+    pub discovered_peer_count: usize,
 }

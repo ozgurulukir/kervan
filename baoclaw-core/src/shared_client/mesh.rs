@@ -52,6 +52,12 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         (0, 0)
     };
 
+    let (discovery_enabled, discovered_peer_count) = if let Some(ref disc) = shared.mesh_discovery {
+        (cfg.discovery_enabled, disc.list_discovered().await.len())
+    } else {
+        (cfg.discovery_enabled, 0)
+    };
+
     let status = MeshStatus {
         enabled: cfg.enabled,
         node_id,
@@ -62,6 +68,8 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         active_peer_count,
         pending_consent_count,
         pinned_peer_count,
+        discovery_enabled,
+        discovered_peer_count,
     };
 
     let mut guard = writer.lock().await;
@@ -122,6 +130,17 @@ pub(super) async fn scm_mesh_pending(shared: &SharedState, writer: WriterRef<'_>
 
     let mut guard = writer.lock().await;
     let _ = guard.send_response(id, json!(pending)).await;
+}
+
+pub(super) async fn scm_mesh_scan(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+    let discovered = if let Some(ref disc) = shared.mesh_discovery {
+        disc.list_discovered().await
+    } else {
+        Vec::new()
+    };
+
+    let mut guard = writer.lock().await;
+    let _ = guard.send_response(id, json!(discovered)).await;
 }
 
 pub(super) async fn scm_mesh_pair(

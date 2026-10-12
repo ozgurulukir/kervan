@@ -989,6 +989,14 @@ To enable multi-host distributed fleet communications across physical machines a
    - Peers can be unblocked (`baoclaw mesh unblock <id> [--tier <tier>]`), removed (`baoclaw mesh remove <id>`), or have their authorization boundary altered (`baoclaw mesh set-tier <id> <tier>`).
    - **CLI & IPC Interoperability**: All `baoclaw mesh` CLI commands connect to the active daemon via IPC to modify live in-memory state and sessions, while automatically falling back to direct atomic file manipulation (`mesh_peers.json`) when the daemon is offline.
 
+6. **Zero-Configuration LAN Peer Discovery & Pairing Protocol (`beacon.rs`, `pairing.rs`, `discovery.rs`)**:
+   - **DNS-SD Service Registration & Continuous Browsing (`mdns-sd`)**: Pure-Rust multicast DNS daemon registers `_baoclaw-mesh._tcp.local.` services with automatic interface IP binding (`enable_addr_auto()`). TXT records broadcast `node_id`, `node_urn`, `alias`, `port`, `caps` (hardware/toolchain capabilities), `ts`, and an Ed25519 signature `sig`.
+   - **Signed UDP Multicast Fallback (`239.255.42.99:53535`)**: When mDNS is filtered on subnets or container bridges, nodes broadcast signed `DiscoveryBeaconPayload` datagrams using `socket2` with `SO_REUSEADDR`/`SO_REUSEPORT` bindings.
+   - **Replay Protection & Anti-Spoofing**: Beacons enforce a strict rolling timestamp freshness window (±60 seconds). Spoofed beacons or timestamps with clock drift exceeding 60 seconds are rejected immediately.
+   - **Zero-Touch Auto-Reconnection**: When an already-pinned, trusted peer is discovered on the local network, the daemon automatically updates its known endpoints and initiates an authenticated Noise XX session in the background without operator intervention.
+   - **First-Encounter Consent Gate Integration**: Unknown LAN nodes are quarantined in `PairingState`. Operators inspect LAN nodes via `baoclaw mesh scan` (or `meshScan` IPC) and pair them with `baoclaw mesh pair <endpoint|alias>`, requiring SAS PIN verification before keys are pinned to `mesh_peers.json`.
+   - **Discovery Control Modes**: Configured via `mesh.discovery_mode` (`active`, `passive`, or `disabled`), `mesh.discovery_enabled`, and `mesh.multicast_enabled` in `config.json`.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

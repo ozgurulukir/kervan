@@ -825,6 +825,26 @@ pub struct MeshConfig {
         alias = "connectionTimeoutSecs"
     )]
     pub connection_timeout_secs: u64,
+    /// Discovery operational mode: "active" (register & browse), "passive" (browse only), "disabled".
+    #[serde(default = "default_discovery_mode", alias = "discoveryMode")]
+    pub discovery_mode: String,
+    /// Hardware and toolchain capabilities broadcast in discovery beacons (e.g. ["linux-x86_64", "cuda-12"]).
+    #[serde(default, alias = "capabilities")]
+    pub capabilities: Vec<String>,
+    /// Whether UDP multicast beacon fallback is enabled (default: true).
+    #[serde(default = "default_true", alias = "multicastEnabled")]
+    pub multicast_enabled: bool,
+    /// IPv4 multicast address and port for beacon fallback (default: "239.255.42.99:53535").
+    #[serde(default = "default_multicast_addr", alias = "multicastAddr")]
+    pub multicast_addr: String,
+}
+
+fn default_discovery_mode() -> String {
+    "active".to_string()
+}
+
+fn default_multicast_addr() -> String {
+    "239.255.42.99:53535".to_string()
 }
 
 impl Default for MeshConfig {
@@ -838,6 +858,10 @@ impl Default for MeshConfig {
             max_peers: default_mesh_max_peers(),
             heartbeat_interval_secs: default_mesh_heartbeat_interval_secs(),
             connection_timeout_secs: default_mesh_connection_timeout_secs(),
+            discovery_mode: default_discovery_mode(),
+            capabilities: Vec::new(),
+            multicast_enabled: default_true(),
+            multicast_addr: default_multicast_addr(),
         }
     }
 }
