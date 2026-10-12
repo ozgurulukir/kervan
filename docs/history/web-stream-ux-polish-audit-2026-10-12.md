@@ -1,7 +1,7 @@
 # Stream-UX Audit Resolution — 2026-10-12
 
 **Verdict: RESOLVED — all 9 findings addressed (2×P0 fixed, 2×P1 fixed, 5×P2 fixed/addressed).**
-Branch `fix/web-stream-ux-polish` · PR: PR_URL_PLACEHOLDER
+Branch `fix/web-stream-ux-polish` · PR: https://github.com/ozgurulukir/BaoClaw-personal/pull/74
 
 ## Per-item verdicts
 
