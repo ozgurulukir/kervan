@@ -11,6 +11,12 @@ use tokio_util::codec::{Decoder, Encoder};
 /// Hard ceiling on maximum frame size (16 MB) to prevent OOM DOS attacks.
 pub const MAX_FRAME_PAYLOAD_SIZE: usize = 16 * 1024 * 1024;
 
+/// Logical stream identifier for the distributed fleet event bus (Plan 23C).
+pub const EVENT_BUS_STREAM_ID: u16 = 0x03;
+
+/// Maximum propagation hops allowed before dropping a broadcast envelope (anti-echo).
+pub const MAX_HOPS: u8 = 3;
+
 /// Opcode identifying the payload type of a mesh wire frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -24,6 +30,9 @@ pub enum MeshFrameType {
     ChunkStream = 0x07,
     ConsentSignal = 0x08,
     Error = 0x09,
+    SubscriptionFilter = 0x0A,
+    EventSyncRequest = 0x0B,
+    EventSyncResponse = 0x0C,
 }
 
 impl MeshFrameType {
@@ -38,6 +47,9 @@ impl MeshFrameType {
             0x07 => Some(Self::ChunkStream),
             0x08 => Some(Self::ConsentSignal),
             0x09 => Some(Self::Error),
+            0x0A => Some(Self::SubscriptionFilter),
+            0x0B => Some(Self::EventSyncRequest),
+            0x0C => Some(Self::EventSyncResponse),
             _ => None,
         }
     }

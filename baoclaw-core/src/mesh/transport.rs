@@ -39,6 +39,7 @@ pub struct MeshServerState {
     pub scrubber: Arc<WireScrubber>,
     pub pending_consent: Arc<RwLock<PendingConsentMap>>,
     pub active_sessions: Arc<RwLock<HashMap<String, Arc<NoiseSession>>>>,
+    pub event_bridge: Arc<RwLock<Option<Arc<super::bridge::MeshEventBridge>>>>,
 }
 
 /// Daemon background TCP server accepting authenticated mesh connections.
@@ -66,6 +67,7 @@ impl MeshTransportServer {
             scrubber: Arc::new(scrubber),
             pending_consent: Arc::new(RwLock::new(HashMap::new())),
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
+            event_bridge: Arc::new(RwLock::new(None)),
         });
 
         let shutdown_notify = Arc::new(Notify::new());
@@ -253,6 +255,16 @@ impl MeshTransportServer {
             .collect()
     }
 
+    /// Binds an active Fleet Event Bus Bridge to this transport server.
+    pub async fn set_event_bridge(&self, bridge: Arc<super::bridge::MeshEventBridge>) {
+        *self.state.event_bridge.write().await = Some(bridge);
+    }
+
+    /// Accesses the attached Fleet Event Bus Bridge, if any.
+    pub async fn event_bridge(&self) -> Option<Arc<super::bridge::MeshEventBridge>> {
+        self.state.event_bridge.read().await.clone()
+    }
+
     /// Shuts down the listener.
     pub fn shutdown(&self) {
         self.shutdown_notify.notify_waiters();
@@ -263,12 +275,13 @@ impl MeshTransportServer {
 pub struct MeshClient;
 
 impl MeshClient {
-    /// Connects to a remote peer endpoint and completes the Noise XX handshake.
-    pub async fn connect(
+    /// Connects to a remote peer endpoint and completes the Noise XX handshake,
+    /// returning the established TcpStream alongside the handshake outcome.
+    pub async fn connect_stream(
         endpoint: &str,
         identity: &NodeIdentity,
         registry: Arc<RwLock<PeerRegistry>>,
-    ) -> Result<HandshakeOutcome, io::Error> {
+    ) -> Result<(HandshakeOutcome, Option<TcpStream>), io::Error> {
         let stream = TcpStream::connect(endpoint).await?;
         let mut framed = Framed::new(stream, MeshFrameCodec);
 
@@ -370,14 +383,28 @@ impl MeshClient {
         };
 
         if is_first_encounter || is_server_quarantined {
-            Ok(HandshakeOutcome::Quarantined {
-                session,
-                candidate_peer: peer,
-                sas_code,
-            })
+            Ok((
+                HandshakeOutcome::Quarantined {
+                    session,
+                    candidate_peer: peer,
+                    sas_code,
+                },
+                None,
+            ))
         } else {
-            Ok(HandshakeOutcome::Established(session))
+            let stream = framed.into_inner();
+            Ok((HandshakeOutcome::Established(session), Some(stream)))
         }
+    }
+
+    /// Connects to a remote peer endpoint and completes the Noise XX handshake.
+    pub async fn connect(
+        endpoint: &str,
+        identity: &NodeIdentity,
+        registry: Arc<RwLock<PeerRegistry>>,
+    ) -> Result<HandshakeOutcome, io::Error> {
+        let (outcome, _) = Self::connect_stream(endpoint, identity, registry).await?;
+        Ok(outcome)
     }
 }
 
@@ -512,6 +539,19 @@ async fn handle_incoming_connection(
             "[mesh] Established zero-touch session with trusted peer '{}'",
             peer.alias
         );
+
+        let stream = framed.into_inner();
+        let bridge_opt = state.event_bridge.read().await.clone();
+        if let Some(bridge) = bridge_opt {
+            bridge
+                .attach_peer_stream(
+                    peer.node_id.clone(),
+                    session.clone(),
+                    stream,
+                    super::bridge::MeshSubscriptionFilter::all(),
+                )
+                .await;
+        }
     }
 
     Ok(())

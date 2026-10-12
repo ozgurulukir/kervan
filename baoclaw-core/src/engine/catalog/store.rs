@@ -15,7 +15,7 @@ use super::projection::{EngineFreshnessChecker, FreshnessProjection, ProjectionM
 use super::CatalogError;
 
 /// Real-time lifecycle events broadcast by the catalog.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CatalogEvent {
     EntryRegistered {

@@ -300,6 +300,9 @@ mod tests {
                 urn: "urn:baoclaw:artifact:shared-sdk:types.d.ts".to_string(),
                 reason: "Contract update".to_string(),
             },
+            origin_node: None,
+            hop_count: 0,
+            correlation_id: None,
         };
         let notif = fleet_event_to_notification(&envelope);
         assert_eq!(notif.method, "catalog/fleetEvent");
