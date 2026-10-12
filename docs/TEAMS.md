@@ -243,6 +243,20 @@ Each registered workspace owns its own catalog store (`<project>/.baoclaw/catalo
 
 Passing `hybrid: true` (or enabling `catalog.search.enabled` in configuration) activates the fleet-wide hybrid semantic search engine (combining Okapi BM25 token matching with 128-dimensional dense vector similarity via Reciprocal Rank Fusion), prioritizing fresh deliverables (`🟢 Fresh`) over stale ones (`🔴 Stale`).
 
+#### 3.6.1 Unified Cognitive & Deliverable Discovery (`UnifiedSearchTool`)
+
+Autonomous sub-agents and lead synthesizers can search across both cognitive memory (facts, preferences, architectural ADR decisions, and episodic incidents) and physical catalog deliverables in a single step using `UnifiedSearchTool` (`unified_search` / `omni_search`):
+
+```json
+{
+  "query": "authentication bearer token verifier",
+  "scope": "all",
+  "cross_project": true
+}
+```
+
+Matches are tagged with badges (`[DECISION]`, `[INCIDENT]`, `[DELIVERABLE]`, `[FACT]`, `[PREFERENCE]`) and deliverable freshness indicators (`🟢 Fresh` / `🔴 Stale`). Local memory matches receive a decay recall boost, while foreign project reads are strictly read-only. Operators can execute `/find <query> [--scope ...]` in the CLI and across all chat gateways.
+
 When a team is dispatched with `project: "<slug>"`, deliverables declared via `output_file` are cataloged in the **target project's** store (not the dispatching workspace's), so the target project can query its own deliverables back via `CatalogTool`, `if_stale`, and `required_deliverables`. Deliverable URNs are minted with the target's registry slug, so `get`/`status`/`history`/`why` by URN resolve to the target store from any workspace. The `required_deliverables` and `if_stale` gates consult the target project's store for the duration of the dispatch.
 
 ### 3.7 Auto-Decision Memory Extraction from Deliverables

@@ -157,6 +157,7 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "catalogFleetStatus",
   "catalogSubscribe",
   "catalogUnsubscribe",
+  "unifiedSearch",
 ] as const;
 
 const METHOD_SET: ReadonlySet<string> = new Set(ALL_IPC_METHODS);

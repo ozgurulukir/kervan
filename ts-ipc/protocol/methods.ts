@@ -75,6 +75,8 @@ import type {
   TeamResumeParams,
   TeamSpawnAndRunParams,
   TeamSpawnParams,
+  UnifiedSearchParams,
+  UnifiedSearchResult,
 } from "./types.js";
 import type { McpRefreshResult, McpServerList } from "../mcp.js";
 import type { ToolHealthData } from "../toolHealth.js";
@@ -298,6 +300,10 @@ export interface IpcMethodMap {
   catalogUnsubscribe: {
     params: void;
     result: CatalogUnsubscribeResult;
+  };
+  unifiedSearch: {
+    params: UnifiedSearchParams;
+    result: UnifiedSearchResult;
   };
 }
 

@@ -1,0 +1,366 @@
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::engine::catalog::federation::locate_catalog_db;
+use crate::engine::catalog::CatalogStore;
+use crate::engine::memory::search::query_terms;
+use crate::engine::memory::{MemoryCategory, MemoryStore};
+use crate::engine::projects::ProjectRegistry;
+use crate::tools::trait_def::*;
+
+pub use super::unified_search_types::{
+    classify_memory_entry, format_unified_summary, match_deliverable_entry, UnifiedSearchHit,
+};
+
+const DEFAULT_LIMIT: usize = 5;
+
+/// Omni-discovery tool bridging long-term memory, architectural decisions,
+/// episodic incidents, and fleet catalog deliverables into a single unified search surface.
+pub struct UnifiedSearchTool {
+    memory_store: Arc<MemoryStore>,
+    catalog_store: Option<Arc<CatalogStore>>,
+    project_registry: Option<Arc<ProjectRegistry>>,
+}
+
+impl UnifiedSearchTool {
+    pub fn new(
+        memory_store: Arc<MemoryStore>,
+        catalog_store: Option<Arc<CatalogStore>>,
+        project_registry: Option<Arc<ProjectRegistry>>,
+    ) -> Self {
+        Self {
+            memory_store,
+            catalog_store,
+            project_registry,
+        }
+    }
+
+    async fn resolve_local_project(&self) -> String {
+        if let Some(ref cat) = self.catalog_store {
+            cat.project_slug()
+                .await
+                .unwrap_or_else(|| "local".to_string())
+        } else {
+            "local".to_string()
+        }
+    }
+
+    async fn search_memory_layer(
+        &self,
+        query: &str,
+        scope: &str,
+        cross_project: bool,
+        limit: usize,
+        local_project: &str,
+    ) -> (Vec<UnifiedSearchHit>, Vec<String>) {
+        let cat_filter = if scope == "decision" {
+            Some(MemoryCategory::Decision)
+        } else {
+            None
+        };
+        let incident_only = scope == "incident";
+
+        let local_scored = self
+            .memory_store
+            .search_scored(query, cat_filter.clone(), incident_only, limit * 2)
+            .await;
+
+        let mut all_hits = Vec::new();
+        let mut local_ids = Vec::new();
+
+        for (score, entry) in local_scored {
+            let mut hit = classify_memory_entry(&entry, local_project);
+            hit.score = score;
+            local_ids.push(entry.id);
+            all_hits.push(hit);
+        }
+
+        if cross_project {
+            if let Some(ref reg) = self.project_registry {
+                for p in reg.list().await {
+                    let foreign_cwd = PathBuf::from(&p.cwd);
+                    let foreign_slug = foreign_cwd
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&p.id)
+                        .to_string();
+                    if foreign_slug.eq_ignore_ascii_case(local_project) {
+                        continue;
+                    }
+
+                    let mem_path = foreign_cwd.join(".baoclaw").join("memory.jsonl");
+                    if mem_path.is_file() {
+                        let foreign_store = MemoryStore::load_with_path(mem_path);
+                        let f_scored = foreign_store
+                            .search_scored(query, cat_filter.clone(), incident_only, limit)
+                            .await;
+                        for (score, entry) in f_scored {
+                            let mut hit = classify_memory_entry(&entry, &foreign_slug);
+                            hit.score = score;
+                            all_hits.push(hit);
+                        }
+                    }
+                }
+            }
+        }
+
+        (all_hits, local_ids)
+    }
+
+    async fn search_deliverable_layer(
+        &self,
+        query: &str,
+        cross_project: bool,
+        limit: usize,
+        local_project: &str,
+    ) -> Vec<UnifiedSearchHit> {
+        let terms = query_terms(query);
+        let mut del_hits = Vec::new();
+
+        if let Some(ref cat) = self.catalog_store {
+            if let Some(engine) = cat.search_engine() {
+                if engine.is_enabled() {
+                    let proj_filter = if cross_project {
+                        None
+                    } else {
+                        cat.project_slug().await
+                    };
+                    let d_results = engine
+                        .search(query, proj_filter.as_deref(), limit * 2)
+                        .await;
+                    for item in d_results {
+                        let is_fresh = item.is_fresh;
+                        let snippet = item
+                            .excerpt_snippet
+                            .or(item.description)
+                            .unwrap_or_else(|| item.path.clone());
+                        del_hits.push(UnifiedSearchHit {
+                            kind: "deliverable".to_string(),
+                            badge: "[DELIVERABLE]".to_string(),
+                            title: item.name,
+                            project: item.project,
+                            reference: item.urn,
+                            score: item.score,
+                            snippet,
+                            freshness_badge: Some(item.freshness_badge),
+                            is_fresh: Some(is_fresh),
+                            metadata: json!({
+                                "category": item.category,
+                                "path": item.path,
+                            }),
+                        });
+                    }
+                }
+            }
+
+            // Fallback to local catalog store scan if hybrid engine yielded no hits
+            if del_hits.is_empty() {
+                let guard = cat.state().read().await;
+                for entry in guard.entries.values() {
+                    if let Some(hit) = match_deliverable_entry(entry, &terms, local_project) {
+                        del_hits.push(hit);
+                    }
+                }
+            }
+        }
+
+        // Cross-project deliverable discovery
+        if cross_project {
+            if let Some(ref reg) = self.project_registry {
+                for p in reg.list().await {
+                    let foreign_cwd = PathBuf::from(&p.cwd);
+                    let foreign_slug = foreign_cwd
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&p.id)
+                        .to_string();
+                    if foreign_slug.eq_ignore_ascii_case(local_project) {
+                        continue;
+                    }
+
+                    if let Some(db_path) = locate_catalog_db(&foreign_cwd) {
+                        if let Ok(foreign_store) = CatalogStore::open_read_only(&db_path).await {
+                            let guard = foreign_store.state().read().await;
+                            for entry in guard.entries.values() {
+                                if let Some(hit) =
+                                    match_deliverable_entry(entry, &terms, &foreign_slug)
+                                {
+                                    del_hits.push(hit);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        del_hits
+    }
+}
+
+#[async_trait]
+impl Tool for UnifiedSearchTool {
+    fn name(&self) -> &str {
+        "UnifiedSearchTool"
+    }
+
+    fn aliases(&self) -> Vec<&str> {
+        vec!["unified_search", "omni_search"]
+    }
+
+    fn input_schema(&self) -> JsonSchema {
+        JsonSchema {
+            schema_type: "object".to_string(),
+            properties: Some(json!({
+                "query": {
+                    "type": "string",
+                    "description": "Keywords or natural language intent to search across memory, decisions, incidents, and catalog deliverables"
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["all", "memory", "deliverable", "decision", "incident"],
+                    "description": "Search facet filter: 'all' (default), 'memory', 'deliverable', 'decision', or 'incident'"
+                },
+                "cross_project": {
+                    "type": "boolean",
+                    "description": "When true, searches across all registered workspaces in the fleet. When false (default), restricts to the local project"
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum number of results to return (1-20, default 5)"
+                }
+            })),
+            required: Some(vec!["query".to_string()]),
+            description: Some(
+                "Unified omni-discovery search across long-term memory, architectural decisions, episodic incidents, and catalog deliverables"
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn prompt(&self) -> String {
+        "Search across both cognitive memory (facts, preferences, architectural ADR decisions, and episodic incidents) \
+         and fleet catalog deliverables (code assets, API specifications, and RFCs) in a single call. \
+         Use scope ('all', 'memory', 'deliverable', 'decision', 'incident') to narrow results when desired."
+            .to_string()
+    }
+
+    fn is_read_only(&self, _input: &Value) -> bool {
+        true
+    }
+
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
+    async fn call(
+        &self,
+        input: Value,
+        _context: &ToolContext,
+        _progress: &dyn ProgressSender,
+    ) -> Result<ToolResult, ToolError> {
+        let query = input
+            .get("query")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| ToolError::ExecutionFailed("Missing required 'query' parameter".into()))?
+            .trim();
+
+        if query.is_empty() {
+            return Ok(ToolResult {
+                data: json!({
+                    "results": [],
+                    "count": 0,
+                    "query": query,
+                    "note": "Empty query. Provide keywords or conceptual intent to search."
+                }),
+                is_error: false,
+            });
+        }
+
+        let scope = input.get("scope").and_then(|v| v.as_str()).unwrap_or("all");
+        let cross_project = input
+            .get("cross_project")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let limit = input
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|l| (l as usize).clamp(1, 20))
+            .unwrap_or(DEFAULT_LIMIT);
+
+        let search_memory = matches!(scope, "all" | "memory" | "decision" | "incident");
+        let search_deliverables = matches!(scope, "all" | "deliverable");
+        let local_project = self.resolve_local_project().await;
+
+        // 1. Parallel execution: Memory Search & Deliverable Search
+        let memory_fut = async {
+            if search_memory {
+                self.search_memory_layer(query, scope, cross_project, limit, &local_project)
+                    .await
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
+
+        let deliverable_fut = async {
+            if search_deliverables {
+                self.search_deliverable_layer(query, cross_project, limit, &local_project)
+                    .await
+            } else {
+                Vec::new()
+            }
+        };
+
+        let ((mem_hits, local_mem_ids), del_hits) = tokio::join!(memory_fut, deliverable_fut);
+
+        // 2. Merge and rank results by score descending
+        let mut combined = Vec::with_capacity(mem_hits.len() + del_hits.len());
+        combined.extend(mem_hits);
+        combined.extend(del_hits);
+
+        combined.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if combined.len() > limit {
+            combined.truncate(limit);
+        }
+
+        // 3. Record recall boost for local memory entries in the final result set
+        let final_local_recalled: Vec<String> = combined
+            .iter()
+            .filter_map(|hit| {
+                if hit.reference.starts_with("memory:") {
+                    let id = hit.reference.strip_prefix("memory:").unwrap_or("");
+                    if local_mem_ids.iter().any(|lid| lid == id) {
+                        return Some(id.to_string());
+                    }
+                }
+                None
+            })
+            .collect();
+
+        if !final_local_recalled.is_empty() {
+            let decay_cfg = self.memory_store.decay_config();
+            self.memory_store
+                .record_recall(&final_local_recalled, &decay_cfg)
+                .await;
+        }
+
+        let summary = format_unified_summary(query, &combined);
+
+        Ok(ToolResult {
+            data: json!({
+                "query": query,
+                "scope": scope,
+                "count": combined.len(),
+                "results": combined,
+                "summary": summary,
+            }),
+            is_error: false,
+        })
+    }
+}

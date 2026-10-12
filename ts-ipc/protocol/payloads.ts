@@ -537,3 +537,32 @@ export interface ConfigSetResult {
   key: string;
   value: unknown;
 }
+
+export interface UnifiedSearchParams {
+  query: string;
+  scope?: "all" | "memory" | "deliverable" | "decision" | "incident" | string;
+  cross_project?: boolean;
+  limit?: number;
+}
+
+export interface UnifiedSearchHit {
+  kind: string;
+  badge: string;
+  title: string;
+  project: string;
+  reference: string;
+  score: number;
+  snippet: string;
+  freshness_badge?: string;
+  is_fresh?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UnifiedSearchResult {
+  query: string;
+  scope: string;
+  count: number;
+  results: UnifiedSearchHit[];
+  summary?: string;
+  note?: string;
+}

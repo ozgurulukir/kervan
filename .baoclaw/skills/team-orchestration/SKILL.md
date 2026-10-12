@@ -234,6 +234,19 @@ Sub-agent teams integrate directly with BaoClaw's event-sourced asset catalog (`
 
    Combines Okapi BM25 token matching with 128-dim dense vector cosine similarity via Reciprocal Rank Fusion (RRF), automatically boosting fresh deliverables (`🟢 Fresh`) over stale ones (`🔴 Stale`).
 
+5. **Unified Cognitive & Deliverable Discovery (`UnifiedSearchTool`):**
+   Search across both cognitive memory (facts, preferences, architectural ADR decisions, and episodic incidents) and fleet catalog deliverables in a single step:
+
+   ```json
+   {
+     "query": "authentication bearer token verifier",
+     "scope": "all",
+     "cross_project": true
+   }
+   ```
+
+   Faceted filters: `"all"` (default), `"memory"`, `"deliverable"`, `"decision"`, `"incident"`. Results are tagged with badges: `[DECISION]`, `[INCIDENT]`, `[DELIVERABLE]`, `[FACT]`, `[PREFERENCE]`. Local memory matches receive recall boosts; foreign project reads are strictly read-only.
+
 ---
 
 ## 7. CLI Workbench: `bao-team`

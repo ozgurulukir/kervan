@@ -603,3 +603,56 @@ pub(super) async fn scm_catalog_unsubscribe(
         )
         .await;
 }
+
+pub(super) async fn scm_unified_search(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    query: String,
+    scope: String,
+    cross_project: bool,
+    limit: usize,
+) {
+    use baoclaw_core::tools::trait_def::{ProgressSender, Tool, ToolContext};
+
+    let tool = baoclaw_core::tools::builtins::UnifiedSearchTool::new(
+        shared.memory_store.clone(),
+        shared.headless_kit.catalog.clone(),
+        shared.headless_kit.project_registry.clone(),
+    );
+
+    let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+    let ctx = ToolContext {
+        cwd: std::env::current_dir().unwrap_or_default(),
+        model: "daemon".to_string(),
+        abort_signal: std::sync::Arc::new(abort_rx),
+        file_cache: None,
+        tool_result_store: None,
+        context_window: 200_000,
+        auto_compact_threshold_ratio: 0.7,
+    };
+
+    struct NoopProg;
+    #[async_trait::async_trait]
+    impl ProgressSender for NoopProg {
+        async fn send_progress(&self, _id: &str, _data: serde_json::Value) {}
+    }
+
+    let input = serde_json::json!({
+        "query": query,
+        "scope": scope,
+        "cross_project": cross_project,
+        "limit": limit,
+    });
+
+    let res = tool.call(input, &ctx, &NoopProg).await;
+    let mut conn_guard = writer.lock().await;
+    match res {
+        Ok(tool_res) => {
+            let _ = conn_guard.send_response(id, tool_res.data).await;
+        }
+        Err(e) => {
+            let _ = conn_guard.send_error(Some(id), -32603, e.to_string()).await;
+        }
+    }
+}

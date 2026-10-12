@@ -5,23 +5,11 @@ use std::sync::Arc;
 use crate::engine::memory::MemoryStore;
 use crate::tools::trait_def::*;
 
-/// Default number of results returned per search.
-const DEFAULT_LIMIT: usize = 5;
-/// Weight of entry importance relative to the query-match ratio when scoring.
-const IMPORTANCE_WEIGHT: f64 = 0.25;
+pub use crate::engine::memory::search::{entry_score, query_terms, IMPORTANCE_WEIGHT};
 
-/// Model-facing recall over the long-term memory store.
-///
-/// The prompt fragment only carries the highest-scoring entries within a
-/// character budget; this tool is how the model reaches everything else.
-/// Returned entries get a decay-module recall boost, which is the signal
-/// that keeps frequently-used memories off the age-only archival path.
-///
-/// Matching is plain keyword/substring (no embeddings): deterministic,
-/// free, and good enough for a store capped at `max_entries`.
+const DEFAULT_LIMIT: usize = 5;
+
 pub struct MemorySearchTool {
-    /// The daemon's long-lived store instance (tests point it at a
-    /// tempdir-backed store).
     store: Arc<MemoryStore>,
 }
 
@@ -29,38 +17,6 @@ impl MemorySearchTool {
     pub fn new(store: Arc<MemoryStore>) -> Self {
         Self { store }
     }
-}
-
-/// Lowercased, deduplicated query terms of length >= 2.
-fn query_terms(query: &str) -> Vec<String> {
-    let mut terms: Vec<String> = query
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .filter(|w| w.chars().count() >= 2)
-        .collect();
-    terms.sort();
-    terms.dedup();
-    if terms.is_empty() {
-        let q = query.trim().to_lowercase();
-        if !q.is_empty() {
-            terms.push(q);
-        }
-    }
-    terms
-}
-
-/// Score of an entry for the query, or None when nothing matches.
-/// Match coverage dominates; importance breaks near-ties so a 1.0-importance
-/// memory outranks a 0.2 one at equal coverage.
-fn entry_score(content_lower: &str, terms: &[String], importance: f64) -> Option<f64> {
-    let matched = terms
-        .iter()
-        .filter(|t| content_lower.contains(t.as_str()))
-        .count();
-    if matched == 0 {
-        return None;
-    }
-    Some(matched as f64 / terms.len() as f64 + IMPORTANCE_WEIGHT * importance)
 }
 
 #[async_trait]
@@ -148,23 +104,9 @@ impl Tool for MemorySearchTool {
         }
 
         let store = &self.store;
-        let entries = store.list().await;
-        let mut scored: Vec<(f64, &crate::engine::memory::MemoryEntry)> = entries
-            .iter()
-            .filter(|e| !e.archived)
-            .filter(|e| {
-                if let Some(ref cat) = target_category {
-                    &e.category == cat
-                } else {
-                    true
-                }
-            })
-            .filter_map(|e| {
-                entry_score(&e.content.to_lowercase(), &terms, e.importance).map(|s| (s, e))
-            })
-            .collect();
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        scored.truncate(limit);
+        let scored = store
+            .search_scored(query, target_category, false, limit)
+            .await;
 
         // Every returned entry counts as a recall: boosted importance and a
         // fresh last_recalled_at keep it ranking (and un-archived) longer.

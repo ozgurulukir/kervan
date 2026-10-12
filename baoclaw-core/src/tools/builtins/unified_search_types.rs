@@ -1,0 +1,157 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::engine::catalog::entry::IndexEntry;
+use crate::engine::memory::{MemoryCategory, MemoryEntry};
+
+/// Unified discovery hit spanning cognitive memory, decisions, incidents, and fleet deliverables.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UnifiedSearchHit {
+    pub kind: String,
+    pub badge: String,
+    pub title: String,
+    pub project: String,
+    pub reference: String,
+    pub score: f64,
+    pub snippet: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freshness_badge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_fresh: Option<bool>,
+    pub metadata: Value,
+}
+
+/// Classify a memory entry into a typed hit with badges and snippet.
+pub fn classify_memory_entry(entry: &MemoryEntry, project: &str) -> UnifiedSearchHit {
+    let (kind, badge) = if entry.category == MemoryCategory::Decision {
+        ("decision".to_string(), "[DECISION]".to_string())
+    } else if entry.source.starts_with("incident:") {
+        ("incident".to_string(), "[INCIDENT]".to_string())
+    } else if entry.category == MemoryCategory::Preference {
+        ("preference".to_string(), "[PREFERENCE]".to_string())
+    } else {
+        ("fact".to_string(), "[FACT]".to_string())
+    };
+
+    let title = entry
+        .content
+        .lines()
+        .next()
+        .unwrap_or(&entry.content)
+        .trim_start_matches('#')
+        .trim()
+        .to_string();
+
+    let snippet = if entry.content.len() > 160 {
+        format!("{}...", &entry.content[..157])
+    } else {
+        entry.content.clone()
+    };
+
+    UnifiedSearchHit {
+        kind,
+        badge,
+        title,
+        project: project.to_string(),
+        reference: format!("memory:{}", entry.id),
+        score: entry.importance,
+        snippet,
+        freshness_badge: None,
+        is_fresh: None,
+        metadata: json!({
+            "memory_id": entry.id,
+            "source": entry.source,
+            "category": entry.category.to_string(),
+            "created_at": entry.created_at,
+            "recall_count": entry.recall_count,
+        }),
+    }
+}
+
+/// Match and score a catalog deliverable entry against query terms.
+pub fn match_deliverable_entry(
+    entry: &IndexEntry,
+    terms: &[String],
+    project: &str,
+) -> Option<UnifiedSearchHit> {
+    if terms.is_empty() {
+        return None;
+    }
+    let name_lower = entry.name.to_lowercase();
+    let path_lower = entry.relative_path.to_string_lossy().to_lowercase();
+    let desc_lower = entry
+        .metadata
+        .get("description")
+        .and_then(|d| d.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let mut matches = 0usize;
+    for term in terms {
+        if name_lower.contains(term) || path_lower.contains(term) || desc_lower.contains(term) {
+            matches += 1;
+        }
+    }
+
+    if matches == 0 {
+        return None;
+    }
+
+    let is_dirty = entry
+        .metadata
+        .get("is_dirty")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_fresh = !is_dirty;
+    let freshness_badge = if is_fresh { "🟢 Fresh" } else { "🔴 Stale" };
+
+    let snippet = entry
+        .metadata
+        .get("description")
+        .and_then(|d| d.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| entry.relative_path.display().to_string());
+
+    let match_ratio = matches as f64 / terms.len() as f64;
+    let score = (match_ratio * 0.85) + if is_fresh { 0.15 } else { 0.0 };
+
+    Some(UnifiedSearchHit {
+        kind: "deliverable".to_string(),
+        badge: "[DELIVERABLE]".to_string(),
+        title: entry.name.clone(),
+        project: project.to_string(),
+        reference: entry.urn.clone(),
+        score,
+        snippet,
+        freshness_badge: Some(freshness_badge.to_string()),
+        is_fresh: Some(is_fresh),
+        metadata: json!({
+            "category": entry.category.to_string(),
+            "path": entry.relative_path.display().to_string(),
+        }),
+    })
+}
+
+/// Build human-readable markdown summary for search hits.
+pub fn format_unified_summary(query: &str, hits: &[UnifiedSearchHit]) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "### Unified Search Results for '{}' ({} found)",
+        query,
+        hits.len()
+    ));
+    for hit in hits {
+        let status = hit.freshness_badge.as_deref().unwrap_or("");
+        let status_part = if status.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", status)
+        };
+        lines.push(format!(
+            "- **{}** {}{} (Score: {:.2})\n  *Project*: `{}` | *Ref*: `{}`\n  > {}",
+            hit.badge, hit.title, status_part, hit.score, hit.project, hit.reference, hit.snippet
+        ));
+    }
+    lines.join("\n")
+}
