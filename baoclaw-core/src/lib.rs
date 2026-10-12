@@ -9,6 +9,7 @@ pub mod fs_atomic;
 pub mod infra;
 pub mod ipc;
 pub mod mcp;
+pub mod mesh;
 pub mod models;
 pub mod permissions;
 pub mod state;

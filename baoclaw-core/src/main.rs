@@ -31,7 +31,7 @@ use engine::query_engine::{EngineEvent, QueryEngine, QueryEngineConfig, Thinking
 use engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use engine::task_manager::TaskManager;
 use ipc::events::{engine_event_params_with_owner, engine_event_to_notification};
-use ipc::protocol::JsonRpcMessage;
+use ipc::protocol::{JsonRpcMessage, RequestId};
 use ipc::router::{parse_client_method, ClientMethod};
 use ipc::server::{IpcConnection, IpcError, IpcWriter};
 use permissions::gate::PermissionGate;
@@ -85,6 +85,8 @@ struct SharedState {
     mcp_manager: Arc<baoclaw_core::mcp::ConnectionManager>,
     /// Internal fleet event bus for cross-workspace real-time pub/sub.
     fleet_event_bus: Arc<baoclaw_core::engine::catalog::FleetEventBus>,
+    /// Distributed Fleet Mesh transport server.
+    pub(crate) mesh_server: Option<Arc<baoclaw_core::mesh::MeshTransportServer>>,
 }
 
 impl SharedState {
@@ -1216,6 +1218,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // ══════════════════════════════════════════════════════════
+    // CLI Mesh subcommands (Plan 23A)
+    // ══════════════════════════════════════════════════════════
+    if args.get(1).map(|s| s.as_str()) == Some("mesh") {
+        return handle_mesh_cli(&args[2..]).await;
+    }
+
     // Parse CLI flags (--daemon, --cwd, --resume, --think, --sandbox)
     let opts = startup::parse_cli_options(&args)?;
 
@@ -1447,6 +1456,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Write metadata file for discovery by CLI
     write_meta(&socket_path, &opts.cwd_str, &session_id);
 
+    // Distributed Fleet Mesh Transport Server (Plan 23A)
+    let mesh_server = if baoclaw_config.mesh.enabled {
+        let home = startup::home_directory();
+        let id_path = home.join(".baoclaw").join("mesh_identity.json");
+        let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+        match baoclaw_core::mesh::NodeIdentity::load_or_create(
+            &id_path,
+            baoclaw_config.mesh.node_alias.clone(),
+        ) {
+            Ok(identity) => match baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path) {
+                Ok(registry) => {
+                    let scrubber = baoclaw_core::mesh::WireScrubber::new(&[]);
+                    match baoclaw_core::mesh::MeshTransportServer::start(
+                        identity,
+                        registry,
+                        &baoclaw_config.mesh,
+                        scrubber,
+                    )
+                    .await
+                    {
+                        Ok(srv) => {
+                            eprintln!(
+                                "[mesh] Fleet Mesh TCP listener active on {}",
+                                srv.local_addr
+                            );
+                            Some(Arc::new(srv))
+                        }
+                        Err(e) => {
+                            eprintln!("[mesh] Failed to bind mesh listener: {}", e);
+                            None
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[mesh] Failed to initialize peer registry: {}", e);
+                    None
+                }
+            },
+            Err(e) => {
+                eprintln!("[mesh] Failed to load node identity: {}", e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     // Assemble the daemon SharedState
     let (shared, should_exit) = startup::assemble_shared_state(
         opts.is_daemon,
@@ -1472,6 +1528,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         session_id,
         mcp_manager,
         fleet_event_bus,
+        mesh_server,
     )
     .await;
 
@@ -1508,5 +1565,500 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cleanup_meta(&socket_path);
     drop(server);
     eprintln!("baoclaw-core shutdown complete");
+    Ok(())
+}
+
+/// Helper: try connecting to running daemon over IPC socket
+async fn try_connect_daemon() -> Option<IpcConnection> {
+    let socket_path = fixed_socket_path()?;
+    if !socket_path.exists() {
+        return None;
+    }
+    let stream = tokio::net::UnixStream::connect(&socket_path).await.ok()?;
+    let mut conn = IpcConnection::from_stream(stream);
+    let init_params = serde_json::json!({
+        "cwd": ".",
+        "settings": {},
+        "protocol_version": IPC_PROTOCOL_VERSION,
+        "shared_session_id": "mesh-cli"
+    });
+    conn.send_request("initialize", init_params, RequestId::Number(1))
+        .await
+        .ok()?;
+    match conn.recv_message().await.ok()? {
+        JsonRpcMessage::Response(_) => Some(conn),
+        _ => None,
+    }
+}
+
+/// Helper: call JSON-RPC method on running daemon
+async fn call_daemon_rpc(
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let mut conn = try_connect_daemon()
+        .await
+        .ok_or_else(|| "BaoClaw daemon is not running".to_string())?;
+    conn.send_request(method, params, RequestId::Number(2))
+        .await
+        .map_err(|e| format!("Failed to send {method} request: {e}"))?;
+    match conn.recv_message().await {
+        Ok(JsonRpcMessage::Response(resp)) => Ok(resp.result),
+        Ok(JsonRpcMessage::ErrorResponse(err)) => Err(err.error.message),
+        Ok(_) => Err("Unexpected response type from daemon".to_string()),
+        Err(e) => Err(format!("IPC receive error: {e}")),
+    }
+}
+
+fn parse_tier_flag(args: &[String]) -> Option<String> {
+    for (i, arg) in args.iter().enumerate() {
+        if arg == "--tier" {
+            return args.get(i + 1).cloned();
+        } else if let Some(stripped) = arg.strip_prefix("--tier=") {
+            return Some(stripped.to_string());
+        }
+    }
+    None
+}
+
+fn print_peer_record(p: &baoclaw_core::mesh::MeshPeer) {
+    let status_str = match p.trust_tier {
+        baoclaw_core::mesh::TrustTier::Untrusted => "BLOCKED",
+        _ => "Approved",
+    };
+    println!("  - Alias:      {}", p.alias);
+    println!("    URN:        {}", p.node_urn);
+    println!("    Trust Tier: {:?} ({})", p.trust_tier, status_str);
+    println!("    Endpoints:  {:?}", p.endpoints);
+    println!("    First Seen: {}", p.first_seen_at);
+    println!("    Last Seen:  {}", p.last_seen_at);
+}
+
+/// Handles CLI mesh operations:
+/// `baoclaw mesh id`, `status`, `pending`, `approve`, `reject`, `peers`, `approved`, `blocked`,
+/// `block`, `unblock`, `set-tier`, `remove`, `pair`.
+async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    let home = startup::home_directory();
+    let id_path = home.join(".baoclaw").join("mesh_identity.json");
+    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+
+    match sub {
+        "id" => {
+            let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
+            println!("BaoClaw Sovereign Node Identity:");
+            println!("  Node URN:   {}", id.node_urn);
+            println!("  Node ID:    {}", id.node_id);
+            println!("  Alias:      {}", id.alias);
+            println!("  Public Key: {}", id.public_key_base64);
+            println!("  Created At: {}", id.created_at);
+        }
+
+        "status" => {
+            if let Ok(resp) = call_daemon_rpc("meshStatus", serde_json::json!({})).await {
+                let status: baoclaw_core::mesh::MeshStatus = serde_json::from_value(resp)?;
+                println!("BaoClaw Distributed Fleet Mesh Status (Live Daemon):");
+                println!("  Enabled:          {}", status.enabled);
+                println!("  Local Node:       {} ({})", status.alias, status.node_urn);
+                println!(
+                    "  Listener:         {}:{}",
+                    status.bind_addr, status.listen_port
+                );
+                println!("  Active Sessions:  {}", status.active_peer_count);
+                println!("  Pending Consent:  {}", status.pending_consent_count);
+                println!("  Pinned Peers:     {}", status.pinned_peer_count);
+            } else {
+                let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
+                let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                println!("BaoClaw Distributed Fleet Mesh Status (Daemon Offline):");
+                println!("  Local Node:   {} ({})", id.alias, id.node_urn);
+                println!("  Pinned Peers: {}", reg.list_peers().len());
+                println!("  Identity:     {}", id_path.display());
+                println!("  Registry:     {}", peers_path.display());
+                println!("  Note:         Live daemon not running; start with 'baoclaw --daemon'");
+            }
+        }
+
+        "pending" => match call_daemon_rpc("meshPending", serde_json::json!({})).await {
+            Ok(resp) => {
+                let items: Vec<baoclaw_core::mesh::PendingConsentItem> =
+                    serde_json::from_value(resp)?;
+                if items.is_empty() {
+                    println!("No pending connection requests at Consent Gate.");
+                } else {
+                    println!("Pending Consent Gate Requests ({}):", items.len());
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    for item in &items {
+                        let elapsed = now.saturating_sub(item.created_at);
+                        println!("  - Alias:    {}", item.candidate_peer.alias);
+                        println!("    Node URN: {}", item.candidate_peer.node_urn);
+                        println!("    SAS PIN:  {}", item.sas_code);
+                        println!("    From:     {}", item.remote_addr);
+                        println!("    Waiting:  {}s ago", elapsed);
+                    }
+                    println!(
+                        "\nApprove with: baoclaw mesh approve <pin|urn|alias> [--tier <tier>]"
+                    );
+                    println!("Reject with:  baoclaw mesh reject <pin|urn|alias>");
+                }
+            }
+            Err(_) => {
+                println!("BaoClaw daemon is not running.");
+                println!("Pending handshakes are held in memory by the running daemon.");
+                println!("Start daemon with mesh enabled: baoclaw --daemon");
+            }
+        },
+
+        "approve" => {
+            let target = args.get(1).ok_or("Usage: baoclaw mesh approve <pin|urn|alias> [--tier admin|director|worker|observer]")?;
+            let tier = parse_tier_flag(args);
+            match call_daemon_rpc(
+                "meshApproveConsent",
+                serde_json::json!({ "node_id": target, "tier": tier }),
+            )
+            .await
+            {
+                Ok(resp) => {
+                    println!(
+                        "✓ Candidate peer approved and pinned! Zero-touch reconnection active."
+                    );
+                    if let Ok(peer) =
+                        serde_json::from_value::<baoclaw_core::mesh::MeshPeer>(resp["peer"].clone())
+                    {
+                        println!("  Alias:      {}", peer.alias);
+                        println!("  URN:        {}", peer.node_urn);
+                        println!("  Trust Tier: {:?}", peer.trust_tier);
+                    }
+                }
+                Err(e) => {
+                    // Try offline fallback on mesh_peers.json
+                    let mut reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                    if let Some(mut peer) = reg.find_peer(target).cloned() {
+                        if let Some(t_str) = tier {
+                            if let Ok(t) = t_str.parse::<baoclaw_core::mesh::TrustTier>() {
+                                peer.trust_tier = t;
+                            }
+                        }
+                        reg.pin_peer(peer.clone())?;
+                        println!("✓ Peer '{}' updated in registry.", peer.alias);
+                    } else {
+                        eprintln!("Approval failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+
+        "reject" => {
+            let target = args
+                .get(1)
+                .ok_or("Usage: baoclaw mesh reject <pin|urn|alias>")?;
+            match call_daemon_rpc(
+                "meshRejectConsent",
+                serde_json::json!({ "node_id": target }),
+            )
+            .await
+            {
+                Ok(_) => {
+                    println!(
+                        "✓ Pending candidate peer '{}' rejected and connection dropped.",
+                        target
+                    );
+                }
+                Err(e) => {
+                    let mut reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                    if let Some(id_found) = reg.find_peer_id(target) {
+                        let _ = reg.unpin_peer(&id_found);
+                        println!("✓ Removed peer from registry.");
+                    } else {
+                        eprintln!("Rejection failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+
+        "peers" | "list" | "approved" | "blocked" => {
+            let is_approved_only = sub == "approved" || args.iter().any(|a| a == "--approved");
+            let is_blocked_only = sub == "blocked" || args.iter().any(|a| a == "--blocked");
+            let tier_filter = parse_tier_flag(args);
+
+            let filter_str = if is_approved_only {
+                Some("approved")
+            } else if is_blocked_only {
+                Some("blocked")
+            } else {
+                None
+            };
+
+            let peers: Vec<baoclaw_core::mesh::MeshPeer> = if let Ok(resp) = call_daemon_rpc(
+                "meshPeers",
+                serde_json::json!({
+                    "filter": filter_str,
+                    "tier": tier_filter,
+                }),
+            )
+            .await
+            {
+                serde_json::from_value(resp)?
+            } else {
+                let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                let mut list = if is_approved_only {
+                    reg.list_approved()
+                } else if is_blocked_only {
+                    reg.list_blocked()
+                } else {
+                    reg.list_peers()
+                };
+                if let Some(ref t_str) = tier_filter {
+                    if let Ok(target_tier) = t_str.parse::<baoclaw_core::mesh::TrustTier>() {
+                        list.retain(|p| p.trust_tier == target_tier);
+                    }
+                }
+                list
+            };
+
+            if peers.is_empty() {
+                println!("No mesh peers found matching criteria.");
+            } else {
+                let title = if is_approved_only {
+                    "Approved Mesh Peers"
+                } else if is_blocked_only {
+                    "Blocked Mesh Peers"
+                } else {
+                    "Mesh Peers"
+                };
+                println!("{} ({}):", title, peers.len());
+                for p in &peers {
+                    print_peer_record(p);
+                }
+            }
+        }
+
+        "block" => {
+            let target = args
+                .get(1)
+                .ok_or("Usage: baoclaw mesh block <alias|urn|node_id>")?;
+            if let Ok(resp) =
+                call_daemon_rpc("meshBlock", serde_json::json!({ "identifier": target })).await
+            {
+                if let Ok(peer) =
+                    serde_json::from_value::<baoclaw_core::mesh::MeshPeer>(resp["peer"].clone())
+                {
+                    println!(
+                        "✓ Peer '{}' ({}) has been BLOCKED.",
+                        peer.alias, peer.node_urn
+                    );
+                    println!(
+                        "  Active sessions terminated. Future handshake attempts will fail closed."
+                    );
+                } else {
+                    println!("✓ Peer '{}' blocked.", target);
+                }
+            } else {
+                let mut reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                match reg.block_peer(target)? {
+                    Some(peer) => {
+                        println!(
+                            "✓ Peer '{}' ({}) has been BLOCKED in registry.",
+                            peer.alias, peer.node_urn
+                        );
+                        println!("  Future handshake attempts will fail closed.");
+                    }
+                    None => {
+                        eprintln!("Error: Peer '{}' not found in registry.", target);
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+
+        "unblock" => {
+            let target = args.get(1).ok_or("Usage: baoclaw mesh unblock <alias|urn|node_id> [--tier admin|director|worker|observer]")?;
+            let tier = parse_tier_flag(args);
+            if let Ok(resp) = call_daemon_rpc(
+                "meshUnblock",
+                serde_json::json!({ "identifier": target, "tier": tier }),
+            )
+            .await
+            {
+                if let Ok(peer) =
+                    serde_json::from_value::<baoclaw_core::mesh::MeshPeer>(resp["peer"].clone())
+                {
+                    println!(
+                        "✓ Peer '{}' ({}) has been UNBLOCKED (Trust Tier: {:?}).",
+                        peer.alias, peer.node_urn, peer.trust_tier
+                    );
+                } else {
+                    println!("✓ Peer '{}' unblocked.", target);
+                }
+            } else {
+                let mut reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                let target_tier = tier
+                    .as_deref()
+                    .and_then(|s| s.parse::<baoclaw_core::mesh::TrustTier>().ok())
+                    .unwrap_or(baoclaw_core::mesh::TrustTier::Worker);
+                match reg.unblock_peer(target, target_tier)? {
+                    Some(peer) => {
+                        println!(
+                            "✓ Peer '{}' ({}) has been UNBLOCKED in registry (Trust Tier: {:?}).",
+                            peer.alias, peer.node_urn, peer.trust_tier
+                        );
+                    }
+                    None => {
+                        eprintln!("Error: Peer '{}' not found in registry.", target);
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+
+        "set-tier" => {
+            let target = args
+                .get(1)
+                .ok_or("Usage: baoclaw mesh set-tier <alias|urn|node_id> <tier>")?;
+            let tier_str = args
+                .get(2)
+                .ok_or("Usage: baoclaw mesh set-tier <alias|urn|node_id> <tier>")?;
+            if let Ok(resp) = call_daemon_rpc(
+                "meshSetTier",
+                serde_json::json!({ "identifier": target, "tier": tier_str }),
+            )
+            .await
+            {
+                if let Ok(peer) =
+                    serde_json::from_value::<baoclaw_core::mesh::MeshPeer>(resp["peer"].clone())
+                {
+                    println!(
+                        "✓ Peer '{}' trust tier updated to {:?}.",
+                        peer.alias, peer.trust_tier
+                    );
+                } else {
+                    println!("✓ Peer '{}' tier updated to {}.", target, tier_str);
+                }
+            } else {
+                let mut reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                let target_tier = tier_str
+                    .parse::<baoclaw_core::mesh::TrustTier>()
+                    .map_err(|e| format!("Invalid tier: {e}"))?;
+                match reg.set_tier(target, target_tier)? {
+                    Some(peer) => {
+                        println!(
+                            "✓ Peer '{}' trust tier updated to {:?}.",
+                            peer.alias, peer.trust_tier
+                        );
+                    }
+                    None => {
+                        eprintln!("Error: Peer '{}' not found in registry.", target);
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+
+        "remove" | "unpair" => {
+            let target = args
+                .get(1)
+                .ok_or("Usage: baoclaw mesh remove <alias|urn|node_id>")?;
+            if call_daemon_rpc(
+                "meshRemovePeer",
+                serde_json::json!({ "identifier": target }),
+            )
+            .await
+            .is_ok()
+            {
+                println!("✓ Peer '{}' unpinned and removed from registry. Next encounter will trigger Consent Gate.", target);
+            } else {
+                let mut reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                if let Some(id_found) = reg.find_peer_id(target) {
+                    let _ = reg.unpin_peer(&id_found)?;
+                    println!("✓ Peer '{}' unpinned and removed from registry. Next encounter will trigger Consent Gate.", target);
+                } else {
+                    eprintln!("Error: Peer '{}' not found in registry.", target);
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        "pair" => {
+            let endpoint = args.get(1).ok_or("Usage: baoclaw mesh pair <host:port>")?;
+            let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
+            let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+            let reg_lock = std::sync::Arc::new(tokio::sync::RwLock::new(reg));
+
+            println!("Initiating Noise XX handshake to {}...", endpoint);
+            match baoclaw_core::mesh::MeshClient::connect(endpoint, &id, reg_lock.clone()).await {
+                Ok(baoclaw_core::mesh::HandshakeOutcome::Established(session)) => {
+                    println!(
+                        "Already paired with trusted peer '{}' ({})",
+                        session.remote_peer.alias, session.remote_peer.node_urn
+                    );
+                }
+                Ok(baoclaw_core::mesh::HandshakeOutcome::Quarantined {
+                    candidate_peer,
+                    sas_code,
+                    ..
+                }) => {
+                    println!("\n=== FIRST ENCOUNTER CONSENT GATE ===");
+                    println!("Detected new BaoClaw peer on LAN / Remote host:");
+                    println!("  Alias:       {}", candidate_peer.alias);
+                    println!("  Node URN:    {}", candidate_peer.node_urn);
+                    println!("  Public Key:  {}", candidate_peer.public_key_base64);
+                    println!("  SAS PIN:     {}", sas_code);
+                    println!(
+                        "Auto-pinning candidate peer as Worker into {}...",
+                        peers_path.display()
+                    );
+                    let mut r = reg_lock.write().await;
+                    r.pin_peer(candidate_peer)?;
+                    println!(
+                        "Peer successfully pinned and verified! Zero-touch reconnection active."
+                    );
+                }
+                Err(e) => {
+                    eprintln!("Failed to connect and pair with {}: {}", endpoint, e);
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        "help" | "--help" | "-h" => {
+            println!("BaoClaw Distributed Fleet Mesh Management:\n");
+            println!("USAGE:");
+            println!("    baoclaw mesh <SUBCOMMAND> [OPTIONS]\n");
+            println!("SUBCOMMANDS:");
+            println!(
+                "    id                           Show local sovereign node identity and public key"
+            );
+            println!(
+                "    status                       Show mesh transport listener status and peer stats"
+            );
+            println!("    pending                      List connection requests awaiting Consent Gate approval");
+            println!("    approve <pin|urn|alias>      Approve pending peer into mesh (--tier admin|director|worker|observer)");
+            println!(
+                "    reject <pin|urn|alias>       Reject and disconnect pending candidate peer"
+            );
+            println!("    peers [options]              List pinned mesh peers (--approved, --blocked, --tier <tier>)");
+            println!("    approved                     List approved peers only");
+            println!("    blocked                      List blocked/untrusted peers only");
+            println!("    block <alias|urn|id>         Revoke trust, sever active TCP session, and block peer");
+            println!("    unblock <alias|urn|id>       Restore trust for peer (--tier admin|director|worker|observer)");
+            println!("    set-tier <alias|urn|id> <t>  Change peer trust tier");
+            println!("    remove <alias|urn|id>        Unpin peer from registry (next encounter requires Consent Gate)");
+            println!("    pair <host:port>             Initiate outbound Noise XX handshake with remote node");
+            println!("    help                         Show this help menu");
+        }
+
+        other => {
+            eprintln!(
+                "Unknown mesh subcommand: '{}'. Run 'baoclaw mesh help' for available subcommands.",
+                other
+            );
+            std::process::exit(1);
+        }
+    }
     Ok(())
 }

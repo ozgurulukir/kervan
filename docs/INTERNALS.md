@@ -953,6 +953,42 @@ $$\text{Defaults} \prec \text{Global Config} \prec \text{Project Config} \prec \
    - `--profile <name>`: Switches the active model profile at startup.
    - Supports both space-separated syntax (`--flag value`) and equals syntax (`--flag=value`).
 
+---
+
+### 13. 🛡️ Cryptographic Node Identity & Secure Mesh Transport (`src/mesh/`)
+
+To enable multi-host distributed fleet communications across physical machines and virtual hosts without compromising zero-trust local execution boundaries:
+
+1. **Sovereign Cryptographic Identity (`identity.rs`)**:
+   - Every daemon owns an Ed25519 signing keypair persisted in `~/.baoclaw/mesh_identity.json` with strict `0600` file permissions.
+   - Nodes are addressed by canonical URNs: `urn:baoclaw:node:<hex_pubkey>`.
+   - Private key seclusion invariant: secret keys are tagged with `#[serde(skip_serializing)]`, masked in `Debug`, and strictly forbidden from entering LLM prompts, context windows, tool schemas, or telemetry logs.
+   - X25519 static Noise encryption keys are deterministically derived from the seed via clamped Montgomery point conversion (`derive_noise_static_keypair`).
+
+2. **Authenticated Multiplexed Transport (`noise.rs`, `framing.rs`, `transport.rs`)**:
+   - Network communication is secured via the `Noise_XX` handshake pattern (`Noise_XX_25519_ChaChaPoly_BLAKE2s`), providing mutual public key authentication, forward secrecy, and authenticated encryption.
+   - Framing is handled by Tokio's length-delimited codec (`MeshFrameCodec`) with a 16MB maximum payload guard against resource exhaustion.
+   - `HandshakeHello` exchanges the node's Ed25519 public identity, human-readable alias, and a signature attesting the Noise ephemeral/static key binding.
+
+3. **First-Encounter Consent Gate & Peer Registry (`peers.rs`)**:
+   - Peers are cataloged in `~/.baoclaw/mesh_peers.json` under discrete `TrustTier` levels (`Admin`, `Director`, `Worker`, `Observer`, `Untrusted`).
+   - Unrecognized incoming connections are placed in an isolated `PendingConsent` quarantine state.
+   - A Short Authentication String (SAS PIN) is derived from the handshake transcript for out-of-band verification.
+   - When the operator approves the pairing (via CLI `/mesh approve <pin>` or IPC `meshApproveConsent`), the remote public key and trust tier are atomically persisted.
+   - Known peers reconnect with zero-touch verification. If a known peer's public key changes, the connection fails closed immediately with tamper detection.
+
+4. **Cryptographic Call Attestation & Extraction Defense (`attestation.rs`, `wire_scrubber.rs`)**:
+   - Remote tool invocations and output payloads are signed within a `ToolAttestationEnvelope` using Ed25519, guaranteeing non-repudiation and anti-spoofing.
+   - The `WireScrubber` scans outgoing payloads using multi-pattern Aho-Corasick matching to redact API keys, tokens, and credentials before wire transmission.
+
+5. **Peer Lifecycle Management, Blocking & Session Severance (`transport.rs`, `peers.rs`)**:
+   - Quarantined requests at the Consent Gate can be inspected via `baoclaw mesh pending` or `meshPending` IPC.
+   - Operators can approve or reject candidates flexibly by SAS PIN or node identifier.
+   - Peer listings support granular status filtering via `baoclaw mesh peers [--approved|--blocked|--tier <tier>]`.
+   - **Immediate Revocation & Connection Severance**: When an operator blocks a peer (`baoclaw mesh block <id>`), the daemon updates its tier to `TrustTier::Untrusted`, immediately terminates and drops the in-flight TCP session, and rejects future handshake attempts fail-closed (`NoiseError::BlockedPeer`).
+   - Peers can be unblocked (`baoclaw mesh unblock <id> [--tier <tier>]`), removed (`baoclaw mesh remove <id>`), or have their authorization boundary altered (`baoclaw mesh set-tier <id> <tier>`).
+   - **CLI & IPC Interoperability**: All `baoclaw mesh` CLI commands connect to the active daemon via IPC to modify live in-memory state and sessions, while automatically falling back to direct atomic file manipulation (`mesh_peers.json`) when the daemon is offline.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

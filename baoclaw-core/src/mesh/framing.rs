@@ -1,0 +1,183 @@
+// Length-Prefixed Wire Framing and Logical Multiplexing (Plan 23A)
+//
+// Invariant: Multiplexed async TCP streaming. Frames are length-delimited with a 4-byte
+// header, 2-byte stream identifier, and 1-byte frame opcode to support independent
+// logical channels (Heartbeat, Event Bus, Agent Mailbox, Meta Tools, CAS Sync) on a single socket.
+
+use bytes::{Buf, BufMut, BytesMut};
+use std::io;
+use tokio_util::codec::{Decoder, Encoder};
+
+/// Hard ceiling on maximum frame size (16 MB) to prevent OOM DOS attacks.
+pub const MAX_FRAME_PAYLOAD_SIZE: usize = 16 * 1024 * 1024;
+
+/// Opcode identifying the payload type of a mesh wire frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MeshFrameType {
+    Handshake = 0x01,
+    Ping = 0x02,
+    Pong = 0x03,
+    EventBroadcast = 0x04,
+    AgentMessage = 0x05,
+    MetaToolRpc = 0x06,
+    ChunkStream = 0x07,
+    ConsentSignal = 0x08,
+    Error = 0x09,
+}
+
+impl MeshFrameType {
+    pub fn from_u8(val: u8) -> Option<Self> {
+        match val {
+            0x01 => Some(Self::Handshake),
+            0x02 => Some(Self::Ping),
+            0x03 => Some(Self::Pong),
+            0x04 => Some(Self::EventBroadcast),
+            0x05 => Some(Self::AgentMessage),
+            0x06 => Some(Self::MetaToolRpc),
+            0x07 => Some(Self::ChunkStream),
+            0x08 => Some(Self::ConsentSignal),
+            0x09 => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+/// A discrete logical packet transmitted over the encrypted mesh connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeshFrame {
+    pub stream_id: u16,
+    pub frame_type: MeshFrameType,
+    pub payload: Vec<u8>,
+}
+
+impl MeshFrame {
+    pub fn new(stream_id: u16, frame_type: MeshFrameType, payload: Vec<u8>) -> Self {
+        Self {
+            stream_id,
+            frame_type,
+            payload,
+        }
+    }
+
+    pub fn ping(stream_id: u16) -> Self {
+        Self::new(stream_id, MeshFrameType::Ping, Vec::new())
+    }
+
+    pub fn pong(stream_id: u16) -> Self {
+        Self::new(stream_id, MeshFrameType::Pong, Vec::new())
+    }
+}
+
+/// Tokios `LengthDelimitedCodec` compatible framing codec for `MeshFrame`.
+#[derive(Default)]
+pub struct MeshFrameCodec;
+
+impl Decoder for MeshFrameCodec {
+    type Item = MeshFrame;
+    type Error = io::Error;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        // Minimum header: 4 (length) + 2 (stream_id) + 1 (type) = 7 bytes
+        if src.len() < 7 {
+            return Ok(None);
+        }
+
+        // Peek length (first 4 bytes BE)
+        let total_len = u32::from_be_bytes([src[0], src[1], src[2], src[3]]) as usize;
+        if total_len > MAX_FRAME_PAYLOAD_SIZE + 3 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Mesh frame size ({total_len} B) exceeds maximum ceiling"),
+            ));
+        }
+
+        // Full frame required: 4 bytes length header + total_len bytes
+        if src.len() < 4 + total_len {
+            src.reserve(4 + total_len - src.len());
+            return Ok(None);
+        }
+
+        // Advance 4 bytes length
+        src.advance(4);
+
+        let stream_id = src.get_u16();
+        let type_byte = src.get_u8();
+        let frame_type = MeshFrameType::from_u8(type_byte).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unknown mesh frame opcode: 0x{type_byte:02x}"),
+            )
+        })?;
+
+        let payload_len = total_len - 3;
+        let payload = src.split_to(payload_len).to_vec();
+
+        Ok(Some(MeshFrame {
+            stream_id,
+            frame_type,
+            payload,
+        }))
+    }
+}
+
+impl Encoder<MeshFrame> for MeshFrameCodec {
+    type Error = io::Error;
+
+    fn encode(&mut self, item: MeshFrame, dst: &mut BytesMut) -> Result<(), Self::Error> {
+        if item.payload.len() > MAX_FRAME_PAYLOAD_SIZE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Payload exceeds maximum frame size limit",
+            ));
+        }
+
+        let total_len = 3 + item.payload.len(); // 2 bytes stream_id + 1 byte type + payload
+        dst.reserve(4 + total_len);
+        dst.put_u32(total_len as u32);
+        dst.put_u16(item.stream_id);
+        dst.put_u8(item.frame_type as u8);
+        dst.put_slice(&item.payload);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_frame_encode_decode_roundtrip() {
+        let mut codec = MeshFrameCodec;
+        let mut buf = BytesMut::new();
+
+        let original = MeshFrame {
+            stream_id: 42,
+            frame_type: MeshFrameType::MetaToolRpc,
+            payload: b"call-id:bash:run".to_vec(),
+        };
+
+        codec.encode(original.clone(), &mut buf).expect("Encode");
+        let decoded = codec.decode(&mut buf).expect("Decode").expect("Some frame");
+
+        assert_eq!(decoded, original);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn test_partial_frame_waits_for_data() {
+        let mut codec = MeshFrameCodec;
+        let mut buf = BytesMut::new();
+
+        let original = MeshFrame::ping(1);
+        codec.encode(original.clone(), &mut buf).expect("Encode");
+
+        // Split buffer to simulate fragmented TCP packets
+        let mut part1 = buf.split_to(3);
+        assert_eq!(codec.decode(&mut part1).unwrap(), None);
+
+        part1.unsplit(buf);
+        let decoded = codec.decode(&mut part1).unwrap().unwrap();
+        assert_eq!(decoded, original);
+    }
+}

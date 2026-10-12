@@ -1,0 +1,462 @@
+// Peer Registry, Key Pinning, and Trust Tiers (Plan 23A)
+//
+// Invariant: Zero-trust node registry. First-encounter peers are quarantined at the
+// Consent Gate until operator approval. Pinned keys are persisted to ~/.baoclaw/mesh_peers.json.
+// Subsequent connections authenticate automatically (zero-touch). Key changes fail closed.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Trust tier defining what operations a remote peer is authorized to perform.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustTier {
+    /// Full management privileges (config, peer pairing, root DAGs).
+    Admin,
+    /// Can orchestrate and dispatch multi-agent teams.
+    Director,
+    /// Can execute assigned sub-agent tool tasks.
+    #[default]
+    Worker,
+    /// Read-only telemetry and event subscriptions.
+    Observer,
+    /// Quarantined or revoked node. All RPCs fail closed.
+    Untrusted,
+}
+
+impl std::str::FromStr for TrustTier {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "admin" => Ok(TrustTier::Admin),
+            "director" => Ok(TrustTier::Director),
+            "worker" => Ok(TrustTier::Worker),
+            "observer" => Ok(TrustTier::Observer),
+            "untrusted" | "blocked" => Ok(TrustTier::Untrusted),
+            other => Err(format!(
+                "Unknown trust tier '{other}'. Valid tiers: admin, director, worker, observer, untrusted"
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for TrustTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TrustTier::Admin => write!(f, "admin"),
+            TrustTier::Director => write!(f, "director"),
+            TrustTier::Worker => write!(f, "worker"),
+            TrustTier::Observer => write!(f, "observer"),
+            TrustTier::Untrusted => write!(f, "untrusted"),
+        }
+    }
+}
+
+/// Metadata and cryptographic pinning record for a trusted mesh peer.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MeshPeer {
+    pub node_id: String,
+    pub node_urn: String,
+    pub alias: String,
+    pub public_key_base64: String,
+    pub trust_tier: TrustTier,
+    pub endpoints: Vec<String>,
+    pub first_seen_at: u64,
+    pub last_seen_at: u64,
+    pub pinned_at: u64,
+    pub allowed_projects: Vec<String>,
+}
+
+/// Verification outcome when authenticating a peer during handshake.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PeerKeyStatus {
+    /// Known peer whose presented key exactly matches the pinned record.
+    PinnedMatch(MeshPeer),
+    /// Never-before-seen peer. Must undergo First-Encounter Consent Gate.
+    FirstEncounter,
+    /// Peer alias or ID claimed, but presented key differs from pinned key (Tamper Alert).
+    KeyMismatch {
+        pinned_key_base64: String,
+        presented_key_base64: String,
+    },
+}
+
+/// Registry of trusted mesh peers backed by `~/.baoclaw/mesh_peers.json`.
+#[derive(Clone, Debug)]
+pub struct PeerRegistry {
+    path: PathBuf,
+    peers: HashMap<String, MeshPeer>,
+}
+
+impl PeerRegistry {
+    /// Loads or creates an empty peer registry at the specified path.
+    pub fn load_or_create<P: AsRef<Path>>(path: P) -> Result<Self, std::io::Error> {
+        let p = path.as_ref().to_path_buf();
+        if p.exists() {
+            let data = fs::read(&p)?;
+            let map: HashMap<String, MeshPeer> = serde_json::from_slice(&data)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            Ok(Self {
+                path: p,
+                peers: map,
+            })
+        } else {
+            let reg = Self {
+                path: p,
+                peers: HashMap::new(),
+            };
+            reg.save_to_disk()?;
+            Ok(reg)
+        }
+    }
+
+    /// Verifies whether the presented public key matches a pinned record.
+    pub fn verify_peer_key(&self, node_id: &str, presented_key_base64: &str) -> PeerKeyStatus {
+        if let Some(peer) = self.peers.get(node_id) {
+            if peer.public_key_base64 == presented_key_base64 {
+                PeerKeyStatus::PinnedMatch(peer.clone())
+            } else {
+                PeerKeyStatus::KeyMismatch {
+                    pinned_key_base64: peer.public_key_base64.clone(),
+                    presented_key_base64: presented_key_base64.to_string(),
+                }
+            }
+        } else {
+            PeerKeyStatus::FirstEncounter
+        }
+    }
+
+    /// Pins a newly approved peer and writes the registry to disk atomically.
+    pub fn pin_peer(&mut self, mut peer: MeshPeer) -> Result<(), std::io::Error> {
+        let now = now_secs();
+        if peer.first_seen_at == 0 {
+            peer.first_seen_at = now;
+        }
+        peer.last_seen_at = now;
+        peer.pinned_at = now;
+        self.peers.insert(peer.node_id.clone(), peer);
+        self.save_to_disk()
+    }
+
+    /// Removes a pinned peer from the registry.
+    pub fn unpin_peer(&mut self, node_id: &str) -> Result<bool, std::io::Error> {
+        let removed = self.peers.remove(node_id).is_some();
+        if removed {
+            self.save_to_disk()?;
+        }
+        Ok(removed)
+    }
+
+    /// Looks up a peer by its 64-char hex node ID.
+    pub fn get_peer(&self, node_id: &str) -> Option<&MeshPeer> {
+        self.peers.get(node_id)
+    }
+
+    /// Looks up a peer by its human-readable alias.
+    pub fn get_peer_by_alias(&self, alias: &str) -> Option<&MeshPeer> {
+        self.peers.values().find(|p| p.alias == alias)
+    }
+
+    /// Resolves a peer by alias, URN, full hex ID, or partial hex prefix.
+    pub fn find_peer(&self, query: &str) -> Option<&MeshPeer> {
+        let q = query.trim();
+        let stripped = q.strip_prefix("urn:baoclaw:node:").unwrap_or(q);
+
+        // 1. Direct hex node ID match
+        if let Some(peer) = self.peers.get(stripped) {
+            return Some(peer);
+        }
+        // 2. Direct URN match
+        if let Some(peer) = self.peers.values().find(|p| p.node_urn == q) {
+            return Some(peer);
+        }
+        // 3. Case-insensitive alias match
+        if let Some(peer) = self
+            .peers
+            .values()
+            .find(|p| p.alias.eq_ignore_ascii_case(q))
+        {
+            return Some(peer);
+        }
+        // 4. Hex prefix match (minimum 8 chars)
+        if stripped.len() >= 8 {
+            if let Some(peer) = self
+                .peers
+                .values()
+                .find(|p| p.node_id.starts_with(stripped))
+            {
+                return Some(peer);
+            }
+        }
+        None
+    }
+
+    /// Resolves the node_id for a given query identifier.
+    pub fn find_peer_id(&self, query: &str) -> Option<String> {
+        self.find_peer(query).map(|p| p.node_id.clone())
+    }
+
+    /// Marks a peer as Untrusted (blocked), revoking its access immediately.
+    pub fn block_peer(&mut self, query: &str) -> Result<Option<MeshPeer>, std::io::Error> {
+        let node_id = match self.find_peer_id(query) {
+            Some(id) => id,
+            None => return Ok(None),
+        };
+        if let Some(peer) = self.peers.get_mut(&node_id) {
+            peer.trust_tier = TrustTier::Untrusted;
+            let updated = peer.clone();
+            self.save_to_disk()?;
+            Ok(Some(updated))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Restores a peer's trust tier from Untrusted back to an authorized tier.
+    pub fn unblock_peer(
+        &mut self,
+        query: &str,
+        tier: TrustTier,
+    ) -> Result<Option<MeshPeer>, std::io::Error> {
+        let node_id = match self.find_peer_id(query) {
+            Some(id) => id,
+            None => return Ok(None),
+        };
+        let new_tier = if tier == TrustTier::Untrusted {
+            TrustTier::Worker
+        } else {
+            tier
+        };
+        if let Some(peer) = self.peers.get_mut(&node_id) {
+            peer.trust_tier = new_tier;
+            let updated = peer.clone();
+            self.save_to_disk()?;
+            Ok(Some(updated))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Sets a peer's trust tier (admin, director, worker, observer, untrusted).
+    pub fn set_tier(
+        &mut self,
+        query: &str,
+        tier: TrustTier,
+    ) -> Result<Option<MeshPeer>, std::io::Error> {
+        let node_id = match self.find_peer_id(query) {
+            Some(id) => id,
+            None => return Ok(None),
+        };
+        if let Some(peer) = self.peers.get_mut(&node_id) {
+            peer.trust_tier = tier;
+            let updated = peer.clone();
+            self.save_to_disk()?;
+            Ok(Some(updated))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Returns a list of all currently pinned peers.
+    pub fn list_peers(&self) -> Vec<MeshPeer> {
+        self.peers.values().cloned().collect()
+    }
+
+    /// Returns a list of all approved peers (trust tier != Untrusted).
+    pub fn list_approved(&self) -> Vec<MeshPeer> {
+        self.peers
+            .values()
+            .filter(|p| p.trust_tier != TrustTier::Untrusted)
+            .cloned()
+            .collect()
+    }
+
+    /// Returns a list of all blocked/untrusted peers.
+    pub fn list_blocked(&self) -> Vec<MeshPeer> {
+        self.peers
+            .values()
+            .filter(|p| p.trust_tier == TrustTier::Untrusted)
+            .cloned()
+            .collect()
+    }
+
+    /// Checks if a peer is blocked or untrusted.
+    pub fn is_blocked(&self, node_id: &str) -> bool {
+        self.peers
+            .get(node_id)
+            .map(|p| p.trust_tier == TrustTier::Untrusted)
+            .unwrap_or(false)
+    }
+
+    /// Updates last-seen timestamp and appends new endpoint if provided.
+    pub fn record_heartbeat(
+        &mut self,
+        node_id: &str,
+        endpoint: Option<&str>,
+    ) -> Result<(), std::io::Error> {
+        if let Some(peer) = self.peers.get_mut(node_id) {
+            peer.last_seen_at = now_secs();
+            if let Some(ep) = endpoint {
+                if !peer.endpoints.contains(&ep.to_string()) {
+                    peer.endpoints.push(ep.to_string());
+                }
+            }
+            self.save_to_disk()?;
+        }
+        Ok(())
+    }
+
+    /// Atomically persists registry to disk.
+    fn save_to_disk(&self) -> Result<(), std::io::Error> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_vec_pretty(&self.peers).map_err(std::io::Error::other)?;
+
+        let temp_path = self.path.with_extension("tmp");
+        fs::write(&temp_path, &json)?;
+        fs::rename(&temp_path, &self.path)?;
+        Ok(())
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_peer_registry_lifecycle() {
+        let dir = TempDir::new().expect("TempDir");
+        let path = dir.path().join("mesh_peers.json");
+        let mut reg = PeerRegistry::load_or_create(&path).expect("Create registry");
+
+        let peer = MeshPeer {
+            node_id: "deadbeef".to_string(),
+            node_urn: "urn:baoclaw:node:deadbeef".to_string(),
+            alias: "remote-worker".to_string(),
+            public_key_base64: "dGVzdC1rZXk=".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec!["127.0.0.1:4242".to_string()],
+            first_seen_at: 0,
+            last_seen_at: 0,
+            pinned_at: 0,
+            allowed_projects: vec!["*".to_string()],
+        };
+
+        // First encounter check
+        assert_eq!(
+            reg.verify_peer_key("deadbeef", "dGVzdC1rZXk="),
+            PeerKeyStatus::FirstEncounter
+        );
+
+        // Pin peer
+        reg.pin_peer(peer.clone()).expect("Pin peer");
+        match reg.verify_peer_key("deadbeef", "dGVzdC1rZXk=") {
+            PeerKeyStatus::PinnedMatch(pinned) => {
+                assert_eq!(pinned.node_id, "deadbeef");
+                assert_eq!(pinned.alias, "remote-worker");
+                assert!(pinned.pinned_at > 0);
+            }
+            _ => panic!("Expected PinnedMatch"),
+        }
+
+        // Tamper detection
+        assert!(matches!(
+            reg.verify_peer_key("deadbeef", "dGFtcGVyZWQ="),
+            PeerKeyStatus::KeyMismatch { .. }
+        ));
+
+        // Persistence verification
+        let reloaded = PeerRegistry::load_or_create(&path).expect("Reload");
+        assert!(reloaded.get_peer("deadbeef").is_some());
+    }
+
+    #[test]
+    fn test_peer_registry_blocking_and_filtering() {
+        let dir = TempDir::new().expect("TempDir");
+        let path = dir.path().join("mesh_peers.json");
+        let mut reg = PeerRegistry::load_or_create(&path).expect("Create registry");
+
+        let peer1 = MeshPeer {
+            node_id: "aabbccdd11223344".to_string(),
+            node_urn: "urn:baoclaw:node:aabbccdd11223344".to_string(),
+            alias: "worker-1".to_string(),
+            public_key_base64: "a2V5LTE=".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec!["10.0.0.1:4242".to_string()],
+            first_seen_at: 100,
+            last_seen_at: 100,
+            pinned_at: 100,
+            allowed_projects: vec!["*".to_string()],
+        };
+
+        let peer2 = MeshPeer {
+            node_id: "eeff001122334455".to_string(),
+            node_urn: "urn:baoclaw:node:eeff001122334455".to_string(),
+            alias: "director-2".to_string(),
+            public_key_base64: "a2V5LTI=".to_string(),
+            trust_tier: TrustTier::Director,
+            endpoints: vec!["10.0.0.2:4242".to_string()],
+            first_seen_at: 100,
+            last_seen_at: 100,
+            pinned_at: 100,
+            allowed_projects: vec!["*".to_string()],
+        };
+
+        reg.pin_peer(peer1).expect("Pin peer1");
+        reg.pin_peer(peer2).expect("Pin peer2");
+
+        assert_eq!(reg.list_approved().len(), 2);
+        assert_eq!(reg.list_blocked().len(), 0);
+
+        // Find by alias
+        let found = reg.find_peer("worker-1").expect("Find by alias");
+        assert_eq!(found.node_id, "aabbccdd11223344");
+
+        // Find by URN
+        let found_urn = reg
+            .find_peer("urn:baoclaw:node:eeff001122334455")
+            .expect("Find by URN");
+        assert_eq!(found_urn.alias, "director-2");
+
+        // Block peer1 by alias
+        let blocked = reg
+            .block_peer("worker-1")
+            .expect("Block peer")
+            .expect("Found");
+        assert_eq!(blocked.trust_tier, TrustTier::Untrusted);
+        assert!(reg.is_blocked("aabbccdd11223344"));
+
+        assert_eq!(reg.list_approved().len(), 1);
+        assert_eq!(reg.list_blocked().len(), 1);
+        assert_eq!(reg.list_blocked()[0].alias, "worker-1");
+
+        // Unblock peer1 back to Admin
+        let unblocked = reg
+            .unblock_peer("aabbccdd11223344", TrustTier::Admin)
+            .expect("Unblock")
+            .expect("Found");
+        assert_eq!(unblocked.trust_tier, TrustTier::Admin);
+        assert!(!reg.is_blocked("aabbccdd11223344"));
+        assert_eq!(reg.list_approved().len(), 2);
+        assert_eq!(reg.list_blocked().len(), 0);
+
+        // Set tier
+        let tiered = reg
+            .set_tier("director-2", TrustTier::Observer)
+            .expect("Set tier")
+            .expect("Found");
+        assert_eq!(tiered.trust_tier, TrustTier::Observer);
+    }
+}

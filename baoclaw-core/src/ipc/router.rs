@@ -456,6 +456,41 @@ pub enum ClientMethod {
         #[serde(default = "default_unified_search_limit")]
         limit: usize,
     },
+
+    // ── Distributed Fleet Mesh RPC (Plan 23A) ──
+    #[serde(rename = "meshStatus", alias = "mesh.status")]
+    MeshStatus,
+    #[serde(rename = "meshPeers", alias = "mesh.peers")]
+    MeshPeers {
+        #[serde(default)]
+        filter: Option<String>,
+        #[serde(default)]
+        tier: Option<String>,
+    },
+    #[serde(rename = "meshPending", alias = "mesh.pending")]
+    MeshPending,
+    #[serde(rename = "meshPair", alias = "mesh.pair")]
+    MeshPair { endpoint: String },
+    #[serde(rename = "meshApproveConsent", alias = "mesh.approve_consent")]
+    MeshApproveConsent {
+        node_id: String,
+        #[serde(default)]
+        tier: Option<String>,
+    },
+    #[serde(rename = "meshRejectConsent", alias = "mesh.reject_consent")]
+    MeshRejectConsent { node_id: String },
+    #[serde(rename = "meshBlock", alias = "mesh.block")]
+    MeshBlock { identifier: String },
+    #[serde(rename = "meshUnblock", alias = "mesh.unblock")]
+    MeshUnblock {
+        identifier: String,
+        #[serde(default)]
+        tier: Option<String>,
+    },
+    #[serde(rename = "meshRemovePeer", alias = "mesh.remove_peer")]
+    MeshRemovePeer { identifier: String },
+    #[serde(rename = "meshSetTier", alias = "mesh.set_tier")]
+    MeshSetTier { identifier: String, tier: String },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
