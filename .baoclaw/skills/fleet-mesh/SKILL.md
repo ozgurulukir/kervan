@@ -91,3 +91,26 @@ When agents interact across physical nodes:
 3. **Config Isolation Rule**:
    - `mesh.*` configuration can ONLY be set in global `~/.baoclaw/config.json`.
    - Untrusted repository workspace configs (`<cwd>/.baoclaw/config.json`) are strictly blocked from altering mesh settings or trust tiers.
+
+---
+
+## 6. Distributed Fleet Event Bus Bridge & Reactive Federation
+
+The Fleet Event Bus connects sovereign daemons across network boundaries:
+
+1. **Multiplexed Wire Tunneling (`EVENT_BUS_STREAM_ID = 0x03`)**:
+   - Event broadcast and state synchronization traffic flows over logical stream `0x03` on established Noise XX transport connections.
+   - Encrypted with ChaCha20-Poly1305 AEAD; multiplexed alongside control and RPC frames without opening additional firewall ports.
+2. **Broadcast Storm & Loop Suppression**:
+   - **Anti-Echo**: Origin URN is stamped on all outbound events (`origin_node = urn:baoclaw:node:<hex>`). Daemons drop incoming events originating from themselves.
+   - **Hop Ceiling (`MAX_HOPS = 3`)**: Multi-hop forwarded events increment `hop_count`; dropped if `>= 3` to prevent routing loops in meshed topologies.
+   - **LRU Dedup Ring Buffer (`DedupRingBuffer`)**: 4,096-entry ring buffer tracks `(origin_node, seq)` coordinates to filter out multi-path duplicates with O(1) latency.
+3. **Selective Subscription Filters (`MeshSubscriptionFilter`)**:
+   - Daemons negotiate subscription criteria during handshake (`0x0A`), filtering by project slug, category (`artifact`, `decision`, `schema`), and URN prefixes to minimize bandwidth.
+4. **Strict Zero-Disk-Write Invariant**:
+   - Remote events ingested via `publish_foreign` trigger in-memory foreign cache eviction and reactive freshness projection invalidation in `FederatedCatalog` — never writing to or modifying local catalog files on disk.
+5. **Partition Recovery & Catch-Up Sync (`EventCatchupSync`)**:
+   - Peer sequence high-water marks (`last_seen_seq`) are persisted in `mesh_peers.json`.
+   - On reconnection after network splits, nodes exchange `EventSyncRequest` (`0x0B`) and `EventSyncResponse` (`0x0C`) to replay missed events from circular history buffers without full catalog resync.
+6. **Live Visibility & Telemetry**:
+   - Operators inspect event bridge health via `baoclaw mesh status`, which displays active bridge peer count, forwarded events, and received events.

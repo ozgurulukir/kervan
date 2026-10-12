@@ -8,13 +8,20 @@ use super::entry::{IndexCategory, IndexEntry};
 use super::store::CatalogEvent;
 
 /// Broadcast envelope containing a catalog mutation and fleet routing metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogEventEnvelope {
     pub seq: u64,
     pub timestamp: u64,
     pub source_project: String,
     pub urn: Option<String>,
     pub event: CatalogEvent,
+    // Distributed Mesh Extensions (Plan 23C)
+    #[serde(default)]
+    pub origin_node: Option<String>,
+    #[serde(default)]
+    pub hop_count: u8,
+    #[serde(default)]
+    pub correlation_id: Option<String>,
 }
 
 /// Filter criteria for selective event subscription across workspaces.
@@ -73,6 +80,7 @@ impl FleetEventFilter {
 pub struct FleetEventBus {
     tx: broadcast::Sender<CatalogEventEnvelope>,
     seq_counter: AtomicU64,
+    local_node_urn: std::sync::RwLock<Option<String>>,
 }
 
 impl FleetEventBus {
@@ -82,7 +90,20 @@ impl FleetEventBus {
         Self {
             tx,
             seq_counter: AtomicU64::new(1),
+            local_node_urn: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Sets the local sovereign node URN for origin tagging on broadcast events.
+    pub fn set_node_urn(&self, urn: impl Into<String>) {
+        if let Ok(mut guard) = self.local_node_urn.write() {
+            *guard = Some(urn.into());
+        }
+    }
+
+    /// Returns the local sovereign node URN, if configured.
+    pub fn get_node_urn(&self) -> Option<String> {
+        self.local_node_urn.read().ok().and_then(|g| g.clone())
     }
 
     /// Publish a catalog event from a source workspace into the fleet bus.
@@ -105,8 +126,17 @@ impl FleetEventBus {
             source_project: source_project.into(),
             urn,
             event,
+            origin_node: self.get_node_urn(),
+            hop_count: 0,
+            correlation_id: None,
         };
 
+        self.tx.send(envelope).unwrap_or(0)
+    }
+
+    /// Publish a foreign catalog event received from the mesh bridge into the local fleet bus.
+    /// Preserves original sequence, timestamp, origin node, and hop count without incrementing local sequence.
+    pub fn publish_foreign(&self, envelope: CatalogEventEnvelope) -> usize {
         self.tx.send(envelope).unwrap_or(0)
     }
 
@@ -167,6 +197,9 @@ mod tests {
                 path: "api.json".to_string(),
                 size_bytes: 1024,
             },
+            origin_node: None,
+            hop_count: 0,
+            correlation_id: None,
         };
 
         let f_matching = FleetEventFilter {
@@ -197,8 +230,68 @@ mod tests {
                 urn: "urn:baoclaw:artifact:shared-sdk:api.json".to_string(),
                 reason: "deprecated".to_string(),
             },
+            origin_node: None,
+            hop_count: 0,
+            correlation_id: None,
         };
         assert!(f_matching.matches(&inv_envelope));
         assert!(!f_wrong_cat.matches(&inv_envelope));
+    }
+
+    #[tokio::test]
+    async fn test_fleet_event_bus_mesh_origin_and_publish_foreign() {
+        let bus = FleetEventBus::new(32);
+        bus.set_node_urn("urn:baoclaw:node:local-coordinator");
+        assert_eq!(
+            bus.get_node_urn().as_deref(),
+            Some("urn:baoclaw:node:local-coordinator")
+        );
+
+        let mut rx = bus.subscribe();
+
+        // 1. Local publish populates origin_node and hop_count = 0
+        bus.publish(
+            "my-repo",
+            CatalogEvent::EntryInvalidated {
+                urn: "urn:baoclaw:artifact:my-repo:schema.json".to_string(),
+                reason: "Modified".to_string(),
+            },
+        );
+
+        let env1 = rx.recv().await.unwrap();
+        assert_eq!(
+            env1.origin_node.as_deref(),
+            Some("urn:baoclaw:node:local-coordinator")
+        );
+        assert_eq!(env1.hop_count, 0);
+
+        // 2. Foreign publish preserves foreign metadata and sequence
+        let foreign_envelope = CatalogEventEnvelope {
+            seq: 999,
+            timestamp: 1234567,
+            source_project: "remote-worker".to_string(),
+            urn: Some("urn:baoclaw:artifact:remote-worker:build.wasm".to_string()),
+            event: CatalogEvent::EntryRegistered {
+                urn: "urn:baoclaw:artifact:remote-worker:build.wasm".to_string(),
+                category: IndexCategory::Artifact,
+                path: "build.wasm".to_string(),
+                size_bytes: 4096,
+            },
+            origin_node: Some("urn:baoclaw:node:remote-box".to_string()),
+            hop_count: 1,
+            correlation_id: Some("corr-abc".to_string()),
+        };
+
+        bus.publish_foreign(foreign_envelope);
+
+        let env2 = rx.recv().await.unwrap();
+        assert_eq!(env2.seq, 999);
+        assert_eq!(env2.source_project, "remote-worker");
+        assert_eq!(
+            env2.origin_node.as_deref(),
+            Some("urn:baoclaw:node:remote-box")
+        );
+        assert_eq!(env2.hop_count, 1);
+        assert_eq!(env2.correlation_id.as_deref(), Some("corr-abc"));
     }
 }

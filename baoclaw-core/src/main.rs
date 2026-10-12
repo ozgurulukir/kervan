@@ -89,6 +89,8 @@ struct SharedState {
     pub(crate) mesh_server: Option<Arc<baoclaw_core::mesh::MeshTransportServer>>,
     /// Distributed Fleet Mesh LAN discovery manager (Plan 23B).
     pub(crate) mesh_discovery: Option<Arc<baoclaw_core::mesh::MeshDiscoveryManager>>,
+    /// Distributed Fleet Mesh Event Bus Bridge (Plan 23C).
+    pub(crate) mesh_bridge: Option<Arc<baoclaw_core::mesh::MeshEventBridge>>,
 }
 
 impl SharedState {
@@ -1458,8 +1460,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Write metadata file for discovery by CLI
     write_meta(&socket_path, &opts.cwd_str, &session_id);
 
-    // Distributed Fleet Mesh Transport Server & LAN Discovery (Plans 23A, 23B)
-    let (mesh_server, mesh_discovery) = if baoclaw_config.mesh.enabled {
+    // Distributed Fleet Mesh Transport Server, LAN Discovery & Event Bridge (Plans 23A, 23B, 23C)
+    let (mesh_server, mesh_discovery, mesh_bridge) = if baoclaw_config.mesh.enabled {
         let home = startup::home_directory();
         let id_path = home.join(".baoclaw").join("mesh_identity.json");
         let peers_path = home.join(".baoclaw").join("mesh_peers.json");
@@ -1492,6 +1494,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     };
 
+                    let bridge_opt = if let Some(ref srv) = server_opt {
+                        let bridge = baoclaw_core::mesh::MeshEventBridge::start(
+                            identity.clone(),
+                            fleet_event_bus.clone(),
+                            reg_arc.clone(),
+                        );
+                        srv.set_event_bridge(bridge.clone()).await;
+                        Some(bridge)
+                    } else {
+                        None
+                    };
+
                     let discovery_opt = match baoclaw_core::mesh::MeshDiscoveryManager::start(
                         identity,
                         baoclaw_config.mesh.clone(),
@@ -1507,20 +1521,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     };
 
-                    (server_opt, discovery_opt)
+                    (server_opt, discovery_opt, bridge_opt)
                 }
                 Err(e) => {
                     eprintln!("[mesh] Failed to initialize peer registry: {}", e);
-                    (None, None)
+                    (None, None, None)
                 }
             },
             Err(e) => {
                 eprintln!("[mesh] Failed to load node identity: {}", e);
-                (None, None)
+                (None, None, None)
             }
         }
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     // Assemble the daemon SharedState
@@ -1550,6 +1564,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         fleet_event_bus,
         mesh_server,
         mesh_discovery,
+        mesh_bridge,
     )
     .await;
 
@@ -1697,6 +1712,11 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
                     }
                 );
                 println!("  Discovered LAN:   {}", status.discovered_peer_count);
+                println!("  Bridge Active:    {}", status.bridge_active_peer_count);
+                println!(
+                    "  Bridge Events:    {} fwd / {} recv",
+                    status.bridge_forwarded_event_count, status.bridge_received_event_count
+                );
             } else {
                 let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
                 let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;

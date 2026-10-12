@@ -68,6 +68,8 @@ pub struct MeshPeer {
     pub last_seen_at: u64,
     pub pinned_at: u64,
     pub allowed_projects: Vec<String>,
+    #[serde(default)]
+    pub last_seen_seq: u64,
 }
 
 /// Verification outcome when authenticating a peer during handshake.
@@ -197,6 +199,17 @@ impl PeerRegistry {
     /// Resolves the node_id for a given query identifier.
     pub fn find_peer_id(&self, query: &str) -> Option<String> {
         self.find_peer(query).map(|p| p.node_id.clone())
+    }
+
+    /// Updates the last processed event sequence number for a peer (Plan 23C).
+    pub fn update_peer_seq(&mut self, node_id: &str, seq: u64) -> Result<(), std::io::Error> {
+        if let Some(peer) = self.peers.get_mut(node_id) {
+            if seq > peer.last_seen_seq {
+                peer.last_seen_seq = seq;
+                self.save_to_disk()?;
+            }
+        }
+        Ok(())
     }
 
     /// Marks a peer as Untrusted (blocked), revoking its access immediately.
@@ -352,6 +365,7 @@ mod tests {
             last_seen_at: 0,
             pinned_at: 0,
             allowed_projects: vec!["*".to_string()],
+            last_seen_seq: 0,
         };
 
         // First encounter check
@@ -399,6 +413,7 @@ mod tests {
             last_seen_at: 100,
             pinned_at: 100,
             allowed_projects: vec!["*".to_string()],
+            last_seen_seq: 0,
         };
 
         let peer2 = MeshPeer {
@@ -412,6 +427,7 @@ mod tests {
             last_seen_at: 100,
             pinned_at: 100,
             allowed_projects: vec!["*".to_string()],
+            last_seen_seq: 0,
         };
 
         reg.pin_peer(peer1).expect("Pin peer1");

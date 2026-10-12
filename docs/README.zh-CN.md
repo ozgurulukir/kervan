@@ -86,6 +86,7 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 多工作区与项目自主发现（ProjectTool）— 内置 `ProjectTool`（别名：`projects`、`workspace`、`ProjectListTool`），支持 `list`、`get`、`register`、`update` 操作，为 Agent 提供跨项目工作区发现能力；在派发跨项目团队（`TeamTool(project: ...)`）前自主检索注册的工作区与路径，`list` 和 `get` 均为只读并发安全（`is_read_only = true`），避免后台与无头会话触发交互式权限阻塞。
 - 定时任务与提醒工具（CronTool）— 内置 `CronTool`（别名：`cron`、`schedule`、`reminder`、`ScheduleTool`），向 Agent 开放守护进程持久化调度器（`~/.baoclaw/cron.json`）；支持自主安排周期检查、定时维护和未来提醒（`every <周期>`、`daily <HH:MM>`、`weekly <day> <HH:MM>`），`list` 操作具备只读并发安全（`is_read_only = true`），支持 `list`、`add`、`remove`、`toggle` 操作。
 - 后台任务管理工具（TaskTool）— 内置 `TaskTool`（别名：`task`、`bg_task`、`background_task`、`BackgroundTaskTool`），向 Agent 开放守护进程异步任务管理器（`TaskManager`）；支持自主在后台启动耗时编译、测试或基准评测（`operation: "start"`），查询进度与输出结果（`operation: "status"`），列出所有任务（`operation: "list"`）以及中止任务（`operation: "stop"`）。`list` 与 `status` 具备只读并发安全（`is_read_only = true`），并通过防 Fork 炸弹保障（`resolve_without(&["TaskTool"])`）防止子引擎递归调用。
+- 分布式安全网格传输与全舰队事件总线桥接（Mesh Transport & Event Bus Bridge）— 基于 Ed25519 主权节点身份与 Noise XX 相互认证加密通道，实现跨物理主机的零信任安全互联；内置零配置局域网发现（mDNS 与 UDP 组播回退）与首次交互审批门禁（SAS PIN）；在 Stream 0x03 复用全舰队事件总线桥接（FleetEventBus Bridge），具备 Origin 标记、防回环跳数限制（MAX_HOPS=3）与 4096 槽 LRU 去重环形缓冲；支持断网分区恢复高水位线回放（EventCatchupSync）；严格遵守远端事件零磁盘写入隔离（Zero-Disk-Write），仅在内存中使缓存失效并响应式级联刷新新鲜度状态。
 
 ### 🛠️ 内置工具
 

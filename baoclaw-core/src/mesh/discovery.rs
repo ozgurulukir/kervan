@@ -355,20 +355,35 @@ impl MeshDiscoveryManager {
                                 }
                             }
 
-                            match MeshClient::connect(&ep, &id, reg).await {
-                                Ok(HandshakeOutcome::Established(session)) => {
+                            match MeshClient::connect_stream(&ep, &id, reg).await {
+                                Ok((HandshakeOutcome::Established(session), stream_opt)) => {
+                                    let session_arc = Arc::new(session);
                                     srv_clone
                                         .state
                                         .active_sessions
                                         .write()
                                         .await
-                                        .insert(n_id, Arc::new(session));
+                                        .insert(n_id.clone(), session_arc.clone());
+                                    if let Some(stream) = stream_opt {
+                                        let bridge_opt =
+                                            srv_clone.state.event_bridge.read().await.clone();
+                                        if let Some(bridge) = bridge_opt {
+                                            bridge
+                                                .attach_peer_stream(
+                                                    n_id,
+                                                    session_arc,
+                                                    stream,
+                                                    super::bridge::MeshSubscriptionFilter::all(),
+                                                )
+                                                .await;
+                                        }
+                                    }
                                     eprintln!(
                                         "[mesh-discovery] Zero-touch auto-connected to trusted LAN peer '{}' at {}",
                                         a_name, ep
                                     );
                                 }
-                                Ok(HandshakeOutcome::Quarantined { .. }) => {}
+                                Ok((HandshakeOutcome::Quarantined { .. }, _)) => {}
                                 Err(e) => {
                                     eprintln!(
                                         "[mesh-discovery] Auto-connect attempt to '{}' at {} failed: {}",

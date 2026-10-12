@@ -58,6 +58,13 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         (cfg.discovery_enabled, 0)
     };
 
+    let (bridge_active, bridge_fwd, bridge_recv) = if let Some(ref bridge) = shared.mesh_bridge {
+        let (active, fwd, recv) = bridge.stats().await;
+        (active, fwd as u64, recv as u64)
+    } else {
+        (0, 0, 0)
+    };
+
     let status = MeshStatus {
         enabled: cfg.enabled,
         node_id,
@@ -70,6 +77,9 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
         pinned_peer_count,
         discovery_enabled,
         discovered_peer_count,
+        bridge_active_peer_count: bridge_active,
+        bridge_forwarded_event_count: bridge_fwd,
+        bridge_received_event_count: bridge_recv,
     };
 
     let mut guard = writer.lock().await;
@@ -176,17 +186,31 @@ pub(super) async fn scm_mesh_pair(
         }
     };
 
-    match MeshClient::connect(&endpoint, &identity, registry.clone()).await {
-        Ok(outcome) => {
+    match MeshClient::connect_stream(&endpoint, &identity, registry.clone()).await {
+        Ok((outcome, stream_opt)) => {
             let mut guard = writer.lock().await;
             match outcome {
                 HandshakeOutcome::Established(session) => {
+                    let peer_meta = session.remote_peer.clone();
+                    let session_arc = Arc::new(session);
+                    if let Some(stream) = stream_opt {
+                        if let Some(ref bridge) = shared.mesh_bridge {
+                            bridge
+                                .attach_peer_stream(
+                                    peer_meta.node_id.clone(),
+                                    session_arc,
+                                    stream,
+                                    baoclaw_core::mesh::MeshSubscriptionFilter::all(),
+                                )
+                                .await;
+                        }
+                    }
                     let _ = guard
                         .send_response(
                             id,
                             json!({
                                 "status": "established",
-                                "peer": session.remote_peer,
+                                "peer": peer_meta,
                             }),
                         )
                         .await;

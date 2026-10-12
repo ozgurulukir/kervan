@@ -997,6 +997,19 @@ To enable multi-host distributed fleet communications across physical machines a
    - **First-Encounter Consent Gate Integration**: Unknown LAN nodes are quarantined in `PairingState`. Operators inspect LAN nodes via `baoclaw mesh scan` (or `meshScan` IPC) and pair them with `baoclaw mesh pair <endpoint|alias>`, requiring SAS PIN verification before keys are pinned to `mesh_peers.json`.
    - **Discovery Control Modes**: Configured via `mesh.discovery_mode` (`active`, `passive`, or `disabled`), `mesh.discovery_enabled`, and `mesh.multicast_enabled` in `config.json`.
 
+7. **Distributed Fleet Event Bus Bridge & Reactive State Federation (`bridge.rs`, `dedup.rs`, `sync.rs`)**:
+   - **Multi-Host Bus Tunneling (`EVENT_BUS_STREAM_ID = 0x03`)**: Extends the local in-memory `FleetEventBus` across authenticated Noise XX connections, multiplexing event frames alongside control and RPC streams on a single TCP socket.
+   - **Anti-Echo & Loop Suppression**:
+     - _Origin Tagging_: Every outbound envelope stamps `origin_node = urn:baoclaw:node:<hex>`. If an envelope arrives with `origin_node == self.node_urn`, it is dropped immediately.
+     - _Hop Ceiling (`MAX_HOPS = 3`)_: Each forward increments `hop_count`. Envelopes reaching `MAX_HOPS` are dropped to prevent cyclic routing loops in meshed topologies.
+     - _Bounded Deduplication Ring Buffer (`DedupRingBuffer`)_: In-memory LRU tracking recently seen `(origin_node, seq)` coordinates with a default capacity of 4,096 entries, dropping multi-path duplicates with O(1) amortized cost.
+   - **Selective Subscription Filtering (`MeshSubscriptionFilter`)**: Peers negotiate subscription criteria on handshake (opcode `0x0A`) matching target project slugs, URN prefixes, and catalog categories (`artifact`, `decision`, `schema`), minimizing unnecessary inter-node wire traffic.
+   - **Strict Zero-Disk-Write Isolation**: Remote events ingested via `publish_foreign` are delivered to `FederatedCatalog` without ever invoking SQLite writes or altering local store disk files. Foreign caches and reactive freshness projections are invalidated solely in memory.
+   - **Partition Recovery Catch-Up Synchronization (`EventCatchupSync`)**:
+     - Nodes track peer sequence high-water marks in `MeshPeer::last_seen_seq` persisted to `mesh_peers.json`.
+     - Upon restoring connectivity after network partitions, nodes exchange `EventSyncRequest` (opcode `0x0B`) and `EventSyncResponse` (opcode `0x0C`), replaying missed events from circular history buffers without triggering full-catalog retransmission.
+   - **Telemetry & Status Visibility**: Live metrics (`bridge_active_peer_count`, `bridge_forwarded_event_count`, `bridge_received_event_count`) are exposed through `MeshStatus`, IPC `meshStatus`, and `baoclaw mesh status`.
+
 ## See also
 
 - [Multi-agent teams](TEAMS.md)

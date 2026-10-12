@@ -186,6 +186,7 @@ async fn test_first_encounter_consent_gate_and_approval_transition() {
         last_seen_at: current_timestamp_secs(),
         pinned_at: current_timestamp_secs(),
         allowed_projects: vec![],
+        last_seen_seq: 0,
     };
     registry
         .write()
@@ -234,6 +235,7 @@ async fn test_zero_touch_auto_reconnect_for_pinned_peer() {
             last_seen_at: current_timestamp_secs(),
             pinned_at: current_timestamp_secs(),
             allowed_projects: vec![],
+            last_seen_seq: 0,
         })
         .unwrap();
 
@@ -249,6 +251,7 @@ async fn test_zero_touch_auto_reconnect_for_pinned_peer() {
             last_seen_at: current_timestamp_secs(),
             pinned_at: current_timestamp_secs(),
             allowed_projects: vec![],
+            last_seen_seq: 0,
         })
         .unwrap();
 
@@ -346,6 +349,7 @@ async fn test_blocked_peer_ignored_during_discovery() {
         last_seen_at: current_timestamp_secs(),
         pinned_at: current_timestamp_secs(),
         allowed_projects: vec![],
+        last_seen_seq: 0,
     })
     .expect("Pin rogue node");
 

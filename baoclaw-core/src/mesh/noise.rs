@@ -151,6 +151,7 @@ impl NoiseSession {
 }
 
 /// Result of a completed or quarantined Noise XX handshake.
+#[allow(clippy::large_enum_variant)]
 pub enum HandshakeOutcome {
     /// Peer is already pinned and verified. Ready for immediate communication.
     Established(NoiseSession),
@@ -212,6 +213,7 @@ pub fn evaluate_remote_hello(
                 last_seen_at: now_secs(),
                 pinned_at: 0,
                 allowed_projects: vec!["*".to_string()],
+                last_seen_seq: 0,
             };
             Ok((candidate, true))
         }
@@ -230,6 +232,80 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Helper for tests: establishes an encrypted Noise XX session pair in-memory.
+pub fn establish_in_memory_session_pair(
+    node_a: &NodeIdentity,
+    node_b: &NodeIdentity,
+) -> (NoiseSession, NoiseSession) {
+    let mut initiator = build_initiator(node_a).expect("build initiator");
+    let mut responder = build_responder(node_b).expect("build responder");
+
+    let mut buf_msg1 = [0u8; 1024];
+    let mut buf_msg2 = [0u8; 1024];
+    let mut buf_msg3 = [0u8; 1024];
+    let mut payload_buf = [0u8; 1024];
+
+    // 1. Initiator -> Responder
+    let len1 = initiator.write_message(&[], &mut buf_msg1).unwrap();
+    responder
+        .read_message(&buf_msg1[..len1], &mut payload_buf)
+        .unwrap();
+
+    // 2. Responder -> Initiator
+    let (_, pub_b) = node_b.derive_noise_static_keypair();
+    let hello_b = HandshakeHello::create(node_b, &pub_b).expect("create hello b");
+    let hello_b_json = serde_json::to_vec(&hello_b).unwrap();
+    let len2 = responder
+        .write_message(&hello_b_json, &mut buf_msg2)
+        .unwrap();
+    initiator
+        .read_message(&buf_msg2[..len2], &mut payload_buf)
+        .unwrap();
+
+    // 3. Initiator -> Responder
+    let (_, pub_a) = node_a.derive_noise_static_keypair();
+    let hello_a = HandshakeHello::create(node_a, &pub_a).expect("create hello a");
+    let hello_a_json = serde_json::to_vec(&hello_a).unwrap();
+    let len3 = initiator
+        .write_message(&hello_a_json, &mut buf_msg3)
+        .unwrap();
+    responder
+        .read_message(&buf_msg3[..len3], &mut payload_buf)
+        .unwrap();
+
+    let peer_b_for_a = MeshPeer {
+        node_id: node_b.node_id.clone(),
+        node_urn: node_b.node_urn.clone(),
+        alias: node_b.alias.clone(),
+        public_key_base64: node_b.public_key_base64.clone(),
+        trust_tier: TrustTier::Worker,
+        endpoints: vec![],
+        first_seen_at: now_secs(),
+        last_seen_at: now_secs(),
+        pinned_at: now_secs(),
+        allowed_projects: vec!["*".to_string()],
+        last_seen_seq: 0,
+    };
+
+    let peer_a_for_b = MeshPeer {
+        node_id: node_a.node_id.clone(),
+        node_urn: node_a.node_urn.clone(),
+        alias: node_a.alias.clone(),
+        public_key_base64: node_a.public_key_base64.clone(),
+        trust_tier: TrustTier::Worker,
+        endpoints: vec![],
+        first_seen_at: now_secs(),
+        last_seen_at: now_secs(),
+        pinned_at: now_secs(),
+        allowed_projects: vec!["*".to_string()],
+        last_seen_seq: 0,
+    };
+
+    let session_a = NoiseSession::new(initiator.into_transport_mode().unwrap(), peer_b_for_a);
+    let session_b = NoiseSession::new(responder.into_transport_mode().unwrap(), peer_a_for_b);
+    (session_a, session_b)
 }
 
 #[cfg(test)]
@@ -311,6 +387,7 @@ mod tests {
             last_seen_at: 0,
             pinned_at: 0,
             allowed_projects: vec![],
+            last_seen_seq: 0,
         };
 
         let session_a = NoiseSession::new(transport_a, dummy_peer.clone());
