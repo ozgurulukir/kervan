@@ -481,7 +481,13 @@ pub(super) async fn build_engine_registry(
         .project_registry
         .clone()
         .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new()));
-    core_tools.push(Arc::new(ProjectTool::new(project_reg)));
+    core_tools.push(Arc::new(ProjectTool::new(project_reg.clone())));
+    core_tools.push(Arc::new(tools::builtins::UnifiedSearchTool::new(
+        Arc::clone(memory_store),
+        kit.catalog.clone(),
+        Some(project_reg.clone()),
+    )));
+
     let cron_mgr = kit
         .cron
         .clone()

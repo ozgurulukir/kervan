@@ -280,38 +280,39 @@ loop — each carries an inline status note and a tracking issue.
 
 ### CLI Commands
 
-| Command                   | Description                                        |
-| ------------------------- | -------------------------------------------------- |
-| `/projects`, `/project`   | Fleet management: list, focus, status, new, desc   |
-| `/tools`                  | List registered tools                              |
-| `/mcp [refresh [server]]` | List MCP servers · refresh/reconnect one or all    |
-| `/skills`                 | List loaded skills                                 |
-| `/plugins`                | List installed plugins                             |
-| `/model [name]`           | Show or switch model                               |
-| `/think`                  | Toggle extended thinking mode                      |
-| `/compact`                | Compress conversation context                      |
-| `/memory`                 | Long-term memory: list, add, delete, clear         |
-| `/cron`                   | Scheduled tasks: add, list, remove, toggle         |
-| `/wake`                   | Event wake-ups: add, list, history, remove, toggle |
-| `/diff`                   | Git diff summary                                   |
-| `/commit <msg>`           | Stage all and commit                               |
-| `/git`                    | Git status (branch, changes)                       |
-| `/task`                   | Background tasks: run, list, status, stop          |
-| `/tasks`                  | Full alias of `/task`                              |
-| `/team`, `/teams`         | Multi-agent team orchestration: list, run, etc.    |
-| `/spec`                   | Spec workflow: list, new, show, status, run        |
-| `/search`                 | Search conversation history: /search <query>       |
-| `/export [p]`             | Export transcript to Markdown                      |
-| `/status`                 | Daemon connection & session overview               |
-| `/voice`                  | Voice input (requires whisper.cpp)                 |
-| `/telegram`               | Manage Telegram gateway: start, stop, status       |
-| `/telemetry`              | Telemetry: status, on/off, stats, trends           |
-| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)            |
-| `/abort`                  | Cancel current request (or press Ctrl+C)           |
-| `/clear`                  | Clear screen                                       |
-| `/help`                   | Show all commands                                  |
-| `/quit`                   | Disconnect (daemon keeps running)                  |
-| `/shutdown`               | Stop the daemon process                            |
+| Command                   | Description                                               |
+| ------------------------- | --------------------------------------------------------- |
+| `/projects`, `/project`   | Fleet management: list, focus, status, new, desc          |
+| `/tools`                  | List registered tools                                     |
+| `/mcp [refresh [server]]` | List MCP servers · refresh/reconnect one or all           |
+| `/skills`                 | List loaded skills                                        |
+| `/plugins`                | List installed plugins                                    |
+| `/model [name]`           | Show or switch model                                      |
+| `/think`                  | Toggle extended thinking mode                             |
+| `/compact`                | Compress conversation context                             |
+| `/memory`                 | Long-term memory: list, add, delete, clear                |
+| `/cron`                   | Scheduled tasks: add, list, remove, toggle                |
+| `/wake`                   | Event wake-ups: add, list, history, remove, toggle        |
+| `/diff`                   | Git diff summary                                          |
+| `/commit <msg>`           | Stage all and commit                                      |
+| `/git`                    | Git status (branch, changes)                              |
+| `/task`                   | Background tasks: run, list, status, stop                 |
+| `/tasks`                  | Full alias of `/task`                                     |
+| `/team`, `/teams`         | Multi-agent team orchestration: list, run, etc.           |
+| `/spec`                   | Spec workflow: list, new, show, status, run               |
+| `/search`                 | Search conversation history: /search <query>              |
+| `/find`                   | Omni-discovery across memory, decisions, and deliverables |
+| `/export [p]`             | Export transcript to Markdown                             |
+| `/status`                 | Daemon connection & session overview                      |
+| `/voice`                  | Voice input (requires whisper.cpp)                        |
+| `/telegram`               | Manage Telegram gateway: start, stop, status              |
+| `/telemetry`              | Telemetry: status, on/off, stats, trends                  |
+| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)                   |
+| `/abort`                  | Cancel current request (or press Ctrl+C)                  |
+| `/clear`                  | Clear screen                                              |
+| `/help`                   | Show all commands                                         |
+| `/quit`                   | Disconnect (daemon keeps running)                         |
+| `/shutdown`               | Stop the daemon process                                   |
 
 ### Telegram Commands
 
@@ -329,6 +330,7 @@ The following CLI commands are also available in Telegram:
 | `/team`                       | Multi-agent team workflow orchestration          |
 | `/projects` `/project`        | Fleet management: list, focus, status, new, desc |
 | `/task`                       | Manage background tasks                          |
+| `/find <query>`               | Omni-discovery across memory and deliverables    |
 | `/diff` `/commit` `/git`      | Git operations                                   |
 | `/clear`                      | Clear the conversation history                   |
 | `/abort`                      | Cancel current task                              |

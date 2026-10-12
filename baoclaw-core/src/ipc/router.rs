@@ -446,6 +446,16 @@ pub enum ClientMethod {
     },
     #[serde(rename = "catalogUnsubscribe")]
     CatalogUnsubscribe {},
+    #[serde(rename = "unifiedSearch")]
+    UnifiedSearch {
+        query: String,
+        #[serde(default = "default_unified_search_scope")]
+        scope: String,
+        #[serde(default)]
+        cross_project: bool,
+        #[serde(default = "default_unified_search_limit")]
+        limit: usize,
+    },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -454,6 +464,14 @@ pub struct CatalogWatchFilterParams {
     pub stream_prefix: Option<String>,
     #[serde(default)]
     pub event_types: Option<Vec<String>>,
+}
+
+fn default_unified_search_scope() -> String {
+    "all".to_string()
+}
+
+fn default_unified_search_limit() -> usize {
+    5
 }
 
 fn default_catalog_limit() -> usize {
@@ -1422,6 +1440,31 @@ mod tests {
         match method {
             ClientMethod::CatalogUnsubscribe {} => {}
             _ => panic!("Expected CatalogUnsubscribe"),
+        }
+
+        let req_unified = make_request(
+            "unifiedSearch",
+            json!({
+                "query": "jwt verifier",
+                "scope": "deliverable",
+                "cross_project": true,
+                "limit": 10
+            }),
+        );
+        let method = parse_client_method(&req_unified).unwrap();
+        match method {
+            ClientMethod::UnifiedSearch {
+                query,
+                scope,
+                cross_project,
+                limit,
+            } => {
+                assert_eq!(query, "jwt verifier");
+                assert_eq!(scope, "deliverable");
+                assert!(cross_project);
+                assert_eq!(limit, 10);
+            }
+            _ => panic!("Expected UnifiedSearch"),
         }
     }
 }

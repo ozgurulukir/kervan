@@ -817,6 +817,23 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::CatalogUnsubscribe {} => {
                             scm_catalog_unsubscribe(&writer, id, &mut catalog_sub_handle).await;
                         }
+                        ClientMethod::UnifiedSearch {
+                            query,
+                            scope,
+                            cross_project,
+                            limit,
+                        } => {
+                            scm_unified_search(
+                                &shared,
+                                &writer,
+                                id,
+                                query,
+                                scope,
+                                cross_project,
+                                limit,
+                            )
+                            .await;
+                        }
                     }
                 }
                 Err(e) => {

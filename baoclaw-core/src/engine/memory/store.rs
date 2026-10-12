@@ -599,6 +599,18 @@ impl MemoryStore {
         self.entries.lock().await.clone()
     }
 
+    /// Search memory entries with importance-weighted scoring and optional category or incident filtering.
+    pub async fn search_scored(
+        &self,
+        query: &str,
+        category: Option<MemoryCategory>,
+        incident_only: bool,
+        limit: usize,
+    ) -> Vec<(f64, MemoryEntry)> {
+        let entries = self.list().await;
+        super::search::score_entries(&entries, query, category, incident_only, limit)
+    }
+
     /// Delete a memory by ID prefix.
     ///
     /// Returns `Ok(true)` if a memory was deleted, `Ok(false)` if no match found.

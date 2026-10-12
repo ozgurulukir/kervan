@@ -133,6 +133,11 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     description: "Search conversation history",
     usage: "/search <query>",
   },
+  "/find": {
+    description: "Omni-discovery across memory, decisions, and deliverables",
+    usage:
+      "/find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]",
+  },
   "/spec": {
     description: "Spec-driven development workflow",
     usage: "/spec list|new|show|status|run",
@@ -222,6 +227,8 @@ export class GatewayCommandBridge {
         return this.handleHistory(args);
       case "/search":
         return this.handleSearch(args);
+      case "/find":
+        return this.handleFind(args);
       case "/export":
         return this.handleExport();
       case "/abort":
@@ -602,7 +609,9 @@ export class GatewayCommandBridge {
         "/mcp",
         "/skills",
         "/plugins",
+        "/find",
       ],
+
       "⚙️ Automation": [
         "/task",
         "/tasks",
@@ -757,6 +766,93 @@ export class GatewayCommandBridge {
       assistantLabel: "🤖",
       truncatedMarker: "\n\n… [results truncated]",
     });
+  }
+
+  async handleFind(args: string): Promise<string> {
+    const trimmed = args.trim();
+    if (!trimmed) {
+      return this.formatError(
+        "Missing query",
+        `Usage: ${this.formatter.code("/find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]")}`,
+      );
+    }
+
+    let scope = "all";
+    let crossProject = false;
+    let limit = 5;
+
+    const parts = trimmed.split(/\s+/);
+    const queryParts: string[] = [];
+
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (p === "--scope" && i + 1 < parts.length) {
+        scope = parts[++i];
+      } else if (p.startsWith("--scope=")) {
+        scope = p.slice("--scope=".length);
+      } else if (p === "--cross-project" || p === "--fleet") {
+        crossProject = true;
+      } else if (p === "--limit" && i + 1 < parts.length) {
+        const parsed = parseInt(parts[++i], 10);
+        if (!isNaN(parsed)) limit = parsed;
+      } else if (p.startsWith("--limit=")) {
+        const parsed = parseInt(p.slice("--limit=".length), 10);
+        if (!isNaN(parsed)) limit = parsed;
+      } else {
+        queryParts.push(p);
+      }
+    }
+
+    const query = queryParts.join(" ").trim();
+    if (!query) {
+      return this.formatError(
+        "Missing query",
+        `Usage: ${this.formatter.code("/find <query>")}`,
+      );
+    }
+
+    try {
+      const res = await this.client.request<{
+        count: number;
+        results: Array<{
+          kind: string;
+          badge: string;
+          title: string;
+          project: string;
+          reference: string;
+          score: number;
+          snippet: string;
+          freshness_badge?: string;
+        }>;
+        summary?: string;
+      }>("unifiedSearch", {
+        query,
+        scope,
+        cross_project: crossProject,
+        limit,
+      });
+
+      if (!res.results || res.results.length === 0) {
+        return `No results found for "${query}" (scope: ${scope}).`;
+      }
+
+      if (res.summary) {
+        return res.summary;
+      }
+
+      const lines = [
+        `### Unified Search Results (${res.results.length} found)`,
+      ];
+      for (const hit of res.results) {
+        const status = hit.freshness_badge ? ` ${hit.freshness_badge}` : "";
+        lines.push(
+          `- **${hit.badge}** ${hit.title}${status} (Score: ${hit.score.toFixed(2)})\n  *Project*: \`${hit.project}\` | *Ref*: \`${hit.reference}\`\n  > ${hit.snippet}`,
+        );
+      }
+      return lines.join("\n");
+    } catch (err: any) {
+      return this.formatError("Search failed", err.message || String(err));
+    }
   }
 
   async handleTools(): Promise<string> {

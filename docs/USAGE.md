@@ -244,6 +244,7 @@ baoclaw-whatsapp         # long-running process
 /rate       Rate the last interaction (good|bad|neutral) for preference data
 /telemetry   Telemetry recording: /telemetry [status|on|off|stats|trends|export]
 /search      Search conversation history: /search <query> [limit]
+/find        Omni-discovery across memory, decisions, and deliverables: /find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]
 /export      Export transcript to Markdown: /export [path]
 /spec        Spec workflow: /spec list|new|show|status|run
 /status      Daemon connection & session overview
