@@ -1110,6 +1110,26 @@ pub fn save_config_to(
     Ok(())
 }
 
+/// Single source of truth (SSOT) allowlist of configuration keys that an
+/// untrusted repo-local `<cwd>/.baoclaw/config.json` is permitted to override.
+///
+/// Security boundary: All security-sensitive, operational, network, wake,
+/// credential, permission, author, and MCP fields are strictly denied by construction.
+pub const PROJECT_OVERRIDABLE_KEYS: &[&str] = &[
+    "model",
+    "primary_profile",
+    "max_turns",
+    "max_budget_usd",
+    "teams.default_turn_limit",
+    "teams.turn_limit",
+    "teams.max_subagents_per_team",
+    "teams.max_total_budget_usd",
+    "teams.max_cost_per_agent",
+    "teams.isolate_worktrees",
+    "teams.git_merge_strategy",
+    "teams.merge_strategy",
+];
+
 impl BaoclawConfig {
     /// Save this configuration to ~/.baoclaw/config.json.
     pub fn save(&self) -> Result<(), std::io::Error> {
@@ -1120,16 +1140,317 @@ impl BaoclawConfig {
     pub fn save_to(&self, path: &std::path::Path) -> Result<(), std::io::Error> {
         save_config_to(self, path)
     }
+
+    /// Merges project-local configuration overrides over `self` according to the
+    /// strict `PROJECT_OVERRIDABLE_KEYS` allowlist.
+    ///
+    /// Any key not present in the allowlist is ignored with a warning naming the key
+    /// (never the value).
+    pub fn merge_project_override(&mut self, project_json: &serde_json::Value) {
+        let Some(obj) = project_json.as_object() else {
+            eprintln!("[config] Warning: project config must be a JSON object, ignoring");
+            return;
+        };
+
+        // If primary_profile is present, process it first so profile defaults sync
+        // before any explicit model override in the same project config is applied.
+        if let Some(prof_val) = obj.get("primary_profile") {
+            apply_project_key(self, "primary_profile", prof_val);
+        }
+
+        for (k, v) in obj {
+            if k == "primary_profile" {
+                continue;
+            }
+            if k == "teams" {
+                if let Some(teams_obj) = v.as_object() {
+                    for (tk, tv) in teams_obj {
+                        let qualified = format!("teams.{}", tk);
+                        if PROJECT_OVERRIDABLE_KEYS.contains(&qualified.as_str()) {
+                            apply_project_key(self, &qualified, tv);
+                        } else {
+                            eprintln!(
+                                "[config] Warning: project config key '{}' is not permitted and was ignored",
+                                qualified
+                            );
+                        }
+                    }
+                } else {
+                    eprintln!(
+                        "[config] Warning: project config key 'teams' is not permitted and was ignored"
+                    );
+                }
+            } else if k.starts_with("teams.") {
+                if PROJECT_OVERRIDABLE_KEYS.contains(&k.as_str()) {
+                    apply_project_key(self, k, v);
+                } else {
+                    eprintln!(
+                        "[config] Warning: project config key '{}' is not permitted and was ignored",
+                        k
+                    );
+                }
+            } else if PROJECT_OVERRIDABLE_KEYS.contains(&k.as_str()) {
+                apply_project_key(self, k, v);
+            } else {
+                eprintln!(
+                    "[config] Warning: project config key '{}' is not permitted and was ignored",
+                    k
+                );
+            }
+        }
+    }
+}
+
+fn apply_project_key(cfg: &mut BaoclawConfig, key: &str, val: &serde_json::Value) {
+    match key {
+        "model" => {
+            if let Some(s) = val.as_str() {
+                if !s.is_empty() {
+                    cfg.model = s.to_string();
+                    if let Some(ref p_name) = cfg.primary_profile {
+                        if let Some(p) = cfg.model_profiles.get_mut(p_name) {
+                            p.model = s.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        "primary_profile" => {
+            if let Some(s) = val.as_str() {
+                if cfg.model_profiles.contains_key(s) {
+                    cfg.primary_profile = Some(s.to_string());
+                    sync_profiles_to_legacy(cfg);
+                } else {
+                    eprintln!(
+                        "[config] Warning: project config primary_profile '{}' does not exist in global profiles and was ignored",
+                        s
+                    );
+                }
+            }
+        }
+        "max_turns" => {
+            if let Some(n) = val.as_u64() {
+                cfg.max_turns = Some(n as u32);
+            } else if val.is_null() {
+                cfg.max_turns = None;
+            }
+        }
+        "max_budget_usd" => {
+            if let Some(f) = val.as_f64() {
+                cfg.max_budget_usd = Some(f);
+            } else if let Some(n) = val.as_u64() {
+                cfg.max_budget_usd = Some(n as f64);
+            } else if val.is_null() {
+                cfg.max_budget_usd = None;
+            }
+        }
+        "teams.default_turn_limit" | "teams.turn_limit" => {
+            if let Some(n) = val.as_u64() {
+                cfg.teams.default_turn_limit = n as u32;
+            }
+        }
+        "teams.max_subagents_per_team" => {
+            if let Some(n) = val.as_u64() {
+                cfg.teams.max_subagents_per_team = n as usize;
+            }
+        }
+        "teams.max_total_budget_usd" => {
+            if let Some(f) = val.as_f64() {
+                cfg.teams.max_total_budget_usd = f;
+            } else if let Some(n) = val.as_u64() {
+                cfg.teams.max_total_budget_usd = n as f64;
+            }
+        }
+        "teams.max_cost_per_agent" => {
+            if let Some(f) = val.as_f64() {
+                cfg.teams.max_cost_per_agent = Some(f);
+            } else if let Some(n) = val.as_u64() {
+                cfg.teams.max_cost_per_agent = Some(n as f64);
+            } else if val.is_null() {
+                cfg.teams.max_cost_per_agent = None;
+            }
+        }
+        "teams.isolate_worktrees" => {
+            if let Some(b) = val.as_bool() {
+                cfg.teams.isolate_worktrees = b;
+            }
+        }
+        "teams.git_merge_strategy" | "teams.merge_strategy" => {
+            if let Some(s) = val.as_str() {
+                match s {
+                    "commit" => cfg.teams.git_merge_strategy = GitMergeStrategy::Commit,
+                    "squash" => cfg.teams.git_merge_strategy = GitMergeStrategy::Squash,
+                    _ => eprintln!(
+                        "[config] Warning: unknown git_merge_strategy '{}' in project config was ignored",
+                        s
+                    ),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Config CLI overrides passed at launch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigCliOverrides {
+    pub model: Option<String>,
+    pub profile: Option<String>,
 }
 
 /// Apply environment variable overrides to the config.
-/// If ANTHROPIC_MODEL is set, it overrides the primary model.
+/// Precedence:
+/// - BAOCLAW_MODEL (fallback: ANTHROPIC_MODEL) overrides active model name.
+/// - BAOCLAW_API_TYPE overrides primary API type.
+/// - BAOCLAW_MAX_TURNS overrides max turns ceiling.
+/// - BAOCLAW_MAX_BUDGET_USD overrides max budget ceiling.
+/// - BAOCLAW_PROFILE overrides primary profile name (if it exists in model_profiles).
 pub fn apply_env_override(config: &mut BaoclawConfig) {
-    if let Ok(model) = std::env::var("ANTHROPIC_MODEL") {
-        if !model.is_empty() {
-            config.model = model;
+    if let Ok(profile) = std::env::var("BAOCLAW_PROFILE") {
+        if !profile.is_empty() && config.model_profiles.contains_key(&profile) {
+            config.primary_profile = Some(profile);
+            sync_profiles_to_legacy(config);
         }
     }
+
+    if let Ok(model) = std::env::var("BAOCLAW_MODEL") {
+        if !model.is_empty() {
+            config.model = model.clone();
+            if let Some(ref p_name) = config.primary_profile {
+                if let Some(p) = config.model_profiles.get_mut(p_name) {
+                    p.model = model;
+                }
+            }
+        }
+    } else if let Ok(model) = std::env::var("ANTHROPIC_MODEL") {
+        if !model.is_empty() {
+            config.model = model.clone();
+            if let Some(ref p_name) = config.primary_profile {
+                if let Some(p) = config.model_profiles.get_mut(p_name) {
+                    p.model = model;
+                }
+            }
+        }
+    }
+
+    if let Ok(api_type) = std::env::var("BAOCLAW_API_TYPE") {
+        if !api_type.is_empty() {
+            config.api_type = api_type.clone();
+            if let Some(ref p_name) = config.primary_profile {
+                if let Some(p) = config.model_profiles.get_mut(p_name) {
+                    p.api_type = api_type;
+                }
+            }
+        }
+    }
+
+    if let Ok(max_turns_str) = std::env::var("BAOCLAW_MAX_TURNS") {
+        if let Ok(n) = max_turns_str.parse::<u32>() {
+            config.max_turns = Some(n);
+        }
+    }
+
+    if let Ok(max_budget_str) = std::env::var("BAOCLAW_MAX_BUDGET_USD") {
+        if let Ok(f) = max_budget_str.parse::<f64>() {
+            config.max_budget_usd = Some(f);
+        }
+    }
+}
+
+/// Loads configuration following the 5-tier deterministic hierarchy:
+/// 1. Built-in defaults
+/// 2. Global user configuration (~/.baoclaw/config.json OR custom_global_path)
+/// 3. Project-local configuration (<cwd>/.baoclaw/config.json, allowlist only)
+/// 4. Environment variable overrides (BAOCLAW_MODEL, ANTHROPIC_MODEL, etc.)
+/// 5. CLI launch flags (--model, --profile)
+pub fn load_hierarchical_config(
+    custom_global_path: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+    cli_overrides: Option<&ConfigCliOverrides>,
+) -> BaoclawConfig {
+    // Tier 1 & 2: Load global configuration (or custom path)
+    let mut cfg = match custom_global_path {
+        Some(p) => load_config_from(p),
+        None => load_config(),
+    };
+
+    // Tier 3: Merge project-local configuration (<cwd>/.baoclaw/config.json)
+    let project_cfg_path = cwd.join(".baoclaw").join("config.json");
+    let is_same_file = match custom_global_path {
+        Some(p) => {
+            if let (Ok(p1), Ok(p2)) = (p.canonicalize(), project_cfg_path.canonicalize()) {
+                p1 == p2
+            } else {
+                p == project_cfg_path
+            }
+        }
+        None => {
+            let global_path = config_path();
+            if let (Ok(p1), Ok(p2)) = (global_path.canonicalize(), project_cfg_path.canonicalize())
+            {
+                p1 == p2
+            } else {
+                global_path == project_cfg_path
+            }
+        }
+    };
+
+    if !is_same_file && project_cfg_path.exists() {
+        match std::fs::read_to_string(&project_cfg_path) {
+            Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
+                Ok(val) => {
+                    cfg.merge_project_override(&val);
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[config] Warning: invalid JSON in project config at {}: {}",
+                        project_cfg_path.display(),
+                        e
+                    );
+                }
+            },
+            Err(e) => {
+                eprintln!(
+                    "[config] Warning: could not read project config at {}: {}",
+                    project_cfg_path.display(),
+                    e
+                );
+            }
+        }
+    }
+
+    // Tier 4: Environment variable overrides
+    apply_env_override(&mut cfg);
+
+    // Tier 5: CLI launch flags
+    if let Some(overrides) = cli_overrides {
+        if let Some(ref prof) = overrides.profile {
+            if cfg.model_profiles.contains_key(prof) {
+                cfg.primary_profile = Some(prof.clone());
+                sync_profiles_to_legacy(&mut cfg);
+            } else {
+                eprintln!(
+                    "[config] Warning: CLI --profile '{}' does not exist in model_profiles",
+                    prof
+                );
+            }
+        }
+        if let Some(ref model) = overrides.model {
+            cfg.model = model.clone();
+            if let Some(ref p_name) = cfg.primary_profile {
+                if let Some(p) = cfg.model_profiles.get_mut(p_name) {
+                    p.model = model.clone();
+                }
+            }
+        }
+    }
+
+    // Final synchronization
+    normalize_profiles(&mut cfg);
+    sync_profiles_to_legacy(&mut cfg);
+    sync_gateways(&mut cfg);
+
+    cfg
 }
 
 /// Errors occurring during runtime configuration mutation (`config.set`).

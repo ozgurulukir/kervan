@@ -680,23 +680,29 @@ baoclaw
 
 简要概览：
 
-| 文件             | 位置               | 说明                                |
-| ---------------- | ------------------ | ----------------------------------- |
-| `config.json`    | `~/.baoclaw/`      | 主配置（模型、API、Telegram token） |
-| `BAOCLAW.md`     | `<项目>/.baoclaw/` | 项目指令，注入系统提示词            |
-| `mcp.json`       | 两级都有           | MCP 服务器配置                      |
-| `mcp.local.json` | `<项目>/.baoclaw/` | 本地 MCP 覆盖（gitignore）          |
-| `memory.jsonl`   | 两级都有           | 记忆存储                            |
-| `cron.json`      | `~/.baoclaw/`      | 定时任务                            |
-| `skills/*.md`    | 两级都有           | 技能文件                            |
-| `todo.json`      | `<项目>/.baoclaw/` | 项目待办                            |
-| `evolution/`     | `~/.baoclaw/`      | 进化数据（轨迹、候选 skill）        |
-| `sessions/`      | `~/.baoclaw/`      | 会话记录（按项目）                  |
+| 文件             | 位置               | 说明                                                              |
+| ---------------- | ------------------ | ----------------------------------------------------------------- |
+| `config.json`    | `~/.baoclaw/`      | 主配置（模型、API、Telegram token）                               |
+| `config.json`    | `<项目>/.baoclaw/` | 项目局部配置覆盖（白名单安全隔离：模型、profile、预算与轮数上限） |
+| `BAOCLAW.md`     | `<项目>/.baoclaw/` | 项目指令，注入系统提示词                                          |
+| `mcp.json`       | 两级都有           | MCP 服务器配置                                                    |
+| `mcp.local.json` | `<项目>/.baoclaw/` | 本地 MCP 覆盖（gitignore）                                        |
+| `memory.jsonl`   | 两级都有           | 记忆存储                                                          |
+| `cron.json`      | `~/.baoclaw/`      | 定时任务                                                          |
+| `skills/*.md`    | 两级都有           | 技能文件                                                          |
+| `todo.json`      | `<项目>/.baoclaw/` | 项目待办                                                          |
+| `evolution/`     | `~/.baoclaw/`      | 进化数据（轨迹、候选 skill）                                      |
+| `sessions/`      | `~/.baoclaw/`      | 会话记录（按项目）                                                |
 
 环境变量：
 
-- `ANTHROPIC_API_KEY` — API 密钥（必需）
-- `ANTHROPIC_MODEL` — 覆盖配置中的模型
+- `BAOCLAW_MODEL` — 覆盖活动模型名称（回退至 `ANTHROPIC_MODEL`）
+- `BAOCLAW_API_TYPE` — 覆盖主要 API 协议类型（`anthropic`、`openai`、`gemini`）
+- `BAOCLAW_MAX_TURNS` — 每轮查询的硬性对话轮数上限
+- `BAOCLAW_MAX_BUDGET_USD` — 单次查询的成本上限（美元）
+- `BAOCLAW_PROFILE` — 指定生效的主模型 Profile 名称
+- `ANTHROPIC_API_KEY` — API 密钥
+- `ANTHROPIC_MODEL` — 覆盖配置中的模型（当 `BAOCLAW_MODEL` 未设置时回退）
 - `ANTHROPIC_BASE_URL` — OpenAI 兼容 API 地址
 - `BRAVE_SEARCH_API_KEY` — Web 搜索 API 密钥
 

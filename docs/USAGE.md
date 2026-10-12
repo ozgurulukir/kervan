@@ -136,6 +136,27 @@ Restart-Service BaoClawDaemon
 PowerShell -ExecutionPolicy Bypass -File uninstall.ps1
 ```
 
+### Daemon Launch CLI Flags
+
+The resident daemon binary (`baoclaw-core`) supports launching with explicit configuration and runtime overrides:
+
+```bash
+baoclaw-core [flags]
+```
+
+| Flag        | Argument                      | Description                                                                                       |
+| ----------- | ----------------------------- | ------------------------------------------------------------------------------------------------- |
+| `--config`  | `<path>`                      | Custom configuration file path (bypasses default `~/.baoclaw/config.json`)                        |
+| `--model`   | `<name>`                      | Override primary model name at launch (highest precedence, overrides project config and env vars) |
+| `--profile` | `<name>`                      | Select active model profile at launch (must exist in global `model_profiles`)                     |
+| `--cwd`     | `<path>`                      | Working directory for project-local scoping (defaults to current directory)                       |
+| `--daemon`  | —                             | Run daemonized in the background with stdout/stderr redirected to logs                            |
+| `--sandbox` | `bwrap` \| `docker` \| `none` | Sandboxed command execution backend                                                               |
+| `--think`   | `<budget_tokens>`             | Extended thinking budget in tokens                                                                |
+| `--resume`  | `<session_id>`                | Resume an existing session by ID                                                                  |
+
+Both space syntax (`--model claude-3-opus`) and equals syntax (`--model=claude-3-opus`) are supported.
+
 ### How the daemon shuts down gracefully
 
 When the daemon receives a shutdown signal (SIGTERM/SIGINT or Windows SCM Stop):
