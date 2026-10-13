@@ -83,28 +83,39 @@ export const meshCommand: CliCommand = {
 
         case "peers": {
           ctx.startSpinner("Fetching trusted mesh peers...");
-          const res = (await ctx.client.call("meshPeers", {})) as {
-            peers: Array<{
-              node_id: string;
-              node_urn: string;
-              alias: string;
-              trust_tier: string;
-              endpoints: string[];
-              allowed_projects: string[];
-              last_seen_at: number;
-            }>;
-          };
+          const res = (await ctx.client.call("meshPeers", {})) as
+            | {
+                peers: Array<{
+                  node_id: string;
+                  node_urn: string;
+                  alias: string;
+                  trust_tier: string;
+                  endpoints: string[];
+                  allowed_projects: string[];
+                  last_seen_at: number;
+                }>;
+              }
+            | Array<{
+                node_id: string;
+                node_urn: string;
+                alias: string;
+                trust_tier: string;
+                endpoints: string[];
+                allowed_projects: string[];
+                last_seen_at: number;
+              }>;
           ctx.stopSpinner();
 
-          if (!res.peers || res.peers.length === 0) {
+          const peers = Array.isArray(res) ? res : ((res as any)?.peers ?? []);
+          if (peers.length === 0) {
             console.log(
               `\n${DIM}No mesh peers registered in mesh_peers.json.${RESET}\n`,
             );
           } else {
             console.log(
-              `\n${FG_ORANGE}${BOLD}Trusted Mesh Peers${RESET} ${DIM}(${res.peers.length} peers)${RESET}\n`,
+              `\n${FG_ORANGE}${BOLD}Trusted Mesh Peers${RESET} ${DIM}(${peers.length} peers)${RESET}\n`,
             );
-            for (const peer of res.peers) {
+            for (const peer of peers) {
               const tierColor =
                 peer.trust_tier === "admin"
                   ? FG_RED
@@ -128,26 +139,37 @@ export const meshCommand: CliCommand = {
 
         case "scan": {
           ctx.startSpinner("Scanning local network for mesh peers...");
-          const res = (await ctx.client.call("meshScan", {})) as {
-            discovered: Array<{
-              alias: string;
-              node_id: string;
-              node_urn: string;
-              endpoint: string;
-              capabilities: string[];
-            }>;
-          };
+          const res = (await ctx.client.call("meshScan", {})) as
+            | {
+                discovered: Array<{
+                  alias: string;
+                  node_id: string;
+                  node_urn: string;
+                  endpoint: string;
+                  capabilities: string[];
+                }>;
+              }
+            | Array<{
+                alias: string;
+                node_id: string;
+                node_urn: string;
+                endpoint: string;
+                capabilities: string[];
+              }>;
           ctx.stopSpinner();
 
-          if (!res.discovered || res.discovered.length === 0) {
+          const discovered = Array.isArray(res)
+            ? res
+            : ((res as any)?.discovered ?? []);
+          if (discovered.length === 0) {
             console.log(
               `\n${DIM}No active peers discovered on local subnet.${RESET}\n`,
             );
           } else {
             console.log(
-              `\n${FG_GREEN}${BOLD}Discovered Mesh Candidates${RESET} ${DIM}(${res.discovered.length} found)${RESET}\n`,
+              `\n${FG_GREEN}${BOLD}Discovered Mesh Candidates${RESET} ${DIM}(${discovered.length} found)${RESET}\n`,
             );
-            for (const p of res.discovered) {
+            for (const p of discovered) {
               console.log(
                 `  ${FG_CYAN}${BOLD}${p.alias}${RESET} @ ${p.endpoint} ${DIM}(${p.node_urn})${RESET}`,
               );
@@ -164,21 +186,35 @@ export const meshCommand: CliCommand = {
 
         case "pending": {
           ctx.startSpinner("Checking pending Consent Gate candidates...");
-          const res = (await ctx.client.call("meshPending", {})) as {
-            pending: Array<{
-              candidate_peer: {
-                alias: string;
-                node_urn: string;
-                node_id: string;
-              };
-              sas_code: string;
-              remote_addr: string;
-              created_at: number;
-            }>;
-          };
+          const res = (await ctx.client.call("meshPending", {})) as
+            | {
+                pending: Array<{
+                  candidate_peer: {
+                    alias: string;
+                    node_urn: string;
+                    node_id: string;
+                  };
+                  sas_code: string;
+                  remote_addr: string;
+                  created_at: number;
+                }>;
+              }
+            | Array<{
+                candidate_peer: {
+                  alias: string;
+                  node_urn: string;
+                  node_id: string;
+                };
+                sas_code: string;
+                remote_addr: string;
+                created_at: number;
+              }>;
           ctx.stopSpinner();
 
-          if (!res.pending || res.pending.length === 0) {
+          const pending = Array.isArray(res)
+            ? res
+            : ((res as any)?.pending ?? []);
+          if (pending.length === 0) {
             console.log(
               `\n${DIM}No pending peers waiting at the Consent Gate.${RESET}\n`,
             );
@@ -186,7 +222,7 @@ export const meshCommand: CliCommand = {
             console.log(
               `\n${FG_YELLOW}${BOLD}Pending Consent Gate Authorizations${RESET}\n`,
             );
-            for (const item of res.pending) {
+            for (const item of pending) {
               console.log(
                 `  ${FG_WHITE}${BOLD}${item.candidate_peer.alias}${RESET} (Addr: ${item.remote_addr})`,
               );

@@ -965,8 +965,8 @@ $$\text{Defaults} \prec \text{Global Config} \prec \text{Project Config} \prec \
 
 To enable multi-host distributed fleet communications across physical machines and virtual hosts without compromising zero-trust local execution boundaries:
 
-1. **Sovereign Cryptographic Identity (`identity.rs`)**:
-   - Every daemon owns an Ed25519 signing keypair persisted in `~/.baoclaw/mesh_identity.json` with strict `0600` file permissions.
+1. **Sovereign Cryptographic Identity (`identity.rs`, `state.rs`)**:
+   - Every daemon owns an Ed25519 signing keypair persisted in `~/.baoclaw/mesh_identity.json` (or the directory configured via `mesh.state_dir`) with strict `0600` file permissions. State directory resolution is strictly global (`~/.baoclaw/` or `BAOCLAW_HOME`), never cwd-relative.
    - Nodes are addressed by canonical URNs: `urn:baoclaw:node:<hex_pubkey>`.
    - Private key seclusion invariant: secret keys are tagged with `#[serde(skip_serializing)]`, masked in `Debug`, and strictly forbidden from entering LLM prompts, context windows, tool schemas, or telemetry logs.
    - X25519 static Noise encryption keys are deterministically derived from the seed via clamped Montgomery point conversion (`derive_noise_static_keypair`).
@@ -976,8 +976,8 @@ To enable multi-host distributed fleet communications across physical machines a
    - Framing is handled by Tokio's length-delimited codec (`MeshFrameCodec`) with a 16MB maximum payload guard against resource exhaustion.
    - `HandshakeHello` exchanges the node's Ed25519 public identity, human-readable alias, and a signature attesting the Noise ephemeral/static key binding.
 
-3. **First-Encounter Consent Gate & Peer Registry (`peers.rs`)**:
-   - Peers are cataloged in `~/.baoclaw/mesh_peers.json` under discrete `TrustTier` levels (`Admin`, `Director`, `Worker`, `Observer`, `Untrusted`).
+3. **First-Encounter Consent Gate & Peer Registry (`peers.rs`, `state.rs`)**:
+   - Peers are cataloged in `~/.baoclaw/mesh_peers.json` (or `mesh.state_dir`) under discrete `TrustTier` levels (`Admin`, `Director`, `Worker`, `Observer`, `Untrusted`).
    - Unrecognized incoming connections are placed in an isolated `PendingConsent` quarantine state.
    - A Short Authentication String (SAS PIN) is derived from the handshake transcript for out-of-band verification.
    - When the operator approves the pairing (via CLI `/mesh approve <pin>` or IPC `meshApproveConsent`), the remote public key and trust tier are atomically persisted.

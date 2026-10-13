@@ -1454,9 +1454,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // here — the TCP listener and stream router come up after the registry
     // so the inbound worker sandbox can snapshot it.
     let (mesh_identity, mesh_peer_registry) = if baoclaw_config.mesh.enabled {
-        let home = startup::home_directory();
-        let id_path = home.join(".baoclaw").join("mesh_identity.json");
-        let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+        let state_dir = baoclaw_core::mesh::resolve_mesh_state_dir(Some(&baoclaw_config.mesh));
+        baoclaw_core::mesh::migrate_legacy_mesh_state(
+            &state_dir,
+            std::path::Path::new(&opts.cwd_str),
+        );
+        let (id_path, peers_path) = baoclaw_core::mesh::mesh_state_paths(&state_dir);
         match baoclaw_core::mesh::NodeIdentity::load_or_create(
             &id_path,
             baoclaw_config.mesh.node_alias.clone(),
@@ -1781,19 +1784,26 @@ fn print_peer_record(p: &baoclaw_core::mesh::MeshPeer) {
 /// `block`, `unblock`, `set-tier`, `remove`, `pair`.
 async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
-    let home = startup::home_directory();
-    let id_path = home.join(".baoclaw").join("mesh_identity.json");
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let state_dir = baoclaw_core::mesh::resolve_mesh_state_dir(None);
+    let (id_path, peers_path) = baoclaw_core::mesh::mesh_state_paths(&state_dir);
 
     match sub {
         "id" => {
-            let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
-            println!("BaoClaw Sovereign Node Identity:");
-            println!("  Node URN:   {}", id.node_urn);
-            println!("  Node ID:    {}", id.node_id);
-            println!("  Alias:      {}", id.alias);
-            println!("  Public Key: {}", id.public_key_base64);
-            println!("  Created At: {}", id.created_at);
+            if let Ok(resp) = call_daemon_rpc("meshStatus", serde_json::json!({})).await {
+                let status: baoclaw_core::mesh::MeshStatus = serde_json::from_value(resp)?;
+                println!("BaoClaw Sovereign Node Identity (Live Daemon):");
+                println!("  Node URN:   {}", status.node_urn);
+                println!("  Node ID:    {}", status.node_id);
+                println!("  Alias:      {}", status.alias);
+            } else {
+                let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
+                println!("BaoClaw Sovereign Node Identity (Daemon Offline):");
+                println!("  Node URN:   {}", id.node_urn);
+                println!("  Node ID:    {}", id.node_id);
+                println!("  Alias:      {}", id.alias);
+                println!("  Public Key: {}", id.public_key_base64);
+                println!("  Created At: {}", id.created_at);
+            }
         }
 
         "status" => {
@@ -1837,7 +1847,12 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
 
         "scan" => match call_daemon_rpc("meshScan", serde_json::json!({})).await {
             Ok(resp) => {
-                let items: Vec<baoclaw_core::mesh::DiscoveredPeer> = serde_json::from_value(resp)?;
+                let val = if resp.is_array() {
+                    resp
+                } else {
+                    resp.get("discovered").cloned().unwrap_or(resp)
+                };
+                let items: Vec<baoclaw_core::mesh::DiscoveredPeer> = serde_json::from_value(val)?;
                 if items.is_empty() {
                     println!("No BaoClaw peers discovered on local network.");
                     println!("Ensure remote daemons have mesh enabled: 'mesh.enabled = true' in config.json.");
@@ -1877,8 +1892,13 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
 
         "pending" => match call_daemon_rpc("meshPending", serde_json::json!({})).await {
             Ok(resp) => {
+                let val = if resp.is_array() {
+                    resp
+                } else {
+                    resp.get("pending").cloned().unwrap_or(resp)
+                };
                 let items: Vec<baoclaw_core::mesh::PendingConsentItem> =
-                    serde_json::from_value(resp)?;
+                    serde_json::from_value(val)?;
                 if items.is_empty() {
                     println!("No pending connection requests at Consent Gate.");
                 } else {
@@ -1999,7 +2019,12 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             )
             .await
             {
-                serde_json::from_value(resp)?
+                let val = if resp.is_array() {
+                    resp
+                } else {
+                    resp.get("peers").cloned().unwrap_or(resp)
+                };
+                serde_json::from_value(val)?
             } else {
                 let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
                 let mut list = if is_approved_only {
