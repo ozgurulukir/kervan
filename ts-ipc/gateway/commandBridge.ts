@@ -159,9 +159,9 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   },
   "/catalog": {
     description:
-      "Query central catalog, asset history, and freshness causality",
+      "Query central catalog, asset history, freshness causality, and extracted decisions",
     usage:
-      "/catalog [list [category]|status <target>|inspect <target>|search <query>|history <target> [--at <spec>]|why <target> [--at <spec>]]",
+      "/catalog [list [category]|status <target>|inspect <target>|search <query>|history <target> [--at <spec>]|why <target> [--at <spec>]|decisions]",
   },
 };
 
@@ -2115,6 +2115,37 @@ export class GatewayCommandBridge {
       } catch (err: any) {
         return this.formatError(
           "Catalog search failed",
+          err?.message || String(err),
+        );
+      }
+    }
+
+    if (subcmd === "decisions") {
+      try {
+        const result = await this.client.request<any>("memoryList");
+        const memories = Array.isArray(result?.memories) ? result.memories : [];
+        const decisions = memories.filter(
+          (m: any) => String(m?.category ?? "").toLowerCase() === "decision",
+        );
+        if (decisions.length === 0) {
+          return "🧠 No architectural decisions in memory. Backfill with `bao-team catalog extract-decisions <urn>`.";
+        }
+        let out = `🧠 ${this.formatter.bold("Architectural Decisions")} (${decisions.length})\n\n`;
+        for (const d of decisions) {
+          const importance =
+            typeof d.importance === "number"
+              ? ` ${this.formatter.code(d.importance.toFixed(2))}`
+              : "";
+          const content = String(d.content ?? "").replace(/\s+/g, " ");
+          out += `• ${this.formatter.code(d.id)}${importance} ${this.formatter.truncate(content, 160)}\n`;
+          if (d.source) {
+            out += `  ↳ ${d.source}\n`;
+          }
+        }
+        return this.formatter.truncate(out.trimEnd());
+      } catch (err: any) {
+        return this.formatError(
+          "Decision listing failed",
           err?.message || String(err),
         );
       }

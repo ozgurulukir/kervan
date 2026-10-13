@@ -581,4 +581,59 @@ describe("Gateway CommandBridge", () => {
     const syncRes = await bridge.dispatch("/catalog", "sync");
     assert.match(syncRes!, /bao-team catalog sync/);
   });
+
+  it("dispatches /catalog decisions and filters decision memories", async () => {
+    let calledMethod = "";
+    const mockClient = {
+      async request(method: string) {
+        calledMethod = method;
+        if (method === "memoryList") {
+          return {
+            count: 2,
+            memories: [
+              {
+                id: "mem-dec-1",
+                content: "Adopt SQLite for the event log",
+                category: "decision",
+                created_at: "2026-10-07T10:00:00Z",
+                importance: 0.9,
+                source: "urn:baoclaw:artifact:baoclaw:adr-001",
+              },
+              {
+                id: "mem-fact-1",
+                content: "The daemon listens on a Unix socket",
+                category: "fact",
+                created_at: "2026-10-07T10:00:00Z",
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const res = await bridge.dispatch("/catalog", "decisions");
+
+    assert.equal(calledMethod, "memoryList");
+    assert.match(res!, /Architectural Decisions/);
+    assert.match(res!, /Adopt SQLite for the event log/);
+    assert.match(res!, /urn:baoclaw:artifact:baoclaw:adr-001/);
+    assert.doesNotMatch(res!, /Unix socket/);
+  });
+
+  it("reports an empty decision set with a backfill hint", async () => {
+    const mockClient = {
+      async request() {
+        return {
+          count: 1,
+          memories: [{ id: "m1", content: "x", category: "fact" }],
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const res = await bridge.dispatch("/catalog", "decisions");
+    assert.match(res!, /No architectural decisions/);
+    assert.match(res!, /extract-decisions/);
+  });
 });
