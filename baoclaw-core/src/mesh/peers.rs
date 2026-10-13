@@ -327,12 +327,16 @@ impl PeerRegistry {
     ) -> Result<(), std::io::Error> {
         if let Some(peer) = self.peers.get_mut(node_id) {
             peer.last_seen_at = now_secs();
+            let mut changed = false;
             if let Some(ep) = endpoint {
                 if !peer.endpoints.contains(&ep.to_string()) {
                     peer.endpoints.push(ep.to_string());
+                    changed = true;
                 }
             }
-            self.save_to_disk()?;
+            if changed {
+                self.save_to_disk()?;
+            }
         }
         Ok(())
     }
