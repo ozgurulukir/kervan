@@ -646,6 +646,12 @@ To maintain strict permission isolation without preventing autonomous teams from
   └─ Gate: rejects ../ escapes, absolute outside paths, and symlink escapes
          │ Valid
          ▼
+[No-Clobber Gate]
+  ├─ Path ∈ agent's own FileWrite/FileEdit writes and on-disk content ≠ final message?
+  │    └─ Yes ──► skip persistence + ArtifactConflict warning (agent deliverable preserved)
+  └─ No ──► continue
+         │
+         ▼
 [Step 1: fs_atomic::write_atomic] ──► Temp file + Atomic Rename (G6 fixed)
          │
          ▼

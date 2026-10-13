@@ -413,7 +413,7 @@ impl Tool for TeamTool {
                             },
                             "output_file": {
                                 "type": "string",
-                                "description": "Optional relative destination path (e.g. 'docs/history/audit.md') where this sub-agent's deliverable will be saved, versioned, and cataloged."
+                                "description": "Optional relative destination path (e.g. 'docs/history/audit.md') where this sub-agent's deliverable will be saved, versioned, and cataloged. If the agent writes this path itself, the final-message harvest is skipped so agent-authored content is never overwritten (an ArtifactConflict warning is emitted)."
                             },
                             "node_affinity": {
                                 "type": "string",

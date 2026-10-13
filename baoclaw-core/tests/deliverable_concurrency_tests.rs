@@ -426,6 +426,7 @@ async fn test_criterion_6_persist_failure_emits_team_event_error() {
         root,
         &mut agent,
         "malicious content",
+        &[],
         &Some(tx),
         "team-sec-1",
         &None,

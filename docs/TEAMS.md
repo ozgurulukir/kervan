@@ -442,7 +442,7 @@ Each agent within a team can independently declare execution boundaries and arti
 - `max_turns`: Cap on the maximum query loop turns allocated to this specific sub-agent.
 - `max_tokens`: Token cap for this sub-agent, overriding the team-level limit (use for cheap recon agents; leave unset for tool-heavy work).
 - `timeout_secs`: Wall-clock timeout in seconds for this sub-agent, overriding the team-level timeout.
-- `output_file`: Relative destination file within the team's working directory (`cwd`) where the sub-agent's deliverable will be saved automatically upon successful completion.
+- `output_file`: Relative destination file within the team's working directory (`cwd`) where the sub-agent's deliverable will be saved automatically upon successful completion. If the agent writes that path itself (FileWrite/FileEdit), the harvest never overwrites it — the final message is skipped with an `ArtifactConflict` warning.
 
 #### Sub-Agent Budgets & Timeouts
 
