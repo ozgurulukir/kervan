@@ -42,12 +42,11 @@ history_part2.txt
 session_history_turns34-99.txt
 docs/plans/
 
-# Local agent-tool artifacts and session plans (not part of the repo)
+# Local agent-tool artifacts (not part of the repo)
 .rumdl_cache/
 .code-tandem/
 .nova/
 .rubik/
-_plan/
 .baoclaw/todo.json
 .baoclaw/catalog-events.db*
 .baoclaw/catalog.jsonl
