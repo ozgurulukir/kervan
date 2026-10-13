@@ -25,14 +25,37 @@ let pendingImages = [];
 // Pending document attachments: [{ file, mediaType, base64 }]
 let pendingDocuments = [];
 
-marked.setOptions({
-  highlight: (code, lang) => {
-    if (lang && hljs.getLanguage(lang))
-      return hljs.highlight(code, { language: lang }).value;
-    return hljs.highlightAuto(code).value;
-  },
-  breaks: true,
-});
+marked.setOptions({ breaks: true });
+
+// marked v5+ dropped the `highlight` option — the old setOptions callback
+// was dead code and nothing on the page was ever highlighted. Wire hljs
+// through the renderer API instead. renderMermaidBlocks / SmartUI key on
+// the `language-<lang>` class and code.textContent, which this preserves.
+// S1: the live stream tail re-parses every frame, so while
+// streamTailPlainRender is set code blocks render escaped-but-plain and
+// only pick up highlighting at settle/turn-boundary full renders.
+let streamTailPlainRender = false;
+function highlightCode(code, lang) {
+  if (streamTailPlainRender) return esc(code);
+  if (typeof hljs === "undefined") return esc(code); // CDN failed → degrade
+  if (lang && hljs.getLanguage(lang))
+    return hljs.highlight(code, { language: lang }).value;
+  return hljs.highlightAuto(code).value;
+}
+function renderCodeBlock(token) {
+  // Fence info strings are model-controlled; keep only class-safe chars.
+  const lang = (token.lang || "").trim().split(/\s+/)[0];
+  const safe = lang.replace(/[^a-zA-Z0-9_+#.-]/g, "");
+  const cls = "hljs" + (safe ? " language-" + safe : "");
+  return (
+    '<pre><code class="' +
+    cls +
+    '">' +
+    highlightCode(token.text, safe) +
+    "</code></pre>\n"
+  );
+}
+marked.use({ renderer: { code: renderCodeBlock } });
 
 // ── Mermaid 初始化 ──
 // Mermaid theme is managed by themes.js (re-initialized on theme change).
@@ -90,11 +113,20 @@ function isNearBottomEl(el) {
 function beginStick() {
   return isNearBottomEl(getActiveMsgEl());
 }
+// I2: `.tab-messages` sets scroll-behavior:smooth, so a bare scrollTop
+// assignment ANIMATES — the next frame's stick check would measure the
+// mid-animation position and auto-follow disengages during fast streams
+// (pill pops up though the reader never scrolled). Stick scrolling must
+// be instant; only user-initiated jumps (jumpToLatest) stay smooth.
+function stickScroll(el) {
+  if (el.scrollTo) el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+  else el.scrollTop = el.scrollHeight;
+}
 function endStick(stick) {
   const el = getActiveMsgEl();
   if (stick) {
     hideJumpPill();
-    el.scrollTop = el.scrollHeight;
+    stickScroll(el);
   } else {
     showJumpPill();
   }
@@ -104,6 +136,7 @@ function endStick(stick) {
 function scrollToBottom() {
   hideJumpPill();
   getActiveMsgEl().scrollTop = getActiveMsgEl().scrollHeight;
+  suppressPillUntilScrollSettles();
 }
 
 // ── Jump-to-latest pill ──
@@ -143,11 +176,27 @@ function jumpToLatest() {
   hideJumpPill();
   if (el.scrollTo) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   else el.scrollTop = el.scrollHeight;
+  suppressPillUntilScrollSettles();
+}
+
+// I2: a programmatic smooth scroll (pill click, scrollToBottom) fires
+// scroll events while the gap is still wide; gate pill updates until the
+// motion settles so the just-hidden pill doesn't flicker back in
+// mid-animation. Manual scrolling during the window is picked up ~150ms
+// after it stops.
+let pillSettleTimer = null;
+function suppressPillUntilScrollSettles() {
+  if (pillSettleTimer) clearTimeout(pillSettleTimer);
+  pillSettleTimer = setTimeout(() => {
+    pillSettleTimer = null;
+    updateJumpPill();
+  }, 150);
 }
 
 // Scroll events → pill visibility, throttled to one update per frame.
 let pillScrollRaf = false;
 function onMsgScroll() {
+  if (pillSettleTimer) return;
   if (pillScrollRaf) return;
   pillScrollRaf = true;
   requestAnimationFrame(() => {
@@ -157,6 +206,11 @@ function onMsgScroll() {
 }
 if (jumpPillEl) jumpPillEl.addEventListener("click", jumpToLatest);
 messagesEl.addEventListener("scroll", onMsgScroll);
+// Keep the pill centered if the window resizes while it is visible.
+window.addEventListener("resize", () => {
+  if (jumpPillEl && !jumpPillEl.classList.contains("hidden"))
+    positionJumpPill();
+});
 function setStatus(t, c) {
   statusTextEl.textContent = t;
   statusTextEl.className = c || "";
@@ -510,6 +564,9 @@ function renderAssistantStreaming() {
   const body = ensureTextSegment();
   const text = s.currentText;
   let cache = s._streamCache;
+  // I1 (defensive): a reset path that cleared currentText without nulling
+  // the cache leaves settledIdx past the text end — rebuild from zero.
+  if (cache && text.length < cache.settledIdx) cache = null;
   if (!cache || cache.body !== body) {
     cache = s._streamCache = {
       body,
@@ -550,7 +607,12 @@ function renderAssistantStreaming() {
       cache.tailDiv.className = "stream-tail";
       body.appendChild(cache.tailDiv);
     }
-    cache.tailDiv.innerHTML = marked.parse(tail);
+    streamTailPlainRender = true;
+    try {
+      cache.tailDiv.innerHTML = marked.parse(tail);
+    } finally {
+      streamTailPlainRender = false;
+    }
     cache.tailText = tail;
   }
 
@@ -560,7 +622,7 @@ function renderAssistantStreaming() {
   // 4) Stick-to-bottom (post-mutation).
   if (stick) {
     hideJumpPill();
-    msgEl.scrollTop = msgEl.scrollHeight;
+    stickScroll(msgEl);
   } else {
     showJumpPill();
   }
@@ -1635,6 +1697,12 @@ function handleTabMessage(tab, msg) {
           if (isActive()) flushStreamSegment();
           s.toolCount++;
           s.currentText = "";
+          // I1: the reset must invalidate the settle cache too. In a
+          // BACKGROUND tab flushStreamSegment() is skipped (no full render,
+          // no cache clear), so a surviving cache would keep settledIdx
+          // pointing into the pre-tool text and the post-switch catch-up
+          // render would drop the new turn's head into limbo.
+          s._streamCache = null;
           // Detect new loop: if last event was tool_result (or first tool), it's a new loop
           if (s.lastStreamType !== "tool_use") {
             s.loopNum++;
