@@ -1,10 +1,17 @@
 // Remote Sub-Agent Execution Dispatcher over Fleet Mesh Stream 0x05 (Plan 23E)
 //
 // Invariants:
-// 1. Dispatches sub-agent tasks across Fleet Mesh using Stream 0x05 (META_TOOL_STREAM_ID).
-// 2. Cryptographic Anti-Deception: verifies Ed25519 ToolAttestationEnvelope against pinned peer key before trusting data.
-// 3. Extraction-Guarded: scrubs outbound arguments and inbound results with ExtractionGuard.
-// 4. Propagates abort signals across node boundaries fail-closed via DistributedAbortHandler.
+// 1. Dispatches sub-agent tasks across Fleet Mesh using Stream 0x05 (META_TOOL_STREAM_ID)
+//    through an injected `RemoteToolDispatcher`. The daemon-side transport sender/receiver
+//    wiring for this stream is not built yet: without an injected dispatcher, dispatch
+//    fails loudly instead of silently falling back to local execution.
+// 2. Cryptographic Anti-Deception: verifies the Ed25519 `ToolAttestationEnvelope` against
+//    the peer's pinned key AND binds `response.call_id` to `request.call_id` before any
+//    inbound data is trusted.
+// 3. Extraction-Guarded: scrubs outbound arguments (prompt, role, team_task) and inbound
+//    results with `ExtractionGuard`.
+// 4. Abort is caller-local: dropping the in-flight dispatch future cancels the pending
+//    request, but no cancellation frame is propagated to the executing peer yet.
 
 use super::executor::TeamError;
 use super::policy::{AgentResult, AgentUsage};
@@ -18,9 +25,13 @@ use crate::tools::trait_def::ExecutionLocality;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use ed25519_dalek::VerifyingKey;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{watch, RwLock};
+
+pub(crate) type PeerRegistryHandle = Arc<RwLock<PeerRegistry>>;
+pub(crate) type RemoteDispatcherHandle = Arc<dyn RemoteToolDispatcher>;
 
 fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
     if s.len() != 64 {
@@ -36,7 +47,7 @@ fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
 /// Resolves the 32-byte Ed25519 verifying key for a target remote peer.
 pub async fn resolve_peer_verifying_key(
     peer: &RemoteNodeCapability,
-    registry: Option<&Arc<RwLock<PeerRegistry>>>,
+    registry: Option<&PeerRegistryHandle>,
 ) -> Result<VerifyingKey, TeamError> {
     // 1. Try resolving from active peer registry first
     if let Some(reg_lock) = registry {
@@ -72,29 +83,50 @@ pub async fn resolve_peer_verifying_key(
     ))
 }
 
+/// Everything required to run one sub-agent on one remote peer.
+pub struct RemoteSubagentDispatch<'a> {
+    pub dispatcher: Arc<dyn RemoteToolDispatcher>,
+    pub peer: &'a RemoteNodeCapability,
+    pub verifying_key: &'a VerifyingKey,
+    pub agent: &'a SubAgent,
+    pub prompt: &'a str,
+    pub role: Option<&'a str>,
+    pub team_task: Option<&'a str>,
+    pub session_id: &'a str,
+    pub team_id: &'a str,
+    pub model: &'a str,
+    pub cwd: &'a str,
+    pub abort_rx: watch::Receiver<bool>,
+}
+
 /// Dispatches a sub-agent execution remotely to a matched mesh peer,
 /// validating cryptographic attestation and scrubbing secrets.
-#[allow(clippy::too_many_arguments)]
 pub async fn execute_remote_subagent(
-    dispatcher: Arc<dyn RemoteToolDispatcher>,
-    peer: &RemoteNodeCapability,
-    verifying_key: &VerifyingKey,
-    agent: &SubAgent,
-    prompt: &str,
-    role: Option<&str>,
-    team_task: Option<&str>,
-    session_id: &str,
-    team_id: &str,
-    model: &str,
-    cwd: &str,
-    mut abort_rx: watch::Receiver<bool>,
+    params: RemoteSubagentDispatch<'_>,
 ) -> Result<AgentResult, TeamError> {
+    let RemoteSubagentDispatch {
+        dispatcher,
+        peer,
+        verifying_key,
+        agent,
+        prompt,
+        role,
+        team_task,
+        session_id,
+        team_id,
+        model,
+        cwd,
+        mut abort_rx,
+    } = params;
+
     let start_time = std::time::Instant::now();
     let call_id = format!("subagent-{}-{}", agent.id, uuid::Uuid::new_v4());
     let caller_urn = "urn:baoclaw:node:local".to_string();
 
     let extraction_guard = ExtractionGuard::new();
     let scrubbed_prompt = extraction_guard.scrub_text(prompt);
+    let scrubbed_role = role.map(|r| extraction_guard.scrub_text(r));
+    let scrubbed_team_task = team_task.map(|t| extraction_guard.scrub_text(t));
 
     let request = MetaToolRpcRequest {
         call_id: call_id.clone(),
@@ -103,8 +135,8 @@ pub async fn execute_remote_subagent(
             "agent_id": agent.id,
             "name": agent.name,
             "prompt": scrubbed_prompt,
-            "role": role,
-            "team_task": team_task,
+            "role": scrubbed_role,
+            "team_task": scrubbed_team_task,
             "session_id": session_id,
             "team_id": team_id,
             "model": model,
@@ -124,7 +156,8 @@ pub async fn execute_remote_subagent(
             .as_secs(),
     };
 
-    // Dispatch over mesh with abort observation
+    // Dispatch over mesh with abort observation. Selecting the abort branch drops the
+    // in-flight dispatch future; the executing peer is not notified (see header, 4).
     let response = tokio::select! {
         res = dispatcher.dispatch(&peer.node_urn, request) => {
             res.map_err(|e| TeamError::with_agent(
@@ -144,6 +177,19 @@ pub async fn execute_remote_subagent(
             return Err(TeamError::with_agent("aborted", &agent.id, "Aborted"));
         }
     };
+
+    // Request/response correlation: a stale or replayed response belonging to a
+    // different call must never be accepted, even when correctly signed.
+    if response.call_id != call_id {
+        return Err(TeamError::with_agent(
+            "attestation_failed",
+            &agent.id,
+            format!(
+                "Security Alert: response call_id mismatch from node '{}' ({}): expected '{}', got '{}'",
+                peer.alias, peer.node_urn, call_id, response.call_id
+            ),
+        ));
+    }
 
     // Cryptographic anti-deception verification
     let payload_bytes = serde_json::to_vec(&response.result).map_err(|e| {
@@ -210,4 +256,267 @@ pub async fn execute_remote_subagent(
     agent_res.duration_ms = duration_ms;
 
     Ok(agent_res)
+}
+
+/// One pending remote sub-agent execution, resolved by pre-flight locality evaluation.
+pub(crate) struct RemoteSubagentTask {
+    pub peer: RemoteNodeCapability,
+    pub agent: SubAgent,
+    pub prompt: String,
+    pub role: Option<String>,
+    pub team_task: Option<String>,
+    pub session_id: String,
+    pub team_id: String,
+    pub model: String,
+    pub cwd: String,
+}
+
+/// Resolves the dispatcher and pinned verifying key, then dispatches one sub-agent remotely.
+pub(crate) async fn execute_remote_subagent_task(
+    dispatcher_opt: Option<RemoteDispatcherHandle>,
+    registry_opt: Option<PeerRegistryHandle>,
+    task: RemoteSubagentTask,
+    abort_rx: watch::Receiver<bool>,
+) -> Result<AgentResult, TeamError> {
+    let RemoteSubagentTask {
+        peer,
+        agent,
+        prompt,
+        role,
+        team_task,
+        session_id,
+        team_id,
+        model,
+        cwd,
+    } = task;
+
+    let dispatcher = dispatcher_opt.ok_or_else(|| {
+        TeamError::with_agent(
+            "remote_dispatcher_missing",
+            &agent.id,
+            format!(
+                "Sub-agent '{}' targets remote node '{}' ({}), but this node has no RemoteToolDispatcher: \
+                 the fleet-mesh team dispatch transport (stream 0x05 sender/receiver) is not wired yet. \
+                 Set 'fallback_local: true' on this agent to run it locally, or remove its \
+                 node_affinity/required_capabilities.",
+                agent.id, peer.alias, peer.node_urn
+            ),
+        )
+    })?;
+
+    let verifying_key = resolve_peer_verifying_key(&peer, registry_opt.as_ref()).await?;
+
+    execute_remote_subagent(RemoteSubagentDispatch {
+        dispatcher,
+        peer: &peer,
+        verifying_key: &verifying_key,
+        agent: &agent,
+        prompt: &prompt,
+        role: role.as_deref(),
+        team_task: team_task.as_deref(),
+        session_id: &session_id,
+        team_id: &team_id,
+        model: &model,
+        cwd: &cwd,
+        abort_rx,
+    })
+    .await
+}
+
+/// Records execution-locality provenance on an agent before dispatch. Attestation starts
+/// as "pending" and is only finalized by [`mark_attestation_outcome`] once the remote
+/// call actually settles.
+pub(crate) fn annotate_locality(agent: &mut SubAgent, target: Option<&RemoteNodeCapability>) {
+    match target {
+        Some(peer) => {
+            let m = &mut agent.metadata;
+            m.insert("execution_locality".to_string(), "remote".to_string());
+            m.insert("executing_node_urn".to_string(), peer.node_urn.clone());
+            m.insert("executing_node_alias".to_string(), peer.alias.clone());
+            m.insert("attestation_status".to_string(), "pending".to_string());
+        }
+        None => {
+            agent
+                .metadata
+                .insert("execution_locality".to_string(), "local".to_string());
+            if agent.node_affinity.is_some() || !agent.required_capabilities.is_empty() {
+                agent
+                    .metadata
+                    .insert("affinity_fallback_local".to_string(), "true".to_string());
+            }
+        }
+    }
+}
+
+/// Finalizes attestation provenance once a remote call settles: "verified" only after an
+/// attested response was accepted, "unverified" when the dispatch failed at any stage.
+pub(crate) fn mark_attestation_outcome(agent: &mut SubAgent, verified: bool) {
+    let is_remote = agent
+        .metadata
+        .get("execution_locality")
+        .map(|v| v == "remote")
+        .unwrap_or(false);
+    if is_remote {
+        let status = if verified { "verified" } else { "unverified" };
+        agent
+            .metadata
+            .insert("attestation_status".to_string(), status.to_string());
+    }
+}
+
+impl super::executor::TeamExecutor {
+    /// Clones the dispatcher and peer-registry handles used for remote dispatch, falling
+    /// back to the shared engine kit when no executor-level override was set.
+    pub(crate) fn remote_dispatch_handles(
+        &self,
+    ) -> (Option<RemoteDispatcherHandle>, Option<PeerRegistryHandle>) {
+        (
+            self.remote_dispatcher
+                .clone()
+                .or_else(|| self.kit.remote_dispatcher.clone()),
+            self.mesh_peers
+                .clone()
+                .or_else(|| self.kit.mesh_peers.clone()),
+        )
+    }
+
+    /// Builds the active node capability pool from injected pool, peer registry, mesh transport server, and discovery.
+    pub async fn build_node_capability_pool(
+        &self,
+    ) -> Vec<crate::engine::team::remote::RemoteNodeCapability> {
+        if let Some(ref pool) = self.node_capability_pool {
+            return pool.clone();
+        }
+
+        let mut pinned_peers = Vec::new();
+        let registry_handle = self.mesh_peers.as_ref().or(self.kit.mesh_peers.as_ref());
+        if let Some(reg_lock) = registry_handle {
+            let reg = reg_lock.read().await;
+            pinned_peers = reg.list_peers();
+        } else if let Some(ref server) = self.kit.mesh_server {
+            let reg = server.state.registry.read().await;
+            pinned_peers = reg.list_peers();
+        } else {
+            // No live registry handle: fall back to the on-disk pinned registry. The
+            // read must stay off the async path, and without a transport server every
+            // peer resolves as unreachable below (fail-closed).
+            let default_path = crate::engine::session_persistence::default_baoclaw_home_dir()
+                .join("mesh_peers.json");
+            if default_path.exists() {
+                if let Ok(Ok(reg)) =
+                    tokio::task::spawn_blocking(move || PeerRegistry::load_or_create(&default_path))
+                        .await
+                {
+                    pinned_peers = reg.list_peers();
+                }
+            }
+        }
+
+        // Only peers with a live transport session are considered reachable. Without a
+        // mesh server this set is empty: endpoints recorded on disk prove pairing, not
+        // reachability, and stale entries would surface as confusing dispatch errors.
+        let active_peer_ids: HashSet<String> = if let Some(ref server) = self.kit.mesh_server {
+            server.list_active_peers().await.into_iter().collect()
+        } else {
+            HashSet::new()
+        };
+
+        let mut discovered_caps: HashMap<String, Vec<String>> = HashMap::new();
+        if let Some(ref disc) = self.kit.mesh_discovery {
+            for d in disc.list_discovered().await {
+                discovered_caps.insert(d.node_id, d.capabilities);
+            }
+        }
+
+        let mut pool = Vec::with_capacity(pinned_peers.len());
+        for peer in pinned_peers {
+            let is_reachable = active_peer_ids.contains(&peer.node_id);
+            let caps = discovered_caps.remove(&peer.node_id).unwrap_or_default();
+            pool.push(
+                crate::engine::team::remote::RemoteNodeCapability::new(
+                    peer.node_id,
+                    peer.node_urn,
+                    peer.alias,
+                    caps,
+                )
+                .with_reachable(is_reachable)
+                .with_trust_tier(peer.trust_tier),
+            );
+        }
+
+        pool
+    }
+
+    /// Evaluates execution locality for a sub-agent against the node capability pool.
+    ///
+    /// Returns:
+    /// - `Ok(Some(peer))` if the agent matches a remote peer for cross-host execution
+    /// - `Ok(None)` if the agent executes locally (no affinity or explicit fallback_local triggered)
+    /// - `Err(TeamError)` if matching fails loudly with zero silent fallback
+    pub fn evaluate_agent_locality(
+        &self,
+        agent: &SubAgent,
+        pool: &[crate::engine::team::remote::RemoteNodeCapability],
+    ) -> Result<Option<crate::engine::team::remote::RemoteNodeCapability>, TeamError> {
+        match crate::engine::team::remote::RemoteNodeSelector::select_node_for_agent(agent, pool) {
+            Ok(Some(peer)) => Ok(Some(peer.clone())),
+            Ok(None) => Ok(None),
+            Err(e) => {
+                if agent.fallback_local {
+                    Ok(None)
+                } else {
+                    let pool_summary: Vec<String> = pool
+                        .iter()
+                        .map(|p| {
+                            let tier_str = p
+                                .trust_tier
+                                .map(|t| t.to_string())
+                                .unwrap_or_else(|| "unknown".to_string());
+                            format!(
+                                "{} (urn={}, reachable={}, tier={})",
+                                p.alias, p.node_urn, p.is_reachable, tier_str
+                            )
+                        })
+                        .collect();
+                    let pool_desc = if pool_summary.is_empty() {
+                        "empty (no connected mesh peers)".to_string()
+                    } else {
+                        pool_summary.join("; ")
+                    };
+                    let err_msg = match e {
+                        crate::engine::team::remote::RemoteDispatchError::AffinityNotFound(
+                            ref aff,
+                        ) => {
+                            format!(
+                                "Node affinity '{}' could not be resolved among connected mesh peers. Available peer pool: [{}]. To allow local execution when peer is unavailable, set 'fallback_local: true'.",
+                                aff, pool_desc
+                            )
+                        }
+                        crate::engine::team::remote::RemoteDispatchError::NoMatchingPeer(
+                            ref caps,
+                        ) => {
+                            format!(
+                                "No mesh peer found matching required capabilities: {:?}. Available peer pool: [{}]. To allow local execution when no peer matches, set 'fallback_local: true'.",
+                                caps, pool_desc
+                            )
+                        }
+                        crate::engine::team::remote::RemoteDispatchError::ExecutionFailed {
+                            ref node_urn,
+                            ref reason,
+                        } => {
+                            format!(
+                                "Remote node '{}' is ineligible for execution: {}. Available peer pool: [{}].",
+                                node_urn, reason, pool_desc
+                            )
+                        }
+                    };
+                    Err(TeamError::with_agent(
+                        "remote_dispatch_failed",
+                        &agent.id,
+                        err_msg,
+                    ))
+                }
+            }
+        }
+    }
 }

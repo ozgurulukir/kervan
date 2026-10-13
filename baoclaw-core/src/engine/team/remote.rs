@@ -93,19 +93,29 @@ impl RemoteNodeSelector {
 
             match matched_candidate {
                 Some(peer) => {
-                    // Check trust tier: Untrusted or Observer nodes cannot execute sub-agent tasks
-                    if let Some(tier) = peer.trust_tier {
-                        if tier == crate::mesh::TrustTier::Untrusted
-                            || tier == crate::mesh::TrustTier::Observer
-                        {
+                    // Check trust tier: Untrusted or Observer nodes cannot execute sub-agent
+                    // tasks, and an unknown tier fails closed.
+                    match peer.trust_tier {
+                        Some(crate::mesh::TrustTier::Untrusted)
+                        | Some(crate::mesh::TrustTier::Observer) => {
                             return Err(RemoteDispatchError::ExecutionFailed {
                                 node_urn: peer.node_urn.clone(),
                                 reason: format!(
                                     "Node '{}' ({}) has trust tier '{}' which is not authorized to execute tasks. Only worker/director/admin nodes are permitted.",
-                                    peer.alias, peer.node_urn, tier
+                                    peer.alias, peer.node_urn, peer.trust_tier.unwrap()
                                 ),
                             });
                         }
+                        None => {
+                            return Err(RemoteDispatchError::ExecutionFailed {
+                                node_urn: peer.node_urn.clone(),
+                                reason: format!(
+                                    "Node '{}' ({}) has an unknown trust tier; refusing to dispatch tasks (fail-closed). Pair the peer with an explicit trust tier to enable dispatch.",
+                                    peer.alias, peer.node_urn
+                                ),
+                            });
+                        }
+                        Some(_) => {}
                     }
 
                     // Check reachability: disconnected nodes must fail loudly
@@ -135,14 +145,17 @@ impl RemoteNodeSelector {
         // 2. Match by required capabilities if any are specified
         if !node.required_capabilities.is_empty() {
             let matched = available.iter().find(|n| {
-                let tier_ok = match n.trust_tier {
-                    Some(tier) => {
-                        tier != crate::mesh::TrustTier::Untrusted
-                            && tier != crate::mesh::TrustTier::Observer
-                    }
-                    None => true,
-                };
-                tier_ok && n.is_reachable && n.satisfies_capabilities(&node.required_capabilities)
+                // Fail closed: only explicitly authorized tiers may execute, and an
+                // unknown tier is never authorized.
+                let tier_authorized = matches!(
+                    n.trust_tier,
+                    Some(crate::mesh::TrustTier::Worker)
+                        | Some(crate::mesh::TrustTier::Director)
+                        | Some(crate::mesh::TrustTier::Admin)
+                );
+                tier_authorized
+                    && n.is_reachable
+                    && n.satisfies_capabilities(&node.required_capabilities)
             });
 
             match matched {
@@ -245,5 +258,37 @@ mod tests {
         assert!(
             matches!(err_untrusted, Err(RemoteDispatchError::ExecutionFailed { ref reason, .. }) if reason.contains("not authorized"))
         );
+
+        // 7. Unknown trust tier fails closed (affinity path)
+        let mut unknown_tier_peer = RemoteNodeCapability::new(
+            "node-hazy",
+            "urn:baoclaw:node:node-hazy",
+            "hazy-box",
+            vec!["rust".to_string()],
+        );
+        unknown_tier_peer.trust_tier = None;
+        let agent_hazy = SubAgent::new("task-hazy", "Run hazy").with_node_affinity("hazy-box");
+        let hazy_pool = vec![unknown_tier_peer];
+        let err_hazy = RemoteNodeSelector::select_node_for_agent(&agent_hazy, &hazy_pool);
+        assert!(
+            matches!(err_hazy, Err(RemoteDispatchError::ExecutionFailed { ref reason, .. }) if reason.contains("unknown trust tier"))
+        );
+
+        // 8. Unknown trust tier is excluded from capability matching (fail-closed)
+        let mut unknown_tier_cap = RemoteNodeCapability::new(
+            "node-hazy",
+            "urn:baoclaw:node:node-hazy",
+            "hazy-box",
+            vec!["rust".to_string()],
+        );
+        unknown_tier_cap.trust_tier = None;
+        let agent_caps = SubAgent::new("task-caps", "Run caps")
+            .with_required_capabilities(vec!["rust".to_string()]);
+        let cap_pool = vec![unknown_tier_cap];
+        let err_caps = RemoteNodeSelector::select_node_for_agent(&agent_caps, &cap_pool);
+        assert!(matches!(
+            err_caps,
+            Err(RemoteDispatchError::NoMatchingPeer(_))
+        ));
     }
 }

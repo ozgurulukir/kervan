@@ -540,6 +540,7 @@ impl Tool for TeamTool {
          Pass 'isolate_worktrees: true' to allocate dedicated git worktree sandboxes per agent with automatic conflict checking. \
          In multi-host fleet meshes, sub-agents can declare 'node_affinity' or 'required_capabilities' for remote node routing. \
          If an affinity target cannot be resolved or is unreachable, execution halts with a loud error unless 'fallback_local: true' is explicitly provided. \
+         Remote dispatch also requires a configured fleet-mesh dispatcher on this node (without one, remote-pinned agents fail with 'remote_dispatcher_missing'), and it is incompatible with worktree isolation. \
          Sub-agents share a blackboard state (SharedState) for passing structured findings and \
          can declare 'output_file' for deliverable persistence. Pass 'if_stale: true' to skip execution \
          if target deliverables are already fresh. Supports 'required_deliverables: [\"urn:baoclaw:artifact:...\"]' \
@@ -1139,7 +1140,7 @@ impl Tool for TeamTool {
                         .metadata
                         .get("attestation_status")
                         .map(|s| s.as_str())
-                        .unwrap_or("verified");
+                        .unwrap_or("unverified");
                     format!(
                         " [Locality: Remote @ {} ({}) | Attestation: {}]",
                         alias, urn, attestation
