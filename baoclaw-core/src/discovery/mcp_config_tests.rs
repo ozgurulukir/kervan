@@ -210,29 +210,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_bench_load_mcp_config() {
+    async fn test_load_mcp_config_assigns_config_path_to_every_server() {
+        // The optimization moves `config_path` into the final item instead of
+        // cloning it; every item (including the last) must still carry the
+        // same path.
         let dir = tempdir().unwrap();
         let path = dir.path().join("mcp.json");
-        let mut servers_json = String::from("{\"mcpServers\": {");
-        for i in 0..50 {
-            if i > 0 {
-                servers_json.push_str(",");
-            }
-            servers_json.push_str(&format!(
-                "\"server-{}\": {{\"command\": \"node\", \"args\": [\"index.js\"], \"type\": \"stdio\"}}",
-                i
-            ));
-        }
-        servers_json.push_str("}}");
-        fs::write(&path, servers_json).await.unwrap();
+        fs::write(
+            &path,
+            r#"{"mcpServers": {
+                "alpha": {"command": "node", "type": "stdio"},
+                "beta": {"command": "python", "type": "stdio"},
+                "gamma": {"url": "http://127.0.0.1:9411", "type": "sse"}
+            }}"#,
+        )
+        .await
+        .unwrap();
 
-        let start = std::time::Instant::now();
-        let iterations = 5000;
-        for _ in 0..iterations {
-            let servers = load_mcp_config(&path, "project").await;
-            assert_eq!(servers.len(), 50);
+        let servers = load_mcp_config(&path, "project").await;
+
+        assert_eq!(servers.len(), 3);
+        let expected = path.to_string_lossy().into_owned();
+        for server in &servers {
+            assert_eq!(
+                server.config_path, expected,
+                "{} must carry the config path (last item included)",
+                server.name
+            );
         }
-        let elapsed = start.elapsed();
-        println!("load_mcp_config 5000 iterations for 50 servers: {:?}", elapsed);
     }
 }
