@@ -3,8 +3,8 @@
 
 use baoclaw_core::config::MeshConfig;
 use baoclaw_core::mesh::{
-    mesh_state_paths, migrate_legacy_mesh_state_with_candidates, resolve_mesh_state_dir_in,
-    MeshPeer, NodeIdentity, PeerRegistry, TrustTier,
+    mesh_state_paths, migrate_legacy_mesh_state, migrate_legacy_mesh_state_with_candidates,
+    resolve_mesh_state_dir_in, MeshPeer, NodeIdentity, PeerRegistry, TrustTier,
 };
 use std::fs;
 use tempfile::TempDir;
@@ -147,4 +147,43 @@ fn test_legacy_migration_moves_identity_and_peers_intact() {
         assert_eq!(mode_id, 0o600);
         assert_eq!(mode_peers, 0o600);
     }
+}
+
+#[test]
+fn test_migrate_legacy_mesh_state_never_reads_process_cwd() {
+    let planted_cwd = TempDir::new().expect("planted cwd");
+    let planted_dot = planted_cwd.path().join(".baoclaw");
+    fs::create_dir_all(&planted_dot).unwrap();
+    NodeIdentity::load_or_create(planted_dot.join("mesh_identity.json"), None).unwrap();
+    PeerRegistry::load_or_create(planted_dot.join("mesh_peers.json")).unwrap();
+
+    let global_home = TempDir::new().expect("global home");
+    let previous = std::env::current_dir().unwrap();
+    std::env::set_current_dir(planted_cwd.path()).unwrap();
+    migrate_legacy_mesh_state(global_home.path());
+    std::env::set_current_dir(previous).unwrap();
+
+    let (target_id, target_peers) = mesh_state_paths(global_home.path());
+    assert!(!target_id.exists());
+    assert!(!target_peers.exists());
+}
+
+#[test]
+fn test_migrate_legacy_mesh_state_uses_home_workspace_source() {
+    let global_home = TempDir::new().expect("global home");
+    let workspace_dot = baoclaw_core::engine::session_persistence::default_home_workspace_dir_in(
+        global_home.path(),
+    )
+    .join(".baoclaw");
+    fs::create_dir_all(&workspace_dot).unwrap();
+    let original =
+        NodeIdentity::load_or_create(workspace_dot.join("mesh_identity.json"), None).unwrap();
+    PeerRegistry::load_or_create(workspace_dot.join("mesh_peers.json")).unwrap();
+
+    migrate_legacy_mesh_state(global_home.path());
+
+    let (target_id, target_peers) = mesh_state_paths(global_home.path());
+    let migrated = NodeIdentity::load_or_create(&target_id, None).unwrap();
+    assert_eq!(migrated.node_id, original.node_id);
+    assert!(target_peers.exists());
 }

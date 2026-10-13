@@ -12,6 +12,7 @@ pub mod discovery;
 pub mod extraction;
 pub mod framing;
 pub mod identity;
+pub mod legacy_state;
 pub mod noise;
 pub mod pairing;
 pub mod peers;
@@ -36,6 +37,10 @@ pub use framing::{
     FEDERATED_SEARCH_STREAM_ID, MAX_HOPS, META_TOOL_STREAM_ID,
 };
 pub use identity::NodeIdentity;
+pub use legacy_state::{
+    migrate_legacy_mesh_state, migrate_legacy_mesh_state_with_candidates,
+    warn_unimported_cwd_identity,
+};
 pub use noise::{
     compute_sas_code, establish_in_memory_session_pair, HandshakeHello, HandshakeOutcome,
     NoiseError, NoiseSession,
@@ -52,10 +57,7 @@ pub use search::{
     merge_with_rrf, FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
 };
-pub use state::{
-    mesh_state_paths, migrate_legacy_mesh_state, migrate_legacy_mesh_state_with_candidates,
-    resolve_mesh_state_dir, resolve_mesh_state_dir_in,
-};
+pub use state::{mesh_state_paths, resolve_mesh_state_dir, resolve_mesh_state_dir_in};
 pub use sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};
 pub use transport::{MeshClient, MeshServerState, MeshTransportServer, PendingConsentItem};
 pub use wire_scrubber::WireScrubber;

@@ -114,8 +114,7 @@ impl PeerRegistry {
         let p = path.as_ref().to_path_buf();
         if p.exists() {
             let data = fs::read(&p)?;
-            let map: HashMap<String, MeshPeer> = serde_json::from_slice(&data)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let map = Self::parse_persisted(&data)?;
             Ok(Self {
                 path: p,
                 peers: map,
@@ -128,6 +127,14 @@ impl PeerRegistry {
             reg.save_to_disk()?;
             Ok(reg)
         }
+    }
+
+    /// Parses and validates the persisted `mesh_peers.json` byte format.
+    ///
+    /// Shared by [`Self::load_or_create`] and legacy-state migration.
+    pub fn parse_persisted(data: &[u8]) -> Result<HashMap<String, MeshPeer>, std::io::Error> {
+        serde_json::from_slice(data)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
     /// Verifies whether the presented public key matches a pinned record.
