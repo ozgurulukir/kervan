@@ -72,6 +72,7 @@ pub mod executor;
 pub mod manager;
 pub mod policy;
 pub mod remote;
+pub mod remote_dispatch;
 pub mod scheduler;
 pub mod shared_state;
 pub mod tui_navigator;
@@ -84,7 +85,8 @@ pub use events::TeamEvent;
 pub use executor::{TeamConfig, TeamExecutor};
 pub use manager::TeamManager;
 pub use policy::TeamPolicy;
-pub use remote::{RemoteNodeCapability, RemoteNodeSelector};
+pub use remote::{RemoteDispatchError, RemoteNodeCapability, RemoteNodeSelector};
+pub use remote_dispatch::{execute_remote_subagent, resolve_peer_verifying_key};
 pub use types::{AgentTeam, SubAgent, TeamMode};
 pub use worktree::{
     GitAuthorConfig, GitMergeStrategy, MergeOutcome, WorktreeConfig, WorktreeInfo, WorktreeManager,

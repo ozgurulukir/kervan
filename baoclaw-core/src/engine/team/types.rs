@@ -166,6 +166,11 @@ pub struct SubAgent {
     /// Hardware/toolchain capability tags required for execution (e.g. ["cuda", "cargo"]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_capabilities: Vec<String>,
+
+    /// When true, allows fallback to local execution if target affinity/capabilities cannot be resolved.
+    /// Default is false (fails loudly).
+    #[serde(default)]
+    pub fallback_local: bool,
 }
 
 impl SubAgent {
@@ -190,6 +195,7 @@ impl SubAgent {
             worktree_branch: None,
             node_affinity: None,
             required_capabilities: Vec::new(),
+            fallback_local: false,
         }
     }
 
@@ -202,6 +208,12 @@ impl SubAgent {
     /// Sets required capability tags for this sub-agent.
     pub fn with_required_capabilities(mut self, caps: Vec<String>) -> Self {
         self.required_capabilities = caps;
+        self
+    }
+
+    /// Configures whether this sub-agent may fall back to local execution on affinity miss.
+    pub fn with_fallback_local(mut self, fallback: bool) -> Self {
+        self.fallback_local = fallback;
         self
     }
 

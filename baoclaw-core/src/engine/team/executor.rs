@@ -263,6 +263,12 @@ pub struct TeamExecutor {
     checkpoint_gate: Option<CheckpointGate>,
     /// Optional external abort sender.
     abort_tx: Option<watch::Sender<bool>>,
+    /// Optional peer registry handle for distributed routing.
+    mesh_peers: Option<Arc<RwLock<crate::mesh::PeerRegistry>>>,
+    /// Optional custom remote tool dispatcher for cross-host execution.
+    remote_dispatcher: Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
+    /// Optional explicitly injected node capability pool (for testing or overrides).
+    node_capability_pool: Option<Vec<crate::engine::team::remote::RemoteNodeCapability>>,
 }
 
 impl TeamExecutor {
@@ -286,6 +292,9 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            mesh_peers: None,
+            remote_dispatcher: None,
+            node_capability_pool: None,
         }
     }
 
@@ -304,6 +313,30 @@ impl TeamExecutor {
     /// Set an external abort sender handle.
     pub fn with_abort_sender(mut self, tx: watch::Sender<bool>) -> Self {
         self.abort_tx = Some(tx);
+        self
+    }
+
+    /// Set a peer registry handle for resolving remote mesh peer public keys.
+    pub fn with_mesh_peers(mut self, peers: Arc<RwLock<crate::mesh::PeerRegistry>>) -> Self {
+        self.mesh_peers = Some(peers);
+        self
+    }
+
+    /// Set a remote tool dispatcher for executing tasks on remote nodes.
+    pub fn with_remote_dispatcher(
+        mut self,
+        dispatcher: Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>,
+    ) -> Self {
+        self.remote_dispatcher = Some(dispatcher);
+        self
+    }
+
+    /// Set an explicit node capability pool for remote node selection.
+    pub fn with_node_capability_pool(
+        mut self,
+        pool: Vec<crate::engine::team::remote::RemoteNodeCapability>,
+    ) -> Self {
+        self.node_capability_pool = Some(pool);
         self
     }
 
@@ -327,6 +360,9 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            mesh_peers: None,
+            remote_dispatcher: None,
+            node_capability_pool: None,
         }
     }
 
@@ -351,7 +387,196 @@ impl TeamExecutor {
             event_tx: None,
             checkpoint_gate: None,
             abort_tx: None,
+            mesh_peers: None,
+            remote_dispatcher: None,
+            node_capability_pool: None,
         }
+    }
+
+    /// Builds the active node capability pool from injected pool, peer registry, mesh transport server, and discovery.
+    pub async fn build_node_capability_pool(
+        &self,
+    ) -> Vec<crate::engine::team::remote::RemoteNodeCapability> {
+        if let Some(ref pool) = self.node_capability_pool {
+            return pool.clone();
+        }
+
+        let mut pinned_peers = Vec::new();
+        let registry_handle = self.mesh_peers.as_ref().or(self.kit.mesh_peers.as_ref());
+        if let Some(reg_lock) = registry_handle {
+            let reg = reg_lock.read().await;
+            pinned_peers = reg.list_peers();
+        } else if let Some(ref server) = self.kit.mesh_server {
+            let reg = server.state.registry.read().await;
+            pinned_peers = reg.list_peers();
+        } else {
+            let default_path = crate::engine::session_persistence::default_baoclaw_home_dir()
+                .join("mesh_peers.json");
+            if default_path.exists() {
+                if let Ok(reg) = crate::mesh::PeerRegistry::load_or_create(&default_path) {
+                    pinned_peers = reg.list_peers();
+                }
+            }
+        }
+
+        let active_peer_ids: HashSet<String> = if let Some(ref server) = self.kit.mesh_server {
+            server.list_active_peers().await.into_iter().collect()
+        } else {
+            HashSet::new()
+        };
+
+        let mut discovered_caps: HashMap<String, Vec<String>> = HashMap::new();
+        if let Some(ref disc) = self.kit.mesh_discovery {
+            for d in disc.list_discovered().await {
+                discovered_caps.insert(d.node_id, d.capabilities);
+            }
+        }
+
+        let has_mesh_server = self.kit.mesh_server.is_some();
+        let mut pool = Vec::with_capacity(pinned_peers.len());
+        for peer in pinned_peers {
+            let is_reachable = if has_mesh_server {
+                active_peer_ids.contains(&peer.node_id)
+            } else {
+                !peer.endpoints.is_empty()
+            };
+            let caps = discovered_caps.remove(&peer.node_id).unwrap_or_default();
+            pool.push(
+                crate::engine::team::remote::RemoteNodeCapability::new(
+                    peer.node_id,
+                    peer.node_urn,
+                    peer.alias,
+                    caps,
+                )
+                .with_reachable(is_reachable)
+                .with_trust_tier(peer.trust_tier),
+            );
+        }
+
+        pool
+    }
+
+    /// Evaluates execution locality for a sub-agent against the node capability pool.
+    ///
+    /// Returns:
+    /// - `Ok(Some(peer))` if the agent matches a remote peer for cross-host execution
+    /// - `Ok(None)` if the agent executes locally (no affinity or explicit fallback_local triggered)
+    /// - `Err(TeamError)` if matching fails loudly with zero silent fallback
+    pub fn evaluate_agent_locality(
+        &self,
+        agent: &SubAgent,
+        pool: &[crate::engine::team::remote::RemoteNodeCapability],
+    ) -> Result<Option<crate::engine::team::remote::RemoteNodeCapability>, TeamError> {
+        match crate::engine::team::remote::RemoteNodeSelector::select_node_for_agent(agent, pool) {
+            Ok(Some(peer)) => Ok(Some(peer.clone())),
+            Ok(None) => Ok(None),
+            Err(e) => {
+                if agent.fallback_local {
+                    Ok(None)
+                } else {
+                    let pool_summary: Vec<String> = pool
+                        .iter()
+                        .map(|p| {
+                            let tier_str = p
+                                .trust_tier
+                                .map(|t| t.to_string())
+                                .unwrap_or_else(|| "unknown".to_string());
+                            format!(
+                                "{} (urn={}, reachable={}, tier={})",
+                                p.alias, p.node_urn, p.is_reachable, tier_str
+                            )
+                        })
+                        .collect();
+                    let pool_desc = if pool_summary.is_empty() {
+                        "empty (no connected mesh peers)".to_string()
+                    } else {
+                        pool_summary.join("; ")
+                    };
+                    let err_msg = match e {
+                        crate::engine::team::remote::RemoteDispatchError::AffinityNotFound(
+                            ref aff,
+                        ) => {
+                            format!(
+                                "Node affinity '{}' could not be resolved among connected mesh peers. Available peer pool: [{}]. To allow local execution when peer is unavailable, set 'fallback_local: true'.",
+                                aff, pool_desc
+                            )
+                        }
+                        crate::engine::team::remote::RemoteDispatchError::NoMatchingPeer(
+                            ref caps,
+                        ) => {
+                            format!(
+                                "No mesh peer found matching required capabilities: {:?}. Available peer pool: [{}]. To allow local execution when no peer matches, set 'fallback_local: true'.",
+                                caps, pool_desc
+                            )
+                        }
+                        crate::engine::team::remote::RemoteDispatchError::ExecutionFailed {
+                            ref node_urn,
+                            ref reason,
+                        } => {
+                            format!(
+                                "Remote node '{}' is ineligible for execution: {}. Available peer pool: [{}].",
+                                node_urn, reason, pool_desc
+                            )
+                        }
+                    };
+                    Err(TeamError::with_agent(
+                        "remote_dispatch_failed",
+                        &agent.id,
+                        err_msg,
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Dispatches a sub-agent task to a remote mesh peer and verifies the returned cryptographic attestation.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_remote_subagent_task(
+        dispatcher_opt: Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
+        registry_opt: Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>>,
+        peer: crate::engine::team::remote::RemoteNodeCapability,
+        agent: SubAgent,
+        prompt: String,
+        role: Option<String>,
+        team_task: Option<String>,
+        session_id: String,
+        team_id: String,
+        model: String,
+        cwd: String,
+        abort_rx: watch::Receiver<bool>,
+    ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
+        let dispatcher = dispatcher_opt.ok_or_else(|| {
+            TeamError::with_agent(
+                "remote_dispatcher_missing",
+                &agent.id,
+                format!(
+                    "Cannot execute sub-agent '{}' on remote node '{}' ({}) because no RemoteToolDispatcher is configured. To fix, configure a mesh transport dispatcher or specify fallback_local: true.",
+                    agent.id, peer.alias, peer.node_urn
+                ),
+            )
+        })?;
+
+        let verifying_key = crate::engine::team::remote_dispatch::resolve_peer_verifying_key(
+            &peer,
+            registry_opt.as_ref(),
+        )
+        .await?;
+
+        crate::engine::team::remote_dispatch::execute_remote_subagent(
+            dispatcher,
+            &peer,
+            &verifying_key,
+            &agent,
+            &prompt,
+            role.as_deref(),
+            team_task.as_deref(),
+            &session_id,
+            &team_id,
+            &model,
+            &cwd,
+            abort_rx,
+        )
+        .await
     }
 
     /// Create a new team with the given task and configuration.
@@ -796,13 +1021,71 @@ impl TeamExecutor {
         }
         let wave_start_time = std::time::Instant::now();
 
+        let node_pool = self.build_node_capability_pool().await;
+
+        // Pre-flight check locality for all parallel agents before creating worktrees or spawning
+        for (agent_id, _, _, _) in &agent_info {
+            if let Some(agent) = team.get_agent(agent_id) {
+                if let Err(e) = self.evaluate_agent_locality(agent, &node_pool) {
+                    let err_msg = e.message.clone();
+                    if let Some(a) = team.get_agent_mut(agent_id) {
+                        a.fail(err_msg.clone());
+                    }
+                    team.fail(&err_msg);
+                    return TeamResult {
+                        team,
+                        success: false,
+                        error: Some(err_msg),
+                        duration_ms: wave_start_time.elapsed().as_millis() as u64,
+                    };
+                }
+            }
+        }
+
         // Use JoinSet for concurrent execution
         let mut join_set = JoinSet::new();
 
         for (agent_id, prompt, role, sid) in agent_info {
+            let agent_ref = team.get_agent(&agent_id).expect("agent exists").clone();
+            let remote_target = self
+                .evaluate_agent_locality(&agent_ref, &node_pool)
+                .unwrap();
+            let is_remote = remote_target.is_some();
+            let is_fallback = remote_target.is_none()
+                && (agent_ref.node_affinity.is_some()
+                    || !agent_ref.required_capabilities.is_empty());
+
+            if let Some(agent_mut) = team.get_agent_mut(&agent_id) {
+                if let Some(ref peer) = remote_target {
+                    agent_mut
+                        .metadata
+                        .insert("execution_locality".to_string(), "remote".to_string());
+                    agent_mut
+                        .metadata
+                        .insert("executing_node_urn".to_string(), peer.node_urn.clone());
+                    agent_mut
+                        .metadata
+                        .insert("executing_node_alias".to_string(), peer.alias.clone());
+                    agent_mut
+                        .metadata
+                        .insert("attestation_status".to_string(), "verified".to_string());
+                } else if is_fallback {
+                    agent_mut
+                        .metadata
+                        .insert("execution_locality".to_string(), "local".to_string());
+                    agent_mut
+                        .metadata
+                        .insert("affinity_fallback_local".to_string(), "true".to_string());
+                } else {
+                    agent_mut
+                        .metadata
+                        .insert("execution_locality".to_string(), "local".to_string());
+                }
+            }
+
             let api_client = Arc::clone(&self.api_client);
             let tools = self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS);
-            let cwd_clone = if is_isolated {
+            let cwd_clone = if is_isolated && !is_remote {
                 match crate::engine::team::worktree::WorktreeManager::create_worktree(
                     &cwd,
                     &team_id,
@@ -841,25 +1124,51 @@ impl TeamExecutor {
             let team_task_clone = team_task.clone();
             let team_id_clone = team.id.clone();
             let event_tx_clone = self.event_tx.clone();
+            let remote_dispatcher = self
+                .remote_dispatcher
+                .clone()
+                .or_else(|| self.kit.remote_dispatcher.clone());
+            let mesh_peers = self
+                .mesh_peers
+                .clone()
+                .or_else(|| self.kit.mesh_peers.clone());
 
             join_set.spawn(async move {
-                let result = Self::execute_single_agent(
-                    api_client,
-                    tools,
-                    cwd_clone,
-                    model,
-                    prompt,
-                    abort_rx_clone,
-                    Some(agent_policy),
-                    agent_id_clone.clone(),
-                    kit,
-                    role,
-                    team_task_clone,
-                    Some(sid),
-                    Some(team_id_clone),
-                    event_tx_clone,
-                )
-                .await;
+                let result = if let Some(peer) = remote_target {
+                    Self::execute_remote_subagent_task(
+                        remote_dispatcher,
+                        mesh_peers,
+                        peer,
+                        agent_ref,
+                        prompt,
+                        role,
+                        team_task_clone,
+                        sid,
+                        team_id_clone,
+                        model,
+                        cwd_clone.to_string_lossy().to_string(),
+                        abort_rx_clone,
+                    )
+                    .await
+                } else {
+                    Self::execute_single_agent(
+                        api_client,
+                        tools,
+                        cwd_clone,
+                        model,
+                        prompt,
+                        abort_rx_clone,
+                        Some(agent_policy),
+                        agent_id_clone.clone(),
+                        kit,
+                        role,
+                        team_task_clone,
+                        Some(sid),
+                        Some(team_id_clone),
+                        event_tx_clone,
+                    )
+                    .await
+                };
 
                 (agent_id_clone, result)
             });
@@ -1135,6 +1444,7 @@ impl TeamExecutor {
 
         let mut previous_result: Option<String> = None;
         let mut any_failed = false;
+        let node_pool = self.build_node_capability_pool().await;
 
         for (wave_idx, agent) in team.agents.iter_mut().enumerate() {
             // Check for abort
@@ -1179,24 +1489,96 @@ impl TeamExecutor {
                 .clone()
                 .unwrap_or_else(|| format!("team-{}-{}", team.id, agent.id));
 
+            let remote_target = match self.evaluate_agent_locality(agent, &node_pool) {
+                Ok(target) => target,
+                Err(e) => {
+                    let err_msg = e.message.clone();
+                    agent.fail(err_msg.clone());
+                    team.fail(&err_msg);
+                    return TeamResult {
+                        team,
+                        success: false,
+                        error: Some(err_msg),
+                        duration_ms: 0,
+                    };
+                }
+            };
+
+            let _is_remote = remote_target.is_some();
+            let is_fallback = remote_target.is_none()
+                && (agent.node_affinity.is_some() || !agent.required_capabilities.is_empty());
+
+            if let Some(ref peer) = remote_target {
+                agent
+                    .metadata
+                    .insert("execution_locality".to_string(), "remote".to_string());
+                agent
+                    .metadata
+                    .insert("executing_node_urn".to_string(), peer.node_urn.clone());
+                agent
+                    .metadata
+                    .insert("executing_node_alias".to_string(), peer.alias.clone());
+                agent
+                    .metadata
+                    .insert("attestation_status".to_string(), "verified".to_string());
+            } else if is_fallback {
+                agent
+                    .metadata
+                    .insert("execution_locality".to_string(), "local".to_string());
+                agent
+                    .metadata
+                    .insert("affinity_fallback_local".to_string(), "true".to_string());
+            } else {
+                agent
+                    .metadata
+                    .insert("execution_locality".to_string(), "local".to_string());
+            }
+
+            let remote_dispatcher = self
+                .remote_dispatcher
+                .clone()
+                .or_else(|| self.kit.remote_dispatcher.clone());
+            let mesh_peers = self
+                .mesh_peers
+                .clone()
+                .or_else(|| self.kit.mesh_peers.clone());
+
             // Execute the agent
-            let result = Self::execute_single_agent(
-                Arc::clone(&self.api_client),
-                self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS),
-                cwd.clone(),
-                self.default_model.clone(),
-                prompt,
-                abort_rx.clone(),
-                Some(agent_policy),
-                agent.id.clone(),
-                self.kit.clone(),
-                role,
-                team_task,
-                Some(session_id),
-                Some(team.id.clone()),
-                self.event_tx.clone(),
-            )
-            .await;
+            let result = if let Some(peer) = remote_target {
+                Self::execute_remote_subagent_task(
+                    remote_dispatcher,
+                    mesh_peers,
+                    peer,
+                    agent.clone(),
+                    prompt,
+                    role,
+                    team_task,
+                    session_id,
+                    team.id.clone(),
+                    self.default_model.clone(),
+                    cwd.to_string_lossy().to_string(),
+                    abort_rx.clone(),
+                )
+                .await
+            } else {
+                Self::execute_single_agent(
+                    Arc::clone(&self.api_client),
+                    self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS),
+                    cwd.clone(),
+                    self.default_model.clone(),
+                    prompt,
+                    abort_rx.clone(),
+                    Some(agent_policy),
+                    agent.id.clone(),
+                    self.kit.clone(),
+                    role,
+                    team_task,
+                    Some(session_id),
+                    Some(team.id.clone()),
+                    self.event_tx.clone(),
+                )
+                .await
+            };
 
             let (success, tokens, duration) = match result {
                 Ok(agent_result) => {
@@ -1350,6 +1732,7 @@ impl TeamExecutor {
 
         // Get team policy
         let team_policy = self.get_team_policy(&team);
+        let node_pool = self.build_node_capability_pool().await;
 
         let is_isolated = team.is_worktree_isolated();
         let target_branch = if is_isolated {
@@ -1512,7 +1895,64 @@ impl TeamExecutor {
                     prompt.push_str(&upstream_context);
                 }
 
-                let agent_cwd = if is_isolated {
+                let agent_ref = team.get_agent(&agent_id).cloned();
+                let remote_target = if let Some(ref a) = agent_ref {
+                    match self.evaluate_agent_locality(a, &node_pool) {
+                        Ok(target) => target,
+                        Err(e) => {
+                            let err_msg = e.message.clone();
+                            let _ = scheduler.fail_node(&agent_id, Some(&err_msg));
+                            let _ = scheduler.skip_dependents(
+                                &agent_id,
+                                "Affinity or capability resolution failed",
+                            );
+                            if let Some(agent) = team.get_agent_mut(&agent_id) {
+                                agent.fail(err_msg);
+                            }
+                            any_failed = true;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let is_remote = remote_target.is_some();
+                let is_fallback = remote_target.is_none()
+                    && agent_ref
+                        .as_ref()
+                        .map(|a| a.node_affinity.is_some() || !a.required_capabilities.is_empty())
+                        .unwrap_or(false);
+
+                if let Some(agent) = team.get_agent_mut(&agent_id) {
+                    if let Some(ref peer) = remote_target {
+                        agent
+                            .metadata
+                            .insert("execution_locality".to_string(), "remote".to_string());
+                        agent
+                            .metadata
+                            .insert("executing_node_urn".to_string(), peer.node_urn.clone());
+                        agent
+                            .metadata
+                            .insert("executing_node_alias".to_string(), peer.alias.clone());
+                        agent
+                            .metadata
+                            .insert("attestation_status".to_string(), "verified".to_string());
+                    } else if is_fallback {
+                        agent
+                            .metadata
+                            .insert("execution_locality".to_string(), "local".to_string());
+                        agent
+                            .metadata
+                            .insert("affinity_fallback_local".to_string(), "true".to_string());
+                    } else {
+                        agent
+                            .metadata
+                            .insert("execution_locality".to_string(), "local".to_string());
+                    }
+                }
+
+                let agent_cwd = if is_isolated && !is_remote {
                     match crate::engine::team::worktree::WorktreeManager::create_worktree(
                         &cwd,
                         &team_id,
@@ -1583,25 +2023,60 @@ impl TeamExecutor {
                 let agent_abort_rx = abort_rx.clone();
                 let team_id_clone = team.id.clone();
                 let event_tx_clone = self.event_tx.clone();
+                let remote_dispatcher = self
+                    .remote_dispatcher
+                    .clone()
+                    .or_else(|| self.kit.remote_dispatcher.clone());
+                let mesh_peers = self
+                    .mesh_peers
+                    .clone()
+                    .or_else(|| self.kit.mesh_peers.clone());
+                let sub_agent_for_remote = agent_ref;
 
                 join_set.spawn(async move {
-                    let result = Self::execute_single_agent(
-                        api_client,
-                        tools,
-                        cwd_clone,
-                        model,
-                        prompt,
-                        agent_abort_rx,
-                        Some(agent_policy),
-                        agent_id_for_result.clone(),
-                        kit,
-                        role,
-                        team_task,
-                        Some(session_id),
-                        Some(team_id_clone),
-                        event_tx_clone,
-                    )
-                    .await;
+                    let result = if let Some(peer) = remote_target {
+                        if let Some(sub_agent) = sub_agent_for_remote {
+                            Self::execute_remote_subagent_task(
+                                remote_dispatcher,
+                                mesh_peers,
+                                peer,
+                                sub_agent,
+                                prompt,
+                                role,
+                                team_task,
+                                session_id,
+                                team_id_clone,
+                                model,
+                                cwd_clone.to_string_lossy().to_string(),
+                                agent_abort_rx,
+                            )
+                            .await
+                        } else {
+                            Err(TeamError::with_agent(
+                                "missing_agent",
+                                &agent_id_for_result,
+                                "Agent not found in team",
+                            ))
+                        }
+                    } else {
+                        Self::execute_single_agent(
+                            api_client,
+                            tools,
+                            cwd_clone,
+                            model,
+                            prompt,
+                            agent_abort_rx,
+                            Some(agent_policy),
+                            agent_id_for_result.clone(),
+                            kit,
+                            role,
+                            team_task,
+                            Some(session_id),
+                            Some(team_id_clone),
+                            event_tx_clone,
+                        )
+                        .await
+                    };
 
                     (agent_id_for_result, result, shared_state_clone)
                 });

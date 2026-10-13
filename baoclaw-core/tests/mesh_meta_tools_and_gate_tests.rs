@@ -685,3 +685,218 @@ async fn test_mesh_worker_execution_and_abort_handling() {
         .verify(&worker_id.verifying_key().unwrap(), &payload_bytes, None)
         .is_ok());
 }
+
+// ---------------------------------------------------------------------------
+// Test 9: TeamExecutor Remote Task Dispatch & Ed25519 Attestation Verification
+// ---------------------------------------------------------------------------
+
+fn make_test_api_client() -> Arc<baoclaw_core::api::unified::UnifiedClient> {
+    Arc::new(baoclaw_core::api::unified::UnifiedClient::new_anthropic(
+        baoclaw_core::api::client::ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: None,
+            max_retries: None,
+            api_path: None,
+        },
+    ))
+}
+
+#[tokio::test]
+async fn test_team_executor_remote_node_selector_dispatch() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::types::{AgentTeam, TeamMode};
+    use baoclaw_core::engine::team::TeamExecutor;
+    use baoclaw_core::mesh::TrustTier;
+
+    let worker_identity = NodeIdentity::generate(Some("laptop-wsl".to_string()));
+    let dispatcher = Arc::new(TestDispatcher {
+        worker_identity: worker_identity.clone(),
+        tamper_result: AtomicBool::new(false),
+    });
+
+    let node_cap = RemoteNodeCapability::new(
+        worker_identity.node_id.clone(),
+        worker_identity.node_urn.clone(),
+        "laptop-wsl",
+        vec!["linux".to_string()],
+    )
+    .with_reachable(true)
+    .with_trust_tier(TrustTier::Worker);
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_remote_dispatcher(dispatcher)
+    .with_node_capability_pool(vec![node_cap]);
+
+    let mut team = AgentTeam::new("team-mesh", "Test mesh dispatch").with_mode(TeamMode::Parallel);
+    let agent = SubAgent::new("agent-remote", "whoami").with_node_affinity("laptop-wsl");
+    team.add_agent(agent);
+
+    let res = executor.execute(team).await;
+    assert!(
+        res.success,
+        "Remote execution should succeed: {:?}",
+        res.error
+    );
+
+    let agent_res = res.team.get_agent("agent-remote").unwrap();
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("execution_locality")
+            .map(|s| s.as_str()),
+        Some("remote")
+    );
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("executing_node_alias")
+            .map(|s| s.as_str()),
+        Some("laptop-wsl")
+    );
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("executing_node_urn")
+            .map(|s| s.as_str()),
+        Some(worker_identity.node_urn.as_str())
+    );
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("attestation_status")
+            .map(|s| s.as_str()),
+        Some("verified")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: Loud Error Policy: Affinity Miss Fails Loudly (Zero Silent Local Fallback)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_team_executor_affinity_not_found_fails_loudly_no_local_execution() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::types::{AgentTeam, SubAgentStatus};
+    use baoclaw_core::engine::team::TeamExecutor;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_node_capability_pool(vec![]);
+
+    let mut team = AgentTeam::new("team-fail", "Fail on unknown affinity");
+    let agent = SubAgent::new("agent-unmatched", "hostname; whoami")
+        .with_node_affinity("non-existent-box")
+        .with_fallback_local(false);
+    team.add_agent(agent);
+
+    let res = executor.execute(team).await;
+    assert!(
+        !res.success,
+        "Must fail loudly when affinity target is missing"
+    );
+    assert!(
+        res.error
+            .as_ref()
+            .unwrap()
+            .contains("Node affinity 'non-existent-box' could not be resolved"),
+        "Error must clearly indicate missing affinity: {:?}",
+        res.error
+    );
+
+    let agent_res = res.team.get_agent("agent-unmatched").unwrap();
+    assert_eq!(agent_res.status, SubAgentStatus::Failed);
+    assert!(
+        !agent_res.metadata.contains_key("execution_locality"),
+        "Local execution must not have occurred"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 11: Explicit Fallback Local Opt-in
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_team_executor_affinity_fallback_local_explicit() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::TeamExecutor;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_node_capability_pool(vec![]);
+
+    let agent = SubAgent::new("agent-fallback", "hostname")
+        .with_node_affinity("non-existent-box")
+        .with_fallback_local(true);
+
+    let pool = vec![];
+    let locality = executor.evaluate_agent_locality(&agent, &pool);
+    assert!(locality.is_ok());
+    assert_eq!(
+        locality.unwrap(),
+        None,
+        "Must fall back to local when fallback_local is true"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 12: Unreachable / Disconnected Peer Fails Loudly
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_team_executor_unreachable_node_loud_failure() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::TeamExecutor;
+    use baoclaw_core::mesh::TrustTier;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    );
+
+    let unreachable_node = RemoteNodeCapability::new(
+        "deadbeef01".to_string(),
+        "urn:baoclaw:node:laptop-wsl".to_string(),
+        "laptop-wsl",
+        vec![],
+    )
+    .with_reachable(false)
+    .with_trust_tier(TrustTier::Worker);
+
+    let agent = SubAgent::new("agent-unreachable", "test").with_node_affinity("laptop-wsl");
+    let pool = vec![unreachable_node];
+    let res = executor.evaluate_agent_locality(&agent, &pool);
+
+    assert!(res.is_err(), "Must reject disconnected peer");
+    let err_msg = res.unwrap_err().message;
+    assert!(
+        err_msg.contains("disconnected or unreachable"),
+        "Must cite disconnected/unreachable state: {err_msg}"
+    );
+}
