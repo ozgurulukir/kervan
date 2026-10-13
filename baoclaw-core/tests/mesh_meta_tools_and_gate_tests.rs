@@ -900,3 +900,313 @@ async fn test_team_executor_unreachable_node_loud_failure() {
         "Must cite disconnected/unreachable state: {err_msg}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Test 13: Forged Attestation Rejected (Anti-Deception)
+//
+// The dispatcher signs results with its own worker identity while the pool pins
+// a different (foreign) key for the same node. The envelope must be rejected:
+// disabling the verify() call in remote_dispatch fails this test.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_team_executor_rejects_forged_attestation() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::types::{AgentTeam, SubAgentStatus, TeamMode};
+    use baoclaw_core::engine::team::TeamExecutor;
+    use baoclaw_core::mesh::TrustTier;
+
+    let worker_identity = NodeIdentity::generate(Some("laptop-wsl".to_string()));
+    let foreign_identity = NodeIdentity::generate(Some("impostor".to_string()));
+    let dispatcher = Arc::new(TestDispatcher {
+        worker_identity,
+        tamper_result: AtomicBool::new(false),
+    });
+
+    // The pool pins the FOREIGN identity: verification against it must reject
+    // every envelope signed by the worker identity above.
+    let node_cap = RemoteNodeCapability::new(
+        foreign_identity.node_id.clone(),
+        foreign_identity.node_urn.clone(),
+        "laptop-wsl",
+        vec!["linux".to_string()],
+    )
+    .with_reachable(true)
+    .with_trust_tier(TrustTier::Worker);
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_remote_dispatcher(dispatcher)
+    .with_node_capability_pool(vec![node_cap]);
+
+    let mut team =
+        AgentTeam::new("team-forged", "Forged attestation must fail").with_mode(TeamMode::Parallel);
+    let agent = SubAgent::new("agent-forged", "whoami").with_node_affinity("laptop-wsl");
+    team.add_agent(agent);
+
+    let res = executor.execute(team).await;
+    assert!(!res.success, "Forged attestation must fail the team");
+
+    let agent_res = res.team.get_agent("agent-forged").unwrap();
+    assert_eq!(agent_res.status, SubAgentStatus::Failed);
+    let err = agent_res.error.clone().unwrap_or_default();
+    assert!(
+        err.contains("attestation verification failed"),
+        "Error must cite attestation failure: {err}"
+    );
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("attestation_status")
+            .map(|s| s.as_str()),
+        Some("unverified"),
+        "Failed verification must not claim a verified attestation"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 14: Explicit fallback_local Opt-in Runs Locally With Provenance
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_team_executor_fallback_local_runs_locally_with_provenance() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::types::{AgentTeam, SubAgentStatus, TeamMode};
+    use baoclaw_core::engine::team::TeamExecutor;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_node_capability_pool(vec![]);
+
+    let mut team = AgentTeam::new("team-fallback", "Explicit fallback runs locally")
+        .with_mode(TeamMode::Parallel);
+    let agent = SubAgent::new("agent-fallback", "hostname")
+        .with_node_affinity("non-existent-box")
+        .with_fallback_local(true);
+    team.add_agent(agent);
+
+    let res = executor.execute(team).await;
+    // The fake API client cannot complete a real engine run, so the agent may
+    // end Failed — but it must have RUN locally (not been rejected pre-flight).
+    let agent_res = res.team.get_agent("agent-fallback").unwrap();
+    assert_ne!(
+        agent_res.status,
+        SubAgentStatus::Skipped,
+        "fallback_local agent must execute locally, not be skipped"
+    );
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("execution_locality")
+            .map(|s| s.as_str()),
+        Some("local"),
+        "Local fallback must be recorded in provenance"
+    );
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("affinity_fallback_local")
+            .map(|s| s.as_str()),
+        Some("true"),
+        "Opted-in fallback must be flagged"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 15: DAG-Mode Remote Dispatch With Attestation Verification
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_team_executor_dag_mode_remote_dispatch() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::types::{AgentTeam, TeamMode};
+    use baoclaw_core::engine::team::TeamExecutor;
+    use baoclaw_core::mesh::TrustTier;
+
+    let worker_identity = NodeIdentity::generate(Some("laptop-wsl".to_string()));
+    let dispatcher = Arc::new(TestDispatcher {
+        worker_identity: worker_identity.clone(),
+        tamper_result: AtomicBool::new(false),
+    });
+
+    let node_cap = RemoteNodeCapability::new(
+        worker_identity.node_id.clone(),
+        worker_identity.node_urn.clone(),
+        "laptop-wsl",
+        vec!["linux".to_string()],
+    )
+    .with_reachable(true)
+    .with_trust_tier(TrustTier::Worker);
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_remote_dispatcher(dispatcher)
+    .with_node_capability_pool(vec![node_cap]);
+
+    let mut team = AgentTeam::new("team-dag", "DAG remote dispatch").with_mode(TeamMode::Dag);
+    let agent = SubAgent::new("dag-remote", "whoami").with_node_affinity("laptop-wsl");
+    team.add_agent(agent);
+
+    let res = executor.execute(team).await;
+    assert!(
+        res.success,
+        "DAG remote execution should succeed: {:?}",
+        res.error
+    );
+
+    let agent_res = res.team.get_agent("dag-remote").unwrap();
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("execution_locality")
+            .map(|s| s.as_str()),
+        Some("remote")
+    );
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("attestation_status")
+            .map(|s| s.as_str()),
+        Some("verified")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 16: Sequence-Mode Remote Dispatch With Attestation Verification
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_team_executor_sequence_mode_remote_dispatch() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::types::{AgentTeam, TeamMode};
+    use baoclaw_core::engine::team::TeamExecutor;
+    use baoclaw_core::mesh::TrustTier;
+
+    let worker_identity = NodeIdentity::generate(Some("laptop-wsl".to_string()));
+    let dispatcher = Arc::new(TestDispatcher {
+        worker_identity: worker_identity.clone(),
+        tamper_result: AtomicBool::new(false),
+    });
+
+    let node_cap = RemoteNodeCapability::new(
+        worker_identity.node_id.clone(),
+        worker_identity.node_urn.clone(),
+        "laptop-wsl",
+        vec!["linux".to_string()],
+    )
+    .with_reachable(true)
+    .with_trust_tier(TrustTier::Worker);
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_remote_dispatcher(dispatcher)
+    .with_node_capability_pool(vec![node_cap]);
+
+    let mut team =
+        AgentTeam::new("team-seq", "Sequence remote dispatch").with_mode(TeamMode::Sequence);
+    let agent = SubAgent::new("seq-remote", "whoami").with_node_affinity("laptop-wsl");
+    team.add_agent(agent);
+
+    let res = executor.execute(team).await;
+    assert!(
+        res.success,
+        "Sequence remote execution should succeed: {:?}",
+        res.error
+    );
+
+    let agent_res = res.team.get_agent("seq-remote").unwrap();
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("execution_locality")
+            .map(|s| s.as_str()),
+        Some("remote")
+    );
+    assert_eq!(
+        agent_res
+            .metadata
+            .get("attestation_status")
+            .map(|s| s.as_str()),
+        Some("verified")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test 17: Untrusted Peer Rejected at Executor Level (Zero Execution)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn test_team_executor_untrusted_peer_rejected_before_execution() {
+    use baoclaw_core::engine::kit::HeadlessEngineKit;
+    use baoclaw_core::engine::team::types::{AgentTeam, SubAgentStatus, TeamMode};
+    use baoclaw_core::engine::team::TeamExecutor;
+    use baoclaw_core::mesh::TrustTier;
+
+    let guarded_node = RemoteNodeCapability::new(
+        "cafebabe01".to_string(),
+        "urn:baoclaw:node:guarded-box".to_string(),
+        "guarded-box",
+        vec![],
+    )
+    .with_reachable(true)
+    .with_trust_tier(TrustTier::Untrusted);
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let kit = HeadlessEngineKit::for_test();
+    let executor = TeamExecutor::new(
+        make_test_api_client(),
+        vec![],
+        temp_dir.path().to_path_buf(),
+        "test-model".to_string(),
+        kit,
+    )
+    .with_node_capability_pool(vec![guarded_node]);
+
+    let mut team =
+        AgentTeam::new("team-tier", "Untrusted peer rejection").with_mode(TeamMode::Parallel);
+    let agent = SubAgent::new("agent-tier", "hostname").with_node_affinity("guarded-box");
+    team.add_agent(agent);
+
+    let res = executor.execute(team).await;
+    assert!(!res.success, "Untrusted peer must fail the team loudly");
+    assert!(
+        res.error.as_ref().unwrap().contains("not authorized"),
+        "Error must cite trust-tier authorization: {:?}",
+        res.error
+    );
+
+    let agent_res = res.team.get_agent("agent-tier").unwrap();
+    assert_eq!(agent_res.status, SubAgentStatus::Failed);
+    assert!(
+        !agent_res.metadata.contains_key("execution_locality"),
+        "No execution may occur for an unauthorized peer"
+    );
+}
