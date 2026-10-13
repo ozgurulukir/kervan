@@ -24,16 +24,17 @@ import {
   selectNewestDaemon,
 } from "baoclaw-ipc";
 import { loadConfig } from "baoclaw-ipc/config";
+import { isOwnStreamEvent } from "baoclaw-ipc/gateway";
 import {
   createPendingTurnTracker,
-  isOwnStreamEvent,
   mayForwardTerminalEvent,
 } from "./streamOwnership.js";
 
 /**
  * initialize response. The additive `client_id` is this connection's
- * shared-session id (absent on legacy daemons — see streamOwnership.ts);
- * same field the telegram gateway consumes since PR #70.
+ * shared-session id (absent on legacy daemons — see the shared
+ * baoclaw-ipc/gateway ownership gate); same field the telegram gateway
+ * consumes since PR #70.
  */
 interface WebInitializeResult {
   session_id?: string;

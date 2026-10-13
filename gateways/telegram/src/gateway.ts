@@ -14,6 +14,7 @@ import {
   type DaemonInfo,
 } from "baoclaw-ipc";
 import { createLogger } from "baoclaw-ipc/logger";
+import { isOwnStreamEvent } from "baoclaw-ipc/gateway";
 import { Bot, InputFile, type Context, type User } from "node-telegram-bot-api";
 import { fromPath, run } from "node-telegram-bot-api/node";
 import {
@@ -29,7 +30,6 @@ import {
   type SessionState,
 } from "./commands.js";
 import { splitMessage } from "./messageSplitter.js";
-import { isOwnStreamEvent } from "./streamOwnership.js";
 import { isAllowedChat } from "./authorization.js";
 import {
   LATE_PERMISSION_ACK,
@@ -385,7 +385,7 @@ async function main() {
     // Ownership gate (audit F2): a shared-session daemon fans every run's
     // stream to ALL connected IPC clients. Keep only events produced by this
     // connection's own run — foreign and untagged events are dropped (see
-    // streamOwnership.ts for the legacy-daemon fallback).
+    // baoclaw-ipc/gateway streamOwnership for the legacy-daemon fallback).
     if (!isOwnStreamEvent(params, ownClientId)) return;
     const event = params as Record<string, unknown>;
     const chatId = activeChatId;

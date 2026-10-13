@@ -8,3 +8,4 @@ export * from "./permissionBridge.js";
 export * from "./commandBridge.js";
 export * from "./sessionManager.js";
 export * from "./catalogWatch.js";
+export * from "./streamOwnership.js";
