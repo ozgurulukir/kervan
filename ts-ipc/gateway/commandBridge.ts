@@ -39,6 +39,7 @@ import {
   type CatalogHistoryResult,
   type CatalogWhyResult,
   type McpServerList,
+  type MemoryListResult,
   type SearchResult,
   type ToolHealthData,
 } from "../index.js";
@@ -2122,10 +2123,11 @@ export class GatewayCommandBridge {
 
     if (subcmd === "decisions") {
       try {
-        const result = await this.client.request<any>("memoryList");
+        const result =
+          await this.client.request<MemoryListResult>("memoryList");
         const memories = Array.isArray(result?.memories) ? result.memories : [];
         const decisions = memories.filter(
-          (m: any) => String(m?.category ?? "").toLowerCase() === "decision",
+          (m) => String(m?.category ?? "").toLowerCase() === "decision",
         );
         if (decisions.length === 0) {
           return "🧠 No architectural decisions in memory. Backfill with `bao-team catalog extract-decisions <urn>`.";
