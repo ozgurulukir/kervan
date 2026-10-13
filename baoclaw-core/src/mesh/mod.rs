@@ -16,6 +16,7 @@ pub mod noise;
 pub mod pairing;
 pub mod peers;
 pub mod router;
+pub mod sandbox;
 pub mod search;
 pub mod state;
 pub mod sync;
@@ -44,6 +45,9 @@ pub use pairing::{
 };
 pub use peers::{MeshPeer, PeerKeyStatus, PeerRegistry, TrustTier};
 pub use router::{MeshStreamRouter, MeshToolDispatcher, DEFAULT_META_TOOL_TIMEOUT_SECS};
+pub use sandbox::{
+    ensure_sandbox_dir, resolve_remote_worktree_base, resolve_remote_worktree_base_in,
+};
 pub use search::{
     merge_with_rrf, FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
