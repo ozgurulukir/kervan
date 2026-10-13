@@ -1408,6 +1408,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mesh_discovery: None,
         mesh_peers: None,
         remote_dispatcher: None,
+        mesh_search_scatter: None,
     };
 
     // Permission state and the granted-dir lists must exist before the tool
@@ -1447,6 +1448,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
 
+    // Load (or mint) the sovereign mesh identity and pinned peer registry
+    // BEFORE the tool registry: the federated search scatter must exist by
+    // the time UnifiedSearchTool is constructed. No mesh transport starts
+    // here — the TCP listener and stream router come up after the registry
+    // so the inbound worker sandbox can snapshot it.
+    let (mesh_identity, mesh_peer_registry) = if baoclaw_config.mesh.enabled {
+        let home = startup::home_directory();
+        let id_path = home.join(".baoclaw").join("mesh_identity.json");
+        let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+        match baoclaw_core::mesh::NodeIdentity::load_or_create(
+            &id_path,
+            baoclaw_config.mesh.node_alias.clone(),
+        ) {
+            Ok(identity) => match baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path) {
+                Ok(registry) => (Some(identity), Some(registry)),
+                Err(e) => {
+                    eprintln!("[mesh] Failed to initialize peer registry: {}", e);
+                    (None, None)
+                }
+            },
+            Err(e) => {
+                eprintln!("[mesh] Failed to load node identity: {}", e);
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+
+    // One scatter instance shared by UnifiedSearchTool, the /find IPC path
+    // and the mesh router's Stream 0x08 leg. Without it, mesh-scoped search
+    // fails loud instead of silently returning local-only results.
+    let mesh_scatter = mesh_identity.as_ref().map(|id| {
+        Arc::new(baoclaw_core::mesh::search::FederatedSearchScatter::new(
+            id.clone(),
+        ))
+    });
+    headless_kit.mesh_search_scatter = mesh_scatter.clone();
+
     // Build the live tool registry (core tools + MCP buckets + AgentTool +
     // ToolSearchTool tail).
     let (tool_registry, task_manager) = startup::build_engine_registry(
@@ -1470,108 +1510,120 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Distributed Fleet Mesh Transport Server, LAN Discovery & Event Bridge (Plans 23A, 23B, 23C)
     // The stream router multiplexes established peer connections: Stream 0x03
     // catalog events, Stream 0x05 inbound remote sub-agent dispatch (MeshWorker
-    // sandbox), and Stream 0x07 distributed aborts. It doubles as the
+    // sandbox), Stream 0x07 distributed aborts, and Stream 0x08 federated
+    // search (inbound serve + outbound scatter). It doubles as the
     // production RemoteToolDispatcher for outbound cross-host team tasks.
     let (mesh_server, mesh_discovery, mesh_bridge, mesh_router) = if baoclaw_config.mesh.enabled {
-        let home = startup::home_directory();
-        let id_path = home.join(".baoclaw").join("mesh_identity.json");
-        let peers_path = home.join(".baoclaw").join("mesh_peers.json");
-        match baoclaw_core::mesh::NodeIdentity::load_or_create(
-            &id_path,
-            baoclaw_config.mesh.node_alias.clone(),
-        ) {
-            Ok(identity) => match baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path) {
-                Ok(registry) => {
-                    let reg_arc = Arc::new(tokio::sync::RwLock::new(registry.clone()));
-                    let scrubber = baoclaw_core::mesh::WireScrubber::new(&[]);
+        match (mesh_identity, mesh_peer_registry) {
+            (Some(identity), Some(registry)) => {
+                let reg_arc = Arc::new(tokio::sync::RwLock::new(registry.clone()));
+                let scrubber = baoclaw_core::mesh::WireScrubber::new(&[]);
 
-                    // Inbound execution sandbox: remote sub-agent tasks run in
-                    // an ephemeral dir under remote_worktree_base, never in
-                    // caller paths. Unset base = refuse inbound dispatch.
-                    let sandbox_base = baoclaw_config
-                        .mesh
-                        .remote_worktree_base
-                        .as_ref()
-                        .map(std::path::PathBuf::from);
-                    let mesh_worker = Arc::new(baoclaw_core::mesh::MeshWorker::new(
-                        identity.clone(),
-                        sandbox_base.clone(),
-                    ));
-                    mesh_worker
-                        .register_tool(Arc::new(
-                            baoclaw_core::tools::builtins::SubagentTaskTool::new(
-                                Arc::clone(&api_client),
-                                headless_kit.clone(),
-                                tool_registry.snapshot_without(
-                                    baoclaw_core::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS,
-                                ),
-                                Some(Arc::clone(&project_registry)),
+                // Inbound execution sandbox: remote sub-agent tasks run in
+                // an ephemeral dir under remote_worktree_base, never in
+                // caller paths. Unset base = refuse inbound dispatch.
+                let sandbox_base = baoclaw_config
+                    .mesh
+                    .remote_worktree_base
+                    .as_ref()
+                    .map(std::path::PathBuf::from);
+                let mesh_worker = Arc::new(baoclaw_core::mesh::MeshWorker::new(
+                    identity.clone(),
+                    sandbox_base.clone(),
+                ));
+                mesh_worker
+                    .register_tool(Arc::new(
+                        baoclaw_core::tools::builtins::SubagentTaskTool::new(
+                            Arc::clone(&api_client),
+                            headless_kit.clone(),
+                            tool_registry.snapshot_without(
+                                baoclaw_core::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS,
                             ),
-                        ))
-                        .await;
+                            Some(Arc::clone(&project_registry)),
+                        ),
+                    ))
+                    .await;
 
-                    let bridge = baoclaw_core::mesh::MeshEventBridge::start(
-                        identity.clone(),
-                        fleet_event_bus.clone(),
-                        reg_arc.clone(),
-                    );
-                    let router = baoclaw_core::mesh::MeshStreamRouter::new(
-                        identity.clone(),
-                        reg_arc.clone(),
-                        Some(Arc::clone(&mesh_worker)),
-                        sandbox_base,
-                    );
-                    router.set_bridge(bridge.clone()).await;
+                let bridge = baoclaw_core::mesh::MeshEventBridge::start(
+                    identity.clone(),
+                    fleet_event_bus.clone(),
+                    reg_arc.clone(),
+                );
+                let router = baoclaw_core::mesh::MeshStreamRouter::new(
+                    identity.clone(),
+                    reg_arc.clone(),
+                    Some(Arc::clone(&mesh_worker)),
+                    sandbox_base,
+                );
+                router.set_bridge(bridge.clone()).await;
 
-                    let server_opt = match baoclaw_core::mesh::MeshTransportServer::start(
-                        identity.clone(),
-                        registry,
-                        &baoclaw_config.mesh,
-                        scrubber,
-                    )
-                    .await
-                    {
-                        Ok(srv) => {
-                            eprintln!(
-                                "[mesh] Fleet Mesh TCP listener active on {}",
-                                srv.local_addr
+                // Federated search leg: inbound Stream 0x08 queries are
+                // answered from the same memory/catalog layers the local
+                // UnifiedSearchTool reads; outbound scatter queries reuse the
+                // router as their per-peer dispatcher.
+                if let Some(ref scatter) = mesh_scatter {
+                    let handler = Arc::new(
+                        baoclaw_core::mesh::search::FederatedSearchHandler::new(identity.clone()),
+                    );
+                    let memory_for_search = Arc::clone(&memory_store);
+                    let catalog_for_search = headless_kit.catalog.clone();
+                    let registry_for_search = headless_kit.project_registry.clone();
+                    let local_search: baoclaw_core::mesh::router::LocalFederatedSearch = Arc::new(
+                        move |req: baoclaw_core::mesh::search::FederatedSearchRequest| {
+                            let tool = baoclaw_core::tools::builtins::UnifiedSearchTool::new(
+                                Arc::clone(&memory_for_search),
+                                catalog_for_search.clone(),
+                                registry_for_search.clone(),
                             );
-                            srv.set_event_bridge(bridge.clone()).await;
-                            srv.set_stream_router(router.clone()).await;
-                            Some(Arc::new(srv))
-                        }
-                        Err(e) => {
-                            eprintln!("[mesh] Failed to bind mesh listener: {}", e);
-                            None
-                        }
-                    };
-
-                    let discovery_opt = match baoclaw_core::mesh::MeshDiscoveryManager::start(
-                        identity,
-                        baoclaw_config.mesh.clone(),
-                        reg_arc,
-                        server_opt.clone(),
-                    )
-                    .await
-                    {
-                        Ok(disc) => Some(disc),
-                        Err(e) => {
-                            eprintln!("[mesh-discovery] Failed to start discovery manager: {}", e);
-                            None
-                        }
-                    };
-
-                    (server_opt, discovery_opt, Some(bridge), Some(router))
+                            Box::pin(async move { tool.local_federated_results(&req).await })
+                        },
+                    );
+                    router
+                        .set_search_leg(handler, Arc::clone(scatter), local_search)
+                        .await;
                 }
-                Err(e) => {
-                    eprintln!("[mesh] Failed to initialize peer registry: {}", e);
-                    (None, None, None, None)
-                }
-            },
-            Err(e) => {
-                eprintln!("[mesh] Failed to load node identity: {}", e);
-                (None, None, None, None)
+
+                let server_opt = match baoclaw_core::mesh::MeshTransportServer::start(
+                    identity.clone(),
+                    registry,
+                    &baoclaw_config.mesh,
+                    scrubber,
+                )
+                .await
+                {
+                    Ok(srv) => {
+                        eprintln!(
+                            "[mesh] Fleet Mesh TCP listener active on {}",
+                            srv.local_addr
+                        );
+                        srv.set_event_bridge(bridge.clone()).await;
+                        srv.set_stream_router(router.clone()).await;
+                        Some(Arc::new(srv))
+                    }
+                    Err(e) => {
+                        eprintln!("[mesh] Failed to bind mesh listener: {}", e);
+                        None
+                    }
+                };
+
+                let discovery_opt = match baoclaw_core::mesh::MeshDiscoveryManager::start(
+                    identity,
+                    baoclaw_config.mesh.clone(),
+                    reg_arc,
+                    server_opt.clone(),
+                )
+                .await
+                {
+                    Ok(disc) => Some(disc),
+                    Err(e) => {
+                        eprintln!("[mesh-discovery] Failed to start discovery manager: {}", e);
+                        None
+                    }
+                };
+
+                (server_opt, discovery_opt, Some(bridge), Some(router))
             }
+            _ => (None, None, None, None),
         }
     } else {
         (None, None, None, None)

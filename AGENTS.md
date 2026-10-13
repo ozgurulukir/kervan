@@ -10,7 +10,7 @@ BaoClaw is a personal-fork coding-agent monorepo: a Rust daemon and CLI (`baocla
 
 - `baoclaw-core/` — Core Rust daemon and binaries:
   - `src/engine/` — Agent query loop (`query_loop.rs`), team DAG orchestration (`team/`), asset catalog (`catalog/`), cognitive memory store (`memory/`).
-  - `src/mesh/` — Distributed Fleet Mesh: sovereign Ed25519 identity, Noise XX transport (`snow`), length-delimited framing, LAN discovery (`mdns-sd`/UDP multicast), event bus bridge, content-addressed storage (`cas.rs`), federated omni-search (`search.rs`), agent mailbox, remote proxy tools.
+  - `src/mesh/` — Distributed Fleet Mesh: sovereign Ed25519 identity, Noise XX transport (`snow`), length-delimited framing, LAN discovery (`mdns-sd`/UDP multicast), event bus bridge, multi-stream router (meta-tool dispatch, distributed abort, federated search), remote proxy tools.
   - `src/permissions/` — Tool permission gates, auto-allow rules, operator Consent Gate (`distributed_gate.rs`).
   - `src/tools/` — Builtin tools (`builtins/`), executor, registry, and `trait_def.rs` (`Tool`, `ToolContext`, `ExecutionLocality`).
   - `src/ipc/` — Unix domain socket JSON-RPC router (`router.rs`), event broadcasting (`events.rs`).
@@ -34,7 +34,7 @@ Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
 - **Rust tests**:
   - Library tests: `cargo test --lib` (inside `baoclaw-core/`)
   - Bin crate tests: `cargo test --bin baoclaw-core` (inside `baoclaw-core/`)
-  - Integration tests: `cargo test --test <test_name>` (inside `baoclaw-core/`, e.g. `mesh_cas_and_search_tests`)
+  - Integration tests: `cargo test --test <test_name>` (inside `baoclaw-core/`, e.g. `mesh_federated_search_tests`)
 - **TypeScript checks & tests**:
   - Typecheck: `npm run typecheck` (from repo root)
   - Tests: `npm run test` (from repo root, runs Node/tsx test suites across all workspaces)
@@ -76,7 +76,6 @@ Every RPC method added to `baoclaw-core/src/ipc/router.rs` (`ClientMethod` enum)
 - **Private Key Seclusion**: Sovereign Ed25519 identity secret keys are annotated with `#[serde(skip_serializing)]`, masked in `Debug`, and strictly forbidden from entering LLM context, prompt templates, tool schemas, or telemetry logs.
 - **Wire & Search DLP**: Outbound content sent over the wire or returned in search snippets must pass through `ExtractionGuard` / `WireScrubber` (`[REDACTED_SECRET]`).
 - **Tenant Boundaries**: Remote peer requests for deliverables or search records must strictly verify `peer.allows_project(&project)`. Untrusted peers or unlisted projects fail closed.
-- **Content-Addressed Storage (CAS)**: Files streamed over Stream `0x06` must stage in temporary `.tmp-<uuid>` files and atomically commit to `.baoclaw/cache/cas/<sha256>` only after a full rolling SHA-256 match. Mismatches must delete the staging file fail-closed on `Drop`.
 - **Worktree Containment**: Remote task execution is strictly confined to designated git worktrees via `assert_worktree_containment`. Directory traversal (`../`) is blocked.
 - **Config Isolation**: Workspace configs (`<cwd>/.baoclaw/config.json`) cannot alter credentials, permissions, or mesh trust tiers. Global `~/.baoclaw/config.json` is the sole authority.
 

@@ -34,6 +34,28 @@ pub struct FederatedSearchRequest {
     pub top_k: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_filter: Option<String>,
+    /// Scatter-gather correlation id; the peer echoes it in its response so
+    /// concurrent queries to the same node resolve to the right caller.
+    #[serde(default)]
+    pub request_id: String,
+}
+
+impl FederatedSearchRequest {
+    /// Builds a request stamped with a fresh correlation id.
+    pub fn new(
+        query: impl Into<String>,
+        categories: Vec<String>,
+        top_k: usize,
+        project_filter: Option<String>,
+    ) -> Self {
+        Self {
+            query: query.into(),
+            categories,
+            top_k,
+            project_filter,
+            request_id: format!("search-{}", uuid::Uuid::new_v4()),
+        }
+    }
 }
 
 /// A search item with provenance and locality attribution.
@@ -53,6 +75,9 @@ pub struct UnifiedSearchResultItem {
 /// Bundled response from a single node's local search execution.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct FederatedSearchResponse {
+    /// Echoes [`FederatedSearchRequest::request_id`] for correlation.
+    #[serde(default)]
+    pub request_id: String,
     pub peer_node_id: String,
     pub peer_alias: String,
     pub results: Vec<UnifiedSearchResultItem>,
@@ -201,22 +226,22 @@ impl FederatedSearchHandler {
         }
     }
 
-    /// Executes local search candidate evaluation with project tenant filtering & secret scrubbing.
-    pub fn handle_query<F>(
+    /// Answers a peer's query from already-fetched local candidates: enforces
+    /// the peer's project tenant boundary, scrubs secrets from titles and
+    /// summaries, stamps remote-locality provenance, and truncates to `top_k`.
+    pub fn answer_request(
         &self,
         request: &FederatedSearchRequest,
         peer: &MeshPeer,
-        local_search: F,
-    ) -> FederatedSearchResponse
-    where
-        F: FnOnce(&FederatedSearchRequest) -> Vec<UnifiedSearchResultItem>,
-    {
+        raw_results: Vec<UnifiedSearchResultItem>,
+    ) -> FederatedSearchResponse {
         let start = Instant::now();
 
         // 1. Tenant boundary check on explicit project filter
         if let Some(ref proj) = request.project_filter {
             if !peer.allows_project(proj) {
                 return FederatedSearchResponse {
+                    request_id: request.request_id.clone(),
                     peer_node_id: self.identity.node_id.clone(),
                     peer_alias: self.identity.alias.clone(),
                     results: Vec::new(),
@@ -225,10 +250,7 @@ impl FederatedSearchHandler {
             }
         }
 
-        // 2. Execute candidate search
-        let raw_results = local_search(request);
-
-        // 3. Filter by peer's allowed projects and scrub secrets
+        // 2. Filter by peer's allowed projects and scrub secrets
         let mut results = Vec::new();
         for mut item in raw_results {
             if !peer.allows_project(&item.project) {
@@ -254,6 +276,7 @@ impl FederatedSearchHandler {
         }
 
         FederatedSearchResponse {
+            request_id: request.request_id.clone(),
             peer_node_id: self.identity.node_id.clone(),
             peer_alias: self.identity.alias.clone(),
             results,

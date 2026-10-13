@@ -2,7 +2,9 @@
 //
 // Invariant: Multiplexed async TCP streaming. Frames are length-delimited with a 4-byte
 // header, 2-byte stream identifier, and 1-byte frame opcode to support independent
-// logical channels (Heartbeat, Event Bus, Agent Mailbox, Meta Tools, CAS Sync) on a single socket.
+// logical channels (Heartbeat, Event Bus, Meta Tools, Abort Signaling, Federated
+// Search) on a single socket. Every stream constant below carries live traffic; a
+// stream without a construct+match loop is removed rather than kept reserved.
 
 use bytes::{Buf, BufMut, BytesMut};
 use std::io;
@@ -14,17 +16,15 @@ pub const MAX_FRAME_PAYLOAD_SIZE: usize = 16 * 1024 * 1024;
 /// Logical stream identifier for the distributed fleet event bus (Plan 23C).
 pub const EVENT_BUS_STREAM_ID: u16 = 0x03;
 
-/// Logical stream identifier for cross-box inter-agent dialogue (Plan 23D).
-pub const AGENT_MAILBOX_STREAM_ID: u16 = 0x04;
-
 /// Logical stream identifier for federated meta-tool RPC execution (Plan 23D).
 pub const META_TOOL_STREAM_ID: u16 = 0x05;
 
-/// Logical stream identifier for content-addressed deliverable streaming (Plan 23E).
-pub const CAS_STREAM_ID: u16 = 0x06;
-
-/// Logical stream identifier for the distributed operator consent gate (Plan 23D).
-pub const CONSENT_GATE_STREAM_ID: u16 = 0x07;
+/// Logical stream identifier for cross-host abort propagation. A caller-local
+/// cancellation forwards a `DistributedAbortSignal` frame here so the executing
+/// peer's router disarms the in-flight run (see `mesh::router`). Operator
+/// consent does NOT use a stream — first-encounter approval flows as
+/// `MeshFrameType::ConsentSignal` handshake frames on the pre-transport channel.
+pub const ABORT_SIGNAL_STREAM_ID: u16 = 0x07;
 
 /// Logical stream identifier for federated omni-search scatter-gather (Plan 23E).
 pub const FEDERATED_SEARCH_STREAM_ID: u16 = 0x08;
@@ -40,16 +40,12 @@ pub enum MeshFrameType {
     Ping = 0x02,
     Pong = 0x03,
     EventBroadcast = 0x04,
-    AgentMessage = 0x05,
     MetaToolRpc = 0x06,
-    ChunkStream = 0x07,
     ConsentSignal = 0x08,
     Error = 0x09,
     SubscriptionFilter = 0x0A,
     EventSyncRequest = 0x0B,
     EventSyncResponse = 0x0C,
-    CasRequest = 0x0D,
-    CasChunk = 0x0E,
     FederatedSearchRequest = 0x0F,
     FederatedSearchResponse = 0x10,
     AbortSignal = 0x11,
@@ -62,16 +58,12 @@ impl MeshFrameType {
             0x02 => Some(Self::Ping),
             0x03 => Some(Self::Pong),
             0x04 => Some(Self::EventBroadcast),
-            0x05 => Some(Self::AgentMessage),
             0x06 => Some(Self::MetaToolRpc),
-            0x07 => Some(Self::ChunkStream),
             0x08 => Some(Self::ConsentSignal),
             0x09 => Some(Self::Error),
             0x0A => Some(Self::SubscriptionFilter),
             0x0B => Some(Self::EventSyncRequest),
             0x0C => Some(Self::EventSyncResponse),
-            0x0D => Some(Self::CasRequest),
-            0x0E => Some(Self::CasChunk),
             0x0F => Some(Self::FederatedSearchRequest),
             0x10 => Some(Self::FederatedSearchResponse),
             0x11 => Some(Self::AbortSignal),

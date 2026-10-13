@@ -4,15 +4,22 @@
 // 1. One reader task per peer connection routes inbound frames by stream id:
 //    Stream 0x03 to the event bridge, Stream 0x05 to pending-response
 //    correlation first and the MeshWorker sandbox second, Stream 0x07 to the
-//    DistributedAbortHandler. A single writer task drains the per-peer
-//    outbound channel, so exactly one task ever writes to the socket.
+//    DistributedAbortHandler, and Stream 0x08 to the federated search leg
+//    (inbound requests are served from the local search closure; inbound
+//    responses resolve pending scatter queries). A single writer task drains
+//    the per-peer outbound channel, so exactly one task ever writes to the
+//    socket.
 // 2. Outbound meta-tool RPCs correlate responses by `call_id` and are bounded
 //    by a dispatch timeout; inbound results are only accepted for pending
 //    calls (anti-replay at the transport layer, in addition to envelope
-//    verification at the caller).
+//    verification at the caller). Outbound federated-search queries correlate
+//    responses by `request_id` under the same pending-call contract.
 // 3. Inbound `subagent_task` requests verify the caller's tenant boundary
 //    (`peer.allows_project`) against the live pinned registry and fail closed
-//    with an attested error envelope when refused.
+//    with an attested error envelope when refused. Inbound federated-search
+//    requests from peers absent from the pinned registry are dropped, and
+//    per-item project filtering plus secret scrubbing happen on the answering
+//    node before any bytes leave it.
 // 4. Worker execution failures are answered with signed error envelopes so
 //    the caller's attestation contract stays intact end-to-end.
 
@@ -20,20 +27,26 @@ use super::abort::{DistributedAbortHandler, DistributedAbortSignal};
 use super::attestation::ToolAttestationEnvelope;
 use super::bridge::{MeshEventBridge, MeshSubscriptionFilter};
 use super::framing::{
-    MeshFrame, MeshFrameCodec, MeshFrameType, CONSENT_GATE_STREAM_ID, EVENT_BUS_STREAM_ID,
-    META_TOOL_STREAM_ID,
+    MeshFrame, MeshFrameCodec, MeshFrameType, ABORT_SIGNAL_STREAM_ID, EVENT_BUS_STREAM_ID,
+    FEDERATED_SEARCH_STREAM_ID, META_TOOL_STREAM_ID,
 };
 use super::identity::NodeIdentity;
 use super::noise::{HandshakeOutcome, NoiseSession};
 use super::peers::PeerRegistry;
+use super::search::{
+    FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
+    FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
+};
 use super::transport::MeshClient;
 use super::worker::MeshWorker;
 use crate::tools::builtins::remote_proxy::{
     MetaToolRpcRequest, MetaToolRpcResponse, RemoteToolDispatcher,
 };
 use crate::tools::trait_def::{ToolContext, ToolError, ToolResult};
+use futures::future::BoxFuture;
 use futures::{SinkExt, StreamExt};
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -45,9 +58,42 @@ use tokio_util::codec::Framed;
 /// runs are long; the caller-side abort frame is the early-exit path).
 pub const DEFAULT_META_TOOL_TIMEOUT_SECS: u64 = 30 * 60;
 
+/// Async local-search closure answering inbound federated queries. The daemon
+/// binds this to the same memory/catalog layers [`crate::tools::builtins::UnifiedSearchTool`]
+/// uses, so peers receive exactly what a local searcher would see.
+pub type LocalFederatedSearch = Arc<
+    dyn Fn(FederatedSearchRequest) -> BoxFuture<'static, Vec<UnifiedSearchResultItem>>
+        + Send
+        + Sync,
+>;
+
 struct PendingCall {
     tx: oneshot::Sender<Result<MetaToolRpcResponse, ToolError>>,
     node_id: String,
+}
+
+struct PendingSearch {
+    tx: oneshot::Sender<FederatedSearchResponse>,
+    node_id: String,
+}
+
+/// Removes its pending search entry unless disarmed after a successful
+/// response, so a timed-out or cancelled scatter cannot leak the slot.
+struct PendingSearchGuard {
+    pending: Arc<Mutex<HashMap<String, PendingSearch>>>,
+    request_id: String,
+    armed: bool,
+}
+
+impl Drop for PendingSearchGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.request_id);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -65,7 +111,11 @@ pub struct MeshStreamRouter {
     worker: RwLock<Option<Arc<MeshWorker>>>,
     abort: DistributedAbortHandler,
     sandbox_base: Option<PathBuf>,
+    search_scatter: RwLock<Option<Arc<FederatedSearchScatter>>>,
+    search_handler: RwLock<Option<Arc<FederatedSearchHandler>>>,
+    search_local: RwLock<Option<LocalFederatedSearch>>,
     pending: Mutex<HashMap<String, PendingCall>>,
+    pending_searches: Arc<Mutex<HashMap<String, PendingSearch>>>,
     connections: Mutex<HashMap<String, PeerConnection>>,
     dial_lock: tokio::sync::Mutex<()>,
     shutdown_notify: Arc<Notify>,
@@ -88,7 +138,11 @@ impl MeshStreamRouter {
             worker: RwLock::new(worker),
             abort: DistributedAbortHandler::new(),
             sandbox_base,
+            search_scatter: RwLock::new(None),
+            search_handler: RwLock::new(None),
+            search_local: RwLock::new(None),
             pending: Mutex::new(HashMap::new()),
+            pending_searches: Arc::new(Mutex::new(HashMap::new())),
             connections: Mutex::new(HashMap::new()),
             dial_lock: tokio::sync::Mutex::new(()),
             shutdown_notify: Arc::new(Notify::new()),
@@ -104,6 +158,21 @@ impl MeshStreamRouter {
     /// Replaces the inbound execution sandbox.
     pub async fn set_worker(&self, worker: Option<Arc<MeshWorker>>) {
         *self.worker.write().await = worker;
+    }
+
+    /// Binds the federated search leg: inbound Stream 0x08 queries are served
+    /// by `handler` over `local_search` results, and outbound scatter queries
+    /// register a per-peer [`MeshSearchDispatcher`] on `scatter` as peers
+    /// attach. All three slots are required for the leg to be active.
+    pub async fn set_search_leg(
+        &self,
+        handler: Arc<FederatedSearchHandler>,
+        scatter: Arc<FederatedSearchScatter>,
+        local_search: LocalFederatedSearch,
+    ) {
+        *self.search_handler.write().await = Some(handler);
+        *self.search_scatter.write().await = Some(scatter);
+        *self.search_local.write().await = Some(local_search);
     }
 
     /// Abort handle shared with inbound executions.
@@ -139,6 +208,15 @@ impl MeshStreamRouter {
                     session.clone(),
                     tx.clone(),
                     local_filter,
+                )
+                .await;
+        }
+
+        if let Some(ref scatter) = self.search_scatter.read().await.clone() {
+            scatter
+                .register_peer(
+                    &peer_node_id,
+                    Arc::new(MeshSearchDispatcher::new(self.clone())),
                 )
                 .await;
         }
@@ -223,6 +301,36 @@ impl MeshStreamRouter {
                 ))));
             }
         }
+        let stale_searches: Vec<String> = {
+            let pending = self
+                .pending_searches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending
+                .iter()
+                .filter(|(_, s)| s.node_id == node_id)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for request_id in stale_searches {
+            if let Some(p) = self
+                .pending_searches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&request_id)
+            {
+                let _ = p.tx.send(FederatedSearchResponse {
+                    request_id,
+                    peer_node_id: node_id.to_string(),
+                    peer_alias: String::new(),
+                    results: Vec::new(),
+                    execution_ms: 0,
+                });
+            }
+        }
+        if let Some(ref scatter) = self.search_scatter.read().await.clone() {
+            scatter.unregister_peer(node_id).await;
+        }
         if let Some(ref bridge) = self.bridge.read().await.clone() {
             bridge.unregister_peer(node_id).await;
         }
@@ -249,12 +357,27 @@ impl MeshStreamRouter {
                 }
             }
             MeshFrameType::AbortSignal => {
-                if frame.stream_id == CONSENT_GATE_STREAM_ID {
+                if frame.stream_id == ABORT_SIGNAL_STREAM_ID {
                     self.handle_abort_frame(node_id, session, frame).await;
                 }
             }
             MeshFrameType::MetaToolRpc if frame.stream_id == META_TOOL_STREAM_ID => {
                 self.handle_meta_tool_frame(node_id, session, frame).await;
+            }
+            MeshFrameType::FederatedSearchRequest
+                if frame.stream_id == FEDERATED_SEARCH_STREAM_ID =>
+            {
+                let n = node_id.to_string();
+                let s = session.clone();
+                let r_self = self.clone();
+                tokio::spawn(async move {
+                    r_self.handle_search_request(&n, &s, frame).await;
+                });
+            }
+            MeshFrameType::FederatedSearchResponse
+                if frame.stream_id == FEDERATED_SEARCH_STREAM_ID =>
+            {
+                self.resolve_search_response(node_id, session, frame);
             }
             _ => {}
         }
@@ -276,6 +399,141 @@ impl MeshStreamRouter {
                     signal.execution_id
                 );
             }
+        }
+    }
+
+    /// Serves an inbound federated search query: fails closed for peers
+    /// absent from the pinned registry, executes the local search leg, and
+    /// answers with tenant-filtered, secret-scrubbed results.
+    async fn handle_search_request(
+        self: &Arc<Self>,
+        node_id: &str,
+        session: &Arc<NoiseSession>,
+        frame: MeshFrame,
+    ) {
+        let Some(local_search) = self.search_local.read().await.clone() else {
+            return;
+        };
+        let Some(handler) = self.search_handler.read().await.clone() else {
+            return;
+        };
+        let Ok(plaintext) = session.decrypt(&frame.payload) else {
+            return;
+        };
+        let Ok(request) = serde_json::from_slice::<FederatedSearchRequest>(&plaintext) else {
+            return;
+        };
+        let peer = self.registry.read().await.get_peer(node_id).cloned();
+        let Some(peer) = peer else {
+            eprintln!(
+                "[mesh-router] Dropping federated search from unpinned peer '{node_id}' (tenant boundary, fail-closed)"
+            );
+            return;
+        };
+
+        let raw_results = local_search(request.clone()).await;
+        let response = handler.answer_request(&request, &peer, raw_results);
+        if let Ok(bytes) = serde_json::to_vec(&response) {
+            let _ = self
+                .send_encrypted(
+                    node_id,
+                    FEDERATED_SEARCH_STREAM_ID,
+                    MeshFrameType::FederatedSearchResponse,
+                    &bytes,
+                )
+                .await;
+        }
+    }
+
+    /// Resolves a pending outbound scatter query with an inbound peer
+    /// response, correlating by `request_id` (falling back to the node's
+    /// oldest pending query for legacy frames without one).
+    fn resolve_search_response(
+        &self,
+        node_id: &str,
+        session: &Arc<NoiseSession>,
+        frame: MeshFrame,
+    ) {
+        let Ok(plaintext) = session.decrypt(&frame.payload) else {
+            return;
+        };
+        let Ok(resp) = serde_json::from_slice::<FederatedSearchResponse>(&plaintext) else {
+            return;
+        };
+        let mut pending = self
+            .pending_searches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let resolved = if resp.request_id.is_empty() {
+            let key = pending
+                .iter()
+                .find(|(_, s)| s.node_id == node_id)
+                .map(|(k, _)| k.clone());
+            key.and_then(|k| pending.remove(&k))
+        } else {
+            match pending.get(&resp.request_id) {
+                Some(s) if s.node_id == node_id => pending.remove(&resp.request_id),
+                _ => None,
+            }
+        };
+        if let Some(p) = resolved {
+            let _ = p.tx.send(resp);
+        }
+    }
+
+    /// Sends one correlated federated search request over Stream 0x08 and
+    /// awaits the peer's response. The pending slot self-cleans when the
+    /// future is dropped (scatter timeout) or the peer disconnects.
+    pub async fn dispatch_search(
+        self: &Arc<Self>,
+        node_urn: &str,
+        request: &FederatedSearchRequest,
+    ) -> io::Result<FederatedSearchResponse> {
+        let node_id = match self.registry.read().await.find_peer_id(node_urn) {
+            Some(id) => id,
+            None => node_urn.to_string(),
+        };
+
+        let (otx, orx) = oneshot::channel();
+        self.pending_searches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                request.request_id.clone(),
+                PendingSearch {
+                    tx: otx,
+                    node_id: node_id.clone(),
+                },
+            );
+        let mut guard = PendingSearchGuard {
+            pending: Arc::clone(&self.pending_searches),
+            request_id: request.request_id.clone(),
+            armed: true,
+        };
+
+        let bytes = serde_json::to_vec(request)
+            .map_err(|e| io::Error::other(format!("federated search serialization failed: {e}")))?;
+        if let Err(e) = self
+            .send_encrypted(
+                &node_id,
+                FEDERATED_SEARCH_STREAM_ID,
+                MeshFrameType::FederatedSearchRequest,
+                &bytes,
+            )
+            .await
+        {
+            return Err(io::Error::other(e.to_string()));
+        }
+
+        match orx.await {
+            Ok(resp) => {
+                guard.armed = false;
+                Ok(resp)
+            }
+            Err(_) => Err(io::Error::other(format!(
+                "mesh search '{}' to node '{node_id}' was cancelled locally",
+                request.request_id
+            ))),
         }
     }
 
@@ -510,7 +768,7 @@ impl MeshStreamRouter {
             let _ = self
                 .send_encrypted(
                     &node_id,
-                    CONSENT_GATE_STREAM_ID,
+                    ABORT_SIGNAL_STREAM_ID,
                     MeshFrameType::AbortSignal,
                     &bytes,
                 )
@@ -592,6 +850,15 @@ impl MeshStreamRouter {
                 },
             );
         self.spawn_conn_tasks(&node_id, &session, rx, stream);
+
+        // Mirror attach(): outbound dials join the federated scatter too, so
+        // a node that reaches peers via discovery auto-connect searches over
+        // them exactly like it would over passively accepted connections.
+        if let Some(ref scatter) = self.search_scatter.read().await.clone() {
+            scatter
+                .register_peer(&node_id, Arc::new(MeshSearchDispatcher::new(self.clone())))
+                .await;
+        }
         Ok(node_id)
     }
 
@@ -671,5 +938,192 @@ impl RemoteToolDispatcher for MeshToolDispatcher {
         self.router
             .send_abort(target_node_urn, call_id, "caller aborted")
             .await;
+    }
+}
+
+/// Outbound federated-search leg of the router: implements
+/// [`FederatedSearchDispatcher`] over Stream 0x08 so a
+/// [`FederatedSearchScatter`] can reach every attached peer. Registered into
+/// the scatter when a peer connection attaches; unregistered on disconnect.
+#[derive(Clone)]
+pub struct MeshSearchDispatcher {
+    router: Arc<MeshStreamRouter>,
+}
+
+impl MeshSearchDispatcher {
+    fn new(router: Arc<MeshStreamRouter>) -> Self {
+        Self { router }
+    }
+}
+
+#[async_trait::async_trait]
+impl FederatedSearchDispatcher for MeshSearchDispatcher {
+    async fn dispatch_search(
+        &self,
+        target_node_urn: &str,
+        request: &FederatedSearchRequest,
+    ) -> Result<FederatedSearchResponse, io::Error> {
+        self.router.dispatch_search(target_node_urn, request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::framing::FEDERATED_SEARCH_STREAM_ID;
+    use super::super::noise::establish_in_memory_session_pair;
+    use super::*;
+
+    fn test_router(alias: &str) -> Arc<MeshStreamRouter> {
+        let identity = NodeIdentity::generate(Some(alias.to_string()));
+        let dir = std::env::temp_dir().join(format!("mesh-router-test-{}", uuid::Uuid::new_v4()));
+        let registry = PeerRegistry::load_or_create(dir).expect("registry");
+        MeshStreamRouter::new(identity, Arc::new(RwLock::new(registry)), None, None)
+    }
+
+    fn search_response(request_id: &str) -> FederatedSearchResponse {
+        FederatedSearchResponse {
+            request_id: request_id.to_string(),
+            peer_node_id: "peer-node".to_string(),
+            peer_alias: "peer".to_string(),
+            results: Vec::new(),
+            execution_ms: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_without_connection_fails_and_cleans_pending() {
+        let router = test_router("no-conn");
+        let req = FederatedSearchRequest::new("q".to_string(), vec![], 5, None);
+        let res = router
+            .dispatch_search("urn:baoclaw:node:absent-peer", &req)
+            .await;
+        assert!(res.is_err(), "search without a live connection must fail");
+        assert!(
+            router
+                .pending_searches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "guard must purge the pending slot on failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_search_response_correlates_by_request_id_and_node() {
+        let router = test_router("corr");
+        let node_id = NodeIdentity::generate(Some("remote".to_string()));
+        let (local_session, remote_session) =
+            establish_in_memory_session_pair(&router.identity, &node_id);
+        let local_session = Arc::new(local_session);
+        let remote_session = Arc::new(remote_session);
+
+        let (tx, rx) = oneshot::channel();
+        router
+            .pending_searches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "req-1".to_string(),
+                PendingSearch {
+                    tx,
+                    node_id: "peer-1".to_string(),
+                },
+            );
+
+        let encrypt_frame = |resp: &FederatedSearchResponse| {
+            let payload = remote_session
+                .encrypt(&serde_json::to_vec(resp).expect("serialize"))
+                .expect("encrypt");
+            MeshFrame::new(
+                FEDERATED_SEARCH_STREAM_ID,
+                MeshFrameType::FederatedSearchResponse,
+                payload,
+            )
+        };
+
+        // Unknown request_id: nothing resolves, slot stays armed.
+        router.resolve_search_response(
+            "peer-1",
+            &local_session,
+            encrypt_frame(&search_response("req-unknown")),
+        );
+        assert!(rx.is_empty(), "unmatched id must not resolve a slot");
+
+        // Right id, wrong node: tenant check keeps the slot armed.
+        router.resolve_search_response(
+            "peer-imposter",
+            &local_session,
+            encrypt_frame(&search_response("req-1")),
+        );
+        assert!(rx.is_empty(), "mismatched node must not resolve a slot");
+        assert_eq!(
+            router
+                .pending_searches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+            1
+        );
+
+        // Right id, right node: resolves and drains the slot.
+        router.resolve_search_response(
+            "peer-1",
+            &local_session,
+            encrypt_frame(&search_response("req-1")),
+        );
+        let resp = rx.await.expect("pending slot resolved");
+        assert_eq!(resp.request_id, "req-1");
+        assert!(router
+            .pending_searches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_disconnect_fails_pending_searches_for_that_node() {
+        let router = test_router("disconnect");
+        let (tx_a, rx_a) = oneshot::channel();
+        let (tx_b, mut rx_b) = oneshot::channel();
+        {
+            let mut pending = router
+                .pending_searches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.insert(
+                "req-a".to_string(),
+                PendingSearch {
+                    tx: tx_a,
+                    node_id: "gone".to_string(),
+                },
+            );
+            pending.insert(
+                "req-b".to_string(),
+                PendingSearch {
+                    tx: tx_b,
+                    node_id: "still-here".to_string(),
+                },
+            );
+        }
+
+        router.clone().handle_disconnect("gone").await;
+
+        let resp = rx_a.await.expect("dropped peer resolves its pending slot");
+        assert_eq!(resp.peer_node_id, "gone");
+        assert!(resp.results.is_empty());
+        // The surviving slot stays pending: its receiver still waits.
+        assert!(matches!(
+            rx_b.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(
+            router
+                .pending_searches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+            1,
+            "only the disconnected node's slots are purged"
+        );
     }
 }

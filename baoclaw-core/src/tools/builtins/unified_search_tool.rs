@@ -47,6 +47,46 @@ impl UnifiedSearchTool {
         self
     }
 
+    /// Executes the local search layers for an inbound federated query and
+    /// maps hits into wire items. Runs cross-project so the answering node
+    /// serves every project it holds; the requesting peer's tenant boundary
+    /// filters per item downstream (`FederatedSearchHandler::answer_request`).
+    pub async fn local_federated_results(
+        &self,
+        request: &crate::mesh::search::FederatedSearchRequest,
+    ) -> Vec<crate::mesh::search::UnifiedSearchResultItem> {
+        let local_project = self.resolve_local_project().await;
+        let categories = &request.categories;
+        let wants = |names: &[&str]| {
+            categories.is_empty()
+                || categories.iter().any(|c| c == "all")
+                || categories.iter().any(|c| names.contains(&c.as_str()))
+        };
+        let memory_wanted = wants(&["memory", "decision", "incident"]);
+        let deliverable_wanted = wants(&["deliverable", "artifact"]);
+
+        let mut hits = if memory_wanted {
+            self.search_memory_layer(&request.query, "all", true, request.top_k, &local_project)
+                .await
+                .0
+        } else {
+            Vec::new()
+        };
+        if deliverable_wanted {
+            hits.extend(
+                self.search_deliverable_layer(&request.query, true, request.top_k, &local_project)
+                    .await,
+            );
+        }
+        hits.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        hits.truncate(request.top_k);
+        hits.iter().map(|h| h.into()).collect()
+    }
+
     async fn resolve_local_project(&self) -> String {
         if let Some(ref cat) = self.catalog_store {
             cat.project_slug()
@@ -312,9 +352,45 @@ impl Tool for UnifiedSearchTool {
             .map(|l| (l as usize).clamp(1, 20))
             .unwrap_or(DEFAULT_LIMIT);
 
+        // Mesh leg activation: an explicit mesh request must fail loud when
+        // the mesh leg cannot run — never silently degrade to local-only.
+        // An explicit mesh_scope of "local" keeps prior local-only behavior.
+        let explicit_mesh = mesh_scope == "mesh" || (scope == "mesh" && mesh_scope != "local");
+        let fuse_mesh = mesh_scope == "all";
+        let mesh_peer_count = match self.mesh_scatter.as_ref() {
+            Some(scatter) => scatter.list_peers().await.len(),
+            None => 0,
+        };
+        let (search_mesh, mut mesh_status) = if self.mesh_scatter.is_none() {
+            if explicit_mesh {
+                return Err(ToolError::ExecutionFailed(
+                    "mesh search requested but fleet mesh is disabled on this node \
+                     (config: mesh.enabled); no remote search was performed"
+                        .to_string(),
+                ));
+            }
+            (
+                false,
+                "mesh_unavailable: fleet mesh is disabled on this node (config: mesh.enabled)"
+                    .to_string(),
+            )
+        } else if mesh_peer_count == 0 {
+            if explicit_mesh {
+                return Err(ToolError::ExecutionFailed(
+                    "mesh search requested but no mesh peers are currently connected; \
+                     pair a peer first (baoclaw mesh pair) or use a local scope"
+                        .to_string(),
+                ));
+            }
+            (
+                false,
+                "mesh_unavailable: no mesh peers are currently connected".to_string(),
+            )
+        } else {
+            (explicit_mesh || fuse_mesh, String::new())
+        };
+
         let search_local = mesh_scope != "mesh";
-        let search_mesh = (mesh_scope == "mesh" || mesh_scope == "all" || scope == "mesh")
-            && self.mesh_scatter.is_some();
         let local_project = self.resolve_local_project().await;
 
         let search_memory =
@@ -343,20 +419,20 @@ impl Tool for UnifiedSearchTool {
         let mesh_fut = async {
             if search_mesh {
                 if let Some(ref scatter) = self.mesh_scatter {
-                    let req = crate::mesh::search::FederatedSearchRequest {
-                        query: query.to_string(),
-                        categories: if scope == "mesh" || scope == "all" {
+                    let req = crate::mesh::search::FederatedSearchRequest::new(
+                        query.to_string(),
+                        if scope == "mesh" || scope == "all" {
                             vec!["all".to_string()]
                         } else {
                             vec![scope.to_string()]
                         },
-                        top_k: limit * 2,
-                        project_filter: if cross_project {
+                        limit * 2,
+                        if cross_project {
                             None
                         } else {
                             Some(local_project.clone())
                         },
-                    };
+                    );
                     scatter
                         .scatter_and_gather(&req, std::time::Duration::from_secs(5))
                         .await
@@ -370,6 +446,14 @@ impl Tool for UnifiedSearchTool {
 
         let ((mem_hits, local_mem_ids), del_hits, mesh_responses) =
             tokio::join!(memory_fut, deliverable_fut, mesh_fut);
+
+        if search_mesh {
+            mesh_status = format!(
+                "ok: {} of {} connected mesh peers responded",
+                mesh_responses.len(),
+                mesh_peer_count
+            );
+        }
 
         // 2. Combine results (applying RRF if mesh results are present)
         let combined = if !mesh_responses.is_empty() {
@@ -435,6 +519,7 @@ impl Tool for UnifiedSearchTool {
                 "query": query,
                 "scope": scope,
                 "mesh_scope": mesh_scope,
+                "mesh_status": mesh_status,
                 "count": combined.len(),
                 "results": combined,
                 "summary": summary,

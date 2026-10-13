@@ -616,11 +616,17 @@ pub(super) async fn scm_unified_search(
 ) {
     use baoclaw_core::tools::trait_def::{ProgressSender, Tool, ToolContext};
 
-    let tool = baoclaw_core::tools::builtins::UnifiedSearchTool::new(
+    // Same scatter instance the registry's UnifiedSearchTool holds, so /find
+    // --mesh scatters to live peers exactly like the tool does (and fails
+    // loud when mesh is off or no peers are connected).
+    let mut tool = baoclaw_core::tools::builtins::UnifiedSearchTool::new(
         shared.memory_store.clone(),
         shared.headless_kit.catalog.clone(),
         shared.headless_kit.project_registry.clone(),
     );
+    if let Some(ref scatter) = shared.headless_kit.mesh_search_scatter {
+        tool = tool.with_mesh_scatter(std::sync::Arc::clone(scatter));
+    }
 
     let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
     let ctx = ToolContext {
