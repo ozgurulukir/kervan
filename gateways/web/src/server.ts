@@ -29,6 +29,7 @@ import {
   createPendingTurnTracker,
   mayForwardTerminalEvent,
 } from "./streamOwnership.js";
+import { handleSlashCommand, isSlashCommand } from "./commands.js";
 
 /**
  * initialize response. The additive `client_id` is this connection's
@@ -469,8 +470,20 @@ async function main() {
       try {
         switch (msg.action) {
           case "submit": {
+            const prompt = typeof msg.prompt === "string" ? msg.prompt : "";
+            if (isSlashCommand(prompt)) {
+              await handleSlashCommand({
+                prompt,
+                ipc,
+                control,
+                ws,
+                sessionId: sharedSessionId,
+              });
+              break;
+            }
+
             const submitParams: Record<string, unknown> = {
-              prompt: msg.prompt,
+              prompt,
             };
             if (msg.attachments) submitParams.attachments = msg.attachments;
             // A submit spans a whole agent turn — no timeout (0 disables).
