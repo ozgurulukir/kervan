@@ -52,6 +52,7 @@ pub enum MeshFrameType {
     CasChunk = 0x0E,
     FederatedSearchRequest = 0x0F,
     FederatedSearchResponse = 0x10,
+    AbortSignal = 0x11,
 }
 
 impl MeshFrameType {
@@ -73,6 +74,7 @@ impl MeshFrameType {
             0x0E => Some(Self::CasChunk),
             0x0F => Some(Self::FederatedSearchRequest),
             0x10 => Some(Self::FederatedSearchResponse),
+            0x11 => Some(Self::AbortSignal),
             _ => None,
         }
     }

@@ -9,7 +9,7 @@ use baoclaw_core::engine::catalog::store::{CatalogEvent, CatalogStore};
 use baoclaw_core::engine::projects::ProjectRegistry;
 use baoclaw_core::mesh::{
     establish_in_memory_session_pair, DedupRingBuffer, EventCatchupSync, MeshClient,
-    MeshEventBridge, MeshFrame, MeshFrameType, MeshPeer, MeshSubscriptionFilter,
+    MeshEventBridge, MeshFrame, MeshFrameType, MeshPeer, MeshStreamRouter, MeshSubscriptionFilter,
     MeshTransportServer, NodeIdentity, PeerRegistry, TrustTier, WireScrubber, EVENT_BUS_STREAM_ID,
     MAX_HOPS,
 };
@@ -357,6 +357,9 @@ async fn test_end_to_end_two_daemon_mesh_event_bridge_zero_disk_writes() {
         .await
         .unwrap();
     server_a.set_event_bridge(bridge_a.clone()).await;
+    let router_a = MeshStreamRouter::new(id_a.clone(), reg_a_lock.clone(), None, None);
+    router_a.set_bridge(bridge_a.clone()).await;
+    server_a.set_stream_router(router_a.clone()).await;
 
     let endpoint_a = server_a.local_addr.to_string();
 
@@ -374,8 +377,10 @@ async fn test_end_to_end_two_daemon_mesh_event_bridge_zero_disk_writes() {
     };
 
     let stream_b = stream_b_opt.expect("TcpStream on established connection");
-    bridge_b
-        .attach_peer_stream(
+    let router_b = MeshStreamRouter::new(id_b.clone(), reg_b_lock.clone(), None, None);
+    router_b.set_bridge(bridge_b.clone()).await;
+    router_b
+        .attach(
             id_a.node_id.clone(),
             session_b,
             stream_b,

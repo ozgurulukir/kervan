@@ -54,6 +54,8 @@ pub use wake_tool::WakeTool;
 pub mod unified_search_tool;
 pub mod unified_search_types;
 pub use unified_search_tool::UnifiedSearchTool;
+pub mod subagent_task;
+pub use subagent_task::SubagentTaskTool;
 pub mod cron_tool_tests;
 pub mod evolve_tool_tests;
 pub mod memory_tool_tests;
