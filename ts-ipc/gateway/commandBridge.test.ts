@@ -636,4 +636,132 @@ describe("Gateway CommandBridge", () => {
     assert.match(res!, /No architectural decisions/);
     assert.match(res!, /extract-decisions/);
   });
+
+  it("dispatches /mesh status and formats topology", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "meshStatus");
+        return {
+          enabled: true,
+          node_id: "node_1",
+          node_urn: "urn:baoclaw:node:1",
+          alias: "alpha-node",
+          bind_addr: "0.0.0.0",
+          listen_port: 7100,
+          active_peer_count: 2,
+          pending_consent_count: 1,
+          pinned_peer_count: 3,
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const res = await bridge.dispatch("/mesh", "status");
+    assert.match(res!, /Fleet Mesh Topology Status/);
+    assert.match(res!, /alpha-node/);
+    assert.match(res!, /urn:baoclaw:node:1/);
+    assert.match(res!, /0\.0\.0\.0:7100/);
+    assert.match(res!, /2 connected/);
+    assert.match(res!, /1 pending approval/);
+  });
+
+  it("dispatches /mesh pair with direct endpoint and handles established", async () => {
+    let pairedEndpoint = "";
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "meshPair");
+        pairedEndpoint = params.endpoint;
+        return {
+          status: "established",
+          peer: {
+            alias: "remote-peer",
+            node_urn: "urn:baoclaw:node:remote",
+            node_id: "remote_id",
+            trust_tier: "worker",
+          },
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const res = await bridge.dispatch("/mesh", "pair 192.168.1.50:7100");
+    assert.equal(pairedEndpoint, "192.168.1.50:7100");
+    assert.match(res!, /Mesh Pairing Established!/);
+    assert.match(res!, /remote-peer/);
+    assert.match(res!, /worker/);
+  });
+
+  it("dispatches /mesh pair with direct endpoint and handles quarantined consent gate", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "meshPair");
+        return {
+          status: "pending_consent",
+          candidate_peer: {
+            alias: "new-peer",
+            node_urn: "urn:baoclaw:node:new",
+            node_id: "new_id",
+          },
+          sas_code: "543210",
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const res = await bridge.dispatch("/mesh", "pair 10.0.0.5:7100");
+    assert.match(res!, /Quarantined at Consent Gate/);
+    assert.match(res!, /new-peer/);
+    assert.match(res!, /543210/);
+    assert.match(res!, /\/mesh approve new_id/);
+  });
+
+  it("dispatches /mesh pair with alias resolved via scan", async () => {
+    let pairedEndpoint = "";
+    const mockClient = {
+      async request(method: string, params: any) {
+        if (method === "meshScan") {
+          return {
+            discovered: [
+              {
+                alias: "peer-beta",
+                node_id: "beta_id",
+                node_urn: "urn:baoclaw:node:beta",
+                endpoint: "192.168.1.99:7100",
+              },
+            ],
+          };
+        }
+        if (method === "meshPair") {
+          pairedEndpoint = params.endpoint;
+          return {
+            status: "established",
+            peer: {
+              alias: "peer-beta",
+              node_urn: "urn:baoclaw:node:beta",
+              node_id: "beta_id",
+              trust_tier: "worker",
+            },
+          };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const res = await bridge.dispatch("/mesh", "pair peer-beta");
+    assert.equal(pairedEndpoint, "192.168.1.99:7100");
+    assert.match(res!, /Mesh Pairing Established!/);
+    assert.match(res!, /peer-beta/);
+  });
+
+  it("dispatches /mesh pair with unresolved alias returns actionable error", async () => {
+    const mockClient = {
+      async request(method: string) {
+        if (method === "meshScan") {
+          return { discovered: [] };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const res = await bridge.dispatch("/mesh", "pair unknown-alias");
+    assert.match(res!, /Cannot resolve 'unknown-alias' to an endpoint/);
+    assert.match(res!, /Specify an endpoint directly/);
+  });
 });

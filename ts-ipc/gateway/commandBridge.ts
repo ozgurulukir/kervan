@@ -143,7 +143,7 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     description:
       "Inspect fleet mesh status, discover peers, and manage trust tiers",
     usage:
-      "/mesh [status|peers|scan|pending|approve <id>|reject <id>|block <id>|unblock <id>]",
+      "/mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]",
   },
   "/spec": {
     description: "Spec-driven development workflow",
@@ -988,8 +988,12 @@ export class GatewayCommandBridge {
             `### Discovered Mesh Candidates (${discovered.length} found)`,
           ];
           for (const p of discovered) {
+            const ep =
+              (p as any).endpoints?.join(", ") ||
+              (p as any).endpoint ||
+              "unknown";
             lines.push(
-              `- **${p.alias}** @ \`${p.endpoint}\` (${this.formatter.code(p.node_urn)})`,
+              `- **${p.alias}** @ \`${ep}\` (${this.formatter.code(p.node_urn)})`,
             );
           }
           return lines.join("\n");
@@ -1022,6 +1026,86 @@ export class GatewayCommandBridge {
             );
           }
           return lines.join("\n");
+        }
+
+        case "pair": {
+          const target = rest[0];
+          if (!target) {
+            return `Usage: /mesh pair <endpoint|alias>`;
+          }
+
+          let endpoint = target;
+          if (!target.includes(":")) {
+            let discovered: Array<{
+              alias: string;
+              node_id: string;
+              node_urn: string;
+              endpoint: string;
+            }> = [];
+            try {
+              const scanRes = await this.client.request<{
+                discovered?: Array<{
+                  alias: string;
+                  node_id: string;
+                  node_urn: string;
+                  endpoint: string;
+                }>;
+              }>("meshScan", {});
+              discovered = Array.isArray(scanRes)
+                ? (scanRes as any)
+                : ((scanRes?.discovered as any) ?? []);
+            } catch {
+              // scan failed or empty
+            }
+            const match = discovered.find(
+              (p) =>
+                p.alias?.toLowerCase() === target.toLowerCase() ||
+                p.node_id === target ||
+                p.node_urn === target,
+            );
+            const candidateEp =
+              (match as any)?.endpoints?.[0] || (match as any)?.endpoint;
+            if (candidateEp) {
+              endpoint = candidateEp;
+            } else {
+              return `Cannot resolve '${target}' to an endpoint. Peer was not found in mesh scan. Specify an endpoint directly (e.g. /mesh pair 192.168.1.50:7100).`;
+            }
+          }
+
+          const res = await this.client.request<{
+            status: string;
+            peer?: {
+              alias: string;
+              node_urn: string;
+              node_id: string;
+              trust_tier: string;
+            };
+            candidate_peer?: {
+              alias: string;
+              node_urn: string;
+              node_id: string;
+            };
+            sas_code?: string;
+          }>("meshPair", { endpoint });
+
+          if (res.status === "established" && res.peer) {
+            return (
+              `🤝 ${this.formatter.bold("Fleet Mesh Pairing Established!")}\n\n` +
+              `- **Peer**: ${this.formatter.code(res.peer.alias)} (${this.formatter.code(res.peer.node_urn)})\n` +
+              `- **Tier**: ${res.peer.trust_tier}\n` +
+              `- **Node ID**: ${this.formatter.code(res.peer.node_id)}`
+            );
+          } else if (res.status === "pending_consent" && res.candidate_peer) {
+            return (
+              `🔒 ${this.formatter.bold("Mesh Pairing Quarantined at Consent Gate")}\n\n` +
+              `- **Candidate**: ${this.formatter.code(res.candidate_peer.alias)} (${this.formatter.code(res.candidate_peer.node_urn)})\n` +
+              `- **Node ID**: ${this.formatter.code(res.candidate_peer.node_id)}\n` +
+              `- **SAS PIN**: ${this.formatter.code(res.sas_code ?? "N/A")}\n\n` +
+              `Approve with: \`/mesh approve ${res.candidate_peer.node_id} [worker|director|admin]\`\n` +
+              `Reject with: \`/mesh reject ${res.candidate_peer.node_id}\``
+            );
+          }
+          return `Pairing outcome: ${JSON.stringify(res)}`;
         }
 
         case "approve": {
@@ -1069,7 +1153,7 @@ export class GatewayCommandBridge {
         }
 
         default:
-          return `Usage: /mesh [status|peers|scan|pending|approve <id>|reject <id>|block <id>|unblock <id>]`;
+          return `Usage: /mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]`;
       }
     } catch (err: any) {
       return this.formatError(

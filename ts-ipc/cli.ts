@@ -22,6 +22,7 @@ import type { McpRefreshResult, McpServerList } from "./mcp.js";
 import {
   CommandRegistry,
   allModularCommands,
+  meshCommand,
   type CliContext,
 } from "./cli/index.js";
 import * as fs from "fs";
@@ -967,6 +968,9 @@ function printHelp(): void {
     `  health [all]        Show daemon tool health (--json for raw output)`,
   );
   console.log(
+    `  mesh [command]      Inspect fleet mesh, discover peers, and pair nodes`,
+  );
+  console.log(
     `  completion <shell>  Generate shell completion script (bash, zsh, fish)\n`,
   );
   console.log(`${BOLD}OPTIONS:${RESET}`);
@@ -1072,6 +1076,70 @@ async function runHealthCommand(args: string[]): Promise<number> {
   if (asJson) console.log(JSON.stringify(data, null, 2));
   else console.log(`\n${formatToolHealth(data, { verbose })}\n`);
   return data.summary.disabled > 0 ? 1 : 0;
+}
+
+/**
+ * One-shot `baoclaw mesh [<sub>]`: query or manage fleet mesh operations
+ * through the control channel without submitting a chat message or participating
+ * in message-session busy arbitration.
+ */
+async function runMeshCommand(args: string[]): Promise<number> {
+  if (args.includes("-h") || args.includes("--help") || args[0] === "help") {
+    console.log(
+      `\n${FG_ORANGE}${BOLD}BaoClaw Fleet Mesh CLI${RESET}\n\n` +
+        `${BOLD}USAGE:${RESET}\n` +
+        `  baoclaw mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id> [tier]|reject <id>|block <id>|unblock <id>]\n\n` +
+        `${BOLD}SUBCOMMANDS:${RESET}\n` +
+        `  status                 Show fleet mesh topology and local node status\n` +
+        `  peers                  List connected and pinned mesh peers\n` +
+        `  scan                   Scan local network for active mesh peers\n` +
+        `  pending                List candidate nodes quarantined at Consent Gate\n` +
+        `  pair <endpoint|alias>  Initiate outbound handshake with peer\n` +
+        `  approve <id> [tier]    Approve quarantined node (worker, director, admin)\n` +
+        `  reject <id>            Reject quarantined node\n` +
+        `  block <id>             Block peer from mesh communication\n` +
+        `  unblock <id> [tier]    Unblock and restore peer to specified tier\n`,
+    );
+    return 0;
+  }
+
+  const socketPath = resolveDaemonSocket(process.cwd());
+  if (!fs.existsSync(socketPath)) {
+    console.error("❌ No running daemon found. Start one with: baoclaw");
+    return 1;
+  }
+  const client = new IpcClient({ requestTimeoutMs: 15_000 });
+  try {
+    await client.connect(socketPath);
+    await client.request("initialize", {
+      cwd: process.cwd(),
+      settings: {},
+      shared_session_id: "mesh-control",
+    });
+
+    const ctx: Partial<CliContext> = {
+      client,
+      socketPath,
+      startSpinner,
+      stopSpinner,
+      rl: { prompt: () => {} } as any,
+      printPrompt: () => {},
+      isStreaming: false,
+      currentText: "",
+      toolCount: 0,
+      queryStartTime: 0,
+    };
+
+    await meshCommand.execute(args.join(" "), ctx as CliContext);
+    return 0;
+  } catch (err) {
+    stopSpinner();
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`❌ Mesh command failed: ${message}`);
+    return 1;
+  } finally {
+    client.disconnect();
+  }
 }
 
 async function runDoctor(): Promise<void> {
@@ -1313,6 +1381,10 @@ async function main() {
   // Parse CLI flags
   const args = process.argv.slice(2);
 
+  if (args[0] === "mesh" || args[0] === "/mesh") {
+    process.exit(await runMeshCommand(args.slice(1)));
+  }
+
   if (args.includes("-h") || args.includes("--help")) {
     printHelp();
     process.exit(0);
@@ -1330,6 +1402,14 @@ async function main() {
 
   if (args[0] === "health") {
     process.exit(await runHealthCommand(args.slice(1)));
+  }
+
+  if (args[0]?.startsWith("/")) {
+    console.error(
+      `${FG_YELLOW}Unknown command '${args[0]}'. Slash commands are interactive commands meant to be run inside the BaoClaw chat client.${RESET}\n` +
+        `Use 'baoclaw' without arguments to enter the chat client, or 'baoclaw --help' for CLI options.`,
+    );
+    process.exit(1);
   }
 
   let thinkingEnabled = false;
