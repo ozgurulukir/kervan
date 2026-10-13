@@ -113,6 +113,15 @@ function isNearBottomEl(el) {
 function beginStick() {
   return isNearBottomEl(getActiveMsgEl());
 }
+// Reduced motion: JS smooth scrolls must honor prefers-reduced-motion too
+// (the CSS media block only covers scroll-behavior, not scrollTo behavior).
+function prefersReducedMotion() {
+  return !!(
+    window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 // I2: `.tab-messages` sets scroll-behavior:smooth, so a bare scrollTop
 // assignment ANIMATES — the next frame's stick check would measure the
 // mid-animation position and auto-follow disengages during fast streams
@@ -174,7 +183,11 @@ function updateJumpPill() {
 function jumpToLatest() {
   const el = getActiveMsgEl();
   hideJumpPill();
-  if (el.scrollTo) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  if (el.scrollTo)
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
   else el.scrollTop = el.scrollHeight;
   suppressPillUntilScrollSettles();
 }
@@ -868,7 +881,7 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
     esc(toolName) +
     "</div>" +
     (targetPath
-      ? '<div style="color:var(--warning,#f0ad4e);margin-bottom:4px;font-size:12px">\uD83C\uDFAF ' +
+      ? '<div style="color:var(--warning);margin-bottom:4px;font-size:12px">\uD83C\uDFAF ' +
         esc(targetPath) +
         " (outside project dirs)</div>"
       : "") +
@@ -1193,7 +1206,10 @@ searchInput.addEventListener("input", () => {
       : '<div style="padding:20px;color:var(--text-dim)">No results</div>';
     searchResults.querySelectorAll(".search-hit").forEach((el, i) => {
       el.onclick = () => {
-        hits[i].el.scrollIntoView({ behavior: "smooth", block: "center" });
+        hits[i].el.scrollIntoView({
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+          block: "center",
+        });
         hits[i].el.style.outline = "2px solid var(--accent)";
         setTimeout(() => (hits[i].el.style.outline = ""), 2000);
         searchOverlay.classList.add("hidden");
