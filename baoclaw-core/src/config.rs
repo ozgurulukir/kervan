@@ -847,6 +847,10 @@ pub struct MeshConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub remote_worktree_base: Option<String>,
+    /// Explicit directory for mesh state files (`mesh_identity.json`, `mesh_peers.json`).
+    /// When unset, resolves to the global user home directory (`~/.baoclaw/`).
+    #[serde(default, alias = "stateDir", skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<String>,
 }
 
 fn default_discovery_mode() -> String {
@@ -873,6 +877,7 @@ impl Default for MeshConfig {
             multicast_enabled: default_true(),
             multicast_addr: default_multicast_addr(),
             remote_worktree_base: None,
+            state_dir: None,
         }
     }
 }
