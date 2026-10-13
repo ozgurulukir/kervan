@@ -150,8 +150,10 @@ Distributed multi-agent team workflows allow agents on one machine to dispatch t
    - Abort commands triggered locally or by a supervisor propagate fleet-wide over Stream `0x07` (`CONSENT_GATE_STREAM_ID`).
    - `DistributedAbortHandler` cancels in-flight worker tasks and tears down child processes without leaving orphan processes or hanging worktrees.
 7. **DAG Task Affinity & Capability Matching (`RemoteNodeSelector`)**:
-   - Sub-agent definitions (`SubAgent`) and DAG scheduler nodes (`DagNode`) support `node_affinity` and `required_capabilities` (e.g. `cuda`, `rustc`, `docker`).
-   - `RemoteNodeSelector` automatically routes nodes to connected peers offering matching hardware/toolchains or falls back gracefully to local execution.
+   - Sub-agent definitions (`SubAgent`) and DAG scheduler nodes (`DagNode`) support `node_affinity`, `required_capabilities` (e.g. `cuda`, `rustc`, `docker`), and `fallback_local` (boolean, default `false`).
+   - `RemoteNodeSelector` automatically routes nodes to connected peers offering matching hardware/toolchains.
+   - **Loud Error Policy**: If an affinity target is absent, disconnected, or lacks required capabilities, execution halts immediately with an actionable error. Silent fallback to local execution is strictly prohibited; local execution on affinity miss occurs only when `fallback_local: true` is explicitly opted in.
+   - Results are verified against the executing node's sovereign Ed25519 key (`ToolAttestationEnvelope`) and tagged with locality provenance (`[Locality: Remote @ <alias> (<urn>) | Attestation: verified]`).
 
 ---
 

@@ -87,6 +87,15 @@ pub struct HeadlessEngineKit {
     pub permission: Option<crate::permissions::PermissionBridge>,
     /// Configured API call timeout in seconds.
     pub api_timeout_secs: Option<u64>,
+    /// Optional daemon mesh transport server for fleet routing.
+    pub mesh_server: Option<Arc<crate::mesh::MeshTransportServer>>,
+    /// Optional LAN discovery manager for fleet peers.
+    pub mesh_discovery: Option<Arc<crate::mesh::MeshDiscoveryManager>>,
+    /// Optional shared peer registry handle for key verification.
+    pub mesh_peers: Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>>,
+    /// Optional custom remote tool dispatcher for cross-host execution.
+    pub remote_dispatcher:
+        Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
 }
 
 impl HeadlessEngineKit {
@@ -117,6 +126,10 @@ impl HeadlessEngineKit {
             wake: None,
             permission: None,
             api_timeout_secs: None,
+            mesh_server: None,
+            mesh_discovery: None,
+            mesh_peers: None,
+            remote_dispatcher: None,
         }
     }
 }

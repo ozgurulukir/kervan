@@ -1401,6 +1401,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         task_manager: None,
         permission: None,
         api_timeout_secs: Some(baoclaw_config.network.api_timeout_secs),
+        mesh_server: None,
+        mesh_discovery: None,
+        mesh_peers: None,
+        remote_dispatcher: None,
     };
 
     // Permission state and the granted-dir lists must exist before the tool
@@ -1536,6 +1540,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         (None, None, None)
     };
+
+    if let Some(ref srv) = mesh_server {
+        headless_kit.mesh_server = Some(Arc::clone(srv));
+        headless_kit.mesh_peers = Some(Arc::clone(&srv.state.registry));
+    }
+    if let Some(ref disc) = mesh_discovery {
+        headless_kit.mesh_discovery = Some(Arc::clone(disc));
+    }
 
     // Assemble the daemon SharedState
     let (shared, should_exit) = startup::assemble_shared_state(

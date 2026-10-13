@@ -1,9 +1,11 @@
-// Remote Task Dispatcher & Capability Matching for Multi-Host Teams (Plan 23D)
+// Remote Task Dispatcher & Capability Matching for Multi-Host Teams (Plan 23D/23E)
 //
 // Invariants:
 // 1. Matches team sub-agent DAG tasks to mesh nodes based on node_affinity and capability tags.
 // 2. Confines remote tasks to ephemeral worktrees on the executing host.
-// 3. Fallbacks to local execution when no remote affinity or specialized capabilities are requested.
+// 3. Fails loudly with actionable RemoteDispatchError if requested affinity or capabilities cannot be satisfied.
+//    Silent fallback to local execution is strictly prohibited; fallback is allowed only with explicit opt-in (fallback_local: true).
+// 4. Tasks without remote affinity or specialized capabilities execute locally.
 
 use super::scheduler::DagNode;
 use super::types::SubAgent;
@@ -28,6 +30,8 @@ pub struct RemoteNodeCapability {
     pub alias: String,
     pub capabilities: Vec<String>,
     pub is_reachable: bool,
+    #[serde(default)]
+    pub trust_tier: Option<crate::mesh::TrustTier>,
 }
 
 impl RemoteNodeCapability {
@@ -44,7 +48,20 @@ impl RemoteNodeCapability {
             alias: alias.into(),
             capabilities,
             is_reachable: true,
+            trust_tier: Some(crate::mesh::TrustTier::Worker),
         }
+    }
+
+    /// Sets the reachability status of this node.
+    pub fn with_reachable(mut self, is_reachable: bool) -> Self {
+        self.is_reachable = is_reachable;
+        self
+    }
+
+    /// Sets the trust tier of this node.
+    pub fn with_trust_tier(mut self, tier: crate::mesh::TrustTier) -> Self {
+        self.trust_tier = Some(tier);
+        self
     }
 
     /// Checks if this node satisfies all required capability tags.
@@ -68,15 +85,40 @@ impl RemoteNodeSelector {
     ) -> Result<Option<&'a RemoteNodeCapability>, RemoteDispatchError> {
         // 1. Explicit node affinity takes top precedence
         if let Some(ref affinity) = node.node_affinity {
-            let matched = available.iter().find(|n| {
-                n.is_reachable
-                    && (n.alias.eq_ignore_ascii_case(affinity)
-                        || n.node_urn == *affinity
-                        || n.node_id == *affinity)
+            let matched_candidate = available.iter().find(|n| {
+                n.alias.eq_ignore_ascii_case(affinity)
+                    || n.node_urn == *affinity
+                    || n.node_id == *affinity
             });
 
-            match matched {
+            match matched_candidate {
                 Some(peer) => {
+                    // Check trust tier: Untrusted or Observer nodes cannot execute sub-agent tasks
+                    if let Some(tier) = peer.trust_tier {
+                        if tier == crate::mesh::TrustTier::Untrusted
+                            || tier == crate::mesh::TrustTier::Observer
+                        {
+                            return Err(RemoteDispatchError::ExecutionFailed {
+                                node_urn: peer.node_urn.clone(),
+                                reason: format!(
+                                    "Node '{}' ({}) has trust tier '{}' which is not authorized to execute tasks. Only worker/director/admin nodes are permitted.",
+                                    peer.alias, peer.node_urn, tier
+                                ),
+                            });
+                        }
+                    }
+
+                    // Check reachability: disconnected nodes must fail loudly
+                    if !peer.is_reachable {
+                        return Err(RemoteDispatchError::ExecutionFailed {
+                            node_urn: peer.node_urn.clone(),
+                            reason: format!(
+                                "Node '{}' ({}) is currently disconnected or unreachable across the fleet mesh",
+                                peer.alias, peer.node_urn
+                            ),
+                        });
+                    }
+
                     if !node.required_capabilities.is_empty()
                         && !peer.satisfies_capabilities(&node.required_capabilities)
                     {
@@ -92,9 +134,16 @@ impl RemoteNodeSelector {
 
         // 2. Match by required capabilities if any are specified
         if !node.required_capabilities.is_empty() {
-            let matched = available
-                .iter()
-                .find(|n| n.is_reachable && n.satisfies_capabilities(&node.required_capabilities));
+            let matched = available.iter().find(|n| {
+                let tier_ok = match n.trust_tier {
+                    Some(tier) => {
+                        tier != crate::mesh::TrustTier::Untrusted
+                            && tier != crate::mesh::TrustTier::Observer
+                    }
+                    None => true,
+                };
+                tier_ok && n.is_reachable && n.satisfies_capabilities(&node.required_capabilities)
+            });
 
             match matched {
                 Some(peer) => return Ok(Some(peer)),
@@ -164,5 +213,37 @@ mod tests {
             SubAgent::new("task-lost", "Run something").with_node_affinity("non-existent-box");
         let err = RemoteNodeSelector::select_node_for_agent(&agent_missing, &nodes);
         assert!(matches!(err, Err(RemoteDispatchError::AffinityNotFound(_))));
+
+        // 5. Loud error on unreachable node
+        let unreachable_nodes = vec![RemoteNodeCapability::new(
+            "node-offline",
+            "urn:baoclaw:node:node-offline",
+            "laptop-wsl",
+            vec!["rust".to_string()],
+        )
+        .with_reachable(false)];
+        let agent_unreachable =
+            SubAgent::new("task-offline", "Run offline").with_node_affinity("laptop-wsl");
+        let err_unreachable =
+            RemoteNodeSelector::select_node_for_agent(&agent_unreachable, &unreachable_nodes);
+        assert!(
+            matches!(err_unreachable, Err(RemoteDispatchError::ExecutionFailed { ref reason, .. }) if reason.contains("unreachable"))
+        );
+
+        // 6. Loud error on untrusted peer
+        let untrusted_nodes = vec![RemoteNodeCapability::new(
+            "node-blocked",
+            "urn:baoclaw:node:node-blocked",
+            "malicious-box",
+            vec!["rust".to_string()],
+        )
+        .with_trust_tier(crate::mesh::TrustTier::Untrusted)];
+        let agent_untrusted =
+            SubAgent::new("task-bad", "Run bad").with_node_affinity("malicious-box");
+        let err_untrusted =
+            RemoteNodeSelector::select_node_for_agent(&agent_untrusted, &untrusted_nodes);
+        assert!(
+            matches!(err_untrusted, Err(RemoteDispatchError::ExecutionFailed { ref reason, .. }) if reason.contains("not authorized"))
+        );
     }
 }

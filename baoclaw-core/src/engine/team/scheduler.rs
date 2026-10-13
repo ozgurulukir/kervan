@@ -174,6 +174,11 @@ pub struct DagNode {
     /// Specific capability tags required on the executing node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_capabilities: Vec<String>,
+
+    /// When true, allows fallback to local execution if affinity or capabilities cannot be matched.
+    /// Default is false (fails loudly).
+    #[serde(default)]
+    pub fallback_local: bool,
 }
 
 impl DagNode {
@@ -194,6 +199,7 @@ impl DagNode {
             worktree_branch: None,
             node_affinity: None,
             required_capabilities: Vec::new(),
+            fallback_local: false,
         }
     }
 
@@ -206,6 +212,12 @@ impl DagNode {
     /// Sets required capability tags.
     pub fn with_required_capabilities(mut self, caps: Vec<String>) -> Self {
         self.required_capabilities = caps;
+        self
+    }
+
+    /// Configures whether this node may fall back to local execution on affinity miss.
+    pub fn with_fallback_local(mut self, fallback: bool) -> Self {
+        self.fallback_local = fallback;
         self
     }
 
@@ -274,6 +286,7 @@ impl From<SubAgent> for DagNode {
             worktree_branch: agent.worktree_branch,
             node_affinity: agent.node_affinity,
             required_capabilities: agent.required_capabilities,
+            fallback_local: agent.fallback_local,
         }
     }
 }
