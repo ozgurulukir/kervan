@@ -150,10 +150,11 @@ Distributed multi-agent team workflows allow agents on one machine to dispatch t
    - Abort commands triggered locally or by a supervisor propagate fleet-wide over Stream `0x07` (`CONSENT_GATE_STREAM_ID`).
    - `DistributedAbortHandler` cancels in-flight worker tasks and tears down child processes without leaving orphan processes or hanging worktrees.
 7. **DAG Task Affinity & Capability Matching (`RemoteNodeSelector`)**:
-   - Sub-agent definitions (`SubAgent`) and DAG scheduler nodes (`DagNode`) support `node_affinity`, `required_capabilities` (e.g. `cuda`, `rustc`, `docker`), and `fallback_local` (boolean, default `false`).
-   - `RemoteNodeSelector` automatically routes nodes to connected peers offering matching hardware/toolchains.
-   - **Loud Error Policy**: If an affinity target is absent, disconnected, or lacks required capabilities, execution halts immediately with an actionable error. Silent fallback to local execution is strictly prohibited; local execution on affinity miss occurs only when `fallback_local: true` is explicitly opted in.
-   - Results are verified against the executing node's sovereign Ed25519 key (`ToolAttestationEnvelope`) and tagged with locality provenance (`[Locality: Remote @ <alias> (<urn>) | Attestation: verified]`).
+   - Sub-agent definitions (`SubAgent`) and DAG scheduler nodes (`DagNode`) support `node_affinity` and `required_capabilities` (e.g. `cuda`, `rustc`, `docker`); `SubAgent` also supports `fallback_local` (boolean, default `false`).
+   - `RemoteNodeSelector` automatically routes nodes to connected peers offering matching hardware/toolchains. Unknown trust tiers fail closed, and peers without a live transport session are treated as unreachable.
+   - **Loud Error Policy**: If an affinity target is absent, disconnected, lacks required capabilities, or has an unauthorized/unknown trust tier, execution halts immediately with an actionable error. Silent fallback to local execution is strictly prohibited; local execution on affinity miss occurs only when `fallback_local: true` is explicitly opted in. Remote dispatch is incompatible with git worktree isolation and is rejected loudly for isolated teams.
+   - Remote tasks are dispatched over Stream `0x05` (`META_TOOL_STREAM_ID`) through an injected `RemoteToolDispatcher`; **the daemon-side transport sender/receiver is not wired yet**, so without an injected dispatcher, remote-pinned agents fail loudly with `remote_dispatcher_missing`.
+   - Results are verified against the executing node's sovereign Ed25519 key (`ToolAttestationEnvelope`, bound to the originating call id) and tagged with locality provenance (`[Locality: Remote @ <alias> (<urn>) | Attestation: pending|verified|unverified]`); `verified` is recorded only after an attested response was accepted. Abort on this path is caller-local (the peer is not notified yet).
 
 ---
 
