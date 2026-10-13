@@ -202,12 +202,18 @@ impl Tool for SubagentTaskTool {
         context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
-        // 1. Sandbox confinement: refuse to run without a sandbox base.
+        // 1. Sandbox confinement: verify sandbox base is configured and accessible.
         if context.cwd.as_os_str().is_empty() {
             return Err(ToolError::ExecutionFailed(
                 "no sandbox base configured (set mesh.remote_worktree_base); refusing remote sub-agent execution"
                     .to_string(),
             ));
+        }
+        if let Err(e) = crate::mesh::sandbox::ensure_sandbox_dir(&context.cwd) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "failed to create sandbox base directory '{}' with mode 0700: {e}; refusing remote sub-agent execution",
+                context.cwd.display()
+            )));
         }
 
         // 2. Parse request fields.

@@ -1523,16 +1523,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let scrubber = baoclaw_core::mesh::WireScrubber::new(&[]);
 
                 // Inbound execution sandbox: remote sub-agent tasks run in
-                // an ephemeral dir under remote_worktree_base, never in
-                // caller paths. Unset base = refuse inbound dispatch.
-                let sandbox_base = baoclaw_config
-                    .mesh
-                    .remote_worktree_base
-                    .as_ref()
-                    .map(std::path::PathBuf::from);
+                // an ephemeral dir under remote_worktree_base (defaulting to
+                // ~/.baoclaw/mesh/worktrees with 0700 permissions), never in
+                // caller paths.
+                let sandbox_base = baoclaw_core::mesh::sandbox::resolve_remote_worktree_base(
+                    baoclaw_config.mesh.remote_worktree_base.as_deref(),
+                );
                 let mesh_worker = Arc::new(baoclaw_core::mesh::MeshWorker::new(
                     identity.clone(),
-                    sandbox_base.clone(),
+                    Some(sandbox_base.clone()),
                 ));
                 mesh_worker
                     .register_tool(Arc::new(
@@ -1556,7 +1555,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     identity.clone(),
                     reg_arc.clone(),
                     Some(Arc::clone(&mesh_worker)),
-                    sandbox_base,
+                    Some(sandbox_base),
                 );
                 router.set_bridge(bridge.clone()).await;
 
@@ -1588,7 +1587,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let server_opt = match baoclaw_core::mesh::MeshTransportServer::start(
                     identity.clone(),
-                    registry,
+                    reg_arc.clone(),
                     &baoclaw_config.mesh,
                     scrubber,
                 )
