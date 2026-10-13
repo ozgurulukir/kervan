@@ -5,6 +5,10 @@
 }
 :root {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #fbbf24;
+  --accent-overlay: rgba(224, 122, 47, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #1a1a2e;
   --bg-secondary: #16213e;
@@ -27,7 +31,7 @@
   --scrollbar: #444;
   --mark-contrast: #000;
   --hover-overlay: rgba(255, 255, 255, 0.04);
-  --mermaid-bg: #ffffff;
+  --mermaid-bg: var(--bg-secondary);
 }
 
 /* ═══════════ Theme system ═══════════
@@ -38,6 +42,10 @@
 /* ── Catppuccin — soft pastel, low contrast (github.com/catppuccin) ── */
 [data-theme="catppuccin-latte"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
+  --warning: #df8e1d;
+  --accent-overlay: rgba(136, 57, 239, 0.08);
+  --overlay-strong: rgba(0, 0, 0, 0.08);
+  --overlay-stronger: rgba(0, 0, 0, 0.16);
   color-scheme: light;
   --bg: #eff1f5;
   --bg-secondary: #e6e9ef;
@@ -63,6 +71,10 @@
 }
 [data-theme="catppuccin-frappe"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #e5c890;
+  --accent-overlay: rgba(202, 158, 230, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #303446;
   --bg-secondary: #292c3c;
@@ -84,10 +96,14 @@
   --scrollbar: #626880;
   --mark-contrast: #303446;
   --hover-overlay: rgba(255, 255, 255, 0.04);
-  --mermaid-bg: #ffffff;
+  --mermaid-bg: var(--bg-secondary);
 }
 [data-theme="catppuccin-macchiato"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #eed49f;
+  --accent-overlay: rgba(198, 160, 246, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #24273a;
   --bg-secondary: #1e2030;
@@ -109,10 +125,14 @@
   --scrollbar: #5b6078;
   --mark-contrast: #24273a;
   --hover-overlay: rgba(255, 255, 255, 0.04);
-  --mermaid-bg: #ffffff;
+  --mermaid-bg: var(--bg-secondary);
 }
 [data-theme="catppuccin-mocha"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #f9e2af;
+  --accent-overlay: rgba(203, 166, 247, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #1e1e2e;
   --bg-secondary: #181825;
@@ -134,12 +154,16 @@
   --scrollbar: #585b70;
   --mark-contrast: #1e1e2e;
   --hover-overlay: rgba(255, 255, 255, 0.04);
-  --mermaid-bg: #ffffff;
+  --mermaid-bg: var(--bg-secondary);
 }
 
 /* ── Tokyo Night — tokyonight.nvim (github.com/folke/tokyonight.nvim) ── */
 [data-theme="tokyo-night"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #e0af68;
+  --accent-overlay: rgba(122, 162, 247, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #1a1b26;
   --bg-secondary: #16161e;
@@ -161,10 +185,14 @@
   --scrollbar: #414868;
   --mark-contrast: #1a1b26;
   --hover-overlay: rgba(255, 255, 255, 0.04);
-  --mermaid-bg: #ffffff;
+  --mermaid-bg: var(--bg-secondary);
 }
 [data-theme="tokyo-night-storm"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #e0af68;
+  --accent-overlay: rgba(125, 207, 255, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #24283b;
   --bg-secondary: #1f2335;
@@ -190,6 +218,10 @@
 }
 [data-theme="tokyo-night-day"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
+  --warning: #8c6c3e;
+  --accent-overlay: rgba(46, 125, 233, 0.08);
+  --overlay-strong: rgba(0, 0, 0, 0.08);
+  --overlay-stronger: rgba(0, 0, 0, 0.16);
   color-scheme: light;
   --bg: #e1e2e7;
   --bg-secondary: #d5d6db;
@@ -211,12 +243,16 @@
   --scrollbar: #a1a6c5;
   --mark-contrast: #e1e2e7;
   --hover-overlay: rgba(255, 255, 255, 0.04);
-  --mermaid-bg: #ffffff;
+  --mermaid-bg: var(--bg-secondary);
 }
 
 /* ── Dracula (github.com/dracula/dracula-theme) ── */
 [data-theme="dracula"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #f1fa8c;
+  --accent-overlay: rgba(189, 147, 249, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #282a36;
   --bg-secondary: #21222c;
@@ -238,12 +274,16 @@
   --scrollbar: #44475a;
   --mark-contrast: #282a36;
   --hover-overlay: rgba(255, 255, 255, 0.04);
-  --mermaid-bg: #ffffff;
+  --mermaid-bg: var(--bg-secondary);
 }
 
 /* ── Nord (nordtheme.com) ── */
 [data-theme="nord"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #ebcb8b;
+  --accent-overlay: rgba(136, 192, 208, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #2e3440;
   --bg-secondary: #292e39;
@@ -265,12 +305,16 @@
   --scrollbar: #4c566a;
   --mark-contrast: #2e3440;
   --hover-overlay: rgba(255, 255, 255, 0.04);
-  --mermaid-bg: #ffffff;
+  --mermaid-bg: var(--bg-secondary);
 }
 
 /* ── Gruvbox (github.com/morhetz/gruvbox-contrib) ── */
 [data-theme="gruvbox-dark"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --warning: #fabd2f;
+  --accent-overlay: rgba(254, 128, 25, 0.08);
+  --overlay-strong: rgba(255, 255, 255, 0.1);
+  --overlay-stronger: rgba(255, 255, 255, 0.2);
   color-scheme: dark;
   --bg: #282828;
   --bg-secondary: #1d2021;
@@ -296,6 +340,10 @@
 }
 [data-theme="gruvbox-light"] {
   --shadow-lift: 0 4px 14px rgba(0, 0, 0, 0.18);
+  --warning: #d79921;
+  --accent-overlay: rgba(214, 93, 14, 0.08);
+  --overlay-strong: rgba(0, 0, 0, 0.08);
+  --overlay-stronger: rgba(0, 0, 0, 0.16);
   color-scheme: light;
   --bg: #fbf1c7;
   --bg-secondary: #f2e5bc;
@@ -344,6 +392,12 @@
     --diff-bg: #f0f0f2;
     --scrollbar: #b0b0b5;
     --mark-contrast: #f5f5f7;
+    --hover-overlay: rgba(0, 0, 0, 0.06);
+    --mermaid-bg: var(--bg-secondary);
+    --warning: var(--yellow);
+    --accent-overlay: rgba(0, 102, 204, 0.08);
+    --overlay-strong: rgba(0, 0, 0, 0.08);
+    --overlay-stronger: rgba(0, 0, 0, 0.16);
   }
 }
 body {
@@ -449,7 +503,7 @@ body {
 .project-item.active {
   border-left-color: var(--accent);
   color: var(--text);
-  background: rgba(224, 122, 47, 0.08);
+  background: var(--accent-overlay);
 }
 .project-item .proj-name {
   color: var(--text);
@@ -630,7 +684,7 @@ body {
   transform: rotate(90deg);
 }
 .tool-call summary:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--hover-overlay);
 }
 .tool-call .tool-body {
   padding: 8px 12px;
@@ -742,7 +796,7 @@ body {
   position: absolute;
   top: 6px;
   right: 6px;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--overlay-strong);
   border: none;
   color: var(--text-dim);
   padding: 3px 8px;
@@ -751,7 +805,7 @@ body {
   font-size: 11px;
 }
 .copy-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: var(--overlay-stronger);
   color: var(--text);
 }
 .lang-badge {
@@ -970,12 +1024,12 @@ body {
 }
 .tab:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--hover-overlay);
 }
 .tab.active {
   color: var(--accent);
   border-bottom-color: var(--accent);
-  background: rgba(224, 122, 47, 0.06);
+  background: var(--accent-overlay);
 }
 .tab .tab-close {
   font-size: 10px;
@@ -1021,7 +1075,7 @@ body {
 
 /* Thinking block */
 .thinking-block {
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--hover-overlay);
   border: 1px dashed var(--border);
   border-radius: 6px;
   margin: 6px 0;
@@ -1795,7 +1849,7 @@ input#graph-scrub-slider {
 
 /* ═══════════ SmartUI (chat içi zengin UI) ═══════════ */
 .sui-root { display: flex; flex-direction: column; gap: 10px; margin: 8px 0; }
-.sui-heading { font-weight: 700; color: var(--fg, inherit); }
+.sui-heading { font-weight: 700; color: var(--text, inherit); }
 .sui-h2 { font-size: 1.15em; }
 .sui-h3 { font-size: 1.05em; opacity: 0.95; }
 .sui-text { margin: 0; line-height: 1.5; }
@@ -1983,10 +2037,18 @@ input#graph-scrub-slider {
   50% { opacity: 0.55; }
 }
 
-/* ── Reduced motion: static caret, no pulse, no pill transition ── */
+/* ── Reduced motion (unified; supersedes the PR #74 caret/pulse/pill-only
+   block — those selectors are covered by the universal rule below).
+   WCAG 2.3.3 / CSS technique C39: collapse every transition (20 sites) and
+   keyframe animation (caret, pulse, fadeIn, slideInRight, shimmer) to static,
+   and make smooth scrolling instant (CSS scroll-behavior; JS smooth scrolls
+   in app.js check the same media query). ── */
 @media (prefers-reduced-motion: reduce) {
-  .msg-content .msg-body .stream-tail.is-streaming:not(:has(> pre:last-child)) > :last-child::after,
-  .msg-content .msg-body .stream-tail.is-streaming:has(> pre:last-child)::after { animation: none; }
-  .thinking-block.is-thinking > summary { animation: none; }
-  .jump-latest { transition: none; }
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }
