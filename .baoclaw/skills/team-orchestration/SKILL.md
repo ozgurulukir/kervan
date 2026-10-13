@@ -94,7 +94,7 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 - `id` (string, required): Unique identifier within the team (e.g. `"sec_auditor"`).
 - `role` (string, optional): Descriptive human-readable role (e.g. `"Security Auditor"`).
 - `prompt` (string, required): Specific instructions and goals for this agent.
-- `output_file` (string, optional): Target file path for deliverable (e.g. `"docs/history/AUDIT_REPORT.html"`). Persisted atomically and registered in the asset catalog with W3C PROV lineage.
+- `output_file` (string, optional): Target file path for deliverable (e.g. `"docs/history/AUDIT_REPORT.html"`). Persisted atomically and registered in the asset catalog with W3C PROV lineage; a path the agent already authored itself is never overwritten (the harvest skips it with an `ArtifactConflict` warning).
 - `dependencies` (array of strings, optional): Upstream agent `id`s that must complete before this agent runs.
 - `allowed_tools` (array of strings, optional): Tool whitelist for least-privilege scoping (e.g. `["FileReadTool", "GrepTool"]`).
 - `max_turns` (integer, optional): Per-agent turn limit (overrides top-level default).

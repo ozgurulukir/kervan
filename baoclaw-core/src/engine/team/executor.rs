@@ -1002,6 +1002,7 @@ impl TeamExecutor {
                                         effective_artifact_cwd,
                                         agent,
                                         &text,
+                                        &result.files_written,
                                         &self.event_tx,
                                         &team_id,
                                         &self.kit.catalog,
@@ -1368,6 +1369,7 @@ impl TeamExecutor {
                             &cwd,
                             agent,
                             &text,
+                            &agent_result.files_written,
                             &self.event_tx,
                             &team_id,
                             &self.kit.catalog,
@@ -1873,6 +1875,7 @@ impl TeamExecutor {
                                                 effective_artifact_cwd,
                                                 agent,
                                                 &text,
+                                                &result.files_written,
                                                 &self.event_tx,
                                                 &team_id,
                                                 &self.kit.catalog,
@@ -2445,6 +2448,7 @@ impl TeamExecutor {
         cwd: &Path,
         agent: &mut SubAgent,
         text: &str,
+        agent_written_files: &[String],
         event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
         team_id: &str,
         catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
@@ -2546,6 +2550,50 @@ impl TeamExecutor {
         let content = Self::extract_artifact_content(text, &normalized_versioned);
         if content.is_empty() {
             return;
+        }
+
+        // No-clobber guard (issue #82): when the agent authored the declared
+        // output or its versioned target itself during its session
+        // (FileWrite/FileEdit), the harvest must never overwrite that
+        // deliverable with the final message. Equal content is the
+        // idempotent re-run case and proceeds.
+        let authored_target = [normalized_pointer.as_path(), normalized_versioned.as_path()]
+            .into_iter()
+            .find(|target| {
+                agent_written_files.iter().any(|written| {
+                    let written_path = Path::new(written);
+                    let absolute = if written_path.is_absolute() {
+                        written_path.to_path_buf()
+                    } else {
+                        cwd.join(written_path)
+                    };
+                    crate::tools::builtins::path_utils::normalize_path(&absolute).as_path()
+                        == *target
+                })
+            });
+        if let Some(target) = authored_target {
+            if let Ok(existing) = tokio::fs::read_to_string(target).await {
+                if existing != content {
+                    eprintln!(
+                        "[team] No-clobber: deliverable already authored by agent '{}' at {}; \
+                         final message not persisted there",
+                        agent.id,
+                        target.display()
+                    );
+                    if let Some(ref tx) = event_tx {
+                        let _ = tx.send(TeamEvent::ArtifactConflict {
+                            team_id: team_id.to_string(),
+                            agent_id: agent.id.clone(),
+                            stream_id: target.display().to_string(),
+                            expected_version: None,
+                            actual_version: None,
+                            path: target.display().to_string(),
+                            policy: "no_clobber_agent_authored".to_string(),
+                        });
+                    }
+                    return;
+                }
+            }
         }
 
         let base_version: Option<i64> = agent
@@ -2975,10 +3023,11 @@ impl TeamExecutor {
         // Stashed on EngineEvent::Error; the terminal Result that follows
         // it carries the authoritative spend, so the pump keeps draining.
         let mut pending_error: Option<crate::engine::query_engine::EngineError> = None;
-        let _tools_used: Vec<String> = Vec::new();
-        let _files_read: Vec<String> = Vec::new();
-        let _files_written: Vec<String> = Vec::new();
-        let _commands_executed: Vec<String> = Vec::new();
+        // Files this agent authored during the run (FileWrite/FileEdit tool
+        // calls). The artifact harvest consults this list so an
+        // agent-written deliverable is never clobbered by the final message
+        // (issue #82).
+        let mut files_written: Vec<String> = Vec::new();
 
         // Policy wall-clock timeout wraps the whole event pump so agents
         // inherit `agent_timeout_secs` from the team policy.
@@ -3015,6 +3064,19 @@ impl TeamExecutor {
                                 turn_count = turn_count.max(turn_id);
                                 turn_input_tokens += input_tokens;
                                 turn_output_tokens += output_tokens;
+                            }
+                            Some(EngineEvent::ToolUse {
+                                tool_name, input, ..
+                            }) => {
+                                if matches!(tool_name.as_str(), "FileWrite" | "FileEdit") {
+                                    if let Some(path) =
+                                        input.get("file_path").and_then(|v| v.as_str())
+                                    {
+                                        if !files_written.iter().any(|p| p == path) {
+                                            files_written.push(path.to_string());
+                                        }
+                                    }
+                                }
                             }
                             // Budget telemetry (50/75/90% crossings) and
                             // other non-fatal warnings surface in the team
@@ -3121,11 +3183,12 @@ impl TeamExecutor {
         let usage = AgentUsage::new(total_input_tokens, total_output_tokens);
         let duration_ms = start_time.elapsed().as_millis() as u64;
 
-        let result = AgentResult::success(agent_id.clone(), final_text)
+        let mut result = AgentResult::success(agent_id.clone(), final_text)
             .with_usage(usage)
             .with_cost(total_cost)
             .with_duration(duration_ms)
             .with_turns(turn_count);
+        result.files_written = files_written;
 
         Ok(result)
     }
@@ -4085,6 +4148,7 @@ mod tests {
             cwd,
             &mut agent,
             text,
+            &[],
             &Some(tx),
             "team-test",
             &None,
@@ -4135,6 +4199,7 @@ mod tests {
             cwd,
             &mut agent,
             text,
+            &[],
             &Some(tx),
             "team-catalog-test",
             &Some(Arc::clone(&catalog)),
@@ -4158,6 +4223,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_maybe_persist_never_clobbers_agent_authored_deliverable() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cwd = temp_dir.path();
+
+        let rel = "docs/history/agent_report.md";
+        let target = cwd.join(rel);
+        tokio::fs::create_dir_all(target.parent().unwrap())
+            .await
+            .unwrap();
+        let authored = "# Real deliverable\n\n18 KB of agent-authored findings.";
+        tokio::fs::write(&target, authored).await.unwrap();
+
+        let mut agent = SubAgent::new("synthesis-agent", "Write the audit").with_output_file(rel);
+
+        let final_message =
+            "Compacted summary:\n```markdown\nReport written to docs/history/agent_report.md\n```";
+        let (tx, mut rx) = tokio::sync::broadcast::channel(10);
+
+        TeamExecutor::maybe_persist_agent_artifact(
+            cwd,
+            &mut agent,
+            final_message,
+            &[rel.to_string()],
+            &Some(tx),
+            "team-test",
+            &None,
+            crate::engine::catalog::ConflictPolicy::KeepBoth,
+            &None,
+        )
+        .await;
+
+        let preserved = tokio::fs::read_to_string(&target).await.unwrap();
+        assert_eq!(
+            preserved, authored,
+            "agent-authored deliverable must never be clobbered by the harvest"
+        );
+        assert!(
+            !agent.metadata.contains_key("saved_artifact"),
+            "skipped harvest must not record artifact metadata"
+        );
+        let event = rx
+            .try_recv()
+            .expect("ArtifactConflict warning event expected");
+        match event {
+            TeamEvent::ArtifactConflict { policy, path, .. } => {
+                assert_eq!(policy, "no_clobber_agent_authored");
+                assert!(path.ends_with("agent_report.md"));
+            }
+            _ => panic!("Expected ArtifactConflict event, got {:?}", event),
+        }
+    }
+
+    #[tokio::test]
     async fn test_maybe_persist_agent_artifact_rejects_path_traversal() {
         let temp_dir = tempfile::tempdir().unwrap();
         let cwd = temp_dir.path();
@@ -4172,6 +4290,7 @@ mod tests {
             cwd,
             &mut agent,
             text,
+            &[],
             &Some(tx),
             "team-test",
             &None,
