@@ -17,6 +17,7 @@ pub mod mailbox;
 pub mod noise;
 pub mod pairing;
 pub mod peers;
+pub mod router;
 pub mod search;
 pub mod sync;
 pub mod transport;
@@ -51,6 +52,7 @@ pub use pairing::{
     detect_system_capabilities, DiscoveredPeer, FirstEncounterConsentRequest, PairingState,
 };
 pub use peers::{MeshPeer, PeerKeyStatus, PeerRegistry, TrustTier};
+pub use router::{MeshStreamRouter, MeshToolDispatcher, DEFAULT_META_TOOL_TIMEOUT_SECS};
 pub use search::{
     merge_with_rrf, FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,

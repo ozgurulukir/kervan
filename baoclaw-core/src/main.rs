@@ -91,6 +91,9 @@ struct SharedState {
     pub(crate) mesh_discovery: Option<Arc<baoclaw_core::mesh::MeshDiscoveryManager>>,
     /// Distributed Fleet Mesh Event Bus Bridge (Plan 23C).
     pub(crate) mesh_bridge: Option<Arc<baoclaw_core::mesh::MeshEventBridge>>,
+    /// Multi-stream mesh router: inbound 0x05 worker dispatch + 0x07 aborts,
+    /// and the production outbound RemoteToolDispatcher for cross-host teams.
+    pub(crate) mesh_router: Option<Arc<baoclaw_core::mesh::MeshStreamRouter>>,
 }
 
 impl SharedState {
@@ -1465,7 +1468,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     write_meta(&socket_path, &opts.cwd_str, &session_id);
 
     // Distributed Fleet Mesh Transport Server, LAN Discovery & Event Bridge (Plans 23A, 23B, 23C)
-    let (mesh_server, mesh_discovery, mesh_bridge) = if baoclaw_config.mesh.enabled {
+    // The stream router multiplexes established peer connections: Stream 0x03
+    // catalog events, Stream 0x05 inbound remote sub-agent dispatch (MeshWorker
+    // sandbox), and Stream 0x07 distributed aborts. It doubles as the
+    // production RemoteToolDispatcher for outbound cross-host team tasks.
+    let (mesh_server, mesh_discovery, mesh_bridge, mesh_router) = if baoclaw_config.mesh.enabled {
         let home = startup::home_directory();
         let id_path = home.join(".baoclaw").join("mesh_identity.json");
         let peers_path = home.join(".baoclaw").join("mesh_peers.json");
@@ -1477,6 +1484,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(registry) => {
                     let reg_arc = Arc::new(tokio::sync::RwLock::new(registry.clone()));
                     let scrubber = baoclaw_core::mesh::WireScrubber::new(&[]);
+
+                    // Inbound execution sandbox: remote sub-agent tasks run in
+                    // an ephemeral dir under remote_worktree_base, never in
+                    // caller paths. Unset base = refuse inbound dispatch.
+                    let sandbox_base = baoclaw_config
+                        .mesh
+                        .remote_worktree_base
+                        .as_ref()
+                        .map(std::path::PathBuf::from);
+                    let mesh_worker = Arc::new(baoclaw_core::mesh::MeshWorker::new(
+                        identity.clone(),
+                        sandbox_base.clone(),
+                    ));
+                    mesh_worker
+                        .register_tool(Arc::new(
+                            baoclaw_core::tools::builtins::SubagentTaskTool::new(
+                                Arc::clone(&api_client),
+                                headless_kit.clone(),
+                                tool_registry.snapshot_without(
+                                    baoclaw_core::engine::team::executor::SUBAGENT_EXCLUDED_TOOLS,
+                                ),
+                                Some(Arc::clone(&project_registry)),
+                            ),
+                        ))
+                        .await;
+
+                    let bridge = baoclaw_core::mesh::MeshEventBridge::start(
+                        identity.clone(),
+                        fleet_event_bus.clone(),
+                        reg_arc.clone(),
+                    );
+                    let router = baoclaw_core::mesh::MeshStreamRouter::new(
+                        identity.clone(),
+                        reg_arc.clone(),
+                        Some(Arc::clone(&mesh_worker)),
+                        sandbox_base,
+                    );
+                    router.set_bridge(bridge.clone()).await;
+
                     let server_opt = match baoclaw_core::mesh::MeshTransportServer::start(
                         identity.clone(),
                         registry,
@@ -1490,24 +1536,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 "[mesh] Fleet Mesh TCP listener active on {}",
                                 srv.local_addr
                             );
+                            srv.set_event_bridge(bridge.clone()).await;
+                            srv.set_stream_router(router.clone()).await;
                             Some(Arc::new(srv))
                         }
                         Err(e) => {
                             eprintln!("[mesh] Failed to bind mesh listener: {}", e);
                             None
                         }
-                    };
-
-                    let bridge_opt = if let Some(ref srv) = server_opt {
-                        let bridge = baoclaw_core::mesh::MeshEventBridge::start(
-                            identity.clone(),
-                            fleet_event_bus.clone(),
-                            reg_arc.clone(),
-                        );
-                        srv.set_event_bridge(bridge.clone()).await;
-                        Some(bridge)
-                    } else {
-                        None
                     };
 
                     let discovery_opt = match baoclaw_core::mesh::MeshDiscoveryManager::start(
@@ -1525,20 +1561,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     };
 
-                    (server_opt, discovery_opt, bridge_opt)
+                    (server_opt, discovery_opt, Some(bridge), Some(router))
                 }
                 Err(e) => {
                     eprintln!("[mesh] Failed to initialize peer registry: {}", e);
-                    (None, None, None)
+                    (None, None, None, None)
                 }
             },
             Err(e) => {
                 eprintln!("[mesh] Failed to load node identity: {}", e);
-                (None, None, None)
+                (None, None, None, None)
             }
         }
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
 
     if let Some(ref srv) = mesh_server {
@@ -1547,6 +1583,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(ref disc) = mesh_discovery {
         headless_kit.mesh_discovery = Some(Arc::clone(disc));
+    }
+    if let Some(ref router) = mesh_router {
+        headless_kit.remote_dispatcher = Some(Arc::new(
+            baoclaw_core::mesh::MeshToolDispatcher::new(Arc::clone(router)),
+        ));
     }
 
     // Assemble the daemon SharedState
@@ -1577,6 +1618,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mesh_server,
         mesh_discovery,
         mesh_bridge,
+        mesh_router,
     )
     .await;
 

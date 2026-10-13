@@ -2,19 +2,21 @@
 //
 // Invariants:
 // 1. Dispatches sub-agent tasks across Fleet Mesh using Stream 0x05 (META_TOOL_STREAM_ID)
-//    through an injected `RemoteToolDispatcher`. The daemon-side transport sender/receiver
-//    wiring for this stream is not built yet: without an injected dispatcher, dispatch
-//    fails loudly instead of silently falling back to local execution.
+//    through an injected `RemoteToolDispatcher`. The production dispatcher is the
+//    mesh stream router (`MeshToolDispatcher`): the receiving node's router multiplexes
+//    Stream 0x05 into its MeshWorker sandbox, where the registered `subagent_task`
+//    tool runs the sub-agent in an ephemeral sandbox worktree.
 // 2. Cryptographic Anti-Deception: verifies the Ed25519 `ToolAttestationEnvelope` against
 //    the peer's pinned key AND binds `response.call_id` to `request.call_id` before any
 //    inbound data is trusted.
 // 3. Extraction-Guarded: scrubs outbound arguments (prompt, role, team_task) and inbound
 //    results with `ExtractionGuard`.
-// 4. Abort is caller-local: dropping the in-flight dispatch future cancels the pending
-//    request, but no cancellation frame is propagated to the executing peer yet.
+// 4. Abort propagation: a caller-local abort drops the in-flight dispatch future AND
+//    forwards a cancellation frame to the executing peer over Stream 0x07, so the
+//    remote agent stops burning tokens instead of running to completion unseen.
 
 use super::executor::TeamError;
-use super::policy::{AgentResult, AgentUsage};
+use super::policy::{AgentPolicy, AgentResult, AgentUsage};
 use super::remote::RemoteNodeCapability;
 use super::types::SubAgent;
 use crate::mesh::attestation::DEFAULT_MAX_CLOCK_SKEW_SECS;
@@ -96,6 +98,9 @@ pub struct RemoteSubagentDispatch<'a> {
     pub team_id: &'a str,
     pub model: &'a str,
     pub cwd: &'a str,
+    pub project_slug: &'a str,
+    pub isolate_worktrees: bool,
+    pub policy: Option<&'a AgentPolicy>,
     pub abort_rx: watch::Receiver<bool>,
 }
 
@@ -116,6 +121,9 @@ pub async fn execute_remote_subagent(
         team_id,
         model,
         cwd,
+        project_slug,
+        isolate_worktrees,
+        policy,
         mut abort_rx,
     } = params;
 
@@ -140,7 +148,14 @@ pub async fn execute_remote_subagent(
             "session_id": session_id,
             "team_id": team_id,
             "model": model,
+            // Informational only: the executing node never runs in this path.
             "cwd": cwd,
+            "project_slug": project_slug,
+            "isolate_worktrees": isolate_worktrees,
+            "max_turns": policy.map(|p| p.max_turns),
+            "max_cost_usd": policy.and_then(|p| p.max_cost_usd),
+            "max_tokens": policy.and_then(|p| p.max_tokens),
+            "timeout_secs": policy.map(|p| p.timeout_secs),
             "node_affinity": agent.node_affinity,
             "required_capabilities": agent.required_capabilities,
         }),
@@ -156,8 +171,9 @@ pub async fn execute_remote_subagent(
             .as_secs(),
     };
 
-    // Dispatch over mesh with abort observation. Selecting the abort branch drops the
-    // in-flight dispatch future; the executing peer is not notified (see header, 4).
+    // Dispatch over mesh with abort observation. The abort branch drops the
+    // in-flight dispatch future and propagates the cancellation to the
+    // executing peer over Stream 0x07 (best effort, bounded wait).
     let response = tokio::select! {
         res = dispatcher.dispatch(&peer.node_urn, request) => {
             res.map_err(|e| TeamError::with_agent(
@@ -168,10 +184,16 @@ pub async fn execute_remote_subagent(
         }
         _ = abort_rx.changed() => {
             if *abort_rx.borrow() {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    dispatcher.cancel(&peer.node_urn, &call_id),
+                )
+                .await
+                .ok();
                 return Err(TeamError::with_agent(
                     "aborted",
                     &agent.id,
-                    format!("Sub-agent '{}' execution aborted while running on remote peer '{}'", agent.id, peer.alias)
+                    format!("Sub-agent '{}' execution aborted while running on remote peer '{}'; cancellation forwarded", agent.id, peer.alias)
                 ));
             }
             return Err(TeamError::with_agent("aborted", &agent.id, "Aborted"));
@@ -269,6 +291,9 @@ pub(crate) struct RemoteSubagentTask {
     pub team_id: String,
     pub model: String,
     pub cwd: String,
+    pub project_slug: String,
+    pub isolate_worktrees: bool,
+    pub policy: Option<AgentPolicy>,
 }
 
 /// Resolves the dispatcher and pinned verifying key, then dispatches one sub-agent remotely.
@@ -288,6 +313,9 @@ pub(crate) async fn execute_remote_subagent_task(
         team_id,
         model,
         cwd,
+        project_slug,
+        isolate_worktrees,
+        policy,
     } = task;
 
     let dispatcher = dispatcher_opt.ok_or_else(|| {
@@ -295,8 +323,8 @@ pub(crate) async fn execute_remote_subagent_task(
             "remote_dispatcher_missing",
             &agent.id,
             format!(
-                "Sub-agent '{}' targets remote node '{}' ({}), but this node has no RemoteToolDispatcher: \
-                 the fleet-mesh team dispatch transport (stream 0x05 sender/receiver) is not wired yet. \
+                "Sub-agent '{}' targets remote node '{}' ({}), but this node has no RemoteToolDispatcher \
+                 (Fleet Mesh transport is disabled or the stream router was not configured). \
                  Set 'fallback_local: true' on this agent to run it locally, or remove its \
                  node_affinity/required_capabilities.",
                 agent.id, peer.alias, peer.node_urn
@@ -318,6 +346,9 @@ pub(crate) async fn execute_remote_subagent_task(
         team_id: &team_id,
         model: &model,
         cwd: &cwd,
+        project_slug: &project_slug,
+        isolate_worktrees,
+        policy: policy.as_ref(),
         abort_rx,
     })
     .await

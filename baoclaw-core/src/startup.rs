@@ -881,6 +881,7 @@ pub(super) async fn assemble_shared_state(
     mesh_server: Option<Arc<baoclaw_core::mesh::MeshTransportServer>>,
     mesh_discovery: Option<Arc<baoclaw_core::mesh::MeshDiscoveryManager>>,
     mesh_bridge: Option<Arc<baoclaw_core::mesh::MeshEventBridge>>,
+    mesh_router: Option<Arc<baoclaw_core::mesh::MeshStreamRouter>>,
 ) -> (SharedState, Arc<AtomicBool>) {
     let state_manager = Arc::new(StateManager::new(CoreState {
         session_id: session_id.clone(),
@@ -1011,6 +1012,7 @@ pub(super) async fn assemble_shared_state(
         mesh_server,
         mesh_discovery,
         mesh_bridge,
+        mesh_router,
     };
 
     (shared, should_exit)

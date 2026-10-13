@@ -837,6 +837,16 @@ pub struct MeshConfig {
     /// IPv4 multicast address and port for beacon fallback (default: "239.255.42.99:53535").
     #[serde(default = "default_multicast_addr", alias = "multicastAddr")]
     pub multicast_addr: String,
+    /// Sandbox root for executing inbound remote sub-agent tasks (Stream 0x05).
+    /// Remote agents never run in caller paths: each request gets an ephemeral
+    /// directory (or git worktree for worktree-isolated teams) under this root.
+    /// When unset, the node refuses inbound remote sub-agent execution.
+    #[serde(
+        default,
+        alias = "remoteWorktreeBase",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub remote_worktree_base: Option<String>,
 }
 
 fn default_discovery_mode() -> String {
@@ -862,6 +872,7 @@ impl Default for MeshConfig {
             capabilities: Vec::new(),
             multicast_enabled: default_true(),
             multicast_addr: default_multicast_addr(),
+            remote_worktree_base: None,
         }
     }
 }

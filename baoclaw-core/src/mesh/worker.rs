@@ -11,7 +11,7 @@ use super::extraction::ExtractionGuard;
 use super::identity::NodeIdentity;
 use crate::engine::query_engine::NoopProgressSender;
 use crate::tools::builtins::remote_proxy::{MetaToolRpcRequest, MetaToolRpcResponse};
-use crate::tools::trait_def::{Tool, ToolContext, ToolError};
+use crate::tools::trait_def::{Tool, ToolContext, ToolError, ToolResult};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,6 +43,37 @@ impl MeshWorker {
             .write()
             .await
             .insert(tool.name().to_string(), tool);
+    }
+
+    /// Sandbox root handed to inbound executions as their cwd (None = the
+    /// node does not confine remote work, so the router refuses such requests).
+    pub fn sandbox_base(&self) -> Option<&std::path::Path> {
+        self.worktree_base.as_deref()
+    }
+
+    /// Builds a signed error envelope so failures before/during worker
+    /// execution reach the caller through the same attestation contract.
+    pub fn attested_error_response(
+        &self,
+        call_id: &str,
+        message: &str,
+    ) -> Result<MetaToolRpcResponse, ToolError> {
+        let result = ToolResult {
+            data: serde_json::json!({ "error": message, "output": message }),
+            is_error: true,
+        };
+        let payload = serde_json::to_vec(&result).map_err(|e| {
+            ToolError::ExecutionFailed(format!("Failed to serialize error result: {e}"))
+        })?;
+        let attestation = ToolAttestationEnvelope::sign(call_id, &self.identity, &payload)
+            .map_err(|e| {
+                ToolError::ExecutionFailed(format!("Failed to sign error envelope: {e}"))
+            })?;
+        Ok(MetaToolRpcResponse {
+            call_id: call_id.to_string(),
+            result,
+            attestation,
+        })
     }
 
     /// Executes an incoming MetaToolRpcRequest within the local sandbox and returns an attested response.

@@ -47,6 +47,11 @@ pub trait RemoteToolDispatcher: Send + Sync {
         target_node_urn: &str,
         request: MetaToolRpcRequest,
     ) -> Result<MetaToolRpcResponse, ToolError>;
+
+    /// Propagates a caller-side cancellation to the executing peer. Dispatchers
+    /// without a back-channel are a no-op; the mesh stream router forwards the
+    /// signal over Stream 0x07 so the remote run stops burning tokens.
+    async fn cancel(&self, _target_node_urn: &str, _call_id: &str) {}
 }
 
 /// First-class federated meta-tool wrapping a remote node's capability.

@@ -840,6 +840,8 @@ impl TeamExecutor {
         let wave_start_time = std::time::Instant::now();
 
         let node_pool = self.build_node_capability_pool().await;
+        let project_slug =
+            crate::engine::catalog::NamingTemplateEngine::detect_project_slug(&cwd).await;
 
         // Pre-flight: resolve locality for every parallel agent before creating worktrees
         // or spawning, so one unresolved affinity cannot strand half-spawned work.
@@ -850,28 +852,10 @@ impl TeamExecutor {
         for (agent_id, _, _, _) in &agent_info {
             if let Some(agent) = team.get_agent(agent_id) {
                 match self.evaluate_agent_locality(agent, &node_pool) {
+                    // Worktree-isolated teams may dispatch remotely: the executing
+                    // node materializes the ephemeral worktree (remote worktree
+                    // contract, Stream 0x05 subagent_task).
                     Ok(target) => {
-                        // Loud rejection: remote execution does not allocate local
-                        // worktrees, and the remote-side worktree contract is not
-                        // defined yet, so isolated teams cannot dispatch remotely.
-                        if is_isolated {
-                            if let Some(peer) = target.as_ref() {
-                                let err_msg = format!(
-                                    "Sub-agent '{}' is pinned to remote node '{}' ({}), but the team has git worktree isolation enabled. Remote execution does not allocate local worktrees yet, so isolated teams cannot dispatch remotely. Disable 'isolate_worktrees' for this team or remove the agent's node_affinity/required_capabilities.",
-                                    agent_id, peer.alias, peer.node_urn
-                                );
-                                if let Some(a) = team.get_agent_mut(agent_id) {
-                                    a.fail(err_msg.clone());
-                                }
-                                team.fail(&err_msg);
-                                return TeamResult {
-                                    team,
-                                    success: false,
-                                    error: Some(err_msg),
-                                    duration_ms: wave_start_time.elapsed().as_millis() as u64,
-                                };
-                            }
-                        }
                         remote_targets.insert(agent_id.clone(), target);
                     }
                     Err(e) => {
@@ -947,6 +931,7 @@ impl TeamExecutor {
             let event_tx_clone = self.event_tx.clone();
             let (remote_dispatcher, mesh_peers) = self.remote_dispatch_handles();
             let agent_ref = team.get_agent(&agent_id).expect("agent exists").clone();
+            let agent_project_slug = project_slug.clone();
 
             join_set.spawn(async move {
                 let result = if let Some(peer) = remote_target {
@@ -963,6 +948,9 @@ impl TeamExecutor {
                             team_id: team_id_clone,
                             model,
                             cwd: cwd_clone.to_string_lossy().to_string(),
+                            project_slug: agent_project_slug,
+                            isolate_worktrees: is_isolated,
+                            policy: Some(agent_policy.clone()),
                         },
                         abort_rx_clone,
                     )
@@ -1263,6 +1251,9 @@ impl TeamExecutor {
         let mut previous_result: Option<String> = None;
         let mut any_failed = false;
         let node_pool = self.build_node_capability_pool().await;
+        let is_isolated = team.is_worktree_isolated();
+        let project_slug =
+            crate::engine::catalog::NamingTemplateEngine::detect_project_slug(&cwd).await;
 
         for (wave_idx, agent) in team.agents.iter_mut().enumerate() {
             // Check for abort
@@ -1341,6 +1332,9 @@ impl TeamExecutor {
                         team_id: team.id.clone(),
                         model: self.default_model.clone(),
                         cwd: cwd.to_string_lossy().to_string(),
+                        project_slug: project_slug.clone(),
+                        isolate_worktrees: is_isolated,
+                        policy: Some(agent_policy.clone()),
                     },
                     abort_rx.clone(),
                 )
@@ -1519,6 +1513,8 @@ impl TeamExecutor {
         // Get team policy
         let team_policy = self.get_team_policy(&team);
         let node_pool = self.build_node_capability_pool().await;
+        let project_slug =
+            crate::engine::catalog::NamingTemplateEngine::detect_project_slug(&cwd).await;
 
         let is_isolated = team.is_worktree_isolated();
         let target_branch = if is_isolated {
@@ -1684,30 +1680,10 @@ impl TeamExecutor {
                 let agent_ref = team.get_agent(&agent_id).cloned();
                 let remote_target = if let Some(ref a) = agent_ref {
                     match self.evaluate_agent_locality(a, &node_pool) {
-                        Ok(target) => {
-                            // Loud rejection: remote execution does not allocate local
-                            // worktrees, and the remote-side worktree contract is not
-                            // defined yet, so isolated teams cannot dispatch remotely.
-                            if is_isolated {
-                                if let Some(peer) = target.as_ref() {
-                                    let err_msg = format!(
-                                        "DAG node '{}' is pinned to remote node '{}' ({}), but the team has git worktree isolation enabled. Remote execution does not allocate local worktrees yet, so isolated teams cannot dispatch remotely. Disable 'isolate_worktrees' for this team or remove the node's node_affinity/required_capabilities.",
-                                        agent_id, peer.alias, peer.node_urn
-                                    );
-                                    let _ = scheduler.fail_node(&agent_id, Some(&err_msg));
-                                    let _ = scheduler.skip_dependents(
-                                        &agent_id,
-                                        "Remote execution is incompatible with worktree isolation",
-                                    );
-                                    if let Some(agent) = team.get_agent_mut(&agent_id) {
-                                        agent.fail(err_msg);
-                                    }
-                                    any_failed = true;
-                                    continue;
-                                }
-                            }
-                            target
-                        }
+                        // Worktree-isolated teams may dispatch remotely: the
+                        // executing node materializes the ephemeral worktree
+                        // (remote worktree contract, Stream 0x05 subagent_task).
+                        Ok(target) => target,
                         Err(e) => {
                             let err_msg = e.message.clone();
                             let _ = scheduler.fail_node(&agent_id, Some(&err_msg));
@@ -1804,6 +1780,7 @@ impl TeamExecutor {
                 let event_tx_clone = self.event_tx.clone();
                 let (remote_dispatcher, mesh_peers) = self.remote_dispatch_handles();
                 let sub_agent_for_remote = agent_ref;
+                let node_project_slug = project_slug.clone();
 
                 join_set.spawn(async move {
                     let result = if let Some(peer) = remote_target {
@@ -1821,6 +1798,9 @@ impl TeamExecutor {
                                     team_id: team_id_clone,
                                     model,
                                     cwd: cwd_clone.to_string_lossy().to_string(),
+                                    project_slug: node_project_slug,
+                                    isolate_worktrees: is_isolated,
+                                    policy: Some(agent_policy),
                                 },
                                 agent_abort_rx,
                             )
@@ -2868,9 +2848,11 @@ impl TeamExecutor {
     /// Execute a single sub-agent.
     ///
     /// Creates a QueryEngine and runs the prompt, returning the result.
-    /// Applies policy restrictions on tools, budget, and turns.
+    /// Applies policy restrictions on tools, budget, and turns. Also the
+    /// execution backend for inbound remote `subagent_task` dispatches
+    /// (registered into the MeshWorker at daemon startup).
     #[allow(clippy::too_many_arguments)]
-    async fn execute_single_agent(
+    pub(crate) async fn execute_single_agent(
         api_client: Arc<UnifiedClient>,
         tools: Vec<Arc<dyn Tool>>,
         cwd: PathBuf,
