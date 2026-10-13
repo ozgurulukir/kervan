@@ -414,10 +414,36 @@ impl Tool for TeamTool {
                             "output_file": {
                                 "type": "string",
                                 "description": "Optional relative destination path (e.g. 'docs/history/audit.md') where this sub-agent's deliverable will be saved, versioned, and cataloged."
+                            },
+                            "node_affinity": {
+                                "type": "string",
+                                "description": "Optional target node affinity for fleet execution (node alias or URN). If the node is unavailable, execution fails loudly unless fallback_local: true."
+                            },
+                            "required_capabilities": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Optional hardware/toolchain capability tags required on the executing host (e.g. ['cuda', 'cargo'])."
+                            },
+                            "fallback_local": {
+                                "type": "boolean",
+                                "description": "Optional: When true, allows falling back to local execution if node affinity or capabilities cannot be matched. Default is false (fail loudly)."
                             }
                         },
                         "required": ["id", "prompt"]
                     }
+                },
+                "node_affinity": {
+                    "type": "string",
+                    "description": "Optional default node affinity for all sub-agents in the team."
+                },
+                "required_capabilities": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional default required capabilities for all sub-agents in the team."
+                },
+                "fallback_local": {
+                    "type": "boolean",
+                    "description": "Optional default fallback_local flag for all sub-agents. When false (default), unmatched affinity fails loudly."
                 },
                 "count": {
                     "type": "integer",
@@ -513,6 +539,7 @@ impl Tool for TeamTool {
          Specify 'project' to dispatch the team directly into another registered project repository. \
          Pass 'isolate_worktrees: true' to allocate dedicated git worktree sandboxes per agent with automatic conflict checking. \
          In multi-host fleet meshes, sub-agents can declare 'node_affinity' or 'required_capabilities' for remote node routing. \
+         If an affinity target cannot be resolved or is unreachable, execution halts with a loud error unless 'fallback_local: true' is explicitly provided. \
          Sub-agents share a blackboard state (SharedState) for passing structured findings and \
          can declare 'output_file' for deliverable persistence. Pass 'if_stale: true' to skip execution \
          if target deliverables are already fresh. Supports 'required_deliverables: [\"urn:baoclaw:artifact:...\"]' \
@@ -765,6 +792,25 @@ impl Tool for TeamTool {
             });
         }
 
+        // Top-level fleet routing defaults
+        let top_affinity = input
+            .get("node_affinity")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let top_caps: Vec<String> = input
+            .get("required_capabilities")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let top_fallback = input
+            .get("fallback_local")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
         // Check if a template is requested
         if let Some(template_name) = input.get("template").and_then(|v| v.as_str()) {
             apply_template(&mut team, template_name, &task);
@@ -789,6 +835,34 @@ impl Tool for TeamTool {
 
                 let mut sub_agent = SubAgent::new(id, prompt).with_name(role.clone());
                 sub_agent.metadata.insert("role".to_string(), role);
+
+                let node_affinity = agent_val
+                    .get("node_affinity")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .or_else(|| top_affinity.clone());
+                if let Some(aff) = node_affinity {
+                    sub_agent = sub_agent.with_node_affinity(aff);
+                }
+
+                let agent_caps: Vec<String> = agent_val
+                    .get("required_capabilities")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_else(|| top_caps.clone());
+                if !agent_caps.is_empty() {
+                    sub_agent = sub_agent.with_required_capabilities(agent_caps);
+                }
+
+                let fallback_local = agent_val
+                    .get("fallback_local")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(top_fallback);
+                sub_agent = sub_agent.with_fallback_local(fallback_local);
 
                 if let Some(deps) = agent_val.get("dependencies").and_then(|v| v.as_array()) {
                     for dep in deps {
@@ -844,6 +918,13 @@ impl Tool for TeamTool {
                 single
                     .metadata
                     .insert("role".to_string(), "Worker".to_string());
+                if let Some(ref aff) = top_affinity {
+                    single = single.with_node_affinity(aff.clone());
+                }
+                if !top_caps.is_empty() {
+                    single = single.with_required_capabilities(top_caps.clone());
+                }
+                single = single.with_fallback_local(top_fallback);
                 team.add_agent(single);
             } else {
                 for i in 1..=count {
@@ -853,6 +934,13 @@ impl Tool for TeamTool {
                     agent
                         .metadata
                         .insert("role".to_string(), format!("Worker {}", i));
+                    if let Some(ref aff) = top_affinity {
+                        agent = agent.with_node_affinity(aff.clone());
+                    }
+                    if !top_caps.is_empty() {
+                        agent = agent.with_required_capabilities(top_caps.clone());
+                    }
+                    agent = agent.with_fallback_local(top_fallback);
                     team.add_agent(agent);
                 }
             }
@@ -1035,9 +1123,38 @@ impl Tool for TeamTool {
                 SubAgentStatus::Skipped => "⏭️",
                 _ => "⏳",
             };
+            let locality_badge = if let Some(loc) = agent.metadata.get("execution_locality") {
+                if loc == "remote" {
+                    let alias = agent
+                        .metadata
+                        .get("executing_node_alias")
+                        .map(|s| s.as_str())
+                        .unwrap_or("remote");
+                    let urn = agent
+                        .metadata
+                        .get("executing_node_urn")
+                        .map(|s| s.as_str())
+                        .unwrap_or("");
+                    let attestation = agent
+                        .metadata
+                        .get("attestation_status")
+                        .map(|s| s.as_str())
+                        .unwrap_or("verified");
+                    format!(
+                        " [Locality: Remote @ {} ({}) | Attestation: {}]",
+                        alias, urn, attestation
+                    )
+                } else {
+                    " [Locality: Local]".to_string()
+                }
+            } else if let Some(fb) = agent.metadata.get("affinity_fallback_local") {
+                format!(" [Locality: Local (Fallback: {})]", fb)
+            } else {
+                String::new()
+            };
             output.push_str(&format!(
-                "\n**{} [{}] ({})**\n",
-                agent_icon, agent.id, agent.name
+                "\n**{} [{}] ({})**{}\n",
+                agent_icon, agent.id, agent.name, locality_badge
             ));
             if agent
                 .metadata

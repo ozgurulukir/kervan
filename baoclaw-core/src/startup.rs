@@ -995,7 +995,16 @@ pub(super) async fn assemble_shared_state(
             .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new())),
         file_cache,
         tool_result_store,
-        headless_kit,
+        headless_kit: {
+            let mut kit = headless_kit;
+            if kit.mesh_server.is_none() {
+                kit.mesh_server = mesh_server.clone();
+            }
+            if kit.mesh_discovery.is_none() {
+                kit.mesh_discovery = mesh_discovery.clone();
+            }
+            kit
+        },
         team_executor,
         mcp_manager,
         fleet_event_bus,
