@@ -50,6 +50,7 @@ export interface MemoryEntry {
   category: string;
   created_at: string;
   source?: string;
+  importance?: number;
   pinned?: boolean;
   score?: number;
 }
