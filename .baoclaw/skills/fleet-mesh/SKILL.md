@@ -172,13 +172,14 @@ Fleet nodes answer each other's unified searches over Stream `0x08`; the mesh le
 3. **Fail-Loud Semantics**:
    - An explicit mesh request (`scope="mesh"` / `mesh_scope="mesh"`) errors when fleet mesh is disabled or no peers are connected — it never silently returns local-only results.
    - Fused requests (`mesh_scope="all"`) keep local results and report the mesh leg's status in the payload (`mesh_status`: `ok: N of M connected mesh peers responded` or `mesh_unavailable: ...`).
-4. **Interactive Mesh Commands**:
-   - `/mesh status` — View active mesh transport and bridge metrics.
-   - `/mesh peers` — View connected and pinned peers.
-   - `/mesh scan` — Discover nearby nodes on LAN.
-   - `/mesh pending` — Inspect quarantined nodes at the Consent Gate.
-   - `/mesh approve <pin>` / `/mesh reject <pin>` — Manage pending authorizations.
-   - `/mesh block <id>` / `/mesh unblock <id>` — Sever connections and adjust access tiers.
+4. **Interactive & Shell Mesh Commands**:
+   - `/mesh status` (or `baoclaw mesh status`) — View active mesh transport and bridge metrics.
+   - `/mesh peers` (or `baoclaw mesh peers`) — View connected and pinned peers.
+   - `/mesh scan` (or `baoclaw mesh scan`) — Discover nearby nodes on LAN.
+   - `/mesh pending` (or `baoclaw mesh pending`) — Inspect quarantined nodes at the Consent Gate.
+   - `/mesh pair <endpoint|alias>` (or `baoclaw mesh pair <endpoint|alias>`) — Initiate outbound handshake; unknown peers quarantine at Consent Gate with SAS PIN.
+   - `/mesh approve <id|pin> [tier]` / `/mesh reject <id|pin>` — Manage pending authorizations.
+   - `/mesh block <id>` / `/mesh unblock <id> [tier]` — Sever connections and adjust access tiers.
    - `/find --mesh <query>` — Search memory decisions and catalog deliverables across all connected nodes.
 
 > **Removed streams (issue #78 wire-or-delete):** Stream `0x04` (agent mailbox) and Stream `0x06` (CAS chunk streaming) carried zero traffic — no tool or command ever produced or consumed their frames — so the modules were deleted rather than left as dead code. If cross-box agent dialogue or remote deliverable fetch becomes a product requirement, revive `mesh/mailbox.rs` / `mesh/cas.rs` from git history and route them through the stream router.
