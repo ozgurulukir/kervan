@@ -534,6 +534,12 @@ pub(super) async fn build_engine_registry(
 }
 
 /// Team orchestration and sub-agent delegation decision rubric for the system prompt.
+///
+/// Remote-dispatch truth to keep this text pinned to: #77 landed the stream
+/// 0x05 transport (production `MeshToolDispatcher` outbound, `MeshWorker`
+/// sandbox inbound), so remote execution is live whenever the mesh is enabled;
+/// affinity/capability misses fail loudly and `fallback_local: true` is the
+/// only opt-in for local execution. See `engine/team/remote_dispatch.rs`.
 pub(super) fn build_team_guidance_prompt() -> String {
     "# Autonomous Teams & Sub-Agent Orchestration\n\n\
      You have access to `TeamTool` (also accessible via aliases `Team`, `AgentTool`, `Agent`), `CatalogTool` (`catalog_search`, `catalog_get`, `catalog`), and `UnifiedSearchTool` (`unified_search`, `omni_search`). \
@@ -562,7 +568,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Background & Asynchronous Tasks:** When the user asks to run long-running builds, tests, or benchmarks in the background while continuing conversation, use `TaskTool(operation: \"start\", description: \"...\", prompt: \"...\")`. Inspect progress or fetch finished results with `TaskTool(operation: \"status\", task_id: \"...\")` or `TaskTool(operation: \"list\")`, and cancel tasks with `TaskTool(operation: \"stop\", task_id: \"...\")`.\n\
      - **Self-Improvement & Rules:** Use `EvolveTool(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
-     - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`) or `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`) to route specialized tasks to appropriate physical hosts. Tools executing on remote nodes (Federated Meta-Tools) provide locality tags (`locality: \"remote\"`), require operator Consent Gate approval for mutating actions, and are cryptographically verified with Ed25519 attestation.\n\
+     - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`) or `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`) to route specialized tasks to connected mesh peers. A routed sub-agent executes in an ephemeral sandbox worktree on the peer host, and its results come back Ed25519-attestation verified and tagged `locality: \"remote\"`. Routing fails loudly when no connected peer matches (or the mesh transport is unavailable); set `fallback_local: true` to explicitly allow local execution when the peer cannot be resolved.\n\
      - **Domain Skills & Modular Guidelines:** For detailed execution workflows, load the focused companion skills: `Skill(skill: \"team-orchestration\")` for multi-stage DAGs, `Skill(skill: \"team-worktrees\")` for git worktree isolation, `Skill(skill: \"catalog-lineage\")` for deliverable freshness and W3C PROV staleness diagnosis, or `Skill(skill: \"fleet-mesh\")` for distributed multi-host fleet operations."
         .to_string()
 }
@@ -1824,5 +1830,24 @@ mod team_permission_tests {
         assert_eq!(opts.config_path, Some(PathBuf::from("/tmp/custom.json")));
         assert_eq!(opts.cli_model, Some("gpt-4o".to_string()));
         assert_eq!(opts.cli_profile, Some("fast".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod team_guidance_prompt_tests {
+    use super::build_team_guidance_prompt;
+
+    #[test]
+    fn fleet_bullet_matches_runtime_dispatch_truth() {
+        let prompt = build_team_guidance_prompt();
+        // #77 landed the stream 0x05 transport: the rubric must advertise the
+        // real fail-loud routing and the explicit `fallback_local` opt-in.
+        assert!(prompt.contains("fallback_local: true"));
+        assert!(prompt.contains("Routing fails loudly"));
+        // The Consent Gate is not consulted by the team-dispatch path, and the
+        // Federated Meta-Tool proxy is not registered in production — the
+        // prompt must not advertise either as an active control.
+        assert!(!prompt.contains("Federated Meta-Tools"));
+        assert!(!prompt.contains("Consent Gate approval"));
     }
 }
