@@ -18,9 +18,15 @@ use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, RwLock};
 use tokio_util::codec::Framed;
+
+/// Maximum duration allowed for an individual frame-level handshake exchange step (10s).
+pub const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum cumulative duration allowed for the entire mutual handshake (30s).
+pub const HANDSHAKE_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Candidate peer awaiting operator Consent Gate approval.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +52,23 @@ pub struct MeshServerState {
     pub stream_router: Arc<RwLock<Option<Arc<super::router::MeshStreamRouter>>>>,
 }
 
+/// Helper trait converting owned `PeerRegistry` or shared `Arc<RwLock<PeerRegistry>>`.
+pub trait IntoSharedRegistry {
+    fn into_shared_registry(self) -> Arc<RwLock<PeerRegistry>>;
+}
+
+impl IntoSharedRegistry for Arc<RwLock<PeerRegistry>> {
+    fn into_shared_registry(self) -> Arc<RwLock<PeerRegistry>> {
+        self
+    }
+}
+
+impl IntoSharedRegistry for PeerRegistry {
+    fn into_shared_registry(self) -> Arc<RwLock<PeerRegistry>> {
+        Arc::new(RwLock::new(self))
+    }
+}
+
 /// Daemon background TCP server accepting authenticated mesh connections.
 pub struct MeshTransportServer {
     pub local_addr: SocketAddr,
@@ -55,9 +78,9 @@ pub struct MeshTransportServer {
 
 impl MeshTransportServer {
     /// Starts the mesh transport server on the configured bind address and port.
-    pub async fn start(
+    pub async fn start<R: IntoSharedRegistry>(
         identity: NodeIdentity,
-        registry: PeerRegistry,
+        registry: R,
         config: &MeshConfig,
         scrubber: WireScrubber,
     ) -> Result<Self, io::Error> {
@@ -67,7 +90,7 @@ impl MeshTransportServer {
 
         let state = Arc::new(MeshServerState {
             identity,
-            registry: Arc::new(RwLock::new(registry)),
+            registry: registry.into_shared_registry(),
             scrubber: Arc::new(scrubber),
             pending_consent: Arc::new(RwLock::new(HashMap::new())),
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
@@ -293,7 +316,41 @@ impl MeshClient {
         identity: &NodeIdentity,
         registry: Arc<RwLock<PeerRegistry>>,
     ) -> Result<(HandshakeOutcome, Option<TcpStream>), io::Error> {
-        let stream = TcpStream::connect(endpoint).await?;
+        tokio::time::timeout(
+            HANDSHAKE_TOTAL_TIMEOUT,
+            Self::connect_stream_inner(endpoint, identity, registry),
+        )
+        .await
+        .map_err(|_| {
+            eprintln!(
+                "[mesh] Handshake initiator overall timeout ({:?}) exceeded dialing '{endpoint}'",
+                HANDSHAKE_TOTAL_TIMEOUT
+            );
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "Handshake with '{endpoint}' timed out after {:?}",
+                    HANDSHAKE_TOTAL_TIMEOUT
+                ),
+            )
+        })?
+    }
+
+    async fn connect_stream_inner(
+        endpoint: &str,
+        identity: &NodeIdentity,
+        registry: Arc<RwLock<PeerRegistry>>,
+    ) -> Result<(HandshakeOutcome, Option<TcpStream>), io::Error> {
+        eprintln!("[mesh] Handshake initiator connecting to '{endpoint}'");
+        let stream = tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, TcpStream::connect(endpoint))
+            .await
+            .map_err(|_| {
+                eprintln!("[mesh] Initiator TCP connect timed out dialing '{endpoint}'");
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("Connect timeout to '{endpoint}'"),
+                )
+            })??;
         let mut framed = Framed::new(stream, MeshFrameCodec);
 
         let mut initiator =
@@ -311,11 +368,18 @@ impl MeshClient {
                 msg1_buf[..len1].to_vec(),
             ))
             .await?;
+        eprintln!("[mesh] Initiator sent handshake msg1 ({len1} B) to '{endpoint}'");
 
         // 2. Receive Handshake Message 2 (<- e, ee, s, es + Hello)
-        let frame2 = framed
-            .next()
+        let frame2 = tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, framed.next())
             .await
+            .map_err(|_| {
+                eprintln!("[mesh] Initiator step timeout awaiting msg2 from '{endpoint}'");
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("Timeout awaiting msg2 from '{endpoint}'"),
+                )
+            })?
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "Connection closed"))??;
         if frame2.frame_type != MeshFrameType::Handshake {
             return Err(io::Error::new(
@@ -323,6 +387,10 @@ impl MeshClient {
                 "Expected handshake frame",
             ));
         }
+        eprintln!(
+            "[mesh] Initiator received handshake msg2 ({} B) from '{endpoint}'",
+            frame2.payload.len()
+        );
 
         let mut payload_buf = [0u8; 4096];
         let len_hello = initiator
@@ -338,6 +406,10 @@ impl MeshClient {
         hello
             .verify(remote_static)
             .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+        eprintln!(
+            "[mesh] Initiator verified remote hello from '{}' ({})",
+            hello.alias, hello.node_urn
+        );
 
         // 3. Send Handshake Message 3 (-> s, se + Hello)
         let (_, local_pub) = identity.derive_noise_static_keypair();
@@ -357,6 +429,7 @@ impl MeshClient {
                 msg3_buf[..len3].to_vec(),
             ))
             .await?;
+        eprintln!("[mesh] Initiator sent handshake msg3 ({len3} B) to '{endpoint}'");
 
         let sas_code = compute_sas_code(initiator.get_handshake_hash());
         let transport = initiator
@@ -368,16 +441,34 @@ impl MeshClient {
             evaluate_remote_hello(&hello, &reg, Some(endpoint))
                 .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?
         };
+        eprintln!(
+            "[mesh] Initiator evaluated peer '{}': first_encounter={is_first_encounter}",
+            peer.alias
+        );
 
         let session = NoiseSession::new(transport, peer.clone());
 
         // 4. Await Server Handshake Confirmation / Consent Signal / Error
-        let conf_frame = framed.next().await.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                "Connection closed by remote peer",
-            )
-        })??;
+        let conf_frame = tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, framed.next())
+            .await
+            .map_err(|_| {
+                eprintln!("[mesh] Initiator step timeout awaiting confirmation from '{endpoint}'");
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("Timeout awaiting confirmation from '{endpoint}'"),
+                )
+            })?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "Connection closed by remote peer",
+                )
+            })??;
+        eprintln!(
+            "[mesh] Initiator received confirmation frame (type={:?}, {} B) from '{endpoint}'",
+            conf_frame.frame_type,
+            conf_frame.payload.len()
+        );
 
         if conf_frame.frame_type == MeshFrameType::Error {
             let err_text = String::from_utf8_lossy(&conf_frame.payload).to_string();
@@ -394,6 +485,10 @@ impl MeshClient {
         };
 
         if is_first_encounter || is_server_quarantined {
+            eprintln!(
+                "[mesh] Initiator session with '{}' quarantined (first_encounter={is_first_encounter}, server_quarantined={is_server_quarantined})",
+                peer.alias
+            );
             Ok((
                 HandshakeOutcome::Quarantined {
                     session,
@@ -403,6 +498,10 @@ impl MeshClient {
                 None,
             ))
         } else {
+            eprintln!(
+                "[mesh] Initiator established session with trusted peer '{}' ({})",
+                peer.alias, peer.node_urn
+            );
             let stream = framed.into_inner();
             Ok((HandshakeOutcome::Established(session), Some(stream)))
         }
@@ -424,15 +523,52 @@ async fn handle_incoming_connection(
     remote_addr: SocketAddr,
     state: Arc<MeshServerState>,
 ) -> Result<(), io::Error> {
+    tokio::time::timeout(
+        HANDSHAKE_TOTAL_TIMEOUT,
+        handle_incoming_connection_inner(stream, remote_addr, state),
+    )
+    .await
+    .map_err(|_| {
+        eprintln!(
+            "[mesh] Handshake responder overall timeout ({:?}) exceeded for incoming connection from {remote_addr}",
+            HANDSHAKE_TOTAL_TIMEOUT
+        );
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "Handshake with {remote_addr} timed out after {:?}",
+                HANDSHAKE_TOTAL_TIMEOUT
+            ),
+        )
+    })?
+}
+
+async fn handle_incoming_connection_inner(
+    stream: TcpStream,
+    remote_addr: SocketAddr,
+    state: Arc<MeshServerState>,
+) -> Result<(), io::Error> {
+    eprintln!("[mesh] Handshake responder accepted incoming connection from {remote_addr}");
     let mut framed = Framed::new(stream, MeshFrameCodec);
     let mut responder =
         build_responder(&state.identity).map_err(|e| io::Error::other(e.to_string()))?;
 
     // 1. Receive Handshake Message 1 (-> e)
-    let frame1 = framed
-        .next()
+    let frame1 = tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, framed.next())
         .await
+        .map_err(|_| {
+            eprintln!("[mesh] Responder step timeout awaiting msg1 from {remote_addr}");
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("Timeout awaiting msg1 from {remote_addr}"),
+            )
+        })?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "EOF on handshake"))??;
+    eprintln!(
+        "[mesh] Responder received handshake msg1 ({} B) from {remote_addr}",
+        frame1.payload.len()
+    );
+
     let mut dummy_payload = [0u8; 1024];
     responder
         .read_message(&frame1.payload, &mut dummy_payload)
@@ -455,12 +591,24 @@ async fn handle_incoming_connection(
             msg2_buf[..len2].to_vec(),
         ))
         .await?;
+    eprintln!("[mesh] Responder sent handshake msg2 ({len2} B) to {remote_addr}");
 
     // 3. Receive Handshake Message 3 (-> s, se + Hello)
-    let frame3 = framed
-        .next()
+    let frame3 = tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, framed.next())
         .await
+        .map_err(|_| {
+            eprintln!("[mesh] Responder step timeout awaiting msg3 from {remote_addr}");
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("Timeout awaiting msg3 from {remote_addr}"),
+            )
+        })?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "EOF on msg 3"))??;
+    eprintln!(
+        "[mesh] Responder received handshake msg3 ({} B) from {remote_addr}",
+        frame3.payload.len()
+    );
+
     let mut payload_buf = [0u8; 4096];
     let len3 = responder
         .read_message(&frame3.payload, &mut payload_buf)
@@ -475,12 +623,20 @@ async fn handle_incoming_connection(
     remote_hello
         .verify(remote_static)
         .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+    eprintln!(
+        "[mesh] Responder verified remote hello from '{}' ({})",
+        remote_hello.alias, remote_hello.node_urn
+    );
 
     let sas_code = compute_sas_code(responder.get_handshake_hash());
     let transport = responder
         .into_transport_mode()
         .map_err(|e| io::Error::other(e.to_string()))?;
 
+    eprintln!(
+        "[mesh] Responder evaluating remote hello for '{}' ({})",
+        remote_hello.alias, remote_hello.node_urn
+    );
     let eval_result = {
         let reg = state.registry.read().await;
         evaluate_remote_hello(&remote_hello, &reg, Some(&remote_addr.to_string()))
@@ -490,6 +646,10 @@ async fn handle_incoming_connection(
         Ok(res) => res,
         Err(e) => {
             let err_text = e.to_string();
+            eprintln!(
+                "[mesh] Responder rejected connection from '{}': {err_text}",
+                remote_hello.alias
+            );
             let _ = framed
                 .send(MeshFrame::new(
                     0,
@@ -500,6 +660,10 @@ async fn handle_incoming_connection(
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, err_text));
         }
     };
+    eprintln!(
+        "[mesh] Responder evaluated peer '{}': first_encounter={is_first_encounter}",
+        peer.alias
+    );
 
     let session = Arc::new(NoiseSession::new(transport, peer.clone()));
 
@@ -532,6 +696,10 @@ async fn handle_incoming_connection(
             peer.alias
         );
     } else {
+        eprintln!(
+            "[mesh] Responder inserting session for peer '{}' into active_sessions",
+            peer.alias
+        );
         state
             .active_sessions
             .write()
@@ -554,6 +722,10 @@ async fn handle_incoming_connection(
         let stream = framed.into_inner();
         let router_opt = state.stream_router.read().await.clone();
         if let Some(router) = router_opt {
+            eprintln!(
+                "[mesh] Responder attaching router stream for peer '{}'",
+                peer.alias
+            );
             router
                 .attach(
                     peer.node_id.clone(),
