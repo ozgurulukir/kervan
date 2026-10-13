@@ -6,6 +6,7 @@ import {
   clearCommand,
   CommandRegistry,
   debugCommand,
+  meshCommand,
   teamCommand,
   thinkCommand,
   toolsCommand,
@@ -341,5 +342,119 @@ describe("CommandRegistry", () => {
 
     debugCommand.execute("", ctx);
     assert.equal(outerDebug, false);
+  });
+
+  test("meshCommand queries meshStatus and prompts", async () => {
+    let queried = false;
+    let prompted = false;
+
+    const handleMeshStatus = async (method: string) => {
+      if (method === "meshStatus") {
+        queried = true;
+        return {
+          enabled: true,
+          node_id: "node_1",
+          node_urn: "urn:baoclaw:node:1",
+          alias: "local-node",
+          bind_addr: "127.0.0.1",
+          listen_port: 7100,
+          active_peer_count: 0,
+          pending_consent_count: 0,
+          pinned_peer_count: 0,
+        };
+      }
+      return {};
+    };
+
+    const ctx = createMockContext({
+      client: {
+        request: handleMeshStatus,
+        call: async (method: string) => handleMeshStatus(method),
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await meshCommand.execute("status", ctx);
+    assert.equal(queried, true);
+    assert.equal(prompted, true);
+  });
+
+  test("meshCommand executes pair with direct endpoint", async () => {
+    let pairedEndpoint = "";
+    let prompted = false;
+
+    const handleMeshPair = async (method: string, params: any) => {
+      if (method === "meshPair") {
+        pairedEndpoint = params.endpoint;
+        return {
+          status: "established",
+          peer: {
+            alias: "remote-1",
+            node_urn: "urn:baoclaw:node:r1",
+            node_id: "r1",
+            trust_tier: "worker",
+          },
+        };
+      }
+      return {};
+    };
+
+    const ctx = createMockContext({
+      client: {
+        request: handleMeshPair,
+        call: async (method: string, params: any) =>
+          handleMeshPair(method, params),
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await meshCommand.execute("pair 192.168.1.100:7100", ctx);
+    assert.equal(pairedEndpoint, "192.168.1.100:7100");
+    assert.equal(prompted, true);
+  });
+
+  test("meshCommand executes pair with alias resolved via scan", async () => {
+    let pairedEndpoint = "";
+    let prompted = false;
+
+    const handleRpc = async (method: string, params: any) => {
+      if (method === "meshScan") {
+        return {
+          discovered: [
+            {
+              alias: "desktop-node",
+              node_id: "desktop_id",
+              node_urn: "urn:baoclaw:node:desktop",
+              endpoint: "192.168.1.55:7100",
+            },
+          ],
+        };
+      }
+      if (method === "meshPair") {
+        pairedEndpoint = params.endpoint;
+        return {
+          status: "pending_consent",
+          candidate_peer: {
+            alias: "desktop-node",
+            node_urn: "urn:baoclaw:node:desktop",
+            node_id: "desktop_id",
+          },
+          sas_code: "987654",
+        };
+      }
+      return {};
+    };
+
+    const ctx = createMockContext({
+      client: {
+        request: handleRpc,
+        call: async (method: string, params: any) => handleRpc(method, params),
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await meshCommand.execute("pair desktop-node", ctx);
+    assert.equal(pairedEndpoint, "192.168.1.55:7100");
+    assert.equal(prompted, true);
   });
 });
