@@ -15,7 +15,7 @@ const PUB = join(__dirname, "..", "public");
 async function loadStreamUX() {
   const src = await readFile(join(PUB, "stream-ux.js"), "utf8");
   const fakeWindow: Record<string, unknown> = {};
-   
+
   new Function("window", src)(fakeWindow);
   return fakeWindow.StreamUX as Record<string, any>;
 }
@@ -148,6 +148,15 @@ test("findSettleIndex: never settles inside an open code fence", async () => {
   // Tilde fences.
   const t5 = "~~~\na\n\nb\n~~~\n\ntail";
   assert.equal(SU.findSettleIndex(t5), t5.indexOf("tail"));
+  // S2: a closing fence with trailing text does NOT close (CommonMark —
+  // only whitespace may follow the marker). A lax check would settle past
+  // it and split-parse the still-open block.
+  const t6 = "```js\nx\n``` trailing\n\nafter";
+  assert.equal(
+    SU.findSettleIndex(t6),
+    0,
+    "``` trailing must not close the fence",
+  );
 });
 
 test("streaming settle contract: settled slice always contains the previous tail (P0-2 precondition)", async () => {
@@ -224,6 +233,48 @@ test("integration guards: wiring exists in shipped files", async () => {
       app,
     ),
     "flush must render whenever currentText is non-empty (P1-4)",
+  );
+  // I1: the tool_use text reset must invalidate the settle cache — a
+  // background tab skips flushStreamSegment, so a surviving cache would
+  // keep settledIdx pointing into the pre-tool text.
+  assert.ok(
+    /case "tool_use":[\s\S]{0,300}?s\.currentText = "";[\s\S]{0,400}?s\._streamCache = null;/.test(
+      app,
+    ),
+    "tool_use must reset _streamCache with currentText (I1)",
+  );
+  // I1 (defensive): a cache whose settledIdx is past the text end must be
+  // rebuilt, covering any other reset path.
+  assert.ok(
+    /text\.length < cache\.settledIdx/.test(app),
+    "stream render must rebuild a cache left over from a reset turn (I1)",
+  );
+  // I2: stick scrolling must be instant (scroll-behavior:smooth on the
+  // container would otherwise animate and break the proximity check).
+  // stickScroll is the single instant-scroll helper; both the endStick
+  // post-mutation path and the streaming render's step 4 must use it.
+  assert.ok(
+    /function stickScroll\(el\) \{[\s\S]{0,120}?behavior: "instant"/.test(app),
+    "stickScroll must scroll instantly (I2)",
+  );
+  assert.ok(
+    /function endStick\(stick\) \{[\s\S]{0,140}?stickScroll\(el\)/.test(app) &&
+      /stickScroll\(msgEl\)/.test(app),
+    "endStick and the streaming render must both go through stickScroll (I2)",
+  );
+  // I2: pill updates are gated while a programmatic smooth scroll settles,
+  // so the just-clicked pill cannot flicker back mid-animation.
+  assert.ok(
+    /function onMsgScroll\(\) \{[\s\S]{0,120}?pillSettleTimer/.test(app),
+    "scroll-driven pill updates must respect the settle suppression (I2)",
+  );
+  // S1: hljs is wired through the marked renderer API (the legacy
+  // `highlight` setOptions key is dead since marked v5) and the live tail
+  // renders plain.
+  assert.ok(
+    /marked\.use\(\{ renderer: \{ code: renderCodeBlock \} \}\)/.test(app) &&
+      app.includes("streamTailPlainRender"),
+    "code highlighting must go through the v15 renderer with a plain tail path (S1)",
   );
   assert.ok(html.includes('src="stream-ux.js"'), "stream-ux.js must be loaded");
   assert.ok(html.includes('id="jump-latest"'), "pill element must exist");
