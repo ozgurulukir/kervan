@@ -1,31 +1,11 @@
 /**
- * Ownership gate for shared-session `stream/event` notifications.
+ * Web-gateway stream guards on top of the shared ownership gate.
  *
- * Port of the proven telegram-gateway pattern (PR #70): a shared-session
- * daemon fans every run's stream to ALL connected IPC clients. The web
- * gateway opens one IPC client per browser tab, so each tab has its own
- * shared-session client id — this predicate decides which events belong to
- * THIS connection: a tab's own turn is stamped with its id, foreign-tab
- * turns carry a different id, and background runs (cron/wake/team) are
- * untagged.
+ * `isOwnStreamEvent` lives in the shared Gateway SDK (baoclaw-ipc/gateway)
+ * so telegram and web use one implementation; it filters foreign/untagged
+ * `stream/event` notifications for both. This module keeps the
+ * web-specific response guard and its in-flight turn counter.
  */
-
-/**
- * True when the event may be processed by this connection.
- *
- * `ownClientId === null` means a legacy daemon that never assigned an id in
- * the initialize handshake: keep the old accept-all behavior. Otherwise an
- * event is ours only when it is stamped with this connection's id — foreign
- * and untagged events are dropped so other runs never reach the tab.
- */
-export function isOwnStreamEvent(
-  params: unknown,
-  ownClientId: number | null,
-): boolean {
-  if (!params || typeof params !== "object") return false;
-  if (ownClientId === null) return true;
-  return (params as { client_id?: unknown }).client_id === ownClientId;
-}
 
 /**
  * Response guard for terminal stream events (`result` / `error`).
