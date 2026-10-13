@@ -482,11 +482,18 @@ pub(super) async fn build_engine_registry(
         .clone()
         .unwrap_or_else(|| Arc::new(engine::projects::ProjectRegistry::new()));
     core_tools.push(Arc::new(ProjectTool::new(project_reg.clone())));
-    core_tools.push(Arc::new(tools::builtins::UnifiedSearchTool::new(
+    // The federated search scatter comes from the kit so UnifiedSearchTool,
+    // the /find IPC path and the mesh router's Stream 0x08 leg all share one
+    // scatter instance. None = mesh disabled and mesh searches fail loud.
+    let mut unified_search = tools::builtins::UnifiedSearchTool::new(
         Arc::clone(memory_store),
         kit.catalog.clone(),
         Some(project_reg.clone()),
-    )));
+    );
+    if let Some(ref scatter) = kit.mesh_search_scatter {
+        unified_search = unified_search.with_mesh_scatter(Arc::clone(scatter));
+    }
+    core_tools.push(Arc::new(unified_search));
 
     let cron_mgr = kit
         .cron

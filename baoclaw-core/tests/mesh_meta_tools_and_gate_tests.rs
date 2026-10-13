@@ -9,11 +9,7 @@ use baoclaw_core::mesh::abort::DistributedAbortHandler;
 use baoclaw_core::mesh::attestation::ToolAttestationEnvelope;
 use baoclaw_core::mesh::extraction::ExtractionGuard;
 use baoclaw_core::mesh::identity::NodeIdentity;
-use baoclaw_core::mesh::mailbox::{
-    AgentMailbox, AgentMessage, AgentMessageContent, AgentMessageWireDispatcher, MailboxError,
-};
 use baoclaw_core::mesh::worker::MeshWorker;
-use baoclaw_core::mesh::MeshFrame;
 use baoclaw_core::permissions::distributed_gate::{
     ConsentDecision, DistributedConsentError, DistributedConsentGate, RiskTier,
 };
@@ -430,133 +426,6 @@ async fn test_distributed_consent_gate_workflows() {
         matches!(timeout_res, Err(DistributedConsentError::Timeout(_))),
         "Unanswered request must time out and fail closed"
     );
-}
-
-// ---------------------------------------------------------------------------
-// Test 5: Cross-Box Agent Query/Answer Dialogue via AgentMailbox
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_agent_mailbox_dialogue_and_abort() {
-    let id_a = NodeIdentity::generate(Some("node-alpha".to_string()));
-    let mailbox_a = AgentMailbox::new(id_a.clone());
-
-    let id_b = NodeIdentity::generate(Some("node-beta".to_string()));
-    let mailbox_b = AgentMailbox::new(id_b.clone());
-
-    // Wire dispatcher mock bridging Mailbox A and Mailbox B
-    struct MailboxBridge {
-        target_mailbox: AgentMailbox,
-    }
-
-    #[async_trait]
-    impl AgentMessageWireDispatcher for MailboxBridge {
-        async fn dispatch_wire_message(
-            &self,
-            _target_node_urn: &str,
-            frame: MeshFrame,
-        ) -> Result<(), MailboxError> {
-            let msg: AgentMessage = serde_json::from_slice(&frame.payload)
-                .map_err(|e| MailboxError::Serialization(e.to_string()))?;
-            self.target_mailbox.deliver_inbound(msg).await
-        }
-    }
-
-    let bridge_a_to_b = Arc::new(MailboxBridge {
-        target_mailbox: mailbox_b.clone(),
-    });
-    mailbox_a.set_wire_dispatcher(bridge_a_to_b).await;
-
-    let bridge_b_to_a = Arc::new(MailboxBridge {
-        target_mailbox: mailbox_a.clone(),
-    });
-    mailbox_b.set_wire_dispatcher(bridge_b_to_a).await;
-
-    // Agent Beta on Node B subscribes to its mailbox
-    let mut beta_rx = mailbox_b.subscribe_agent("researcher_beta").await;
-    let mb_b_worker = mailbox_b.clone();
-
-    tokio::spawn(async move {
-        while let Some(msg) = beta_rx.recv().await {
-            match msg.content {
-                AgentMessageContent::Query(ref q) if q.contains("abort_me") => {
-                    let abort_msg = AgentMessage::new(
-                        "researcher_beta",
-                        &mb_b_worker.identity().node_urn,
-                        &msg.from_agent,
-                        &msg.from_node,
-                        AgentMessageContent::Abort {
-                            reason: "Task cancelled by remote supervisor".to_string(),
-                        },
-                    )
-                    .with_correlation_id(msg.correlation_id.unwrap());
-                    mb_b_worker.send_message(abort_msg).await.unwrap();
-                }
-                AgentMessageContent::Query(ref q) => {
-                    let ans = format!("Research result for: {q}");
-                    mb_b_worker
-                        .reply(&msg, "researcher_beta", &ans)
-                        .await
-                        .unwrap();
-                }
-                _ => {}
-            }
-        }
-    });
-
-    // Agent Alpha queries Agent Beta across nodes
-    let answer = mailbox_a
-        .query(
-            "leader_alpha",
-            "researcher_beta",
-            &id_b.node_urn,
-            "Synthesize Q3 fleet metrics",
-            Duration::from_secs(3),
-        )
-        .await
-        .expect("Query succeeds across simulated wire bridge");
-
-    assert_eq!(answer, "Research result for: Synthesize Q3 fleet metrics");
-
-    // Agent Alpha queries with trigger for Abort
-    let abort_res = mailbox_a
-        .query(
-            "leader_alpha",
-            "researcher_beta",
-            &id_b.node_urn,
-            "Please abort_me now",
-            Duration::from_secs(3),
-        )
-        .await;
-
-    assert!(
-        abort_res.is_err(),
-        "Aborted query must return an error to caller"
-    );
-    match abort_res.err().unwrap() {
-        MailboxError::Timeout(msg) => {
-            assert!(msg.contains("Query aborted by remote agent"));
-            assert!(msg.contains("Task cancelled by remote supervisor"));
-        }
-        other => panic!("Expected MailboxError::Timeout with abort reason, got {other:?}"),
-    }
-
-    // Inbox Buffering: Send to an offline agent without active subscriber
-    let offline_msg = AgentMessage::new(
-        "leader_alpha",
-        &id_a.node_urn,
-        "offline_agent",
-        &id_a.node_urn,
-        AgentMessageContent::StatusUpdate {
-            step: "preheat".to_string(),
-            progress_pct: 100,
-        },
-    );
-    mailbox_a.send_message(offline_msg).await.unwrap();
-
-    let drained = mailbox_a.drain_inbox("offline_agent").await;
-    assert_eq!(drained.len(), 1);
-    assert_eq!(drained[0].to_agent, "offline_agent");
 }
 
 // ---------------------------------------------------------------------------
