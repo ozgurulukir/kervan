@@ -953,11 +953,12 @@ export class GatewayCommandBridge {
             }>;
           }>("meshPeers", {});
 
-          if (!res.peers || res.peers.length === 0) {
+          const peers = Array.isArray(res) ? res : ((res as any)?.peers ?? []);
+          if (peers.length === 0) {
             return "No mesh peers registered in mesh_peers.json.";
           }
-          const lines = [`### Trusted Mesh Peers (${res.peers.length} peers)`];
-          for (const peer of res.peers) {
+          const lines = [`### Trusted Mesh Peers (${peers.length} peers)`];
+          for (const peer of peers) {
             const projs = peer.allowed_projects.join(", ") || "*";
             lines.push(
               `- **${peer.alias}** [${peer.trust_tier.toUpperCase()}] (${this.formatter.code(peer.node_urn)})\n  *Endpoints*: ${peer.endpoints.join(", ") || "none"} | *Projects*: ${projs}`,
@@ -977,13 +978,16 @@ export class GatewayCommandBridge {
             }>;
           }>("meshScan", {});
 
-          if (!res.discovered || res.discovered.length === 0) {
+          const discovered = Array.isArray(res)
+            ? res
+            : ((res as any)?.discovered ?? []);
+          if (discovered.length === 0) {
             return "No active peers discovered on local subnet.";
           }
           const lines = [
-            `### Discovered Mesh Candidates (${res.discovered.length} found)`,
+            `### Discovered Mesh Candidates (${discovered.length} found)`,
           ];
-          for (const p of res.discovered) {
+          for (const p of discovered) {
             lines.push(
               `- **${p.alias}** @ \`${p.endpoint}\` (${this.formatter.code(p.node_urn)})`,
             );
@@ -1005,11 +1009,14 @@ export class GatewayCommandBridge {
             }>;
           }>("meshPending", {});
 
-          if (!res.pending || res.pending.length === 0) {
+          const pending = Array.isArray(res)
+            ? res
+            : ((res as any)?.pending ?? []);
+          if (pending.length === 0) {
             return "No pending peers waiting at the Consent Gate.";
           }
           const lines = [`### Pending Consent Gate Authorizations`];
-          for (const item of res.pending) {
+          for (const item of pending) {
             lines.push(
               `- **${item.candidate_peer.alias}** (Addr: \`${item.remote_addr}\`)\n  *SAS PIN*: \`${item.sas_code}\` | *Node ID*: \`${item.candidate_peer.node_id}\`\n  Approve: \`/mesh approve ${item.candidate_peer.node_id} [worker|director|admin]\``,
             );

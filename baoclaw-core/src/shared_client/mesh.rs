@@ -11,11 +11,15 @@ use tokio::sync::RwLock;
 use super::WriterRef;
 use crate::SharedState;
 
+fn get_state_paths(shared: &SharedState) -> (std::path::PathBuf, std::path::PathBuf) {
+    let cfg = shared.config().mesh;
+    let state_dir = baoclaw_core::mesh::resolve_mesh_state_dir(Some(&cfg));
+    baoclaw_core::mesh::mesh_state_paths(&state_dir)
+}
+
 pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
     let cfg = shared.config().mesh;
-    let home = crate::startup::home_directory();
-    let id_path = home.join(".baoclaw").join("mesh_identity.json");
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let (id_path, peers_path) = get_state_paths(shared);
 
     let identity = NodeIdentity::load_or_create(&id_path, cfg.node_alias.clone()).ok();
     let peers = PeerRegistry::load_or_create(&peers_path).ok();
@@ -107,8 +111,7 @@ pub(super) async fn scm_mesh_peers(
         }
         list
     } else {
-        let home = crate::startup::home_directory();
-        let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+        let (_, peers_path) = get_state_paths(shared);
         match PeerRegistry::load_or_create(&peers_path) {
             Ok(reg) => {
                 let mut list = match filter.as_deref() {
@@ -128,7 +131,7 @@ pub(super) async fn scm_mesh_peers(
     };
 
     let mut guard = writer.lock().await;
-    let _ = guard.send_response(id, json!(peers)).await;
+    let _ = guard.send_response(id, json!({ "peers": peers })).await;
 }
 
 pub(super) async fn scm_mesh_pending(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -139,7 +142,7 @@ pub(super) async fn scm_mesh_pending(shared: &SharedState, writer: WriterRef<'_>
     };
 
     let mut guard = writer.lock().await;
-    let _ = guard.send_response(id, json!(pending)).await;
+    let _ = guard.send_response(id, json!({ "pending": pending })).await;
 }
 
 pub(super) async fn scm_mesh_scan(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -150,7 +153,9 @@ pub(super) async fn scm_mesh_scan(shared: &SharedState, writer: WriterRef<'_>, i
     };
 
     let mut guard = writer.lock().await;
-    let _ = guard.send_response(id, json!(discovered)).await;
+    let _ = guard
+        .send_response(id, json!({ "discovered": discovered }))
+        .await;
 }
 
 pub(super) async fn scm_mesh_pair(
@@ -159,31 +164,34 @@ pub(super) async fn scm_mesh_pair(
     id: RequestId,
     endpoint: String,
 ) {
-    let home = crate::startup::home_directory();
-    let id_path = home.join(".baoclaw").join("mesh_identity.json");
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let (id_path, peers_path) = get_state_paths(shared);
 
-    let cfg = shared.config().mesh;
-    let identity = match NodeIdentity::load_or_create(&id_path, cfg.node_alias) {
-        Ok(id) => id,
-        Err(e) => {
-            let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(Some(id), -32000, format!("Identity error: {e}"))
-                .await;
-            return;
-        }
-    };
+    let (identity, registry) = if let Some(ref srv) = shared.mesh_server {
+        (srv.state.identity.clone(), srv.state.registry.clone())
+    } else {
+        let cfg = shared.config().mesh;
+        let identity = match NodeIdentity::load_or_create(&id_path, cfg.node_alias) {
+            Ok(id) => id,
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Identity error: {e}"))
+                    .await;
+                return;
+            }
+        };
 
-    let registry = match PeerRegistry::load_or_create(&peers_path) {
-        Ok(reg) => Arc::new(RwLock::new(reg)),
-        Err(e) => {
-            let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
-                .await;
-            return;
-        }
+        let registry = match PeerRegistry::load_or_create(&peers_path) {
+            Ok(reg) => Arc::new(RwLock::new(reg)),
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                    .await;
+                return;
+            }
+        };
+        (identity, registry)
     };
 
     match MeshClient::connect_stream(&endpoint, &identity, registry.clone()).await {
@@ -269,8 +277,7 @@ pub(super) async fn scm_mesh_approve_consent(
         }
     }
 
-    let home = crate::startup::home_directory();
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let (_, peers_path) = get_state_paths(shared);
     let mut reg = match PeerRegistry::load_or_create(&peers_path) {
         Ok(reg) => reg,
         Err(e) => {
@@ -312,8 +319,7 @@ pub(super) async fn scm_mesh_reject_consent(
         dropped = srv.reject_consent_flexible(&node_id).await;
     }
 
-    let home = crate::startup::home_directory();
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let (_, peers_path) = get_state_paths(shared);
     if let Ok(mut reg) = PeerRegistry::load_or_create(&peers_path) {
         if let Some(id_found) = reg.find_peer_id(&node_id) {
             let _ = reg.unpin_peer(&id_found);
@@ -356,8 +362,7 @@ pub(super) async fn scm_mesh_block(
         }
     }
 
-    let home = crate::startup::home_directory();
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let (_, peers_path) = get_state_paths(shared);
     match PeerRegistry::load_or_create(&peers_path) {
         Ok(mut reg) => match reg.block_peer(&identifier) {
             Ok(Some(peer)) => {
@@ -424,8 +429,7 @@ pub(super) async fn scm_mesh_unblock(
         }
     }
 
-    let home = crate::startup::home_directory();
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let (_, peers_path) = get_state_paths(shared);
     match PeerRegistry::load_or_create(&peers_path) {
         Ok(mut reg) => match reg.unblock_peer(&identifier, tier) {
             Ok(Some(peer)) => {
@@ -486,8 +490,7 @@ pub(super) async fn scm_mesh_remove_peer(
         }
     }
 
-    let home = crate::startup::home_directory();
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let (_, peers_path) = get_state_paths(shared);
     match PeerRegistry::load_or_create(&peers_path) {
         Ok(mut reg) => {
             if let Some(peer_id) = reg.find_peer_id(&identifier) {
@@ -553,8 +556,7 @@ pub(super) async fn scm_mesh_set_tier(
         }
     }
 
-    let home = crate::startup::home_directory();
-    let peers_path = home.join(".baoclaw").join("mesh_peers.json");
+    let (_, peers_path) = get_state_paths(shared);
     match PeerRegistry::load_or_create(&peers_path) {
         Ok(mut reg) => match reg.set_tier(&identifier, tier) {
             Ok(Some(peer)) => {

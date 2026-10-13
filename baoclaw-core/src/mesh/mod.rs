@@ -17,6 +17,7 @@ pub mod pairing;
 pub mod peers;
 pub mod router;
 pub mod search;
+pub mod state;
 pub mod sync;
 pub mod transport;
 pub mod wire_scrubber;
@@ -46,6 +47,10 @@ pub use router::{MeshStreamRouter, MeshToolDispatcher, DEFAULT_META_TOOL_TIMEOUT
 pub use search::{
     merge_with_rrf, FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
+};
+pub use state::{
+    mesh_state_paths, migrate_legacy_mesh_state, migrate_legacy_mesh_state_with_candidates,
+    resolve_mesh_state_dir, resolve_mesh_state_dir_in,
 };
 pub use sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};
 pub use transport::{MeshClient, MeshServerState, MeshTransportServer, PendingConsentItem};
