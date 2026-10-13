@@ -1,7 +1,7 @@
 # Theme Hygiene — Implementation Notes (2026-10-12)
 
 Shortlist items 4-5 from `web-ui-polish-shortlist-2026-10-12.md` (theme-token hygiene + comprehensive prefers-reduced-motion).
-Branch `fix/web-theme-hygiene` · PR: PR_URL_PLACEHOLDER · Audit: `web-theme-hygiene-audit-2026-10-12.md`
+Branch `fix/web-theme-hygiene` · PR: https://github.com/ozgurulukir/BaoClaw-personal/pull/75 · Audit: `web-theme-hygiene-audit-2026-10-12.md`
 
 ## Motivation (audit weak point #5)
 
