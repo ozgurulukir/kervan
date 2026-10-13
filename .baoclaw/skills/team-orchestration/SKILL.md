@@ -184,4 +184,4 @@ For deep domain patterns, load the focused companion skills:
 
 - **`team-worktrees`**: Ephemeral Git worktree isolation (`isolate_worktrees: true`), in-memory `git merge-tree` conflict pre-flight checks, and merge strategies (`commit` vs `squash`).
 - **`catalog-lineage`**: Event-sourced asset catalog (`CatalogTool`), deliverable freshness gates (`if_stale`), W3C PROV root-cause staleness diagnosis (`why`), and episodic incidents.
-- **`fleet-mesh`**: Distributed multi-host task dispatch (`node_affinity`, `required_capabilities`), Operator Consent Gate, and CAS deliverable transfer over Stream 0x06.
+- **`fleet-mesh`**: Distributed multi-host task dispatch (`node_affinity`, `required_capabilities`), Operator Consent Gate, distributed abort (Stream 0x07), and federated omni-search over Stream 0x08.

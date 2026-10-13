@@ -139,17 +139,15 @@ Distributed multi-agent team workflows allow agents on one machine to dispatch t
      - **`AllowOnce`**: Permits the single in-flight tool invocation.
      - **`AllowSession`**: Caches approval in an in-memory session allowlist for repeated invocations within the same daemon lifecycle.
      - **`Deny`**: Aborts execution fail-closed.
-4. **Cross-Box Agent Mailbox (`STREAM 0x04`)**:
-   - Peer agents communicate via `AgentMailbox` envelopes (`AgentMessage`) over Stream `0x04`.
-   - Supports synchronous correlated Q&A (`mailbox.query(...)` <-> `mailbox.reply(...)`), real-time MPSC event subscriptions, and offline inbox queue buffering with FIFO eviction.
-5. **Anti-Exfiltration & Ephemeral Worktree DLP (`ExtractionGuard`)**:
+4. **Anti-Exfiltration & Ephemeral Worktree DLP (`ExtractionGuard`)**:
    - Fast regex scanning scrubs sensitive tokens (Bearer, `sk-*`, `xox*`, `baoclaw-*`, and private key blocks) with `[REDACTED_SECRET]`.
    - Prompt exfiltration and override injections are intercepted and rejected.
    - Remote worker execution is strictly confined to assigned ephemeral git worktrees via `assert_worktree_containment`, preventing directory traversal escapes (`../`).
-6. **Task Cancellation & Distributed Abort (`STREAM 0x07`)**:
-   - Abort commands triggered locally or by a supervisor propagate fleet-wide over Stream `0x07` (`CONSENT_GATE_STREAM_ID`).
+5. **Task Cancellation & Distributed Abort (`STREAM 0x07`)**:
+   - Abort commands triggered locally or by a supervisor propagate fleet-wide over Stream `0x07` (`ABORT_SIGNAL_STREAM_ID`).
    - `DistributedAbortHandler` cancels in-flight worker tasks and tears down child processes without leaving orphan processes or hanging worktrees.
-7. **DAG Task Affinity & Capability Matching (`RemoteNodeSelector`)**:
+   - Operator consent never occupies a stream: first-encounter pairing approval travels as handshake `ConsentSignal` frames, and elevated-call consent is an operator-gate decision, not a wire stream.
+6. **DAG Task Affinity & Capability Matching (`RemoteNodeSelector`)**:
    - Sub-agent definitions (`SubAgent`) and DAG scheduler nodes (`DagNode`) support `node_affinity` and `required_capabilities` (e.g. `cuda`, `rustc`, `docker`); `SubAgent` also supports `fallback_local` (boolean, default `false`).
    - `RemoteNodeSelector` automatically routes nodes to connected peers offering matching hardware/toolchains. Unknown trust tiers fail closed, and peers without a live transport session are treated as unreachable.
    - **Loud Error Policy**: If an affinity target is absent, disconnected, lacks required capabilities, or has an unauthorized/unknown trust tier, execution halts immediately with an actionable error. Silent fallback to local execution is strictly prohibited; local execution on affinity miss occurs only when `fallback_local: true` is explicitly opted in.
@@ -158,27 +156,29 @@ Distributed multi-agent team workflows allow agents on one machine to dispatch t
 
 ---
 
-## 8. Content-Addressed Deliverable Transfer & Federated Omni-Search
+## 8. Federated Omni-Search (`STREAM 0x08`)
 
-Fleet nodes transfer deliverables with cryptographic verification and perform unified search across machines:
+Fleet nodes answer each other's unified searches over Stream `0x08`; the mesh leg is live and fails loud:
 
-1. **Content-Addressed Storage (CAS) Streaming (`STREAM 0x06`)**:
-   - Large deliverables (binaries, test reports, diff bundles) are transferred on demand over Stream `0x06` in 256 KB chunk frames.
-   - Verified against the catalog's SHA-256 hash using the `sha2` crate.
-   - Staged in temporary `.tmp-<uuid>` files and atomically committed to `.baoclaw/cache/cas/<sha256>`.
-   - Any corruption or digest mismatch aborts the transfer and deletes the staging file immediately.
-2. **Tenant Boundary Enforcement**:
-   - Remote queries and artifact downloads are strictly gated by `MeshPeer::allows_project(&project)`.
-   - Peers assigned to specific project scopes cannot access deliverables or search results from unlisted projects.
-3. **Extraction-Guarded Federated Omni-Search (`STREAM 0x08`)**:
-   - Agents and operators search across connected peers using `/find --mesh <query>` or `UnifiedSearchTool(mesh_scope="all")`.
-   - Outbound search hits pass through `ExtractionGuard` to scrub sensitive credentials (`[REDACTED_SECRET]`).
-   - Results from multiple nodes are combined using Reciprocal Rank Fusion ($k=60$) and tagged with locality badges (`[Locality: Remote @ <alias>]`).
+1. **Production Scatter-Gather**:
+   - `/find --mesh <query>` and `UnifiedSearchTool(scope="mesh")` scatter the query to every connected peer over the daemon's stream router and fuse the answers with Reciprocal Rank Fusion ($k=60$).
+   - Responses correlate back by `request_id`; a peer disconnect resolves its pending slot instead of hanging the scatter.
+   - Inbound queries are answered from the answering node's own memory and catalog layers, so peers see exactly what a local searcher would see.
+   - Every result is tagged with locality provenance (`[Locality: Remote @ <alias>]`).
+2. **Tenant Boundary & DLP**:
+   - Queries from peers absent from the pinned registry are dropped before any local search runs.
+   - `MeshPeer::allows_project(&project)` gates both the request's project filter and each result row.
+   - Outbound titles and summaries pass through `ExtractionGuard` (`[REDACTED_SECRET]`) before leaving the host.
+3. **Fail-Loud Semantics**:
+   - An explicit mesh request (`scope="mesh"` / `mesh_scope="mesh"`) errors when fleet mesh is disabled or no peers are connected — it never silently returns local-only results.
+   - Fused requests (`mesh_scope="all"`) keep local results and report the mesh leg's status in the payload (`mesh_status`: `ok: N of M connected mesh peers responded` or `mesh_unavailable: ...`).
 4. **Interactive Mesh Commands**:
-   - `/mesh status` — View active mesh transport, bridge, and CAS metrics.
+   - `/mesh status` — View active mesh transport and bridge metrics.
    - `/mesh peers` — View connected and pinned peers.
    - `/mesh scan` — Discover nearby nodes on LAN.
    - `/mesh pending` — Inspect quarantined nodes at the Consent Gate.
    - `/mesh approve <pin>` / `/mesh reject <pin>` — Manage pending authorizations.
    - `/mesh block <id>` / `/mesh unblock <id>` — Sever connections and adjust access tiers.
    - `/find --mesh <query>` — Search memory decisions and catalog deliverables across all connected nodes.
+
+> **Removed streams (issue #78 wire-or-delete):** Stream `0x04` (agent mailbox) and Stream `0x06` (CAS chunk streaming) carried zero traffic — no tool or command ever produced or consumed their frames — so the modules were deleted rather than left as dead code. If cross-box agent dialogue or remote deliverable fetch becomes a product requirement, revive `mesh/mailbox.rs` / `mesh/cas.rs` from git history and route them through the stream router.

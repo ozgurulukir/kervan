@@ -96,6 +96,10 @@ pub struct HeadlessEngineKit {
     /// Optional custom remote tool dispatcher for cross-host execution.
     pub remote_dispatcher:
         Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
+    /// Federated search scatter shared by UnifiedSearchTool, the `/find` IPC
+    /// path and the mesh router's Stream 0x08 leg. `None` = fleet mesh is
+    /// disabled and mesh searches fail loud.
+    pub mesh_search_scatter: Option<Arc<crate::mesh::search::FederatedSearchScatter>>,
 }
 
 impl HeadlessEngineKit {
@@ -130,6 +134,7 @@ impl HeadlessEngineKit {
             mesh_discovery: None,
             mesh_peers: None,
             remote_dispatcher: None,
+            mesh_search_scatter: None,
         }
     }
 }
