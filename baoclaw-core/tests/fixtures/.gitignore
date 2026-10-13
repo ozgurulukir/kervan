@@ -1,0 +1,2 @@
+# Ad-hoc review-run DAG payloads (local session artifacts, not test fixtures)
+pr_review_*.json
