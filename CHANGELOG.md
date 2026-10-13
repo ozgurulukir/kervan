@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions followed Semantic Versioning through 2.1.0; releases now use
 calendar versioning (`YYYY.MM.DD`).
 
+## [Unreleased]
+
+### Security
+
+- Legacy mesh state migration no longer imports the node identity or peer
+  registry from the process working directory (#104). The only automatic
+  source is `<state_dir>/workspace/.baoclaw/`; sources must be regular,
+  daemon-owned, not group/world-writable files that parse as the expected
+  schema. A planted `<cwd>/.baoclaw/mesh_identity.json` is reported in a
+  warning and must be copied manually after inspection.
+
 ## [2026.10.13] - 2026-10-13
 
 First calendar-versioned entry; it covers the catalog, team, config, memory,

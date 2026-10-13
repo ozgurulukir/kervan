@@ -96,19 +96,7 @@ impl NodeIdentity {
         let path = identity_file.as_ref();
         if path.exists() {
             let data = fs::read(path)?;
-            let persisted: PersistedNodeIdentity = serde_json::from_slice(&data)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-
-            if persisted.secret_key_bytes.len() != 32 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "Invalid secret key length in identity file (must be 32 bytes)",
-                ));
-            }
-            let mut seed = [0u8; 32];
-            seed.copy_from_slice(&persisted.secret_key_bytes);
-            let mut id = Self::from_seed(&seed, Some(persisted.alias));
-            id.created_at = persisted.created_at;
+            let mut id = Self::parse_persisted(&data)?;
             if let Some(new_alias) = alias.filter(|a| !a.trim().is_empty()) {
                 id.alias = new_alias;
             }
@@ -118,6 +106,27 @@ impl NodeIdentity {
             id.save_to(path)?;
             Ok(id)
         }
+    }
+
+    /// Parses and validates the persisted `mesh_identity.json` byte format.
+    ///
+    /// Shared by [`Self::load_or_create`] and legacy-state migration so that the
+    /// migration only ever copies files the daemon itself could load.
+    pub fn parse_persisted(data: &[u8]) -> Result<Self, std::io::Error> {
+        let persisted: PersistedNodeIdentity = serde_json::from_slice(data)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+        if persisted.secret_key_bytes.len() != 32 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Invalid secret key length in identity file (must be 32 bytes)",
+            ));
+        }
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&persisted.secret_key_bytes);
+        let mut id = Self::from_seed(&seed, Some(persisted.alias));
+        id.created_at = persisted.created_at;
+        Ok(id)
     }
 
     /// Saves the identity to disk with strict permissions (0600 on Unix).

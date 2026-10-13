@@ -1455,10 +1455,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // so the inbound worker sandbox can snapshot it.
     let (mesh_identity, mesh_peer_registry) = if baoclaw_config.mesh.enabled {
         let state_dir = baoclaw_core::mesh::resolve_mesh_state_dir(Some(&baoclaw_config.mesh));
-        baoclaw_core::mesh::migrate_legacy_mesh_state(
+        baoclaw_core::mesh::warn_unimported_cwd_identity(
             &state_dir,
             std::path::Path::new(&opts.cwd_str),
         );
+        baoclaw_core::mesh::migrate_legacy_mesh_state(&state_dir);
         let (id_path, peers_path) = baoclaw_core::mesh::mesh_state_paths(&state_dir);
         match baoclaw_core::mesh::NodeIdentity::load_or_create(
             &id_path,

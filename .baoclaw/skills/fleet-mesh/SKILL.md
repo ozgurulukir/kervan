@@ -14,10 +14,11 @@ This skill teaches the model and operator how to inspect, configure, and manage 
 In a distributed BaoClaw fleet connecting physical machines (developer workstations, remote build servers, GPU boxes, cloud instances):
 
 1. **Every Node is Sovereign**: Each daemon maintains its own Ed25519 identity keypair in `~/.baoclaw/mesh_identity.json` (mode `0600`). Daemons are addressed by immutable cryptographic URNs (`urn:baoclaw:node:<hex_public_key>`) and human aliases.
-2. **Private Key Seclusion Invariant**: A node's private key NEVER enters LLM context windows, prompt templates, tool schemas, or telemetry streams. Cryptographic operations (signing, handshake, attestation) occur strictly inside compiled core binaries.
-3. **First-Encounter Consent Gate**: Nodes exchanging public keys for the first time are quarantined in `PendingConsent` until the operator explicitly verifies the Short Authentication String (SAS PIN) and approves pairing.
-4. **Zero-Touch Reconnection**: Once approved, public keys are pinned into `~/.baoclaw/mesh_peers.json`. All subsequent connections re-authenticate automatically without prompting the operator.
-5. **Fail-Closed on Tamper or Block**: Any key alteration or connection from an `untrusted` / blocked peer fails closed immediately.
+2. **Single Trusted Migration Source**: Legacy mesh state is auto-migrated only from `<state_dir>/workspace/.baoclaw/` (regular files, daemon-owned, not group/world-writable, schema-valid). `<cwd>/.baoclaw/mesh_identity.json` is never imported, only warned about; to adopt it, inspect it, copy it into the state directory manually, and restart.
+3. **Private Key Seclusion Invariant**: A node's private key NEVER enters LLM context windows, prompt templates, tool schemas, or telemetry streams. Cryptographic operations (signing, handshake, attestation) occur strictly inside compiled core binaries.
+4. **First-Encounter Consent Gate**: Nodes exchanging public keys for the first time are quarantined in `PendingConsent` until the operator explicitly verifies the Short Authentication String (SAS PIN) and approves pairing.
+5. **Zero-Touch Reconnection**: Once approved, public keys are pinned into `~/.baoclaw/mesh_peers.json`. All subsequent connections re-authenticate automatically without prompting the operator.
+6. **Fail-Closed on Tamper or Block**: Any key alteration or connection from an `untrusted` / blocked peer fails closed immediately.
 
 ---
 
