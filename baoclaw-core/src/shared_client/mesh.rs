@@ -194,9 +194,9 @@ pub(super) async fn scm_mesh_pair(
                     let peer_meta = session.remote_peer.clone();
                     let session_arc = Arc::new(session);
                     if let Some(stream) = stream_opt {
-                        if let Some(ref bridge) = shared.mesh_bridge {
-                            bridge
-                                .attach_peer_stream(
+                        if let Some(ref router) = shared.mesh_router {
+                            router
+                                .attach(
                                     peer_meta.node_id.clone(),
                                     session_arc,
                                     stream,

@@ -40,6 +40,10 @@ pub struct MeshServerState {
     pub pending_consent: Arc<RwLock<PendingConsentMap>>,
     pub active_sessions: Arc<RwLock<HashMap<String, Arc<NoiseSession>>>>,
     pub event_bridge: Arc<RwLock<Option<Arc<super::bridge::MeshEventBridge>>>>,
+    /// Multi-stream inbound router (Streams 0x03/0x05/0x07). When set it owns
+    /// every established peer connection; the event-bridge-only fallback
+    /// below applies only when no router was configured.
+    pub stream_router: Arc<RwLock<Option<Arc<super::router::MeshStreamRouter>>>>,
 }
 
 /// Daemon background TCP server accepting authenticated mesh connections.
@@ -68,6 +72,7 @@ impl MeshTransportServer {
             pending_consent: Arc::new(RwLock::new(HashMap::new())),
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
             event_bridge: Arc::new(RwLock::new(None)),
+            stream_router: Arc::new(RwLock::new(None)),
         });
 
         let shutdown_notify = Arc::new(Notify::new());
@@ -263,6 +268,12 @@ impl MeshTransportServer {
     /// Accesses the attached Fleet Event Bus Bridge, if any.
     pub async fn event_bridge(&self) -> Option<Arc<super::bridge::MeshEventBridge>> {
         self.state.event_bridge.read().await.clone()
+    }
+
+    /// Binds the multi-stream inbound router that owns established peer
+    /// connections (Streams 0x03 event bus, 0x05 meta-tool RPC, 0x07 aborts).
+    pub async fn set_stream_router(&self, router: Arc<super::router::MeshStreamRouter>) {
+        *self.state.stream_router.write().await = Some(router);
     }
 
     /// Shuts down the listener.
@@ -541,16 +552,21 @@ async fn handle_incoming_connection(
         );
 
         let stream = framed.into_inner();
-        let bridge_opt = state.event_bridge.read().await.clone();
-        if let Some(bridge) = bridge_opt {
-            bridge
-                .attach_peer_stream(
+        let router_opt = state.stream_router.read().await.clone();
+        if let Some(router) = router_opt {
+            router
+                .attach(
                     peer.node_id.clone(),
                     session.clone(),
                     stream,
                     super::bridge::MeshSubscriptionFilter::all(),
                 )
                 .await;
+        } else {
+            eprintln!(
+                "[mesh] No stream router configured; established connection from peer '{}' carries no frame service",
+                peer.alias
+            );
         }
     }
 

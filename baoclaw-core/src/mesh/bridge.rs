@@ -5,22 +5,19 @@
 // Zero-disk-write isolation: foreign events strictly update in-memory caches and reactive projections.
 
 use super::dedup::DedupRingBuffer;
-use super::framing::{MeshFrame, MeshFrameCodec, MeshFrameType, EVENT_BUS_STREAM_ID, MAX_HOPS};
+use super::framing::{MeshFrame, MeshFrameType, EVENT_BUS_STREAM_ID, MAX_HOPS};
 use super::identity::NodeIdentity;
 use super::noise::NoiseSession;
 use super::peers::PeerRegistry;
 use super::sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};
 use crate::engine::catalog::entry::IndexEntry;
 use crate::engine::catalog::event_bus::{CatalogEventEnvelope, FleetEventBus};
-use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Mutex, Notify, RwLock};
-use tokio_util::codec::Framed;
 
 /// Default history retention for catch-up synchronization (2,048 events).
 pub const DEFAULT_HISTORY_CAPACITY: usize = 2048;
@@ -344,36 +341,32 @@ impl MeshEventBridge {
         }
     }
 
-    /// Attaches an established duplex connection to the bridge.
-    pub async fn attach_peer_stream(
+    /// Registers an established peer connection handle owned by the stream
+    /// router and transmits the local subscription filter plus catch-up sync
+    /// request. Frame ingress/egress is multiplexed by the router; the bridge
+    /// only keeps the outbound channel for event forwarding.
+    pub async fn register_peer_channel(
         self: &Arc<Self>,
         peer_node_id: String,
         session: Arc<NoiseSession>,
-        stream: TcpStream,
+        tx: mpsc::Sender<MeshFrame>,
         local_filter: MeshSubscriptionFilter,
     ) {
-        let (tx, mut rx) = mpsc::channel::<MeshFrame>(1024);
-        let framed = Framed::new(stream, MeshFrameCodec);
-        let (mut sink, mut reader) = framed.split();
+        let handle = ActivePeerBridge {
+            node_id: peer_node_id.clone(),
+            node_urn: session.remote_peer.node_urn.clone(),
+            alias: session.remote_peer.alias.clone(),
+            session: session.clone(),
+            filter: MeshSubscriptionFilter::all(),
+            last_seen_seq: AtomicU64::new(session.remote_peer.last_seen_seq),
+            tx: tx.clone(),
+        };
+        self.peers
+            .write()
+            .await
+            .insert(peer_node_id.clone(), handle);
 
-        // 1. Register active peer handle
-        {
-            let handle = ActivePeerBridge {
-                node_id: peer_node_id.clone(),
-                node_urn: session.remote_peer.node_urn.clone(),
-                alias: session.remote_peer.alias.clone(),
-                session: session.clone(),
-                filter: MeshSubscriptionFilter::all(),
-                last_seen_seq: AtomicU64::new(session.remote_peer.last_seen_seq),
-                tx: tx.clone(),
-            };
-            self.peers
-                .write()
-                .await
-                .insert(peer_node_id.clone(), handle);
-        }
-
-        // 2. Transmit local subscription filter frame to peer
+        // Transmit local subscription filter frame to peer
         if let Ok(filter_bytes) = serde_json::to_vec(&local_filter) {
             if let Ok(ciphertext) = session.encrypt(&filter_bytes) {
                 let _ = tx
@@ -386,10 +379,12 @@ impl MeshEventBridge {
             }
         }
 
-        // 3. Request catch-up if peer has a known prior high-water mark
-        let since_seq = session.remote_peer.last_seen_seq;
-        let sync_req =
-            EventCatchupSync::build_sync_request(&self.identity.node_urn, since_seq, local_filter);
+        // Request catch-up against the peer's known prior high-water mark
+        let sync_req = EventCatchupSync::build_sync_request(
+            &self.identity.node_urn,
+            session.remote_peer.last_seen_seq,
+            local_filter,
+        );
         if let Ok(req_bytes) = serde_json::to_vec(&sync_req) {
             if let Ok(ciphertext) = session.encrypt(&req_bytes) {
                 let _ = tx
@@ -401,50 +396,11 @@ impl MeshEventBridge {
                     .await;
             }
         }
+    }
 
-        // 4. Writer task
-        let s_notify = self.shutdown_notify.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = s_notify.notified() => break,
-                    frame_opt = rx.recv() => {
-                        match frame_opt {
-                            Some(frame) => {
-                                if sink.send(frame).await.is_err() {
-                                    break;
-                                }
-                            }
-                            None => break,
-                        }
-                    }
-                }
-            }
-        });
-
-        // 5. Reader task
-        let b_self = self.clone();
-        let p_id = peer_node_id.clone();
-        let p_session = session.clone();
-        let r_notify = self.shutdown_notify.clone();
-
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = r_notify.notified() => break,
-                    frame_res = reader.next() => {
-                        match frame_res {
-                            Some(Ok(frame)) => {
-                                let _ = b_self.handle_inbound_frame(&p_id, &p_session, frame).await;
-                            }
-                            _ => break,
-                        }
-                    }
-                }
-            }
-            // Cleanup on disconnection
-            b_self.peers.write().await.remove(&p_id);
-        });
+    /// Removes a disconnected peer's outbound channel.
+    pub async fn unregister_peer(&self, peer_node_id: &str) {
+        self.peers.write().await.remove(peer_node_id);
     }
 
     /// Returns live operational metrics: (active_peers, forwarded_events, received_events).

@@ -365,11 +365,11 @@ impl MeshDiscoveryManager {
                                         .await
                                         .insert(n_id.clone(), session_arc.clone());
                                     if let Some(stream) = stream_opt {
-                                        let bridge_opt =
-                                            srv_clone.state.event_bridge.read().await.clone();
-                                        if let Some(bridge) = bridge_opt {
-                                            bridge
-                                                .attach_peer_stream(
+                                        let router_opt =
+                                            srv_clone.state.stream_router.read().await.clone();
+                                        if let Some(router) = router_opt {
+                                            router
+                                                .attach(
                                                     n_id,
                                                     session_arc,
                                                     stream,
