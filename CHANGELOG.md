@@ -2,8 +2,60 @@
 
 All notable changes to BaoClaw are documented here.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and versions follow Semantic Versioning.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versions followed Semantic Versioning through 2.1.0; releases now use
+calendar versioning (`YYYY.MM.DD`).
+
+## [2026.10.13] - 2026-10-13
+
+First calendar-versioned entry; it covers the catalog, team, config, memory,
+and fleet-mesh waves shipped since 2.1.0 (Plans 1–23E).
+
+### Added
+
+- Unified asset catalog: URN addressing, provenance index, a staleness and
+  freshness engine with `--if-stale` gates, and pluggable layer adapters
+  (Plans 1–3).
+- Event-sourced catalog on SQLite (`catalog-events.db`): fold reconciliation,
+  crash-safe batch appends, resumable watch streams, causality graph and
+  time-travel (`catalog why`, `--at <seq>`), and cross-project fleet status
+  (Plans 4–10, 16).
+- Cognitive memory: ADR/RFC decision extraction (`category: "decision"`),
+  episodic staleness cases, and the unified cognitive & deliverable search
+  tool with RRF fusion (Plans 18, 19, 22).
+- Runtime tools: `ProjectTool`, `CronTool`, `TaskTool`; DAG teams on
+  `petgraph::StableDiGraph` with ephemeral git worktrees (Plans 11–14, 20).
+- Config evolution: typed schema, hot reload and `config.set` IPC, a
+  TypeScript config SDK shared by all gateways, 5-tier scoping, and launch
+  flags (Plans 20B–20E).
+- Distributed Fleet Mesh: sovereign Ed25519 identity with Noise transport,
+  LAN discovery and the pairing Consent Gate, cross-host event-bus bridge,
+  remote team dispatch (stream 0x05) with Ed25519 attestation and sandbox
+  worktrees, distributed abort (stream 0x07), and federated omni-search
+  (stream 0x08) (Plans 23A–23E).
+- Web gateway: SmartUI in-chat components, streaming UX (stick-to-bottom,
+  coalesced re-render, streaming caret), and theme-token hygiene enforced by
+  a regression test.
+- Telegram v2 gateway migration onto the unified Gateway SDK.
+
+### Changed
+
+- Mesh wire-or-remove: the mailbox (stream 0x04) and CAS (stream 0x06)
+  surfaces were deleted, distributed abort now owns stream 0x07, and
+  federated search is wired end-to-end.
+- Remote team dispatch resolves affinity and capabilities against connected
+  peers, fails loudly on a miss, and verifies results cryptographically;
+  `fallback_local` is the explicit opt-in for local execution.
+- The shared `stream/event` ownership predicate now lives in `baoclaw-ipc`
+  and is used by both the Telegram and web gateways.
+
+### Fixed
+
+- Telegram and web gateway cross-run message duplication (stream/event
+  ownership stamping) with in-flight turn counting for terminal events.
+- Web gateway: zero undefined theme tokens across all 13 themes and
+  comprehensive `prefers-reduced-motion` support.
+- MCP server configs always carry their `config_path`.
 
 ## [2.1.0] - 2026-08-27
 

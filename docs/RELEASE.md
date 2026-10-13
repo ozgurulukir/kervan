@@ -7,25 +7,25 @@ truth, and every workspace package manifest uses the same version. The root
 `package-lock.json` is the only Node lockfile (single npm workspace root);
 per-package lockfiles no longer exist.
 
-Use Semantic Versioning:
-
-- Major: breaking core-to-gateway protocol changes
-- Minor: backwards-compatible features
-- Patch: backwards-compatible fixes
+Releases use calendar versioning (`YYYY.MM.DD`, e.g. `2026.10.13`), dated to
+the release day; versions followed Semantic Versioning through 2.1.0. A
+`YYYY.MM.DD` string is a valid npm semver triple, so the release flow below is
+unchanged. Breaking changes are called out in the `CHANGELOG.md` entry rather
+than encoded in the version number.
 
 ## Release Flow
 
 1. Update the version in the root and all workspace manifests with `npm version
-X.Y.Z --no-git-tag-version --workspaces --include-workspace-root`.
+YYYY.MM.DD --no-git-tag-version --workspaces --include-workspace-root`.
 2. Update the matching `CHANGELOG.md` section and verify the root
    `package-lock.json` agrees.
 3. Run `npm run verify-all` and the gateway test commands.
 4. Commit the version and changelog changes.
-5. Create an annotated tag: `git tag -a vX.Y.Z -m "BaoClaw vX.Y.Z"`.
-6. Push the commit and tag together: `git push origin HEAD vX.Y.Z`.
+5. Create an annotated tag: `git tag -a vYYYY.MM.DD -m "BaoClaw vYYYY.MM.DD"`.
+6. Push the commit and tag together: `git push origin HEAD vYYYY.MM.DD`.
 
 Do not create a tag before the release commit is reviewed. Existing release
-tags are immutable; publish a new patch version when a release needs correction.
+tags are immutable; publish a new dated version when a release needs correction.
 
 ## Supported Platforms and Recovery
 
@@ -45,11 +45,11 @@ tags are immutable; publish a new patch version when a release needs correction.
 
 ## Dry Run
 
-To rehearse the flow, use a temporary branch and a patch version:
+To rehearse the flow, use a temporary branch and a date version:
 
 ```bash
 git switch -c release-dry-run
-npm version 2.1.1 --no-git-tag-version --workspaces --include-workspace-root
+npm version 2026.10.14 --no-git-tag-version --workspaces --include-workspace-root
 git diff -- package.json */package.json package-lock.json
 git switch -
 git branch -D release-dry-run
