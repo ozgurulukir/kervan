@@ -50,7 +50,7 @@ run: ## Start the BaoClaw daemon
 	cd baoclaw-core && cargo run -- --daemon --cwd $(shell pwd)
 
 tui: ## Start the TUI (requires daemon running)
-	@SOCK=$$(find /tmp -name "baoclaw*.sock" -user $$USER 2>/dev/null | head -1); \
+	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "baoclaw*.sock" 2>/dev/null; find /tmp -name "baoclaw*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \
 	if [ -z "$$SOCK" ]; then \
 		echo "ERROR: No daemon socket found. Start daemon first: make run"; \
 		exit 1; \
@@ -59,7 +59,7 @@ tui: ## Start the TUI (requires daemon running)
 	cd ts-ipc && npm run tui -- $$SOCK
 
 cli: ## Run CLI (one-shot command, requires daemon)
-	@SOCK=$$(find /tmp -name "baoclaw*.sock" -user $$USER 2>/dev/null | head -1); \
+	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "baoclaw*.sock" 2>/dev/null; find /tmp -name "baoclaw*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \
 	if [ -z "$$SOCK" ]; then \
 		echo "ERROR: No daemon socket found. Start daemon first: make run"; \
 		exit 1; \

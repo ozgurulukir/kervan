@@ -47,6 +47,24 @@ BaoClaw can retain selected knowledge about you and your projects over time. Sel
 
 Detailed feature walkthrough and command reference: [docs/FEATURES.md](docs/FEATURES.md).
 
+## Monorepo Layout & Workspace Map
+
+BaoClaw is structured as a monorepo combining a Rust daemon with a single-root Node.js/TypeScript workspace:
+
+```text
+.
+├── baoclaw-core/          # Rust daemon & CLI binaries (baoclaw-core, bao-team)
+├── ts-ipc/                # Shared IPC client library (baoclaw-ipc), CLI, and Ink TUI
+├── gateways/              # Surface-specific chat gateways
+│   ├── telegram/          # Telegram bot gateway (baoclaw-telegram)
+│   ├── feishu/            # Feishu/Lark bot gateway (baoclaw-feishu)
+│   ├── whatsapp/          # WhatsApp gateway (baoclaw-whatsapp)
+│   └── web/               # Web chat frontend & server (baoclaw-web)
+├── docs/                  # Technical documentation & operational runbooks
+├── Makefile               # Shortcuts for setup, testing, formatting, and running
+└── install.sh             # Canonical installer script
+```
+
 ## Support Matrix
 
 | Client/platform | Status    | Verified scope and limitations                                                                                                                                                                                                                                                                   |
@@ -106,7 +124,7 @@ Key design: **one global daemon process manages all projects**. Each project dir
 For a deep dive into the query engine, tool execution, permission
 system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
 
-## Installation
+## Installation & Getting Started
 
 ### Prerequisites
 
@@ -114,7 +132,7 @@ system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
 - **Node.js** (22+) — [nodejs.org](https://nodejs.org)
 - An LLM API key (Anthropic, OpenRouter, or any OpenAI-compatible provider)
 
-### Linux / macOS
+### Quick Start (Linux / macOS)
 
 ```bash
 git clone https://github.com/baohx/BaoClaw.git
@@ -122,7 +140,7 @@ cd BaoClaw
 ./install.sh
 ```
 
-The installer builds the Rust core, installs Node.js dependencies at the npm workspace root, and creates the `baoclaw`, `baoclaw-tui`, `baoclaw-web`, `baoclaw-telegram`, `baoclaw-feishu`, and `baoclaw-whatsapp` launchers in `~/.local/bin/`.
+The installer builds the Rust core, installs Node.js dependencies at the npm workspace root, pre-bundles the CLI (`npm run build:cli`), and creates launchers (`baoclaw`, `baoclaw-tui`, `baoclaw-web`, etc.) in `~/.local/bin/`.
 
 ### Windows (WSL2)
 
@@ -138,25 +156,48 @@ cd BaoClaw
 ./install.sh
 ```
 
-### Manual Setup
+### Manual Setup & Local Development Workflow
+
+To set up the repository for development without running `install.sh`:
 
 ```bash
-# 1. Build Rust core
-cd baoclaw-core
-cargo build --release
-cd ..
-
-# 2. Install Node.js dependencies (single npm workspace root)
+# 1. Install all dependencies (Rust dependencies + hoisted npm workspaces)
+make install
+# Or manually:
+cd baoclaw-core && cargo fetch && cd ..
 npm install
+
+# 2. Build Rust binaries & TS CLI bundle
+cargo build --manifest-path baoclaw-core/Cargo.toml --release
+npm run build:cli
 
 # 3. Set your API key
 export ANTHROPIC_API_KEY=sk-ant-...
-# Or for OpenAI-compatible:
+# Or for OpenAI-compatible providers:
 export ANTHROPIC_API_KEY=your-key
 export ANTHROPIC_BASE_URL=https://your-provider.com/v1
 
-# 4. Run
-npx tsx ts-ipc/cli.ts
+# 4. Start the daemon and CLI
+make run      # Terminal 1: starts baoclaw-core daemon
+make cli      # Terminal 2: runs interactive CLI connected to the daemon
+```
+
+### Verification & Testing Commands
+
+To verify your environment and run tests across workspaces:
+
+```bash
+# Run all format, lint, typecheck, and cargo check gates
+npm run verify-all
+
+# Run Rust test suite
+cargo test --manifest-path baoclaw-core/Cargo.toml
+
+# Run TypeScript test suites across all workspaces
+npm test
+
+# Run quality checks via Makefile
+make check-all
 ```
 
 Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
