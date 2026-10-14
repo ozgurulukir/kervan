@@ -247,12 +247,12 @@ The implementation spans five primary semantic surfaces:
 
 ## 10. Planned vs As-Built Symbol Reconciliation
 
-| Planned Symbol                      | As-Built Symbol / File                                                         | Status        | Notes                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------ | ------------- | ----------------------------------------------------------------------------------------------- |
-| `DecisionExtractionConfig`          | `DecisionExtractionConfig` in `baoclaw-core/src/engine/memory/extractor.rs:15` | `IMPLEMENTED` | Strongly-typed configuration struct with `enabled` and `min_importance` fields                  |
-| `docs/architecture/rfc-001.md`      | `baoclaw-core/src/engine/memory/extractor.rs`                                  | `ARTIFACT`    | Example architectural path string used in unit test fixtures, not an active repository file     |
-| `docs/adr/0004-sqlite-event-log.md` | `baoclaw-core/src/engine/memory/extractor.rs`                                  | `ARTIFACT`    | Example architectural path string used in unit test fixtures, not an active repository file     |
-| `specs/api.json`                    | `baoclaw-core/src/engine/memory/extractor.rs`                                  | `ARTIFACT`    | Example architectural path string used in negative test fixtures, not an active repository file |
+| Planned Symbol                      | As-Built Symbol / File | Status     | Notes                                                                                                                                                                                    |
+| ----------------------------------- | ---------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DecisionExtractionConfig`          | —                      | `DEFERRED` | Not implemented: no decision-extraction config surface exists in `src/config/schema.rs`; tracked as follow-up Issue #134                                                                 |
+| `docs/architecture/rfc-001.md`      | —                      | `ARTIFACT` | Example path from the plan narrative; not an active repository file and not used in test fixtures (`extractor.rs` tests use `docs/adr/0001-record.md`, `docs/architecture/rfc-cache.md`) |
+| `docs/adr/0004-sqlite-event-log.md` | —                      | `ARTIFACT` | Example path from the plan narrative; not an active repository file and not used in test fixtures                                                                                        |
+| `specs/api.json`                    | —                      | `ARTIFACT` | Example path from the plan narrative; not an active repository file and not used in test fixtures                                                                                        |
 
 ---
 

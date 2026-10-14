@@ -117,18 +117,3 @@ pub async fn stitch_cross_project_why(
 
     Ok(explanation)
 }
-
-/// Helper struct for cross-project causality lineage operations.
-pub struct CrossProjectLineage;
-
-impl CrossProjectLineage {
-    /// Stitch upstream cross-project causality steps into a downstream `WhyExplanation`.
-    pub async fn stitch_why(
-        federation: &FederatedCatalog,
-        downstream_urn: &str,
-        explanation: WhyExplanation,
-        at: Option<&str>,
-    ) -> Result<WhyExplanation, CatalogError> {
-        stitch_cross_project_why(federation, downstream_urn, explanation, at).await
-    }
-}

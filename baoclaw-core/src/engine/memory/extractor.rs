@@ -6,38 +6,8 @@
 
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-
 use crate::engine::memory::store::MemoryStore;
 use crate::engine::security::validate_memory_content;
-
-/// Configuration for architectural decision extraction.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DecisionExtractionConfig {
-    /// Whether background decision extraction is enabled.
-    #[serde(default = "default_extraction_enabled")]
-    pub enabled: bool,
-    /// Minimum importance score for extracted decisions (0.0 to 1.0).
-    #[serde(default = "default_min_importance")]
-    pub min_importance: f64,
-}
-
-fn default_extraction_enabled() -> bool {
-    true
-}
-
-fn default_min_importance() -> f64 {
-    0.7
-}
-
-impl Default for DecisionExtractionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            min_importance: 0.7,
-        }
-    }
-}
 
 /// A parsed architectural decision record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,11 +79,6 @@ impl ExtractedDecision {
 pub struct DecisionExtractor;
 
 impl DecisionExtractor {
-    /// Returns true if decision extraction is enabled according to configuration.
-    pub fn is_enabled(config: Option<&DecisionExtractionConfig>) -> bool {
-        config.map(|c| c.enabled).unwrap_or(true)
-    }
-
     /// Returns true if the file path indicates an architectural deliverable.
     pub fn is_architectural_path(path: &Path) -> bool {
         let path_str = path.to_string_lossy().to_lowercase();
@@ -727,20 +692,5 @@ Real consequences."#;
         let decisions = DecisionExtractor::extract(content, Some(Path::new("rfc-test.md")));
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].decision, "Real architectural decision.");
-    }
-
-    #[test]
-    fn test_decision_extraction_config() {
-        let def = DecisionExtractionConfig::default();
-        assert!(def.enabled);
-        assert!((def.min_importance - 0.7).abs() < f64::EPSILON);
-        assert!(DecisionExtractor::is_enabled(Some(&def)));
-
-        let disabled = DecisionExtractionConfig {
-            enabled: false,
-            min_importance: 0.5,
-        };
-        assert!(!DecisionExtractor::is_enabled(Some(&disabled)));
-        assert!(DecisionExtractor::is_enabled(None));
     }
 }

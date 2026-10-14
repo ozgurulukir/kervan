@@ -217,8 +217,8 @@ Resolved by attaching `CatalogSearchEngine` directly to `CatalogStore` (`Arc<Std
 
 ## 10. Planned vs As-Built Symbol Reconciliation
 
-| Planned Symbol               | As-Built Symbol / File                                                                  | Status    | Notes                                                                                                  |
-| ---------------------------- | --------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
-| `federation/bus_listener.rs` | `baoclaw-core/src/engine/catalog/event_bus.rs` & `federation/mod.rs`                    | `RENAMED` | Bus listening integrated into `event_bus.rs` and `FederatedCatalog::handle_fleet_event`                |
-| `HybridSearchEngine`         | `CatalogSearchEngine` in `baoclaw-core/src/engine/catalog/search/mod.rs:29`             | `RENAMED` | Implemented as `CatalogSearchEngine`; aliased via `pub type HybridSearchEngine = CatalogSearchEngine;` |
-| `FleetSearchCoordinator`     | `FleetSearchCoordinator` in `baoclaw-core/src/engine/catalog/search/fleet_search.rs:16` | `RENAMED` | Implemented in `fleet_search.rs`; `FleetSearchCoordinator` helper provided                             |
+| Planned Symbol               | As-Built Symbol / File                                                                    | Status    | Notes                                                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------- |
+| `federation/bus_listener.rs` | `baoclaw-core/src/engine/catalog/event_bus.rs` & `federation/mod.rs`                      | `RENAMED` | Bus listening integrated into `event_bus.rs` and `FederatedCatalog::handle_fleet_event`                  |
+| `HybridSearchEngine`         | `CatalogSearchEngine` in `baoclaw-core/src/engine/catalog/search/mod.rs:29`               | `RENAMED` | Implemented as `CatalogSearchEngine`; no code alias kept — rename mapping documented here                |
+| `FleetSearchCoordinator`     | `index_all_fleet_projects` in `baoclaw-core/src/engine/catalog/search/fleet_search.rs:15` | `RENAMED` | Implemented as a free function in `fleet_search.rs`; no code alias kept — rename mapping documented here |

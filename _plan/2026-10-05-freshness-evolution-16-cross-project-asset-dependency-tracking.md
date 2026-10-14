@@ -268,10 +268,10 @@ When expanding a node in `CausalityGraph::trace_why`:
 
 ## 12. Planned vs As-Built Symbol Reconciliation
 
-| Planned Symbol        | As-Built Symbol / File                                                                                                       | Status    | Notes                                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------- |
-| `CrossProjectLineage` | `CrossProjectLineage` & `stitch_cross_project_why` in `baoclaw-core/src/engine/catalog/federation/cross_lineage.rs:1`        | `RENAMED` | Implemented modularly in `cross_lineage.rs` to satisfy <=200 line limit; `CrossProjectLineage` helper struct exported |
-| `CatalogWatchStream`  | `CatalogWatch` / `CatalogWatchStream` in `ts-ipc/gateway/catalogWatch.ts:3` & `catalogWatch` IPC in `ts-ipc/protocol.ts:153` | `RENAMED` | Resumable event watch stream implemented in TypeScript Gateway SDK and IPC protocol                                   |
+| Planned Symbol        | As-Built Symbol / File                                                                                 | Status    | Notes                                                                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CrossProjectLineage` | `stitch_cross_project_why` in `baoclaw-core/src/engine/catalog/federation/cross_lineage.rs:14`         | `RENAMED` | Implemented as a free function in `cross_lineage.rs` (split from the federation module to satisfy the <=200 line limit); no code alias kept — rename mapping documented here |
+| `CatalogWatchStream`  | `CatalogWatch` in `ts-ipc/gateway/catalogWatch.ts:22` & `catalogWatch` IPC in `ts-ipc/protocol.ts:153` | `RENAMED` | Resumable event watch stream implemented in TypeScript Gateway SDK and IPC protocol; no code alias kept                                                                      |
 
 ---
 

@@ -218,6 +218,6 @@ The implementation spans three primary semantic surfaces:
 
 ## 10. Planned vs As-Built Symbol Reconciliation
 
-| Planned Symbol    | As-Built Symbol / File                                                              | Status    | Notes                                                                                         |
-| ----------------- | ----------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
-| `SearchResultHit` | `UnifiedSearchHit` in `baoclaw-core/src/tools/builtins/unified_search_types.rs:180` | `RENAMED` | Implemented as `UnifiedSearchHit`; aliased via `pub type SearchResultHit = UnifiedSearchHit;` |
+| Planned Symbol    | As-Built Symbol / File                                                             | Status    | Notes                                                                                  |
+| ----------------- | ---------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------- |
+| `SearchResultHit` | `UnifiedSearchHit` in `baoclaw-core/src/tools/builtins/unified_search_types.rs:12` | `RENAMED` | Implemented as `UnifiedSearchHit`; no code alias kept — rename mapping documented here |

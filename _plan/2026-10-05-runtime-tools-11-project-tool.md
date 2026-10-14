@@ -268,8 +268,8 @@ impl Tool for ProjectTool {
 
 | Planned Symbol        | As-Built Symbol / File                                                | Status       | Notes                                                          |
 | --------------------- | --------------------------------------------------------------------- | ------------ | -------------------------------------------------------------- |
-| `ProjectGetTool`      | `ProjectTool` in `baoclaw-core/src/tools/builtins/project_tool.rs:20` | `SUPERSEDED` | Unified into single `ProjectTool` with `operation: "get"`      |
-| `ProjectRegisterTool` | `ProjectTool` in `baoclaw-core/src/tools/builtins/project_tool.rs:20` | `SUPERSEDED` | Unified into single `ProjectTool` with `operation: "register"` |
+| `ProjectGetTool`      | `ProjectTool` in `baoclaw-core/src/tools/builtins/project_tool.rs:14` | `SUPERSEDED` | Unified into single `ProjectTool` with `operation: "get"`      |
+| `ProjectRegisterTool` | `ProjectTool` in `baoclaw-core/src/tools/builtins/project_tool.rs:14` | `SUPERSEDED` | Unified into single `ProjectTool` with `operation: "register"` |
 
 ---
 

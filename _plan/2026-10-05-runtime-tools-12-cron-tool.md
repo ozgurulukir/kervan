@@ -248,8 +248,8 @@ impl Tool for CronTool {
 
 | Planned Symbol | As-Built Symbol / File                                          | Status       | Notes                                                   |
 | -------------- | --------------------------------------------------------------- | ------------ | ------------------------------------------------------- |
-| `CronListTool` | `CronTool` in `baoclaw-core/src/tools/builtins/cron_tool.rs:22` | `SUPERSEDED` | Unified into single `CronTool` with `operation: "list"` |
-| `ReminderTool` | `CronTool` in `baoclaw-core/src/tools/builtins/cron_tool.rs:22` | `SUPERSEDED` | Unified into single `CronTool`                          |
+| `CronListTool` | `CronTool` in `baoclaw-core/src/tools/builtins/cron_tool.rs:13` | `SUPERSEDED` | Unified into single `CronTool` with `operation: "list"` |
+| `ReminderTool` | `CronTool` in `baoclaw-core/src/tools/builtins/cron_tool.rs:13` | `SUPERSEDED` | Unified into single `CronTool`                          |
 
 ---
 

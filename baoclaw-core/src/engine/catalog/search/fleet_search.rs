@@ -48,16 +48,3 @@ pub async fn index_all_fleet_projects(
 
     total_indexed
 }
-
-/// Coordinator for fleet-wide search operations across registered workspaces.
-pub struct FleetSearchCoordinator;
-
-impl FleetSearchCoordinator {
-    /// Index all deliverables across all registered fleet workspaces into `CatalogSearchEngine`.
-    pub async fn index_all_fleet_projects(
-        fed: &FederatedCatalog,
-        engine: &CatalogSearchEngine,
-    ) -> usize {
-        index_all_fleet_projects(fed, engine).await
-    }
-}

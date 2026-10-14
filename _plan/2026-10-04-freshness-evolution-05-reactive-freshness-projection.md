@@ -163,10 +163,10 @@ overflows, drift detections.
 
 ## 15. Planned vs As-Built Symbol Reconciliation
 
-| Planned Symbol                | As-Built Symbol / File                                                          | Status     | Notes                                                                                                           |
-| ----------------------------- | ------------------------------------------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------- |
-| `Reversed`                    | `petgraph::visit::Reversed`                                                     | `ARTIFACT` | Graph adapter from third-party crate `petgraph` used in DFS downstream closure traversal                        |
-| `ReactiveFreshnessProjection` | `FreshnessProjection` in `baoclaw-core/src/engine/catalog/projection/mod.rs:36` | `RENAMED`  | Implemented as `FreshnessProjection`; aliased via `pub type ReactiveFreshnessProjection = FreshnessProjection;` |
+| Planned Symbol                | As-Built Symbol / File                                                          | Status     | Notes                                                                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Reversed`                    | `petgraph::visit::Reversed`                                                     | `ARTIFACT` | Third-party `petgraph` adapter named in the plan text; not referenced by the implementation (downstream closure uses `petgraph::visit::Dfs` in `baoclaw-core/src/engine/catalog/projection/graph.rs`) |
+| `ReactiveFreshnessProjection` | `FreshnessProjection` in `baoclaw-core/src/engine/catalog/projection/mod.rs:36` | `RENAMED`  | Implemented as `FreshnessProjection`; no code alias kept — the rename mapping is documented here only                                                                                                 |
 
 ## See also
 
