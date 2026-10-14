@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   GatewayCommandBridge,
   parseCommand,
@@ -752,6 +752,21 @@ describe("Gateway CommandBridge", () => {
     assert.match(res!, /peer-beta/);
   });
 
+  it("dispatches /mesh pair with unresolved alias returns actionable error", async () => {
+    const mockClient = {
+      async request(method: string) {
+        if (method === "meshScan") {
+          return { discovered: [] };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const res = await bridge.dispatch("/mesh", "pair unknown-alias");
+    assert.match(res!, /Cannot resolve 'unknown-alias' to an endpoint/);
+    assert.match(res!, /Specify an endpoint directly/);
+  });
+
   it("dispatches /session info and /session list", async () => {
     const mockClient = {
       async request(method: string) {
@@ -829,8 +844,13 @@ describe("Gateway CommandBridge", () => {
   });
 
   it("slash-command parity: all documented slash commands in docs/USAGE.md are registered or explicitly CLI-only", () => {
-    const usagePath = path.resolve(process.cwd(), "docs/USAGE.md");
-    if (!fs.existsSync(usagePath)) return;
+    const usagePath = fileURLToPath(
+      new URL("../../docs/USAGE.md", import.meta.url),
+    );
+    assert.ok(
+      fs.existsSync(usagePath),
+      `docs/USAGE.md must exist at ${usagePath} for the parity check`,
+    );
     const content = fs.readFileSync(usagePath, "utf8");
 
     // Extract section 5 "Useful Slash Commands" code block
@@ -863,8 +883,11 @@ describe("Gateway CommandBridge", () => {
     for (const { cmd, isCliOnly } of documentedCommands) {
       const registered = isRegisteredCommand(cmd);
       if (isCliOnly) {
-        // CLI-only command documented with rationale
-        assert.ok(isCliOnly, `${cmd} is marked CLI-only`);
+        // CLI-only commands must not be registered in the gateway bridge
+        assert.ok(
+          !registered,
+          `${cmd} is marked CLI-only but is registered in CANONICAL_COMMAND_REGISTRY`,
+        );
       } else {
         // Must be registered in gateway command bridge
         assert.ok(
