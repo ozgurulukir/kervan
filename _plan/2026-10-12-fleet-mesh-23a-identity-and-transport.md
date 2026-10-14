@@ -225,9 +225,9 @@ Frame Types:
 - `0x01 Handshake`: Noise XX handshake messages.
 - `0x02 Ping / Pong`: Heartbeat and latency telemetry.
 - `0x03 EventBroadcast`: Serialized `CatalogEventEnvelope` for event bus bridging.
-- `0x04 AgentMessage`: Inter-agent peer-to-peer message (Plan 23D).
+- `0x04 Reserved`: Reserved (AgentMessage formally de-scoped per Plan 23D ADR §10).
 - `0x05 MetaToolRpc`: Remote tool execution request and attested result streaming.
-- `0x06 ChunkStream`: Binary content-addressed deliverable chunk transfer (Plan 23E).
+- `0x06 Reserved`: Reserved (CAS chunk streaming formally de-scoped per Plan 23E ADR §8).
 - `0x07 ConsentSignal`: Distributed Consent Gate approvals/denials and abort signals.
 
 ### E. Wire-Level Extraction Defense (`src/mesh/wire_scrubber.rs`)

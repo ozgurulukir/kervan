@@ -1,8 +1,8 @@
-# Plan 23D: Remote Team Task Dispatch, Cross-Box Agent Messaging & Federated Meta-Tools
+# Plan 23D: Remote Team Task Dispatch, Federated Meta-Tools & Consent Gate
 
-> **Scope**: Extend the autonomous multi-agent team engine (`DagScheduler`, `TeamExecutor`, `bao-team`) to dispatch, supervise, and coordinate sub-agents across physical nodes in the BaoClaw fleet mesh. Surfaces remote capabilities as first-class Federated Meta-Tools (`RemoteToolProxy`) with cognitive model teachings, tags execution locality (`locality: "local" | "remote"`), implements peer-to-peer cross-box agent communication (`AgentMailbox`), enforces an interactive operator Consent Gate (Rıza Kapısı) for privileged cross-node actions, prevents agent deception via cryptographic attestation without private key leakage, and guarantees extraction/exfiltration protection (`ExtractionGuard`).  
+> **Scope**: Extend the autonomous multi-agent team engine (`DagScheduler`, `TeamExecutor`, `bao-team`) to dispatch, supervise, and coordinate sub-agents across physical nodes in the BaoClaw fleet mesh. Surfaces remote capabilities as first-class Federated Meta-Tools (`RemoteToolProxy`) with cognitive model teachings, tags execution locality (`locality: "local" | "remote"`), enforces an interactive operator Consent Gate (Rıza Kapısı) for privileged cross-node actions, prevents agent deception via cryptographic attestation without private key leakage, and guarantees extraction/exfiltration protection (`ExtractionGuard`). Note: Asynchronous cross-box agent mailbox messaging (`AgentMailbox`, `AgentMessage`, `ContextHandoff`, Stream 0x04) was formally de-scoped per ADR §10; cross-host coordination occurs via structured Team DAG dispatch and shared deliverables.  
 > **Target Date**: 2026-10-12  
-> **Status**: Completed  
+> **Status**: Completed (Remote Team DAG Dispatch & Federated Meta-Tools); Cross-Box Agent Mailbox formally de-scoped per ADR §10 (Wire-or-Remove Ledger, PR #84 / Issue #115)  
 > **Depends on**: Plan 07A (TeamTool Contract), Plan 09 (DagScheduler petgraph), Plan 20 (Git Worktree Workspaces), Plan 23A (Mesh Transport), Plan 23B (LAN Discovery)  
 > **Blocks**: Plan 23E (CAS Sync & Federated Search)
 
@@ -26,7 +26,7 @@ Plan 23D introduces a unified cognitive and operational model:
    - Explains execution locality (`locality: "remote"` vs `locality: "local"`).
    - Instructs when to offload heavy workloads to remote nodes.
 3. **Cryptographic Provenance & Anti-Deception Invariant**: Every remote execution result is cryptographically signed with the executing node's Ed25519 key (`ToolAttestationEnvelope`). The local daemon verifies this against the pinned public key. **Private keys are strictly secluded from the LLM**; the agent only sees public URNs and verified badges. A rogue or confused agent cannot deceive the system by faking node authority.
-4. **Cross-Box Inter-Agent Messaging (`AgentMailbox`)**: Sub-agents running on different boxes communicate bidirectionally (`Query`, `Answer`, `ContextHandoff`) over Stream `0x04` of the mesh transport.
+4. **Team DAG Remote Dispatch (`RemoteNodeSelector`, `TeamExecutor`)**: The director coordinates sub-agents across physical nodes over Stream `0x05` (`META_TOOL_STREAM_ID`) in deterministic DAG execution waves. As documented in ADR §10, asynchronous store-and-forward mailbox queues were de-scoped in favor of structured DAG task dispatch and shared deliverables.
 5. **Rıza Kapısı (Distributed Consent Gate)**: Extends `baoclaw-core`'s [`PermissionGate`](file:///home/aristo/Projects/BaoClaw-personal/baoclaw-core/src/permissions/gate.rs) across the network. High-privilege tool calls (bash commands, host modifications, network egress) suspend execution and present an interactive approval card to the human operator via TUI, Telegram, or Web Gateway.
 6. **Extraction & Exfiltration Protection (`ExtractionGuard`)**: Outbound secrets are scrubbed via `aho-corasick`; director system prompts are strictly encapsulated; remote workers are confined to ephemeral git worktrees (Plan 20).
 
@@ -39,7 +39,7 @@ Plan 23D introduces a unified cognitive and operational model:
 1. **First-Class Tool Ergonomics**: Surface remote capabilities to LLM agents as native tools implementing the standard `Tool` trait, complete with schemas and cognitive teachings.
 2. **Explicit Locality Tagging**: Tag all tool contexts, calls, and outputs with `locality: "local"` or `locality: "remote"` alongside owner URNs.
 3. **Cryptographic Anti-Deception**: Validate remote execution results with Ed25519 digital signatures, preventing agent spoofing while strictly keeping private keys secluded from prompts.
-4. **Cross-Box Agent Dialogue**: Enable autonomous sub-agents executing on Host A and Host B to converse and share context via typed `AgentMessage` packets.
+4. **Structured Cross-Box Team Coordination**: Enable autonomous sub-agents executing across physical hosts to coordinate deterministically via capability-aware DAG execution waves, attested task results, and shared deliverables.
 5. **Interactive Rıza Kapısı (Consent Gate)**: Gate all privileged or system-mutating tool calls across the mesh with interactive human approval routed to Home Base cockpits.
 6. **Extraction & Exfiltration Protection**: Prevent data leaks of environment variables, private keys, API secrets, and director system prompts across node boundaries.
 7. **Distributed Deep Abort**: Guarantee that aborting a team centrally cleans up all active remote processes (`SIGINT` -> `SIGKILL`) and temporary worktrees without orphan leaks.
@@ -47,6 +47,7 @@ Plan 23D introduces a unified cognitive and operational model:
 ### Non-goals
 
 - General-purpose distributed chat rooms for human users (this is strictly inter-agent and operator-agent protocol).
+- Asynchronous offline store-and-forward agent mailbox queues (de-scoped per ADR §10).
 - Arbitrary code execution without pairing or consent gates.
 
 ---
@@ -58,17 +59,10 @@ Plan 23D introduces a unified cognitive and operational model:
 │ Host A: Local Workstation (Director / Home Base) Host B: Remote GPU / Builder   │
 │                                                                                 │
 │ ┌─────────────────────────┐                     ┌─────────────────────────┐     │
-│ │ Agent A (Lead Architect)│                     │ Agent B (CUDA Optimizer)│     │
+│ │ Director Agent / Team   │                     │ Remote Worker Sub-Agent │     │
 │ └────────────┬────────────┘                     └────────────▲────────────┘     │
 │              │                                               │                  │
-│              │ 1. Cross-Box Dialogue: "What is tensor size?" │                  │
-│              ├───────────────────────────────────────────────►                  │
-│              │    AgentMailbox Stream (Stream 0x04)          │                  │
-│              │                                               │                  │
-│              │ 2. Response: "Batch size 32 requires 16GB"    │                  │
-│              ◄───────────────────────────────────────────────┤                  │
-│              │                                               │                  │
-│              │ 3. Invokes Remote Meta-Tool:                  │                  │
+│              │ 1. Dispatches Task / Meta-Tool Call           │                  │
 │              │    remote_cuda_benchmark({ "batch": 32 })     │                  │
 │              │    [locality: "remote" @ gpu-server-01]       │                  │
 │              ▼                                               │                  │
@@ -76,17 +70,17 @@ Plan 23D introduces a unified cognitive and operational model:
 │ │ RemoteToolProxy         │                                  │                  │
 │ └────────────┬────────────┘                                  │                  │
 │              │                                  ┌────────────┴────────────┐     │
-│              │  4. Rıza Kapısı (Consent Gate)   │ Executes in Worktree    │     │
+│              │  2. Rıza Kapısı (Consent Gate)   │ Executes in Worktree    │     │
 │              │     Operator Approves via TUI    │ Attestation: Signs with │     │
 │              │     Stream 0x07                  │ Node B Private Key      │     │
 │              ├─────────────────────────────────►└────────────┬────────────┘     │
 │              │                                               │                  │
-│              │  5. Attested Result Envelope (Stream 0x05)    │                  │
+│              │  3. Attested Result Envelope (Stream 0x05)    │                  │
 │              ◄───────────────────────────────────────────────┘                  │
 │ ┌────────────▼────────────┐                                                     │
 │ │ Attestation Verified!   │ (Verified against Node B pinned public key)         │
 │ │ ExtractionGuard Scrub   │ (Private keys NEVER exposed to LLM)                 │
-│ │ Output given to Agent A │                                                     │
+│ │ Output given to Team    │                                                     │
 │ └─────────────────────────┘                                                     │
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -109,9 +103,9 @@ baoclaw-core/
 │   ├── tools/
 │   │   ├── trait_def.rs                  # Extend ToolContext with ExecutionLocality
 │   │   └── builtins/
-│   │       └── remote_proxy.rs           # [NEW] RemoteToolProxy: federated meta-tool wrapper & teachings
+│   │       └── remote_proxy.rs           # RemoteToolProxy: federated meta-tool wrapper & teachings
 │   ├── mesh/
-│   │   ├── mailbox.rs                    # AgentMailbox: cross-node inter-agent dialogue router
+│   │   ├── remote_dispatch.rs            # Stream 0x05 client dispatcher and worker execution loop
 │   │   ├── attestation.rs                # Cryptographic signature validation for meta-tool calls
 │   │   ├── extraction.rs                 # ExtractionGuard: secret scrubbing, prompt encapsulation
 │   │   ├── worker.rs                     # MeshWorker: inbound task execution handler & sandbox
@@ -119,7 +113,8 @@ baoclaw-core/
 │   └── bin/
 │       └── bao-team.rs                   # Render Consent Gate prompts & remote node badges in TUI
 └── tests/
-    └── mesh_meta_tools_and_gate_tests.rs # Hermetic tests for meta-tools, consent gate, anti-spoofing
+    ├── mesh_meta_tools_and_gate_tests.rs # Hermetic tests for meta-tools, consent gate, anti-spoofing
+    └── mesh_team_dispatch_wire_tests.rs  # End-to-end wire tests for cross-host dispatch & sandboxing
 ```
 
 ---
@@ -274,9 +269,9 @@ pub struct CrossNodeConsentRequest {
 - [x] Implement `DistributedConsentGate` in `src/permissions/distributed_gate.rs` with 120s timeout and session allowlist caching.
 - [x] Wire consent prompts into `bao-team` TUI, CLI, Telegram, and Web gateway card handlers.
 
-### Phase 4: Inter-Agent Mailbox & ExtractionGuard (`src/mesh/`)
+### Phase 4: Anti-Exfiltration & Ephemeral Worktrees (`src/mesh/`)
 
-- [x] Implement `AgentMessage` and `AgentMailbox` in `src/mesh/mailbox.rs` for cross-box dialogue (Stream `0x04`).
+- [x] Formally de-scope `AgentMessage` and `AgentMailbox` (Stream `0x04`) per ADR §10 in favor of deterministic DAG dispatch over Stream `0x05`.
 - [x] Implement `ExtractionGuard` in `src/mesh/extraction.rs` with secret scrubbing and prompt injection defense.
 - [x] Implement worktree containment check (`assert_worktree_containment`).
 
@@ -301,7 +296,7 @@ pub struct CrossNodeConsentRequest {
    - Trigger remote mutating meta-tool; verify execution suspends.
    - Issue operator approval; verify execution resumes and completes.
    - Test denial; verify execution halts with actionable error.
-5. **Cross-Box Inter-Agent Dialogue Test**: Verify bidirectional question and answer exchange between Agent A (Node 1) and Agent B (Node 2) via `AgentMailbox`.
+5. **Cross-Host Task Dispatch Wire Test**: Verify roundtrip task dispatch, attested envelope verification, tampering rejection, and worktree isolation via `baoclaw-core/tests/mesh_team_dispatch_wire_tests.rs`.
 
 ---
 
@@ -323,9 +318,9 @@ pub struct CrossNodeConsentRequest {
 4. **Interactive Operator Consent Gate (`src/permissions/distributed_gate.rs`)**:
    - Established stream ID `CONSENT_GATE_STREAM_ID = 0x07`.
    - Implemented `DistributedConsentGate` managing interactive approval for elevated cross-node actions with 120s timeout and session allowlist caching.
-5. **Cross-Box Inter-Agent Mailbox (`src/mesh/mailbox.rs`)**:
-   - Established stream ID `AGENT_MAILBOX_STREAM_ID = 0x04`.
-   - Implemented `AgentMailbox` and `AgentMessage` supporting real-time MPSC subscriptions, synchronous correlated Q&A (`query` / `reply`), and buffered offline inboxes.
+5. **Cross-Box Inter-Agent Mailbox De-scoping**:
+   - Stream `0x04` (`AGENT_MAILBOX_STREAM_ID`) and `AgentMailbox` were pruned in PR #84 (Wire-or-Remove Ledger) and formally de-scoped per ADR §10.
+   - Cross-host coordination is achieved synchronously via `TeamExecutor` and Stream `0x05` (`META_TOOL_STREAM_ID`) dispatch.
 6. **Anti-Exfiltration & Ephemeral Worktree Sandboxing (`src/mesh/extraction.rs`)**:
    - Implemented `ExtractionGuard` with high-speed regex secret scrubbing (`[REDACTED_SECRET]`) for Bearer tokens, OpenAI/Anthropic keys (`sk-*`), Slack tokens, and private keys.
    - Added prompt injection detection and strict worktree filesystem containment check (`assert_worktree_containment`).
@@ -337,14 +332,30 @@ pub struct CrossNodeConsentRequest {
 9. **System Prompt & Teaching Integration (`src/startup.rs`)**:
    - Updated `build_team_guidance_prompt()` to instruct LLM agents on `node_affinity` and `required_capabilities` usage.
 10. **Hermetic Integration Test Suite (`tests/mesh_meta_tools_and_gate_tests.rs`)**:
-    - 8 hermetic test cases verifying locality, cognitive teachings, cryptographic attestation, private key seclusion, consent gate approval/denial/timeout, mailbox dialogue/abort, secret scrubbing/confinement, and task affinity matching.
+    - 16 hermetic test cases verifying locality, cognitive teachings, cryptographic attestation, private key seclusion, consent gate approval/denial/timeout, secret scrubbing/confinement, and task affinity matching.
 
 ### Review & Audit Findings
 
-- **Mailbox Inbound Query Resolution**: Fixed `AgentMailbox::deliver_inbound` so incoming `Query` messages are delivered to recipient agent subscribers rather than inadvertently resolving the sender's pending query oneshot channel.
 - **Anthropic API Key Regex Scrubbing**: Broadened `ExtractionGuard`'s `sk-` pattern (`\bsk-[A-Za-z0-9_\-]{20,}\b`) to capture API keys containing hyphens (e.g. `sk-ant-api03-...`).
 - **Read-Only Remote Concurrency**: Added `is_concurrency_safe(&self)` override on `RemoteToolProxy` to prevent unnecessary lock contention in headless sub-agents.
-- **Verification**: Verified `cargo test --lib` (1,432 passed), `cargo test --bin baoclaw-core` (18 passed), `cargo test --test mesh_meta_tools_and_gate_tests` (8/8 passed), `cargo clippy --all-targets --all-features -- -D warnings` (0 warnings), `npm run typecheck` (0 errors), and `npm run test` (135 passed).
+- **Verification**: Verified `cargo test --lib` (1,432 passed), `cargo test --bin baoclaw-core` (18 passed), `cargo test --test mesh_meta_tools_and_gate_tests` (16 passed), `cargo clippy --all-targets --all-features -- -D warnings` (0 warnings), `npm run typecheck` (0 errors), and `npm run test` (135 passed).
+
+---
+
+## 10. Architecture Decision Record (ADR): Option B De-scoping of Cross-Box Agent Mailbox
+
+- **Context**:  
+  Plan 23D originally proposed two mechanisms for inter-node agent cooperation: (1) capability-aware Team DAG dispatch (`RemoteNodeSelector`, `TeamExecutor`, `RemoteToolProxy`) over Stream `0x05`, and (2) an asynchronous, store-and-forward peer-to-peer mailbox (`AgentMailbox`, `AgentMessage`, `ContextHandoff`) over Stream `0x04`. In PR #84 (commit `216fdc1`), unconsumed mailbox files were deleted to uphold the repository's Wire-or-Remove rule. In Issue #115, the team considered re-introducing minimal mailbox queues (Option A) versus formally de-scoping them in favor of DAG dispatch (Option B).
+- **Decision (Option B)**:  
+  Formally de-scope asynchronous cross-box agent mailbox messaging. Multi-agent workflows in BaoClaw are fundamentally orchestrated through deterministic DAG schedules, explicit dependency edges, and shared deliverable outputs. Introducing an uncoordinated offline store-and-forward channel introduces queue state drift, unpredictable ordering, and duplicate execution risks without adding value over direct DAG dispatch.
+- **Sanctioned Coordination Procedures**:
+  1. _Team DAG Dispatch_: Sub-agents across nodes are coordinated via `TeamExecutor` waves. Tasks requiring remote hardware are routed by `RemoteNodeSelector` using `node_affinity` and `required_capabilities`.
+  2. _Attested Meta-Tool Dispatch_: Remote actions execute over Stream `0x05` (`META_TOOL_STREAM_ID`) with signed `ToolAttestationEnvelope` and operator approval via `DistributedConsentGate` (Stream `0x07`).
+  3. _Context & Deliverable Sharing_: Context hand-offs between agents occur deterministically via task outputs registered in `CatalogStore` and synchronized through Git worktrees.
+- **Consequences**:
+  - Cleanly aligns plan documentation with active codebase reality.
+  - Eliminates dead protocol surface and offline inbox queue maintenance.
+  - Preserves deterministic, reproducible multi-agent execution guarantees.
 
 ---
 
@@ -354,4 +365,4 @@ pub struct CrossNodeConsentRequest {
 - [Plan 20: Ephemeral Git Worktree Team Workspaces](2026-10-07-team-orchestration-20-git-worktree-team-workspaces.md)
 - [Plan 23A: Cryptographic Node Identity, Trust Handshake & Secure Mesh Transport](2026-10-12-fleet-mesh-23a-identity-and-transport.md)
 - [Plan 23B: Local Network Zero-Conf Peer Discovery & Pairing Protocol](2026-10-12-fleet-mesh-23b-lan-discovery-and-pairing.md)
-- [Plan 23E: Content-Addressed Deliverable Transfer & Federated Omni-Search](2026-10-12-fleet-mesh-23e-cas-deliverable-sync-and-federated-search.md)
+- [Plan 23E: Federated Omni-Search & Distributed Cognitive Discovery](2026-10-12-fleet-mesh-23e-cas-deliverable-sync-and-federated-search.md)
