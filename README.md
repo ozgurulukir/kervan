@@ -109,7 +109,7 @@ real credentials in examples or test fixtures.
        │         └───────────────┘         │
        │  ┌──────────────┐ ┌────────────┐ │
        │  │Cron Scheduler│ │ Evolution  │ │
-       │  └──────────────┘ │ Evolution  │ │
+       │  └──────────────┘ │ Engine     │ │
        │                   └────────────┘ │
        └───────────────────────────────────┘
                        │
