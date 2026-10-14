@@ -476,6 +476,28 @@ impl MeshDiscoveryManager {
         self.pairing_state.list_discovered().await
     }
 
+    /// Re-evaluates all previously discovered peers against the live registry.
+    /// Triggered on registry hot-reload so newly pinned peers immediately activate
+    /// zero-touch background connections without waiting for the next mDNS announcement.
+    pub async fn reevaluate_discovered(&self) {
+        let peers = self.pairing_state.list_discovered().await;
+        for peer in peers {
+            if !peer.is_pinned {
+                let is_pinned = self.registry.read().await.get_peer(&peer.node_id).is_some();
+                if is_pinned {
+                    self.process_discovered_peer(
+                        peer.node_id,
+                        peer.node_urn,
+                        peer.alias,
+                        peer.endpoints,
+                        peer.capabilities,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
     /// Resolves a discovered peer by alias, URN, node_id, or prefix.
     pub async fn find_discovered(&self, query: &str) -> Option<DiscoveredPeer> {
         self.pairing_state.find_discovered(query).await
