@@ -2370,6 +2370,12 @@ export class GatewayCommandBridge {
     if (sub === "reload") {
       try {
         const res = await this.client.request<any>("config.reload", {});
+        if (res && typeof res.success === "boolean" && !res.success) {
+          return this.formatError(
+            "Failed to reload configuration",
+            "daemon reported an unsuccessful reload",
+          );
+        }
         let out = `✓ ${this.formatter.bold("Configuration reloaded successfully")}`;
         if (
           Array.isArray(res?.non_reloadable_ignored) &&
@@ -2404,8 +2410,11 @@ export class GatewayCommandBridge {
         }
         out += `\nUse ${this.formatter.code("/config reload")} to reload configuration from disk.`;
         return out;
-      } catch {
-        return `Usage: ${this.formatter.code("/config reload")} to reload configuration from disk.`;
+      } catch (err: any) {
+        return this.formatError(
+          "Failed to read configuration",
+          err?.message || String(err),
+        );
       }
     }
 

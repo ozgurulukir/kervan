@@ -70,7 +70,7 @@ Configuration can be dynamically reloaded or modified at runtime without restart
 
 - `/config` — View current running configuration (credentials automatically masked).
 - `/config reload` — Re-read `~/.baoclaw/config.json` from disk, syncing models, concurrency limits, and operational knobs without gateway disconnects.
-- `/config set <key> <value> [--confirm]` — Atomically mutate a configuration key on disk and in memory (e.g. `/config set max_parallel_tools 12`). Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `--confirm`.
+- `/config set <key> <value> [--confirm]` — Atomically mutate a configuration key on disk and in memory (e.g. `/config set max_parallel_tools 12`). Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `--confirm`. **CLI-only** — gateway chat surfaces (Telegram/WhatsApp/Feishu/Web) expose `/config` `reload`/`show` only, never mutation.
 
 ---
 
@@ -238,7 +238,7 @@ baoclaw-whatsapp         # long-running process
 /cost        (CLI-only) Show cost estimate (terminal unit-pricing calculator)
 /memory      Memory system info (/memory list to view entries)
 /model       Current model configuration (API keys masked automatically)
-/config      View or reload configuration: /config [reload | show | set <key> <value> [--confirm]]
+/config      View or reload configuration: /config [reload|show]
 /session     Session info and listing: /session [list|info]
 /health      Tool health overview (/health all for every tracked tool)
 /rate        Rate the last interaction (good|bad|neutral) for preference data
@@ -249,7 +249,7 @@ baoclaw-whatsapp         # long-running process
 /spec        Spec workflow: /spec list|new|show|status|run
 /status      Daemon connection & session overview
 /tasks       Full alias of /task (run|list|status|stop)
-/clear       Clear conversation context
+/clear       Clear conversation context (clears the terminal screen in the interactive CLI)
 /exit        (CLI-only) Exit terminal REPL
 ```
 
