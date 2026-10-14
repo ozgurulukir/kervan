@@ -1,8 +1,8 @@
-# Plan 23E: Content-Addressed Deliverable Transfer & Federated Omni-Search
+# Plan 23E: Federated Omni-Search & Distributed Cognitive Discovery
 
-> **Scope**: Implement verifiable content-addressed deliverable artifact transfer (CAS) and federated cross-node omni-search across the BaoClaw fleet mesh. Adopts standard crates (`sha2`, `aho-corasick`, `tokio-util`), enforces strict extraction/exfiltration boundaries across remote catalog queries, enables agents and operators to securely stream deliverables with SHA-256 chunk verification, and executes distributed hybrid semantic searches across memory and deliverables spanning all connected daemons.  
+> **Scope**: Implement extraction-guarded federated cross-node omni-search across the BaoClaw fleet mesh. Adopts standard crates (`aho-corasick`), enforces strict extraction/exfiltration boundaries across remote catalog queries, scrubs outbound secrets with `ExtractionGuard`, and executes distributed hybrid semantic searches across memory and deliverables spanning all connected daemons with Reciprocal Rank Fusion (RRF). Note: Deliverable transfer (CAS) has been formally de-scoped in favor of sanctioned out-of-band distribution (Git worktree sync for deliverables, HTTPS releases with SHA-256 checksums for binary distribution) per ADR §8.  
 > **Target Date**: 2026-10-17  
-> **Status**: Completed  
+> **Status**: Completed (Federated Omni-Search & RRF); Deliverable Transfer (CAS) formally de-scoped per ADR §8 (Wire-or-Remove Ledger, PR #84 / Issue #114)  
 > **Depends on**: Plan 21 (Hybrid Semantic Deliverable Search), Plan 22 (Unified Search Tool), Plan 23A (Mesh Transport), Plan 23C (Event Bus Bridge), Plan 23D (Remote Team Dispatch)  
 > **Blocks**: None (Culminating milestone of Phase 5 Fleet Mesh)
 
@@ -10,16 +10,15 @@
 
 ## 1. Executive Summary
 
-With inter-daemon secure transport (Plan 23A), LAN discovery (Plan 23B), event federation (Plan 23C), and distributed DAG execution with inter-agent communication (Plan 23D) operational, the final challenge in the multi-host architecture is **Verifiable Asset Sharing and Global Cognitive Discovery**:
+With inter-daemon secure transport (Plan 23A), LAN discovery (Plan 23B), event federation (Plan 23C), and distributed DAG execution with inter-agent communication (Plan 23D) operational, the final challenge in the multi-host architecture is **Global Cognitive Discovery and Tenant-Isolated Search**:
 
-1. **The Distributed Asset Dilemma**: When a remote worker (Node B) produces a deliverable (e.g., a compiled binary, schema definition, or test benchmark report), the directing node (Node A) receives the metadata event (`urn:baoclaw:artifact:<project>:<id>`), but the actual bytes reside on Node B's local filesystem. If downstream tasks on Node A depend on this file, Node A must obtain the content securely and verifiably.
-2. **The Fragmented Knowledge Dilemma**: Architectural decisions (ADRs/RFCs from Plan 18), episodic breakage cases (Plan 19), and deliverable assets are distributed across separate physical machines. An operator or agent at Home Base needs to search across the entire fleet to find prior decisions or assets without manually logging into each remote host.
-3. **Data Extraction & Leak Prevention**: Querying remote nodes must never become an exfiltration vector for sensitive private projects or credentials. Remote queries must respect project tenant boundaries (`allowed_projects`) and undergo secret scrubbing.
+1. **The Fragmented Knowledge Dilemma**: Architectural decisions (ADRs/RFCs from Plan 18), episodic breakage cases (Plan 19), and deliverable assets are distributed across separate physical machines. An operator or agent at Home Base needs to search across the entire fleet to find prior decisions or assets without manually logging into each remote host.
+2. **Data Extraction & Leak Prevention**: Querying remote nodes must never become an exfiltration vector for sensitive private projects or credentials. Remote queries must respect project tenant boundaries (`allowed_projects`) and undergo secret scrubbing.
+3. **Deliverable Transfer Rationalization**: Artifact and deliverable files are natively synchronized via Git worktrees and repositories, while binary updates are distributed via standard HTTPS release channels with SHA-256 integrity verification. As detailed in ADR §8, custom content-addressed transfer (CAS) was formally de-scoped to adhere to the Wire-or-Remove engineering invariant.
 
-Plan 23E solves these challenges using standard Rust libraries:
+Plan 23E delivers:
 
-- **Content-Addressed Storage (CAS) Streaming**: Deliverable files are transferred on-demand over Stream `0x06` of the mesh transport using chunked streaming (256 KB chunks via `tokio-util`) verified against the asset's SHA-256 digest (`sha2` crate) from its `IndexEntry`. Incoming files are cached in `.baoclaw/cache/cas/<sha256>` with zero possibility of tampering or corruption.
-- **Extraction-Guarded Federated Omni-Search**: Extends Plan 21 (Hybrid Semantic Search) and Plan 22 (`UnifiedSearchTool` & `/find`) to scatter queries across connected peers. Remote daemons execute local hybrid BM25 + dense vector searches against their `MemoryStore` and `CatalogStore`, strictly filtering records against the querying peer's `allowed_projects` policy and passing snippets through `ExtractionGuard` secret scrubbing. Home Base gathers and fuses them using Reciprocal Rank Fusion (RRF), displaying unified search results with node attribution badges (`[Node: gpu-server-01]`).
+- **Extraction-Guarded Federated Omni-Search (`src/mesh/search.rs`)**: Extends Plan 21 (Hybrid Semantic Search) and Plan 22 (`UnifiedSearchTool` & `/find`) to scatter queries across connected peers over Stream `0x08`. Remote daemons execute local hybrid BM25 + dense vector searches against their `MemoryStore` and `CatalogStore`, strictly filtering records against the querying peer's `allowed_projects` policy and passing snippets through `ExtractionGuard` secret scrubbing. Home Base gathers and fuses them using Reciprocal Rank Fusion (RRF), displaying unified search results with node attribution badges (`[Node: gpu-server-01]`).
 - **Unified Multi-Host Gateway Cockpit**: Consolidates `/mesh` and `/find` slash commands across CLI, TUI, Telegram, Web, Feishu, and WhatsApp gateways.
 
 ---
@@ -28,17 +27,16 @@ Plan 23E solves these challenges using standard Rust libraries:
 
 ### Goals
 
-1. **Verifiable Chunked Asset Streaming**: Stream deliverable files of arbitrary size across mesh nodes with end-to-end SHA-256 cryptographic integrity verification using `sha2`.
-2. **Local Content Caching**: Cache verified remote assets in a content-addressed local store (`.baoclaw/cache/cas/<sha256>`), avoiding redundant network transfers for unchanged files.
-3. **Federated Multi-Host Omni-Discovery**: Allow LLM agents and human operators to execute hybrid lexical + semantic searches across memory decisions, episodes, and deliverables residing on all connected peers.
-4. **Extraction Protection & Tenant Isolation**: Strictly filter federated search results against configured `allowed_projects`, preventing unauthorized extraction of private projects or confidential memories.
-5. **Reciprocal Rank Fusion Across Nodes**: Normalize and merge search result ranks from multiple remote nodes into a single coherent score ranking.
-6. **Zero-Trust Transfer Verification**: Fail-closed verification: any chunk or file whose SHA-256 digest does not match the registered catalog metadata is rejected and purged immediately.
-7. **Cross-Surface Cockpit Tooling**: Expose unified `/mesh status`, `/mesh peers`, `/mesh scan`, and `/find --mesh` commands across all gateway surfaces.
+1. **Federated Multi-Host Omni-Discovery**: Allow LLM agents and human operators to execute hybrid lexical + semantic searches across memory decisions, episodes, and deliverables residing on all connected peers.
+2. **Extraction Protection & Tenant Isolation**: Strictly filter federated search results against configured `allowed_projects`, preventing unauthorized extraction of private projects or confidential memories.
+3. **Reciprocal Rank Fusion Across Nodes**: Normalize and merge search result ranks from multiple remote nodes into a single coherent score ranking.
+4. **Cross-Surface Cockpit Tooling**: Expose unified `/mesh status`, `/mesh peers`, `/mesh scan`, and `/find --mesh` commands across all gateway surfaces.
+5. **Fail-Loud Mesh Degradation**: Ensure searches explicitly requesting `--mesh` fail loudly if mesh connectivity is disabled or unreachable, rather than silently degrading to local results.
 
 ### Non-goals
 
-- General-purpose peer-to-peer file sharing or BitTorrent-style swarming (transfers are point-to-point between cooperating paired daemons).
+- Custom P2P chunked file transfer daemon (de-scoped per ADR §8 in favor of Git worktree synchronization and HTTPS releases).
+- General-purpose peer-to-peer file sharing or BitTorrent-style swarming.
 - Syncing entire arbitrary directories outside registered catalog deliverables.
 
 ---
@@ -54,7 +52,7 @@ Plan 23E solves these challenges using standard Rust libraries:
 │ │ Query: "gpu memory pool"│                     │ (Catalog + MemoryStore) │     │
 │ └────────────┬────────────┘                     └────────────▲────────────┘     │
 │              │                                               │                  │
-│              │  1. Federated Search Scatter (Stream 0x04)    │                  │
+│              │  1. Federated Search Scatter (Stream 0x08)    │                  │
 │              ├───────────────────────────────────────────────►                  │
 │              │     (Project Filter: allowed_projects only)   │                  │
 │              │                                               │                  │
@@ -68,22 +66,10 @@ Plan 23E solves these challenges using standard Rust libraries:
 │ │ Local RRF Fusion Engine │                                                     │
 │ │ Results:                │                                                     │
 │ │ [Remote: gpu-01] RFC-12 │                                                     │
-│ └────────────┬────────────┘                                                     │
-│              │                                                                  │
-│              │ Need deliverable artifact bytes?                                 │
-│              │                                                                  │
-│ ┌────────────▼────────────┐                     ┌─────────────────────────┐     │
-│ │ CAS Client (Fetch)      │  3. FetchArtifact   │ CAS Server (Read)       │     │
-│ │ URN: urn:baoclaw:...    ├────────────────────►│ Storage: /data/build/   │     │
-│ │ SHA-256: e3b0c442...    │     (Stream 0x06)   └────────────┬────────────┘     │
-│ └────────────▲────────────┘                                  │                  │
-│              │       4. Chunked Stream (256 KB Chunks)       │                  │
-│              ◄───────────────────────────────────────────────┘                  │
-│ ┌────────────┴────────────┐                                                     │
-│ │ Verify SHA-256 Digest   │ (sha2 crate verification)                           │
-│ │ Write to Local Cache:   │                                                     │
-│ │ .baoclaw/cache/cas/...  │                                                     │
 │ └─────────────────────────┘                                                     │
+│                                                                                 │
+│ Note: Artifact file bytes are synchronized via Git worktrees or HTTPS releases  │
+│ (see ADR §8 for sanctioned distribution procedures).                            │
 └─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -93,16 +79,14 @@ Plan 23E solves these challenges using standard Rust libraries:
 
 ```text
 baoclaw-core/
-├── Cargo.toml                            # sha2 = "0.10", tokio-util = "0.7", aho-corasick = "1.1"
+├── Cargo.toml                            # aho-corasick = "1.1", tokio = "1.0"
 ├── src/
 │   ├── mesh/
-│   │   ├── cas.rs                        # Content-Addressed Storage: chunk encoder, client fetch, server
 │   │   ├── search.rs                     # FederatedSearchScatter: remote scatter-gather query engine
 │   │   ├── extraction.rs                 # ExtractionGuard: tenant boundary check & secret scrubber
-│   │   └── protocol.rs                   # Framing for CAS chunks and federated search queries
-│   ├── tools/builtins/
-│   │   └── unified_search_tool.rs        # Add scope: "mesh" parameter to search across peers
-│   └── startup.rs                        # Initialize CAS cache directory and register mesh search handler
+│   │   └── protocol.rs                   # Multiplexed framing for Stream 0x08 federated search
+│   └── tools/builtins/
+│       └── unified_search_tool.rs        # Add scope: "mesh" parameter to search across peers
 ts-ipc/
 ├── src/
 │   ├── client.ts                         # Add mesh status/peers and federated find client methods
@@ -110,8 +94,8 @@ ts-ipc/
 │       └── commands/
 │           ├── mesh.ts                   # Cross-surface /mesh command handler
 │           └── find.ts                   # Update /find to support --mesh flag
-└── tests/
-    └── mesh_cas_and_search_tests.rs      # Hermetic tests verifying CAS transfer & federated search fusion
+baoclaw-core/tests/
+└── mesh_federated_search_tests.rs        # Hermetic tests verifying tenant isolation, scrubbing & RRF
 ```
 
 ---
@@ -122,40 +106,22 @@ ts-ipc/
 
 Deliverables are addressed by URN and authenticated by SHA-256 via the `sha2` crate:
 
-```rust
-use sha2::{Digest, Sha256};
+````rust
+### A. Deliverable Transfer De-scoping & Sanctioned Procedures
 
-pub const CAS_CHUNK_SIZE: usize = 256 * 1024; // 256 KB chunks
+Custom content-addressed chunk streaming (`CasStore`, `FetchArtifactRequest`, `ArtifactChunkFrame`) was formally de-scoped from the daemon mesh protocol per ADR §8 (Issue #114) to maintain the Wire-or-Remove invariant.
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FetchArtifactRequest {
-    pub urn: String,
-    pub expected_sha256: String,
-    pub start_offset: u64, // Resumable offset
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ArtifactChunkFrame {
-    pub urn: String,
-    pub offset: u64,
-    pub is_last: bool,
-    pub data_base64: String,
-}
-```
-
-- **Verification Lifecycle**:
-  1. Node A requests `FetchArtifactRequest`.
-  2. Node B verifies that the requested deliverable belongs to a project in Node A's `allowed_projects` allowlist.
-  3. Node B reads the file in 256 KB chunks and streams `ArtifactChunkFrame` packets over Stream `0x06`.
-  4. Node A writes chunks to a temporary staging file `.baoclaw/cache/cas/.tmp-<uuid>`.
-  5. Node A computes rolling SHA-256 digest via `Sha256::new()`.
-  6. Upon `is_last == true`, Node A asserts `computed_sha256 == expected_sha256`.
-  7. If verified, atomic rename to `.baoclaw/cache/cas/<sha256>`.
-  8. If verification fails, the temporary file is deleted and `Err(ChecksumMismatch)` is returned.
+Deliverables and software binaries are distributed via sanctioned out-of-band channels:
+1. **Agent Deliverable & Worktree Synchronization**:
+   - Deliverables produced during agent executions are committed and synchronized via Git repositories and isolated worktrees (`assert_worktree_containment`).
+   - Deliverable metadata and asset provenance are cataloged in `CatalogStore` (`urn:baoclaw:artifact:<project>:<id>`).
+2. **Binary Node Self-Updates & Release Distribution**:
+   - Daemons and node binaries are distributed over authenticated HTTPS release channels.
+   - Integrity is enforced using cryptographic SHA-256 checksums (`sha256sum -c`) before binary execution.
 
 ### B. Extraction-Guarded Federated Omni-Search (`src/mesh/search.rs`)
 
-Extends Plan 22's `UnifiedSearchTool`:
+Extends Plan 22's `UnifiedSearchTool` over multiplexed Stream `0x08`:
 
 ```rust
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -173,7 +139,7 @@ pub struct FederatedSearchResponse {
     pub results: Vec<UnifiedSearchResultItem>,
     pub execution_ms: u64,
 }
-```
+````
 
 ```rust
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -202,28 +168,27 @@ pub struct UnifiedSearchResultItem {
 
 | Threat                                         | Mitigation                                                                                                                                                                                |
 | :--------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Tampered / Malicious Artifact Bytes**        | Every artifact is validated against its catalog SHA-256 hash using `sha2` before being moved to the verified cache. Mismatched bytes are purged immediately.                              |
-| **Path Traversal via File Transfer**           | Artifacts are addressed strictly by URN and stored content-addressed by SHA-256 hash under `.baoclaw/cache/cas/`. File paths provided by remote nodes are never used directly.            |
 | **Sensitive Decision Leaks**                   | Remote search queries honor `allowed_projects` configured in `mesh_peers.json`. Nodes never return decisions or deliverables for projects the querying peer is not authorized to inspect. |
 | **Credential Exfiltration in Search Snippets** | Outbound snippets pass through `ExtractionGuard` pattern scrubbing, redacting API keys and tokens.                                                                                        |
-| **Denial of Service via Heavy Transfers**      | CAS streaming enforces maximum transfer bandwidth limits and per-peer concurrent transfer caps (default: 2 active transfers per peer).                                                    |
+| **Silent Degradation to Local Search**         | Explicit `--mesh` searches fail loudly when zero peers are connected or when mesh is disabled, preventing false confidence in partial results.                                            |
+| **Cross-Tenant Worktree Pollution**            | Remote agent task execution remains confined strictly to designated Git worktrees via `assert_worktree_containment`. Directory traversal (`../`) is blocked.                              |
 
 ---
 
 ## 7. Step-by-Step Implementation Tasks
 
-### Phase 1: Content-Addressed Storage Engine (`src/mesh/`)
+### Phase 1: Content-Addressed Storage Engine (De-scoped per ADR §8)
 
-- [x] Implement `CasStore` in `src/mesh/cas.rs` for chunked streaming, file staging, and SHA-256 verification via `sha2`.
-- [x] Enforce `allowed_projects` authorization check before serving artifact chunks.
-- [x] Implement atomic cache persistence under `~/.baoclaw/cache/cas/<sha256>`.
+- [x] Formally de-scope `CasStore`, `FetchArtifactRequest`, and `ArtifactChunkFrame` (pruned in PR #84 / Issue #114 Wire-or-Remove Ledger).
+- [x] Document sanctioned out-of-band artifact transfer and binary distribution procedures.
 
-### Phase 2: Federated Search Scatter-Gather (`src/mesh/`)
+### Phase 2: Federated Search Scatter-Gather (`src/mesh/search.rs`)
 
-- [x] Implement `FederatedSearchScatter` in `src/mesh/search.rs`.
+- [x] Implement `FederatedSearchScatter` and `FederatedSearchDispatcher` in `src/mesh/search.rs`.
 - [x] Update `UnifiedSearchTool` in `src/tools/builtins/unified_search_tool.rs` to support `scope: "mesh"` and `scope: "all"`.
 - [x] Integrate `ExtractionGuard` secret scrubbing on search result snippets.
 - [x] Implement multi-node Reciprocal Rank Fusion (RRF) result merging.
+- [x] Enforce loud failures when mesh scope is requested without available peers or with mesh disabled.
 
 ### Phase 3: Gateway & Client Consolidation (`ts-ipc/`)
 
@@ -233,18 +198,28 @@ pub struct UnifiedSearchResultItem {
 
 ---
 
-## 8. Implementation Log & Verification
+## 8. Architecture Decision Record (ADR): Option B De-scoping of CAS Deliverable Transfer
 
-- **CAS Transfer Engine (`baoclaw-core/src/mesh/cas.rs`)**:
-  - `CAS_STREAM_ID = 0x06` multiplexed framing over authenticated Noise XX transport.
-  - 256 KB streaming chunks (`CAS_CHUNK_SIZE`), incremental `sha2::Sha256` hashing during ingestion.
-  - `CasStagingReceiver` writes to `.tmp-<uuid>` staging file; cleans up automatically on drop if connection breaks or hash verification fails.
-  - Atomic rename to `.baoclaw/cache/cas/<sha256>` once hash matches `expected_sha256`.
-  - `CasStore::serve_artifact_request` enforces `MeshPeer::allows_project(&project)` tenant isolation.
+- **Context**:  
+  Plan 23E originally envisioned a custom Content-Addressed Storage (CAS) engine (`CasStore`, `ArtifactChunkFrame`, `FetchArtifactRequest`) streaming 256 KB file chunks across mesh nodes over Stream `0x06`. During the codebase consolidation in PR #84 (commit `216fdc1`), unconsumed CAS stubs were removed to comply with the repo's strict Wire-or-Remove engineering invariant (`AGENTS.md`). In Issue #114, the team reviewed two options: Option A (re-implement minimal CAS) versus Option B (formal de-scoping).
+- **Decision (Option B)**:  
+  Formally de-scope custom CAS chunk streaming from the BaoClaw core mesh protocol. The codebase will not carry an unconsumed, custom transport layer for binary chunks.
+- **Sanctioned Distribution Procedures**:
+  1. _Agent Deliverables_: Agent deliverables and code changes are transferred via native Git repository synchronization (branches, worktrees, and `git fetch`/`checkout`). Worktrees are strictly verified via `assert_worktree_containment`. Deliverable metadata is registered in `CatalogStore`.
+  2. _Binary Node Self-Updates_: Cross-node daemon binaries and tools are distributed over authenticated HTTPS release channels accompanied by detached SHA-256 checksums (`sha256sum -c`) before installation.
+- **Consequences**:
+  - Eliminates dead protocol residue and complex chunked reassembly logic from the daemon core.
+  - Preserves system security invariants by relying on battle-tested Git transport and standard HTTPS package distribution.
+  - Plan 23E status and documentation accurately reflect codebase capabilities (Federated Omni-Search completed; CAS de-scoped).
+
+---
+
+## 9. Implementation Log & Verification
+
 - **Extraction-Guarded Federated Omni-Search (`baoclaw-core/src/mesh/search.rs`)**:
-  - `FEDERATED_SEARCH_STREAM_ID = 0x08` multiplexed framing.
+  - `FEDERATED_SEARCH_STREAM_ID = 0x08` multiplexed framing over authenticated Noise XX transport.
   - Parallel scatter-gather query execution with timeouts (`FederatedSearchScatter`).
-  - Handler scrubs outbound snippets using `ExtractionGuard` (`[REDACTED_SECRET]`) and enforces tenant authorization.
+  - Handler scrubs outbound snippets using `ExtractionGuard` (`[REDACTED_SECRET]`) and enforces tenant authorization via `allowed_projects`.
   - Multi-peer result merging with Reciprocal Rank Fusion ($k=60$): $\sum \frac{1}{60 + \text{rank}}$.
   - Badging with remote execution locality: `[Locality: Remote @ <alias>]`.
 - **Tool & IPC Integration**:
@@ -255,27 +230,30 @@ pub struct UnifiedSearchResultItem {
   - `/find --mesh` flag with `[Node: <alias>]` badges.
   - Gateway command bridge wired for Telegram, WhatsApp, Feishu, and Web surfaces.
 - **Hermetic Integration Tests**:
-  - `baoclaw-core/tests/mesh_cas_and_search_tests.rs`: All 6 tests passing (chunked transfer, SHA-256 verification, tamper rejection, tenant isolation, extraction secret scrubbing, multi-node RRF fusion).
-  - All 1,432 unit and integration tests passing across Rust crates.
-  - All 142 TypeScript tests passing cleanly.
+  - `baoclaw-core/tests/mesh_federated_search_tests.rs`: All 8 tests passing:
+    1. `test_reciprocal_rank_fusion_across_nodes`
+    2. `test_fused_mesh_scope_reports_degradation_instead_of_silence`
+    3. `test_mesh_scope_fails_loud_with_zero_connected_peers`
+    4. `test_unified_search_tool_with_mesh_scope_and_attribution_badges`
+    5. `test_mesh_scope_fails_loud_when_mesh_disabled`
+    6. `test_federated_search_project_filter_refuses_unauthorized_project`
+    7. `test_federated_search_tenant_isolation_and_secret_scrubbing`
+    8. `test_federated_search_end_to_end_over_stream_0x08`
 
 ---
 
-## 8. Testing & Verification
+## 10. Testing & Verification
 
-1. **CAS Integrity Verification Tests**:
-   - Write a 5 MB file on Node A.
-   - Stream file chunks to Node B over mock mesh transport.
-   - Verify Node B computes identical SHA-256 hash using `sha2` and writes to cache.
-   - Intentionally tamper with a single byte in transit; verify Node B detects corrupt hash and rejects the file.
-2. **Federated Search Fusion Test**:
-   - Create distinct ADR decisions on Node A and Node B.
-   - Run `/find --mesh` from Node A.
-   - Verify results include decisions from both nodes, sorted by RRF rank, with accurate node attribution badges.
-3. **Extraction & Tenant Isolation Test**:
-   - Configure Node B to restrict Node A's access to `project-alpha`.
-   - Run federated search for deliverables in `project-secret`.
-   - Verify Node B filters out unauthorized records from the search response.
+1. **Tenant Isolation & Secret Scrubbing Test**:
+   - Configure remote peer with `allowed_projects` allowlist.
+   - Verify unauthorized project search queries return forbidden/filtered results.
+   - Verify outbound snippet redaction scrubs API tokens and secrets via `ExtractionGuard`.
+2. **Federated Search Fusion & RRF Test**:
+   - Execute search across simulated local and remote nodes with overlapping items.
+   - Verify results are fused via Reciprocal Rank Fusion ($k=60$) and tagged with node provenance badges.
+3. **Fail-Loud Mesh Degradation Tests**:
+   - Query `--mesh` scope when mesh is disabled or when zero peers are connected.
+   - Assert system fails loudly with actionable error rather than silently returning local hits.
 
 ---
 
