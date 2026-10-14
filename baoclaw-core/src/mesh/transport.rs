@@ -147,8 +147,8 @@ impl MeshTransportServer {
         peer.trust_tier = trust_tier;
 
         {
+            crate::mesh::refresh_registry(&self.state.registry).await;
             let mut reg = self.state.registry.write().await;
-            let _ = reg.reload_if_modified();
             reg.pin_peer(peer.clone())?;
         }
 
@@ -227,9 +227,11 @@ impl MeshTransportServer {
 
     /// Blocks a peer by query, sets tier to Untrusted, and severs any active session.
     pub async fn block_peer(&self, query: &str) -> Result<Option<MeshPeer>, io::Error> {
-        let mut reg = self.state.registry.write().await;
-        let _ = reg.reload_if_modified();
-        let blocked = reg.block_peer(query)?;
+        crate::mesh::refresh_registry(&self.state.registry).await;
+        let blocked = {
+            let mut reg = self.state.registry.write().await;
+            reg.block_peer(query)?
+        };
         if let Some(ref peer) = blocked {
             // Immediately drop active session to sever connection
             self.state
@@ -247,18 +249,25 @@ impl MeshTransportServer {
         query: &str,
         tier: TrustTier,
     ) -> Result<Option<MeshPeer>, io::Error> {
+        crate::mesh::refresh_registry(&self.state.registry).await;
         let mut reg = self.state.registry.write().await;
-        let _ = reg.reload_if_modified();
         reg.unblock_peer(query, tier)
     }
 
     /// Removes a peer from the registry and drops its active session.
     pub async fn remove_peer(&self, query: &str) -> Result<Option<MeshPeer>, io::Error> {
-        let mut reg = self.state.registry.write().await;
-        let _ = reg.reload_if_modified();
-        if let Some(peer_id) = reg.find_peer_id(query) {
-            let removed = reg.get_peer(&peer_id).cloned();
-            reg.unpin_peer(&peer_id)?;
+        crate::mesh::refresh_registry(&self.state.registry).await;
+        let outcome = {
+            let mut reg = self.state.registry.write().await;
+            if let Some(peer_id) = reg.find_peer_id(query) {
+                let removed = reg.get_peer(&peer_id).cloned();
+                reg.unpin_peer(&peer_id)?;
+                Some((peer_id, removed))
+            } else {
+                None
+            }
+        };
+        if let Some((peer_id, removed)) = outcome {
             self.state.active_sessions.write().await.remove(&peer_id);
             Ok(removed)
         } else {
@@ -272,8 +281,8 @@ impl MeshTransportServer {
         query: &str,
         tier: TrustTier,
     ) -> Result<Option<MeshPeer>, io::Error> {
+        crate::mesh::refresh_registry(&self.state.registry).await;
         let mut reg = self.state.registry.write().await;
-        let _ = reg.reload_if_modified();
         reg.set_tier(query, tier)
     }
 

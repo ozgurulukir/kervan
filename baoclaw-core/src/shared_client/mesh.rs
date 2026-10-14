@@ -2,7 +2,8 @@
 
 use baoclaw_core::ipc::protocol::RequestId;
 use baoclaw_core::mesh::{
-    HandshakeOutcome, MeshClient, MeshStatus, NodeIdentity, PeerRegistry, TrustTier,
+    refresh_registry, HandshakeOutcome, MeshClient, MeshPeer, MeshStatus, NodeIdentity,
+    PeerRegistry, TrustTier,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -25,7 +26,7 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
     let peers = PeerRegistry::load_or_create(&peers_path).ok();
 
     if let Some(ref srv) = shared.mesh_server {
-        let _ = srv.state.registry.write().await.reload_if_modified();
+        refresh_registry(&srv.state.registry).await;
     }
 
     let (node_id, node_urn, alias) = if let Some(ref srv) = shared.mesh_server {
@@ -102,8 +103,8 @@ pub(super) async fn scm_mesh_peers(
     tier: Option<String>,
 ) {
     let peers = if let Some(ref srv) = shared.mesh_server {
-        let mut reg = srv.state.registry.write().await;
-        let _ = reg.reload_if_modified();
+        refresh_registry(&srv.state.registry).await;
+        let reg = srv.state.registry.read().await;
         let mut list = match filter.as_deref() {
             Some("approved") => reg.list_approved(),
             Some("blocked") => reg.list_blocked(),
@@ -283,23 +284,26 @@ pub(super) async fn scm_mesh_approve_consent(
     }
 
     let (_, peers_path) = get_state_paths(shared);
-    let mut reg = match PeerRegistry::load_or_create(&peers_path) {
-        Ok(reg) => reg,
-        Err(e) => {
-            let mut guard = writer.lock().await;
-            let _ = guard
-                .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
-                .await;
-            return;
+
+    // Update the authoritative registry: daemon-held when running, on-disk otherwise.
+    let approved = if let Some(ref srv) = shared.mesh_server {
+        refresh_registry(&srv.state.registry).await;
+        let mut reg = srv.state.registry.write().await;
+        pin_with_tier(&mut reg, &node_id, tier)
+    } else {
+        match PeerRegistry::load_or_create(&peers_path) {
+            Ok(mut reg) => pin_with_tier(&mut reg, &node_id, tier),
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard
+                    .send_error(Some(id), -32000, format!("Peer registry error: {e}"))
+                    .await;
+                return;
+            }
         }
     };
 
-    if let Some(mut peer) = reg.find_peer(&node_id).cloned() {
-        peer.trust_tier = tier;
-        let _ = reg.pin_peer(peer.clone());
-        if let Some(ref srv) = shared.mesh_server {
-            let _ = srv.state.registry.write().await.pin_peer(peer.clone());
-        }
+    if let Some(peer) = approved {
         let mut guard = writer.lock().await;
         let _ = guard
             .send_response(id, json!({ "status": "approved", "peer": peer }))
@@ -316,6 +320,17 @@ pub(super) async fn scm_mesh_approve_consent(
     }
 }
 
+/// Pins an existing peer at the given trust tier. Returns the updated peer when found.
+fn pin_with_tier(reg: &mut PeerRegistry, node_id: &str, tier: TrustTier) -> Option<MeshPeer> {
+    if let Some(mut peer) = reg.find_peer(node_id).cloned() {
+        peer.trust_tier = tier;
+        let _ = reg.pin_peer(peer.clone());
+        Some(peer)
+    } else {
+        None
+    }
+}
+
 pub(super) async fn scm_mesh_reject_consent(
     shared: &SharedState,
     writer: WriterRef<'_>,
@@ -328,12 +343,16 @@ pub(super) async fn scm_mesh_reject_consent(
     }
 
     let (_, peers_path) = get_state_paths(shared);
-    if let Ok(mut reg) = PeerRegistry::load_or_create(&peers_path) {
+    if let Some(ref srv) = shared.mesh_server {
+        refresh_registry(&srv.state.registry).await;
+        let mut reg = srv.state.registry.write().await;
         if let Some(id_found) = reg.find_peer_id(&node_id) {
             let _ = reg.unpin_peer(&id_found);
-            if let Some(ref srv) = shared.mesh_server {
-                let _ = srv.state.registry.write().await.unpin_peer(&id_found);
-            }
+            dropped = true;
+        }
+    } else if let Ok(mut reg) = PeerRegistry::load_or_create(&peers_path) {
+        if let Some(id_found) = reg.find_peer_id(&node_id) {
+            let _ = reg.unpin_peer(&id_found);
             dropped = true;
         }
     }

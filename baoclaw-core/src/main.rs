@@ -1677,10 +1677,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
             loop {
                 interval.tick().await;
-                let reloaded = {
-                    let mut reg = reg_watcher.write().await;
-                    reg.reload_if_modified().unwrap_or(false)
-                };
+                let reloaded = baoclaw_core::mesh::refresh_registry(&reg_watcher).await;
                 if reloaded {
                     if let Some(ref disc) = disc_watcher {
                         disc.reevaluate_discovered().await;
@@ -2308,15 +2305,23 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
                     println!("  Public Key:  {}", pk);
                     println!("  SAS PIN:     {}", sas);
                     println!("Auto-pinning candidate peer as Worker into daemon registry...");
-                    let _ = call_daemon_rpc(
+                    match call_daemon_rpc(
                         "meshApproveConsent",
                         serde_json::json!({ "node_id": node_id, "tier": "worker" }),
                     )
-                    .await;
-                    println!(
-                        "Peer successfully pinned and verified! Zero-touch reconnection active."
-                    );
-                    true
+                    .await
+                    {
+                        Ok(_) => {
+                            println!(
+                                "Peer successfully pinned and verified! Zero-touch reconnection active."
+                            );
+                            true
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to pin peer via daemon: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
                 } else {
                     false
                 }
