@@ -558,6 +558,15 @@ pub fn parse_client_method(request: &JsonRpcRequest) -> Result<ClientMethod, Rou
                 if let Ok(method) = serde_json::from_value::<ClientMethod>(tagged_null) {
                     return Ok(method);
                 }
+                // Struct variants with all-optional fields (e.g. MeshScan) accept
+                // `params: {}` but not `params: null` — retry with an empty map.
+                let tagged_empty = serde_json::json!({
+                    "method": request.method,
+                    "params": {},
+                });
+                if let Ok(method) = serde_json::from_value::<ClientMethod>(tagged_empty) {
+                    return Ok(method);
+                }
             }
 
             // Distinguish between unknown method and bad params.
@@ -1511,6 +1520,31 @@ mod tests {
                 assert_eq!(limit, 10);
             }
             _ => panic!("Expected UnifiedSearch"),
+        }
+    }
+
+    #[test]
+    fn test_parse_mesh_scan_with_absent_or_null_params() {
+        // Regression: `meshScan` (struct variant, all-optional fields) must accept
+        // omitted/null/empty params exactly like pre-probe clients sent them.
+        for params in [Value::Null, json!({}), json!([])] {
+            let req = make_request("meshScan", params.clone());
+            match parse_client_method(&req) {
+                Ok(ClientMethod::MeshScan { probe, timeout_ms }) => {
+                    assert_eq!(probe, None);
+                    assert_eq!(timeout_ms, None);
+                }
+                other => panic!("meshScan with params {params:?} failed to parse: {other:?}"),
+            }
+        }
+
+        let req = make_request("meshScan", json!({ "probe": false, "timeout_ms": 250 }));
+        match parse_client_method(&req) {
+            Ok(ClientMethod::MeshScan { probe, timeout_ms }) => {
+                assert_eq!(probe, Some(false));
+                assert_eq!(timeout_ms, Some(250));
+            }
+            other => panic!("meshScan with explicit params failed to parse: {other:?}"),
         }
     }
 }

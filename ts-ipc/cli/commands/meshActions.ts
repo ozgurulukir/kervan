@@ -101,10 +101,23 @@ export async function handleMeshPeers(ctx: CliContext): Promise<void> {
   console.log();
 }
 
-export async function handleMeshScan(ctx: CliContext): Promise<void> {
-  ctx.startSpinner("Scanning local network for mesh peers...");
-  const res = (await ctx.client.call("meshScan", {})) as
-    { discovered: Array<any> } | Array<any>;
+export async function handleMeshScan(
+  ctx: CliContext,
+  args: string[] = [],
+): Promise<void> {
+  const probe = !args.includes("--no-probe");
+  const timeoutIdx = args.indexOf("--timeout");
+  const timeoutMs =
+    timeoutIdx >= 0 ? Number(args[timeoutIdx + 1]) || undefined : undefined;
+  ctx.startSpinner(
+    probe
+      ? "Scanning local network for mesh peers (probing reachability)..."
+      : "Scanning local network for mesh peers (no probe)...",
+  );
+  const res = (await ctx.client.call("meshScan", {
+    probe,
+    timeout_ms: timeoutMs,
+  })) as { discovered: Array<any> } | Array<any>;
   ctx.stopSpinner();
 
   const discovered = Array.isArray(res)
@@ -183,7 +196,9 @@ export async function handleMeshPair(
     ctx.startSpinner(`Resolving alias '${target}' via mesh scan...`);
     let discovered: Array<any> = [];
     try {
-      const scanRes = (await ctx.client.call("meshScan", {})) as any;
+      const scanRes = (await ctx.client.call("meshScan", {
+        probe: false,
+      })) as any;
       discovered = Array.isArray(scanRes)
         ? scanRes
         : (scanRes?.discovered ?? []);
