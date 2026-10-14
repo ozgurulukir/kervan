@@ -87,6 +87,22 @@ fn default_mcp_deferred_tools() -> bool {
 
 // ─── ModelProfile ───────────────────────────────────────────────────────────
 
+/// Per-million-token unit prices (USD) for one model profile. When absent,
+/// no cost is calculated for the model (silently, by design).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ModelUnitPrice {
+    /// USD per million input tokens.
+    pub input: f64,
+    /// USD per million output tokens.
+    pub output: f64,
+    /// USD per million cache-read tokens (default 0.0).
+    #[serde(default)]
+    pub cache_read: Option<f64>,
+    /// USD per million cache-write tokens (defaults to `input` when absent).
+    #[serde(default)]
+    pub cache_write: Option<f64>,
+}
+
 /// A model configuration profile with its own API credentials and window.
 /// Each profile can independently specify api_type, api_key, base_url, etc.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -101,6 +117,9 @@ pub struct ModelProfile {
     /// Base URL (e.g., "https://open.bigmodel.cn/api/anthropic").
     #[serde(default)]
     pub base_url: Option<String>,
+    /// Optional per-million-token unit prices (USD) for cost accounting.
+    #[serde(default)]
+    pub unit_price: Option<ModelUnitPrice>,
     /// Context window in tokens.
     #[serde(default = "default_context_window")]
     pub context_window: u64,
@@ -1138,6 +1157,7 @@ pub fn normalize_profiles(config: &mut BaoclawConfig) {
         context_window: config.context_window,
         auto_compact_threshold_ratio: config.auto_compact_threshold_ratio,
         max_retries_per_model: config.max_retries_per_model,
+        unit_price: None,
     };
     config.model_profiles.insert("primary".to_string(), primary);
     config.primary_profile = Some("primary".to_string());
@@ -1152,6 +1172,7 @@ pub fn normalize_profiles(config: &mut BaoclawConfig) {
             context_window: config.context_window,
             auto_compact_threshold_ratio: config.auto_compact_threshold_ratio,
             max_retries_per_model: config.max_retries_per_model,
+            unit_price: None,
         };
         config.model_profiles.insert(name.clone(), p);
         config.fallback_profiles.push(name);

@@ -71,6 +71,7 @@ fn make_test_profile(model: &str, api_type: &str, window: u64) -> ModelProfile {
         context_window: window,
         auto_compact_threshold_ratio: 0.7,
         max_retries_per_model: 2,
+        unit_price: None,
     }
 }
 
