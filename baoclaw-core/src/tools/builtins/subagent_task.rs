@@ -216,17 +216,36 @@ impl Tool for SubagentTaskTool {
             )));
         }
 
-        // 2. Parse request fields.
-        let prompt = input
+        // 2. Parse request fields: resolve instructions from prompt verbatim,
+        // falling back to task headline with degradation logging if prompt is absent.
+        let prompt_opt = input
             .get("prompt")
             .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        if prompt.is_empty() {
-            return Err(ToolError::ExecutionFailed(
-                "subagent_task request is missing 'prompt'".to_string(),
-            ));
-        }
+            .filter(|s| !s.trim().is_empty());
+
+        let prompt = match prompt_opt {
+            Some(p) => p.to_string(),
+            None => {
+                let fallback = input
+                    .get("task")
+                    .or_else(|| input.get("team_task"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                match fallback {
+                    Some(t) => {
+                        eprintln!(
+                            "[mesh-worker] WARNING: remote subagent_task received without 'prompt'; falling back to task headline degradation"
+                        );
+                        t.to_string()
+                    }
+                    None => {
+                        return Err(ToolError::ExecutionFailed(
+                            "subagent_task request is missing both 'prompt' and 'task'".to_string(),
+                        ));
+                    }
+                }
+            }
+        };
         let agent_id = input
             .get("agent_id")
             .and_then(|v| v.as_str())
@@ -283,6 +302,7 @@ impl Tool for SubagentTaskTool {
                 .map(str::to_string),
             team_task: input
                 .get("team_task")
+                .or_else(|| input.get("task"))
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
             model: input
@@ -537,5 +557,79 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("no local git checkout"));
+    }
+
+    #[tokio::test]
+    async fn test_subagent_task_prompt_verbatim() {
+        let runner = Arc::new(StubRunner {
+            seen: StdMutex::new(None),
+            result: AgentResult::success("agent-1", "ok".to_string()),
+        });
+        let tool = SubagentTaskTool::with_runner(runner.clone(), None);
+        let sandbox = TempDir::new().unwrap();
+        let ctx = ToolContext {
+            cwd: sandbox.path().to_path_buf(),
+            ..Default::default()
+        };
+        let input = serde_json::json!({
+            "agent_id": "agent-v",
+            "prompt": "port 8080, checksum abcdef123456, ordered steps 1..3",
+            "task": "short headline",
+            "model": "test-model",
+        });
+        let out = tool.call(input, &ctx, &NoopProgressSender).await.unwrap();
+        assert!(!out.is_error);
+        let seen = runner.seen.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            seen.prompt,
+            "port 8080, checksum abcdef123456, ordered steps 1..3"
+        );
+        assert_eq!(seen.team_task, Some("short headline".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_subagent_task_fallback_to_task_headline() {
+        let runner = Arc::new(StubRunner {
+            seen: StdMutex::new(None),
+            result: AgentResult::success("agent-1", "ok".to_string()),
+        });
+        let tool = SubagentTaskTool::with_runner(runner.clone(), None);
+        let sandbox = TempDir::new().unwrap();
+        let ctx = ToolContext {
+            cwd: sandbox.path().to_path_buf(),
+            ..Default::default()
+        };
+        let input = serde_json::json!({
+            "agent_id": "agent-fallback",
+            "task": "fallback headline instruction",
+            "model": "test-model",
+        });
+        let out = tool.call(input, &ctx, &NoopProgressSender).await.unwrap();
+        assert!(!out.is_error);
+        let seen = runner.seen.lock().unwrap().clone().unwrap();
+        assert_eq!(seen.prompt, "fallback headline instruction");
+    }
+
+    #[tokio::test]
+    async fn test_subagent_task_missing_both_prompt_and_task_fails() {
+        let runner = Arc::new(StubRunner {
+            seen: StdMutex::new(None),
+            result: AgentResult::success("agent-1", "ok".to_string()),
+        });
+        let tool = SubagentTaskTool::with_runner(runner, None);
+        let sandbox = TempDir::new().unwrap();
+        let ctx = ToolContext {
+            cwd: sandbox.path().to_path_buf(),
+            ..Default::default()
+        };
+        let input = serde_json::json!({
+            "agent_id": "agent-empty",
+            "model": "test-model",
+        });
+        let err = tool
+            .call(input, &ctx, &NoopProgressSender)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("missing both 'prompt' and 'task'"));
     }
 }
