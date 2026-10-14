@@ -266,6 +266,15 @@ When expanding a node in `CausalityGraph::trace_why`:
 
 ---
 
+## 12. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol        | As-Built Symbol / File                                                                                                       | Status    | Notes                                                                                                                 |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------- |
+| `CrossProjectLineage` | `CrossProjectLineage` & `stitch_cross_project_why` in `baoclaw-core/src/engine/catalog/federation/cross_lineage.rs:1`        | `RENAMED` | Implemented modularly in `cross_lineage.rs` to satisfy <=200 line limit; `CrossProjectLineage` helper struct exported |
+| `CatalogWatchStream`  | `CatalogWatch` / `CatalogWatchStream` in `ts-ipc/gateway/catalogWatch.ts:3` & `catalogWatch` IPC in `ts-ipc/protocol.ts:153` | `RENAMED` | Resumable event watch stream implemented in TypeScript Gateway SDK and IPC protocol                                   |
+
+---
+
 ## See also
 
 - [Plan 11: Multi-Workspace & Project Discovery Tool (ProjectTool)](2026-10-05-runtime-tools-11-project-tool.md)

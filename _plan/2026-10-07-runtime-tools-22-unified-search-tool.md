@@ -213,3 +213,11 @@ The implementation spans three primary semantic surfaces:
 ### Wiring & Open Items: Resolved
 
 `UnifiedSearchTool` is wired into `startup.rs::build_engine_registry` (receiving `memory_store`, `catalog_store`, `project_registry`), and into daemon RPC via `ClientMethod::UnifiedSearch` in `router.rs` and `shared_client/catalog.rs`. Headless kit consumers (sub-agents, cron, teams) share the identical registry with `is_read_only = true` and `is_concurrency_safe = true`.
+
+---
+
+## 10. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol    | As-Built Symbol / File                                                              | Status    | Notes                                                                                         |
+| ----------------- | ----------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
+| `SearchResultHit` | `UnifiedSearchHit` in `baoclaw-core/src/tools/builtins/unified_search_types.rs:180` | `RENAMED` | Implemented as `UnifiedSearchHit`; aliased via `pub type SearchResultHit = UnifiedSearchHit;` |

@@ -244,6 +244,15 @@ impl Tool for CronTool {
 
 ---
 
+## 12. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol | As-Built Symbol / File                                          | Status       | Notes                                                   |
+| -------------- | --------------------------------------------------------------- | ------------ | ------------------------------------------------------- |
+| `CronListTool` | `CronTool` in `baoclaw-core/src/tools/builtins/cron_tool.rs:22` | `SUPERSEDED` | Unified into single `CronTool` with `operation: "list"` |
+| `ReminderTool` | `CronTool` in `baoclaw-core/src/tools/builtins/cron_tool.rs:22` | `SUPERSEDED` | Unified into single `CronTool`                          |
+
+---
+
 ## See also
 
 - [Plan 11: Multi-Workspace & Project Discovery Tool (ProjectTool)](2026-10-05-runtime-tools-11-project-tool.md)

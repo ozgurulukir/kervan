@@ -264,6 +264,15 @@ impl Tool for ProjectTool {
 
 ---
 
+## 12. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol        | As-Built Symbol / File                                                | Status       | Notes                                                          |
+| --------------------- | --------------------------------------------------------------------- | ------------ | -------------------------------------------------------------- |
+| `ProjectGetTool`      | `ProjectTool` in `baoclaw-core/src/tools/builtins/project_tool.rs:20` | `SUPERSEDED` | Unified into single `ProjectTool` with `operation: "get"`      |
+| `ProjectRegisterTool` | `ProjectTool` in `baoclaw-core/src/tools/builtins/project_tool.rs:20` | `SUPERSEDED` | Unified into single `ProjectTool` with `operation: "register"` |
+
+---
+
 ## See also
 
 - [Plan 08B: Persistent Home Base Session](08b-persistent-home-session-and-gateways.md)

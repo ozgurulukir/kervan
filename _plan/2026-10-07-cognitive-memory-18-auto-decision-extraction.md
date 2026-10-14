@@ -245,6 +245,17 @@ The implementation spans five primary semantic surfaces:
 
 ---
 
+## 10. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol                      | As-Built Symbol / File                                                         | Status        | Notes                                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------ | ------------- | ----------------------------------------------------------------------------------------------- |
+| `DecisionExtractionConfig`          | `DecisionExtractionConfig` in `baoclaw-core/src/engine/memory/extractor.rs:15` | `IMPLEMENTED` | Strongly-typed configuration struct with `enabled` and `min_importance` fields                  |
+| `docs/architecture/rfc-001.md`      | `baoclaw-core/src/engine/memory/extractor.rs`                                  | `ARTIFACT`    | Example architectural path string used in unit test fixtures, not an active repository file     |
+| `docs/adr/0004-sqlite-event-log.md` | `baoclaw-core/src/engine/memory/extractor.rs`                                  | `ARTIFACT`    | Example architectural path string used in unit test fixtures, not an active repository file     |
+| `specs/api.json`                    | `baoclaw-core/src/engine/memory/extractor.rs`                                  | `ARTIFACT`    | Example architectural path string used in negative test fixtures, not an active repository file |
+
+---
+
 ## See also
 
 - [Step 7: Core Dual-Persona — Personal Assistant & Engineering Director](2026-10-07-core-dual-persona-assistant-and-director.md)

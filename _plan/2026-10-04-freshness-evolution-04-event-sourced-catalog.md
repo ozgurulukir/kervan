@@ -155,6 +155,12 @@ waits above 1 s.
 - Docs, `ATTRIBUTION.md` and the zh-CN mirror updated in the same commit.
 - Deviations table complete; no `#[allow(dead_code)]`.
 
+## 15. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol | As-Built Symbol / File               | Status     | Notes                                                                                            |
+| -------------- | ------------------------------------ | ---------- | ------------------------------------------------------------------------------------------------ |
+| `NORMAL`       | SQLite `PRAGMA synchronous = NORMAL` | `ARTIFACT` | Standard SQLite PRAGMA configuration parameter discussed in §12 OQ1; not an exported code symbol |
+
 ## See also
 
 - [00 Overview and ADR](2026-10-04-freshness-evolution-00-overview-and-adr.md)
