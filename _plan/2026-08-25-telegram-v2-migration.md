@@ -2,7 +2,7 @@
 
 > **Scope**: Migrate `baoclaw-telegram` from `node-telegram-bot-api` `0.66.x` to `2.1.x` without losing polling, message formatting, media/document handling, daemon streaming, command handling, graceful shutdown, or proxy support.  
 > **Target Date**: 2026-08-25  
-> **Status**: Completed (Reconciled with active codebase in Issue #116)  
+> **Status**: Implemented-Partial (Reconciled with active codebase in Issue #116; proxy support not ported — follow-up Issue #133)  
 > **Depends on**: Telegram Gateway v1 architecture  
 > **Blocks**: None
 
@@ -140,29 +140,32 @@ Start with a separate `telegram-v2-adapter.ts` containing `sendText`, `sendPhoto
 
 ### Plan Goal × Current Implementation Matrix
 
-| Planned Goal / Requirement      | Target in v2 Migration Plan                        | Actual Implementation in `gateways/telegram/`                                             | Status                   |
-| ------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------ |
-| Dependency Bump                 | `node-telegram-bot-api@^2.1.0`                     | `package.json:14` (`"node-telegram-bot-api": "^2.1.0"`)                                   | **Completed**            |
-| `Bot` Class Migration           | Use `Bot` instead of v1 `TelegramBot` class        | `src/gateway.ts:18, 231` (`import { Bot }`, `const bot = new Bot(config.token)`)          | **Completed**            |
-| Symbol `TelegramBot`            | Old v1 class name mentioned in narrative           | Replaced by `Bot` per library v2 architecture                                             | **Superseded / Renamed** |
-| Symbol `TelegramApiError`       | Custom error taxonomy mentioned in narrative       | Handled via standard `Error` / `formatError` (`commands.ts:28`) and `bot.catch`           | **Superseded / Renamed** |
-| Polling Engine                  | `await run(bot)` from `node-telegram-bot-api/node` | `src/gateway.ts:19, 1113` (`run(bot)`)                                                    | **Completed**            |
-| File Uploads                    | `fromPath()` & `InputFile`                         | `src/gateway.ts:18, 19, 246, 256` (`fromPath` for photos & docs)                          | **Completed**            |
-| File Downloads                  | `getFileLink` via `bot.api.getFile`                | `src/gateway.ts:261` (`bot.api.getFile({ file_id })`)                                     | **Completed**            |
-| Message Middleware              | `bot.on('message', ...)`                           | `src/gateway.ts:877-1048` message middleware                                              | **Completed**            |
-| Lifecycle & Shutdown            | Idempotent `bot.stop()` on SIGINT/SIGTERM          | `src/gateway.ts:760, 777, 1099` (`bot.stop()`)                                            | **Completed**            |
-| Ownership Gate                  | Allowlist enforcement                              | `src/authorization.ts:isAllowedChat` (`gateway.ts:883`)                                   | **Completed**            |
-| Turn State Machine & Chat Queue | Per-chat serial processing                         | `src/chatQueue.ts:ChatQueue` (`gateway.ts:44, 863-874`)                                   | **Completed**            |
-| Permission Gate (Rıza Kapısı)   | Interactive approval keyboards                     | `src/permission.ts:TelegramPermissionManager` (`gateway.ts:34-41, 1054`)                  | **Completed**            |
-| Daemon Streaming                | Consume `stream/event` notifications               | `src/gateway.ts:430-680` via `attachControlChannel`                                       | **Completed**            |
-| Duplicate Handlers              | Unified command routing                            | Single routing path in `gateway.ts:1024-1041` via `createCommandHandlers` (`handlers.ts`) | **Completed**            |
-| Test Coverage                   | Unit and integration test suites                   | 45 passing tests across 13 test suites in `gateways/telegram/`                            | **Completed**            |
+| Planned Goal / Requirement      | Target in v2 Migration Plan                                 | Actual Implementation in `gateways/telegram/`                                                                                                                                 | Status                          |
+| ------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Dependency Bump                 | `node-telegram-bot-api@^2.1.0`                              | `package.json:14` (`"node-telegram-bot-api": "^2.1.0"`)                                                                                                                       | **Completed**                   |
+| `Bot` Class Migration           | Use `Bot` instead of v1 `TelegramBot` class                 | `src/gateway.ts:18, 231` (`import { Bot }`, `const bot = new Bot(config.token)`)                                                                                              | **Completed**                   |
+| Symbol `TelegramBot`            | Old v1 class name mentioned in narrative                    | Replaced by `Bot` per library v2 architecture                                                                                                                                 | **Superseded / Renamed**        |
+| Symbol `TelegramApiError`       | Custom error taxonomy mentioned in narrative                | Handled via standard `Error` / `formatError` (`commands.ts:378`) and `bot.catch`                                                                                              | **Superseded / Renamed**        |
+| Polling Engine                  | `await run(bot)` from `node-telegram-bot-api/node`          | `src/gateway.ts:19, 1113` (`run(bot)`)                                                                                                                                        | **Completed**                   |
+| File Uploads                    | `fromPath()` & `InputFile`                                  | `src/gateway.ts:18, 19, 246, 257` (`fromPath` for photos & docs)                                                                                                              | **Completed**                   |
+| File Downloads                  | `getFileLink` via `bot.api.getFile`                         | `src/gateway.ts:261` (`bot.api.getFile({ file_id })`)                                                                                                                         | **Completed**                   |
+| Message Middleware              | `bot.on('message', ...)`                                    | `src/gateway.ts:877-1048` message middleware                                                                                                                                  | **Completed**                   |
+| Message Formatting              | Preserve v1 message formatting                              | Format helpers in `src/commands.ts` (`formatTools`/`formatError`/`formatHelp`, etc.) and `src/messageSplitter.ts:splitMessage`                                                | **Completed**                   |
+| Lifecycle & Shutdown            | Idempotent `bot.stop()` on SIGINT/SIGTERM                   | `src/gateway.ts:760, 777, 1099` (`bot.stop()`)                                                                                                                                | **Completed**                   |
+| Ownership Gate                  | Allowlist enforcement                                       | `src/authorization.ts:isAllowedChat` (`gateway.ts:883`)                                                                                                                       | **Completed**                   |
+| Turn State Machine & Chat Queue | Per-chat serial processing                                  | `src/chatQueue.ts:ChatQueue` (`gateway.ts:44, 863-874`)                                                                                                                       | **Completed**                   |
+| Permission Gate (Rıza Kapısı)   | Interactive approval keyboards                              | `src/permission.ts:TelegramPermissionManager` (constructed at `gateway.ts:337`, callback handler at `1054`)                                                                   | **Completed**                   |
+| Daemon Streaming                | Consume `stream/event` notifications                        | `attachControlChannel` attached at `gateway.ts:217`, handlers `430-680`                                                                                                       | **Completed**                   |
+| Proxy Support                   | Port proxy behavior through the v2 `fetch` option (Phase 4) | Not ported: `new Bot(config.token)` (`gateway.ts:231`) passes no fetch/proxy and `TelegramConfig` has no proxy field (`ts-ipc/config.ts`; only `WhatsAppConfig.proxy` exists) | **Not Implemented — follow-up** |
+| Duplicate Handlers              | Unified command routing                                     | Single routing path in `gateway.ts:1024-1041` via `createCommandHandlers` (`handlers.ts`)                                                                                     | **Completed**                   |
+| Test Coverage                   | Unit and integration test suites                            | 45 passing tests across 13 test suites in `gateways/telegram/`                                                                                                                | **Completed**                   |
 
 ### Audit Findings & Decision Record (2026-10-14)
 
-- **Verification**: The migration from `node-telegram-bot-api` `0.66.x` to `2.1.x` is fully completed, verified, and active in production.
+- **Verification**: The dependency migration from `node-telegram-bot-api` `0.66.x` to `2.1.x` is complete and active in production, covering polling, media/document handling, daemon streaming, command handling, and graceful shutdown.
 - **Symbol Reconciliations**:
   - `TelegramBot`: The v1 class `TelegramBot` was intentionally deprecated and removed by `node-telegram-bot-api` in favor of `Bot`. The gateway imports and constructs `Bot` directly.
-  - `TelegramApiError`: The library v2 error model surfaces API errors as standard `Error` objects; the gateway formats and handles them through `formatError` (`commands.ts:28`) and global rejection catchers.
+  - `TelegramApiError`: The library v2 error model surfaces API errors as standard `Error` objects; the gateway formats and handles them through `formatError` (`commands.ts:378`) and global rejection catchers.
 - **Duplicate Handlers Check**: Verified that all command execution routes through a single unified handler map (`createCommandHandlers`), eliminating duplicate processing paths.
-- **Status Verdict**: Plan is formally marked **Completed**. No further code migration is required.
+- **Known Gap — Proxy Support**: The Phase 4 proxy goal was not ported; no proxy configuration exists on the Telegram config surface. Tracked as follow-up Issue #133 — this is why the plan verdict is `Implemented-Partial`, not `Completed`.
+- **Status Verdict**: Plan is formally marked **Implemented-Partial**. Remaining migration work is limited to the proxy goal above.
