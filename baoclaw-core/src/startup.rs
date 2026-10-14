@@ -37,6 +37,7 @@ use tools::builtins::{
 use crate::{resolve_daemon_socket, SharedState};
 
 /// Parsed daemon launch options (CLI flags + resolved sandbox config).
+#[derive(Clone, Debug)]
 pub(super) struct CliOptions {
     pub(super) is_daemon: bool,
     pub(super) cwd_str: String,
@@ -48,79 +49,208 @@ pub(super) struct CliOptions {
     pub(super) cli_profile: Option<String>,
 }
 
-/// Parse CLI flags: --daemon, --cwd, --resume, --think, --sandbox.
-/// Invalid sandbox input aborts startup with an error.
-pub(super) fn parse_cli_options(args: &[String]) -> Result<CliOptions, Box<dyn std::error::Error>> {
-    let is_daemon = args.iter().any(|a| a == "--daemon");
+#[derive(Clone, Debug)]
+pub(super) enum CliAction {
+    Run(CliOptions),
+    Version,
+    Help,
+}
 
+pub(super) fn print_usage() {
+    println!("BaoClaw Core Daemon and CLI\n");
+    println!("USAGE:");
+    println!("    baoclaw-core [OPTIONS] [SUBCOMMAND]\n");
+    println!("OPTIONS:");
+    println!("    --daemon                 Run as background daemon service");
+    println!("    --cwd <path>             Set working directory");
+    println!("    --resume <session_id>    Resume a previous session");
+    println!("    --think [tokens]         Enable extended thinking budget (default: 10240)");
+    println!("    --sandbox [mode]         Enable sandboxing (bwrap, docker, none, or auto)");
+    println!("    --config <path>          Path to custom config.json");
+    println!("    --model <name>           Override model name");
+    println!("    --profile <name>         Override profile name");
+    println!("    -V, --version            Print version information");
+    println!("    -h, --help               Print help information\n");
+    println!("SUBCOMMANDS:");
+    println!("    mesh                     Distributed Fleet Mesh commands");
+}
+
+/// Parse CLI flags: --daemon, --cwd, --resume, --think, --sandbox, etc.
+/// Unknown flags, unknown subcommands, or invalid flag values abort startup with an error.
+pub(super) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn std::error::Error>> {
     // CRITICAL: Ignore SIGPIPE so we don't die when CLI disconnects stdout/stderr
     #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
 
-    // Parse --cwd flag or use current directory
-    let cwd_str = args
-        .iter()
-        .position(|a| a == "--cwd")
-        .and_then(|i| args.get(i + 1))
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|d| d.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string())
-        });
-    let _cwd = PathBuf::from(&cwd_str);
+    let mut is_daemon = false;
+    let mut cwd_opt: Option<String> = None;
+    let mut cli_resume_session_id = None;
+    let mut cli_thinking_config = ThinkingConfig::Disabled;
+    let mut sandbox_mode: Option<Option<String>> = None;
+    let mut config_path = None;
+    let mut cli_model = None;
+    let mut cli_profile = None;
 
-    // Parse --resume flag for session resumption
-    let cli_resume_session_id = args
-        .iter()
-        .position(|a| a == "--resume")
-        .and_then(|i| args.get(i + 1))
-        .map(|s| s.to_string());
-
-    // Parse --think flag for extended thinking
-    let cli_thinking_config = if args.iter().any(|a| a == "--think") {
-        let budget = args
-            .iter()
-            .position(|a| a == "--think")
-            .and_then(|i| args.get(i + 1))
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(10240);
-        ThinkingConfig::Enabled {
-            budget_tokens: budget,
-        }
-    } else {
-        ThinkingConfig::Disabled
-    };
-
-    // Parse --sandbox flag for sandboxed command execution
-    // Usage: --sandbox bwrap | --sandbox docker | --sandbox none
-    // If flag is omitted, no sandbox is used (direct execution).
-    if let Some(mode) = args
-        .iter()
-        .position(|arg| arg == "--sandbox")
-        .and_then(|index| args.get(index + 1))
-    {
-        if !matches!(
-            mode.as_str(),
-            "bwrap" | "bubblewrap" | "docker" | "none" | "off"
-        ) {
-            return Err(format!(
-                "Unknown sandbox mode '{}'. Use bwrap, docker, or none.",
-                mode
-            )
-            .into());
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--version" || arg == "-V" {
+            return Ok(CliAction::Version);
+        } else if arg == "--help" || arg == "-h" {
+            return Ok(CliAction::Help);
+        } else if arg == "--daemon" {
+            is_daemon = true;
+            i += 1;
+        } else if arg == "--cwd" {
+            i += 1;
+            if i >= args.len() || args[i].starts_with("--") {
+                return Err("Missing argument for --cwd".into());
+            }
+            cwd_opt = Some(args[i].clone());
+            i += 1;
+        } else if let Some(rest) = arg.strip_prefix("--cwd=") {
+            if rest.is_empty() {
+                return Err("Missing argument for --cwd".into());
+            }
+            cwd_opt = Some(rest.to_string());
+            i += 1;
+        } else if arg == "--resume" {
+            i += 1;
+            if i >= args.len() || args[i].starts_with("--") {
+                return Err("Missing argument for --resume".into());
+            }
+            cli_resume_session_id = Some(args[i].clone());
+            i += 1;
+        } else if let Some(rest) = arg.strip_prefix("--resume=") {
+            if rest.is_empty() {
+                return Err("Missing argument for --resume".into());
+            }
+            cli_resume_session_id = Some(rest.to_string());
+            i += 1;
+        } else if arg == "--think" {
+            i += 1;
+            if i < args.len() && !args[i].starts_with("--") {
+                let budget = args[i]
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid token budget for --think: '{}'", args[i]))?;
+                cli_thinking_config = ThinkingConfig::Enabled {
+                    budget_tokens: budget,
+                };
+                i += 1;
+            } else {
+                cli_thinking_config = ThinkingConfig::Enabled {
+                    budget_tokens: 10240,
+                };
+            }
+        } else if let Some(rest) = arg.strip_prefix("--think=") {
+            let budget = rest
+                .parse::<u32>()
+                .map_err(|_| format!("Invalid token budget for --think: '{}'", rest))?;
+            cli_thinking_config = ThinkingConfig::Enabled {
+                budget_tokens: budget,
+            };
+            i += 1;
+        } else if arg == "--sandbox" {
+            i += 1;
+            if i < args.len() && !args[i].starts_with("--") {
+                let mode = &args[i];
+                if mode == "auto" {
+                    sandbox_mode = Some(None);
+                } else {
+                    if !matches!(
+                        mode.as_str(),
+                        "bwrap" | "bubblewrap" | "docker" | "none" | "off"
+                    ) {
+                        return Err(format!(
+                            "Unknown sandbox mode '{}'. Use bwrap, docker, none, or auto.",
+                            mode
+                        )
+                        .into());
+                    }
+                    sandbox_mode = Some(Some(mode.clone()));
+                }
+                i += 1;
+            } else {
+                sandbox_mode = Some(None);
+            }
+        } else if let Some(rest) = arg.strip_prefix("--sandbox=") {
+            if rest == "auto" {
+                sandbox_mode = Some(None);
+            } else {
+                if !matches!(rest, "bwrap" | "bubblewrap" | "docker" | "none" | "off") {
+                    return Err(format!(
+                        "Unknown sandbox mode '{}'. Use bwrap, docker, none, or auto.",
+                        rest
+                    )
+                    .into());
+                }
+                sandbox_mode = Some(Some(rest.to_string()));
+            }
+            i += 1;
+        } else if arg == "--config" {
+            i += 1;
+            if i >= args.len() || args[i].starts_with("--") {
+                return Err("Missing argument for --config".into());
+            }
+            config_path = Some(PathBuf::from(&args[i]));
+            i += 1;
+        } else if let Some(rest) = arg.strip_prefix("--config=") {
+            if rest.is_empty() {
+                return Err("Missing argument for --config".into());
+            }
+            config_path = Some(PathBuf::from(rest));
+            i += 1;
+        } else if arg == "--model" {
+            i += 1;
+            if i >= args.len() || args[i].starts_with("--") {
+                return Err("Missing argument for --model".into());
+            }
+            cli_model = Some(args[i].clone());
+            i += 1;
+        } else if let Some(rest) = arg.strip_prefix("--model=") {
+            if rest.is_empty() {
+                return Err("Missing argument for --model".into());
+            }
+            cli_model = Some(rest.to_string());
+            i += 1;
+        } else if arg == "--profile" {
+            i += 1;
+            if i >= args.len() || args[i].starts_with("--") {
+                return Err("Missing argument for --profile".into());
+            }
+            cli_profile = Some(args[i].clone());
+            i += 1;
+        } else if let Some(rest) = arg.strip_prefix("--profile=") {
+            if rest.is_empty() {
+                return Err("Missing argument for --profile".into());
+            }
+            cli_profile = Some(rest.to_string());
+            i += 1;
+        } else {
+            #[cfg(target_os = "windows")]
+            if matches!(
+                arg.as_str(),
+                "--install-service" | "--uninstall-service" | "--run-as-service"
+            ) {
+                i += 1;
+                continue;
+            }
+            return Err(format!("error: unrecognized argument '{}'", arg).into());
         }
     }
-    let sandbox_config: Option<Arc<engine::sandbox::SandboxConfig>> = args
-        .iter()
-        .position(|a| a == "--sandbox")
-        .and_then(|i| args.get(i + 1))
-        .map(|s| s.as_str())
-        .map(|mode| {
+
+    let cwd_str = cwd_opt.unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_else(|_| ".".to_string())
+    });
+
+    let sandbox_config = match sandbox_mode {
+        Some(Some(mode)) => {
             use engine::sandbox::{SandboxBackend, SandboxConfig};
-            let backend = match mode {
+            let backend = match mode.as_str() {
                 "bwrap" | "bubblewrap" => {
                     eprintln!("[sandbox] Using Bubblewrap (bwrap) isolation");
                     SandboxBackend::Bubblewrap
@@ -142,24 +272,17 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliOptions, Box<dyn s
                 backend,
                 ..SandboxConfig::default()
             };
-            // Auto-mount the working directory as read-write
             cfg.rw_mounts.push(cwd_str.clone());
-            // Mount ~/.baoclaw for config/memory/session data access
             let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
             let baoclaw_dir = format!("{}/.baoclaw", home);
             if std::path::Path::new(&baoclaw_dir).exists() {
                 cfg.rw_mounts.push(baoclaw_dir);
             }
-            // Mount /tmp for temp file exchange between host and sandbox
             cfg.rw_mounts.push("/tmp".to_string());
-            // Set workdir to the project CWD
             cfg.workdir = Some(cwd_str.clone());
-            Arc::new(cfg)
-        });
-
-    // If --sandbox flag was provided without a value, use auto-detect
-    let sandbox_config = sandbox_config.or_else(|| {
-        if args.iter().any(|a| a == "--sandbox") {
+            Some(Arc::new(cfg))
+        }
+        Some(None) => {
             eprintln!("[sandbox] No mode specified, auto-detecting...");
             let mut cfg = engine::sandbox::SandboxConfig::auto_detect();
             cfg.rw_mounts.push(cwd_str.clone());
@@ -172,12 +295,10 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliOptions, Box<dyn s
             cfg.workdir = Some(cwd_str.clone());
             eprintln!("[sandbox] Auto-detected: {}", cfg.description());
             Some(Arc::new(cfg))
-        } else {
-            None
         }
-    });
+        None => None,
+    };
 
-    // Validate sandbox configuration at startup
     if let Some(ref cfg) = sandbox_config {
         if let Some(err) = cfg.validate() {
             return Err(format!("Sandbox configuration invalid: {}", err).into());
@@ -186,31 +307,7 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliOptions, Box<dyn s
         }
     }
 
-    // Helper to extract flag value (--flag val or --flag=val)
-    let get_arg_val = |flag: &str| -> Option<String> {
-        for (i, a) in args.iter().enumerate() {
-            if a == flag {
-                if let Some(next) = args.get(i + 1) {
-                    if !next.starts_with("--") {
-                        return Some(next.clone());
-                    }
-                }
-                return None;
-            }
-            if let Some(rest) = a.strip_prefix(&format!("{}=", flag)) {
-                if !rest.is_empty() {
-                    return Some(rest.to_string());
-                }
-            }
-        }
-        None
-    };
-
-    let config_path = get_arg_val("--config").map(PathBuf::from);
-    let cli_model = get_arg_val("--model");
-    let cli_profile = get_arg_val("--profile");
-
-    Ok(CliOptions {
+    Ok(CliAction::Run(CliOptions {
         is_daemon,
         cwd_str,
         cli_resume_session_id,
@@ -219,7 +316,7 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliOptions, Box<dyn s
         config_path,
         cli_model,
         cli_profile,
-    })
+    }))
 }
 
 /// Bind the daemon socket (fixed path first, cwd-hash fallback), announce the
@@ -1811,7 +1908,11 @@ mod team_permission_tests {
             "--profile".to_string(),
             "production".to_string(),
         ];
-        let opts = parse_cli_options(&args).unwrap();
+        let action = parse_cli_options(&args).unwrap();
+        let opts = match action {
+            CliAction::Run(o) => o,
+            _ => panic!("expected CliAction::Run"),
+        };
         assert_eq!(
             opts.config_path,
             Some(PathBuf::from("/etc/baoclaw/custom.json"))
@@ -1828,10 +1929,42 @@ mod team_permission_tests {
             "--model=gpt-4o".to_string(),
             "--profile=fast".to_string(),
         ];
-        let opts = parse_cli_options(&args).unwrap();
+        let action = parse_cli_options(&args).unwrap();
+        let opts = match action {
+            CliAction::Run(o) => o,
+            _ => panic!("expected CliAction::Run"),
+        };
         assert_eq!(opts.config_path, Some(PathBuf::from("/tmp/custom.json")));
         assert_eq!(opts.cli_model, Some("gpt-4o".to_string()));
         assert_eq!(opts.cli_profile, Some("fast".to_string()));
+    }
+
+    #[test]
+    fn test_parse_cli_options_unknown_flag_errors() {
+        let args = vec!["baoclaw-core".to_string(), "--recon".to_string()];
+        let err = parse_cli_options(&args).unwrap_err();
+        assert!(err.to_string().contains("unrecognized argument '--recon'"));
+    }
+
+    #[test]
+    fn test_parse_cli_options_unknown_subcommand_errors() {
+        let args = vec!["baoclaw-core".to_string(), "unknown_sub".to_string()];
+        let err = parse_cli_options(&args).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("unrecognized argument 'unknown_sub'"));
+    }
+
+    #[test]
+    fn test_parse_cli_options_version_and_help() {
+        let v1 = parse_cli_options(&["baoclaw-core".to_string(), "--version".to_string()]).unwrap();
+        assert!(matches!(v1, CliAction::Version));
+        let v2 = parse_cli_options(&["baoclaw-core".to_string(), "-V".to_string()]).unwrap();
+        assert!(matches!(v2, CliAction::Version));
+        let h1 = parse_cli_options(&["baoclaw-core".to_string(), "--help".to_string()]).unwrap();
+        assert!(matches!(h1, CliAction::Help));
+        let h2 = parse_cli_options(&["baoclaw-core".to_string(), "-h".to_string()]).unwrap();
+        assert!(matches!(h2, CliAction::Help));
     }
 }
 
