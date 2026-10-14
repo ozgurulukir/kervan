@@ -92,18 +92,14 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn st
     let mut config_path = None;
     let mut cli_model = None;
     let mut cli_profile = None;
-    let mut has_version = false;
-    let mut has_help = false;
 
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
         if arg == "--version" || arg == "-V" {
-            has_version = true;
-            i += 1;
+            return Ok(CliAction::Version);
         } else if arg == "--help" || arg == "-h" {
-            has_help = true;
-            i += 1;
+            return Ok(CliAction::Help);
         } else if arg == "--daemon" {
             is_daemon = true;
             i += 1;
@@ -160,30 +156,38 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn st
             i += 1;
             if i < args.len() && !args[i].starts_with("--") {
                 let mode = &args[i];
-                if !matches!(
-                    mode.as_str(),
-                    "bwrap" | "bubblewrap" | "docker" | "none" | "off"
-                ) {
-                    return Err(format!(
-                        "Unknown sandbox mode '{}'. Use bwrap, docker, or none.",
-                        mode
-                    )
-                    .into());
+                if mode == "auto" {
+                    sandbox_mode = Some(None);
+                } else {
+                    if !matches!(
+                        mode.as_str(),
+                        "bwrap" | "bubblewrap" | "docker" | "none" | "off"
+                    ) {
+                        return Err(format!(
+                            "Unknown sandbox mode '{}'. Use bwrap, docker, none, or auto.",
+                            mode
+                        )
+                        .into());
+                    }
+                    sandbox_mode = Some(Some(mode.clone()));
                 }
-                sandbox_mode = Some(Some(mode.clone()));
                 i += 1;
             } else {
                 sandbox_mode = Some(None);
             }
         } else if let Some(rest) = arg.strip_prefix("--sandbox=") {
-            if !matches!(rest, "bwrap" | "bubblewrap" | "docker" | "none" | "off") {
-                return Err(format!(
-                    "Unknown sandbox mode '{}'. Use bwrap, docker, or none.",
-                    rest
-                )
-                .into());
+            if rest == "auto" {
+                sandbox_mode = Some(None);
+            } else {
+                if !matches!(rest, "bwrap" | "bubblewrap" | "docker" | "none" | "off") {
+                    return Err(format!(
+                        "Unknown sandbox mode '{}'. Use bwrap, docker, none, or auto.",
+                        rest
+                    )
+                    .into());
+                }
+                sandbox_mode = Some(Some(rest.to_string()));
             }
-            sandbox_mode = Some(Some(rest.to_string()));
             i += 1;
         } else if arg == "--config" {
             i += 1;
@@ -235,13 +239,6 @@ pub(super) fn parse_cli_options(args: &[String]) -> Result<CliAction, Box<dyn st
             }
             return Err(format!("error: unrecognized argument '{}'", arg).into());
         }
-    }
-
-    if has_version {
-        return Ok(CliAction::Version);
-    }
-    if has_help {
-        return Ok(CliAction::Help);
     }
 
     let cwd_str = cwd_opt.unwrap_or_else(|| {
