@@ -515,8 +515,11 @@ impl MeshDiscoveryManager {
             return peers;
         }
 
-        let timeout_duration =
-            Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_PROBE_TIMEOUT_MS));
+        let timeout_duration = Duration::from_millis(
+            timeout_ms
+                .unwrap_or(DEFAULT_PROBE_TIMEOUT_MS)
+                .clamp(MIN_PROBE_TIMEOUT_MS, MAX_PROBE_TIMEOUT_MS),
+        );
         let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
 
         let mut tasks = Vec::with_capacity(peers.len());
@@ -537,6 +540,11 @@ impl MeshDiscoveryManager {
                     peer.reachability = ReachabilityStatus::VerifiedReachable;
                     peer.reachable_endpoint = Some(ep);
                     peer.last_verified_at = Some(now);
+                } else if peer.endpoints.is_empty() {
+                    // Nothing was probed — report unchecked, not unreachable.
+                    peer.reachability = ReachabilityStatus::Unchecked;
+                    peer.reachable_endpoint = None;
+                    peer.last_verified_at = None;
                 } else {
                     peer.reachability = ReachabilityStatus::Unreachable;
                     peer.reachable_endpoint = None;
@@ -587,6 +595,10 @@ fn now_secs() -> u64 {
 
 /// Default connect probe timeout in milliseconds per endpoint.
 pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 1500;
+/// Lower clamp for caller-supplied probe timeouts in milliseconds.
+pub const MIN_PROBE_TIMEOUT_MS: u64 = 100;
+/// Upper clamp for caller-supplied probe timeouts in milliseconds.
+pub const MAX_PROBE_TIMEOUT_MS: u64 = 10_000;
 /// Maximum number of concurrent outbound TCP probes.
 pub const MAX_CONCURRENT_PROBES: usize = 16;
 

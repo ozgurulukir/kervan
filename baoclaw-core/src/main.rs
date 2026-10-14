@@ -2289,7 +2289,9 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
 
             // If target does not contain ':' (not a host:port), check if it matches a discovered peer's alias or URN
             let endpoint = if !target.contains(':') {
-                if let Ok(resp) = call_daemon_rpc("meshScan", serde_json::json!({})).await {
+                if let Ok(resp) =
+                    call_daemon_rpc("meshScan", serde_json::json!({ "probe": false })).await
+                {
                     let items: Vec<baoclaw_core::mesh::DiscoveredPeer> =
                         serde_json::from_value(resp["discovered"].clone())
                             .or_else(|_| serde_json::from_value(resp))
