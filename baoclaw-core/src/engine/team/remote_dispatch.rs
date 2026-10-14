@@ -136,22 +136,22 @@ pub async fn execute_remote_subagent(
     let call_id = format!("subagent-{}-{}", agent.id, uuid::Uuid::new_v4());
     let caller_urn = "urn:baoclaw:node:local".to_string();
 
-    if prompt.len() > MAX_REMOTE_PROMPT_BYTES {
+    let extraction_guard = ExtractionGuard::new();
+    let scrubbed_prompt = extraction_guard.scrub_text(prompt);
+    let scrubbed_role = role.map(|r| extraction_guard.scrub_text(r));
+
+    if scrubbed_prompt.len() > MAX_REMOTE_PROMPT_BYTES {
         return Err(TeamError::with_agent(
             "prompt_too_large",
             &agent.id,
             format!(
-                "Remote sub-agent '{}' prompt exceeds maximum allowable size ({} bytes > {} bytes cap); refusing dispatch to prevent truncation",
+                "Remote sub-agent '{}' scrubbed prompt exceeds maximum allowable size ({} bytes > {} bytes cap); refusing dispatch to prevent truncation",
                 agent.id,
-                prompt.len(),
+                scrubbed_prompt.len(),
                 MAX_REMOTE_PROMPT_BYTES
             ),
         ));
     }
-
-    let extraction_guard = ExtractionGuard::new();
-    let scrubbed_prompt = extraction_guard.scrub_text(prompt);
-    let scrubbed_role = role.map(|r| extraction_guard.scrub_text(r));
     let scrubbed_team_task = team_task.map(|t| extraction_guard.scrub_text(t));
 
     let request = MetaToolRpcRequest {
@@ -161,7 +161,6 @@ pub async fn execute_remote_subagent(
             "agent_id": agent.id,
             "name": agent.name,
             "prompt": scrubbed_prompt,
-            "task": scrubbed_team_task,
             "team_task": scrubbed_team_task,
             "role": scrubbed_role,
             "session_id": session_id,

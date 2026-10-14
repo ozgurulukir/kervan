@@ -234,13 +234,14 @@ impl Tool for SubagentTaskTool {
                 match fallback {
                     Some(t) => {
                         eprintln!(
-                            "[mesh-worker] WARNING: remote subagent_task received without 'prompt'; falling back to task headline degradation"
+                            "[mesh-worker] WARNING: remote subagent_task received without 'prompt'; falling back to the task headline (degraded instructions)"
                         );
                         t.to_string()
                     }
                     None => {
                         return Err(ToolError::ExecutionFailed(
-                            "subagent_task request is missing both 'prompt' and 'task'".to_string(),
+                            "subagent_task request is missing 'prompt', 'task', and 'team_task'"
+                                .to_string(),
                         ));
                     }
                 }
@@ -630,6 +631,8 @@ mod tests {
             .call(input, &ctx, &NoopProgressSender)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("missing both 'prompt' and 'task'"));
+        assert!(err
+            .to_string()
+            .contains("missing 'prompt', 'task', and 'team_task'"));
     }
 }
