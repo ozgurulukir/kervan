@@ -126,3 +126,12 @@ impl ContextCompactor {
 | 2026-09-11 16:45 | 2. Query Loop Dekompozisyonu       | `engine/tool_repair.rs`, `engine/compact/*`, `engine/failover.rs`, `engine/stream_ingest.rs`, `engine/query_loop.rs` | TAMAMLANDI | `query_loop.rs` 2.998 satırdan 1.673 satıra düşürüldü; compact stratejileri, failover ve stream ingest ayrıştırıldı.                                                                                                                                                |
 | 2026-09-11 16:54 | 3. Shared Client Modülerleştirmesi | `shared_client/*`, `shared_client/mod.rs`                                                                            | TAMAMLANDI | 3.510 satırlık `shared_client.rs` silindi; 15 odaklı alt modüle (`cron`, `git`, `history`, `mcp`, `memory`, `permissions`, `projects`, `session`, `spec`, `system`, `tasks`, `team`, `telemetry`, `template`, `tools`) ve 615 satırlık `mod.rs` router'ına bölündü. |
 | 2026-09-11 16:55 | 4. Regresyon Testleri & Gate       | `baoclaw-core`, root workspaces                                                                                      | TAMAMLANDI | 1.133 lib testi, 8 bin testi, `cargo clippy`, `cargo fmt`, `npm run test` ve `npm run typecheck` 0 hata/uyarı ile geçti.                                                                                                                                            |
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol                      | As-Built Symbol / File            | Status       | Notes                                                                                  |
+| ----------------------------------- | --------------------------------- | ------------ | -------------------------------------------------------------------------------------- |
+| `baoclaw-core/src/shared_client.rs` | `baoclaw-core/src/shared_client/` | `ARTIFACT`   | Single file `shared_client.rs` was decomposed into modular directory `shared_client/*` |
+| `RequestHandler`                    | `scm_*` in `src/shared_client/`   | `SUPERSEDED` | Handlers decomposed into per-domain functions in `shared_client/` submodules           |

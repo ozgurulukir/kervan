@@ -1011,7 +1011,7 @@ pub(super) async fn assemble_shared_state(
         file_cache,
         tool_result_store,
         headless_kit: {
-            let mut kit = headless_kit;
+            let kit = headless_kit;
             // Late-bind: only fill slots the kit doesn't already carry.
             if kit.mesh.server().is_none() {
                 kit.mesh.set_server(mesh_server.clone());

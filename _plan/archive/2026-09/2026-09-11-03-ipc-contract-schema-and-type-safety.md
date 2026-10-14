@@ -149,3 +149,13 @@ export class IpcClient {
 | 2026-09-11 16:24 | 4. Çağrı Noktaları Güncellemesi  | `ts-ipc/cli/commands/{git,tools,session,system,model}.ts`         | TAMAMLANDI | Kritik CLI komutları tip-güvenli `call()` ile güncellendi, gereksiz inline tip karmaşası kaldırıldı.                                                   |
 | 2026-09-11 16:27 | 5. Parite & Entegrasyon Testleri | `ts-ipc/protocol.test.ts`, `ts-ipc/cli_registry.test.ts`          | TAMAMLANDI | Rust `router.rs` ile TS `ALL_IPC_METHODS` arasında 87/87 birebir parite testi ve mock UDS tip testi eklendi; tüm testler (1133 Rust, 160+ TS) yeşil.   |
 | 2026-09-11 16:36 | 6. Doğrulama & İnceleme          | `ts-ipc/cli/commands/model.ts`, `ts-ipc/cli_registry.test.ts`     | TAMAMLANDI | Kapsamlı diff incelemesi yapıldı; `model.ts` çağrıları ve test mock'ları tip-güvenli `call()` ile tam uyumlu hale getirildi, format kontrolü sağlandı. |
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol                      | As-Built Symbol / File                    | Status        | Notes                                                                                                     |
+| ----------------------------------- | ----------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------- |
+| `baoclaw-core/src/shared_client.rs` | `baoclaw-core/src/shared_client/`         | `ARTIFACT`    | Audit confused module directory `shared_client/` with a single file                                       |
+| `tests/ipc_schema_parity.rs`        | `baoclaw-core/tests/ipc_schema_parity.rs` | `IMPLEMENTED` | Bidirectional parity test implemented in Rust Core asserting sync with `ts-ipc/protocol.ts` (123 methods) |
+| `IpcContract`                       | `ALL_IPC_METHODS` & `ClientMethod`        | `RENAMED`     | Structured as typed method array in `ts-ipc/protocol.ts:15` and `ClientMethod` enum in `router.rs:20`     |

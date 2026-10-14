@@ -141,3 +141,11 @@ export const toolsCommand: CliCommand = {
 | 2026-09-11 16:04 | 4. CLI Entegrasyonu & Dispatch              | `ts-ipc/cli.ts`, `ts-ipc/tsconfig.json`                         | TAMAMLANDI | `handleLine` başlangıcına `modularRegistry.execute` dispatch kancası bağlandı. TS config ve build doğrulandı.                                                                                                                                   |
 | 2026-09-11 16:05 | 5. Test Yazımı & Quality Gate               | `ts-ipc/cli_registry.test.ts`                                   | TAMAMLANDI | 10 yeni test vakası eklendi. `npm run test` (69 passed) ve `npm run typecheck` 0 hatayla geçti. Esbuild bundle doğrulandı.                                                                                                                      |
 | 2026-09-11 16:08 | 6. Diff İncelemesi & State Proxy Düzeltmesi | `ts-ipc/cli.ts`, `ts-ipc/cli_registry.test.ts`                  | TAMAMLANDI | `cliCtx` üzerindeki ilkel boolean/number değerlerin (thinkingEnabled, debugMode, isStreaming, currentText vb.) getter/setter proxy ile dış `main()` kapsamındaki değişkenlerle 2 yönlü reaktif senkronizasyonu sağlandı. 70 test yeşile ulaştı. |
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol | As-Built Symbol / File                            | Status       | Notes                                                                                       |
+| -------------- | ------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------- |
+| `/permissions` | `ts-ipc/cli/commands/` & `ts-ipc/cli/registry.ts` | `SUPERSEDED` | Permission management handled via config and ConsentGate rather than standalone CLI command |

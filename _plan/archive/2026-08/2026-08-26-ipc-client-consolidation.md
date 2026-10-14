@@ -110,3 +110,12 @@ modules:
 - Gateways gain the timeout capability (opt-in via constructor) without
   behavior change by default.
 - Socket-path convention changes require editing one TS module instead of five.
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol                      | As-Built Symbol / File | Status       | Notes                                                               |
+| ----------------------------------- | ---------------------- | ------------ | ------------------------------------------------------------------- |
+| `baoclaw-feishu/src/ipcClient.ts`   | `ts-ipc/client.ts`     | `SUPERSEDED` | Feishu gateway consumes shared `baoclaw-ipc` SSOT client directly   |
+| `baoclaw-whatsapp/src/ipcClient.ts` | `ts-ipc/client.ts`     | `SUPERSEDED` | WhatsApp gateway consumes shared `baoclaw-ipc` SSOT client directly |
