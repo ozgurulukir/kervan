@@ -162,7 +162,7 @@ The AST text-based scan missed multiline/inline references. Full grep found:
 
 ## Planned vs As-Built Symbol Reconciliation
 
-| Planned Symbol                 | As-Built Symbol / File                                     | Status       | Notes                                                                                 |
-| ------------------------------ | ---------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------- |
-| `engine/streaming_executor.rs` | Deleted / `HeadlessEngineKit`                              | `SUPERSEDED` | Unwired module deleted in commit `8c0f342`; execution unified via `HeadlessEngineKit` |
-| `SubAgentFactory`              | `HeadlessEngineKit` in `baoclaw-core/src/engine/kit.rs:18` | `SUPERSEDED` | Subagent execution inverted via `HeadlessEngineKit` rather than factory trait         |
+| Planned Symbol                 | As-Built Symbol / File                                      | Status       | Notes                                                                                 |
+| ------------------------------ | ----------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------- |
+| `engine/streaming_executor.rs` | Deleted / `HeadlessEngineKit`                               | `SUPERSEDED` | Unwired module deleted in commit `8c0f342`; execution unified via `HeadlessEngineKit` |
+| `SubAgentFactory`              | `HeadlessEngineKit` in `baoclaw-core/src/engine/kit.rs:105` | `SUPERSEDED` | Subagent execution inverted via `HeadlessEngineKit` rather than factory trait         |

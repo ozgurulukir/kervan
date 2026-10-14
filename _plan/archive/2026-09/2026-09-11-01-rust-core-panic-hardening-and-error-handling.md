@@ -143,6 +143,6 @@ fn get_tool_param_regex() -> &'static Regex {
 
 ## Planned vs As-Built Symbol Reconciliation
 
-| Planned Symbol    | As-Built Symbol / File                                                                                                                       | Status    | Notes                                                                           |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------- |
-| `PermissionError` | `DistributedConsentError` / `ToolError::PermissionDenied` in `baoclaw-core/src/permissions/distributed_gate.rs:59` & `tools/trait_def.rs:77` | `RENAMED` | Structured as domain-specific typed errors rather than global `PermissionError` |
+| Planned Symbol    | As-Built Symbol / File                                                                                                      | Status    | Notes                                                                                                                                                                                                      |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PermissionError` | `DistributedConsentError` / `ToolError` in `baoclaw-core/src/permissions/distributed_gate.rs:59` & `tools/trait_def.rs:243` | `RENAMED` | Structured as domain-specific typed errors rather than global `PermissionError`; the planned `ToolError::PermissionDenied` variant was never adopted — tool failures use the existing `ToolError` variants |

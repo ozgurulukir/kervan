@@ -158,4 +158,4 @@ export class IpcClient {
 | ----------------------------------- | ----------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------- |
 | `baoclaw-core/src/shared_client.rs` | `baoclaw-core/src/shared_client/`         | `ARTIFACT`    | Audit confused module directory `shared_client/` with a single file                                       |
 | `tests/ipc_schema_parity.rs`        | `baoclaw-core/tests/ipc_schema_parity.rs` | `IMPLEMENTED` | Bidirectional parity test implemented in Rust Core asserting sync with `ts-ipc/protocol.ts` (123 methods) |
-| `IpcContract`                       | `ALL_IPC_METHODS` & `ClientMethod`        | `RENAMED`     | Structured as typed method array in `ts-ipc/protocol.ts:15` and `ClientMethod` enum in `router.rs:25`     |
+| `IpcContract`                       | `ALL_IPC_METHODS` & `ClientMethod`        | `RENAMED`     | Structured as typed method array in `ts-ipc/protocol.ts:15` and `ClientMethod` enum in `router.rs:20`     |
