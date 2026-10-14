@@ -213,14 +213,6 @@ mod tests {
             last_seen_seq: 0,
         })
         .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(
-                dir.join("mesh_peers.json"),
-                fs::Permissions::from_mode(0o600),
-            );
-        }
         id
     }
 
