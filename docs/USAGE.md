@@ -144,16 +144,16 @@ The resident daemon binary (`baoclaw-core`) supports launching with explicit con
 baoclaw-core [flags]
 ```
 
-| Flag        | Argument                      | Description                                                                                       |
-| ----------- | ----------------------------- | ------------------------------------------------------------------------------------------------- |
-| `--config`  | `<path>`                      | Custom configuration file path (bypasses default `~/.baoclaw/config.json`)                        |
-| `--model`   | `<name>`                      | Override primary model name at launch (highest precedence, overrides project config and env vars) |
-| `--profile` | `<name>`                      | Select active model profile at launch (must exist in global `model_profiles`)                     |
-| `--cwd`     | `<path>`                      | Working directory for project-local scoping (defaults to current directory)                       |
-| `--daemon`  | —                             | Run daemonized in the background with stdout/stderr redirected to logs                            |
+| Flag        | Argument                                | Description                                                                                                     |
+| ----------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `--config`  | `<path>`                                | Custom configuration file path (bypasses default `~/.baoclaw/config.json`)                                      |
+| `--model`   | `<name>`                                | Override primary model name at launch (highest precedence, overrides project config and env vars)               |
+| `--profile` | `<name>`                                | Select active model profile at launch (must exist in global `model_profiles`)                                   |
+| `--cwd`     | `<path>`                                | Working directory for project-local scoping (defaults to current directory)                                     |
+| `--daemon`  | —                                       | Run daemonized in the background with stdout/stderr redirected to logs                                          |
 | `--sandbox` | `bwrap` \| `docker` \| `none` \| `auto` | Sandboxed command execution backend (`auto` detects the best available backend; bare `--sandbox` is equivalent) |
-| `--think`   | `<budget_tokens>`             | Extended thinking budget in tokens                                                                |
-| `--resume`  | `<session_id>`                | Resume an existing session by ID                                                                  |
+| `--think`   | `<budget_tokens>`                       | Extended thinking budget in tokens                                                                              |
+| `--resume`  | `<session_id>`                          | Resume an existing session by ID                                                                                |
 
 Both space syntax (`--model claude-3-opus`) and equals syntax (`--model=claude-3-opus`) are supported. Unknown flags and positional arguments are rejected with a usage error (exit code 1) before the daemon starts; `--help`/`--version` short-circuit and print immediately.
 
