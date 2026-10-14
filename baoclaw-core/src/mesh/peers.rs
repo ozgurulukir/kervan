@@ -356,7 +356,20 @@ impl PeerRegistry {
         let json = serde_json::to_vec_pretty(&self.peers).map_err(std::io::Error::other)?;
 
         let temp_path = self.path.with_extension("tmp");
-        fs::write(&temp_path, &json)?;
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true).mode(0o600);
+            let mut file = options.open(&temp_path)?;
+            file.write_all(&json)?;
+            file.flush()?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(&temp_path, &json)?;
+        }
         fs::rename(&temp_path, &self.path)?;
         Ok(())
     }
