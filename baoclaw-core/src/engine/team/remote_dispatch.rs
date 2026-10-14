@@ -35,6 +35,11 @@ use tokio::sync::{watch, RwLock};
 pub(crate) type PeerRegistryHandle = Arc<RwLock<PeerRegistry>>;
 pub(crate) type RemoteDispatcherHandle = Arc<dyn RemoteToolDispatcher>;
 
+/// Maximum allowable byte length for a remote sub-agent prompt payload (1 MiB).
+/// Prevents unbounded frame expansion over Fleet Mesh Stream 0x05; dispatches exceeding
+/// this threshold fail loudly pre-send rather than delivering a truncated instruction set.
+pub const MAX_REMOTE_PROMPT_BYTES: usize = 1024 * 1024;
+
 fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
     if s.len() != 64 {
         return None;
@@ -134,6 +139,19 @@ pub async fn execute_remote_subagent(
     let extraction_guard = ExtractionGuard::new();
     let scrubbed_prompt = extraction_guard.scrub_text(prompt);
     let scrubbed_role = role.map(|r| extraction_guard.scrub_text(r));
+
+    if scrubbed_prompt.len() > MAX_REMOTE_PROMPT_BYTES {
+        return Err(TeamError::with_agent(
+            "prompt_too_large",
+            &agent.id,
+            format!(
+                "Remote sub-agent '{}' scrubbed prompt exceeds maximum allowable size ({} bytes > {} bytes cap); refusing dispatch to prevent truncation",
+                agent.id,
+                scrubbed_prompt.len(),
+                MAX_REMOTE_PROMPT_BYTES
+            ),
+        ));
+    }
     let scrubbed_team_task = team_task.map(|t| extraction_guard.scrub_text(t));
 
     let request = MetaToolRpcRequest {
@@ -143,8 +161,8 @@ pub async fn execute_remote_subagent(
             "agent_id": agent.id,
             "name": agent.name,
             "prompt": scrubbed_prompt,
-            "role": scrubbed_role,
             "team_task": scrubbed_team_task,
+            "role": scrubbed_role,
             "session_id": session_id,
             "team_id": team_id,
             "model": model,
