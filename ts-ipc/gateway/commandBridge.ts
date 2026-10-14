@@ -164,6 +164,18 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     usage:
       "/catalog [list [category]|status <target>|inspect <target>|search <query>|history <target> [--at <spec>]|why <target> [--at <spec>]|decisions]",
   },
+  "/session": {
+    description: "Session info and list: /session [list|info]",
+    usage: "/session [list|info]",
+  },
+  "/sessions": {
+    description: "List active sessions (alias for /session list)",
+    usage: "/sessions",
+  },
+  "/config": {
+    description: "View or reload configuration: /config [reload|show]",
+    usage: "/config [reload|show]",
+  },
 };
 
 /**
@@ -285,6 +297,12 @@ export class GatewayCommandBridge {
         return this.handleTeam(args);
       case "/catalog":
         return this.handleCatalog(args);
+      case "/session":
+        return this.handleSession(args);
+      case "/sessions":
+        return this.handleSession(args || "list");
+      case "/config":
+        return this.handleConfig(args);
       case "/shutdown":
         return this.handleShutdown();
       case "/clear":
@@ -2273,5 +2291,124 @@ export class GatewayCommandBridge {
   async handleShutdown(): Promise<string> {
     await this.client.request("shutdown");
     return "🛑 Daemon shutdown requested.";
+  }
+
+  async handleSession(args: string = ""): Promise<string> {
+    const trimmed = args.trim().toLowerCase();
+    if (trimmed === "list") {
+      try {
+        const res = await this.client.request<
+          { projects: ProjectInfo[] } | ProjectInfo[]
+        >("projectsList");
+        const projects = Array.isArray(res) ? res : (res?.projects ?? []);
+        if (projects.length === 0) {
+          return "No active sessions found.";
+        }
+        let out = `📋 ${this.formatter.bold("Active Sessions")} (${projects.length})\n\n`;
+        for (const p of projects) {
+          const isCurrent =
+            p.session_id === this.currentSessionId ||
+            p.id === this.currentSessionId;
+          const mark = isCurrent ? "▶ " : "• ";
+          const name = p.name || p.id;
+          out += `${mark}${this.formatter.bold(name)}`;
+          if (p.session_id) {
+            out += ` (${this.formatter.code(p.session_id)})`;
+          }
+          out += "\n";
+          if (p.cwd || p.path) {
+            out += `  Path: ${this.formatter.code(p.cwd ?? p.path ?? "")}\n`;
+          }
+          if (p.last_accessed) {
+            out += `  Last Active: ${p.last_accessed}\n`;
+          }
+        }
+        out += `\nUse ${this.formatter.code("/project focus <id|idx>")} to switch sessions.`;
+        return out;
+      } catch (err: any) {
+        return this.formatError(
+          "Failed to list sessions",
+          err?.message || String(err),
+        );
+      }
+    }
+
+    try {
+      const info = await this.client.request<any>("session.info", {});
+      let out = `🔧 ${this.formatter.bold("Session Info")}\n\n`;
+      out += `• ${this.formatter.bold("ID")}: ${this.formatter.code(info.session_id ?? this.currentSessionId ?? "?")}\n`;
+      if (info.cwd) {
+        out += `• ${this.formatter.bold("Working Dir")}: ${this.formatter.code(info.cwd)}\n`;
+      }
+      if (info.model) {
+        out += `• ${this.formatter.bold("Model")}: ${this.formatter.code(info.model)}\n`;
+      }
+      if (info.message_count !== undefined) {
+        out += `• ${this.formatter.bold("Turns")}: ${info.message_count}\n`;
+      }
+      if (info.client_count !== undefined) {
+        out += `• ${this.formatter.bold("Active Clients")}: ${info.client_count}\n`;
+      }
+      if (info.created_at) {
+        out += `• ${this.formatter.bold("Created At")}: ${info.created_at}\n`;
+      }
+      out += `\nUse ${this.formatter.code("/session list")} to list all sessions.`;
+      return out;
+    } catch (err: any) {
+      return this.formatError(
+        "Failed to fetch session info",
+        err?.message || String(err),
+      );
+    }
+  }
+
+  async handleConfig(args: string = ""): Promise<string> {
+    const trimmed = args.trim();
+    const parts = trimmed.split(/\s+/);
+    const sub = parts[0]?.toLowerCase();
+
+    if (sub === "reload") {
+      try {
+        const res = await this.client.request<any>("config.reload", {});
+        let out = `✓ ${this.formatter.bold("Configuration reloaded successfully")}`;
+        if (
+          Array.isArray(res?.non_reloadable_ignored) &&
+          res.non_reloadable_ignored.length > 0
+        ) {
+          out += `\n\n⚠ Ignored (requires daemon restart):\n`;
+          for (const item of res.non_reloadable_ignored) {
+            out += `  • ${this.formatter.code(item)}\n`;
+          }
+        }
+        return out.trim();
+      } catch (err: any) {
+        return this.formatError(
+          "Failed to reload configuration",
+          err?.message || String(err),
+        );
+      }
+    }
+
+    if (sub === "show" || sub === "" || sub === "info") {
+      try {
+        const cfg = await this.client.request<any>("config.show", {});
+        let out = `⚙️ ${this.formatter.bold("Configuration Overview")}\n\n`;
+        if (cfg?.model) {
+          out += `• ${this.formatter.bold("Model")}: ${this.formatter.code(cfg.model)}\n`;
+        }
+        if (cfg?.primary_profile) {
+          out += `• ${this.formatter.bold("Profile")}: ${this.formatter.code(cfg.primary_profile)}\n`;
+        }
+        if (cfg?.mesh) {
+          out += `• ${this.formatter.bold("Mesh Enabled")}: ${cfg.mesh.enabled ? "yes" : "no"}\n`;
+        }
+        out += `\nUse ${this.formatter.code("/config reload")} to reload configuration from disk.`;
+        return out;
+      } catch {
+        return `Usage: ${this.formatter.code("/config reload")} to reload configuration from disk.`;
+      }
+    }
+
+    return `Usage: ${this.formatter.code("/config [reload|show]")}`;
   }
 }

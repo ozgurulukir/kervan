@@ -234,23 +234,23 @@ baoclaw-whatsapp         # long-running process
 
 ```
 /help        Show all commands
-/tokens      Show token usage (current / cumulative / distance to compaction)
-/cost        Show cost estimate
+/tokens      (CLI-only) Show token usage (terminal token counter UI)
+/cost        (CLI-only) Show cost estimate (terminal unit-pricing calculator)
 /memory      Memory system info (/memory list to view entries)
 /model       Current model configuration (API keys masked automatically)
-/config      View or mutate configuration: /config [reload | set <key> <value> [--confirm]]
-/session     Current session info
+/config      View or reload configuration: /config [reload | show | set <key> <value> [--confirm]]
+/session     Session info and listing: /session [list|info]
 /health      Tool health overview (/health all for every tracked tool)
-/rate       Rate the last interaction (good|bad|neutral) for preference data
-/telemetry   Telemetry recording: /telemetry [status|on|off|stats|trends|export]
+/rate        Rate the last interaction (good|bad|neutral) for preference data
+/telemetry   (CLI-only) Telemetry recording: /telemetry [status|on|off|stats|trends|export] (local telemetry DB)
 /search      Search conversation history: /search <query> [limit]
 /find        Omni-discovery across memory, decisions, and deliverables: /find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]
 /export      Export transcript to Markdown: /export [path]
 /spec        Spec workflow: /spec list|new|show|status|run
 /status      Daemon connection & session overview
 /tasks       Full alias of /task (run|list|status|stop)
-/clear       Clear the screen
-/exit        Exit
+/clear       Clear conversation context
+/exit        (CLI-only) Exit terminal REPL
 ```
 
 The daemon's tool health is also queryable without the REPL:
