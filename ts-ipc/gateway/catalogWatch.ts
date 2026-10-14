@@ -194,3 +194,6 @@ export class CatalogWatch {
     return this.processingQueue;
   }
 }
+
+export type CatalogWatchStream = CatalogWatch;
+export const CatalogWatchStream = CatalogWatch;

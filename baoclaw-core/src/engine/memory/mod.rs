@@ -22,8 +22,12 @@ pub use archive::MemoryArchive;
 pub use cleanup::MemoryCleanupScheduler;
 pub use decay::{apply_decay, DecayConfig};
 pub use extractor::{
-    process_and_upsert_deliverable_decisions, DecisionExtractor, ExtractedDecision,
+    process_and_upsert_deliverable_decisions, DecisionExtractionConfig, DecisionExtractor,
+    ExtractedDecision,
 };
-pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, IncidentSynthesizer};
+pub use incidents::{
+    BuildFailureIncident, EpisodicIncident, IncidentFlapFilter, IncidentSeverity,
+    IncidentSynthesizer,
+};
 pub use search::{entry_score, query_terms, score_entries};
 pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};

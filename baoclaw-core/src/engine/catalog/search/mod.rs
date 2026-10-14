@@ -16,13 +16,16 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 pub use bm25::{tokenize, BM25Index};
-pub use fleet_search::index_all_fleet_projects;
+pub use fleet_search::{index_all_fleet_projects, FleetSearchCoordinator};
 pub use hybrid::{reciprocal_rank_fusion, SearchResultItem};
 pub use indexer::{build_document, extract_excerpt, SearchDocument};
 pub use vector::{cosine_similarity, EmbeddingProvider, LocalHeuristicEmbedding, VectorIndex};
 
 use crate::config::CatalogSearchConfig;
 use crate::engine::catalog::entry::IndexEntry;
+
+/// Legacy plan alias for [`CatalogSearchEngine`].
+pub type HybridSearchEngine = CatalogSearchEngine;
 
 /// Thread-safe hybrid search engine for catalog deliverables.
 #[derive(Clone)]
