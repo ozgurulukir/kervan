@@ -1404,10 +1404,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         task_manager: None,
         permission: None,
         api_timeout_secs: Some(baoclaw_config.network.api_timeout_secs),
-        mesh_server: None,
-        mesh_discovery: None,
-        mesh_peers: None,
-        remote_dispatcher: None,
+        mesh: Default::default(),
         mesh_search_scatter: None,
     };
 
@@ -1632,17 +1629,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None, None, None)
     };
 
+    // Late-bind the mesh handles onto the kit's shared cell. TeamTool (and
+    // any other tool) cloned this kit BEFORE the mesh server started; every
+    // clone holds the same cell, so binding here is visible to all of them
+    // at call time — the frozen-None clone bug is gone.
     if let Some(ref srv) = mesh_server {
-        headless_kit.mesh_server = Some(Arc::clone(srv));
-        headless_kit.mesh_peers = Some(Arc::clone(&srv.state.registry));
+        headless_kit.mesh.set_server(Some(Arc::clone(srv)));
+        headless_kit
+            .mesh
+            .set_peers(Some(Arc::clone(&srv.state.registry)));
     }
     if let Some(ref disc) = mesh_discovery {
-        headless_kit.mesh_discovery = Some(Arc::clone(disc));
+        headless_kit.mesh.set_discovery(Some(Arc::clone(disc)));
     }
     if let Some(ref router) = mesh_router {
-        headless_kit.remote_dispatcher = Some(Arc::new(
+        headless_kit.mesh.set_remote_dispatcher(Some(Arc::new(
             baoclaw_core::mesh::MeshToolDispatcher::new(Arc::clone(router)),
-        ));
+        )));
     }
 
     // Assemble the daemon SharedState

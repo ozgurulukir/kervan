@@ -25,6 +25,81 @@ use crate::engine::telemetry::collector::TelemetryCollector;
 use crate::engine::tool_health::ToolHealthTracker;
 use crate::engine::tool_result_store::ToolResultStore;
 
+/// Late-binding slot set for the daemon's fleet-mesh handles.
+///
+/// The mesh transport server, discovery manager, peer registry and remote
+/// dispatcher start AFTER the tool registry in `main` (the inbound worker
+/// sandbox must snapshot the registry first). Tools like [`TeamTool`]
+/// clone [`HeadlessEngineKit`] at construction — before the mesh exists —
+/// so plain `Option<Arc<..>>` fields froze as `None` forever: remote-pinned
+/// dispatch then resolved reachability against a server it could never see
+/// (`active_peer_ids` always empty ⇒ `reachable=false` despite live ESTAB
+/// sessions). [`MeshHandleSet`] puts the four handles behind one shared
+/// cell: every kit clone holds the same inner `Arc`, so a handle bound at
+/// any time is visible to all clones when read at call time.
+///
+/// [`TeamTool`]: crate::tools::builtins::team_tool::TeamTool
+#[derive(Clone, Default)]
+pub struct MeshHandleSet {
+    inner: Arc<std::sync::RwLock<MeshHandleSetInner>>,
+}
+
+#[derive(Default)]
+struct MeshHandleSetInner {
+    server: Option<Arc<crate::mesh::MeshTransportServer>>,
+    discovery: Option<Arc<crate::mesh::MeshDiscoveryManager>>,
+    peers: Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>>,
+    remote_dispatcher: Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
+}
+
+impl MeshHandleSet {
+    fn write(&self, f: impl FnOnce(&mut MeshHandleSetInner)) {
+        if let Ok(mut guard) = self.inner.write() {
+            f(&mut guard);
+        }
+    }
+
+    pub fn set_server(&self, server: Option<Arc<crate::mesh::MeshTransportServer>>) {
+        self.write(|i| i.server = server);
+    }
+
+    pub fn server(&self) -> Option<Arc<crate::mesh::MeshTransportServer>> {
+        self.inner.read().ok().and_then(|i| i.server.clone())
+    }
+
+    pub fn set_discovery(&self, discovery: Option<Arc<crate::mesh::MeshDiscoveryManager>>) {
+        self.write(|i| i.discovery = discovery);
+    }
+
+    pub fn discovery(&self) -> Option<Arc<crate::mesh::MeshDiscoveryManager>> {
+        self.inner.read().ok().and_then(|i| i.discovery.clone())
+    }
+
+    pub fn set_peers(&self, peers: Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>>) {
+        self.write(|i| i.peers = peers);
+    }
+
+    pub fn peers(&self) -> Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>> {
+        self.inner.read().ok().and_then(|i| i.peers.clone())
+    }
+
+    pub fn set_remote_dispatcher(
+        &self,
+        dispatcher: Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
+    ) {
+        self.write(|i| i.remote_dispatcher = dispatcher);
+    }
+
+    pub fn remote_dispatcher(
+        &self,
+    ) -> Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|i| i.remote_dispatcher.clone())
+    }
+}
+
 /// Cloneable bundle of shared engine resources for headless engines.
 #[derive(Clone)]
 pub struct HeadlessEngineKit {
@@ -87,15 +162,10 @@ pub struct HeadlessEngineKit {
     pub permission: Option<crate::permissions::PermissionBridge>,
     /// Configured API call timeout in seconds.
     pub api_timeout_secs: Option<u64>,
-    /// Optional daemon mesh transport server for fleet routing.
-    pub mesh_server: Option<Arc<crate::mesh::MeshTransportServer>>,
-    /// Optional LAN discovery manager for fleet peers.
-    pub mesh_discovery: Option<Arc<crate::mesh::MeshDiscoveryManager>>,
-    /// Optional shared peer registry handle for key verification.
-    pub mesh_peers: Option<Arc<tokio::sync::RwLock<crate::mesh::PeerRegistry>>>,
-    /// Optional custom remote tool dispatcher for cross-host execution.
-    pub remote_dispatcher:
-        Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
+    /// Late-bound fleet-mesh handles (transport server, discovery, peer
+    /// registry, remote dispatcher). Shared across kit clones — bind any
+    /// time, read at call time.
+    pub mesh: MeshHandleSet,
     /// Federated search scatter shared by UnifiedSearchTool, the `/find` IPC
     /// path and the mesh router's Stream 0x08 leg. `None` = fleet mesh is
     /// disabled and mesh searches fail loud.
@@ -130,11 +200,55 @@ impl HeadlessEngineKit {
             wake: None,
             permission: None,
             api_timeout_secs: None,
-            mesh_server: None,
-            mesh_discovery: None,
-            mesh_peers: None,
-            remote_dispatcher: None,
+            mesh: MeshHandleSet::default(),
             mesh_search_scatter: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: a kit cloned BEFORE the mesh handles are bound must
+    /// observe them AFTER binding, because both clones share the same
+    /// late-bind cell. This is the exact daemon startup order — TeamTool
+    /// clones the kit before the mesh server starts.
+    #[test]
+    fn mesh_handle_set_late_bind_visible_across_clones() {
+        use async_trait::async_trait;
+        struct NoopDispatcher;
+        #[async_trait]
+        impl crate::tools::builtins::remote_proxy::RemoteToolDispatcher for NoopDispatcher {
+            async fn dispatch(
+                &self,
+                _target_node_urn: &str,
+                _request: crate::tools::builtins::remote_proxy::MetaToolRpcRequest,
+            ) -> Result<
+                crate::tools::builtins::remote_proxy::MetaToolRpcResponse,
+                crate::tools::trait_def::ToolError,
+            > {
+                Err(crate::tools::trait_def::ToolError::ExecutionFailed(
+                    "noop test dispatcher".to_string(),
+                ))
+            }
+        }
+
+        let kit = HeadlessEngineKit::for_test();
+        let clone = kit.clone();
+        assert!(kit.mesh.server().is_none());
+        assert!(clone.mesh.remote_dispatcher().is_none());
+
+        // Bind after the clone, exactly as main.rs does once the server starts.
+        kit.mesh
+            .set_remote_dispatcher(Some(Arc::new(NoopDispatcher)));
+
+        // The pre-bind clone now sees the handle at call time.
+        assert!(clone.mesh.remote_dispatcher().is_some());
+        assert!(kit.mesh.remote_dispatcher().is_some());
+        // Untouched slots stay None — no accidental cross-binding.
+        assert!(clone.mesh.server().is_none());
+        assert!(clone.mesh.discovery().is_none());
+        assert!(clone.mesh.peers().is_none());
     }
 }
