@@ -1887,50 +1887,86 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             }
         }
 
-        "scan" => match call_daemon_rpc("meshScan", serde_json::json!({})).await {
-            Ok(resp) => {
-                let val = if resp.is_array() {
-                    resp
+        "scan" => {
+            let no_probe = args.iter().any(|a| a == "--no-probe");
+            let timeout_ms = args.windows(2).find_map(|w| {
+                if w[0] == "--timeout" {
+                    w[1].parse::<u64>().ok()
                 } else {
-                    resp.get("discovered").cloned().unwrap_or(resp)
-                };
-                let items: Vec<baoclaw_core::mesh::DiscoveredPeer> = serde_json::from_value(val)?;
-                if items.is_empty() {
-                    println!("No BaoClaw peers discovered on local network.");
-                    println!("Ensure remote daemons have mesh enabled: 'mesh.enabled = true' in config.json.");
-                } else {
-                    println!("Discovered BaoClaw Peers on LAN ({}):", items.len());
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    for p in &items {
-                        let elapsed = now.saturating_sub(p.last_seen_at);
-                        let status_str = if p.is_blocked {
-                            "BLOCKED"
-                        } else if p.is_pinned {
-                            "Pinned (Trusted)"
-                        } else {
-                            "Discovered (First Encounter / Un-pinned)"
-                        };
-                        println!("  - Alias:        {}", p.alias);
-                        println!("    Node URN:     {}", p.node_urn);
-                        println!("    Endpoints:    {:?}", p.endpoints);
-                        println!("    Capabilities: {:?}", p.capabilities);
-                        println!("    Status:       {}", status_str);
-                        println!("    Last Seen:    {}s ago", elapsed);
+                    None
+                }
+            });
+            let payload = serde_json::json!({
+                "probe": !no_probe,
+                "timeout_ms": timeout_ms,
+            });
+
+            match call_daemon_rpc("meshScan", payload).await {
+                Ok(resp) => {
+                    let val = if resp.is_array() {
+                        resp
+                    } else {
+                        resp.get("discovered").cloned().unwrap_or(resp)
+                    };
+                    let items: Vec<baoclaw_core::mesh::DiscoveredPeer> =
+                        serde_json::from_value(val)?;
+                    if items.is_empty() {
+                        println!("No BaoClaw peers discovered on local network.");
+                        println!("Ensure remote daemons have mesh enabled: 'mesh.enabled = true' in config.json.");
+                    } else {
+                        println!("Discovered BaoClaw Peers on LAN ({}):", items.len());
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        for p in &items {
+                            let elapsed = now.saturating_sub(p.last_seen_at);
+                            let status_str = if p.is_blocked {
+                                "BLOCKED"
+                            } else if p.is_pinned {
+                                "Pinned (Trusted)"
+                            } else {
+                                "Discovered (First Encounter / Un-pinned)"
+                            };
+                            let reachability_str = match p.reachability {
+                                baoclaw_core::mesh::ReachabilityStatus::VerifiedReachable => {
+                                    if let Some(ref ep) = p.reachable_endpoint {
+                                        format!("Verified Reachable ({ep})")
+                                    } else {
+                                        "Verified Reachable".to_string()
+                                    }
+                                }
+                                baoclaw_core::mesh::ReachabilityStatus::Unreachable => {
+                                    "Unreachable (TCP probe failed)".to_string()
+                                }
+                                baoclaw_core::mesh::ReachabilityStatus::Unchecked => {
+                                    "Unchecked".to_string()
+                                }
+                            };
+                            println!("  - Alias:        {}", p.alias);
+                            println!("    Node URN:     {}", p.node_urn);
+                            println!("    Endpoints:    {:?}", p.endpoints);
+                            println!("    Reachability: {}", reachability_str);
+                            if let Some(verified_at) = p.last_verified_at {
+                                let v_elapsed = now.saturating_sub(verified_at);
+                                println!("    Last Probed:  {}s ago", v_elapsed);
+                            }
+                            println!("    Capabilities: {:?}", p.capabilities);
+                            println!("    Status:       {}", status_str);
+                            println!("    Last Seen:    {}s ago", elapsed);
+                        }
+                        println!("\nPair with: baoclaw mesh pair <endpoint|alias>");
                     }
-                    println!("\nPair with: baoclaw mesh pair <endpoint|alias>");
+                }
+                Err(_) => {
+                    println!("BaoClaw daemon is not running.");
+                    println!(
+                        "Active zero-conf discovery runs as a background service inside the daemon."
+                    );
+                    println!("Start daemon with mesh enabled: baoclaw --daemon");
                 }
             }
-            Err(_) => {
-                println!("BaoClaw daemon is not running.");
-                println!(
-                    "Active zero-conf discovery runs as a background service inside the daemon."
-                );
-                println!("Start daemon with mesh enabled: baoclaw --daemon");
-            }
-        },
+        }
 
         "pending" => match call_daemon_rpc("meshPending", serde_json::json!({})).await {
             Ok(resp) => {
@@ -2383,7 +2419,7 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             println!(
                 "    status                       Show mesh transport listener status and peer stats"
             );
-            println!("    scan                         Scan local area network for BaoClaw instances via mDNS/UDP");
+            println!("    scan [opts]                  Scan LAN for peers via mDNS/UDP (TCP probes on by default; --no-probe, --timeout <ms>)");
             println!("    pending                      List connection requests awaiting Consent Gate approval");
             println!("    approve <pin|urn|alias>      Approve pending peer into mesh (--tier admin|director|worker|observer)");
             println!(

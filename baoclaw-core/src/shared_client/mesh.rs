@@ -151,9 +151,16 @@ pub(super) async fn scm_mesh_pending(shared: &SharedState, writer: WriterRef<'_>
     let _ = guard.send_response(id, json!({ "pending": pending })).await;
 }
 
-pub(super) async fn scm_mesh_scan(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+pub(super) async fn scm_mesh_scan(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    probe: Option<bool>,
+    timeout_ms: Option<u64>,
+) {
+    let should_probe = probe.unwrap_or(true);
     let discovered = if let Some(ref disc) = shared.mesh_discovery {
-        disc.list_discovered().await
+        disc.scan_with_probe(should_probe, timeout_ms).await
     } else {
         Vec::new()
     };

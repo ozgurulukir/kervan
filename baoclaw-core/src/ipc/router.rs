@@ -472,7 +472,12 @@ pub enum ClientMethod {
     #[serde(rename = "meshPending", alias = "mesh.pending")]
     MeshPending,
     #[serde(rename = "meshScan", alias = "mesh.scan")]
-    MeshScan,
+    MeshScan {
+        #[serde(default)]
+        probe: Option<bool>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
     #[serde(rename = "meshPair", alias = "mesh.pair")]
     MeshPair { endpoint: String },
     #[serde(rename = "meshApproveConsent", alias = "mesh.approve_consent")]

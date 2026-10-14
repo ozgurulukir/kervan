@@ -10,6 +10,29 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
+/// Reachability status of a discovered peer's advertised endpoints.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReachabilityStatus {
+    VerifiedReachable,
+    Unreachable,
+    Unchecked,
+}
+
+impl std::fmt::Display for ReachabilityStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::VerifiedReachable => write!(f, "verified_reachable"),
+            Self::Unreachable => write!(f, "unreachable"),
+            Self::Unchecked => write!(f, "unchecked"),
+        }
+    }
+}
+
+fn default_reachability() -> ReachabilityStatus {
+    ReachabilityStatus::Unchecked
+}
+
 /// A remote BaoClaw node discovered on the local network (LAN / Wi-Fi / subnet).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveredPeer {
@@ -21,6 +44,12 @@ pub struct DiscoveredPeer {
     pub last_seen_at: u64,
     pub is_pinned: bool,
     pub is_blocked: bool,
+    #[serde(default = "default_reachability")]
+    pub reachability: ReachabilityStatus,
+    #[serde(default)]
+    pub last_verified_at: Option<u64>,
+    #[serde(default)]
+    pub reachable_endpoint: Option<String>,
 }
 
 /// Consent Gate request payload raised when a never-before-seen peer is discovered.
@@ -109,8 +138,29 @@ impl PairingState {
                 }
                 existing.endpoints.insert(0, ep);
             }
+            if peer.reachability != ReachabilityStatus::Unchecked {
+                existing.reachability = peer.reachability;
+                existing.last_verified_at = peer.last_verified_at;
+                existing.reachable_endpoint = peer.reachable_endpoint;
+            }
         } else {
             map.insert(peer.node_id.clone(), peer);
+        }
+    }
+
+    /// Updates the verified reachability status and timestamp of a discovered peer.
+    pub async fn update_reachability(
+        &self,
+        node_id: &str,
+        status: ReachabilityStatus,
+        reachable_endpoint: Option<String>,
+        verified_at: u64,
+    ) {
+        let mut map = self.discovered.write().await;
+        if let Some(peer) = map.get_mut(node_id) {
+            peer.reachability = status;
+            peer.reachable_endpoint = reachable_endpoint;
+            peer.last_verified_at = Some(verified_at);
         }
     }
 
@@ -170,6 +220,9 @@ mod tests {
             last_seen_at: 1000,
             is_pinned: false,
             is_blocked: false,
+            reachability: ReachabilityStatus::Unchecked,
+            last_verified_at: None,
+            reachable_endpoint: None,
         };
 
         state.record_peer(peer.clone()).await;
