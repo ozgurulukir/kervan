@@ -401,13 +401,15 @@ impl super::executor::TeamExecutor {
     pub(crate) fn remote_dispatch_handles(
         &self,
     ) -> (Option<RemoteDispatcherHandle>, Option<PeerRegistryHandle>) {
+        // Late-bind reads: the kit's mesh cell may be populated any time
+        // after this executor (and the TeamTool kit it cloned from) were
+        // constructed — read at call time, never frozen at construction.
+        let kit_peers = self.kit.mesh.peers();
         (
             self.remote_dispatcher
                 .clone()
-                .or_else(|| self.kit.remote_dispatcher.clone()),
-            self.mesh_peers
-                .clone()
-                .or_else(|| self.kit.mesh_peers.clone()),
+                .or_else(|| self.kit.mesh.remote_dispatcher()),
+            self.mesh_peers.clone().or(kit_peers),
         )
     }
 
@@ -420,11 +422,13 @@ impl super::executor::TeamExecutor {
         }
 
         let mut pinned_peers = Vec::new();
-        let registry_handle = self.mesh_peers.as_ref().or(self.kit.mesh_peers.as_ref());
+        // Late-bind reads (kit cell may be filled any time after construction).
+        let kit_peers = self.kit.mesh.peers();
+        let registry_handle = self.mesh_peers.as_ref().or(kit_peers.as_ref());
         if let Some(reg_lock) = registry_handle {
             let reg = reg_lock.read().await;
             pinned_peers = reg.list_peers();
-        } else if let Some(ref server) = self.kit.mesh_server {
+        } else if let Some(ref server) = self.kit.mesh.server() {
             let reg = server.state.registry.read().await;
             pinned_peers = reg.list_peers();
         } else {
@@ -446,19 +450,26 @@ impl super::executor::TeamExecutor {
         // Only peers with a live transport session are considered reachable. Without a
         // mesh server this set is empty: endpoints recorded on disk prove pairing, not
         // reachability, and stale entries would surface as confusing dispatch errors.
-        let active_peer_ids: HashSet<String> = if let Some(ref server) = self.kit.mesh_server {
+        let active_peer_ids: HashSet<String> = if let Some(ref server) = self.kit.mesh.server() {
             server.list_active_peers().await.into_iter().collect()
         } else {
             HashSet::new()
         };
 
         let mut discovered_caps: HashMap<String, Vec<String>> = HashMap::new();
-        if let Some(ref disc) = self.kit.mesh_discovery {
+        if let Some(ref disc) = self.kit.mesh.discovery() {
             for d in disc.list_discovered().await {
                 discovered_caps.insert(d.node_id, d.capabilities);
             }
         }
 
+        // Reachability verdict: the heartbeat-fallback path is unreachable. `is_reachable`
+        // is derived exclusively from live transport sessions (`active_peer_ids`);
+        // `MeshPeer::last_seen_at` heartbeat freshness is never consulted, so a peer
+        // recorded seconds ago still resolves as unreachable without a mesh server.
+        // This is intentional fail-closed behavior: on-disk heartbeats prove pairing,
+        // not reachability, and granting reachability from stale timestamps would
+        // surface confusing dispatch errors instead of a clean locality verdict.
         let mut pool = Vec::with_capacity(pinned_peers.len());
         for peer in pinned_peers {
             let is_reachable = active_peer_ids.contains(&peer.node_id);

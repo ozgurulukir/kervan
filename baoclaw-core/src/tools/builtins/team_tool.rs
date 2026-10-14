@@ -1446,6 +1446,58 @@ mod tests {
     use super::*;
     use crate::tools::trait_def::{Tool, ToolContext};
 
+    /// Regression: TeamTool clones the kit at construction — BEFORE the mesh
+    /// server starts in main — and the executor is built from that clone per
+    /// team dispatch. Mesh handles bound afterwards (main.rs late-bind) must
+    /// still reach `remote_dispatch_handles()` through the shared cell;
+    /// previously the clone froze `mesh_peers`/`remote_dispatcher`/`mesh_server`
+    /// as `None` forever, so every remote-pinned agent resolved
+    /// `reachable=false` despite live peer sessions.
+    #[test]
+    fn team_tool_kit_late_binds_mesh_handles_for_executor() {
+        use async_trait::async_trait;
+        struct NoopDispatcher;
+        #[async_trait]
+        impl crate::tools::builtins::remote_proxy::RemoteToolDispatcher for NoopDispatcher {
+            async fn dispatch(
+                &self,
+                _target_node_urn: &str,
+                _request: crate::tools::builtins::remote_proxy::MetaToolRpcRequest,
+            ) -> Result<
+                crate::tools::builtins::remote_proxy::MetaToolRpcResponse,
+                crate::tools::trait_def::ToolError,
+            > {
+                Err(crate::tools::trait_def::ToolError::ExecutionFailed(
+                    "noop test dispatcher".to_string(),
+                ))
+            }
+        }
+
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        // Construction-order mirror: TeamTool takes its own clone first.
+        let tool = TeamTool::new_with_full_tools(Arc::clone(&client), vec![], kit.clone());
+        let executor = crate::engine::team::TeamExecutor::new(
+            client,
+            vec![],
+            std::env::temp_dir(),
+            "test-model".to_string(),
+            tool.kit.clone(),
+        );
+
+        // Pre-bind: no dispatcher visible (the frozen-None production bug).
+        let (disp, _peers) = executor.remote_dispatch_handles();
+        assert!(disp.is_none());
+
+        // main.rs binds AFTER the server starts, on the original kit only.
+        kit.mesh
+            .set_remote_dispatcher(Some(std::sync::Arc::new(NoopDispatcher)));
+
+        // The executor built from the earlier clone now sees the handle.
+        let (disp, _peers) = executor.remote_dispatch_handles();
+        assert!(disp.is_some());
+    }
+
     fn make_api_client() -> Arc<UnifiedClient> {
         Arc::new(UnifiedClient::new_anthropic(
             crate::api::client::ApiClientConfig {
