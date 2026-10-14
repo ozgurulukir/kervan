@@ -47,6 +47,7 @@ pub use noise::{
 };
 pub use pairing::{
     detect_system_capabilities, DiscoveredPeer, FirstEncounterConsentRequest, PairingState,
+    ReachabilityStatus,
 };
 pub use peers::{
     refresh_registry, MeshPeer, PeerKeyStatus, PeerRegistry, RegistryReload, TrustTier,

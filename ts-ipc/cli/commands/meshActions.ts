@@ -122,8 +122,14 @@ export async function handleMeshScan(ctx: CliContext): Promise<void> {
   );
   for (const p of discovered) {
     const ep = p.endpoints?.join(", ") || p.endpoint || "unknown";
+    const reach =
+      p.reachability === "verified_reachable"
+        ? `${FG_GREEN}[REACHABLE]${RESET}`
+        : p.reachability === "unreachable"
+          ? `${FG_RED}[UNREACHABLE]${RESET}`
+          : `${DIM}[UNCHECKED]${RESET}`;
     console.log(
-      `  ${FG_CYAN}${BOLD}${p.alias}${RESET} @ ${ep} ${DIM}(${p.node_urn})${RESET}`,
+      `  ${FG_CYAN}${BOLD}${p.alias}${RESET} ${reach} @ ${ep} ${DIM}(${p.node_urn})${RESET}`,
     );
     if (p.capabilities && p.capabilities.length > 0) {
       console.log(`    ${DIM}Caps:${RESET} ${p.capabilities.join(", ")}`);
