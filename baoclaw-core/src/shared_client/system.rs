@@ -166,6 +166,7 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
     match reload_result {
         Ok(outcome) => {
             let current_cfg = updated_cfg.expect("updated_cfg must be present on Ok");
+            baoclaw_core::engine::cost_tracker::init_global_pricing(&current_cfg);
             shared
                 .memory_store
                 .set_decay_config(current_cfg.memory.clone());

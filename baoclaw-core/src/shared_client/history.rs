@@ -310,7 +310,9 @@ pub(super) async fn scm_session_cost(
     let session_cost = cost_tracker.calculate_cost(usage, &model);
 
     // Per-million unit prices in USD (single pricing-map access).
-    let (input_price, output_price) = cost_tracker.per_million_prices(&model);
+    let (input_price, output_price) = cost_tracker
+        .per_million_prices(&model)
+        .unwrap_or((0.0, 0.0));
 
     let result = serde_json::json!({
         "session_cost_usd": session_cost,
@@ -321,7 +323,7 @@ pub(super) async fn scm_session_cost(
         "input_price_per_mtok": input_price,
         "output_price_per_mtok": output_price,
         "model": model,
-        "pricing_configured": true,
+        "pricing_configured": cost_tracker.per_million_prices(&model).is_some(),
     });
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, result).await;

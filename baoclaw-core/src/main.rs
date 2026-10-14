@@ -1240,6 +1240,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load config, resolve model profile, build and pre-warm the API client
     let (baoclaw_config, api_client) = startup::load_config_and_api_client(&opts);
+    baoclaw_core::engine::cost_tracker::init_global_pricing(&baoclaw_config);
 
     // Load skill prompt + long-term memory, combine into append_system_prompt
     let (combined_append_prompt, memory_store, user_profile) =

@@ -358,6 +358,7 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (BaoclawConfig, A
                     context_window: baoclaw_config.context_window,
                     auto_compact_threshold_ratio: baoclaw_config.auto_compact_threshold_ratio,
                     max_retries_per_model: baoclaw_config.max_retries_per_model,
+                    unit_price: None,
                 }
             })
     };

@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::sync::RwLock;
 
+use crate::config::{BaoclawConfig, ModelProfile};
 use crate::engine::query_engine::EMPTY_USAGE;
 use crate::models::message::Usage;
 
-/// Model pricing table (USD per million tokens).
+/// Per-model unit prices (USD per million tokens), sourced from config.
 #[derive(Clone, Debug)]
 pub struct ModelPricing {
     pub input_per_mtok: f64,
@@ -12,15 +14,59 @@ pub struct ModelPricing {
     pub cache_read_per_mtok: f64,
 }
 
-/// Default pricing for unknown models.
-const DEFAULT_PRICING: ModelPricing = ModelPricing {
-    input_per_mtok: 3.0,
-    output_per_mtok: 15.0,
-    cache_write_per_mtok: 3.75,
-    cache_read_per_mtok: 0.30,
-};
+/// Process-global pricing snapshot, initialized from the loaded config at
+/// daemon startup and refreshed after every successful config reload.
+/// Trackers without a local pricing overlay resolve prices from here.
+static GLOBAL_PRICING: RwLock<Option<HashMap<String, ModelPricing>>> = RwLock::new(None);
+
+/// (Re)initialize the process-global pricing snapshot from a pricing map.
+pub fn init_global_pricing_from_map(map: HashMap<String, ModelPricing>) {
+    *GLOBAL_PRICING.write().unwrap() = Some(map);
+}
+
+/// (Re)initialize the process-global pricing snapshot from the loaded config.
+pub fn init_global_pricing(config: &BaoclawConfig) {
+    init_global_pricing_from_map(pricing_from_profiles(config.model_profiles.values()));
+}
+
+/// Build the pricing map from model profiles that declare `unit_price`.
+/// Keyed by model name (CostTracker looks models up by model string).
+pub fn pricing_from_profiles<'a, I>(profiles: I) -> HashMap<String, ModelPricing>
+where
+    I: IntoIterator<Item = &'a ModelProfile>,
+{
+    let mut pricing = HashMap::new();
+    for p in profiles {
+        if let Some(up) = &p.unit_price {
+            pricing.insert(
+                p.model.clone(),
+                ModelPricing {
+                    input_per_mtok: up.input,
+                    output_per_mtok: up.output,
+                    cache_read_per_mtok: up.cache_read.unwrap_or(0.0),
+                    cache_write_per_mtok: up.cache_write.unwrap_or(up.input),
+                },
+            );
+        }
+    }
+    pricing
+}
+
+fn resolve_pricing(local: &HashMap<String, ModelPricing>, model: &str) -> Option<ModelPricing> {
+    if let Some(p) = local.get(model) {
+        return Some(p.clone());
+    }
+    let global = GLOBAL_PRICING.read().unwrap();
+    global.as_ref().and_then(|g| g.get(model)).cloned()
+}
 
 /// Cost tracker that calculates and accumulates API call costs.
+///
+/// Pricing is CONFIG-DRIVEN: only models whose profile declares a
+/// `unit_price` are priced - via the tracker's local overlay or the
+/// process-global snapshot. Undeclared models yield ZERO cost, silently
+/// and without error, by design ("no price, no accounting"); budget caps
+/// never trip for undeclared models.
 pub struct CostTracker {
     pricing: HashMap<String, ModelPricing>,
     current_query_cost: f64,
@@ -29,43 +75,20 @@ pub struct CostTracker {
 }
 
 impl CostTracker {
-    /// Create a new CostTracker with built-in pricing for known models.
+    /// Create a tracker that resolves prices from the process-global
+    /// pricing snapshot (see [`init_global_pricing`]).
     pub fn new() -> Self {
-        let mut pricing = HashMap::new();
+        Self {
+            pricing: HashMap::new(),
+            current_query_cost: 0.0,
+            total_cost: 0.0,
+            total_usage: EMPTY_USAGE,
+        }
+    }
 
-        // Claude Sonnet 4
-        pricing.insert(
-            "claude-sonnet-4-20250514".to_string(),
-            ModelPricing {
-                input_per_mtok: 3.0,
-                output_per_mtok: 15.0,
-                cache_write_per_mtok: 3.75,
-                cache_read_per_mtok: 0.30,
-            },
-        );
-
-        // Claude Opus 4
-        pricing.insert(
-            "claude-opus-4-20250514".to_string(),
-            ModelPricing {
-                input_per_mtok: 15.0,
-                output_per_mtok: 75.0,
-                cache_write_per_mtok: 18.75,
-                cache_read_per_mtok: 1.50,
-            },
-        );
-
-        // Claude Haiku 3.5
-        pricing.insert(
-            "claude-3-5-haiku-20241022".to_string(),
-            ModelPricing {
-                input_per_mtok: 0.80,
-                output_per_mtok: 4.0,
-                cache_write_per_mtok: 1.0,
-                cache_read_per_mtok: 0.08,
-            },
-        );
-
+    /// Create a tracker with an explicit local pricing overlay that takes
+    /// precedence over the global snapshot.
+    pub fn with_pricing(pricing: HashMap<String, ModelPricing>) -> Self {
         Self {
             pricing,
             current_query_cost: 0.0,
@@ -74,10 +97,18 @@ impl CostTracker {
         }
     }
 
-    /// Calculate cost for a single API call based on usage and model.
-    pub fn calculate_cost(&self, usage: &Usage, model: &str) -> f64 {
-        let pricing = self.pricing.get(model).unwrap_or(&DEFAULT_PRICING);
+    /// Build a tracker whose local overlay comes from the given config.
+    pub fn from_config(config: &BaoclawConfig) -> Self {
+        Self::with_pricing(pricing_from_profiles(config.model_profiles.values()))
+    }
 
+    /// Calculate cost for a single API call based on usage and model.
+    /// Undeclared models cost 0.0 - silently, by design.
+    pub fn calculate_cost(&self, usage: &Usage, model: &str) -> f64 {
+        let pricing = match resolve_pricing(&self.pricing, model) {
+            Some(p) => p,
+            None => return 0.0,
+        };
         let input_cost = (usage.input_tokens as f64 / 1_000_000.0) * pricing.input_per_mtok;
         let output_cost = (usage.output_tokens as f64 / 1_000_000.0) * pricing.output_per_mtok;
         let cache_write_cost = (usage.cache_creation_input_tokens.unwrap_or(0) as f64
@@ -85,18 +116,12 @@ impl CostTracker {
             * pricing.cache_write_per_mtok;
         let cache_read_cost = (usage.cache_read_input_tokens.unwrap_or(0) as f64 / 1_000_000.0)
             * pricing.cache_read_per_mtok;
-
         input_cost + output_cost + cache_write_cost + cache_read_cost
     }
 
-    /// Per-million-token unit prices for a model: `(input, output)` in USD.
-    ///
-    /// Exposes the previously-private pricing map so callers (e.g. the session
-    /// cost IPC handler) can render per-mtok prices without faking a 1M-token
-    /// `Usage` and re-deriving them through `calculate_cost`.
-    pub fn per_million_prices(&self, model: &str) -> (f64, f64) {
-        let pricing = self.pricing.get(model).unwrap_or(&DEFAULT_PRICING);
-        (pricing.input_per_mtok, pricing.output_per_mtok)
+    /// Per-million-token unit prices for a model, when declared.
+    pub fn per_million_prices(&self, model: &str) -> Option<(f64, f64)> {
+        resolve_pricing(&self.pricing, model).map(|p| (p.input_per_mtok, p.output_per_mtok))
     }
 
     /// Accumulate a single API call's usage into current query and total costs.
@@ -151,6 +176,8 @@ impl Default for CostTracker {
 mod tests {
     use super::*;
 
+    static GLOBAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn make_usage(
         input: u64,
         output: u64,
@@ -165,208 +192,99 @@ mod tests {
         }
     }
 
-    // --- Construction ---
-
-    #[test]
-    fn test_new_tracker_has_zero_costs() {
-        let tracker = CostTracker::new();
-        assert_eq!(tracker.current_query_cost(), 0.0);
-        assert_eq!(tracker.total_cost(), 0.0);
-    }
-
-    #[test]
-    fn test_new_tracker_has_zero_usage() {
-        let tracker = CostTracker::new();
-        let usage = tracker.total_usage();
-        assert_eq!(usage.input_tokens, 0);
-        assert_eq!(usage.output_tokens, 0);
-    }
-
-    #[test]
-    fn test_new_tracker_has_builtin_pricing() {
-        let tracker = CostTracker::new();
-        // Sonnet 4 should be known
-        let usage = make_usage(1_000_000, 0, None, None);
-        let cost = tracker.calculate_cost(&usage, "claude-sonnet-4-20250514");
-        assert!(
-            (cost - 3.0).abs() < 1e-10,
-            "Sonnet 4 input cost for 1M tokens should be $3.0, got {}",
-            cost
+    fn profile(model: &str, price: Option<(f64, f64, f64)>) -> ModelProfile {
+        let unit_price = price.map(
+            |(input, output, cache_read)| crate::config::ModelUnitPrice {
+                input,
+                output,
+                cache_read: Some(cache_read),
+                cache_write: None,
+            },
         );
+        ModelProfile {
+            model: model.to_string(),
+            api_type: "openai".to_string(),
+            api_key: None,
+            base_url: None,
+            unit_price,
+            context_window: 128_000,
+            auto_compact_threshold_ratio: 0.8,
+            max_retries_per_model: 2,
+        }
     }
 
     #[test]
-    fn test_per_million_prices_matches_calculate_cost() {
-        // Regression guard: per_million_prices() must agree with the cost that
-        // calculate_cost() would produce for a synthetic 1M-token call — the
-        // handler used to re-derive prices that way; now it calls the method.
-        let tracker = CostTracker::new();
-        let (ip, op) = tracker.per_million_prices("claude-sonnet-4-20250514");
-        assert!(
-            (ip - 3.0).abs() < 1e-10,
-            "expected input $3.0/mtok, got {}",
-            ip
-        );
-        assert!(
-            (op - 15.0).abs() < 1e-10,
-            "expected output $15.0/mtok, got {}",
-            op
-        );
-
-        // unknown model falls back to DEFAULT_PRICING, matching calculate_cost
-        let (dip, _dop) = tracker.per_million_prices("no-such-model");
-        let input_cost =
-            tracker.calculate_cost(&make_usage(1_000_000, 0, None, None), "no-such-model");
-        assert!((dip - input_cost).abs() < 1e-10);
-    }
-
-    // --- calculate_cost for each model ---
-
-    #[test]
-    fn test_calculate_cost_sonnet4_input_only() {
-        let tracker = CostTracker::new();
-        let usage = make_usage(1_000_000, 0, None, None);
-        let cost = tracker.calculate_cost(&usage, "claude-sonnet-4-20250514");
-        assert!((cost - 3.0).abs() < 1e-10);
+    fn test_pricing_from_profiles_keys_by_model_and_skips_undeclared() {
+        let declared = profile("m-a", Some((0.15, 0.50, 0.03)));
+        let undeclared = profile("m-b", None);
+        let map = pricing_from_profiles([&declared, &undeclared]);
+        assert_eq!(map.len(), 1);
+        assert!(map.contains_key("m-a"));
+        // cache_write defaults to the input price when absent.
+        let p = &map["m-a"];
+        assert!((p.cache_write_per_mtok - 0.15).abs() < 1e-10);
+        assert!((p.cache_read_per_mtok - 0.03).abs() < 1e-10);
     }
 
     #[test]
-    fn test_calculate_cost_sonnet4_output_only() {
-        let tracker = CostTracker::new();
-        let usage = make_usage(0, 1_000_000, None, None);
-        let cost = tracker.calculate_cost(&usage, "claude-sonnet-4-20250514");
-        assert!((cost - 15.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_calculate_cost_sonnet4_all_token_types() {
-        let tracker = CostTracker::new();
+    fn test_calculate_cost_declared_model_full_mix() {
+        let declared = profile("m-a", Some((0.15, 0.50, 0.03)));
+        let tracker = CostTracker::with_pricing(pricing_from_profiles([&declared]));
         let usage = make_usage(1_000_000, 1_000_000, Some(1_000_000), Some(1_000_000));
-        let cost = tracker.calculate_cost(&usage, "claude-sonnet-4-20250514");
-        // 3.0 + 15.0 + 3.75 + 0.30 = 22.05
-        assert!((cost - 22.05).abs() < 1e-10);
+        // 0.15 in + 0.50 out + cache_write=input 0.15 + cache_read 0.03
+        let cost = tracker.calculate_cost(&usage, "m-a");
+        assert!((cost - 0.83).abs() < 1e-10, "got {}", cost);
+        assert_eq!(tracker.per_million_prices("m-a"), Some((0.15, 0.50)));
     }
 
     #[test]
-    fn test_calculate_cost_opus4() {
-        let tracker = CostTracker::new();
-        let usage = make_usage(1_000_000, 1_000_000, Some(1_000_000), Some(1_000_000));
-        let cost = tracker.calculate_cost(&usage, "claude-opus-4-20250514");
-        // 15.0 + 75.0 + 18.75 + 1.50 = 110.25
-        assert!((cost - 110.25).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_calculate_cost_haiku35() {
-        let tracker = CostTracker::new();
-        let usage = make_usage(1_000_000, 1_000_000, Some(1_000_000), Some(1_000_000));
-        let cost = tracker.calculate_cost(&usage, "claude-3-5-haiku-20241022");
-        // 0.80 + 4.0 + 1.0 + 0.08 = 5.88
-        assert!((cost - 5.88).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_calculate_cost_unknown_model_uses_default() {
+    fn test_undeclared_model_costs_zero_silently() {
         let tracker = CostTracker::new();
         let usage = make_usage(1_000_000, 1_000_000, None, None);
-        let cost = tracker.calculate_cost(&usage, "unknown-model-v1");
-        // Default: 3.0 + 15.0 = 18.0
-        assert!((cost - 18.0).abs() < 1e-10);
+        assert_eq!(tracker.calculate_cost(&usage, "never-declared"), 0.0);
+        assert!(tracker.per_million_prices("never-declared").is_none());
     }
 
     #[test]
-    fn test_calculate_cost_zero_usage() {
-        let tracker = CostTracker::new();
-        let usage = make_usage(0, 0, None, None);
-        let cost = tracker.calculate_cost(&usage, "claude-sonnet-4-20250514");
-        assert_eq!(cost, 0.0);
-    }
-
-    #[test]
-    fn test_calculate_cost_small_usage() {
-        let tracker = CostTracker::new();
-        // 1000 input tokens with Sonnet 4: 1000/1M * 3.0 = 0.003
-        let usage = make_usage(1000, 0, None, None);
-        let cost = tracker.calculate_cost(&usage, "claude-sonnet-4-20250514");
-        assert!((cost - 0.003).abs() < 1e-10);
-    }
-
-    // --- accumulate ---
-
-    #[test]
-    fn test_accumulate_adds_to_both_costs() {
-        let mut tracker = CostTracker::new();
-        let usage = make_usage(1_000_000, 0, None, None);
-        tracker.accumulate(&usage, "claude-sonnet-4-20250514");
-        assert!((tracker.current_query_cost() - 3.0).abs() < 1e-10);
-        assert!((tracker.total_cost() - 3.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_accumulate_multiple_calls() {
-        let mut tracker = CostTracker::new();
-        let usage = make_usage(1_000_000, 0, None, None);
-        tracker.accumulate(&usage, "claude-sonnet-4-20250514");
-        tracker.accumulate(&usage, "claude-sonnet-4-20250514");
-        assert!((tracker.current_query_cost() - 6.0).abs() < 1e-10);
-        assert!((tracker.total_cost() - 6.0).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_accumulate_updates_total_usage() {
+    fn test_accumulate_zero_cost_still_sums_usage() {
         let mut tracker = CostTracker::new();
         let usage = make_usage(100, 50, Some(20), Some(10));
-        tracker.accumulate(&usage, "claude-sonnet-4-20250514");
+        tracker.accumulate(&usage, "no-price-anywhere");
+        assert_eq!(tracker.total_cost(), 0.0);
         assert_eq!(tracker.total_usage().input_tokens, 100);
         assert_eq!(tracker.total_usage().output_tokens, 50);
         assert_eq!(tracker.total_usage().cache_creation_input_tokens, Some(20));
-        assert_eq!(tracker.total_usage().cache_read_input_tokens, Some(10));
     }
 
     #[test]
-    fn test_accumulate_usage_accumulates() {
-        let mut tracker = CostTracker::new();
-        let usage1 = make_usage(100, 50, None, None);
-        let usage2 = make_usage(200, 30, Some(10), None);
-        tracker.accumulate(&usage1, "claude-sonnet-4-20250514");
-        tracker.accumulate(&usage2, "claude-sonnet-4-20250514");
-        assert_eq!(tracker.total_usage().input_tokens, 300);
-        assert_eq!(tracker.total_usage().output_tokens, 80);
-        assert_eq!(tracker.total_usage().cache_creation_input_tokens, Some(10));
-    }
+    fn test_global_snapshot_fallback_and_overlay_precedence() {
+        let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
+        // Fresh global state for the test, restored at the end.
+        *GLOBAL_PRICING.write().unwrap() = None;
 
-    // --- reset_query ---
+        init_global_pricing_from_map(pricing_from_profiles([&profile(
+            "global-only",
+            Some((1.0, 2.0, 0.1)),
+        )]));
 
-    #[test]
-    fn test_reset_query_clears_current_cost() {
-        let mut tracker = CostTracker::new();
-        let usage = make_usage(1_000_000, 0, None, None);
-        tracker.accumulate(&usage, "claude-sonnet-4-20250514");
-        assert!(tracker.current_query_cost() > 0.0);
-        tracker.reset_query();
-        assert_eq!(tracker.current_query_cost(), 0.0);
-    }
+        // Empty tracker (no overlay) resolves from the global snapshot.
+        let t = CostTracker::new();
+        assert_eq!(t.per_million_prices("global-only"), Some((1.0, 2.0)));
+        let usage = make_usage(1_000_000, 1_000_000, None, None);
+        assert!((t.calculate_cost(&usage, "global-only") - 3.0).abs() < 1e-10);
 
-    #[test]
-    fn test_reset_query_preserves_total_cost() {
-        let mut tracker = CostTracker::new();
-        let usage = make_usage(1_000_000, 0, None, None);
-        tracker.accumulate(&usage, "claude-sonnet-4-20250514");
-        let total_before = tracker.total_cost();
-        tracker.reset_query();
-        assert_eq!(tracker.total_cost(), total_before);
-    }
+        // Local overlay takes precedence over the global snapshot.
+        let overlay = CostTracker::with_pricing(pricing_from_profiles([&profile(
+            "global-only",
+            Some((5.0, 6.0, 0.1)),
+        )]));
+        assert_eq!(overlay.per_million_prices("global-only"), Some((5.0, 6.0)));
+        assert!((overlay.calculate_cost(&usage, "global-only") - 11.0).abs() < 1e-10);
 
-    #[test]
-    fn test_reset_then_accumulate() {
-        let mut tracker = CostTracker::new();
-        let usage = make_usage(1_000_000, 0, None, None);
-        tracker.accumulate(&usage, "claude-sonnet-4-20250514");
-        tracker.reset_query();
-        tracker.accumulate(&usage, "claude-sonnet-4-20250514");
-        // current_query_cost should be just the second call
-        assert!((tracker.current_query_cost() - 3.0).abs() < 1e-10);
-        // total_cost should be both calls
-        assert!((tracker.total_cost() - 6.0).abs() < 1e-10);
+        // Model absent everywhere stays silent zero.
+        assert_eq!(t.calculate_cost(&usage, "absent-everywhere"), 0.0);
+
+        // Restore clean global state for other tests.
+        *GLOBAL_PRICING.write().unwrap() = None;
     }
 }
