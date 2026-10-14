@@ -32,9 +32,6 @@ pub use ttl::TtlManager;
 pub use verdict::{ProjectionMode, Verdict, VerdictKind};
 pub use watcher::{extract_static_prefix, CatalogWatcher, WatcherEvent, DEFAULT_DEBOUNCE_MS};
 
-/// Legacy plan alias for [`FreshnessProjection`].
-pub type ReactiveFreshnessProjection = FreshnessProjection;
-
 /// Continuously updated in-memory freshness projection.
 pub struct FreshnessProjection {
     workspace_root: PathBuf,

@@ -4,9 +4,6 @@ use serde_json::{json, Value};
 use crate::engine::catalog::entry::IndexEntry;
 use crate::engine::memory::{MemoryCategory, MemoryEntry};
 
-/// Legacy plan alias for [`UnifiedSearchHit`].
-pub type SearchResultHit = UnifiedSearchHit;
-
 /// Unified discovery hit spanning cognitive memory, decisions, incidents, and fleet deliverables.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UnifiedSearchHit {

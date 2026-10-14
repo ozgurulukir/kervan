@@ -29,9 +29,6 @@ impl std::fmt::Display for IncidentSeverity {
     }
 }
 
-/// Legacy plan alias for [`EpisodicIncident`].
-pub type BuildFailureIncident = EpisodicIncident;
-
 /// Structured episodic incident model capturing breakage cause and effect.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EpisodicIncident {

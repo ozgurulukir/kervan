@@ -19,7 +19,7 @@ use crate::engine::catalog::store::{CatalogQuery, CatalogStore};
 use crate::engine::catalog::CatalogError;
 use crate::engine::projects::ProjectRegistry;
 
-pub use cross_lineage::{stitch_cross_project_why, CrossProjectLineage};
+pub use cross_lineage::stitch_cross_project_why;
 pub use fleet_query::{FleetStatusReport, ProjectFleetStatus};
 pub use resolver::{
     extract_project_from_urn, find_project_by_slug, locate_catalog_db, resolve_project_and_id,
