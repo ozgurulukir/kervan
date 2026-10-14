@@ -5,7 +5,7 @@ baoclaw-core/target/
 **/*.rs.bk
 
 # Node
-node_modules/
+node_modules
 ts-ipc/dist/
 baoclaw-web/dist/
 
