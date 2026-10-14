@@ -1068,7 +1068,7 @@ export class GatewayCommandBridge {
                   node_urn: string;
                   endpoint: string;
                 }>;
-              }>("meshScan", {});
+              }>("meshScan", { probe: false });
               discovered = Array.isArray(scanRes)
                 ? (scanRes as any)
                 : ((scanRes?.discovered as any) ?? []);

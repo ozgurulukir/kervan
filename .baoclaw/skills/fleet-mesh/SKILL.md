@@ -33,7 +33,7 @@ The operator and agent can inspect and govern the local mesh via the `baoclaw me
 
 ### B. Zero-Conf LAN Discovery & First-Encounter Pairing
 
-- **`baoclaw mesh scan`**: Scans the local network for active BaoClaw fleet nodes discovered via mDNS (`_baoclaw-mesh._tcp.local.`) or signed UDP multicast fallback (`239.255.42.99:53535`). Displays node aliases, endpoints, hardware/toolchain capabilities (`cuda`, `docker`, `rust`), and pairing status (`[quarantined/unapproved]`, `[pinned]`, or `[blocked]`).
+- **`baoclaw mesh scan`**: Scans the local network for active BaoClaw fleet nodes discovered via mDNS (`_baoclaw-mesh._tcp.local.`) or signed UDP multicast fallback (`239.255.42.99:53535`). Displays node aliases, endpoints, hardware/toolchain capabilities (`cuda`, `docker`, `rust`), pairing status (`[quarantined/unapproved]`, `[pinned]`, or `[blocked]`), and reachability (`verified_reachable` with the verified endpoint, `unreachable`, or `unchecked`) via bounded TCP connect probes (default 1500 ms per endpoint, concurrency-capped). Pass `--no-probe` to skip network dials for an instant cached scan, and `--timeout <ms>` to tune the probe timeout (clamped 100–10000 ms).
 - **`baoclaw mesh pending`**: Lists all incoming connection requests suspended at the Consent Gate awaiting operator authorization, displaying node alias, URN, remote IP, and 6-digit SAS PIN (e.g. `742-109`).
 - **`baoclaw mesh approve <pin|urn|alias> [--tier <tier>]`**: Authorizes a candidate peer. Can be approved using either the 6-digit SAS PIN or node identifier. Automatically pins the remote public key into `mesh_peers.json` and transitions the connection to active transport.
 - **`baoclaw mesh reject <pin|urn|alias>`**: Explicitly drops and rejects a candidate node.

@@ -320,7 +320,8 @@ export interface IpcMethodMap {
     result: { pending: Array<Record<string, unknown>> };
   };
   meshScan: {
-    params: void | Record<string, unknown>;
+    params:
+      void | { probe?: boolean; timeout_ms?: number } | Record<string, unknown>;
     result: { discovered: Array<Record<string, unknown>> };
   };
   meshPair: { params: { endpoint: string }; result: Record<string, unknown> };

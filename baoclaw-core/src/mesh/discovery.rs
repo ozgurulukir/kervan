@@ -8,7 +8,9 @@
 use super::beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel};
 use super::identity::NodeIdentity;
 use super::noise::HandshakeOutcome;
-use super::pairing::{detect_system_capabilities, DiscoveredPeer, PairingState};
+use super::pairing::{
+    detect_system_capabilities, DiscoveredPeer, PairingState, ReachabilityStatus,
+};
 use super::peers::PeerRegistry;
 use super::transport::{MeshClient, MeshTransportServer};
 use crate::config::MeshConfig;
@@ -305,6 +307,9 @@ impl MeshDiscoveryManager {
             last_seen_at: now,
             is_pinned,
             is_blocked,
+            reachability: ReachabilityStatus::Unchecked,
+            last_verified_at: None,
+            reachable_endpoint: None,
         };
 
         self.pairing_state.record_peer(peer).await;
@@ -498,6 +503,75 @@ impl MeshDiscoveryManager {
         }
     }
 
+    /// Returns list of discovered peers, performing bounded TCP connect probes
+    /// against advertised endpoints when `probe` is true.
+    pub async fn scan_with_probe(
+        &self,
+        probe: bool,
+        timeout_ms: Option<u64>,
+    ) -> Vec<DiscoveredPeer> {
+        let peers = self.pairing_state.list_discovered().await;
+        if !probe || peers.is_empty() {
+            return peers;
+        }
+
+        let timeout_duration = Duration::from_millis(
+            timeout_ms
+                .unwrap_or(DEFAULT_PROBE_TIMEOUT_MS)
+                .clamp(MIN_PROBE_TIMEOUT_MS, MAX_PROBE_TIMEOUT_MS),
+        );
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
+
+        let mut tasks = Vec::with_capacity(peers.len());
+        for mut peer in peers {
+            let sem = Arc::clone(&semaphore);
+            tasks.push(tokio::spawn(async move {
+                let now = now_secs();
+                let mut reachable_ep = None;
+                for ep in &peer.endpoints {
+                    let _permit = sem.acquire().await.ok();
+                    if probe_endpoint(ep, timeout_duration).await {
+                        reachable_ep = Some(ep.clone());
+                        break;
+                    }
+                }
+
+                if let Some(ep) = reachable_ep {
+                    peer.reachability = ReachabilityStatus::VerifiedReachable;
+                    peer.reachable_endpoint = Some(ep);
+                    peer.last_verified_at = Some(now);
+                } else if peer.endpoints.is_empty() {
+                    // Nothing was probed — report unchecked, not unreachable.
+                    peer.reachability = ReachabilityStatus::Unchecked;
+                    peer.reachable_endpoint = None;
+                    peer.last_verified_at = None;
+                } else {
+                    peer.reachability = ReachabilityStatus::Unreachable;
+                    peer.reachable_endpoint = None;
+                    peer.last_verified_at = Some(now);
+                }
+                peer
+            }));
+        }
+
+        let mut results = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            if let Ok(probed_peer) = task.await {
+                self.pairing_state
+                    .update_reachability(
+                        &probed_peer.node_id,
+                        probed_peer.reachability,
+                        probed_peer.reachable_endpoint.clone(),
+                        probed_peer.last_verified_at.unwrap_or_else(now_secs),
+                    )
+                    .await;
+                results.push(probed_peer);
+            }
+        }
+
+        results
+    }
+
     /// Resolves a discovered peer by alias, URN, node_id, or prefix.
     pub async fn find_discovered(&self, query: &str) -> Option<DiscoveredPeer> {
         self.pairing_state.find_discovered(query).await
@@ -517,4 +591,22 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Default connect probe timeout in milliseconds per endpoint.
+pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 1500;
+/// Lower clamp for caller-supplied probe timeouts in milliseconds.
+pub const MIN_PROBE_TIMEOUT_MS: u64 = 100;
+/// Upper clamp for caller-supplied probe timeouts in milliseconds.
+pub const MAX_PROBE_TIMEOUT_MS: u64 = 10_000;
+/// Maximum number of concurrent outbound TCP probes.
+pub const MAX_CONCURRENT_PROBES: usize = 16;
+
+/// Bounded TCP connect probe against an endpoint.
+/// Connect-only check; succeeds if TCP handshake completes within the timeout.
+pub async fn probe_endpoint(endpoint: &str, timeout_duration: Duration) -> bool {
+    tokio::time::timeout(timeout_duration, tokio::net::TcpStream::connect(endpoint))
+        .await
+        .map(|res| res.is_ok())
+        .unwrap_or(false)
 }
