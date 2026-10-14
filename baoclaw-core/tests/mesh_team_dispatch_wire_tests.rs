@@ -7,12 +7,12 @@
 // attestation, tenant boundaries, and Stream 0x07 abort propagation.
 
 use async_trait::async_trait;
-use baoclaw_core::engine::team::execute_remote_subagent;
 use baoclaw_core::engine::team::executor::TeamError;
 use baoclaw_core::engine::team::policy::{AgentResult, AgentUsage};
 use baoclaw_core::engine::team::remote::RemoteNodeCapability;
 use baoclaw_core::engine::team::remote_dispatch::RemoteSubagentDispatch;
 use baoclaw_core::engine::team::types::SubAgent;
+use baoclaw_core::engine::team::{execute_remote_subagent, MAX_REMOTE_PROMPT_BYTES};
 use baoclaw_core::mesh::{
     MeshPeer, MeshStreamRouter, MeshToolDispatcher, MeshTransportServer, MeshWorker, NodeIdentity,
     PeerRegistry, TrustTier, WireScrubber,
@@ -394,4 +394,99 @@ async fn test_tenant_boundary_fail_closed_over_wire() {
         "tenant refusal surfaced, got: {message}"
     );
     abort_tx.send(true).ok();
+}
+
+#[tokio::test]
+async fn test_remote_dispatch_preserves_prompt_verbatim_and_task_headline() {
+    let runner = Arc::new(WireRunner {
+        started: Arc::new(Notify::new()),
+        abort_observed: Arc::new(AtomicBool::new(false)),
+        hold_until_abort: false,
+        seen_spec: StdMutex::new(None),
+    });
+    let (caller, executor) = setup_pair(
+        Some(runner.clone() as Arc<dyn SubagentRunner>),
+        vec!["*".to_string()],
+    )
+    .await;
+
+    let (_abort_tx, abort_rx) = watch::channel(false);
+    let agent = SubAgent::new("agent-rich", "short headline");
+    let peer = capability_for(&executor);
+    let rich_prompt = "Step 1: listen on port 9876\nStep 2: verify checksum 5f4dcc3b5aa765d61d8327deb882cf99\nStep 3: report status";
+    let dispatch = RemoteSubagentDispatch {
+        dispatcher: Arc::new(
+            MeshToolDispatcher::new(Arc::clone(&caller.router))
+                .with_timeout(Duration::from_secs(30)),
+        ),
+        peer: &peer,
+        verifying_key: &executor.identity.verifying_key().unwrap(),
+        agent: &agent,
+        prompt: rich_prompt,
+        role: Some("system-auditor"),
+        team_task: Some("run deep verification"),
+        session_id: "team-audit-1",
+        team_id: "team-audit",
+        model: "test-model",
+        cwd: "/caller/proj",
+        project_slug: "project-alpha",
+        isolate_worktrees: false,
+        policy: None,
+        abort_rx,
+    };
+
+    let result = execute_remote_subagent(dispatch)
+        .await
+        .expect("dispatch succeeds");
+    assert!(result.success);
+
+    let seen = runner
+        .seen_spec
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("remote runner executed");
+
+    // The remote worker's received instruction payload is byte-identical to dispatcher's prompt
+    assert_eq!(seen.prompt, rich_prompt);
+    assert_eq!(seen.team_task, Some("run deep verification".to_string()));
+    assert_eq!(seen.role, Some("system-auditor".to_string()));
+}
+
+#[tokio::test]
+async fn test_remote_dispatch_prompt_exceeding_size_cap_fails_loudly_pre_send() {
+    let (caller, executor) = setup_pair(None, vec!["*".to_string()]).await;
+
+    let (_abort_tx, abort_rx) = watch::channel(false);
+    let agent = SubAgent::new("agent-huge", "task");
+    let peer = capability_for(&executor);
+    let huge_prompt = "x".repeat(MAX_REMOTE_PROMPT_BYTES + 1);
+
+    let dispatch = RemoteSubagentDispatch {
+        dispatcher: Arc::new(
+            MeshToolDispatcher::new(Arc::clone(&caller.router))
+                .with_timeout(Duration::from_secs(30)),
+        ),
+        peer: &peer,
+        verifying_key: &executor.identity.verifying_key().unwrap(),
+        agent: &agent,
+        prompt: &huge_prompt,
+        role: None,
+        team_task: None,
+        session_id: "s1",
+        team_id: "t1",
+        model: "test-model",
+        cwd: "/caller/proj",
+        project_slug: "proj",
+        isolate_worktrees: false,
+        policy: None,
+        abort_rx,
+    };
+
+    let err = execute_remote_subagent(dispatch)
+        .await
+        .expect_err("dispatch with oversized prompt must fail pre-send");
+
+    assert_eq!(err.code, "prompt_too_large");
+    assert!(err.message.contains("exceeds maximum allowable size"));
 }
