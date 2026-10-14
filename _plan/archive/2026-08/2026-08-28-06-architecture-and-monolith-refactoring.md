@@ -75,3 +75,12 @@ pub trait IpcDomainHandler: Send + Sync {
 
 - **Risk:** Metot isimlerinde veya parametre deserialization yapısında yazım hataları.
   - _Çözüm:_ JSON-RPC metot isimleri enum veya sabit sabitlerle (`const`) sıkıca eşlenecektir.
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol    | As-Built Symbol / File                            | Status       | Notes                                                                            |
+| ----------------- | ------------------------------------------------- | ------------ | -------------------------------------------------------------------------------- |
+| `src/cli/args.ts` | `ts-ipc/cli/commands/` & `ts-ipc/cli/registry.ts` | `SUPERSEDED` | Monolithic CLI argument parsing decomposed into modular commands                 |
+| `RequestHandler`  | `scm_*` in `baoclaw-core/src/shared_client/`      | `SUPERSEDED` | Handlers decomposed across modular submodules (`catalog.rs`, `session.rs`, etc.) |

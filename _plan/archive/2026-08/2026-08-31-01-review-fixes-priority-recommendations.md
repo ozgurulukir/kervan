@@ -201,3 +201,13 @@ Then `grep -R "engine::permission_gate"` → update call sites → delete shim i
 | 5f  | Hygiene (gitignore, deps, `_plan/` commit)           | `chore/hygiene`                     | Clean `git status`; deps bumped with green suite                        |
 
 **Milestones:** M1 = Tasks 1a+2 (ship first — closes both P0 exposures). M2 = Tasks 1b+3+4. M3 = Task 5 (batchable). Each milestone lands behind the existing CI gates and gets a version bump per the release-discipline plan.
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol      | As-Built Symbol / File                    | Status       | Notes                                                                              |
+| ------------------- | ----------------------------------------- | ------------ | ---------------------------------------------------------------------------------- |
+| `mcp/oauth.rs`      | `baoclaw-core/src/mcp/http.rs`            | `DEFERRED`   | OAuth flow deferred; static bearer tokens supported in `mcp/http.rs`               |
+| `/permission grant` | `baoclaw-core/src/permissions/manager.rs` | `SUPERSEDED` | Static CLI command replaced by dynamic permission rule persistence and ConsentGate |
+| `/permissions`      | `baoclaw-core/src/permissions/gate.rs`    | `SUPERSEDED` | Replaced by live tool permission checks in manager and distributed gate            |

@@ -138,3 +138,11 @@ fn get_tool_param_regex() -> &'static Regex {
 | 2026-09-11 15:51 | 6. Edge Case Unwraps                         | `models/task.rs`, `engine/telemetry/trends.rs`, `models/message.rs`, `engine/template/engine.rs`                          | TAMAMLANDI | Karakter okuma, trend metrikleri ve şablon güncelleme güvenli if/let/ok_or_else kalıplarına geçirildi.                                                                                                                          |
 | 2026-09-11 15:53 | 7. Doğrulama & Quality Gate                  | Tüm repo                                                                                                                  | TAMAMLANDI | `cargo fmt` (0 diff), `cargo clippy --all-targets --all-features` (0 warning), `cargo test --lib` (1133 test passed), `cargo test --bin baoclaw-core` (8 test passed). Üretim kodundaki tüm unwrap'ler sıfırlandı.              |
 | 2026-09-11 15:56 | 8. Diff İncelemesi & Bulguların Düzeltilmesi | `tools/executor.rs`, `permissions/gate.rs`                                                                                | TAMAMLANDI | Executor'da LLM protokol güvenliği için boş slot fallback nesnesi eklendi (`flatten` yerine 1:1 request eşleşmesi), PermissionGate kilit sarmalayıcıları DRY hale getirildi. Tüm testler ve clippy kapıları yeniden doğrulandı. |
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol    | As-Built Symbol / File                                                                                                                       | Status    | Notes                                                                           |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------- |
+| `PermissionError` | `DistributedConsentError` / `ToolError::PermissionDenied` in `baoclaw-core/src/permissions/distributed_gate.rs:59` & `tools/trait_def.rs:77` | `RENAMED` | Structured as domain-specific typed errors rather than global `PermissionError` |

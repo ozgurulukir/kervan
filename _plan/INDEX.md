@@ -4,6 +4,7 @@
 > **Status**: Active Central Index for Architectural & Engineering Plans
 
 This index tracks all active, completed, and proposed engineering plans across BaoClaw.
+For historical architecture series gap classifications and prioritized technical debt, see the [Architecture Debt Ledger](ARCH_DEBT_LEDGER.md).
 
 ---
 

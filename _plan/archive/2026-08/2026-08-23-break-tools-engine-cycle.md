@@ -157,3 +157,12 @@ The AST text-based scan missed multiline/inline references. Full grep found:
 - `streaming_executor.rs` tests assume Unix (`/bin/sh`, `yes`) — consistent
   with existing tests in the file; gate with `#[cfg(unix)]` if Windows CI is
   ever added.
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol                 | As-Built Symbol / File                                     | Status       | Notes                                                                                 |
+| ------------------------------ | ---------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------- |
+| `engine/streaming_executor.rs` | Deleted / `HeadlessEngineKit`                              | `SUPERSEDED` | Unwired module deleted in commit `8c0f342`; execution unified via `HeadlessEngineKit` |
+| `SubAgentFactory`              | `HeadlessEngineKit` in `baoclaw-core/src/engine/kit.rs:18` | `SUPERSEDED` | Subagent execution inverted via `HeadlessEngineKit` rather than factory trait         |

@@ -115,3 +115,12 @@ pub async fn save_snapshot_safe(path: PathBuf, data: SessionSnapshot) -> Result<
 | 2026-09-11 17:41 | 4. Transcript & Cleanup             | `engine/transcript.rs`, `engine/query_loop.rs`, `main.rs`, `tests/pbt_transcript.rs` | TAMAMLANDI | TranscriptWriter `tokio::fs` ve async append/load'a geçirildi; query_loop ve main güncellendi. |
 | 2026-09-11 17:42 | 5. Stres Testi & Doğrulama          | `baoclaw-core` testleri                                                              | TAMAMLANDI | 100 eşzamanlı hafıza stres testi, pbt testleri ve 1135 lib testi sıfır kilitlenme ile geçti.   |
 | 2026-09-11 17:55 | 6. Kod İncelemesi & Doğrulama       | Tüm değiştirilen modüller                                                            | TAMAMLANDI | Kilit kapsamları, atomik dosya işlemleri, clippy/fmt ve tam test takımı doğrulandı.            |
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol       | As-Built Symbol / File                                                                                  | Status     | Notes                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------ |
+| `SessionPersistence` | `SessionRegistryIndex` & `PersistedSession` in `baoclaw-core/src/engine/session_persistence.rs:153,187` | `RENAMED`  | Structured as persistent session models with asynchronous registry index |
+| `EXDEV`              | libc errno `EXDEV`                                                                                      | `ARTIFACT` | Standard libc errno constant used in atomic file rename fallback         |

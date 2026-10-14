@@ -94,3 +94,11 @@ pub fn print_completion(shell: &str) {
 
 - **Risk:** Farklı platformlarda (Windows pathing, macOS gatekeeper) imzalama ve çalıştırma izinleri.
   - _Çözüm:_ Dağıtım betiklerinde `chmod +x` ve Windows için `.exe` uzantı kontrolleri eksiksiz uygulanacaktır.
+
+---
+
+## Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol            | As-Built Symbol / File                       | Status       | Notes                                                                                                            |
+| ------------------------- | -------------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `baoclaw-core/src/cli.rs` | `baoclaw-core/src/main.rs` & `ts-ipc/cli.ts` | `SUPERSEDED` | CLI entrypoints consolidated into Rust daemon binary and TypeScript CLI; release documented in `docs/RELEASE.md` |
