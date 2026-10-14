@@ -31,7 +31,7 @@ export const meshCommand: CliCommand = {
           await handleMeshPeers(ctx);
           break;
         case "scan":
-          await handleMeshScan(ctx);
+          await handleMeshScan(ctx, rest);
           break;
         case "pending":
           await handleMeshPending(ctx);
@@ -53,7 +53,7 @@ export const meshCommand: CliCommand = {
           break;
         default:
           console.log(
-            `\n${FG_YELLOW}Usage: /mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]${RESET}\n`,
+            `\n${FG_YELLOW}Usage: /mesh [status|peers|scan [--no-probe] [--timeout <ms>]|pending|pair <endpoint|alias>|approve <id>|reject <id>|block <id>|unblock <id>]${RESET}\n`,
           );
       }
     } catch (err) {

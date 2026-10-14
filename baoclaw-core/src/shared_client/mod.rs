@@ -846,8 +846,8 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::MeshPending => {
                             mesh::scm_mesh_pending(&shared, &writer, id).await;
                         }
-                        ClientMethod::MeshScan => {
-                            mesh::scm_mesh_scan(&shared, &writer, id).await;
+                        ClientMethod::MeshScan { probe, timeout_ms } => {
+                            mesh::scm_mesh_scan(&shared, &writer, id, probe, timeout_ms).await;
                         }
                         ClientMethod::MeshPair { endpoint } => {
                             mesh::scm_mesh_pair(&shared, &writer, id, endpoint).await;
