@@ -358,43 +358,66 @@ impl PeerRegistry {
         &self.path
     }
 
-    /// Checks if the on-disk registry file has been modified externally, and reloads
-    /// its contents if so. Returns `Ok(true)` if modified and reloaded, `Ok(false)` if unchanged.
-    pub fn reload_if_modified(&mut self) -> Result<bool, std::io::Error> {
-        if !self.path.exists() {
-            return Ok(false);
+    /// Returns the last observed mtime of the registry file.
+    pub fn last_mtime(&self) -> Option<SystemTime> {
+        self.last_mtime
+    }
+
+    /// Reads and parses the registry file if it changed since `last_mtime`.
+    ///
+    /// Performs file I/O — call this WITHOUT holding any registry lock.
+    pub fn load_if_changed(
+        path: &Path,
+        last_mtime: Option<SystemTime>,
+    ) -> Result<Option<RegistryReload>, std::io::Error> {
+        if !path.exists() {
+            return Ok(None);
         }
-        let metadata = match fs::metadata(&self.path) {
+        let metadata = match fs::metadata(path) {
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
         let mtime = metadata.modified().ok();
-        if let (Some(last), Some(current)) = (self.last_mtime, mtime) {
+        if let (Some(last), Some(current)) = (last_mtime, mtime) {
             if last == current {
-                return Ok(false);
+                return Ok(None);
             }
         }
-        let data = match fs::read(&self.path) {
+        let data = match fs::read(path) {
             Ok(d) => d,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        let map = match Self::parse_persisted(&data) {
+        let peers = match Self::parse_persisted(&data) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!(
                     "[mesh-registry] Warning: failed to parse modified registry on disk: {e}"
                 );
-                return Ok(false);
+                return Ok(None);
             }
         };
-        self.last_mtime = mtime;
-        if map != self.peers {
-            self.peers = map;
-            Ok(true)
+        Ok(Some(RegistryReload { mtime, peers }))
+    }
+
+    /// Applies externally loaded registry state. Returns `true` if peers changed.
+    pub fn apply_reload(&mut self, reload: RegistryReload) -> bool {
+        self.last_mtime = reload.mtime;
+        if reload.peers != self.peers {
+            self.peers = reload.peers;
+            true
         } else {
-            Ok(false)
+            false
+        }
+    }
+
+    /// Checks if the on-disk registry file has been modified externally, and reloads
+    /// its contents if so. Returns `Ok(true)` if modified and reloaded, `Ok(false)` if unchanged.
+    pub fn reload_if_modified(&mut self) -> Result<bool, std::io::Error> {
+        match Self::load_if_changed(&self.path, self.last_mtime)? {
+            Some(reload) => Ok(self.apply_reload(reload)),
+            None => Ok(false),
         }
     }
 
@@ -424,6 +447,33 @@ impl PeerRegistry {
         fs::rename(&temp_path, &self.path)?;
         self.last_mtime = fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         Ok(())
+    }
+}
+
+/// Registry state freshly loaded from disk, ready to be applied under a lock.
+pub struct RegistryReload {
+    pub mtime: Option<SystemTime>,
+    pub peers: HashMap<String, MeshPeer>,
+}
+
+/// Refreshes a shared registry from disk if externally modified. File I/O happens
+/// outside the lock (AGENTS.md §3.D); only the in-memory swap takes the write lock.
+/// Returns `true` if the peer set changed.
+pub async fn refresh_registry(registry: &tokio::sync::RwLock<PeerRegistry>) -> bool {
+    let (path, last_mtime) = {
+        let reg = registry.read().await;
+        (reg.path().to_path_buf(), reg.last_mtime())
+    };
+    let reload = match PeerRegistry::load_if_changed(&path, last_mtime) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[mesh-registry] Warning: failed to check registry on disk: {e}");
+            None
+        }
+    };
+    match reload {
+        Some(reload) => registry.write().await.apply_reload(reload),
+        None => false,
     }
 }
 

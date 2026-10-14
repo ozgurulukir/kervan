@@ -147,3 +147,39 @@ async fn test_background_watcher_hot_reloads_registry() {
         "Daemon background watcher must observe external registry pin without restart"
     );
 }
+
+#[test]
+fn test_interleaved_writers_never_corrupt_registry_file() {
+    let temp_home = TempDir::new().expect("temp_home");
+    let (_, peers_path) = mesh_state_paths(temp_home.path());
+
+    // Two concurrent writers on separate registry instances, reload-before-mutate.
+    let mut handles = Vec::new();
+    for writer in 0..2 {
+        let path = peers_path.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut reg = PeerRegistry::load_or_create(&path).expect("writer reg");
+            for i in 0..50 {
+                let _ = reg.reload_if_modified();
+                let peer = sample_peer(
+                    &format!("node_{writer}_{i}"),
+                    &format!("w{writer}-{i}"),
+                    TrustTier::Worker,
+                );
+                reg.pin_peer(peer).expect("pin");
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("writer thread");
+    }
+
+    // The file must remain parseable and hold a well-formed snapshot.
+    let final_reg = PeerRegistry::load_or_create(&peers_path).expect("final reg parses");
+    let peers = final_reg.list_peers();
+    assert!(!peers.is_empty(), "registry must retain at least one peer");
+    for peer in peers {
+        assert!(!peer.node_id.is_empty());
+        assert_eq!(peer.node_urn, format!("urn:baoclaw:node:{}", peer.node_id));
+    }
+}
