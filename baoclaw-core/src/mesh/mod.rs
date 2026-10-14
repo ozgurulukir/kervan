@@ -48,7 +48,9 @@ pub use noise::{
 pub use pairing::{
     detect_system_capabilities, DiscoveredPeer, FirstEncounterConsentRequest, PairingState,
 };
-pub use peers::{MeshPeer, PeerKeyStatus, PeerRegistry, TrustTier};
+pub use peers::{
+    refresh_registry, MeshPeer, PeerKeyStatus, PeerRegistry, RegistryReload, TrustTier,
+};
 pub use router::{MeshStreamRouter, MeshToolDispatcher, DEFAULT_META_TOOL_TIMEOUT_SECS};
 pub use sandbox::{
     ensure_sandbox_dir, resolve_remote_worktree_base, resolve_remote_worktree_base_in,
