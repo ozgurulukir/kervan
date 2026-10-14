@@ -1233,7 +1233,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Parse CLI flags (--daemon, --cwd, --resume, --think, --sandbox)
-    let opts = startup::parse_cli_options(&args)?;
+    let action = match startup::parse_cli_options(&args) {
+        Ok(action) => action,
+        Err(e) => {
+            eprintln!("{}", e);
+            eprintln!("\nFor usage information, try '--help'.");
+            std::process::exit(1);
+        }
+    };
+
+    let opts = match action {
+        startup::CliAction::Version => {
+            println!("baoclaw-core {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        startup::CliAction::Help => {
+            startup::print_usage();
+            return Ok(());
+        }
+        startup::CliAction::Run(opts) => opts,
+    };
 
     // Bind daemon socket, announce it on stdout, redirect logs in daemon mode
     let (socket_path, server) = startup::bind_and_announce(&opts.cwd_str, opts.is_daemon).await?;
