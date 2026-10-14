@@ -94,6 +94,11 @@ fn test_legacy_migration_moves_identity_and_peers_intact() {
     let legacy_cwd = TempDir::new().expect("legacy cwd");
     let legacy_dot = legacy_cwd.path().join(".baoclaw");
     fs::create_dir_all(&legacy_dot).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&legacy_dot, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 
     let legacy_id_path = legacy_dot.join("mesh_identity.json");
     let legacy_peers_path = legacy_dot.join("mesh_peers.json");
@@ -176,6 +181,11 @@ fn test_migrate_legacy_mesh_state_uses_home_workspace_source() {
     )
     .join(".baoclaw");
     fs::create_dir_all(&workspace_dot).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&workspace_dot, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let original =
         NodeIdentity::load_or_create(workspace_dot.join("mesh_identity.json"), None).unwrap();
     PeerRegistry::load_or_create(workspace_dot.join("mesh_peers.json")).unwrap();
