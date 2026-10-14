@@ -86,7 +86,9 @@ pub use executor::{TeamConfig, TeamExecutor};
 pub use manager::TeamManager;
 pub use policy::TeamPolicy;
 pub use remote::{RemoteDispatchError, RemoteNodeCapability, RemoteNodeSelector};
-pub use remote_dispatch::{execute_remote_subagent, resolve_peer_verifying_key};
+pub use remote_dispatch::{
+    execute_remote_subagent, resolve_peer_verifying_key, MAX_REMOTE_PROMPT_BYTES,
+};
 pub use types::{AgentTeam, SubAgent, TeamMode};
 pub use worktree::{
     GitAuthorConfig, GitMergeStrategy, MergeOutcome, WorktreeConfig, WorktreeInfo, WorktreeManager,
