@@ -1668,6 +1668,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )));
     }
 
+    // Spawn periodic background registry reload watcher so external changes
+    // (CLI pinning, edits) are observed without restarting daemon.
+    if let Some(ref srv) = mesh_server {
+        let reg_watcher = Arc::clone(&srv.state.registry);
+        let disc_watcher = mesh_discovery.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                interval.tick().await;
+                let reloaded = baoclaw_core::mesh::refresh_registry(&reg_watcher).await;
+                if reloaded {
+                    if let Some(ref disc) = disc_watcher {
+                        disc.reevaluate_discovered().await;
+                    }
+                }
+            }
+        });
+    }
+
     // Assemble the daemon SharedState
     let (shared, should_exit) = startup::assemble_shared_state(
         opts.is_daemon,
@@ -2231,15 +2250,14 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             let target = args
                 .get(1)
                 .ok_or("Usage: baoclaw mesh pair <host:port | alias>")?;
-            let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
-            let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
-            let reg_lock = std::sync::Arc::new(tokio::sync::RwLock::new(reg));
 
             // If target does not contain ':' (not a host:port), check if it matches a discovered peer's alias or URN
             let endpoint = if !target.contains(':') {
                 if let Ok(resp) = call_daemon_rpc("meshScan", serde_json::json!({})).await {
                     let items: Vec<baoclaw_core::mesh::DiscoveredPeer> =
-                        serde_json::from_value(resp).unwrap_or_default();
+                        serde_json::from_value(resp["discovered"].clone())
+                            .or_else(|_| serde_json::from_value(resp))
+                            .unwrap_or_default();
                     if let Some(p) = items.iter().find(|p| {
                         p.alias.eq_ignore_ascii_case(target)
                             || p.node_urn == *target
@@ -2261,37 +2279,95 @@ async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             };
 
             println!("Initiating Noise XX handshake to {}...", endpoint);
-            match baoclaw_core::mesh::MeshClient::connect(&endpoint, &id, reg_lock.clone()).await {
-                Ok(baoclaw_core::mesh::HandshakeOutcome::Established(session)) => {
-                    println!(
-                        "Already paired with trusted peer '{}' ({})",
-                        session.remote_peer.alias, session.remote_peer.node_urn
-                    );
-                }
-                Ok(baoclaw_core::mesh::HandshakeOutcome::Quarantined {
-                    candidate_peer,
-                    sas_code,
-                    ..
-                }) => {
+
+            // Attempt to pair via running daemon RPC first
+            let daemon_paired = if let Ok(resp) =
+                call_daemon_rpc("meshPair", serde_json::json!({ "endpoint": endpoint })).await
+            {
+                let status = resp["status"].as_str().unwrap_or("");
+                if status == "established" {
+                    let alias = resp["peer"]["alias"].as_str().unwrap_or("unknown");
+                    let urn = resp["peer"]["node_urn"].as_str().unwrap_or("unknown");
+                    println!("Already paired with trusted peer '{}' ({})", alias, urn);
+                    true
+                } else if status == "pending_consent" {
+                    let cand = &resp["candidate_peer"];
+                    let alias = cand["alias"].as_str().unwrap_or("unknown");
+                    let urn = cand["node_urn"].as_str().unwrap_or("unknown");
+                    let pk = cand["public_key_base64"].as_str().unwrap_or("unknown");
+                    let sas = resp["sas_code"].as_str().unwrap_or("unknown");
+                    let node_id = cand["node_id"].as_str().unwrap_or("");
+
                     println!("\n=== FIRST ENCOUNTER CONSENT GATE ===");
                     println!("Detected new BaoClaw peer on LAN / Remote host:");
-                    println!("  Alias:       {}", candidate_peer.alias);
-                    println!("  Node URN:    {}", candidate_peer.node_urn);
-                    println!("  Public Key:  {}", candidate_peer.public_key_base64);
-                    println!("  SAS PIN:     {}", sas_code);
-                    println!(
-                        "Auto-pinning candidate peer as Worker into {}...",
-                        peers_path.display()
-                    );
-                    let mut r = reg_lock.write().await;
-                    r.pin_peer(candidate_peer)?;
-                    println!(
-                        "Peer successfully pinned and verified! Zero-touch reconnection active."
-                    );
+                    println!("  Alias:       {}", alias);
+                    println!("  Node URN:    {}", urn);
+                    println!("  Public Key:  {}", pk);
+                    println!("  SAS PIN:     {}", sas);
+                    println!("Auto-pinning candidate peer as Worker into daemon registry...");
+                    match call_daemon_rpc(
+                        "meshApproveConsent",
+                        serde_json::json!({ "node_id": node_id, "tier": "worker" }),
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            println!(
+                                "Peer successfully pinned and verified! Zero-touch reconnection active."
+                            );
+                            true
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to pin peer via daemon: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                } else {
+                    false
                 }
-                Err(e) => {
-                    eprintln!("Failed to connect and pair with {}: {}", endpoint, e);
-                    std::process::exit(1);
+            } else {
+                false
+            };
+
+            if !daemon_paired {
+                let id = baoclaw_core::mesh::NodeIdentity::load_or_create(&id_path, None)?;
+                let reg = baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
+                let reg_lock = std::sync::Arc::new(tokio::sync::RwLock::new(reg));
+
+                match baoclaw_core::mesh::MeshClient::connect(&endpoint, &id, reg_lock.clone())
+                    .await
+                {
+                    Ok(baoclaw_core::mesh::HandshakeOutcome::Established(session)) => {
+                        println!(
+                            "Already paired with trusted peer '{}' ({})",
+                            session.remote_peer.alias, session.remote_peer.node_urn
+                        );
+                    }
+                    Ok(baoclaw_core::mesh::HandshakeOutcome::Quarantined {
+                        candidate_peer,
+                        sas_code,
+                        ..
+                    }) => {
+                        println!("\n=== FIRST ENCOUNTER CONSENT GATE ===");
+                        println!("Detected new BaoClaw peer on LAN / Remote host:");
+                        println!("  Alias:       {}", candidate_peer.alias);
+                        println!("  Node URN:    {}", candidate_peer.node_urn);
+                        println!("  Public Key:  {}", candidate_peer.public_key_base64);
+                        println!("  SAS PIN:     {}", sas_code);
+                        println!(
+                            "Auto-pinning candidate peer as Worker into {}...",
+                            peers_path.display()
+                        );
+                        let mut r = reg_lock.write().await;
+                        r.pin_peer(candidate_peer)?;
+                        println!(
+                            "Peer successfully pinned and verified! Zero-touch reconnection active."
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to connect and pair with {}: {}", endpoint, e);
+                        std::process::exit(1);
+                    }
                 }
             }
         }
