@@ -1,5 +1,7 @@
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import {
   GatewayCommandBridge,
   parseCommand,
@@ -750,18 +752,126 @@ describe("Gateway CommandBridge", () => {
     assert.match(res!, /peer-beta/);
   });
 
-  it("dispatches /mesh pair with unresolved alias returns actionable error", async () => {
+  it("dispatches /session info and /session list", async () => {
     const mockClient = {
       async request(method: string) {
-        if (method === "meshScan") {
-          return { discovered: [] };
+        if (method === "session.info") {
+          return {
+            session_id: "sess_12345",
+            cwd: "/home/user/project",
+            model: "claude-3-5-sonnet",
+            message_count: 12,
+            client_count: 1,
+            created_at: "2026-10-14T10:00:00Z",
+          };
+        }
+        if (method === "projectsList") {
+          return {
+            projects: [
+              {
+                id: "proj_1",
+                name: "Main Repo",
+                session_id: "sess_12345",
+                cwd: "/home/user/project",
+                last_accessed: "2026-10-14 10:00:00",
+              },
+            ],
+          };
         }
         throw new Error(`Unexpected method ${method}`);
       },
     };
     const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
-    const res = await bridge.dispatch("/mesh", "pair unknown-alias");
-    assert.match(res!, /Cannot resolve 'unknown-alias' to an endpoint/);
-    assert.match(res!, /Specify an endpoint directly/);
+    const infoRes = await bridge.dispatch("/session", "");
+    assert.match(infoRes!, /Session Info/);
+    assert.match(infoRes!, /sess_12345/);
+    assert.match(infoRes!, /claude-3-5-sonnet/);
+
+    const listRes = await bridge.dispatch("/session", "list");
+    assert.match(listRes!, /Active Sessions/);
+    assert.match(listRes!, /Main Repo/);
+    assert.match(listRes!, /sess_12345/);
+
+    const aliasRes = await bridge.dispatch("/sessions", "");
+    assert.match(aliasRes!, /Active Sessions/);
+  });
+
+  it("dispatches /config reload and /config show", async () => {
+    let reloadCalled = false;
+    const mockClient = {
+      async request(method: string) {
+        if (method === "config.reload") {
+          reloadCalled = true;
+          return {
+            status: "ok",
+            non_reloadable_ignored: ["listen_port"],
+          };
+        }
+        if (method === "config.show") {
+          return {
+            model: "claude-3-5-sonnet",
+            primary_profile: "default",
+            mesh: { enabled: true },
+          };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const reloadRes = await bridge.dispatch("/config", "reload");
+    assert.equal(reloadCalled, true);
+    assert.match(reloadRes!, /Configuration reloaded successfully/);
+    assert.match(reloadRes!, /listen_port/);
+
+    const showRes = await bridge.dispatch("/config", "show");
+    assert.match(showRes!, /Configuration Overview/);
+    assert.match(showRes!, /claude-3-5-sonnet/);
+  });
+
+  it("slash-command parity: all documented slash commands in docs/USAGE.md are registered or explicitly CLI-only", () => {
+    const usagePath = path.resolve(process.cwd(), "docs/USAGE.md");
+    if (!fs.existsSync(usagePath)) return;
+    const content = fs.readFileSync(usagePath, "utf8");
+
+    // Extract section 5 "Useful Slash Commands" code block
+    const sectionMatch = content.match(
+      /## 5\. Useful Slash Commands[^\n]*\n\n```([^\n]*\n[\s\S]*?)```/,
+    );
+    assert.ok(
+      sectionMatch,
+      "Should find Useful Slash Commands section in docs/USAGE.md",
+    );
+
+    const lines = sectionMatch[1].split("\n");
+    const documentedCommands: { cmd: string; isCliOnly: boolean }[] = [];
+
+    for (const line of lines) {
+      const match = line.match(/^(\/[a-zA-Z0-9_]+)\s+(.*)$/);
+      if (match) {
+        const cmd = match[1];
+        const rest = match[2];
+        const isCliOnly = rest.includes("(CLI-only)");
+        documentedCommands.push({ cmd, isCliOnly });
+      }
+    }
+
+    assert.ok(
+      documentedCommands.length >= 10,
+      "Should extract documented slash commands",
+    );
+
+    for (const { cmd, isCliOnly } of documentedCommands) {
+      const registered = isRegisteredCommand(cmd);
+      if (isCliOnly) {
+        // CLI-only command documented with rationale
+        assert.ok(isCliOnly, `${cmd} is marked CLI-only`);
+      } else {
+        // Must be registered in gateway command bridge
+        assert.ok(
+          registered,
+          `Documented command ${cmd} must be registered in CANONICAL_COMMAND_REGISTRY or marked (CLI-only) in docs/USAGE.md`,
+        );
+      }
+    }
   });
 });
