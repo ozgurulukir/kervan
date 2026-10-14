@@ -266,6 +266,17 @@ When expanding a node in `CausalityGraph::trace_why`:
 
 ---
 
+## 12. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol        | As-Built Symbol / File                                                                                 | Status    | Notes                                                                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CrossProjectLineage` | `stitch_cross_project_why` in `baoclaw-core/src/engine/catalog/federation/cross_lineage.rs:14`         | `RENAMED` | Implemented as a free function in `cross_lineage.rs` (split from the federation module to satisfy the <=200 line limit); no code alias kept — rename mapping documented here |
+| `CatalogWatchStream`  | `CatalogWatch` in `ts-ipc/gateway/catalogWatch.ts:22` & `catalogWatch` IPC in `ts-ipc/protocol.ts:153` | `RENAMED` | Resumable event watch stream implemented in TypeScript Gateway SDK and IPC protocol; no code alias kept                                                                      |
+
+Overlap note (Issue #117): the functional goal of cross-project asset dependency tracking is covered by the existing federation/mesh surfaces — `stitch_cross_project_why` (causality stitching), `FederatedCatalog::handle_fleet_event` + `catalog/event_bus.rs` (fleet-wide invalidation), and `index_all_fleet_projects` (fleet-wide indexing). A separate dependency-tracking surface is not planned; the planned names above map onto these as-built capabilities.
+
+---
+
 ## See also
 
 - [Plan 11: Multi-Workspace & Project Discovery Tool (ProjectTool)](2026-10-05-runtime-tools-11-project-tool.md)

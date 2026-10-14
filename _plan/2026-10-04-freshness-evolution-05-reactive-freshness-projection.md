@@ -161,6 +161,13 @@ overflows, drift detections.
 - All tasks checked; acceptance criteria verified with command output.
 - Benchmarks recorded in the log; docs and zh-CN mirror updated.
 
+## 15. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol                | As-Built Symbol / File                                                          | Status     | Notes                                                                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Reversed`                    | `petgraph::visit::Reversed`                                                     | `ARTIFACT` | Third-party `petgraph` adapter named in the plan text; not referenced by the implementation (downstream closure uses `petgraph::visit::Dfs` in `baoclaw-core/src/engine/catalog/projection/graph.rs`) |
+| `ReactiveFreshnessProjection` | `FreshnessProjection` in `baoclaw-core/src/engine/catalog/projection/mod.rs:36` | `RENAMED`  | Implemented as `FreshnessProjection`; no code alias kept — the rename mapping is documented here only                                                                                                 |
+
 ## See also
 
 - [00 Overview and ADR](2026-10-04-freshness-evolution-00-overview-and-adr.md)

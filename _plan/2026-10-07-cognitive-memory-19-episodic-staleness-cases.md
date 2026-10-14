@@ -179,6 +179,16 @@ The implementation spans three primary semantic surfaces:
 
 ---
 
+## 10. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol            | As-Built Symbol / File                                                 | Status    | Notes                                                                                         |
+| ------------------------- | ---------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
+| `history/causality.rs`    | `baoclaw-core/src/engine/catalog/history/graph.rs`                     | `RENAMED` | Causality graph algorithms consolidated in `history/graph.rs`                                 |
+| `federation/fleet_bus.rs` | `baoclaw-core/src/engine/catalog/event_bus.rs`                         | `RENAMED` | Fleet event bus implemented in `catalog/event_bus.rs`                                         |
+| `BuildFailureIncident`    | `EpisodicIncident` in `baoclaw-core/src/engine/memory/incidents.rs:34` | `RENAMED` | Structured as general `EpisodicIncident`; no code alias kept — rename mapping documented here |
+
+---
+
 ## See also
 
 - [Plan 16: Cross-Project Asset & Dependency Tracking](2026-10-05-freshness-evolution-16-cross-project-asset-dependency-tracking.md)

@@ -192,6 +192,12 @@ The execution order above is the recommended merge order.
 | ---------- | ------------------------ | ---- | --------- | --------- | ---------------------------- |
 | 2026-10-04 | Overview and ADR written | Yes  | None      | n/a       | Review before plan 04 starts |
 
+## 13. Planned vs As-Built Symbol Reconciliation
+
+| Planned Symbol | As-Built Symbol / File      | Status     | Notes                                                                             |
+| -------------- | --------------------------- | ---------- | --------------------------------------------------------------------------------- |
+| `Reversed`     | `petgraph::visit::Reversed` | `ARTIFACT` | Third-party graph adapter from `petgraph` crate; not a repository-internal symbol |
+
 ## See also
 
 - [Plan 1: Unified Catalog Core & Provenance Engine](2026-09-12-unified-catalog-core-and-provenance.md)
