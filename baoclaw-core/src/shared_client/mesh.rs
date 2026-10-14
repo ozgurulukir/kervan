@@ -24,6 +24,10 @@ pub(super) async fn scm_mesh_status(shared: &SharedState, writer: WriterRef<'_>,
     let identity = NodeIdentity::load_or_create(&id_path, cfg.node_alias.clone()).ok();
     let peers = PeerRegistry::load_or_create(&peers_path).ok();
 
+    if let Some(ref srv) = shared.mesh_server {
+        let _ = srv.state.registry.write().await.reload_if_modified();
+    }
+
     let (node_id, node_urn, alias) = if let Some(ref srv) = shared.mesh_server {
         (
             srv.state.identity.node_id.clone(),
@@ -98,7 +102,8 @@ pub(super) async fn scm_mesh_peers(
     tier: Option<String>,
 ) {
     let peers = if let Some(ref srv) = shared.mesh_server {
-        let reg = srv.state.registry.read().await;
+        let mut reg = srv.state.registry.write().await;
+        let _ = reg.reload_if_modified();
         let mut list = match filter.as_deref() {
             Some("approved") => reg.list_approved(),
             Some("blocked") => reg.list_blocked(),
@@ -292,6 +297,9 @@ pub(super) async fn scm_mesh_approve_consent(
     if let Some(mut peer) = reg.find_peer(&node_id).cloned() {
         peer.trust_tier = tier;
         let _ = reg.pin_peer(peer.clone());
+        if let Some(ref srv) = shared.mesh_server {
+            let _ = srv.state.registry.write().await.pin_peer(peer.clone());
+        }
         let mut guard = writer.lock().await;
         let _ = guard
             .send_response(id, json!({ "status": "approved", "peer": peer }))
@@ -323,6 +331,9 @@ pub(super) async fn scm_mesh_reject_consent(
     if let Ok(mut reg) = PeerRegistry::load_or_create(&peers_path) {
         if let Some(id_found) = reg.find_peer_id(&node_id) {
             let _ = reg.unpin_peer(&id_found);
+            if let Some(ref srv) = shared.mesh_server {
+                let _ = srv.state.registry.write().await.unpin_peer(&id_found);
+            }
             dropped = true;
         }
     }

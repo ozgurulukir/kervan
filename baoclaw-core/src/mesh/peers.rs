@@ -106,6 +106,7 @@ pub enum PeerKeyStatus {
 pub struct PeerRegistry {
     path: PathBuf,
     peers: HashMap<String, MeshPeer>,
+    last_mtime: Option<SystemTime>,
 }
 
 impl PeerRegistry {
@@ -113,16 +114,20 @@ impl PeerRegistry {
     pub fn load_or_create<P: AsRef<Path>>(path: P) -> Result<Self, std::io::Error> {
         let p = path.as_ref().to_path_buf();
         if p.exists() {
+            let metadata = fs::metadata(&p)?;
+            let last_mtime = metadata.modified().ok();
             let data = fs::read(&p)?;
             let map = Self::parse_persisted(&data)?;
             Ok(Self {
                 path: p,
                 peers: map,
+                last_mtime,
             })
         } else {
-            let reg = Self {
+            let mut reg = Self {
                 path: p,
                 peers: HashMap::new(),
+                last_mtime: None,
             };
             reg.save_to_disk()?;
             Ok(reg)
@@ -348,14 +353,60 @@ impl PeerRegistry {
         Ok(())
     }
 
+    /// Returns the filesystem path to this peer registry.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Checks if the on-disk registry file has been modified externally, and reloads
+    /// its contents if so. Returns `Ok(true)` if modified and reloaded, `Ok(false)` if unchanged.
+    pub fn reload_if_modified(&mut self) -> Result<bool, std::io::Error> {
+        if !self.path.exists() {
+            return Ok(false);
+        }
+        let metadata = match fs::metadata(&self.path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let mtime = metadata.modified().ok();
+        if let (Some(last), Some(current)) = (self.last_mtime, mtime) {
+            if last == current {
+                return Ok(false);
+            }
+        }
+        let data = match fs::read(&self.path) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let map = match Self::parse_persisted(&data) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!(
+                    "[mesh-registry] Warning: failed to parse modified registry on disk: {e}"
+                );
+                return Ok(false);
+            }
+        };
+        self.last_mtime = mtime;
+        if map != self.peers {
+            self.peers = map;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     /// Atomically persists registry to disk.
-    fn save_to_disk(&self) -> Result<(), std::io::Error> {
+    fn save_to_disk(&mut self) -> Result<(), std::io::Error> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_vec_pretty(&self.peers).map_err(std::io::Error::other)?;
 
-        let temp_path = self.path.with_extension("tmp");
+        let unique_ext = format!("tmp.{}", uuid::Uuid::new_v4());
+        let temp_path = self.path.with_extension(unique_ext);
         #[cfg(unix)]
         {
             use std::io::Write;
@@ -371,6 +422,7 @@ impl PeerRegistry {
             fs::write(&temp_path, &json)?;
         }
         fs::rename(&temp_path, &self.path)?;
+        self.last_mtime = fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         Ok(())
     }
 }
@@ -513,5 +565,103 @@ mod tests {
             .expect("Set tier")
             .expect("Found");
         assert_eq!(tiered.trust_tier, TrustTier::Observer);
+    }
+
+    #[test]
+    fn test_peer_registry_reload_if_modified() {
+        let dir = TempDir::new().expect("TempDir");
+        let path = dir.path().join("mesh_peers.json");
+
+        let mut daemon_reg = PeerRegistry::load_or_create(&path).expect("Create daemon reg");
+        let mut cli_reg = PeerRegistry::load_or_create(&path).expect("Load cli reg");
+
+        // Initially no change
+        assert!(!daemon_reg.reload_if_modified().expect("reload check"));
+
+        // CLI pins a new peer and saves to disk
+        let peer = MeshPeer {
+            node_id: "node_alpha_1234".to_string(),
+            node_urn: "urn:baoclaw:node:node_alpha_1234".to_string(),
+            alias: "alpha-worker".to_string(),
+            public_key_base64: "a2V5LWFscGhh".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec!["192.168.1.100:4242".to_string()],
+            first_seen_at: 100,
+            last_seen_at: 100,
+            pinned_at: 100,
+            allowed_projects: vec!["*".to_string()],
+            last_seen_seq: 0,
+        };
+        cli_reg.pin_peer(peer).expect("CLI pin peer");
+
+        // Daemon reloads and observes the change
+        assert!(daemon_reg.reload_if_modified().expect("reload check"));
+        assert!(daemon_reg.get_peer("node_alpha_1234").is_some());
+        assert_eq!(
+            daemon_reg.get_peer("node_alpha_1234").unwrap().alias,
+            "alpha-worker"
+        );
+
+        // Subsequent check returns false (no new modifications)
+        assert!(!daemon_reg.reload_if_modified().expect("subsequent check"));
+
+        // CLI updates tier to Admin
+        cli_reg
+            .set_tier("alpha-worker", TrustTier::Admin)
+            .expect("CLI set tier");
+        assert!(daemon_reg.reload_if_modified().expect("reload check"));
+        assert_eq!(
+            daemon_reg.get_peer("node_alpha_1234").unwrap().trust_tier,
+            TrustTier::Admin
+        );
+    }
+
+    #[test]
+    fn test_concurrent_registry_mutations() {
+        let dir = TempDir::new().expect("TempDir");
+        let path = dir.path().join("mesh_peers.json");
+
+        let mut reg1 = PeerRegistry::load_or_create(&path).expect("Create reg1");
+        let mut reg2 = PeerRegistry::load_or_create(&path).expect("Create reg2");
+
+        let p1 = MeshPeer {
+            node_id: "node_1".to_string(),
+            node_urn: "urn:baoclaw:node:node_1".to_string(),
+            alias: "worker-1".to_string(),
+            public_key_base64: "cGsx".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec![],
+            first_seen_at: 10,
+            last_seen_at: 10,
+            pinned_at: 10,
+            allowed_projects: vec![],
+            last_seen_seq: 0,
+        };
+        let p2 = MeshPeer {
+            node_id: "node_2".to_string(),
+            node_urn: "urn:baoclaw:node:node_2".to_string(),
+            alias: "worker-2".to_string(),
+            public_key_base64: "cGsy".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec![],
+            first_seen_at: 10,
+            last_seen_at: 10,
+            pinned_at: 10,
+            allowed_projects: vec![],
+            last_seen_seq: 0,
+        };
+
+        // Reg1 pins p1
+        reg1.pin_peer(p1).expect("Pin p1");
+
+        // Reg2 reloads, then pins p2
+        assert!(reg2.reload_if_modified().expect("Reg2 reload"));
+        assert!(reg2.get_peer("node_1").is_some());
+        reg2.pin_peer(p2).expect("Pin p2");
+
+        // Reg1 reloads and now has both p1 and p2
+        assert!(reg1.reload_if_modified().expect("Reg1 reload"));
+        assert!(reg1.get_peer("node_1").is_some());
+        assert!(reg1.get_peer("node_2").is_some());
     }
 }
