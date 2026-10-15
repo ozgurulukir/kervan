@@ -162,7 +162,6 @@ pub async fn load_skills_for_prompt(cwd: &Path) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-
 /// Lean variant of [`load_skills_for_prompt`] for team sub-agents (#141):
 /// one line per skill — `- {name} ({source})` — with NO descriptions, so a
 /// large skill library stops costing a paragraph of tokens per sub-agent
@@ -197,7 +196,9 @@ mod lean_prompt_tests {
             "---\nname: {}\ndescription: {}\n---\n\n# {}\n\nBody.\n",
             name, description, name
         );
-        tokio::fs::write(skill_dir.join("SKILL.md"), md).await.unwrap();
+        tokio::fs::write(skill_dir.join("SKILL.md"), md)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -226,10 +227,7 @@ mod lean_prompt_tests {
         println!("lean skill prompt: {} chars", lean.len());
 
         // Zero descriptions; one `- name (source)` line per skill.
-        for desc in [
-            "Alpha does long-running things",
-            "Beta does other things",
-        ] {
+        for desc in ["Alpha does long-running things", "Beta does other things"] {
             assert!(!lean.contains(desc), "lean prompt leaked a description");
             assert!(full.contains(desc));
         }

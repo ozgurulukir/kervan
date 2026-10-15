@@ -8,6 +8,15 @@ calendar versioning (`YYYY.MM.DD`).
 
 ## [Unreleased]
 
+### Added
+
+- Lean sub-agent system prompt (issue #141): team sub-agents receive a
+  names-only skill list (`load_skills_for_prompt_lean`) plus the user
+  profile instead of the full inherited prompt (complete skills registry
+  plus the team-orchestration guidance block sub-agents cannot act on),
+  via the new `teams.lean_subagent_context` knob (default `true`);
+  `false` restores exact full inheritance.
+
 ### Security
 
 - Legacy mesh state migration no longer imports the node identity or peer

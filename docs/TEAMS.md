@@ -489,6 +489,29 @@ IPC stream surface them as agent progress lines, and a TeamTool run
 collects them into a "Budget Pressure During Run" section of its output
 (and `budget_warnings` in the structured data).
 
+#### Sub-Agent System Prompt (`teams.lean_subagent_context`)
+
+Sub-agents are leaf executors (they cannot delegate), so inheriting the
+main agent's full append prompt — the complete skills registry plus the
+team-orchestration guidance block — is dead weight on every sub-agent
+turn. With `teams.lean_subagent_context: true` (the default, #141), a
+spawned sub-agent instead receives a lean append prompt built by
+`load_skills_for_prompt_lean`: a names-only skill list (one
+`- name (source)` line per skill; full instructions stay one `Skill` tool
+call away) plus the user profile, without the team guidance. Selection
+lives in `executor.rs::select_subagent_append_prompt`. Set the knob to
+`false` to restore exact full prompt inheritance. It is read at daemon
+startup — changing it requires a restart.
+
+```json
+{
+  "teams": {
+    "enabled": true,
+    "lean_subagent_context": false
+  }
+}
+```
+
 #### Sub-Agent Tool Permissions (`teams.tool_permissions`)
 
 Team sub-agents run headless: there is no human to answer a permission

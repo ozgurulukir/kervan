@@ -729,9 +729,7 @@ pub(super) async fn load_prompts_and_memory(
         if parts.is_empty() {
             None
         } else {
-            Some(parts.join("
-
-"))
+            Some(parts.join("\n\n"))
         }
     };
 
@@ -1666,7 +1664,7 @@ mod resolve_session_tests {
     #[tokio::test]
     async fn test_system_prompt_contains_team_guidance() {
         let dir = tempfile::tempdir().unwrap();
-        let (prompt_enabled, _, _, _) =
+        let (prompt_enabled, lean_prompt, _, _) =
             load_prompts_and_memory(dir.path().to_str().unwrap(), true).await;
         let prompt_str = prompt_enabled.expect("should have prompt when teams enabled");
         assert!(prompt_str.contains("Autonomous Teams & Sub-Agent Orchestration"));
@@ -1688,6 +1686,14 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("team-worktrees"));
         assert!(prompt_str.contains("catalog-lineage"));
         assert!(prompt_str.contains("fleet-mesh"));
+
+        // Lean sub-agent prompt (#141): names-only skills + profile, strictly
+        // shorter, and never the team guidance sub-agents cannot act on.
+        let lean_str = lean_prompt.expect("lean prompt when skills are discovered");
+        assert!(lean_str.contains("(names only)"));
+        assert!(!lean_str.contains("Autonomous Teams & Sub-Agent Orchestration"));
+        assert!(!lean_str.contains("TeamTool"));
+        assert!(lean_str.len() < prompt_str.len());
 
         let (prompt_disabled, _, _, _) =
             load_prompts_and_memory(dir.path().to_str().unwrap(), false).await;

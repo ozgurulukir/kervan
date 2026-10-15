@@ -4313,12 +4313,11 @@ mod tests {
     }
 }
 
-
 /// Select the append prompt for a team sub-agent: when `lean_enabled` and a
 /// lean prompt are available, use the lean names-only variant (#141);
 /// otherwise fall back to the full inherited prompt — exact pre-#141
 /// behavior. Pure so the selection matrix is unit-testable.
-pub(crate) fn select_subagent_append_prompt(
+fn select_subagent_append_prompt(
     lean_enabled: bool,
     full: &Option<String>,
     lean: &Option<String>,
@@ -4361,10 +4360,7 @@ mod select_subagent_append_prompt_tests {
 
     #[test]
     fn lean_enabled_falls_back_to_full_when_lean_missing() {
-        assert_eq!(
-            select_subagent_append_prompt(true, &full(), &None),
-            full()
-        );
+        assert_eq!(select_subagent_append_prompt(true, &full(), &None), full());
     }
 
     #[test]
