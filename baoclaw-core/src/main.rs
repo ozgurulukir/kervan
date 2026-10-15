@@ -1603,6 +1603,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .await;
                 }
 
+                // CAS deliverable-transfer leg (Stream 0x06): serves locally
+                // cached artifacts to authorized peers over the existing session
+                // multiplex. Authorization rides the pin registry's tenant
+                // boundary; integrity rides the receiver's SHA-256 verification.
+                {
+                    let cas_cache_dir = baoclaw_core::mesh::state::resolve_mesh_state_dir(Some(
+                        &baoclaw_config.mesh,
+                    ))
+                    .join("cache")
+                    .join("cas");
+                    if let Ok(cas_store) = baoclaw_core::mesh::cas::CasStore::new(cas_cache_dir) {
+                        let cas_store = Arc::new(cas_store);
+                        let cas_source: baoclaw_core::mesh::cas::CasArtifactSource = Arc::new({
+                            let store = cas_store.clone();
+                            move |_urn, sha256| {
+                                let store = store.clone();
+                                let sha256 = sha256.to_string();
+                                Box::pin(async move {
+                                    store.read(&sha256).ok().filter(|b| !b.is_empty())
+                                })
+                            }
+                        });
+                        let cas_serve = baoclaw_core::mesh::cas::CasServeHandler::new(cas_source);
+                        router
+                            .set_cas_leg(
+                                cas_store,
+                                cas_serve,
+                                baoclaw_core::mesh::cas::CAS_MAX_TRANSFER_BYTES,
+                            )
+                            .await;
+                    }
+                }
+
                 let server_opt = match baoclaw_core::mesh::MeshTransportServer::start(
                     identity.clone(),
                     reg_arc.clone(),
