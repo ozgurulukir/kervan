@@ -20,6 +20,10 @@
   };
   const escHref = (href) =>
     /^https?:\/\//i.test(String(href)) ? String(href) : "#";
+  // Tone tolerance (verified 24A): every consumer guards with
+  // TONES.includes(lower(tone)) and falls back to a per-component default
+  // ("default"/"info"/"accent"), so unknown/misspelled tones degrade to
+  // the default silently — regression-safe by construction.
   const TONES = ["ok", "warn", "error", "info", "accent"];
   // enum tolerance: accept "OK"/"Warn" etc. as well as the lowercase forms
   const lower = (v) => (typeof v === "string" ? v.toLowerCase() : v);
@@ -157,8 +161,39 @@
     );
   }
 
+  // ── {% expr %} inline substitution ───────────────────────────
+  // Pure helper alongside subst(): replaces {% expr %} with the
+  // HTML-ESCAPED value of the dotted lookup, and {%{ expr }%} with the
+  // raw value (explicit opt-out). Unresolved → em-dash, matching {{ }}.
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function substInline(str, data) {
+    return (
+      String(str)
+        // raw variant first so its braces are not misread by the escaped form
+        .replace(/\{%\{\s*([\w.-]+(?:\.[\w.-]+)*)\s*\}%\}/g, (_, expr) => {
+          const v = lookup(data, expr);
+          if (v === undefined || v === null) return "—";
+          return typeof v === "object" ? JSON.stringify(v) : String(v);
+        })
+        .replace(/\{%\s*([\w.-]+(?:\.[\w.-]+)*)\s*%\}/g, (_, expr) => {
+          const v = lookup(data, expr);
+          if (v === undefined || v === null) return "—";
+          return escapeHtml(typeof v === "object" ? JSON.stringify(v) : v);
+        })
+    );
+  }
+
   function subst(node, ctx) {
-    if (typeof node === "string") return substString(node, ctx);
+    if (typeof node === "string")
+      return substString(substInline(node, ctx), ctx);
     if (Array.isArray(node)) return node.map((n) => subst(n, ctx));
     if (node && typeof node === "object") {
       const keys = Object.keys(node);
@@ -478,6 +513,151 @@
     };
     f.appendChild(btn);
     return f;
+  };
+
+  // ── activity-feed: fleet event timeline + session-wake chip ──
+  // Fetches the rotating event feed through the data channel (tail=N →
+  // gateway returns the last N JSONL rows), renders reverse-
+  // chronological rows, polls every 5s while connected. New
+  // mailbox.delivered correlation ids dispatch "baoclaw:mailbox-delivered"
+  // so app.js can drive the mailbox panel's existing refresh path.
+  const FEED_PATH = "events/live.jsonl";
+  const FEED_POLL_MS = 5000;
+  const FEED_MAX_ROWS = 200;
+
+  function feedTone(kind) {
+    const k = String(kind || "");
+    if (/error|fail|crash/.test(k)) return "error";
+    if (/warn/.test(k)) return "warn";
+    if (/wake|session/.test(k)) return "accent";
+    if (/mailbox/.test(k)) return "info";
+    return "ok";
+  }
+
+  function feedTime(ts) {
+    const d = new Date(ts);
+    return isNaN(d.getTime()) ? String(ts || "—") : d.toLocaleTimeString();
+  }
+
+  function wakeAge(ts) {
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return null;
+    const s = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    if (s < 60) return s + "s ago";
+    if (s < 3600) return Math.floor(s / 60) + "m ago";
+    if (s < 86400) return Math.floor(s / 3600) + "h ago";
+    return Math.floor(s / 86400) + "d ago";
+  }
+
+  /** One-line summary: known framing keys dropped, extras joined. */
+  function feedSummary(ev) {
+    const skip = { ts: 1, kind: 1, node: 1, correlation_id: 1 };
+    const parts = [];
+    for (const k of Object.keys(ev)) {
+      if (skip[k]) continue;
+      const v = typeof ev[k] === "object" ? JSON.stringify(ev[k]) : ev[k];
+      parts.push(k + "=" + v);
+    }
+    return parts.length ? parts.join(" ") : "—";
+  }
+
+  C["activity-feed"] = function (node) {
+    const root = el("div", "sui-card sui-tone-default sui-feed");
+    const chip = el("span", "sui-badge sui-tone-accent", "last wake —");
+    const head = el("div", "sui-feed-head");
+    head.appendChild(
+      el("span", "sui-feed-title", String(node.title || "Fleet activity")),
+    );
+    head.appendChild(chip);
+    root.appendChild(head);
+    const list = el("div", "sui-timeline");
+    list.appendChild(el("div", "sui-tl-empty", "loading…"));
+    root.appendChild(list);
+
+    let lastMail = {}; // correlation_id → seen
+    function render(rows) {
+      while (list.firstChild) list.removeChild(list.firstChild);
+      const evs = (Array.isArray(rows) ? rows : [])
+        .slice(-FEED_MAX_ROWS)
+        .reverse();
+      if (!evs.length) {
+        list.appendChild(
+          el(
+            "div",
+            "sui-tl-empty",
+            String(node.emptyText || "No fleet events yet."),
+          ),
+        );
+      }
+      const mailIds = {};
+      let latestWake = null;
+      for (const ev of evs) {
+        if (!ev || typeof ev !== "object") continue;
+        const tone = feedTone(ev.kind);
+        const row = el("div", "sui-tl-item");
+        row.appendChild(el("span", "sui-tl-dot sui-tone-" + tone));
+        const body = el("div", "sui-tl-body");
+        const line = el("div", "sui-tl-line");
+        line.appendChild(el("span", "sui-tl-time", feedTime(ev.ts)));
+        line.appendChild(
+          el("span", "sui-badge sui-tone-" + tone, String(ev.kind || "event")),
+        );
+        if (ev.node)
+          line.appendChild(
+            el("span", "sui-tl-node", String(ev.node).slice(0, 8)),
+          );
+        body.appendChild(line);
+        body.appendChild(
+          el("div", "sui-tl-summary", substInline(feedSummary(ev), ev)),
+        );
+        row.appendChild(body);
+        list.appendChild(row);
+        if (ev.kind === "mailbox.delivered" && ev.correlation_id)
+          mailIds[ev.correlation_id] = true;
+        if (
+          ev.kind === "session.wake" &&
+          (!latestWake || String(ev.ts) > String(latestWake.ts))
+        )
+          latestWake = ev;
+      }
+      // DOM cap: render() slices to FEED_MAX_ROWS before appending.
+      const age = latestWake ? wakeAge(latestWake.ts) : null;
+      chip.textContent = age ? "last wake " + age : "no wake seen";
+      const fresh = Object.keys(mailIds).filter((id) => !lastMail[id]);
+      lastMail = mailIds;
+      if (fresh.length) {
+        try {
+          document.dispatchEvent(
+            new CustomEvent("baoclaw:mailbox-delivered", {
+              detail: { ids: fresh },
+            }),
+          );
+        } catch {
+          /* no CustomEvent — the panel's own timer still refreshes */
+        }
+      }
+    }
+
+    let iv = 0;
+    function poll() {
+      // Stop when detached (re-render replaces the node) — no leaked timers.
+      if (!root.isConnected) {
+        if (iv) clearInterval(iv);
+        iv = 0;
+        return;
+      }
+      dataRequest({ action: "data", path: FEED_PATH, tail: FEED_MAX_ROWS })
+        .then((res) => render(res && res.body !== undefined ? res.body : res))
+        .catch(() => {
+          while (list.firstChild) list.removeChild(list.firstChild);
+          list.appendChild(
+            el("div", "sui-tl-empty", "Event feed unavailable."),
+          );
+        });
+    }
+    poll();
+    iv = setInterval(poll, FEED_POLL_MS);
+    return root;
   };
 
   function renderNode(node) {

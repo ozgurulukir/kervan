@@ -4118,4 +4118,19 @@ inputEl.focus();
   $("btn-mailbox-refresh").addEventListener("click", function () {
     refresh();
   });
+  // 24A layer 4: the SmartUI activity-feed component dispatches this when
+  // new mailbox.delivered correlation ids appear in the fleet event feed —
+  // drive the panel's existing refresh path. The panel's own poll timer
+  // fallback above is untouched (event fires only while panel is open).
+  document.addEventListener("baoclaw:mailbox-delivered", function (ev) {
+    if (
+      !panel.classList.contains("hidden") &&
+      ev &&
+      ev.detail &&
+      ev.detail.ids &&
+      ev.detail.ids.length
+    ) {
+      refresh();
+    }
+  });
 })();
