@@ -2,9 +2,10 @@
 //
 // Invariant: Multiplexed async TCP streaming. Frames are length-delimited with a 4-byte
 // header, 2-byte stream identifier, and 1-byte frame opcode to support independent
-// logical channels (Heartbeat, Event Bus, Agent Mailbox, Meta Tools, Abort Signaling,
-// Federated Search) on a single socket. Every stream constant below carries live
-// traffic; a stream without a construct+match loop is removed rather than kept reserved.
+// logical channels (Heartbeat, Event Bus, Agent Mailbox, Meta Tools, CAS Deliverable
+// Transfer, Abort Signaling, Federated Search) on a single socket. Every stream constant
+// below carries live traffic; a stream without a construct+match loop is removed rather
+// than kept reserved.
 
 use bytes::{Buf, BufMut, BytesMut};
 use std::io;
@@ -34,6 +35,12 @@ pub const ABORT_SIGNAL_STREAM_ID: u16 = 0x07;
 /// Logical stream identifier for federated omni-search scatter-gather (Plan 23E).
 pub const FEDERATED_SEARCH_STREAM_ID: u16 = 0x08;
 
+/// Logical stream identifier for content-addressed (CAS) deliverable transfer
+/// (Plan 23E). A receiver requests an artifact by URN + expected SHA-256 and
+/// the sender streams 44 KiB chunks over this stream; the receiver replies with
+/// a final hash ack. Authorization rides the mesh trust/consent model.
+pub const CAS_STREAM_ID: u16 = 0x06;
+
 /// Maximum propagation hops allowed before dropping a broadcast envelope (anti-echo).
 pub const MAX_HOPS: u8 = 3;
 
@@ -58,6 +65,12 @@ pub enum MeshFrameType {
     FederatedSearchRequest = 0x0F,
     FederatedSearchResponse = 0x10,
     AbortSignal = 0x11,
+    /// CAS deliverable transfer: receiver → sender artifact fetch request (Stream 0x06).
+    CasFetchRequest = 0x12,
+    /// CAS deliverable transfer: sender → receiver streaming chunk (Stream 0x06).
+    CasChunk = 0x13,
+    /// CAS deliverable transfer: receiver → sender final hash acknowledgment (Stream 0x06).
+    CasAck = 0x14,
 }
 
 impl MeshFrameType {
@@ -78,6 +91,9 @@ impl MeshFrameType {
             0x0F => Some(Self::FederatedSearchRequest),
             0x10 => Some(Self::FederatedSearchResponse),
             0x11 => Some(Self::AbortSignal),
+            0x12 => Some(Self::CasFetchRequest),
+            0x13 => Some(Self::CasChunk),
+            0x14 => Some(Self::CasAck),
             _ => None,
         }
     }

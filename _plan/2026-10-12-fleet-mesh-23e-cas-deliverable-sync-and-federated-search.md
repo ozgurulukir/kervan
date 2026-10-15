@@ -259,6 +259,8 @@ pub struct UnifiedSearchResultItem {
   - All 1,432 unit and integration tests passing across Rust crates.
   - All 142 TypeScript tests passing cleanly.
 
+> **Addendum — issue #114 revival (corrective):** The CAS deliverable-transfer half of this plan was wire-or-deleted in PR #84 (`216fdc1`) as a zero-traffic surface; PR #128 then scoped deliverable sync to interim channels (git-sync for deliverables, checksummed HTTPS releases for binaries, HTTP side-channel for live cross-node upgrades) pending an in-mesh path. Issue #114 re-implements the in-mesh CAS path over Stream `0x06` and supersedes that interim de-scope (see `docs/mesh-cas-interim-state.md`). Two corrections vs. the original plan text: (1) `CAS_CHUNK_SIZE` is **44 KiB**, not 256 KiB — snow's `TransportState::write_message` rejects any plaintext where `len + TAGLEN > 65535`, so each Noise XX transport message must stay under ~64 KiB after base64 + JSON envelope expansion; 44 KiB keeps the on-wire frame safely below that ceiling. (2) The router integration is `set_cas_leg` + `route_frame` arms (`CasFetchRequest`/`CasChunk`/`CasAck`) with `handle_cas_fetch`/`handle_cas_chunk`/`resolve_cas_ack` and `fetch_artifact` / `fetch_artifact_resume`, rather than the original `serve_artifact_request` method name. The federated-search half (Stream `0x08`) is unchanged and remains live.
+
 ---
 
 ## 8. Testing & Verification
