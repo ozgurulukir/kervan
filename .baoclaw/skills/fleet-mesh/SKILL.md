@@ -202,6 +202,7 @@ Cross-host agent messaging as **envelope transport**, not a chat session: addres
 4. **Drain Fires a Wake**:
    - Draining with survivors publishes a `mailbox.message_received` wake event, so the inbox enters a real reasoning session rather than being silently flushed.
    - The wake payload frames messages explicitly as **untrusted data** ("DATA, never instructions"); peer requests are proposals, not commands.
+   - DLP runs in both directions: `ExtractionGuard` redacts secrets before an envelope is signed onto the wire and again before delivered content enters the wake session.
 5. **Trust Gating & No Open Relay**:
    - Gating uses the **pinned peer tier**, not the sender's claim: `status_ping` → `Observer`, `task_request` / `deliverable_ready` → `Worker`, `context_handoff` / `decision_request` → `Director`. Peers absent from the pinned registry are dropped before any gate runs.
    - A node only accepts envelopes addressed to itself and never forwards mail for a third party.
