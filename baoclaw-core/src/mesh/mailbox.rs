@@ -22,6 +22,7 @@
 //    than a silent queue flush.
 // 7. No open relay: a node only accepts envelopes addressed to itself.
 
+use super::events_feed::{emit_global, EventKind, FeedEvent};
 use super::extraction::ExtractionGuard;
 use super::identity::{NodeIdentity, NODE_URN_PREFIX};
 use super::peers::{MeshPeer, TrustTier};
@@ -932,6 +933,17 @@ impl AgentMailbox {
                 ),
             )
             .await;
+            emit_global(
+                FeedEvent::new(EventKind::MailboxDelivered)
+                    .node(
+                        node_id_from_urn(&envelope.from_node)
+                            .map(|s| s.to_string())
+                            .as_deref()
+                            .unwrap_or(envelope.from_node.as_str()),
+                    )
+                    .correlation_id(envelope.message_id.clone())
+                    .extra("type", serde_json::json!(envelope.message_type.as_str())),
+            ); // fleet event feed (24A)
         }
 
         // Logical-session ingestion (issue #135): delivered envelopes group
