@@ -40,6 +40,12 @@ import type {
   ListPluginsResult,
   ListSkillsResult,
   ListToolsResult,
+  MailboxDetailParams,
+  MailboxDetailResult,
+  MailboxHealthResult,
+  MailboxListResult,
+  MailboxThreadParams,
+  MailboxThreadResult,
   MemoryAddParams,
   MemoryAddResult,
   MemoryClearResult,
@@ -348,6 +354,24 @@ export interface IpcMethodMap {
   meshSetTier: {
     params: { identifier: string; tier: string };
     result: Record<string, unknown>;
+  };
+
+  // ── Agent mailbox oversight (issue #136, read-only) ──
+  mailboxList: {
+    params: void;
+    result: MailboxListResult;
+  };
+  mailboxDetail: {
+    params: MailboxDetailParams;
+    result: MailboxDetailResult;
+  };
+  mailboxThread: {
+    params: MailboxThreadParams;
+    result: MailboxThreadResult;
+  };
+  mailboxHealth: {
+    params: void;
+    result: MailboxHealthResult;
   };
 }
 

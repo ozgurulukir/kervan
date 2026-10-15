@@ -206,6 +206,9 @@ Cross-host agent messaging as **envelope transport**, not a chat session: addres
 5. **Trust Gating & No Open Relay**:
    - Gating uses the **pinned peer tier**, not the sender's claim: `status_ping` → `Observer`, `task_request` / `deliverable_ready` → `Worker`, `context_handoff` / `decision_request` → `Director`. Peers absent from the pinned registry are dropped before any gate runs.
    - A node only accepts envelopes addressed to itself and never forwards mail for a third party.
+6. **Read-Only Oversight (issue #136)**:
+   - Every lifecycle transition (queued, drop-oldest evictions, delivered, expired, stale, acked, rejected) appends a full-envelope snapshot to a bounded drop-oldest journal (`MAILBOX_JOURNAL_CAPACITY = 1024`) — observability only, it never gates delivery.
+   - Four strictly read-only IPC methods — `mailboxList`, `mailboxDetail`, `mailboxThread`, `mailboxHealth` (aliases `mailbox.*`) — expose live queues, journal history, correlation threads, and per-peer depth/capacity health; the web gateway renders them as a three-pane email-client panel with provenance attestation badges (`verified` / `invalid` / `missing` / `unknown_peer`). Zero mutation actions by construction.
 
 ## 10. In-Mesh CAS Deliverable Transfer (`STREAM 0x06`)
 
