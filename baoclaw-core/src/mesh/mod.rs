@@ -76,11 +76,11 @@ pub use search::{
 pub use state::{mesh_state_paths, resolve_mesh_state_dir, resolve_mesh_state_dir_in};
 pub use sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};
 pub use thread::{
-    ContextHandoffPayload, FreshnessMaterializer, HandoffArtifactRef, LogicalSessionManager,
-    MaterializedArtifact, RehydrationConfig, RehydrationReport, ThreadError, ThreadRehydrator,
-    ThreadStore, ThreadSummary, ArtifactMaterializer, CompactionStats, DEFAULT_RECENT_TURNS_KEPT,
-    DEFAULT_REHYDRATION_PROMPT_BUDGET, DEFAULT_THREAD_CAPACITY, DEFAULT_THREAD_MESSAGE_CAPACITY,
-    MAX_ARTIFACT_RENDER_CHARS, MAX_TURN_RENDER_CHARS,
+    ArtifactMaterializer, CompactionStats, ContextHandoffPayload, FreshnessMaterializer,
+    HandoffArtifactRef, LogicalSessionManager, MaterializedArtifact, RehydrationConfig,
+    RehydrationReport, ThreadError, ThreadRehydrator, ThreadStore, ThreadSummary,
+    DEFAULT_RECENT_TURNS_KEPT, DEFAULT_REHYDRATION_PROMPT_BUDGET, DEFAULT_THREAD_CAPACITY,
+    DEFAULT_THREAD_MESSAGE_CAPACITY, MAX_ARTIFACT_RENDER_CHARS, MAX_TURN_RENDER_CHARS,
 };
 pub use transport::{MeshClient, MeshServerState, MeshTransportServer, PendingConsentItem};
 pub use wire_scrubber::WireScrubber;
