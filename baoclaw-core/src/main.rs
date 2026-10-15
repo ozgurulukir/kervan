@@ -1577,6 +1577,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 router.set_bridge(bridge.clone()).await;
 
+                // Store-and-forward agent mailbox (Stream 0x04, issue #115):
+                // enveloped messages survive peer downtime, flush on the next
+                // connect, and drain into a wake session. Payloads are data,
+                // never instructions.
+                let mailbox = Arc::new(baoclaw_core::mesh::mailbox::AgentMailbox::new(
+                    identity.clone(),
+                ));
+                mailbox.set_wake(Arc::clone(&wake_manager)).await;
+                if let Some(ref catalog) = headless_kit.catalog {
+                    mailbox
+                        .set_artifact_resolver(Arc::new(
+                            baoclaw_core::mesh::mailbox::CatalogArtifactResolver::new(Arc::clone(
+                                catalog,
+                            )),
+                        ))
+                        .await;
+                }
+                router.set_mailbox_leg(Arc::clone(&mailbox)).await;
+
                 // Federated search leg: inbound Stream 0x08 queries are
                 // answered from the same memory/catalog layers the local
                 // UnifiedSearchTool reads; outbound scatter queries reuse the
