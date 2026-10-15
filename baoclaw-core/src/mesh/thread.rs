@@ -119,9 +119,8 @@ impl ContextHandoffPayload {
                 "payload is not a JSON object".to_string(),
             ));
         }
-        let parsed: Self = serde_json::from_value(inner.clone()).map_err(|e| {
-            ThreadError::MalformedHandoff(format!("schema validation failed: {e}"))
-        })?;
+        let parsed: Self = serde_json::from_value(inner.clone())
+            .map_err(|e| ThreadError::MalformedHandoff(format!("schema validation failed: {e}")))?;
         if parsed.task_state.trim().is_empty() {
             return Err(ThreadError::MalformedHandoff(
                 "`task_state` is required and must be non-empty".to_string(),
@@ -319,7 +318,11 @@ impl ThreadStore {
             }
             state.turns_dropped += 1;
         }
-        state.threads.entry(thread_id.clone()).or_default().push_back(envelope);
+        state
+            .threads
+            .entry(thread_id.clone())
+            .or_default()
+            .push_back(envelope);
 
         // LRU bookkeeping: move the thread to the front of the order.
         if let Some(pos) = state.order.iter().position(|id| id == &thread_id) {
@@ -358,8 +361,16 @@ impl ThreadStore {
                     .collect::<HashSet<_>>()
                     .into_iter()
                     .collect();
-                let first = thread.front().map(|e| e.created_at).unwrap_or_default();
-                let last = thread.back().map(|e| e.created_at).unwrap_or_default();
+                let first = thread
+                    .iter()
+                    .map(|e| e.created_at)
+                    .min()
+                    .unwrap_or_default();
+                let last = thread
+                    .iter()
+                    .map(|e| e.created_at)
+                    .max()
+                    .unwrap_or_default();
                 let has_handoff = thread
                     .iter()
                     .any(|e| e.message_type == MailboxMessageType::ContextHandoff);
@@ -506,7 +517,7 @@ impl ThreadRehydrator {
         }
         let handoffs_materialized = handoffs.len();
 
-        let plan = self.fit_plan(thread_id, &turns, &artifacts, &handoffs);
+        let plan = self.fit_plan(thread_id, &turns, &artifacts, &handoffs, malformed_handoffs);
         let prompt = self.assemble(
             thread_id,
             &turns,
@@ -520,7 +531,7 @@ impl ThreadRehydrator {
             thread_id: thread_id.to_string(),
             prompt,
             compaction: CompactionStats {
-                compacted: plan.summarized_range.is_some(),
+                compacted: plan.hard_clamped || plan.verbatim.len() < turns.len(),
                 turns_total: turns.len(),
                 turns_verbatim: plan.verbatim.len(),
                 turns_summarized: plan.summarized_range.map_or(0, |(a, b)| b - a + 1),
@@ -535,15 +546,13 @@ impl ThreadRehydrator {
     /// Collects every artifact reference in the thread (envelope-level
     /// `ref_artifact_urn` + hand-off `artifact_refs`), deduplicated, and
     /// materializes each through the freshness gate.
-    async fn materialize_artifacts(
-        &self,
-        turns: &[&MailboxEnvelope],
-    ) -> Vec<MaterializedArtifact> {
+    async fn materialize_artifacts(&self, turns: &[&MailboxEnvelope]) -> Vec<MaterializedArtifact> {
         let mut refs: Vec<(String, String)> = Vec::new();
         for turn in turns {
-            if let (Some(urn), Some(hash)) =
-                (turn.ref_artifact_urn.as_ref(), turn.ref_artifact_hash.as_ref())
-            {
+            if let (Some(urn), Some(hash)) = (
+                turn.ref_artifact_urn.as_ref(),
+                turn.ref_artifact_hash.as_ref(),
+            ) {
                 refs.push((urn.clone(), hash.clone()));
             }
             if turn.message_type == MailboxMessageType::ContextHandoff {
@@ -598,8 +607,9 @@ impl ThreadRehydrator {
                     if body.chars().count() > content_cap {
                         body = truncate_chars(&body, content_cap);
                     }
-                    section
-                        .push_str(&format!("[materialized] {urn} (hash {content_hash}):\n{body}\n"));
+                    section.push_str(&format!(
+                        "[materialized] {urn} (hash {content_hash}):\n{body}\n"
+                    ));
                 }
                 MaterializedArtifact::FreshReference { urn, content_hash } => {
                     section.push_str(&format!(
@@ -683,8 +693,9 @@ impl ThreadRehydrator {
         turns: &[&MailboxEnvelope],
         artifacts: &[MaterializedArtifact],
         handoffs: &[(usize, ContextHandoffPayload)],
+        malformed: usize,
     ) -> FitPlan {
-        let budget = self.config.max_prompt_chars.max(256);
+        let budget = self.config.max_prompt_chars;
         let indices: Vec<usize> = (0..turns.len()).collect();
 
         let fits = |verbatim: &[usize], summarized: Option<(usize, usize)>, cap: usize| {
@@ -694,7 +705,9 @@ impl ThreadRehydrator {
                 artifact_cap: cap,
                 hard_clamped: false,
             };
-            self.assemble(thread_id, turns, artifacts, handoffs, 0, &plan).len()
+            self.assemble(thread_id, turns, artifacts, handoffs, malformed, &plan)
+                .chars()
+                .count()
                 <= budget
         };
 
@@ -810,15 +823,25 @@ impl ThreadRehydrator {
     }
 }
 
-/// Truncates `text` to at most `max_chars` characters (char-boundary safe),
-/// appending an explicit elision marker.
+/// Truncates `text` to at most `max_chars` characters total (char-boundary
+/// safe). The elision marker fits inside the cap, so the result never exceeds
+/// `max_chars`.
 fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let cut = text
-        .char_indices()
-        .nth(max_chars)
-        .map_or(text.len(), |(i, _)| i);
-    let dropped = text.chars().count() - max_chars;
-    format!("{}…[truncated {dropped} chars]", &text[..cut])
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let marker = format!("…[truncated {} chars]", total - max_chars);
+    let keep = max_chars.saturating_sub(marker.chars().count());
+    if keep == 0 {
+        let cut = text
+            .char_indices()
+            .nth(max_chars)
+            .map_or(text.len(), |(i, _)| i);
+        return text[..cut].to_string();
+    }
+    let cut = text.char_indices().nth(keep).map_or(text.len(), |(i, _)| i);
+    format!("{}{}", &text[..cut], marker)
 }
 
 /// Splits turn indices into (verbatim keep, summarized middle range).
@@ -951,8 +974,14 @@ mod tests {
             "thread-A",
             "start work",
         );
-        let m2 = envelope(&bob, &alice, MailboxMessageType::StatusPing, "thread-A", "ack")
-            .with_reply_to(m1.message_id.clone());
+        let m2 = envelope(
+            &bob,
+            &alice,
+            MailboxMessageType::StatusPing,
+            "thread-A",
+            "ack",
+        )
+        .with_reply_to(m1.message_id.clone());
         let m3 = envelope(
             &alice,
             &bob,
@@ -1137,7 +1166,8 @@ mod tests {
         let urn = "urn:baoclaw:artifact:proj:doc";
         let mut versions = HashMap::new();
         versions.insert(urn.to_string(), digest.clone());
-        let materializer = FreshnessMaterializer::new(Arc::new(StaticVersions(versions.clone())), Some(cas));
+        let materializer =
+            FreshnessMaterializer::new(Arc::new(StaticVersions(versions.clone())), Some(cas));
 
         // Fresh + cached → full materialization with content.
         match materializer.materialize(urn, &digest).await {
@@ -1169,15 +1199,17 @@ mod tests {
         // Changed hash → stale, dropped.
         let mut versions = HashMap::new();
         versions.insert(urn.to_string(), "a-different-hash".to_string());
-        let materializer =
-            FreshnessMaterializer::new(Arc::new(StaticVersions(versions)), None);
+        let materializer = FreshnessMaterializer::new(Arc::new(StaticVersions(versions)), None);
         assert!(materializer
             .materialize(urn, &digest)
             .await
             .is_stale_dropped());
 
         // Unknown urn → unverified pointer.
-        match materializer.materialize("urn:baoclaw:artifact:proj:ghost", &digest).await {
+        match materializer
+            .materialize("urn:baoclaw:artifact:proj:ghost", &digest)
+            .await
+        {
             MaterializedArtifact::Unknown { content_hash, .. } => {
                 assert_eq!(content_hash.as_deref(), Some(digest.as_str()));
             }
@@ -1211,7 +1243,9 @@ mod tests {
         let report = rehydrator.rehydrate("thread-H", &[first, handoff]).await;
         assert_eq!(report.handoffs_materialized, 1);
         assert_eq!(report.malformed_handoffs, 0);
-        assert!(report.prompt.contains("task_state: router leg wired; e2e red"));
+        assert!(report
+            .prompt
+            .contains("task_state: router leg wired; e2e red"));
         assert!(report.prompt.contains("open_questions:"));
         assert!(report.prompt.contains("- which retry policy applies?"));
         assert!(report.prompt.contains("- wire the leg"));
@@ -1276,11 +1310,36 @@ mod tests {
         let mut prompts_after_each_turn: Vec<String> = Vec::new();
 
         let turns: Vec<(NodeIdentity, NodeIdentity, MailboxMessageType, &str)> = vec![
-            (alice.clone(), bob.clone(), MailboxMessageType::TaskRequest, "turn 1: please migrate the router"),
-            (bob.clone(), alice.clone(), MailboxMessageType::StatusPing, "turn 2: ack, starting"),
-            (alice.clone(), bob.clone(), MailboxMessageType::TaskRequest, "turn 3: also update INTERNALS.md"),
-            (bob.clone(), alice.clone(), MailboxMessageType::ContextHandoff, "turn 4: payload ignored; handoff below"),
-            (bob.clone(), alice.clone(), MailboxMessageType::StatusPing, "turn 5: done, all tests green"),
+            (
+                alice.clone(),
+                bob.clone(),
+                MailboxMessageType::TaskRequest,
+                "turn 1: please migrate the router",
+            ),
+            (
+                bob.clone(),
+                alice.clone(),
+                MailboxMessageType::StatusPing,
+                "turn 2: ack, starting",
+            ),
+            (
+                alice.clone(),
+                bob.clone(),
+                MailboxMessageType::TaskRequest,
+                "turn 3: also update INTERNALS.md",
+            ),
+            (
+                bob.clone(),
+                alice.clone(),
+                MailboxMessageType::ContextHandoff,
+                "turn 4: payload ignored; handoff below",
+            ),
+            (
+                bob.clone(),
+                alice.clone(),
+                MailboxMessageType::StatusPing,
+                "turn 5: done, all tests green",
+            ),
         ];
         for (i, (from, to, kind, body)) in turns.iter().enumerate() {
             let mut env = envelope(from, to, *kind, thread, body);
@@ -1292,8 +1351,6 @@ mod tests {
             // Delivery while the other side is offline: record + rehydrate.
             sessions.record_delivered(std::slice::from_ref(&env)).await;
             let report = sessions.resume(thread).await.expect("thread recorded");
-            let body_text = format!("turn {}: please migrate", i + 1);
-            let _ = body_text;
             prompts_after_each_turn.push(report.prompt.clone());
         }
 
@@ -1328,7 +1385,10 @@ mod tests {
     async fn test_resume_unknown_thread_is_an_error() {
         let store = Arc::new(ThreadStore::new());
         let sessions = LogicalSessionManager::new(store, rehydrator_with(HashMap::new()));
-        let err = sessions.resume("thread-ghost").await.expect_err("must fail");
+        let err = sessions
+            .resume("thread-ghost")
+            .await
+            .expect_err("must fail");
         assert_eq!(err, ThreadError::UnknownThread("thread-ghost".to_string()));
     }
 
@@ -1354,7 +1414,9 @@ mod tests {
         );
         t2.created_at = 101;
 
-        let ordered = rehydrator.rehydrate("thread-D", &[t1.clone(), t2.clone()]).await;
+        let ordered = rehydrator
+            .rehydrate("thread-D", &[t1.clone(), t2.clone()])
+            .await;
         let interleaved = rehydrator
             .rehydrate("thread-D", &[t2.clone(), t1.clone(), t1.clone()])
             .await;
@@ -1451,5 +1513,128 @@ mod tests {
             report.prompt
         );
         assert!(report.prompt.contains("[REDACTED_SECRET]"));
+    }
+
+    #[tokio::test]
+    async fn test_hard_clamp_last_resort_stays_within_budget() {
+        let alice = identity("alice");
+        let bob = identity("bob");
+        let config = RehydrationConfig {
+            max_prompt_chars: 800,
+            recent_turns: 2,
+        };
+        let rehydrator = ThreadRehydrator::with_config(
+            Arc::new(FreshnessMaterializer::new(
+                Arc::new(StaticVersions(HashMap::new())),
+                None,
+            )),
+            config,
+        );
+        let mut huge = envelope(
+            &alice,
+            &bob,
+            MailboxMessageType::StatusPing,
+            "thread-clamp",
+            &"z".repeat(9_000),
+        );
+        huge.created_at = 1;
+
+        let report = rehydrator.rehydrate("thread-clamp", &[huge]).await;
+        assert!(
+            report.compaction.compacted,
+            "the clamp is compaction: {report:?}"
+        );
+        assert!(
+            report.prompt.chars().count() <= config.max_prompt_chars,
+            "hard clamp must respect the budget: {} > {}",
+            report.prompt.chars().count(),
+            config.max_prompt_chars
+        );
+        assert!(
+            report
+                .prompt
+                .contains("prompt truncated at the configured budget"),
+            "the clamp must be explicit: {}",
+            report.prompt
+        );
+    }
+
+    #[tokio::test]
+    async fn test_malformed_handoff_notice_cannot_break_the_budget() {
+        let alice = identity("alice");
+        let bob = identity("bob");
+        let filler = "y".repeat(600);
+        let mut turns: Vec<MailboxEnvelope> = Vec::new();
+        for i in 0..6 {
+            let mut env = envelope(
+                &alice,
+                &bob,
+                MailboxMessageType::StatusPing,
+                "thread-fits",
+                &format!("msg {i}: {filler}"),
+            );
+            env.created_at = 500 + i as u64;
+            turns.push(env);
+        }
+        let malformed = MailboxEnvelope::new(
+            bob.node_urn.clone(),
+            alice.node_urn.clone(),
+            MailboxMessageType::ContextHandoff,
+            serde_json::json!({ "task_state": 42 }),
+        )
+        .with_correlation_id("thread-fits");
+        turns.push(malformed);
+
+        // The sweep crosses every compaction rung; no plan may overshoot the
+        // budget — the malformed-hand-off notice is part of the sized prompt.
+        for budget in (128usize..=1_500).step_by(16) {
+            let config = RehydrationConfig {
+                max_prompt_chars: budget,
+                recent_turns: 2,
+            };
+            let rehydrator = ThreadRehydrator::with_config(
+                Arc::new(FreshnessMaterializer::new(
+                    Arc::new(StaticVersions(HashMap::new())),
+                    None,
+                )),
+                config,
+            );
+            let report = rehydrator.rehydrate("thread-fits", &turns).await;
+            assert_eq!(report.malformed_handoffs, 1);
+            assert!(
+                report.prompt.chars().count() <= budget,
+                "budget {budget} broken: {} chars",
+                report.prompt.chars().count()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_thread_summary_activity_bounds_use_created_at() {
+        let alice = identity("alice");
+        let bob = identity("bob");
+        let store = ThreadStore::new();
+        let mut late = envelope(
+            &alice,
+            &bob,
+            MailboxMessageType::StatusPing,
+            "thread-T",
+            "older turn, delivered late",
+        );
+        late.created_at = 100;
+        let mut early = envelope(
+            &alice,
+            &bob,
+            MailboxMessageType::StatusPing,
+            "thread-T",
+            "newer turn, delivered first",
+        );
+        early.created_at = 500;
+        assert!(store.record(early).await);
+        assert!(store.record(late).await);
+
+        let summaries = store.summaries().await;
+        assert_eq!(summaries[0].first_activity, 100);
+        assert_eq!(summaries[0].last_activity, 500);
     }
 }
