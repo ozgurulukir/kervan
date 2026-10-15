@@ -10,6 +10,7 @@ pub mod bridge;
 pub mod cas;
 pub mod dedup;
 pub mod discovery;
+pub mod events_feed;
 pub mod extraction;
 pub mod framing;
 pub mod identity;
