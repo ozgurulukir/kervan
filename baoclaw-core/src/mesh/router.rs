@@ -1105,20 +1105,6 @@ impl MailboxWireDispatcher for MeshMailboxDispatcher {
             .await
             .map_err(|e| MailboxError::Transport(e.to_string()))
     }
-
-    async fn send_ack(&self, target_node_id: &str, ack: &MailboxAck) -> Result<(), MailboxError> {
-        let bytes =
-            serde_json::to_vec(ack).map_err(|e| MailboxError::Serialization(e.to_string()))?;
-        self.router
-            .send_encrypted(
-                target_node_id,
-                AGENT_MAILBOX_STREAM_ID,
-                MeshFrameType::MailboxAck,
-                &bytes,
-            )
-            .await
-            .map_err(|e| MailboxError::Transport(e.to_string()))
-    }
 }
 
 #[cfg(test)]
