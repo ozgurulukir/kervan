@@ -303,15 +303,23 @@ impl ThreadStore {
     pub async fn record(&self, envelope: MailboxEnvelope) -> bool {
         let mut state = self.state.lock().await;
         let thread_id = envelope.correlation_id.clone();
-        let thread = state.threads.entry(thread_id.clone()).or_default();
-        if thread.iter().any(|e| e.message_id == envelope.message_id) {
+        let max_messages = state.max_messages;
+        let (dup, over) = {
+            let thread = state.threads.entry(thread_id.clone()).or_default();
+            let dup = thread.iter().any(|e| e.message_id == envelope.message_id);
+            let over = thread.len() >= max_messages;
+            (dup, over)
+        };
+        if dup {
             return false;
         }
-        if thread.len() >= state.max_messages {
-            thread.pop_front();
+        if over {
+            if let Some(thread) = state.threads.get_mut(&thread_id) {
+                thread.pop_front();
+            }
             state.turns_dropped += 1;
         }
-        thread.push_back(envelope);
+        state.threads.entry(thread_id.clone()).or_default().push_back(envelope);
 
         // LRU bookkeeping: move the thread to the front of the order.
         if let Some(pos) = state.order.iter().position(|id| id == &thread_id) {
