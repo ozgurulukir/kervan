@@ -622,6 +622,7 @@ impl MeshStreamRouter {
 
         let total = bytes.len() as u64;
         let mut offset = req.start_offset.min(total);
+        let mut sent_any = false;
         while offset < total {
             let end = (offset + CAS_CHUNK_SIZE as u64).min(total);
             let chunk = &bytes[offset as usize..end as usize];
@@ -650,7 +651,24 @@ impl MeshStreamRouter {
             {
                 return;
             }
+            sent_any = true;
             offset = end;
+        }
+        if !sent_any {
+            // Resume-at-EOF or empty artifact: no chunk carries data, but the
+            // receiver still needs the final flag to finalize and verify.
+            let frame_payload = ArtifactChunkFrame {
+                transfer_id: req.transfer_id.clone(),
+                urn: req.urn.clone(),
+                offset,
+                is_last: true,
+                data_base64: String::new(),
+            };
+            if let Ok(serialized) = serde_json::to_vec(&frame_payload) {
+                let _ = self
+                    .send_encrypted(node_id, CAS_STREAM_ID, MeshFrameType::CasChunk, &serialized)
+                    .await;
+            }
         }
     }
 
@@ -709,12 +727,26 @@ impl MeshStreamRouter {
             return;
         }
 
-        let outcome = staging
-            .lock()
-            .unwrap()
-            .write_chunk(chunk.offset, &data, chunk.is_last);
+        let outcome = {
+            let staging = staging.clone();
+            let offset = chunk.offset;
+            let is_last = chunk.is_last;
+            tokio::task::spawn_blocking(move || {
+                staging.lock().unwrap().write_chunk(offset, &data, is_last)
+            })
+            .await
+        };
         let outcome = match outcome {
-            Ok(o) => o,
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => {
+                self.fail_pending(
+                    &chunk.transfer_id,
+                    node_id,
+                    CasTransferError::Internal(e.to_string()),
+                )
+                .await;
+                return;
+            }
             Err(e) => {
                 self.fail_pending(
                     &chunk.transfer_id,
@@ -788,8 +820,9 @@ impl MeshStreamRouter {
     }
 
     /// Receiver-side handler for the sender's final `CasAck` (refusal path):
-    /// resolves a pending transfer that the serving node rejected.
-    async fn resolve_cas_ack(&self, _node_id: &str, session: &Arc<NoiseSession>, frame: MeshFrame) {
+    /// resolves a pending transfer that the serving node rejected. Acks are
+    /// only honored for transfers owned by the sending peer.
+    async fn resolve_cas_ack(&self, node_id: &str, session: &Arc<NoiseSession>, frame: MeshFrame) {
         let Ok(plaintext) = session.decrypt(&frame.payload) else {
             return;
         };
@@ -812,11 +845,13 @@ impl MeshStreamRouter {
         } else {
             CasTransferError::Internal(reason)
         };
-        let taken = self
-            .pending_cas
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&ack.transfer_id);
+        let taken = {
+            let mut pending = self.pending_cas.lock().unwrap_or_else(|e| e.into_inner());
+            match pending.get(&ack.transfer_id) {
+                Some(entry) if entry.node_id == node_id => pending.remove(&ack.transfer_id),
+                _ => None,
+            }
+        };
         if let Some(entry) = taken {
             entry.staging.lock().unwrap().purge();
             let _ = entry.tx.send(Err(err));
@@ -928,15 +963,19 @@ impl MeshStreamRouter {
             .await
             .map_err(|e| std::io::Error::other(format!("CAS dial to '{peer_urn}' failed: {e}")))?;
 
-        let staging = match partial {
-            Some(ref p) => match CasStagingReceiver::resume(urn, expected_sha256, p) {
+        let staging = {
+            let store_for_staging = store.clone();
+            let expected = expected_sha256.to_string();
+            let opened = tokio::task::spawn_blocking(move || match partial {
+                Some(p) => CasStagingReceiver::resume(&expected, &p),
+                None => CasStagingReceiver::new(&store_for_staging, &expected),
+            })
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+            match opened {
                 Ok(s) => Arc::new(Mutex::new(s)),
                 Err(e) => return Err(std::io::Error::other(e.to_string())),
-            },
-            None => match CasStagingReceiver::new(&store, urn, expected_sha256) {
-                Ok(s) => Arc::new(Mutex::new(s)),
-                Err(e) => return Err(std::io::Error::other(e.to_string())),
-            },
+            }
         };
         let transfer_id = uuid::Uuid::new_v4().to_string();
         let (otx, orx) = oneshot::channel();

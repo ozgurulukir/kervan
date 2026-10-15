@@ -3,10 +3,11 @@
 //
 // Invariants:
 // 1. Two nodes complete a SHA-256-verified chunked transfer over the live
-//    Noise XX session multiplex (real TCP, framing, tenant check, scrubbing).
+//    Noise XX session multiplex (real TCP, framing, tenant check).
 // 2. Bit-flipped chunks are rejected: the reassembled digest never matches the
 //    expected SHA-256, the staging file is purged, and the cache stays empty.
-// 3. Interrupted transfers resume from a partial staging file and still verify.
+// 3. Interrupted transfers resume from a partial staging file and still verify,
+//    including a partial that already holds the complete artifact.
 // 4. Oversize artifacts are refused before a single chunk leaves the sender.
 // 5. Tenant boundaries fail closed: a peer not authorized for the project's
 //    deliverable receives no bytes.
@@ -259,6 +260,45 @@ async fn test_cas_resume_partial_transfer() {
         )
         .await;
     let path = result.expect("resumed transfer completes");
+    assert_eq!(std::fs::read(&path).unwrap(), artifact);
+    assert!(pair.caller_store.contains(&sha));
+}
+
+#[tokio::test]
+async fn test_cas_resume_at_eof_finalizes_without_hanging() {
+    let artifact = vec![0x11u8; CAS_CHUNK_SIZE * 2 + 3];
+    let sha = sha_hex(&artifact);
+
+    let pair = connected_pair(
+        artifact.clone(),
+        CAS_MAX_TRANSFER_BYTES,
+        vec!["project-alpha".to_string()],
+    )
+    .await;
+
+    // The partial already holds the complete artifact: the sender has no
+    // chunk left to stream and must still send the final flag so the receiver
+    // finalizes and verifies instead of waiting out the transfer timeout.
+    let partial = pair.caller_store.staging_path("resume-at-eof");
+    std::fs::write(&partial, &artifact).unwrap();
+
+    let started = std::time::Instant::now();
+    let result = pair
+        .caller_router
+        .fetch_artifact_resume(
+            &pair.executor_urn,
+            URN,
+            &sha,
+            pair.caller_store.clone(),
+            artifact.len() as u64,
+            &partial,
+        )
+        .await;
+    let path = result.expect("resume-at-EOF completes with the final flag");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "no timeout wait"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), artifact);
     assert!(pair.caller_store.contains(&sha));
 }

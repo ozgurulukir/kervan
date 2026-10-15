@@ -33,7 +33,6 @@ pub use bridge::{ActivePeerBridge, MeshEventBridge, MeshSubscriptionFilter};
 pub use cas::{
     ArtifactChunkFrame, CasAck, CasArtifactSource, CasServeHandler, CasStagingReceiver, CasStore,
     CasTransferError, FetchArtifactRequest, CAS_CHUNK_SIZE, CAS_MAX_TRANSFER_BYTES,
-    CAS_STREAM_NOTE,
 };
 pub use dedup::DedupRingBuffer;
 pub use discovery::{MeshDiscoveryManager, MESH_SERVICE_TYPE};

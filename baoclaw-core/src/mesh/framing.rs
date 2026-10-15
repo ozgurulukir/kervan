@@ -31,9 +31,9 @@ pub const ABORT_SIGNAL_STREAM_ID: u16 = 0x07;
 pub const FEDERATED_SEARCH_STREAM_ID: u16 = 0x08;
 
 /// Logical stream identifier for content-addressed (CAS) deliverable transfer
-/// (Plan 23E). A receiver requests an artifact by URN + expected SHA-256 and the
-/// sender streams 256 KB chunks over this stream; the receiver replies with a
-/// final hash ack. Authorization rides the mesh trust/consent model.
+/// (Plan 23E). A receiver requests an artifact by URN + expected SHA-256 and
+/// the sender streams 44 KiB chunks over this stream; the receiver replies with
+/// a final hash ack. Authorization rides the mesh trust/consent model.
 pub const CAS_STREAM_ID: u16 = 0x06;
 
 /// Maximum propagation hops allowed before dropping a broadcast envelope (anti-echo).
