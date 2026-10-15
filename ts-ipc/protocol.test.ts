@@ -6,10 +6,10 @@ import * as net from "node:net";
 import { ALL_IPC_METHODS, isIpcMethod, IpcClient } from "./index.js";
 
 describe("IPC Protocol Contract & Schema Parity", () => {
-  it("ALL_IPC_METHODS contains exactly 123 distinct RPC methods", () => {
-    assert.strictEqual(ALL_IPC_METHODS.length, 123);
+  it("ALL_IPC_METHODS contains exactly 127 distinct RPC methods", () => {
+    assert.strictEqual(ALL_IPC_METHODS.length, 127);
     const unique = new Set(ALL_IPC_METHODS);
-    assert.strictEqual(unique.size, 123, "All method names must be unique");
+    assert.strictEqual(unique.size, 127, "All method names must be unique");
   });
 
   it("isIpcMethod guard validates valid and invalid methods correctly", () => {
@@ -27,6 +27,8 @@ describe("IPC Protocol Contract & Schema Parity", () => {
     assert.strictEqual(isIpcMethod("unifiedSearch"), true);
     assert.strictEqual(isIpcMethod("meshStatus"), true);
     assert.strictEqual(isIpcMethod("meshPeers"), true);
+    assert.strictEqual(isIpcMethod("mailboxList"), true);
+    assert.strictEqual(isIpcMethod("mailboxHealth"), true);
     assert.strictEqual(isIpcMethod("wakeAdd"), true);
     assert.strictEqual(isIpcMethod("wakeStatus"), true);
     assert.strictEqual(isIpcMethod("unknownMethod"), false);
@@ -54,8 +56,8 @@ describe("IPC Protocol Contract & Schema Parity", () => {
 
     assert.strictEqual(
       rustMethods.length,
-      123,
-      `Expected 123 serde rename attributes in ClientMethod, found ${rustMethods.length}`,
+      127,
+      `Expected 127 serde rename attributes in ClientMethod, found ${rustMethods.length}`,
     );
 
     const rustSet = new Set(rustMethods);

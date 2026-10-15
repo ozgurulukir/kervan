@@ -10,6 +10,13 @@ calendar versioning (`YYYY.MM.DD`).
 
 ### Added
 
+- Read-only mailbox oversight (issue #136): a bounded envelope lifecycle
+  journal (drop-oldest, observability only) behind four strictly read-only
+  IPC methods — `mailboxList`, `mailboxDetail`, `mailboxThread`,
+  `mailboxHealth` (aliases `mailbox.*`) — and a three-pane email-client
+  panel in the web gateway with provenance attestation badges, correlation
+  thread views, and per-peer depth/capacity health. No mutation surface
+  exists by construction.
 - Lean sub-agent system prompt (issue #141): team sub-agents receive a
   names-only skill list (`load_skills_for_prompt_lean`) plus the user
   profile instead of the full inherited prompt (complete skills registry
