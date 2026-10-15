@@ -675,12 +675,13 @@ pub(super) fn build_team_guidance_prompt() -> String {
 /// append_system_prompt fragment. Long-term memory is deliberately NOT part
 /// of this frozen string — the engine rebuilds the memory fragment per query
 /// (QueryEngineConfig.memory_store) so mid-session MemoryTool writes reach
-/// the model without a restart. Returns (combined prompt, memory store,
-/// profile manager).
+/// the model without a restart. Returns (combined prompt, lean sub-agent
+/// prompt, memory store, profile manager).
 pub(super) async fn load_prompts_and_memory(
     cwd_str: &str,
     teams_enabled: bool,
 ) -> (
+    Option<String>,
     Option<String>,
     Arc<engine::memory::MemoryStore>,
     Arc<engine::user_profile::UserProfileManager>,
@@ -692,6 +693,12 @@ pub(super) async fn load_prompts_and_memory(
     if let Some(ref sp) = skill_prompt {
         eprintln!("Loaded skills into system prompt ({} chars)", sp.len());
     }
+
+    // Lean names-only variant for team sub-agents (#141) — see the lean
+    // combine block below.
+    let lean_skill_prompt =
+        baoclaw_core::discovery::skills::load_skills_for_prompt_lean(std::path::Path::new(cwd_str))
+            .await;
 
     // Load long-term memory (injected live per query — see QueryEngineConfig)
     let memory_store = Arc::new(engine::memory::MemoryStore::load());
@@ -705,6 +712,26 @@ pub(super) async fn load_prompts_and_memory(
             pp.len()
         );
     }
+
+    // Lean variant for team sub-agents: names-only skill list + profile,
+    // WITHOUT the team-orchestration guidance. Sub-agents are leaf
+    // executors (they cannot delegate), so the guidance is inherited dead
+    // weight for them; executor.rs selects this via kit.lean_subagent_context
+    // / select_subagent_append_prompt.
+    let lean_append_prompt = {
+        let mut parts = Vec::new();
+        if let Some(sp) = lean_skill_prompt {
+            parts.push(sp);
+        }
+        if let Some(pp) = profile_prompt.clone() {
+            parts.push(pp);
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("\n\n"))
+        }
+    };
 
     // Combine skill + profile + team guidance into append_system_prompt (memory rides in
     // live per query)
@@ -726,7 +753,12 @@ pub(super) async fn load_prompts_and_memory(
         }
     };
 
-    (combined_append_prompt, memory_store, profile_manager)
+    (
+        combined_append_prompt,
+        lean_append_prompt,
+        memory_store,
+        profile_manager,
+    )
 }
 
 /// Stable per-project session id for the daemon's main engine:
@@ -1632,7 +1664,7 @@ mod resolve_session_tests {
     #[tokio::test]
     async fn test_system_prompt_contains_team_guidance() {
         let dir = tempfile::tempdir().unwrap();
-        let (prompt_enabled, _, _) =
+        let (prompt_enabled, lean_prompt, _, _) =
             load_prompts_and_memory(dir.path().to_str().unwrap(), true).await;
         let prompt_str = prompt_enabled.expect("should have prompt when teams enabled");
         assert!(prompt_str.contains("Autonomous Teams & Sub-Agent Orchestration"));
@@ -1655,7 +1687,15 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("catalog-lineage"));
         assert!(prompt_str.contains("fleet-mesh"));
 
-        let (prompt_disabled, _, _) =
+        // Lean sub-agent prompt (#141): names-only skills + profile, strictly
+        // shorter, and never the team guidance sub-agents cannot act on.
+        let lean_str = lean_prompt.expect("lean prompt when skills are discovered");
+        assert!(lean_str.contains("(names only)"));
+        assert!(!lean_str.contains("Autonomous Teams & Sub-Agent Orchestration"));
+        assert!(!lean_str.contains("TeamTool"));
+        assert!(lean_str.len() < prompt_str.len());
+
+        let (prompt_disabled, _, _, _) =
             load_prompts_and_memory(dir.path().to_str().unwrap(), false).await;
         if let Some(p) = prompt_disabled {
             assert!(!p.contains("Autonomous Teams & Sub-Agent Orchestration"));

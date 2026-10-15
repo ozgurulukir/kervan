@@ -1262,7 +1262,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     baoclaw_core::engine::cost_tracker::init_global_pricing(&baoclaw_config);
 
     // Load skill prompt + long-term memory, combine into append_system_prompt
-    let (combined_append_prompt, memory_store, user_profile) =
+    let (combined_append_prompt, lean_subagent_prompt, memory_store, user_profile) =
         startup::load_prompts_and_memory(&opts.cwd_str, baoclaw_config.teams.enabled).await;
     memory_store.set_decay_config(baoclaw_config.memory.clone());
 
@@ -1401,6 +1401,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut headless_kit = engine::kit::HeadlessEngineKit {
         append_system_prompt: combined_append_prompt.clone(),
+        append_system_prompt_subagent: lean_subagent_prompt,
+        lean_subagent_context: baoclaw_config.teams.lean_subagent_context,
         fallback_models: baoclaw_config.fallback_models.clone(),
         max_retries_per_model: baoclaw_config.max_retries_per_model,
         context_window: baoclaw_config.context_window,

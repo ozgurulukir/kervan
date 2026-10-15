@@ -161,3 +161,95 @@ pub async fn load_skills_for_prompt(cwd: &Path) -> Option<String> {
 
     Some(lines.join("\n"))
 }
+
+/// Lean variant of [`load_skills_for_prompt`] for team sub-agents (#141):
+/// one line per skill — `- {name} ({source})` — with NO descriptions, so a
+/// large skill library stops costing a paragraph of tokens per sub-agent
+/// turn. Full instructions remain one Skill tool call away.
+/// Returns None if no skills are found.
+pub async fn load_skills_for_prompt_lean(cwd: &Path) -> Option<String> {
+    let skills = discover_skills(cwd).await;
+    if skills.is_empty() {
+        return None;
+    }
+
+    let mut lines = Vec::new();
+    lines.push("# Skills (names only) — load with Skill tool when needed.\n".to_string());
+
+    for skill in &skills {
+        lines.push(format!("- {} ({})", skill.name, skill.source));
+    }
+
+    lines.push(format!("\nUse `Skill(skill: \"<name>\")` to load a skill's full instructions. Use `Skill(skill: \"__list__\")` to refresh this list. ({})", skills.len()));
+
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod lean_prompt_tests {
+    use super::*;
+
+    async fn write_skill(dir: &Path, name: &str, description: &str) {
+        let skill_dir = dir.join(".baoclaw").join("skills").join(name);
+        tokio::fs::create_dir_all(&skill_dir).await.unwrap();
+        let md = format!(
+            "---\nname: {}\ndescription: {}\n---\n\n# {}\n\nBody.\n",
+            name, description, name
+        );
+        tokio::fs::write(skill_dir.join("SKILL.md"), md)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn lean_prompt_is_names_only_deterministic_and_shorter() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path();
+        write_skill(
+            cwd,
+            "alpha-skill",
+            "Alpha does long-running things and explains them verbosely.",
+        )
+        .await;
+        write_skill(
+            cwd,
+            "beta-skill",
+            "Beta does other things with an equally verbose description.",
+        )
+        .await;
+
+        let full = load_skills_for_prompt(cwd).await.expect("full prompt");
+        let lean = load_skills_for_prompt_lean(cwd).await.expect("lean prompt");
+
+        // Measurement output for the #141 PR body (includes the real
+        // HOME skill set on this machine).
+        println!("full skill prompt: {} chars", full.len());
+        println!("lean skill prompt: {} chars", lean.len());
+
+        // Zero descriptions; one `- name (source)` line per skill.
+        for desc in ["Alpha does long-running things", "Beta does other things"] {
+            assert!(!lean.contains(desc), "lean prompt leaked a description");
+            assert!(full.contains(desc));
+        }
+        assert!(lean.contains("- alpha-skill (project)"));
+        assert!(lean.contains("- beta-skill (project)"));
+        assert!(!lean.contains("**"));
+
+        // Deterministic order.
+        assert!(lean.find("alpha-skill").unwrap() < lean.find("beta-skill").unwrap());
+
+        // Strictly shorter over the same discovery set.
+        assert!(lean.len() < full.len());
+    }
+
+    #[tokio::test]
+    async fn no_skills_yields_none() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        // HOME may contribute skills in a real environment; the None
+        // contract only applies when discovery finds nothing at all.
+        if discover_skills(tmp.path()).await.is_empty() {
+            assert!(load_skills_for_prompt(tmp.path()).await.is_none());
+            assert!(load_skills_for_prompt_lean(tmp.path()).await.is_none());
+        }
+    }
+}

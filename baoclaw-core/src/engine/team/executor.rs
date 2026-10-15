@@ -2982,7 +2982,11 @@ impl TeamExecutor {
             max_budget_usd: max_budget,
             verbose: false,
             custom_system_prompt: Some(custom_system_prompt),
-            append_system_prompt: kit.append_system_prompt.clone(),
+            append_system_prompt: select_subagent_append_prompt(
+                kit.lean_subagent_context,
+                &kit.append_system_prompt,
+                &kit.append_system_prompt_subagent,
+            ),
             session_id: Some(resolved_session_id.clone()),
             fallback_models: kit.fallback_models.clone(),
             max_retries_per_model: kit.max_retries_per_model,
@@ -4306,5 +4310,61 @@ mod tests {
             .try_recv()
             .expect("TeamEvent::Error should be emitted on security rejection");
         assert!(matches!(ev, TeamEvent::Error { .. }));
+    }
+}
+
+/// Select the append prompt for a team sub-agent: when `lean_enabled` and a
+/// lean prompt are available, use the lean names-only variant (#141);
+/// otherwise fall back to the full inherited prompt — exact pre-#141
+/// behavior. Pure so the selection matrix is unit-testable.
+fn select_subagent_append_prompt(
+    lean_enabled: bool,
+    full: &Option<String>,
+    lean: &Option<String>,
+) -> Option<String> {
+    if lean_enabled {
+        if let Some(lean_prompt) = lean {
+            return Some(lean_prompt.clone());
+        }
+    }
+    full.clone()
+}
+
+#[cfg(test)]
+mod select_subagent_append_prompt_tests {
+    use super::select_subagent_append_prompt;
+
+    fn full() -> Option<String> {
+        Some("FULL: skills + profile + team guidance".to_string())
+    }
+
+    fn lean() -> Option<String> {
+        Some("LEAN: names-only skills + profile".to_string())
+    }
+
+    #[test]
+    fn lean_enabled_uses_lean_prompt() {
+        assert_eq!(
+            select_subagent_append_prompt(true, &full(), &lean()),
+            lean()
+        );
+    }
+
+    #[test]
+    fn lean_disabled_restores_full_inheritance() {
+        assert_eq!(
+            select_subagent_append_prompt(false, &full(), &lean()),
+            full()
+        );
+    }
+
+    #[test]
+    fn lean_enabled_falls_back_to_full_when_lean_missing() {
+        assert_eq!(select_subagent_append_prompt(true, &full(), &None), full());
+    }
+
+    #[test]
+    fn no_prompts_yields_none() {
+        assert_eq!(select_subagent_append_prompt(true, &None, &None), None);
     }
 }
