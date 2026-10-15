@@ -2,13 +2,14 @@
 //
 // Invariants:
 // 1. One reader task per peer connection routes inbound frames by stream id:
-//    Stream 0x03 to the event bridge, Stream 0x05 to pending-response
-//    correlation first and the MeshWorker sandbox second, Stream 0x07 to the
-//    DistributedAbortHandler, and Stream 0x08 to the federated search leg
-//    (inbound requests are served from the local search closure; inbound
-//    responses resolve pending scatter queries). A single writer task drains
-//    the per-peer outbound channel, so exactly one task ever writes to the
-//    socket.
+//    Stream 0x03 to the event bridge, Stream 0x04 to the agent mailbox (inbound
+//    envelopes are gate-checked and acked; acks retire the sender's queue),
+//    Stream 0x05 to pending-response correlation first and the MeshWorker
+//    sandbox second, Stream 0x07 to the DistributedAbortHandler, and Stream
+//    0x08 to the federated search leg (inbound requests are served from the
+//    local search closure; inbound responses resolve pending scatter queries).
+//    A single writer task drains the per-peer outbound channel, so exactly one
+//    task ever writes to the socket.
 // 2. Outbound meta-tool RPCs correlate responses by `call_id` and are bounded
 //    by a dispatch timeout; inbound results are only accepted for pending
 //    calls (anti-replay at the transport layer, in addition to envelope
@@ -27,10 +28,13 @@ use super::abort::{DistributedAbortHandler, DistributedAbortSignal};
 use super::attestation::ToolAttestationEnvelope;
 use super::bridge::{MeshEventBridge, MeshSubscriptionFilter};
 use super::framing::{
-    MeshFrame, MeshFrameCodec, MeshFrameType, ABORT_SIGNAL_STREAM_ID, EVENT_BUS_STREAM_ID,
-    FEDERATED_SEARCH_STREAM_ID, META_TOOL_STREAM_ID,
+    MeshFrame, MeshFrameCodec, MeshFrameType, ABORT_SIGNAL_STREAM_ID, AGENT_MAILBOX_STREAM_ID,
+    EVENT_BUS_STREAM_ID, FEDERATED_SEARCH_STREAM_ID, META_TOOL_STREAM_ID,
 };
 use super::identity::NodeIdentity;
+use super::mailbox::{
+    AgentMailbox, MailboxAck, MailboxEnvelope, MailboxError, MailboxWireDispatcher,
+};
 use super::noise::{HandshakeOutcome, NoiseSession};
 use super::peers::PeerRegistry;
 use super::search::{
@@ -114,6 +118,7 @@ pub struct MeshStreamRouter {
     search_scatter: RwLock<Option<Arc<FederatedSearchScatter>>>,
     search_handler: RwLock<Option<Arc<FederatedSearchHandler>>>,
     search_local: RwLock<Option<LocalFederatedSearch>>,
+    mailbox: RwLock<Option<Arc<AgentMailbox>>>,
     pending: Mutex<HashMap<String, PendingCall>>,
     pending_searches: Arc<Mutex<HashMap<String, PendingSearch>>>,
     connections: Mutex<HashMap<String, PeerConnection>>,
@@ -141,6 +146,7 @@ impl MeshStreamRouter {
             search_scatter: RwLock::new(None),
             search_handler: RwLock::new(None),
             search_local: RwLock::new(None),
+            mailbox: RwLock::new(None),
             pending: Mutex::new(HashMap::new()),
             pending_searches: Arc::new(Mutex::new(HashMap::new())),
             connections: Mutex::new(HashMap::new()),
@@ -173,6 +179,16 @@ impl MeshStreamRouter {
         *self.search_handler.write().await = Some(handler);
         *self.search_scatter.write().await = Some(scatter);
         *self.search_local.write().await = Some(local_search);
+    }
+
+    /// Binds the store-and-forward agent mailbox leg (Stream 0x04) and installs
+    /// this router as its wire dispatcher, so queued envelopes flush and acks
+    /// retire queue entries over live connections.
+    pub async fn set_mailbox_leg(self: &Arc<Self>, mailbox: Arc<AgentMailbox>) {
+        mailbox
+            .set_wire_dispatcher(Arc::new(MeshMailboxDispatcher::new(self.clone())))
+            .await;
+        *self.mailbox.write().await = Some(mailbox);
     }
 
     /// Abort handle shared with inbound executions.
@@ -221,7 +237,24 @@ impl MeshStreamRouter {
                 .await;
         }
 
+        self.flush_mailbox_on_connect(&peer_node_id).await;
+
         self.spawn_conn_tasks(&peer_node_id, &session, rx, stream);
+    }
+
+    /// Connect-time mailbox hook: retransmit the peer's queued envelopes
+    /// (store-and-forward at-least-once) and drain the local inbox so a
+    /// reconnect turns queued mail into a reasoning session.
+    async fn flush_mailbox_on_connect(&self, peer_node_id: &str) {
+        if let Some(ref mailbox) = self.mailbox.read().await.clone() {
+            let outcome = mailbox.on_peer_connected(peer_node_id).await;
+            if outcome.flushed > 0 || outcome.delivered > 0 {
+                eprintln!(
+                    "[mesh-router] mailbox: flushed {} queued envelope(s) to '{peer_node_id}', drained {} inbound",
+                    outcome.flushed, outcome.delivered
+                );
+            }
+        }
     }
 
     fn spawn_conn_tasks(
@@ -364,6 +397,17 @@ impl MeshStreamRouter {
             MeshFrameType::MetaToolRpc if frame.stream_id == META_TOOL_STREAM_ID => {
                 self.handle_meta_tool_frame(node_id, session, frame).await;
             }
+            MeshFrameType::MailboxEnvelope if frame.stream_id == AGENT_MAILBOX_STREAM_ID => {
+                let n = node_id.to_string();
+                let s = session.clone();
+                let r_self = self.clone();
+                tokio::spawn(async move {
+                    r_self.handle_mailbox_envelope(&n, &s, frame).await;
+                });
+            }
+            MeshFrameType::MailboxAck if frame.stream_id == AGENT_MAILBOX_STREAM_ID => {
+                self.handle_mailbox_ack(node_id, session, frame).await;
+            }
             MeshFrameType::FederatedSearchRequest
                 if frame.stream_id == FEDERATED_SEARCH_STREAM_ID =>
             {
@@ -400,6 +444,62 @@ impl MeshStreamRouter {
                 );
             }
         }
+    }
+
+    /// Serves an inbound Stream 0x04 envelope: peers absent from the pinned
+    /// registry are dropped (no open relay), then the mailbox runs the
+    /// addressed-to-self, TTL, size, pinned-tier, and attestation gates and
+    /// answers with an ack so the at-least-once sender can retire its entry.
+    /// A delivered envelope drains into a wake session on this node.
+    async fn handle_mailbox_envelope(
+        &self,
+        node_id: &str,
+        session: &Arc<NoiseSession>,
+        frame: MeshFrame,
+    ) {
+        let Some(mailbox) = self.mailbox.read().await.clone() else {
+            return;
+        };
+        let Ok(plaintext) = session.decrypt(&frame.payload) else {
+            return;
+        };
+        let Ok(envelope) = serde_json::from_slice::<MailboxEnvelope>(&plaintext) else {
+            return;
+        };
+        let Some(peer) = self.registry.read().await.get_peer(node_id).cloned() else {
+            return;
+        };
+        let ack = mailbox.accept_inbound(&peer, &envelope).await;
+        let Ok(bytes) = serde_json::to_vec(&ack) else {
+            return;
+        };
+        let _ = self
+            .send_encrypted(
+                node_id,
+                AGENT_MAILBOX_STREAM_ID,
+                MeshFrameType::MailboxAck,
+                &bytes,
+            )
+            .await;
+    }
+
+    /// Retires a queued envelope on delivery ack (accepted or rejected).
+    async fn handle_mailbox_ack(
+        &self,
+        node_id: &str,
+        session: &Arc<NoiseSession>,
+        frame: MeshFrame,
+    ) {
+        let Some(mailbox) = self.mailbox.read().await.clone() else {
+            return;
+        };
+        let Ok(plaintext) = session.decrypt(&frame.payload) else {
+            return;
+        };
+        let Ok(ack) = serde_json::from_slice::<MailboxAck>(&plaintext) else {
+            return;
+        };
+        mailbox.handle_ack(node_id, &ack).await;
     }
 
     /// Serves an inbound federated search query: fails closed for peers
@@ -859,6 +959,11 @@ impl MeshStreamRouter {
                 .register_peer(&node_id, Arc::new(MeshSearchDispatcher::new(self.clone())))
                 .await;
         }
+
+        // Mirror attach(): an outbound dial also flushes the mailbox backlog and
+        // drains the inbox, so store-and-forward delivery is direction-agnostic.
+        self.flush_mailbox_on_connect(&node_id).await;
+
         Ok(node_id)
     }
 
@@ -964,6 +1069,55 @@ impl FederatedSearchDispatcher for MeshSearchDispatcher {
         request: &FederatedSearchRequest,
     ) -> Result<FederatedSearchResponse, io::Error> {
         self.router.dispatch_search(target_node_urn, request).await
+    }
+}
+
+/// Outbound agent-mailbox leg of the router: implements
+/// [`MailboxWireDispatcher`] over Stream 0x04 so the mailbox can flush queued
+/// envelopes and answer with acks. Installed when the mailbox leg is bound.
+#[derive(Clone)]
+pub struct MeshMailboxDispatcher {
+    router: Arc<MeshStreamRouter>,
+}
+
+impl MeshMailboxDispatcher {
+    fn new(router: Arc<MeshStreamRouter>) -> Self {
+        Self { router }
+    }
+}
+
+#[async_trait::async_trait]
+impl MailboxWireDispatcher for MeshMailboxDispatcher {
+    async fn send_envelope(
+        &self,
+        target_node_id: &str,
+        envelope: &MailboxEnvelope,
+    ) -> Result<(), MailboxError> {
+        let bytes =
+            serde_json::to_vec(envelope).map_err(|e| MailboxError::Serialization(e.to_string()))?;
+        self.router
+            .send_encrypted(
+                target_node_id,
+                AGENT_MAILBOX_STREAM_ID,
+                MeshFrameType::MailboxEnvelope,
+                &bytes,
+            )
+            .await
+            .map_err(|e| MailboxError::Transport(e.to_string()))
+    }
+
+    async fn send_ack(&self, target_node_id: &str, ack: &MailboxAck) -> Result<(), MailboxError> {
+        let bytes =
+            serde_json::to_vec(ack).map_err(|e| MailboxError::Serialization(e.to_string()))?;
+        self.router
+            .send_encrypted(
+                target_node_id,
+                AGENT_MAILBOX_STREAM_ID,
+                MeshFrameType::MailboxAck,
+                &bytes,
+            )
+            .await
+            .map_err(|e| MailboxError::Transport(e.to_string()))
     }
 }
 

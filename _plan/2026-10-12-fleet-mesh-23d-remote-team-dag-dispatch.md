@@ -26,7 +26,7 @@ Plan 23D introduces a unified cognitive and operational model:
    - Explains execution locality (`locality: "remote"` vs `locality: "local"`).
    - Instructs when to offload heavy workloads to remote nodes.
 3. **Cryptographic Provenance & Anti-Deception Invariant**: Every remote execution result is cryptographically signed with the executing node's Ed25519 key (`ToolAttestationEnvelope`). The local daemon verifies this against the pinned public key. **Private keys are strictly secluded from the LLM**; the agent only sees public URNs and verified badges. A rogue or confused agent cannot deceive the system by faking node authority.
-4. **Cross-Box Inter-Agent Messaging (`AgentMailbox`)**: Sub-agents running on different boxes communicate bidirectionally (`Query`, `Answer`, `ContextHandoff`) over Stream `0x04` of the mesh transport.
+4. **Cross-Box Inter-Agent Messaging (`AgentMailbox`)**: Sub-agents running on different boxes leave **addressed envelopes** (`task_request`, `deliverable_ready`, `context_handoff`, `status_ping`, `decision_request`) for each other over Stream `0x04` of the mesh transport. The mailbox is _envelope transport_ (physical layer): messages survive while the peer is offline, and conversational continuity is a logical layer over `correlation_id` / `reply_to` (tracked as slice 2 in #135).
 5. **Rıza Kapısı (Distributed Consent Gate)**: Extends `baoclaw-core`'s [`PermissionGate`](file:///home/aristo/Projects/BaoClaw-personal/baoclaw-core/src/permissions/gate.rs) across the network. High-privilege tool calls (bash commands, host modifications, network egress) suspend execution and present an interactive approval card to the human operator via TUI, Telegram, or Web Gateway.
 6. **Extraction & Exfiltration Protection (`ExtractionGuard`)**: Outbound secrets are scrubbed via `aho-corasick`; director system prompts are strictly encapsulated; remote workers are confined to ephemeral git worktrees (Plan 20).
 
@@ -39,7 +39,7 @@ Plan 23D introduces a unified cognitive and operational model:
 1. **First-Class Tool Ergonomics**: Surface remote capabilities to LLM agents as native tools implementing the standard `Tool` trait, complete with schemas and cognitive teachings.
 2. **Explicit Locality Tagging**: Tag all tool contexts, calls, and outputs with `locality: "local"` or `locality: "remote"` alongside owner URNs.
 3. **Cryptographic Anti-Deception**: Validate remote execution results with Ed25519 digital signatures, preventing agent spoofing while strictly keeping private keys secluded from prompts.
-4. **Cross-Box Agent Dialogue**: Enable autonomous sub-agents executing on Host A and Host B to converse and share context via typed `AgentMessage` packets.
+4. **Cross-Box Agent Dialogue**: Enable autonomous sub-agents executing on Host A and Host B to leave each other typed, attested `MailboxEnvelope` packets that survive peer downtime (store-and-forward over Stream `0x04`).
 5. **Interactive Rıza Kapısı (Consent Gate)**: Gate all privileged or system-mutating tool calls across the mesh with interactive human approval routed to Home Base cockpits.
 6. **Extraction & Exfiltration Protection**: Prevent data leaks of environment variables, private keys, API secrets, and director system prompts across node boundaries.
 7. **Distributed Deep Abort**: Guarantee that aborting a team centrally cleans up all active remote processes (`SIGINT` -> `SIGKILL`) and temporary worktrees without orphan leaks.
@@ -276,7 +276,7 @@ pub struct CrossNodeConsentRequest {
 
 ### Phase 4: Inter-Agent Mailbox & ExtractionGuard (`src/mesh/`)
 
-- [x] Implement `AgentMessage` and `AgentMailbox` in `src/mesh/mailbox.rs` for cross-box dialogue (Stream `0x04`).
+- [x] Implement the store-and-forward mailbox in `src/mesh/mailbox.rs` for cross-box dialogue (Stream `0x04`): `MailboxEnvelope` / `MailboxAck` wire frames, `AgentMailbox` store, bounded per-peer queues, TTL + epistemic TTL, ack dedup, pinned-tier gating, and wake-on-drain. _(Deleted by PR #84 as unwired stubs, then revived and re-implemented as envelope transport by issue #115; the deleted `AgentMessage` / synchronous `query` / `reply` shape was superseded by the `MailboxEnvelope` + `correlation_id` / `reply_to` design.)_
 - [x] Implement `ExtractionGuard` in `src/mesh/extraction.rs` with secret scrubbing and prompt injection defense.
 - [x] Implement worktree containment check (`assert_worktree_containment`).
 
@@ -301,7 +301,7 @@ pub struct CrossNodeConsentRequest {
    - Trigger remote mutating meta-tool; verify execution suspends.
    - Issue operator approval; verify execution resumes and completes.
    - Test denial; verify execution halts with actionable error.
-5. **Cross-Box Inter-Agent Dialogue Test**: Verify bidirectional question and answer exchange between Agent A (Node 1) and Agent B (Node 2) via `AgentMailbox`.
+5. **Cross-Box Inter-Agent Mailbox Test**: Verify that an envelope sent while the peer is offline is delivered on its next connect, that a redelivered envelope is acked without being delivered twice, and that a drain fires a wake — over real TCP + Noise XX (`tests/mesh_mailbox_tests.rs`, issue #115).
 
 ---
 
@@ -323,9 +323,13 @@ pub struct CrossNodeConsentRequest {
 4. **Interactive Operator Consent Gate (`src/permissions/distributed_gate.rs`)**:
    - Established stream ID `CONSENT_GATE_STREAM_ID = 0x07`.
    - Implemented `DistributedConsentGate` managing interactive approval for elevated cross-node actions with 120s timeout and session allowlist caching.
-5. **Cross-Box Inter-Agent Mailbox (`src/mesh/mailbox.rs`)**:
-   - Established stream ID `AGENT_MAILBOX_STREAM_ID = 0x04`.
-   - Implemented `AgentMailbox` and `AgentMessage` supporting real-time MPSC subscriptions, synchronous correlated Q&A (`query` / `reply`), and buffered offline inboxes.
+5. **Cross-Box Inter-Agent Mailbox (`src/mesh/mailbox.rs`)** — _final shape: envelope transport (issue #115)_:
+   - Established stream ID `AGENT_MAILBOX_STREAM_ID = 0x04`, with `MailboxEnvelope` (opcode `0x0D`) and `MailboxAck` (opcode `0x0E`) frames gated to it in `route_frame`.
+   - Implemented `AgentMailbox`: bounded per-peer store-and-forward queues (drop-oldest), at-least-once retransmission on connect, ack dedup, TTL at enqueue + drain, epistemic TTL via `ref_artifact_urn` / `ref_artifact_hash` and `CatalogArtifactResolver`, pinned-tier gating, Ed25519 envelope attestation, and a `mailbox.message_received` wake on drain.
+   - Wired through `MeshStreamRouter::set_mailbox_leg` + `MeshMailboxDispatcher`; both `attach` and `ensure_connection` flush the backlog and drain the inbox. 4 hermetic E2E tests (`tests/mesh_mailbox_tests.rs`) cover offline-send → deliver-on-connect, ack dedup, rejected-ack termination, and no-open-relay.
+
+> **Addendum — Option A re-decision (issue #115, 2026-10-14):** The mailbox half of this plan was wire-or-deleted by PR #84 (code hygiene over unwired stubs) and PR #129 proposed formal de-scoping, recording that cross-host coordination already happens synchronously over Stream `0x05` (`TeamExecutor` + `RemoteNodeSelector`) with `ToolAttestationEnvelope`, `DistributedConsentGate`, and shared task deliverables. PR #129 was **closed unmerged**; the owner locked **Option A** — cross-host agent messaging is a required capability. The synchronous dispatch model above remains the correct channel for request/response work dispatch and is preserved as interim-state documentation in [`docs/mesh-mailbox-interim-state.md`](../docs/mesh-mailbox-interim-state.md); the mailbox adds temporal decoupling (messages survive while the peer is offline). The binding "Step of Faith" disclaimer ships in [`docs/INTERNALS.md`](../docs/INTERNALS.md) §13.10 and [`.baoclaw/skills/fleet-mesh/SKILL.md`](../.baoclaw/skills/fleet-mesh/SKILL.md) §9. Slice 2 (thread rehydration) is tracked in #135; the human oversight surface is #136.
+
 6. **Anti-Exfiltration & Ephemeral Worktree Sandboxing (`src/mesh/extraction.rs`)**:
    - Implemented `ExtractionGuard` with high-speed regex secret scrubbing (`[REDACTED_SECRET]`) for Bearer tokens, OpenAI/Anthropic keys (`sk-*`), Slack tokens, and private keys.
    - Added prompt injection detection and strict worktree filesystem containment check (`assert_worktree_containment`).

@@ -2,9 +2,9 @@
 //
 // Invariant: Multiplexed async TCP streaming. Frames are length-delimited with a 4-byte
 // header, 2-byte stream identifier, and 1-byte frame opcode to support independent
-// logical channels (Heartbeat, Event Bus, Meta Tools, Abort Signaling, Federated
-// Search) on a single socket. Every stream constant below carries live traffic; a
-// stream without a construct+match loop is removed rather than kept reserved.
+// logical channels (Heartbeat, Event Bus, Agent Mailbox, Meta Tools, Abort Signaling,
+// Federated Search) on a single socket. Every stream constant below carries live
+// traffic; a stream without a construct+match loop is removed rather than kept reserved.
 
 use bytes::{Buf, BufMut, BytesMut};
 use std::io;
@@ -15,6 +15,11 @@ pub const MAX_FRAME_PAYLOAD_SIZE: usize = 16 * 1024 * 1024;
 
 /// Logical stream identifier for the distributed fleet event bus (Plan 23C).
 pub const EVENT_BUS_STREAM_ID: u16 = 0x03;
+
+/// Logical stream identifier for the store-and-forward agent mailbox (Plan 23D,
+/// revived by issue #115). Carries `MailboxEnvelope` frames outbound and
+/// `MailboxAck` frames back, so at-least-once senders can retire queued mail.
+pub const AGENT_MAILBOX_STREAM_ID: u16 = 0x04;
 
 /// Logical stream identifier for federated meta-tool RPC execution (Plan 23D).
 pub const META_TOOL_STREAM_ID: u16 = 0x05;
@@ -46,6 +51,10 @@ pub enum MeshFrameType {
     SubscriptionFilter = 0x0A,
     EventSyncRequest = 0x0B,
     EventSyncResponse = 0x0C,
+    /// Store-and-forward envelope on Stream 0x04 (agent mailbox).
+    MailboxEnvelope = 0x0D,
+    /// Delivery acknowledgment for a mailbox envelope on Stream 0x04.
+    MailboxAck = 0x0E,
     FederatedSearchRequest = 0x0F,
     FederatedSearchResponse = 0x10,
     AbortSignal = 0x11,
@@ -64,6 +73,8 @@ impl MeshFrameType {
             0x0A => Some(Self::SubscriptionFilter),
             0x0B => Some(Self::EventSyncRequest),
             0x0C => Some(Self::EventSyncResponse),
+            0x0D => Some(Self::MailboxEnvelope),
+            0x0E => Some(Self::MailboxAck),
             0x0F => Some(Self::FederatedSearchRequest),
             0x10 => Some(Self::FederatedSearchResponse),
             0x11 => Some(Self::AbortSignal),
