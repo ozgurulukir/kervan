@@ -50,6 +50,7 @@
           <button id="btn-cron" class="sidebar-btn">⏰ Cron</button>
           <button id="btn-tasks" class="sidebar-btn">📋 Tasks</button>
           <button id="btn-graph" class="sidebar-btn">📊 Graph &amp; DAG</button>
+          <button id="btn-mailbox" class="sidebar-btn">📬 Mailbox</button>
           <button id="btn-mcp" class="sidebar-btn">🔌 MCP</button>
         </div>
         <div class="sidebar-section">
@@ -122,6 +123,34 @@
               </div>
               <div id="inspector-body" class="inspector-body"></div>
             </div>
+          </div>
+          <div id="mailbox-panel" class="hidden">
+            <div class="mailbox-header">
+              <div class="mailbox-title-group">
+                <span class="mailbox-title">📬 Mailbox</span>
+                <span id="mailbox-status-badge" class="mailbox-badge">Idle</span>
+              </div>
+              <div class="mailbox-actions">
+                <button id="btn-mailbox-refresh" class="mailbox-btn" title="Refresh">⟳ Refresh</button>
+                <button id="btn-mailbox-close" class="mailbox-btn" title="Close">✕</button>
+              </div>
+            </div>
+            <div class="mailbox-folder-tabs">
+              <button class="mailbox-tab active" data-folder="inbox">Inbox</button>
+              <button class="mailbox-tab" data-folder="outbox">Outbox</button>
+              <button class="mailbox-tab" data-folder="queued">Queued</button>
+              <button class="mailbox-tab" data-folder="expired">Expired</button>
+              <button class="mailbox-tab" data-folder="health">Health</button>
+            </div>
+            <div id="mailbox-panes" class="mailbox-panes">
+              <div id="mailbox-list" class="mailbox-list">
+                <div class="mailbox-empty">Select a folder to browse messages.</div>
+              </div>
+              <div id="mailbox-reading" class="mailbox-reading">
+                <div class="mailbox-empty">Select a message to read.</div>
+              </div>
+            </div>
+            <div id="mailbox-health" class="mailbox-health hidden"></div>
           </div>
           <div id="diff-panel" class="hidden">
             <div class="diff-header">
