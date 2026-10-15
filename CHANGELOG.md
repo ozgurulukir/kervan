@@ -17,6 +17,12 @@ calendar versioning (`YYYY.MM.DD`).
   panel in the web gateway with provenance attestation badges, correlation
   thread views, and per-peer depth/capacity health. No mutation surface
   exists by construction.
+- Lean sub-agent system prompt (issue #141): team sub-agents receive a
+  names-only skill list (`load_skills_for_prompt_lean`) plus the user
+  profile instead of the full inherited prompt (complete skills registry
+  plus the team-orchestration guidance block sub-agents cannot act on),
+  via the new `teams.lean_subagent_context` knob (default `true`);
+  `false` restores exact full inheritance.
 
 ### Security
 

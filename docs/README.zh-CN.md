@@ -517,6 +517,8 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 4. 进化引擎的 `build_prompt_fragment()` 添加待处理审查和技能候选
 5. 所有这些在启动时计算一次，跨轮次复用
 
+**团队子代理的精简提示词（#141）：** 团队子代理是叶子执行器（不能委派），默认（`teams.lean_subagent_context: true`）不再逐字继承主代理的完整追加提示词，而是改用精简变体：仅技能名列表（`load_skills_for_prompt_lean`，每技能一行 `- 名称 (来源)`，完整说明随时可用 Skill 工具加载）+ 用户画像，省去完整技能注册表与 ~6.4k 字符的团队编排指引块。设为 `false` 恢复完整继承。选择逻辑在 `executor.rs::select_subagent_append_prompt`，守护进程启动时读取，修改需重启。
+
 ---
 
 ### 5. 🔁 模型退回机制
