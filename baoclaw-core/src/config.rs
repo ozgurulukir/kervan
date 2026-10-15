@@ -394,6 +394,13 @@ pub struct TeamsConfig {
     /// [`TeamToolPermissions`]).
     #[serde(default)]
     pub tool_permissions: TeamToolPermissions,
+    /// Lean sub-agent context (default true): team sub-agents receive a
+    /// names-only skill list + user profile append prompt instead of the
+    /// main agent's full inherited prompt, which also carries the
+    /// team-orchestration guidance sub-agents can never use (they cannot
+    /// delegate). `false` restores exact full prompt inheritance.
+    #[serde(default = "default_true")]
+    pub lean_subagent_context: bool,
 }
 
 fn default_teams_max_team_duration_secs() -> Option<u64> {
@@ -416,6 +423,7 @@ impl Default for TeamsConfig {
             git_author: None,
             git_merge_strategy: GitMergeStrategy::default(),
             tool_permissions: TeamToolPermissions::ReadOnly,
+            lean_subagent_context: default_true(),
         }
     }
 }
@@ -1882,6 +1890,7 @@ mod tests {
         assert_eq!(config.teams.max_cost_per_agent, Some(1.0));
         assert_eq!(config.teams.agent_timeout_secs, 900);
         assert_eq!(config.teams.max_tokens_per_agent, None);
+        assert!(config.teams.lean_subagent_context);
         assert_eq!(config.bash_max_timeout_ms, 600_000);
         assert!(config.extra.is_empty());
     }
@@ -1903,6 +1912,17 @@ mod tests {
         assert_eq!(config.teams.max_total_budget_usd, 5.0);
         assert_eq!(config.teams.default_turn_limit, 20);
         assert!(config.teams.step_by_step_default);
+    }
+
+    #[test]
+    fn test_teams_lean_subagent_context_knob() {
+        // Missing knob = lean sub-agent context ON (the point of #141).
+        let config: BaoclawConfig = serde_json::from_str(r#"{"teams": {}}"#).unwrap();
+        assert!(config.teams.lean_subagent_context);
+        // Opt-out restores exact full prompt inheritance for sub-agents.
+        let config: BaoclawConfig =
+            serde_json::from_str(r#"{"teams": {"lean_subagent_context": false}}"#).unwrap();
+        assert!(!config.teams.lean_subagent_context);
     }
 
     #[test]
