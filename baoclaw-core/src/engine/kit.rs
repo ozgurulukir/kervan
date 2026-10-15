@@ -106,6 +106,18 @@ pub struct HeadlessEngineKit {
     /// Skills + user profile prompt fragment (memory is injected live per
     /// query via [`Self::memory_store`]).
     pub append_system_prompt: Option<String>,
+    /// Lean append prompt for team sub-agents (#141): names-only skill
+    /// list plus user profile, WITHOUT the team-orchestration guidance
+    /// block — sub-agents are leaf executors and cannot delegate.
+    /// Selected by `select_subagent_append_prompt` when
+    /// [`Self::lean_subagent_context`] is set; `None` = sub-agents fall
+    /// back to [`Self::append_system_prompt`].
+    pub append_system_prompt_subagent: Option<String>,
+    /// When true (mirrors the `teams.lean_subagent_context` config default),
+    /// team sub-agents receive [`Self::append_system_prompt_subagent`]
+    /// instead of the full inherited prompt. `false` restores exact full
+    /// inheritance.
+    pub lean_subagent_context: bool,
     /// Model fallback chain and per-model retry budget.
     pub fallback_models: Vec<String>,
     pub max_retries_per_model: u32,
@@ -177,6 +189,8 @@ impl HeadlessEngineKit {
     pub fn for_test() -> Self {
         Self {
             append_system_prompt: None,
+            append_system_prompt_subagent: None,
+            lean_subagent_context: true,
             fallback_models: vec![],
             max_retries_per_model: 2,
             context_window: 200_000,
