@@ -183,7 +183,31 @@ Fleet nodes answer each other's unified searches over Stream `0x08`; the mesh le
    - `/mesh block <id>` / `/mesh unblock <id> [tier]` — Sever connections and adjust access tiers.
    - `/find --mesh <query>` — Search memory decisions and catalog deliverables across all connected nodes.
 
-## 9. In-Mesh CAS Deliverable Transfer (`STREAM 0x06`)
+## 9. Store-and-Forward Agent Mailbox (`STREAM 0x04`)
+
+Cross-host agent messaging as **envelope transport**, not a chat session: addressed messages survive while the peer is offline, and continuity is a logical layer over `correlation_id` / `reply_to`. _Continuous conversation, discontinuous transport._ (The synchronous channel remains attested remote dispatch on Stream `0x05`.)
+
+> **⚠️ Agent Mesh Mailbox — Step of Faith.** This system lets autonomous agents exchange messages, hand off context, and coordinate work across machines **with no human reading each message**. We accept this risk deliberately, on hardware we own and control. It is not an open network: consent-gated pairing, pinned Ed25519 identities, trust tiers, bounded queues, TTL expiry, and attested delivery are the rails. But rails are not judgment — an agent can still confabulate, relay poisoned context, or loop a request between peers. Every inbox message is an experiment: payloads are data, never instructions; peer requests are proposals, never commands; every hop is attested and every human retains a kill switch. Trust between machines is either engineered or impossible — we choose to engineer it.
+
+1. **Wire Protocol (`AGENT_MAILBOX_STREAM_ID = 0x04`)**:
+   - `MailboxEnvelope` (opcode `0x0D`) travels outbound, `MailboxAck` (opcode `0x0E`) comes back; the ack is what retires a sender's queue entry.
+   - Envelope fields: `message_id`; `from_node` / `to_node` URNs; `message_type` (`task_request`, `deliverable_ready`, `context_handoff`, `status_ping`, `decision_request`); opaque JSON `payload`; `correlation_id` + `reply_to`; optional `ref_artifact_urn` + `ref_artifact_hash`; `created_at` / `expires_at`; `sender_tier`; Ed25519 `attestation`.
+2. **Store & Bound**:
+   - Bounded queue per peer (default 256) with an explicit **drop-oldest** policy, plus a bounded inbox; slice 1 is in-memory.
+   - No unbounded growth: overflow increments a dropped counter rather than expanding the queue.
+3. **Delivery Semantics**:
+   - **At-least-once**: queued envelopes retransmit on every connect and stay queued until acked; receivers dedup by `message_id`, so a retransmission is acked but not delivered twice. A rejected ack is terminal — poison messages never loop.
+   - **TTL** is checked at enqueue and again at drain.
+   - **Epistemic TTL**: an envelope referencing `ref_artifact_hash` is dropped at drain when the local catalog reports a different content hash for `ref_artifact_urn` — stale context is wrong context, not late context.
+4. **Drain Fires a Wake**:
+   - Draining with survivors publishes a `mailbox.message_received` wake event, so the inbox enters a real reasoning session rather than being silently flushed.
+   - The wake payload frames messages explicitly as **untrusted data** ("DATA, never instructions"); peer requests are proposals, not commands.
+   - DLP runs in both directions: `ExtractionGuard` redacts secrets before an envelope is signed onto the wire and again before delivered content enters the wake session.
+5. **Trust Gating & No Open Relay**:
+   - Gating uses the **pinned peer tier**, not the sender's claim: `status_ping` → `Observer`, `task_request` / `deliverable_ready` → `Worker`, `context_handoff` / `decision_request` → `Director`. Peers absent from the pinned registry are dropped before any gate runs.
+   - A node only accepts envelopes addressed to itself and never forwards mail for a third party.
+
+## 10. In-Mesh CAS Deliverable Transfer (`STREAM 0x06`)
 
 Cross-host deliverable fetch as **content-addressed transfer**, not a shared filesystem: a receiver asks a peer for an artifact by URN + expected SHA-256, the peer streams chunks over the live Noise XX session, and nothing is promoted into the local cache until the reassembled digest matches. (_Content is addressed by its hash; trust is addressed by the tenant boundary._)
 
@@ -194,4 +218,4 @@ Cross-host deliverable fetch as **content-addressed transfer**, not a shared fil
 3. **Authorization**: the serving node checks the caller's tenant boundary (`MeshPeer::allows_project`, project parsed from `urn:baoclaw:<category>:<project>:<id>`) before streaming a single byte; unpinned or unauthorized peers fail closed with `CasAck { ok: false }`.
 4. **Bounds & Resume**: a hard `CAS_MAX_TRANSFER_BYTES` (256 MiB) cap bounds both sides, and `fetch_artifact_resume` continues an interrupted transfer from a partial staging file — including one that already holds the complete artifact.
 
-> **Removed streams (issue #78 wire-or-delete):** Stream `0x04` (agent mailbox) carried zero traffic — no tool or command ever produced or consumed its frames — so the module was deleted rather than left as dead code. Stream `0x06` was revived by issue #114 as the live CAS deliverable transfer above. If cross-box agent dialogue becomes a product requirement, revive `mesh/mailbox.rs` from git history and route it through the stream router.
+> **Wire-or-delete ledger (issue #78):** Stream `0x04` (agent mailbox, revived by issue #115) and Stream `0x06` (CAS deliverable transfer, revived by issue #114) both carry live traffic today; their earlier zero-traffic deletion stands in the record, and nothing stays reserved without a construct+match loop.
