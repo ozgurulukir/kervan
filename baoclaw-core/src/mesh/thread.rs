@@ -373,7 +373,7 @@ impl ThreadStore {
                 })
             })
             .collect();
-        summaries.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+        summaries.sort_by_key(|b| std::cmp::Reverse(b.last_activity));
         summaries
     }
 
@@ -1279,7 +1279,7 @@ mod tests {
             (alice.clone(), bob.clone(), MailboxMessageType::TaskRequest, "turn 1: please migrate the router"),
             (bob.clone(), alice.clone(), MailboxMessageType::StatusPing, "turn 2: ack, starting"),
             (alice.clone(), bob.clone(), MailboxMessageType::TaskRequest, "turn 3: also update INTERNALS.md"),
-            (bob.clone(), alice.clone(), MailboxMessageType::ContextHandoff, "turn 4 payload ignored; handoff below"),
+            (bob.clone(), alice.clone(), MailboxMessageType::ContextHandoff, "turn 4: payload ignored; handoff below"),
             (bob.clone(), alice.clone(), MailboxMessageType::StatusPing, "turn 5: done, all tests green"),
         ];
         for (i, (from, to, kind, body)) in turns.iter().enumerate() {
