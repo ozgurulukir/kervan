@@ -9,7 +9,11 @@ import * as os from "os";
 import * as crypto from "crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { isOriginAllowed } from "./origin.js";
-import { isMailboxMethod, sanitizeMailboxParams } from "./mailboxApi.js";
+import {
+  isMailboxMethod,
+  normalizeMailboxResult,
+  sanitizeMailboxParams,
+} from "./mailboxApi.js";
 import {
   closeDataWatchers,
   handleDataAction,
@@ -569,11 +573,20 @@ async function main() {
             }
             // Daemon-defined read; duration unknown → no timeout.
             const mailboxData = await ipc.request(method, sanitized.params, 0);
+            // Defensive normalization: daemon responses are untrusted, and the
+            // browser renders whatever passes this boundary.
+            const warnings: string[] = [];
+            const normalized = normalizeMailboxResult(
+              method,
+              mailboxData,
+              warnings,
+            );
+            for (const warning of warnings) console.warn(warning);
             ws.send(
               JSON.stringify({
                 type: "mailboxResult",
                 method,
-                data: mailboxData,
+                data: normalized,
               }),
             );
             break;
