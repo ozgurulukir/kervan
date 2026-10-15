@@ -1064,6 +1064,14 @@ To enable multi-host distributed fleet communications across physical machines a
     - **Resumable transfers**: `fetch_artifact_resume` seeds the staging hasher from a partial file and requests `start_offset`, so an interrupted transfer continues from where it left off and still verifies against the full-artifact SHA-256.
     - **Production wiring**: daemon startup builds a `CasStore` under the mesh state dir's `cache/cas` and binds `router.set_cas_leg`, with a serve handler (`CasServeHandler::from_store`, cache reads on the blocking pool) that resolves artifacts from the local content-addressed cache. A 6-test E2E suite (`tests/mesh_cas_and_search_tests.rs`) exercises two-node hash-verified transfer, bit-flipped-chunk rejection, partial resume (including resume-at-EOF), oversize refusal, and tenant-boundary refusal over real TCP + Noise XX.
 
+### Fleet event feed (24A) (`events_feed.rs`, gateway `dataChannel.ts`)
+
+- **Path and rotation**: the live feed is `~/.baoclaw/events/live.jsonl`; at 5 MB it rotates to `live.1.jsonl` (one-deep, drop-oldest). The file is append-only JSONL — one event object per line, `ts` + `kind` first in stable field order so a `tail` consumer never needs a full parse.
+- **Scrubbing at the source**: every event field passes through the `WireScrubber` before it touches disk, so secrets never land in the feed even if a caller embeds them in a payload — the feed is safe to tail, serve, and replay.
+- **Event whitelist (kinds)**: `session.wake`, `session.end`, `mailbox.delivered` (with `mailbox.escalation` reserved for a future emit site), `fixture.run.start` / `fixture.run.end` (reserved for the 24D fixture loop), `task.completed`, and `dispatch.remote`. Anything not whitelisted is never written — the feed is a curated visibility substrate, not a debug log.
+- **Emit sites (4 live)**: wake manager (session wake/end), mailbox drain (delivery), executor task-end (`task.completed`), and remote dispatch (`dispatch.remote`). Reserved kinds have no emit site in core yet by design.
+- **Consumers**: the SmartUI activity feed (WS bridge with a rotation-aware watcher — it re-stats on rotation and re-serves from the new file — plus a `tail` param clamped 1..1000, UI default 200), telemetry aggregation (24C), and the fixture replay loop (24D).
+
 ## See also
 
 - [Mesh mailbox interim-state (PR #129 fold-in)](mesh-mailbox-interim-state.md)
