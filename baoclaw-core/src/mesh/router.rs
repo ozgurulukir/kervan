@@ -227,6 +227,9 @@ impl MeshStreamRouter {
         *self.mailbox.write().await = Some(mailbox);
     }
 
+    /// Returns the bound mailbox leg, if any.
+    pub async fn mailbox(&self) -> Option<Arc<AgentMailbox>> { self.mailbox.read().await.clone() }
+
     /// Abort handle shared with inbound executions.
     pub fn abort_handler(&self) -> &DistributedAbortHandler {
         &self.abort

@@ -1040,6 +1040,103 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+
+/// Reconstructs the logical thread around `correlation_id`.
+///
+/// Seeds are the envelopes carrying the correlation id; the closure then
+/// expands over `reply_to` -> `message_id` chains in both directions, so a
+/// mid-thread reply pulled out of the journal still drags in its ancestors
+/// and descendants. Results are deduped by `message_id` and ordered by
+/// `(created_at, message_id)` for stable rendering.
+pub fn mailbox_thread(
+    envelopes: Vec<MailboxEnvelope>,
+    correlation_id: &str,
+) -> Vec<MailboxEnvelope> {
+    let mut selected: std::collections::HashMap<String, MailboxEnvelope> =
+        std::collections::HashMap::new();
+    let mut frontier: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    for envelope in envelopes.iter() {
+        if envelope.correlation_id != correlation_id {
+            continue;
+        }
+        if selected
+            .insert(envelope.message_id.clone(), envelope.clone())
+            .is_none()
+        {
+            frontier.push_back(envelope.message_id.clone());
+        }
+    }
+    while let Some(anchor) = frontier.pop_front() {
+        let anchor_reply_to = selected
+            .get(&anchor)
+            .and_then(|envelope| envelope.reply_to.clone());
+        for envelope in envelopes.iter() {
+            if selected.contains_key(&envelope.message_id) {
+                continue;
+            }
+            let links_to_anchor = envelope.reply_to.as_deref() == Some(anchor.as_str())
+                || anchor_reply_to.as_deref() == Some(envelope.message_id.as_str());
+            if links_to_anchor {
+                selected.insert(envelope.message_id.clone(), envelope.clone());
+                frontier.push_back(envelope.message_id.clone());
+            }
+        }
+    }
+    let mut thread: Vec<MailboxEnvelope> = selected.into_values().collect();
+    thread.sort_by(|a, b| (&a.created_at, &a.message_id).cmp(&(&b.created_at, &b.message_id)));
+    thread
+}
+
+#[cfg(test)]
+mod mailbox_thread_tests {
+    use super::{MailboxEnvelope, MailboxMessageType, mailbox_thread};
+    use serde_json::json;
+
+    fn env(
+        id: &str,
+        correlation_id: &str,
+        reply_to: Option<&str>,
+        created_at: u64,
+    ) -> MailboxEnvelope {
+        let mut envelope = MailboxEnvelope::new(
+            "node-a",
+            "node-b",
+            MailboxMessageType::StatusPing,
+            json!({ "n": 1 }),
+        );
+        envelope.message_id = id.to_string();
+        envelope.correlation_id = correlation_id.to_string();
+        envelope.reply_to = reply_to.map(|s| s.to_string());
+        envelope.created_at = created_at;
+        envelope
+    }
+
+    #[test]
+    fn thread_closes_reply_chain_in_both_directions() {
+        let root = env("m1", "t1", None, 10);
+        let branched = env("m2", "other", Some("m1"), 20);
+        let grandchild = env("m3", "t1", Some("m2"), 30);
+        let unrelated = env("m4", "t2", None, 40);
+        let thread = mailbox_thread(vec![grandchild, unrelated, branched, root], "t1");
+        let ids: Vec<&str> = thread.iter().map(|e| e.message_id.as_str()).collect();
+        assert_eq!(ids, vec!["m1", "m2", "m3"]);
+    }
+
+    #[test]
+    fn thread_ties_break_by_message_id() {
+        let later = env("mb", "t1", None, 10);
+        let earlier = env("ma", "t1", None, 10);
+        let thread = mailbox_thread(vec![later, earlier], "t1");
+        let ids: Vec<&str> = thread.iter().map(|e| e.message_id.as_str()).collect();
+        assert_eq!(ids, vec!["ma", "mb"]);
+    }
+
+    #[test]
+    fn thread_empty_input_yields_empty_thread() {
+        assert!(mailbox_thread(Vec::new(), "t1").is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

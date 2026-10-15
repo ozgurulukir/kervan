@@ -627,3 +627,248 @@ pub(super) async fn scm_mesh_set_tier(
         }
     }
 }
+
+// ---- Mailbox oversight RPC (issue #136): read-only views over the local ----
+// ---- store-and-forward mailbox. Every leg degrades to an empty shape. ----
+
+fn scm_mailbox_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+async fn scm_mailbox_resolve(
+    shared: &SharedState,
+) -> Option<Arc<baoclaw_core::mesh::mailbox::AgentMailbox>> {
+    let srv = shared.mesh_server.as_ref()?;
+    let router = srv.state.stream_router.read().await.clone()?;
+    router.mailbox().await
+}
+
+async fn scm_mailbox_peers(shared: &SharedState) -> Vec<MeshPeer> {
+    if let Some(ref srv) = shared.mesh_server {
+        refresh_registry(&srv.state.registry).await;
+        return srv.state.registry.read().await.list_peers();
+    }
+    Vec::new()
+}
+
+fn scm_mailbox_message_json(
+    envelope: &baoclaw_core::mesh::mailbox::MailboxEnvelope,
+    peers: &[MeshPeer],
+) -> serde_json::Value {
+    let matched = peers.iter().find(|peer| peer.node_id == envelope.from_node);
+    let attestation_status = match envelope.attestation {
+        None => "missing",
+        Some(_) => match matched {
+            Some(peer) if envelope.verify_attestation(&peer.public_key_base64) => "verified",
+            _ => "invalid",
+        },
+    };
+    json!({
+        "message_id": envelope.message_id,
+        "from": envelope.from_node,
+        "to": envelope.to_node,
+        "type": envelope.message_type.as_str(),
+        "payload": envelope.payload,
+        "correlation_id": envelope.correlation_id,
+        "reply_to": envelope.reply_to,
+        "created_at": envelope.created_at,
+        "expires_at": envelope.expires_at,
+        "sender_tier": envelope.sender_tier,
+        "provenance": {
+            "peer": matched
+                .map(|peer| peer.node_id.clone())
+                .unwrap_or_else(|| "unknown_peer".to_string()),
+            "alias": matched.map(|peer| peer.alias.clone()),
+            "tier": matched.map(|peer| peer.trust_tier.clone()),
+            "attestation": attestation_status,
+        },
+    })
+}
+
+pub(super) async fn scm_mailbox_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+    let peers = scm_mailbox_peers(shared).await;
+    let mut inbox: Vec<serde_json::Value> = Vec::new();
+    let mut outbox: Vec<serde_json::Value> = Vec::new();
+    let mut queued: Vec<serde_json::Value> = Vec::new();
+    let mut expired: Vec<serde_json::Value> = Vec::new();
+
+    if let Some(mb) = scm_mailbox_resolve(shared).await {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for envelope in mb.inbox_snapshot().await {
+            seen.insert(envelope.message_id.clone());
+            inbox.push(scm_mailbox_message_json(&envelope, &peers));
+        }
+        for entry in mb.journal().await {
+            let message = scm_mailbox_message_json(&entry.envelope, &peers);
+            match entry.event {
+                baoclaw_core::mesh::mailbox::MailboxJournalEvent::Delivered => {
+                    if seen.insert(entry.envelope.message_id.clone()) {
+                        inbox.push(message);
+                    }
+                }
+                baoclaw_core::mesh::mailbox::MailboxJournalEvent::Queued
+                | baoclaw_core::mesh::mailbox::MailboxJournalEvent::Acked => {
+                    outbox.push(message);
+                }
+                baoclaw_core::mesh::mailbox::MailboxJournalEvent::Expired
+                | baoclaw_core::mesh::mailbox::MailboxJournalEvent::Stale => {
+                    expired.push(message);
+                }
+                _ => {}
+            }
+        }
+        for (target_node_id, envelopes) in mb.outbound_snapshot().await {
+            for envelope in envelopes {
+                let mut message = scm_mailbox_message_json(&envelope, &peers);
+                message["queued_peer"] = json!(target_node_id);
+                queued.push(message);
+            }
+        }
+    }
+
+    let mut guard = writer.lock().await;
+    let _ = guard
+        .send_response(
+            id,
+            json!({
+                "folders": {
+                    "inbox": inbox,
+                    "outbox": outbox,
+                    "queued": queued,
+                    "expired": expired,
+                },
+                "generated_at": scm_mailbox_now_secs(),
+            }),
+        )
+        .await;
+}
+
+pub(super) async fn scm_mailbox_detail(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    message_id: String,
+) {
+    let peers = scm_mailbox_peers(shared).await;
+    let mut message: Option<serde_json::Value> = None;
+    if let Some(mb) = scm_mailbox_resolve(shared).await {
+        message = mb
+            .journal()
+            .await
+            .iter()
+            .find(|entry| entry.envelope.message_id == message_id)
+            .map(|entry| scm_mailbox_message_json(&entry.envelope, &peers));
+        if message.is_none() {
+            message = mb
+                .inbox_snapshot()
+                .await
+                .iter()
+                .find(|envelope| envelope.message_id == message_id)
+                .map(|envelope| scm_mailbox_message_json(envelope, &peers));
+        }
+        if message.is_none() {
+            message = mb
+                .outbound_snapshot()
+                .await
+                .iter()
+                .flat_map(|(_, envelopes)| envelopes.iter())
+                .find(|envelope| envelope.message_id == message_id)
+                .map(|envelope| scm_mailbox_message_json(envelope, &peers));
+        }
+    }
+
+    let mut guard = writer.lock().await;
+    let _ = guard.send_response(id, json!({ "message": message })).await;
+}
+
+pub(super) async fn scm_mailbox_thread(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    correlation_id: String,
+) {
+    let peers = scm_mailbox_peers(shared).await;
+    let mut envelopes: Vec<baoclaw_core::mesh::mailbox::MailboxEnvelope> = Vec::new();
+    if let Some(mb) = scm_mailbox_resolve(shared).await {
+        envelopes.extend(mb.inbox_snapshot().await);
+        for (_, outbound) in mb.outbound_snapshot().await {
+            envelopes.extend(outbound);
+        }
+    }
+    let thread = baoclaw_core::mesh::mailbox::mailbox_thread(envelopes, &correlation_id);
+    let messages: Vec<serde_json::Value> = thread
+        .iter()
+        .map(|envelope| scm_mailbox_message_json(envelope, &peers))
+        .collect();
+
+    let mut guard = writer.lock().await;
+    let _ = guard
+        .send_response(
+            id,
+            json!({ "correlation_id": correlation_id, "messages": messages }),
+        )
+        .await;
+}
+
+pub(super) async fn scm_mailbox_health(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+    let peers = scm_mailbox_peers(shared).await;
+    let mut peer_rows: Vec<serde_json::Value> = Vec::new();
+    let mut journal_stats = serde_json::Value::Null;
+    if let Some(mb) = scm_mailbox_resolve(shared).await {
+        let inbox = mb.inbox_snapshot().await;
+        let journal = mb.journal().await;
+        let stats = mb.stats().await;
+        journal_stats = json!({
+            "outbound_pending": stats.outbound_pending,
+            "peers_with_pending": stats.peers_with_pending,
+            "inbox_depth": stats.inbox_depth,
+            "outbound_dropped": stats.outbound_dropped,
+            "inbox_dropped": stats.inbox_dropped,
+            "delivered_total": stats.delivered_total,
+            "duplicates_suppressed": stats.duplicates_suppressed,
+            "expired_dropped": stats.expired_dropped,
+            "stale_dropped": stats.stale_dropped,
+            "rejected_total": stats.rejected_total,
+            "acked_total": stats.acked_total,
+            "wakes_fired": stats.wakes_fired,
+        });
+        for peer in &peers {
+            let inbox_depth = inbox
+                .iter()
+                .filter(|envelope| envelope.from_node == peer.node_id)
+                .count();
+            let outbound_depth = mb.pending_outbound(&peer.node_id).await;
+            let drops = journal
+                .iter()
+                .filter(|entry| {
+                    entry.peer_node_id.as_deref() == Some(peer.node_id.as_str())
+                        && matches!(
+                            entry.event,
+                            baoclaw_core::mesh::mailbox::MailboxJournalEvent::OutboundDropped
+                                | baoclaw_core::mesh::mailbox::MailboxJournalEvent::InboxDropped
+                        )
+                })
+                .count();
+            peer_rows.push(json!({
+                "peer": peer.node_id,
+                "alias": peer.alias,
+                "tier": peer.trust_tier,
+                "inbox_depth": inbox_depth,
+                "inbox_capacity": mb.capacity(),
+                "outbound_depth": outbound_depth,
+                "drops": drops,
+            }));
+        }
+    }
+
+    let mut guard = writer.lock().await;
+    let _ = guard
+        .send_response(
+            id,
+            json!({ "peers": peer_rows, "journal_stats": journal_stats }),
+        )
+        .await;
+}
