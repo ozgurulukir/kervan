@@ -207,4 +207,15 @@ Cross-host agent messaging as **envelope transport**, not a chat session: addres
    - Gating uses the **pinned peer tier**, not the sender's claim: `status_ping` → `Observer`, `task_request` / `deliverable_ready` → `Worker`, `context_handoff` / `decision_request` → `Director`. Peers absent from the pinned registry are dropped before any gate runs.
    - A node only accepts envelopes addressed to itself and never forwards mail for a third party.
 
-> **Removed streams (issue #78 wire-or-delete):** Stream `0x06` (CAS chunk streaming) carried zero traffic — no tool or command ever produced or consumed its frames — so the module was deleted rather than left as dead code. Stream `0x04` was revived by issue #115 as the live agent mailbox above. If remote deliverable fetch becomes a product requirement, revive `mesh/cas.rs` from git history and route it through the stream router.
+## 10. In-Mesh CAS Deliverable Transfer (`STREAM 0x06`)
+
+Cross-host deliverable fetch as **content-addressed transfer**, not a shared filesystem: a receiver asks a peer for an artifact by URN + expected SHA-256, the peer streams chunks over the live Noise XX session, and nothing is promoted into the local cache until the reassembled digest matches. (_Content is addressed by its hash; trust is addressed by the tenant boundary._)
+
+1. **Wire Protocol (`CAS_STREAM_ID = 0x06`)**:
+   - `FetchArtifactRequest` (opcode `0x12`) requests an artifact by URN + expected SHA-256; `ArtifactChunkFrame` (opcode `0x13`) streams 44 KiB base64 chunks; `CasAck` (opcode `0x14`) is the final hash acknowledgment.
+   - Chunk size is 44 KiB, not the plan's 256 KB: Noise XX transport messages must stay under `MAXMSGLEN − TAGLEN` (~64 KiB) even after base64 + JSON envelope expansion.
+2. **Integrity**: chunks land contiguously (a gap or overlap is rejected before any byte is written); on the final chunk the rolling SHA-256 must match the expected digest or the staging file is purged and the transfer rejected. Verified artifacts are atomically promoted to `~/.baoclaw/cache/cas/<sha256>`.
+3. **Authorization**: the serving node checks the caller's tenant boundary (`MeshPeer::allows_project`, project parsed from `urn:baoclaw:<category>:<project>:<id>`) before streaming a single byte; unpinned or unauthorized peers fail closed with `CasAck { ok: false }`.
+4. **Bounds & Resume**: a hard `CAS_MAX_TRANSFER_BYTES` (256 MiB) cap bounds both sides, and `fetch_artifact_resume` continues an interrupted transfer from a partial staging file — including one that already holds the complete artifact.
+
+> **Wire-or-delete ledger (issue #78):** Stream `0x04` (agent mailbox, revived by issue #115) and Stream `0x06` (CAS deliverable transfer, revived by issue #114) both carry live traffic today; their earlier zero-traffic deletion stands in the record, and nothing stays reserved without a construct+match loop.
