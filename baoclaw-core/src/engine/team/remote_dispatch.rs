@@ -20,6 +20,7 @@ use super::policy::{AgentPolicy, AgentResult, AgentUsage};
 use super::remote::RemoteNodeCapability;
 use super::types::SubAgent;
 use crate::mesh::attestation::DEFAULT_MAX_CLOCK_SKEW_SECS;
+use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
 use crate::mesh::extraction::ExtractionGuard;
 use crate::mesh::peers::PeerRegistry;
 use crate::tools::builtins::remote_proxy::{MetaToolRpcRequest, RemoteToolDispatcher};
@@ -294,6 +295,14 @@ pub async fn execute_remote_subagent(
     });
     agent_res.cost_usd = cost_usd;
     agent_res.duration_ms = duration_ms;
+    emit_global(
+        FeedEvent::new(EventKind::DispatchRemote)
+            .node(peer.node_urn.as_str())
+            .agent(peer.alias.clone())
+            .extra("ok", serde_json::json!(!is_error))
+            .extra("cost_usd", serde_json::json!(cost_usd))
+            .extra("duration_ms", serde_json::json!(duration_ms)),
+    ); // fleet event feed (24A)
 
     Ok(agent_res)
 }
