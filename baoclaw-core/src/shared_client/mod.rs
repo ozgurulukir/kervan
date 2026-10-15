@@ -840,6 +840,18 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::MeshStatus => {
                             mesh::scm_mesh_status(&shared, &writer, id).await;
                         }
+                        ClientMethod::MailboxList => {
+                            mesh::scm_mailbox_list(&shared, &writer, id).await;
+                        }
+                        ClientMethod::MailboxDetail { message_id } => {
+                            mesh::scm_mailbox_detail(&shared, &writer, id, message_id).await;
+                        }
+                        ClientMethod::MailboxThread { correlation_id } => {
+                            mesh::scm_mailbox_thread(&shared, &writer, id, correlation_id).await;
+                        }
+                        ClientMethod::MailboxHealth => {
+                            mesh::scm_mailbox_health(&shared, &writer, id).await;
+                        }
                         ClientMethod::MeshPeers { filter, tier } => {
                             mesh::scm_mesh_peers(&shared, &writer, id, filter, tier).await;
                         }
