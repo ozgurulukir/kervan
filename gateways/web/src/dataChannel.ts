@@ -2,7 +2,10 @@
  * SmartUI live data channel — read/watch whitelisted local files so bound
  * panels can re-render on change. Pure gateway feature: the daemon is not
  * involved. Spec-declared paths must resolve inside the BAOCLAW_HOME root,
- * both lexically and (once the file exists) physically.
+ * both lexically and (once the file exists) physically. The whitelist is
+ * root-scoped, so the fleet event feed (events/live.jsonl and its rotated
+ * sibling events/live.1.jsonl) is already in scope; the optional tail
+ * param serves the last N JSONL rows without shipping the whole file.
  */
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
@@ -15,7 +18,16 @@ export const MAX_DATA_FILE_BYTES = 2 * 1024 * 1024;
 /** Coalesce the event burst a single rewrite produces into one re-read. */
 export const DATA_UPDATE_DEBOUNCE_MS = 150;
 
-export type DataMsg = { id?: unknown; op?: unknown; path?: unknown };
+/** One-shot compensating re-read after a rotation rename gap (ENOENT). */
+export const ROTATION_RETRY_MS = DATA_UPDATE_DEBOUNCE_MS * 2;
+
+export type DataMsg = {
+  id?: unknown;
+  op?: unknown;
+  path?: unknown;
+  /** Optional tail: return only the last N JSONL rows (clamped 1..1000). */
+  tail?: unknown;
+};
 
 /** Just the send surface the channel needs — a WebSocket satisfies it. */
 export interface DataSocket {
@@ -25,6 +37,10 @@ export interface DataSocket {
 interface WatchEntry {
   watcher: fs.FSWatcher;
   timer: NodeJS.Timeout | null;
+  /** One-shot compensating re-read after a rotation rename gap. */
+  retry: NodeJS.Timeout | null;
+  /** Tail clamp to re-apply on every debounced update for this bind. */
+  tail: number | null;
 }
 
 const watchers = new WeakMap<object, Map<string, WatchEntry>>();
@@ -57,15 +73,24 @@ export function safeDataPath(root: string, p: unknown): string | null {
   return real === base || real.startsWith(base + path.sep) ? resolved : null;
 }
 
+/** Clamp the optional tail param to a sane N (1..1000); null when absent. */
+export function parseTail(v: unknown): number | null {
+  if (typeof v !== "number" || !Number.isFinite(v)) return null;
+  return Math.max(1, Math.min(1000, Math.floor(v)));
+}
+
 /** Parse a whitelisted file into the JSON/JSONL/raw value pushed to clients. */
-export async function parseDataFile(p: string): Promise<unknown> {
+export async function parseDataFile(
+  p: string,
+  tail?: number | null,
+): Promise<unknown> {
   const stat = await fsp.stat(p);
   if (stat.size > MAX_DATA_FILE_BYTES) {
     throw new Error(`file larger than the ${MAX_DATA_FILE_BYTES} byte cap`);
   }
   const raw = await fsp.readFile(p, "utf8");
   if (p.endsWith(".jsonl")) {
-    return raw
+    const rows = raw
       .split("\n")
       .filter((l) => l.trim().length > 0)
       .map((l) => {
@@ -75,6 +100,7 @@ export async function parseDataFile(p: string): Promise<unknown> {
           return { line: l };
         }
       });
+    return tail ? rows.slice(-tail) : rows;
   }
   if (p.endsWith(".json")) return JSON.parse(raw);
   return raw;
@@ -104,9 +130,10 @@ export async function handleDataAction(
     watchers.get(ws)?.delete(resolved);
     return;
   }
+  const tail = parseTail(msg.tail);
   let body: unknown;
   try {
-    body = await parseDataFile(resolved);
+    body = await parseDataFile(resolved, tail);
   } catch (err) {
     reply({
       op: "error",
@@ -121,7 +148,7 @@ export async function handleDataAction(
     watchers.set(ws, map);
   }
   if (map.has(resolved)) return; // already watched
-  watchDataFile(map, ws, resolved, id);
+  watchDataFile(map, ws, resolved, id, tail);
 }
 
 /** Drop every watcher for a socket — called when the WebSocket closes. */
@@ -135,6 +162,7 @@ export function closeDataWatchers(ws: DataSocket): void {
 function closeWatcher(entry: WatchEntry | undefined): void {
   if (!entry) return;
   if (entry.timer) clearTimeout(entry.timer);
+  if (entry.retry) clearTimeout(entry.retry);
   try {
     entry.watcher.close();
   } catch {
@@ -147,12 +175,19 @@ function closeWatcher(entry: WatchEntry | undefined): void {
  * replaces state files via write-temp + rename, which swaps the inode, so a
  * file watch would go silently dead on the first rewrite. Directory events
  * name the changed entry — filter to the bound basename, then re-read.
+ * This also makes rotation-aware watching fall out for free: a rotating
+ * feed (events/live.jsonl -> live.1.jsonl + recreate) fires a dir event for
+ * the recreated basename, so no re-pointing is needed. Some platforms
+ * coalesce rename+create into one event while the file is briefly absent;
+ * a one-shot ENOENT retry (below) covers that gap. One bind per path —
+ * the first requested tail wins.
  */
 function watchDataFile(
   map: Map<string, WatchEntry>,
   ws: DataSocket,
   resolved: string,
   id: string,
+  tail: number | null,
 ): void {
   let watcher: fs.FSWatcher;
   try {
@@ -161,31 +196,46 @@ function watchDataFile(
       if (entry.timer) clearTimeout(entry.timer);
       entry.timer = setTimeout(() => {
         entry.timer = null;
-        parseDataFile(resolved)
-          .then((body) => {
-            try {
-              ws.send(
-                JSON.stringify({
-                  type: "data",
-                  id,
-                  op: "update",
-                  path: resolved,
-                  body,
-                }),
-              );
-            } catch {
-              /* socket closed */
-            }
-          })
-          .catch(() => {
-            /* mid-write or removed — the next event compensates */
-          });
+        void pushUpdate();
       }, DATA_UPDATE_DEBOUNCE_MS);
     });
   } catch {
     return; // watch unsupported — snapshot-only mode
   }
-  const entry: WatchEntry = { watcher, timer: null };
+  const entry: WatchEntry = { watcher, timer: null, retry: null, tail };
+  const pushUpdate = (): void => {
+    parseDataFile(resolved, entry.tail)
+      .then((body) => {
+        try {
+          ws.send(
+            JSON.stringify({
+              type: "data",
+              id,
+              op: "update",
+              path: resolved,
+              body,
+            }),
+          );
+        } catch {
+          /* socket closed */
+        }
+      })
+      .catch((err: unknown) => {
+        /* mid-write or removed — the next dir event compensates. During
+           rotation the bound file can be gone between rename and recreate
+           and platforms may coalesce the events: schedule exactly one
+           compensating re-read when we saw ENOENT. */
+        if (
+          (err as NodeJS.ErrnoException | null)?.code === "ENOENT" &&
+          !entry.retry
+        ) {
+          entry.retry = setTimeout(() => {
+            entry.retry = null;
+            void pushUpdate();
+          }, ROTATION_RETRY_MS);
+        }
+      });
+  };
   watcher.on("error", () => {
     // e.g. inotify limits or the directory vanished: drop the watch; the
     // client's next data request re-registers it.
