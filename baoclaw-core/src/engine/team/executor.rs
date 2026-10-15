@@ -38,6 +38,7 @@ use crate::engine::team::remote_dispatch::{
 use crate::engine::team::types::{
     AgentTeam, SubAgent, SubAgentStatus, TeamBudget, TeamMode, TeamStatus,
 };
+use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
 use crate::tools::trait_def::Tool;
 use serde::{Deserialize, Serialize};
 
@@ -3186,6 +3187,15 @@ impl TeamExecutor {
         // Build result
         let usage = AgentUsage::new(total_input_tokens, total_output_tokens);
         let duration_ms = start_time.elapsed().as_millis() as u64;
+        emit_global(
+            FeedEvent::new(EventKind::TaskCompleted)
+                .agent(agent_id.clone())
+                .extra("tokens_in", serde_json::json!(total_input_tokens))
+                .extra("tokens_out", serde_json::json!(total_output_tokens))
+                .extra("cost_usd", serde_json::json!(total_cost))
+                .extra("duration_ms", serde_json::json!(duration_ms))
+                .extra("turns", serde_json::json!(turn_count)),
+        ); // fleet event feed (24A)
 
         let mut result = AgentResult::success(agent_id.clone(), final_text)
             .with_usage(usage)
