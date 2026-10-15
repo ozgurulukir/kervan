@@ -9,6 +9,7 @@ import * as os from "os";
 import * as crypto from "crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { isOriginAllowed } from "./origin.js";
+import { isMailboxMethod, sanitizeMailboxParams } from "./mailboxApi.js";
 import {
   closeDataWatchers,
   handleDataAction,
@@ -537,6 +538,42 @@ async function main() {
                 type: "rpcResult",
                 method: msg.method,
                 data: result,
+              }),
+            );
+            break;
+          }
+          case "mailbox": {
+            // Read-only mailbox oversight: { action: 'mailbox', method: 'mailbox.*', params?: {...} }
+            // Strictly whitelisted — never a mutation pass-through.
+            if (!isMailboxMethod(msg.method)) {
+              ws.send(
+                JSON.stringify({
+                  type: "mailboxResult",
+                  method: msg.method,
+                  error: "Unsupported mailbox method",
+                }),
+              );
+              break;
+            }
+            const method = msg.method;
+            const sanitized = sanitizeMailboxParams(method, msg.params);
+            if (!sanitized.ok) {
+              ws.send(
+                JSON.stringify({
+                  type: "mailboxResult",
+                  method,
+                  error: sanitized.error,
+                }),
+              );
+              break;
+            }
+            // Daemon-defined read; duration unknown → no timeout.
+            const mailboxData = await ipc.request(method, sanitized.params, 0);
+            ws.send(
+              JSON.stringify({
+                type: "mailboxResult",
+                method,
+                data: mailboxData,
               }),
             );
             break;

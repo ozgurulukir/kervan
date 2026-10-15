@@ -303,7 +303,7 @@ export function normalizeMailboxThread(
   };
 }
 
-const JOURNAL_STATS_KEYS: readonly (keyof MailboxJournalStats)[] = [
+const JOURNAL_STATS_KEYS = [
   "outbound_dropped",
   "inbox_dropped",
   "delivered_total",
@@ -316,7 +316,8 @@ const JOURNAL_STATS_KEYS: readonly (keyof MailboxJournalStats)[] = [
   "outbound_pending",
   "peers_with_pending",
   "inbox_depth",
-];
+] as const;
+type DaemonJournalStatKey = (typeof JOURNAL_STATS_KEYS)[number];
 
 export function normalizeMailboxHealth(
   raw: unknown,
