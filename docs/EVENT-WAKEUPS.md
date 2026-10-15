@@ -25,14 +25,15 @@ restarts.
 
 ## Event kinds
 
-| Kind                | Fired when                                                                                      |
-| ------------------- | ----------------------------------------------------------------------------------------------- |
-| `team.completed`    | a team dispatch (parallel / sequence / DAG) reaches its terminal state, including budget deaths |
-| `task.completed`    | a `TaskTool` background task finishes (success or failure; aborted tasks stay silent)           |
-| `artifact.created`  | the catalog registers a new artifact deliverable                                                |
-| `artifact.updated`  | a cataloged artifact is refreshed                                                               |
-| `cron.job_finished` | a cron job run ends (text included in the payload)                                              |
-| `webhook`           | an authenticated `POST /wake/<name>` hits the webhook listener                                  |
+| Kind                       | Fired when                                                                                      |
+| -------------------------- | ----------------------------------------------------------------------------------------------- |
+| `team.completed`           | a team dispatch (parallel / sequence / DAG) reaches its terminal state, including budget deaths |
+| `task.completed`           | a `TaskTool` background task finishes (success or failure; aborted tasks stay silent)           |
+| `artifact.created`         | the catalog registers a new artifact deliverable                                                |
+| `artifact.updated`         | a cataloged artifact is refreshed                                                               |
+| `cron.job_finished`        | a cron job run ends (text included in the payload)                                              |
+| `webhook`                  | an authenticated `POST /wake/<name>` hits the webhook listener                                  |
+| `mailbox.message_received` | the mesh agent mailbox drains one or more inbox envelopes (payload is framed as untrusted data) |
 
 ## Event patterns
 
