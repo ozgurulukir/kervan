@@ -14,6 +14,7 @@ pub mod extraction;
 pub mod framing;
 pub mod identity;
 pub mod legacy_state;
+pub mod mailbox;
 pub mod noise;
 pub mod pairing;
 pub mod peers;
@@ -38,13 +39,19 @@ pub use dedup::DedupRingBuffer;
 pub use discovery::{MeshDiscoveryManager, MESH_SERVICE_TYPE};
 pub use extraction::{ExtractionError, ExtractionGuard};
 pub use framing::{
-    MeshFrame, MeshFrameCodec, MeshFrameType, ABORT_SIGNAL_STREAM_ID, CAS_STREAM_ID,
-    EVENT_BUS_STREAM_ID, FEDERATED_SEARCH_STREAM_ID, MAX_HOPS, META_TOOL_STREAM_ID,
+    MeshFrame, MeshFrameCodec, MeshFrameType, ABORT_SIGNAL_STREAM_ID, AGENT_MAILBOX_STREAM_ID,
+    CAS_STREAM_ID, EVENT_BUS_STREAM_ID, FEDERATED_SEARCH_STREAM_ID, MAX_HOPS, META_TOOL_STREAM_ID,
 };
 pub use identity::NodeIdentity;
 pub use legacy_state::{
     migrate_legacy_mesh_state, migrate_legacy_mesh_state_with_candidates,
     warn_unimported_cwd_identity,
+};
+pub use mailbox::{
+    node_id_from_urn, AgentMailbox, ArtifactVersionResolver, CatalogArtifactResolver, MailboxAck,
+    MailboxDrainOutcome, MailboxEnvelope, MailboxError, MailboxMessageType, MailboxStats,
+    MailboxWireDispatcher, DEFAULT_MAILBOX_CAPACITY, DEFAULT_MAILBOX_TTL_SECS, MAILBOX_WAKE_KIND,
+    MAX_MAILBOX_PAYLOAD_BYTES,
 };
 pub use noise::{
     compute_sas_code, establish_in_memory_session_pair, HandshakeHello, HandshakeOutcome,

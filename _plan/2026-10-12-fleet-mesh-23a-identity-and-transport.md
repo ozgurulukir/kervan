@@ -225,10 +225,14 @@ Frame Types:
 - `0x01 Handshake`: Noise XX handshake messages.
 - `0x02 Ping / Pong`: Heartbeat and latency telemetry.
 - `0x03 EventBroadcast`: Serialized `CatalogEventEnvelope` for event bus bridging.
-- `0x04 AgentMessage`: Inter-agent peer-to-peer message (Plan 23D).
+- `0x04 AgentMessage`: Inter-agent peer-to-peer message (Plan 23D) — **implemented as Stream `0x04` with opcodes `0x0D` `MailboxEnvelope` / `0x0E` `MailboxAck`** (store-and-forward envelope transport, revived by issue #115).
 - `0x05 MetaToolRpc`: Remote tool execution request and attested result streaming.
 - `0x06 ChunkStream`: Binary content-addressed deliverable chunk transfer (Plan 23E).
 - `0x07 ConsentSignal`: Distributed Consent Gate approvals/denials and abort signals.
+
+> The authoritative framing lives in `baoclaw-core/src/mesh/framing.rs`; stream IDs and frame
+> opcodes are separate namespaces (e.g. Stream `0x04` carries `MailboxEnvelope`/`MailboxAck`
+> opcodes, while opcode `0x04` is `EventBroadcast`).
 
 ### E. Wire-Level Extraction Defense (`src/mesh/wire_scrubber.rs`)
 
