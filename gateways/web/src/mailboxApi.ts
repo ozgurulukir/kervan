@@ -371,20 +371,3 @@ export function normalizeMailboxHealth(
   return { peers, journalStats };
 }
 
-/** Dispatches normalization by RPC method. Unknown methods return null. */
-export function normalizeMailboxResult(
-  method: MailboxRpcMethod,
-  raw: unknown,
-  warnings: string[],
-): MailboxListResult | MailboxDetailResult | MailboxThreadResult | MailboxHealthResult | null {
-  switch (method) {
-    case "mailbox.list":
-      return normalizeMailboxList(raw, warnings);
-    case "mailbox.detail":
-      return normalizeMailboxDetail(raw, warnings);
-    case "mailbox.thread":
-      return normalizeMailboxThread(raw, warnings);
-    case "mailbox.health":
-      return normalizeMailboxHealth(raw, warnings);
-  }
-}
