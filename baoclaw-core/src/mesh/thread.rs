@@ -904,6 +904,7 @@ impl LogicalSessionManager {
 mod tests {
     use super::*;
     use crate::mesh::identity::NodeIdentity;
+    use sha2::Digest;
 
     fn identity(alias: &str) -> NodeIdentity {
         NodeIdentity::generate(Some(alias.to_string()))
@@ -1136,7 +1137,7 @@ mod tests {
         let urn = "urn:baoclaw:artifact:proj:doc";
         let mut versions = HashMap::new();
         versions.insert(urn.to_string(), digest.clone());
-        let materializer = FreshnessMaterializer::new(Arc::new(StaticVersions(versions)), Some(cas));
+        let materializer = FreshnessMaterializer::new(Arc::new(StaticVersions(versions.clone())), Some(cas));
 
         // Fresh + cached → full materialization with content.
         match materializer.materialize(urn, &digest).await {
