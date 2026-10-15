@@ -54,6 +54,63 @@ pub const MAILBOX_DEDUP_CAPACITY: usize = 4096;
 /// Wake event kind published when the inbox drains into a reasoning session.
 pub const MAILBOX_WAKE_KIND: &str = "mailbox.message_received";
 
+/// Bounded capacity of the lifecycle journal backing the mailbox UI (issue
+/// #136). Observability only: the journal never gates delivery.
+pub const MAILBOX_JOURNAL_CAPACITY: usize = 1024;
+
+/// Lifecycle events recorded for the human oversight surface. Every entry
+/// snapshots the full envelope so the operator can inspect delivered and
+/// expired mail after the live queues have retired it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailboxJournalEvent {
+    /// Envelope queued for an offline peer (store-and-forward).
+    Queued,
+    /// Envelope evicted from a peer queue by the drop-oldest bound.
+    OutboundDropped,
+    /// Inbound envelope evicted from the inbox by the bound.
+    InboxDropped,
+    /// Envelope drained into a reasoning session on this node.
+    Delivered,
+    /// Envelope expired (TTL) and was never delivered.
+    Expired,
+    /// Envelope dropped by the epistemic TTL (referenced artifact changed).
+    Stale,
+    /// Sender-side queue entry retired by an ack (accepted or rejected).
+    Acked,
+    /// Inbound gate rejected the envelope (tier, attestation, TTL, size, relay).
+    Rejected,
+}
+
+impl MailboxJournalEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::OutboundDropped => "outbound_dropped",
+            Self::InboxDropped => "inbox_dropped",
+            Self::Delivered => "delivered",
+            Self::Expired => "expired",
+            Self::Stale => "stale",
+            Self::Acked => "acked",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+/// One journal record: the event, the full envelope snapshot, and context.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MailboxJournalEntry {
+    pub seq: u64,
+    pub recorded_at: u64,
+    pub event: MailboxJournalEvent,
+    pub envelope: MailboxEnvelope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Peer node id the envelope was queued for / received from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_node_id: Option<String>,
+}
+
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum MailboxError {
     #[error("mailbox requires the local node's own identity as sender (got '{0}')")]
@@ -389,6 +446,9 @@ struct MailboxState {
     delivered_ids: BoundedIdSet,
     acked_ids: BoundedIdSet,
     stats: MailboxStats,
+    /// Bounded lifecycle journal for the read-only oversight UI (issue #136).
+    journal: VecDeque<MailboxJournalEntry>,
+    journal_next_seq: u64,
 }
 
 /// Store-and-forward agent mailbox for one node.
@@ -420,6 +480,8 @@ impl AgentMailbox {
                 delivered_ids: BoundedIdSet::new(MAILBOX_DEDUP_CAPACITY),
                 acked_ids: BoundedIdSet::new(MAILBOX_DEDUP_CAPACITY),
                 stats: MailboxStats::default(),
+                journal: VecDeque::new(),
+                journal_next_seq: 0,
             })),
             dispatcher: Arc::new(RwLock::new(None)),
             artifact_versions: Arc::new(RwLock::new(None)),
@@ -430,6 +492,67 @@ impl AgentMailbox {
 
     pub fn identity(&self) -> &NodeIdentity {
         &self.identity
+    }
+
+    /// Per-peer queue capacity (the bound the health dashboard renders).
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Appends one lifecycle record to the bounded journal (drop-oldest).
+    /// Observability only: callers never branch on journal state.
+    async fn journal_push(
+        &self,
+        event: MailboxJournalEvent,
+        envelope: &MailboxEnvelope,
+        reason: Option<String>,
+        peer_node_id: Option<String>,
+    ) {
+        let mut state = self.state.lock().await;
+        let seq = state.journal_next_seq;
+        state.journal_next_seq += 1;
+        state.journal.push_back(MailboxJournalEntry {
+            seq,
+            recorded_at: now_secs(),
+            event,
+            envelope: envelope.clone(),
+            reason,
+            peer_node_id,
+        });
+        while state.journal.len() > MAILBOX_JOURNAL_CAPACITY {
+            state.journal.pop_front();
+        }
+    }
+
+    /// Read-only observability: the lifecycle journal, oldest first.
+    pub async fn journal(&self) -> Vec<MailboxJournalEntry> {
+        self.state.lock().await.journal.iter().cloned().collect()
+    }
+
+    /// Read-only snapshot of one peer's pending outbound queue (empty when the
+    /// peer has no queue).
+    pub async fn outbound_queue(&self, target_node_id: &str) -> Vec<MailboxEnvelope> {
+        let state = self.state.lock().await;
+        state
+            .outbound
+            .get(target_node_id)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Read-only snapshot of every peer's pending outbound queue.
+    pub async fn outbound_snapshot(&self) -> Vec<(String, Vec<MailboxEnvelope>)> {
+        let state = self.state.lock().await;
+        state
+            .outbound
+            .iter()
+            .map(|(peer, q)| (peer.clone(), q.iter().cloned().collect()))
+            .collect()
+    }
+
+    /// Read-only snapshot of the inbound envelopes awaiting the next drain.
+    pub async fn inbox_snapshot(&self) -> Vec<MailboxEnvelope> {
+        self.state.lock().await.inbox.iter().cloned().collect()
     }
 
     /// Binds the wire leg (set by the stream router when the mailbox attaches).
@@ -506,19 +629,33 @@ impl AgentMailbox {
 
         {
             let mut state = self.state.lock().await;
-            let mut dropped = false;
+            let mut dropped = None;
             {
                 let queue = state.outbound.entry(target_node_id.clone()).or_default();
                 if queue.len() >= self.capacity {
-                    queue.pop_front();
-                    dropped = true;
+                    dropped = queue.pop_front();
                 }
-                queue.push_back(envelope);
+                queue.push_back(envelope.clone());
             }
-            if dropped {
+            if let Some(evicted) = dropped {
                 state.stats.outbound_dropped += 1;
+                drop(state);
+                self.journal_push(
+                    MailboxJournalEvent::OutboundDropped,
+                    &evicted,
+                    Some("per-peer queue bound exceeded (drop-oldest)".to_string()),
+                    Some(target_node_id.clone()),
+                )
+                .await;
             }
         }
+        self.journal_push(
+            MailboxJournalEvent::Queued,
+            &envelope,
+            None,
+            Some(target_node_id.clone()),
+        )
+        .await;
 
         self.flush_peer(&target_node_id).await;
         Ok(())
@@ -572,6 +709,15 @@ impl AgentMailbox {
         };
 
         if envelope.to_node != self.identity.node_urn {
+            self.journal_push(
+                MailboxJournalEvent::Rejected,
+                envelope,
+                Some("not addressed to this node".to_string()),
+                Some(node_id_from_urn(&envelope.from_node)
+                    .unwrap_or_default()
+                    .to_string()),
+            )
+            .await;
             return reject("not addressed to this node");
         }
 
@@ -591,6 +737,16 @@ impl AgentMailbox {
             let mut state = self.state.lock().await;
             state.stats.expired_dropped += 1;
             state.stats.rejected_total += 1;
+            drop(state);
+            self.journal_push(
+                MailboxJournalEvent::Expired,
+                envelope,
+                Some("expired before acceptance".to_string()),
+                Some(node_id_from_urn(&envelope.from_node)
+                    .unwrap_or_default()
+                    .to_string()),
+            )
+            .await;
             return reject("expired");
         }
 
@@ -598,6 +754,15 @@ impl AgentMailbox {
             Ok(len) if len <= MAX_MAILBOX_PAYLOAD_BYTES => {}
             Ok(_) => {
                 self.state.lock().await.stats.rejected_total += 1;
+                self.journal_push(
+                    MailboxJournalEvent::Rejected,
+                    envelope,
+                    Some("payload too large".to_string()),
+                    Some(node_id_from_urn(&envelope.from_node)
+                        .unwrap_or_default()
+                        .to_string()),
+                )
+                .await;
                 return reject("payload too large");
             }
             Err(e) => return reject(&e.to_string()),
@@ -606,14 +771,30 @@ impl AgentMailbox {
         let required = envelope.message_type.min_tier();
         if tier_rank(peer.trust_tier) < tier_rank(required) {
             self.state.lock().await.stats.rejected_total += 1;
-            return reject(&format!(
-                "message type '{}' requires tier {required:?}",
-                envelope.message_type.as_str()
-            ));
+            let reason = format!("message type '{}' requires tier {required:?}", envelope.message_type.as_str());
+            self.journal_push(
+                MailboxJournalEvent::Rejected,
+                envelope,
+                Some(reason.clone()),
+                Some(node_id_from_urn(&envelope.from_node)
+                    .unwrap_or_default()
+                    .to_string()),
+            )
+            .await;
+            return reject(&reason);
         }
 
         if !envelope.verify_attestation(&peer.public_key_base64) {
             self.state.lock().await.stats.rejected_total += 1;
+            self.journal_push(
+                MailboxJournalEvent::Rejected,
+                envelope,
+                Some("attestation verification failed".to_string()),
+                Some(node_id_from_urn(&envelope.from_node)
+                    .unwrap_or_default()
+                    .to_string()),
+            )
+            .await;
             return reject("attestation verification failed");
         }
 
@@ -633,14 +814,23 @@ impl AgentMailbox {
             state.stats.duplicates_suppressed += 1;
             return;
         }
-        let mut dropped = false;
+        let mut dropped = None;
         if state.inbox.len() >= self.capacity {
-            state.inbox.pop_front();
-            dropped = true;
+            dropped = state.inbox.pop_front();
         }
         state.inbox.push_back(envelope.clone());
-        if dropped {
+        if let Some(evicted) = dropped {
             state.stats.inbox_dropped += 1;
+            drop(state);
+            self.journal_push(
+                MailboxJournalEvent::InboxDropped,
+                &evicted,
+                Some("inbox bound exceeded (drop-oldest)".to_string()),
+                Some(node_id_from_urn(&evicted.from_node)
+                    .unwrap_or_default()
+                    .to_string()),
+            )
+            .await;
         }
     }
 
@@ -656,11 +846,11 @@ impl AgentMailbox {
         let resolver = self.artifact_versions.read().await.clone();
 
         let mut delivered = Vec::new();
-        let mut expired = 0u64;
-        let mut stale = 0u64;
+        let mut expired = Vec::new();
+        let mut stale = Vec::new();
         for envelope in candidates {
             if envelope.expires_at <= now {
-                expired += 1;
+                expired.push(envelope);
                 continue;
             }
             if let (Some(ref_urn), Some(ref_hash)) = (
@@ -670,7 +860,7 @@ impl AgentMailbox {
                 if let Some(resolver) = resolver.as_ref() {
                     if let Some(current) = resolver.current_hash(ref_urn).await {
                         if &current != ref_hash {
-                            stale += 1;
+                            stale.push(envelope);
                             continue;
                         }
                     }
@@ -681,9 +871,46 @@ impl AgentMailbox {
 
         {
             let mut state = self.state.lock().await;
-            state.stats.expired_dropped += expired;
-            state.stats.stale_dropped += stale;
+            state.stats.expired_dropped += expired.len() as u64;
+            state.stats.stale_dropped += stale.len() as u64;
             state.stats.delivered_total += delivered.len() as u64;
+        }
+
+        for envelope in &expired {
+            self.journal_push(
+                MailboxJournalEvent::Expired,
+                envelope,
+                Some("expired before drain".to_string()),
+                Some(node_id_from_urn(&envelope.from_node)
+                    .unwrap_or_default()
+                    .to_string()),
+            )
+            .await;
+        }
+        for envelope in &stale {
+            self.journal_push(
+                MailboxJournalEvent::Stale,
+                envelope,
+                Some(format!(
+                    "referenced artifact '{}' changed on this node",
+                    envelope.ref_artifact_urn.clone().unwrap_or_default()
+                )),
+                Some(node_id_from_urn(&envelope.from_node)
+                    .unwrap_or_default()
+                    .to_string()),
+            )
+            .await;
+        }
+        for envelope in &delivered {
+            self.journal_push(
+                MailboxJournalEvent::Delivered,
+                envelope,
+                None,
+                Some(node_id_from_urn(&envelope.from_node)
+                    .unwrap_or_default()
+                    .to_string()),
+            )
+            .await;
         }
 
         // Logical-session ingestion (issue #135): delivered envelopes group
