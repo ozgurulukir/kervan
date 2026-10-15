@@ -183,4 +183,15 @@ Fleet nodes answer each other's unified searches over Stream `0x08`; the mesh le
    - `/mesh block <id>` / `/mesh unblock <id> [tier]` — Sever connections and adjust access tiers.
    - `/find --mesh <query>` — Search memory decisions and catalog deliverables across all connected nodes.
 
-> **Removed streams (issue #78 wire-or-delete):** Stream `0x04` (agent mailbox) and Stream `0x06` (CAS chunk streaming) carried zero traffic — no tool or command ever produced or consumed their frames — so the modules were deleted rather than left as dead code. If cross-box agent dialogue or remote deliverable fetch becomes a product requirement, revive `mesh/mailbox.rs` / `mesh/cas.rs` from git history and route them through the stream router.
+## 9. In-Mesh CAS Deliverable Transfer (`STREAM 0x06`)
+
+Cross-host deliverable fetch as **content-addressed transfer**, not a shared filesystem: a receiver asks a peer for an artifact by URN + expected SHA-256, the peer streams chunks over the live Noise XX session, and nothing is promoted into the local cache until the reassembled digest matches. (_Content is addressed by its hash; trust is addressed by the tenant boundary._)
+
+1. **Wire Protocol (`CAS_STREAM_ID = 0x06`)**:
+   - `FetchArtifactRequest` (opcode `0x12`) requests an artifact by URN + expected SHA-256; `ArtifactChunkFrame` (opcode `0x13`) streams 44 KiB base64 chunks; `CasAck` (opcode `0x14`) is the final hash acknowledgment.
+   - Chunk size is 44 KiB, not the plan's 256 KB: Noise XX transport messages must stay under `MAXMSGLEN − TAGLEN` (~64 KiB) even after base64 + JSON envelope expansion.
+2. **Integrity**: chunks land contiguously (a gap or overlap is rejected before any byte is written); on the final chunk the rolling SHA-256 must match the expected digest or the staging file is purged and the transfer rejected. Verified artifacts are atomically promoted to `~/.baoclaw/cache/cas/<sha256>`.
+3. **Authorization**: the serving node checks the caller's tenant boundary (`MeshPeer::allows_project`, project parsed from `urn:baoclaw:<category>:<project>:<id>`) before streaming a single byte; unpinned or unauthorized peers fail closed with `CasAck { ok: false }`.
+4. **Bounds & Resume**: a hard `CAS_MAX_TRANSFER_BYTES` (256 MiB) cap bounds both sides, and `fetch_artifact_resume` continues an interrupted transfer from a partial staging file — including one that already holds the complete artifact.
+
+> **Removed streams (issue #78 wire-or-delete):** Stream `0x04` (agent mailbox) carried zero traffic — no tool or command ever produced or consumed its frames — so the module was deleted rather than left as dead code. Stream `0x06` was revived by issue #114 as the live CAS deliverable transfer above. If cross-box agent dialogue becomes a product requirement, revive `mesh/mailbox.rs` from git history and route it through the stream router.

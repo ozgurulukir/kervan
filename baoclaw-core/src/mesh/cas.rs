@@ -3,7 +3,7 @@
 // Chunked, SHA-256-verified, resumable artifact fetch over the existing mesh
 // session multiplex (Stream 0x06, see [`crate::mesh::framing::CAS_STREAM_ID`]).
 // A receiver requests an artifact by URN + expected digest; the sender streams
-// 256 KB chunks; the receiver assembles them into a staged file, verifies the
+// 44 KiB chunks; the receiver assembles them into a staged file, verifies the
 // rolling SHA-256 against the expected digest, and atomically promotes the
 // staging file into the content-addressed cache on success. Any mismatch,
 // oversize, or unauthorized request fails closed: the staging file is purged
@@ -36,10 +36,6 @@ pub const CAS_CHUNK_SIZE: usize = 44 * 1024;
 /// The serving node refuses larger artifacts and the receiving node aborts
 /// accumulation past this limit.
 pub const CAS_MAX_TRANSFER_BYTES: usize = 256 * 1024 * 1024;
-
-/// Human-readable note documenting the CAS wire slot for protocol tables.
-pub const CAS_STREAM_NOTE: &str =
-    "CAS deliverable transfer: FetchArtifactRequest -> ArtifactChunkFrame(s) -> CasAck over Stream 0x06";
 
 /// Outcome of writing one chunk into a [`CasStagingReceiver`].
 #[derive(Debug, PartialEq, Eq)]
@@ -187,8 +183,6 @@ impl CasStore {
 /// Reassembles an artifact on the receiving side, verifying integrity before
 /// promotion into the content-addressed cache.
 pub struct CasStagingReceiver {
-    #[allow(dead_code)]
-    urn: String,
     expected_sha256: String,
     staging_path: PathBuf,
     file: std::fs::File,
@@ -199,7 +193,7 @@ pub struct CasStagingReceiver {
 
 impl CasStagingReceiver {
     /// Begins a fresh staging file for a full transfer.
-    pub fn new(store: &CasStore, urn: &str, expected_sha256: &str) -> std::io::Result<Self> {
+    pub fn new(store: &CasStore, expected_sha256: &str) -> std::io::Result<Self> {
         let staging_path = store.staging_path(&format!("recv-{}", uuid::Uuid::new_v4()));
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -208,7 +202,6 @@ impl CasStagingReceiver {
             .truncate(true)
             .open(&staging_path)?;
         Ok(Self {
-            urn: urn.to_string(),
             expected_sha256: expected_sha256.to_string(),
             staging_path,
             file,
@@ -221,7 +214,7 @@ impl CasStagingReceiver {
     /// Resumes from a partial staging file that already holds `received` bytes
     /// of the artifact (e.g. after an interrupted transfer). The hasher and
     /// byte counter are seeded from the existing content.
-    pub fn resume(urn: &str, expected_sha256: &str, partial_path: &Path) -> std::io::Result<Self> {
+    pub fn resume(expected_sha256: &str, partial_path: &Path) -> std::io::Result<Self> {
         let mut buf = Vec::new();
         std::fs::File::open(partial_path)?.read_to_end(&mut buf)?;
         let mut hasher = Sha256::new();
@@ -231,7 +224,6 @@ impl CasStagingReceiver {
             .write(true)
             .open(partial_path)?;
         Ok(Self {
-            urn: urn.to_string(),
             expected_sha256: expected_sha256.to_string(),
             staging_path: partial_path.to_path_buf(),
             file,
@@ -241,14 +233,25 @@ impl CasStagingReceiver {
         })
     }
 
-    /// Writes one chunk at `offset`. On the final chunk, verifies the rolling
-    /// SHA-256 against the expected digest and returns the outcome.
+    /// Writes one chunk at `offset`. Chunks must arrive contiguously — the
+    /// rolling hash covers exactly the bytes written so far, so a gap, overlap,
+    /// or out-of-order chunk is rejected outright. On the final chunk, verifies
+    /// the rolling SHA-256 against the expected digest and returns the outcome.
     pub fn write_chunk(
         &mut self,
         offset: u64,
         data: &[u8],
         is_last: bool,
     ) -> std::io::Result<ChunkOutcome> {
+        if offset != self.received {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "non-contiguous chunk: offset {offset} does not follow {} bytes already received",
+                    self.received
+                ),
+            ));
+        }
         self.file.seek(SeekFrom::Start(offset))?;
         self.file.write_all(data)?;
         self.file.flush()?;
@@ -314,24 +317,19 @@ impl CasServeHandler {
     }
 
     /// Serves artifacts from a content-addressed [`CasStore`] cache by digest.
+    /// The cache read runs on the blocking pool so a large artifact never
+    /// stalls the async runtime.
     pub fn from_store(store: Arc<CasStore>) -> Arc<Self> {
         Self::new(Arc::new(move |_urn, sha256| {
             let store = store.clone();
             let sha256 = sha256.to_string();
-            Box::pin(async move { store.read(&sha256).ok().filter(|b| !b.is_empty()) })
-        }))
-    }
-
-    /// Serves artifacts from a directory tree keyed by URN:
-    /// `<root>/<project>/<id>`.
-    pub fn from_dir(root: PathBuf) -> Arc<Self> {
-        Self::new(Arc::new(move |urn, _sha256| {
-            let root = root.clone();
-            let urn = urn.to_string();
             Box::pin(async move {
-                let (project, id) = split_urn(&urn)?;
-                let path = root.join(project).join(id);
-                std::fs::read(path).ok()
+                tokio::task::spawn_blocking(move || {
+                    store.read(&sha256).ok().filter(|b| !b.is_empty())
+                })
+                .await
+                .ok()
+                .flatten()
             })
         }))
     }
@@ -373,15 +371,6 @@ pub fn decode_chunk(data_base64: &str) -> Result<Vec<u8>, CasTransferError> {
         .map_err(|e| CasTransferError::Internal(format!("chunk decode failed: {e}")))
 }
 
-fn split_urn(urn: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = urn.split(':').collect();
-    if parts.len() >= 5 && parts[0] == "urn" && parts[1] == "baoclaw" {
-        Some((parts[3].to_string(), parts[4..].join(":")))
-    } else {
-        None
-    }
-}
-
 fn sanitize_sha(sha: &str) -> String {
     sha.chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -411,8 +400,7 @@ mod tests {
         let payload = vec![0xABu8; CAS_CHUNK_SIZE * 2 + 17];
         let sha = format!("{:x}", Sha256::digest(&payload));
 
-        let mut staging =
-            CasStagingReceiver::new(&store, "urn:baoclaw:artifact:p:id", &sha).unwrap();
+        let mut staging = CasStagingReceiver::new(&store, &sha).unwrap();
         let mut offset = 0u64;
         let total = payload.len() as u64;
         let mut first = true;
@@ -443,8 +431,7 @@ mod tests {
         let store = CasStore::new(dir.path().join("cas")).unwrap();
         let payload = vec![0x01u8; 1024];
         let wrong_sha = format!("{:x}", Sha256::digest([0x02u8; 1024]));
-        let mut staging =
-            CasStagingReceiver::new(&store, "urn:baoclaw:artifact:p:id", &wrong_sha).unwrap();
+        let mut staging = CasStagingReceiver::new(&store, &wrong_sha).unwrap();
         let outcome = staging.write_chunk(0, &payload, true).unwrap();
         assert_eq!(
             outcome,
@@ -469,8 +456,7 @@ mod tests {
         let partial = store.staging_path("partial-1");
         std::fs::write(&partial, &payload[..CAS_CHUNK_SIZE]).unwrap();
 
-        let mut staging =
-            CasStagingReceiver::resume("urn:baoclaw:artifact:p:id", &sha, &partial).unwrap();
+        let mut staging = CasStagingReceiver::resume(&sha, &partial).unwrap();
         assert_eq!(staging.received(), CAS_CHUNK_SIZE as u64);
 
         let mut offset = CAS_CHUNK_SIZE as u64;
@@ -498,7 +484,7 @@ mod tests {
             extract_project_from_urn("urn:baoclaw:artifact:proj-x:file.bin"),
             Some("proj-x".to_string())
         );
-        assert!(split_urn("urn:baoclaw:artifact:proj-x:a:b:c").is_some());
+        assert_eq!(extract_project_from_urn("urn:short:proj-x:file.bin"), None);
         let peer = MeshPeer {
             node_id: "n".into(),
             node_urn: "urn:baoclaw:node:n".into(),
@@ -514,5 +500,27 @@ mod tests {
         };
         assert!(peer_allows_urn(&peer, "urn:baoclaw:artifact:proj-x:file"));
         assert!(!peer_allows_urn(&peer, "urn:baoclaw:artifact:proj-y:file"));
+    }
+
+    #[test]
+    fn test_staging_rejects_non_contiguous_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::new(dir.path().join("cas")).unwrap();
+        let payload = vec![0x7Au8; 128];
+        let sha = format!("{:x}", Sha256::digest(&payload));
+        let mut staging = CasStagingReceiver::new(&store, &sha).unwrap();
+
+        assert!(staging.write_chunk(0, &payload, false).is_ok());
+        // A gap (or overlap) breaks the rolling-hash contract: rejected before
+        // any byte is written, so no sparse or reordered content can land.
+        let err = staging
+            .write_chunk(64, &payload, true)
+            .expect_err("overlap must be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let err = staging
+            .write_chunk(1024, &payload, true)
+            .expect_err("gap must be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(staging.received(), 128);
     }
 }

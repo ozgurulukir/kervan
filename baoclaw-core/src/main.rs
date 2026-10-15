@@ -1615,17 +1615,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .join("cas");
                     if let Ok(cas_store) = baoclaw_core::mesh::cas::CasStore::new(cas_cache_dir) {
                         let cas_store = Arc::new(cas_store);
-                        let cas_source: baoclaw_core::mesh::cas::CasArtifactSource = Arc::new({
-                            let store = cas_store.clone();
-                            move |_urn, sha256| {
-                                let store = store.clone();
-                                let sha256 = sha256.to_string();
-                                Box::pin(async move {
-                                    store.read(&sha256).ok().filter(|b| !b.is_empty())
-                                })
-                            }
-                        });
-                        let cas_serve = baoclaw_core::mesh::cas::CasServeHandler::new(cas_source);
+                        let cas_serve =
+                            baoclaw_core::mesh::cas::CasServeHandler::from_store(cas_store.clone());
                         router
                             .set_cas_leg(
                                 cas_store,
