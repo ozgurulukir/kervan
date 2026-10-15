@@ -7,6 +7,7 @@ pub mod abort;
 pub mod attestation;
 pub mod beacon;
 pub mod bridge;
+pub mod cas;
 pub mod dedup;
 pub mod discovery;
 pub mod extraction;
@@ -29,12 +30,17 @@ pub use abort::DistributedAbortHandler;
 pub use attestation::{AttestationError, ToolAttestationEnvelope};
 pub use beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel, DEFAULT_MULTICAST_ADDR};
 pub use bridge::{ActivePeerBridge, MeshEventBridge, MeshSubscriptionFilter};
+pub use cas::{
+    ArtifactChunkFrame, CasAck, CasArtifactSource, CasServeHandler, CasStagingReceiver, CasStore,
+    CasTransferError, FetchArtifactRequest, CAS_CHUNK_SIZE, CAS_MAX_TRANSFER_BYTES,
+    CAS_STREAM_NOTE,
+};
 pub use dedup::DedupRingBuffer;
 pub use discovery::{MeshDiscoveryManager, MESH_SERVICE_TYPE};
 pub use extraction::{ExtractionError, ExtractionGuard};
 pub use framing::{
-    MeshFrame, MeshFrameCodec, MeshFrameType, ABORT_SIGNAL_STREAM_ID, EVENT_BUS_STREAM_ID,
-    FEDERATED_SEARCH_STREAM_ID, MAX_HOPS, META_TOOL_STREAM_ID,
+    MeshFrame, MeshFrameCodec, MeshFrameType, ABORT_SIGNAL_STREAM_ID, CAS_STREAM_ID,
+    EVENT_BUS_STREAM_ID, FEDERATED_SEARCH_STREAM_ID, MAX_HOPS, META_TOOL_STREAM_ID,
 };
 pub use identity::NodeIdentity;
 pub use legacy_state::{
