@@ -500,6 +500,14 @@ pub enum ClientMethod {
     MeshRemovePeer { identifier: String },
     #[serde(rename = "meshSetTier", alias = "mesh.set_tier")]
     MeshSetTier { identifier: String, tier: String },
+    #[serde(rename = "mailboxList", alias = "mailbox.list")]
+    MailboxList,
+    #[serde(rename = "mailboxDetail", alias = "mailbox.detail")]
+    MailboxDetail { message_id: String },
+    #[serde(rename = "mailboxThread", alias = "mailbox.thread")]
+    MailboxThread { correlation_id: String },
+    #[serde(rename = "mailboxHealth", alias = "mailbox.health")]
+    MailboxHealth,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
