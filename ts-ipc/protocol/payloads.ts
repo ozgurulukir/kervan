@@ -586,3 +586,89 @@ export interface UnifiedSearchResult {
   summary?: string;
   note?: string;
 }
+
+// ── Agent mailbox oversight (issue #136, read-only) ──
+
+export interface MailboxProvenance {
+  peer: string;
+  alias: string | null;
+  tier: string | null;
+  attestation: "verified" | "invalid" | "missing" | "unknown_peer";
+}
+
+/** One envelope snapshot as rendered by the read-only oversight RPCs. */
+export interface MailboxEnvelopeView {
+  message_id: string;
+  from: string;
+  to: string;
+  type: string;
+  payload: unknown;
+  correlation_id: string;
+  reply_to: string | null;
+  created_at: number;
+  expires_at: number;
+  ref_artifact_urn: string | null;
+  ref_artifact_hash: string | null;
+  sender_tier: string;
+  /** Present on Queued entries: the peer the envelope is queued for. */
+  queued_peer?: string;
+  provenance: MailboxProvenance;
+}
+
+export interface MailboxListResult {
+  folders: {
+    inbox: MailboxEnvelopeView[];
+    outbox: MailboxEnvelopeView[];
+    queued: MailboxEnvelopeView[];
+    expired: MailboxEnvelopeView[];
+  };
+  generated_at: number;
+}
+
+export interface MailboxDetailParams {
+  message_id: string;
+}
+
+export interface MailboxDetailResult {
+  message: MailboxEnvelopeView | null;
+}
+
+export interface MailboxThreadParams {
+  correlation_id: string;
+}
+
+export interface MailboxThreadResult {
+  correlation_id: string;
+  messages: MailboxEnvelopeView[];
+}
+
+export interface MailboxPeerHealth {
+  peer: string;
+  alias: string;
+  tier: string;
+  inbox_depth: number;
+  inbox_capacity: number;
+  outbound_depth: number;
+  drops: number;
+}
+
+export interface MailboxJournalStats {
+  outbound_pending: number;
+  peers_with_pending: number;
+  inbox_depth: number;
+  outbound_dropped: number;
+  inbox_dropped: number;
+  delivered_total: number;
+  duplicates_suppressed: number;
+  expired_dropped: number;
+  stale_dropped: number;
+  rejected_total: number;
+  acked_total: number;
+  wakes_fired: number;
+}
+
+export interface MailboxHealthResult {
+  peers: MailboxPeerHealth[];
+  /** Null when no mailbox leg is bound on the daemon. */
+  journal_stats: MailboxJournalStats | null;
+}

@@ -3712,7 +3712,10 @@ inputEl.focus();
     badge.textContent = text;
   }
   function escAttr(v) {
-    return esc(String(v === undefined || v === null ? "" : v)).replace(/"/g, "&quot;");
+    return esc(String(v === undefined || v === null ? "" : v)).replace(
+      /"/g,
+      "&quot;",
+    );
   }
   function str(v, dflt) {
     return typeof v === "string" && v ? v : dflt || "—";
@@ -3732,17 +3735,35 @@ inputEl.focus();
     return "missing";
   }
   function attBadge(m) {
-    const p = m && typeof m.provenance === "object" && m.provenance ? m.provenance : {};
-    return '<span class="mailbox-att ' + attClass(p.attestation) + '">' + esc(str(p.attestation, "missing")) + "</span>";
+    const p =
+      m && typeof m.provenance === "object" && m.provenance ? m.provenance : {};
+    return (
+      '<span class="mailbox-att ' +
+      attClass(p.attestation) +
+      '">' +
+      esc(str(p.attestation, "missing")) +
+      "</span>"
+    );
   }
   function provStrip(m) {
-    const p = m && typeof m.provenance === "object" && m.provenance ? m.provenance : {};
+    const p =
+      m && typeof m.provenance === "object" && m.provenance ? m.provenance : {};
     return (
       '<div class="mailbox-provenance">' +
-      "<span>peer: <b>" + esc(str(p.peer, "unknown_peer")) + "</b></span>" +
-      "<span>alias: <b>" + esc(str(p.alias, "—")) + "</b></span>" +
-      "<span>tier: <b>" + esc(str(p.tier, "—")) + "</b></span>" +
-      '<span>attestation: <b class="mailbox-att ' + attClass(p.attestation) + '">' + esc(str(p.attestation, "missing")) + "</b></span>" +
+      "<span>peer: <b>" +
+      esc(str(p.peer, "unknown_peer")) +
+      "</b></span>" +
+      "<span>alias: <b>" +
+      esc(str(p.alias, "—")) +
+      "</b></span>" +
+      "<span>tier: <b>" +
+      esc(str(p.tier, "—")) +
+      "</b></span>" +
+      '<span>attestation: <b class="mailbox-att ' +
+      attClass(p.attestation) +
+      '">' +
+      esc(str(p.attestation, "missing")) +
+      "</b></span>" +
       "</div>"
     );
   }
@@ -3759,7 +3780,7 @@ inputEl.focus();
   function mbSend(method, params) {
     if (!wsOpen()) {
       setBadge("err", "Offline");
-      listEl.innerHTML = '<div class="mailbox-empty">Offline — daemon not connected.</div>';
+      renderMailboxError("Offline — daemon not connected.");
       return;
     }
     const msg = { action: "mailbox", method: method };
@@ -3787,57 +3808,94 @@ inputEl.focus();
     healthEl.classList.add("hidden");
     panesEl.classList.remove("hidden");
   }
+  function showHealth() {
+    panesEl.classList.add("hidden");
+    healthEl.classList.remove("hidden");
+  }
   function renderList() {
     showPanes();
     const arr = foldersData ? foldersData[activeFolder] : null;
     if (!Array.isArray(arr)) {
-      listEl.innerHTML = '<div class="mailbox-empty">No data for this folder yet.</div>';
+      listEl.innerHTML =
+        '<div class="mailbox-empty">No data for this folder yet.</div>';
       return;
     }
     if (arr.length === 0) {
-      listEl.innerHTML = '<div class="mailbox-empty">No messages in this folder.</div>';
+      listEl.innerHTML =
+        '<div class="mailbox-empty">No messages in this folder.</div>';
       return;
     }
     listEl.innerHTML = arr
       .map(function (m) {
         if (!m || typeof m !== "object") return "";
-        const id = typeof m.message_id === "string" ? m.message_id : "";
+        const id = typeof m.messageId === "string" ? m.messageId : "";
         const sel = id && id === selectedId ? " selected" : "";
         const via =
-          activeFolder === "queued" && m.queued_peer
-            ? '<span class="mailbox-row-type">via ' + esc(String(m.queued_peer)) + "</span>"
+          activeFolder === "queued" && m.queuedPeer
+            ? '<span class="mailbox-row-type">via ' +
+              esc(String(m.queuedPeer)) +
+              "</span>"
             : "";
         return (
-          '<div class="mailbox-row' + sel + '" data-mid="' + escAttr(id) + '">' +
-          '<div class="mailbox-row-top"><span class="mailbox-row-from">' + esc(str(m.from, "?")) +
-          " → " + esc(str(m.to, "?")) + "</span>" + attBadge(m) + "</div>" +
-          '<div class="mailbox-row-sub"><span class="mailbox-row-time">' + esc(fmtSecs(m.created_at)) + "</span>" +
-          '<span class="mailbox-row-type">' + esc(str(m.type, "—")) + "</span>" + via + "</div></div>"
+          '<div class="mailbox-row' +
+          sel +
+          '" data-mid="' +
+          escAttr(id) +
+          '">' +
+          '<div class="mailbox-row-top"><span class="mailbox-row-from">' +
+          esc(str(m.from, "?")) +
+          " → " +
+          esc(str(m.to, "?")) +
+          "</span>" +
+          attBadge(m) +
+          "</div>" +
+          '<div class="mailbox-row-sub"><span class="mailbox-row-time">' +
+          esc(fmtSecs(m.createdAt)) +
+          "</span>" +
+          '<span class="mailbox-row-type">' +
+          esc(str(m.type, "—")) +
+          "</span>" +
+          via +
+          "</div></div>"
         );
       })
       .join("");
   }
   function renderReading(m) {
     if (!m || typeof m !== "object") {
-      readingEl.innerHTML = '<div class="mailbox-empty">Message not found (missing or malformed detail).</div>';
+      readingEl.innerHTML =
+        '<div class="mailbox-empty">Message not found (missing or malformed detail).</div>';
       return;
     }
     readingEl.innerHTML =
       provStrip(m) +
-      '<div class="mailbox-msg-meta">from: <b>' + esc(str(m.from)) + "</b><br>to: <b>" + esc(str(m.to)) +
-      "</b><br>type: " + esc(str(m.type)) + " · created: " + esc(fmtSecs(m.created_at)) +
-      " · expires: " + esc(fmtSecs(m.expires_at)) +
-      (m.queued_peer ? " · queued via " + esc(String(m.queued_peer)) : "") +
-      (m.ref_artifact_urn ? "<br>artifact: " + esc(String(m.ref_artifact_urn)) : "") +
-      (m.ref_artifact_hash ? " · hash: " + esc(String(m.ref_artifact_hash)) : "") +
+      '<div class="mailbox-msg-meta">from: <b>' +
+      esc(str(m.from)) +
+      "</b><br>to: <b>" +
+      esc(str(m.to)) +
+      "</b><br>type: " +
+      esc(str(m.type)) +
+      " · created: " +
+      esc(fmtSecs(m.createdAt)) +
+      " · expires: " +
+      esc(fmtSecs(m.expiresAt)) +
+      (m.queuedPeer ? " · queued via " + esc(String(m.queuedPeer)) : "") +
+      (m.refArtifactUrn
+        ? "<br>artifact: " + esc(String(m.refArtifactUrn))
+        : "") +
+      (m.refArtifactHash ? " · hash: " + esc(String(m.refArtifactHash)) : "") +
       "</div>" +
-      (m.correlation_id ? '<button id="btn-mailbox-thread" class="mailbox-btn">🧵 View thread</button>' : "") +
+      (m.correlationId
+        ? '<button id="btn-mailbox-thread" class="mailbox-btn">🧵 View thread</button>'
+        : "") +
       '<div id="mailbox-thread-box"></div>' +
-      '<div class="mailbox-msg-payload">' + esc(payloadText(m)) + "</div>";
+      '<div class="mailbox-msg-payload">' +
+      esc(payloadText(m)) +
+      "</div>";
     const tb = $("btn-mailbox-thread");
     if (tb)
       tb.addEventListener("click", function () {
-        mbSend("mailbox.thread", { correlation_id: m.correlation_id });
+        mbSend("mailbox.thread", { correlation_id: m.correlationId });
       });
   }
   function renderThread(d) {
@@ -3845,62 +3903,110 @@ inputEl.focus();
     if (!box) return;
     const msgs = d && Array.isArray(d.messages) ? d.messages : null;
     if (!msgs) {
-      box.innerHTML = '<div class="mailbox-thread-head">Thread unavailable (malformed response).</div>';
+      box.innerHTML =
+        '<div class="mailbox-thread-head">Thread unavailable (malformed response).</div>';
       return;
     }
     if (msgs.length === 0) {
-      box.innerHTML = '<div class="mailbox-thread-head">Thread: no messages.</div>';
+      box.innerHTML =
+        '<div class="mailbox-thread-head">Thread: no messages.</div>';
       return;
     }
     box.innerHTML =
-      "<div class=\"mailbox-thread-head\">🧵 Thread (" + msgs.length + " message" + (msgs.length === 1 ? "" : "s") +
-      ', grouped by correlation_id)</div>' +
+      '<div class="mailbox-thread-head">🧵 Thread (' +
+      msgs.length +
+      " message" +
+      (msgs.length === 1 ? "" : "s") +
+      ", grouped by correlation_id)</div>" +
       msgs
         .map(function (tm) {
           if (!tm || typeof tm !== "object") return "";
           return (
-            '<div class="mailbox-thread-item">' + provStrip(tm) +
-            '<div class="mailbox-msg-meta">' + esc(str(tm.from)) + " → " + esc(str(tm.to)) +
-            " · " + esc(fmtSecs(tm.created_at)) + " · " + esc(str(tm.type)) + "</div>" +
-            '<div class="mailbox-msg-payload">' + esc(payloadText(tm)) + "</div></div>"
+            '<div class="mailbox-thread-item">' +
+            provStrip(tm) +
+            '<div class="mailbox-msg-meta">' +
+            esc(str(tm.from)) +
+            " → " +
+            esc(str(tm.to)) +
+            " · " +
+            esc(fmtSecs(tm.createdAt)) +
+            " · " +
+            esc(str(tm.type)) +
+            "</div>" +
+            '<div class="mailbox-msg-payload">' +
+            esc(payloadText(tm)) +
+            "</div></div>"
           );
         })
         .join("");
   }
   function renderHealth(d) {
+    showHealth();
     if (!d || typeof d !== "object") {
-      healthEl.innerHTML = '<div class="mailbox-empty">Health unavailable (malformed response).</div>';
+      healthEl.innerHTML =
+        '<div class="mailbox-empty">Health unavailable (malformed response).</div>';
       return;
     }
     const peers = Array.isArray(d.peers) ? d.peers : [];
-    const js = d.journal_stats && typeof d.journal_stats === "object" ? d.journal_stats : null;
+    const js =
+      d.journalStats && typeof d.journalStats === "object"
+        ? d.journalStats
+        : null;
     let html = "<h4>Peer depth &amp; capacity</h4>";
-    if (peers.length === 0) html += '<div class="mailbox-empty">No mesh peers with mailbox state.</div>';
+    if (peers.length === 0)
+      html +=
+        '<div class="mailbox-empty">No mesh peers with mailbox state.</div>';
     html += peers
       .map(function (p) {
         if (!p || typeof p !== "object") return "";
-        const cap = Number(p.inbox_capacity) || 0;
-        const depth = Number(p.inbox_depth) || 0;
-        const out = Number(p.outbound_depth) || 0;
+        const cap = Number(p.inboxCapacity) || 0;
+        const depth = Number(p.inboxDepth) || 0;
+        const out = Number(p.outboundDepth) || 0;
         const drops = Number(p.drops) || 0;
-        const pct = cap > 0 ? Math.min(100, Math.round((depth / cap) * 100)) : 0;
+        const pct =
+          cap > 0 ? Math.min(100, Math.round((depth / cap) * 100)) : 0;
         return (
-          '<div class="mailbox-peer"><div class="mailbox-peer-name">' + esc(str(p.alias, str(p.peer, "unknown_peer"))) +
-          (p.tier ? ' <span class="mailbox-row-type">(' + esc(String(p.tier)) + ")</span>" : "") + "</div>" +
-          '<div class="mailbox-bar"><div style="width:' + pct + '%"></div></div>' +
-          '<div class="mailbox-bar-label">inbox ' + depth + "/" + cap + " · outbound " + out +
-          " pending · drops: " + drops + "</div></div>"
+          '<div class="mailbox-peer"><div class="mailbox-peer-name">' +
+          esc(str(p.alias, str(p.peer, "unknown_peer"))) +
+          (p.tier
+            ? ' <span class="mailbox-row-type">(' +
+              esc(String(p.tier)) +
+              ")</span>"
+            : "") +
+          "</div>" +
+          '<div class="mailbox-bar"><div style="width:' +
+          pct +
+          '%"></div></div>' +
+          '<div class="mailbox-bar-label">inbox ' +
+          depth +
+          "/" +
+          cap +
+          " · outbound " +
+          out +
+          " pending · drops: " +
+          drops +
+          "</div></div>"
         );
       })
       .join("");
     html += "<h4>Journal counters</h4>";
     if (!js) {
-      html += '<div class="mailbox-empty">journal_stats missing from response.</div>';
+      html +=
+        '<div class="mailbox-empty">journal_stats missing from response.</div>';
     } else {
       const keys = [
-        "outbound_dropped", "inbox_dropped", "delivered_total", "duplicates_suppressed",
-        "expired_dropped", "stale_dropped", "rejected_total", "acked_total",
-        "wakes_fired", "outbound_pending", "peers_with_pending", "inbox_depth",
+        "outboundDropped",
+        "inboxDropped",
+        "deliveredTotal",
+        "duplicatesSuppressed",
+        "expiredDropped",
+        "staleDropped",
+        "rejectedTotal",
+        "ackedTotal",
+        "wakesFired",
+        "outboundPending",
+        "peersWithPending",
+        "inboxDepth",
       ];
       html +=
         '<div class="mailbox-stats-grid">' +
@@ -3908,15 +4014,21 @@ inputEl.focus();
           .map(function (k) {
             const v = Number(js[k]);
             const val = isFinite(v) ? v : 0;
+            const label = k.replace(/([A-Z])/g, " $1").toLowerCase();
             const cls =
-              /dropped|expired|stale|rejected/.test(k) && val > 0
+              /dropped|expired|stale|rejected/.test(label) && val > 0
                 ? " bad"
-                : /delivered|acked/.test(k) && val > 0
-                ? " good"
-                : "";
+                : /delivered|acked/.test(label) && val > 0
+                  ? " good"
+                  : "";
             return (
-              '<div class="mailbox-stat">' + esc(k.replace(/_/g, " ")) +
-              '<b class="' + cls.trim() + '">' + val + "</b></div>"
+              '<div class="mailbox-stat">' +
+              esc(label) +
+              '<b class="' +
+              cls.trim() +
+              '">' +
+              val +
+              "</b></div>"
             );
           })
           .join("") +
@@ -3925,9 +4037,14 @@ inputEl.focus();
     healthEl.innerHTML = html;
   }
   function renderMailboxError(err) {
-    if (activeFolder === "health")
-      healthEl.innerHTML = '<div class="mailbox-empty">⚠ ' + esc(err) + "</div>";
-    else listEl.innerHTML = '<div class="mailbox-empty">⚠ ' + esc(err) + "</div>";
+    if (activeFolder === "health") {
+      showHealth();
+      healthEl.innerHTML =
+        '<div class="mailbox-empty">⚠ ' + esc(err) + "</div>";
+    } else {
+      showPanes();
+      listEl.innerHTML = '<div class="mailbox-empty">⚠ ' + esc(err) + "</div>";
+    }
   }
   function onMailboxResult(msg) {
     if (panel.classList.contains("hidden")) return;
@@ -3940,10 +4057,14 @@ inputEl.focus();
     const data = msg.data;
     if (msg.method === "mailbox.list") {
       foldersData =
-        data && typeof data === "object" && data.folders && typeof data.folders === "object"
+        data &&
+        typeof data === "object" &&
+        data.folders &&
+        typeof data.folders === "object"
           ? data.folders
           : null;
-      renderList();
+      // A stale list response must not flip the Health tab back to the panes.
+      if (activeFolder !== "health") renderList();
     } else if (msg.method === "mailbox.detail") {
       renderReading(data && typeof data === "object" ? data.message : null);
     } else if (msg.method === "mailbox.thread") {
@@ -3965,12 +4086,13 @@ inputEl.focus();
     const arr = foldersData ? foldersData[activeFolder] : null;
     const m = Array.isArray(arr)
       ? arr.find(function (x) {
-          return x && x.message_id === selectedId;
+          return x && x.messageId === selectedId;
         })
       : null;
     renderList();
     renderReading(m);
-    if (m && m.correlation_id) mbSend("mailbox.thread", { correlation_id: m.correlation_id });
+    if (m && m.correlationId)
+      mbSend("mailbox.thread", { correlation_id: m.correlationId });
   });
   panel.querySelectorAll(".mailbox-tab").forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -3979,6 +4101,8 @@ inputEl.focus();
       });
       btn.classList.add("active");
       activeFolder = btn.getAttribute("data-folder") || "inbox";
+      if (activeFolder === "health") showHealth();
+      else showPanes();
       refresh();
     });
   });

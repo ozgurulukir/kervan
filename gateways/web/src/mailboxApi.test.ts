@@ -8,6 +8,7 @@ import {
   normalizeMailboxDetail,
   normalizeMailboxThread,
   normalizeMailboxHealth,
+  normalizeMailboxResult,
 } from "./mailboxApi.js";
 
 const fullMessage = {
@@ -20,6 +21,8 @@ const fullMessage = {
   reply_to: null,
   created_at: 1700000000,
   expires_at: 1700003600,
+  ref_artifact_urn: "urn:baoclaw:artifact:proj:x",
+  ref_artifact_hash: "hash-v1",
   sender_tier: "peer",
   provenance: {
     peer: "urn:node:alpha",
@@ -55,22 +58,37 @@ describe("sanitizeMailboxParams", () => {
   });
 
   test("detail requires a non-empty string message_id", () => {
-    assert.deepEqual(sanitizeMailboxParams("mailbox.detail", { message_id: "m-1" }), {
-      ok: true,
-      params: { message_id: "m-1" },
-    });
+    assert.deepEqual(
+      sanitizeMailboxParams("mailbox.detail", { message_id: "m-1" }),
+      {
+        ok: true,
+        params: { message_id: "m-1" },
+      },
+    );
     assert.equal(sanitizeMailboxParams("mailbox.detail", {}).ok, false);
-    assert.equal(sanitizeMailboxParams("mailbox.detail", { message_id: "  " }).ok, false);
-    assert.equal(sanitizeMailboxParams("mailbox.detail", { message_id: 7 }).ok, false);
+    assert.equal(
+      sanitizeMailboxParams("mailbox.detail", { message_id: "  " }).ok,
+      false,
+    );
+    assert.equal(
+      sanitizeMailboxParams("mailbox.detail", { message_id: 7 }).ok,
+      false,
+    );
     assert.equal(sanitizeMailboxParams("mailbox.detail", undefined).ok, false);
   });
 
   test("thread requires correlation_id and drops unknown keys", () => {
     assert.deepEqual(
-      sanitizeMailboxParams("mailbox.thread", { correlation_id: "c-1", evil: "x" }),
+      sanitizeMailboxParams("mailbox.thread", {
+        correlation_id: "c-1",
+        evil: "x",
+      }),
       { ok: true, params: { correlation_id: "c-1" } },
     );
-    assert.equal(sanitizeMailboxParams("mailbox.thread", { message_id: "m-1" }).ok, false);
+    assert.equal(
+      sanitizeMailboxParams("mailbox.thread", { message_id: "m-1" }).ok,
+      false,
+    );
   });
 });
 
@@ -87,6 +105,8 @@ describe("normalizeMailboxMessage", () => {
     assert.equal(m.correlationId, "c-1");
     assert.equal(m.createdAt, 1700000000);
     assert.equal(m.expiresAt, 1700003600);
+    assert.equal(m.refArtifactUrn, "urn:baoclaw:artifact:proj:x");
+    assert.equal(m.refArtifactHash, "hash-v1");
     assert.equal(m.senderTier, "peer");
     assert.deepEqual(m.provenance, {
       peer: "urn:node:alpha",
@@ -104,7 +124,12 @@ describe("normalizeMailboxMessage", () => {
       {
         message_id: "m-2",
         from: "urn:node:ghost",
-        provenance: { peer: "urn:node:ghost", alias: null, tier: null, attestation: "missing" },
+        provenance: {
+          peer: "urn:node:ghost",
+          alias: null,
+          tier: null,
+          attestation: "missing",
+        },
         queued_peer: "urn:node:beta",
       },
       warnings,
@@ -120,7 +145,11 @@ describe("normalizeMailboxMessage", () => {
   test("unmatched peer degrades to unknown_peer provenance", () => {
     const warnings: string[] = [];
     const m = normalizeMailboxMessage(
-      { message_id: "m-3", from: "x", provenance: { peer: "", attestation: "verified" } },
+      {
+        message_id: "m-3",
+        from: "x",
+        provenance: { peer: "", attestation: "verified" },
+      },
       warnings,
     );
     assert.ok(m);
@@ -149,7 +178,10 @@ describe("normalizeMailboxMessage", () => {
 
   test("partial entries keep null fields and warn on missing id", () => {
     const warnings: string[] = [];
-    const m = normalizeMailboxMessage({ from: "x", created_at: "soon" }, warnings);
+    const m = normalizeMailboxMessage(
+      { from: "x", created_at: "soon" },
+      warnings,
+    );
     assert.ok(m);
     assert.equal(m.messageId, null);
     assert.equal(m.createdAt, null);
@@ -163,7 +195,12 @@ describe("normalizeMailboxList", () => {
     const warnings: string[] = [];
     const list = normalizeMailboxList(
       {
-        folders: { inbox: [fullMessage], outbox: [], queued: [fullMessage], expired: [] },
+        folders: {
+          inbox: [fullMessage],
+          outbox: [],
+          queued: [fullMessage],
+          expired: [],
+        },
         generated_at: 1700000100,
       },
       warnings,
@@ -296,8 +333,59 @@ describe("normalizeMailboxHealth", () => {
 
   test("malformed peer entries are skipped, never throw", () => {
     const warnings: string[] = [];
-    const health = normalizeMailboxHealth({ peers: [null, { peer: "p" }], journal_stats: {} }, warnings);
+    const health = normalizeMailboxHealth(
+      { peers: [null, { peer: "p" }], journal_stats: {} },
+      warnings,
+    );
     assert.equal(health.peers.length, 1);
     assert.ok(warnings.some((w) => w.includes("peer")));
+  });
+});
+
+describe("normalizeMailboxResult", () => {
+  test("dispatches to the per-method normalizer", () => {
+    const warnings: string[] = [];
+    const list = normalizeMailboxResult(
+      "mailbox.list",
+      {
+        folders: { inbox: [fullMessage], outbox: [], queued: [], expired: [] },
+        generated_at: 1700000000,
+      },
+      warnings,
+    );
+    assert.ok(list && "folders" in list);
+    assert.equal(("folders" in list ? list.folders.inbox : []).length, 1);
+
+    const detail = normalizeMailboxResult(
+      "mailbox.detail",
+      { message: fullMessage },
+      warnings,
+    );
+    assert.ok(detail && "message" in detail);
+
+    const thread = normalizeMailboxResult(
+      "mailbox.thread",
+      { correlation_id: "c-1", messages: [] },
+      warnings,
+    );
+    assert.ok(thread && "messages" in thread);
+
+    const health = normalizeMailboxResult(
+      "mailbox.health",
+      { peers: [], journal_stats: {} },
+      warnings,
+    );
+    assert.ok(health && "journalStats" in health);
+    assert.deepEqual(warnings, []);
+  });
+
+  test("malformed responses degrade to empty shapes, never throw", () => {
+    for (const garbage of [null, undefined, 42, "nope", []]) {
+      const warnings: string[] = [];
+      const list = normalizeMailboxResult("mailbox.list", garbage, warnings);
+      assert.ok(list && "folders" in list);
+      assert.equal(("folders" in list ? list.folders.inbox : []).length, 0);
+      assert.ok(warnings.length > 0);
+    }
   });
 });

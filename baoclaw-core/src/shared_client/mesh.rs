@@ -658,12 +658,16 @@ fn scm_mailbox_message_json(
     envelope: &baoclaw_core::mesh::mailbox::MailboxEnvelope,
     peers: &[MeshPeer],
 ) -> serde_json::Value {
-    let matched = peers.iter().find(|peer| peer.node_id == envelope.from_node);
+    // Envelope endpoints are node URNs; registry peers key on the bare hex id.
+    let sender_node_id =
+        baoclaw_core::mesh::mailbox::node_id_from_urn(&envelope.from_node).unwrap_or_default();
+    let matched = peers.iter().find(|peer| peer.node_id == sender_node_id);
     let attestation_status = match envelope.attestation {
         None => "missing",
         Some(_) => match matched {
             Some(peer) if envelope.verify_attestation(&peer.public_key_base64) => "verified",
-            _ => "invalid",
+            Some(_) => "invalid",
+            None => "unknown_peer",
         },
     };
     json!({
@@ -676,13 +680,15 @@ fn scm_mailbox_message_json(
         "reply_to": envelope.reply_to,
         "created_at": envelope.created_at,
         "expires_at": envelope.expires_at,
+        "ref_artifact_urn": envelope.ref_artifact_urn,
+        "ref_artifact_hash": envelope.ref_artifact_hash,
         "sender_tier": envelope.sender_tier,
         "provenance": {
             "peer": matched
                 .map(|peer| peer.node_id.clone())
                 .unwrap_or_else(|| "unknown_peer".to_string()),
             "alias": matched.map(|peer| peer.alias.clone()),
-            "tier": matched.map(|peer| peer.trust_tier.clone()),
+            "tier": matched.map(|peer| peer.trust_tier),
             "attestation": attestation_status,
         },
     })
@@ -697,6 +703,8 @@ pub(super) async fn scm_mailbox_list(shared: &SharedState, writer: WriterRef<'_>
 
     if let Some(mb) = scm_mailbox_resolve(shared).await {
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut outbox_slot: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         for envelope in mb.inbox_snapshot().await {
             seen.insert(envelope.message_id.clone());
             inbox.push(scm_mailbox_message_json(&envelope, &peers));
@@ -711,7 +719,15 @@ pub(super) async fn scm_mailbox_list(shared: &SharedState, writer: WriterRef<'_>
                 }
                 baoclaw_core::mesh::mailbox::MailboxJournalEvent::Queued
                 | baoclaw_core::mesh::mailbox::MailboxJournalEvent::Acked => {
-                    outbox.push(message);
+                    // One Outbox row per message: an acked message carries both
+                    // a Queued and an Acked record, and the later event wins.
+                    match outbox_slot.get(&entry.envelope.message_id) {
+                        Some(&slot) => outbox[slot] = message,
+                        None => {
+                            outbox_slot.insert(entry.envelope.message_id.clone(), outbox.len());
+                            outbox.push(message);
+                        }
+                    }
                 }
                 baoclaw_core::mesh::mailbox::MailboxJournalEvent::Expired
                 | baoclaw_core::mesh::mailbox::MailboxJournalEvent::Stale => {
@@ -797,6 +813,11 @@ pub(super) async fn scm_mailbox_thread(
         for (_, outbound) in mb.outbound_snapshot().await {
             envelopes.extend(outbound);
         }
+        // Delivered/expired/acked mail lives only in the journal — without it
+        // the thread of a retired message would come back empty.
+        for entry in mb.journal().await {
+            envelopes.push(entry.envelope);
+        }
     }
     let thread = baoclaw_core::mesh::mailbox::mailbox_thread(envelopes, &correlation_id);
     let messages: Vec<serde_json::Value> = thread
@@ -838,7 +859,10 @@ pub(super) async fn scm_mailbox_health(shared: &SharedState, writer: WriterRef<'
         for peer in &peers {
             let inbox_depth = inbox
                 .iter()
-                .filter(|envelope| envelope.from_node == peer.node_id)
+                .filter(|envelope| {
+                    baoclaw_core::mesh::mailbox::node_id_from_urn(&envelope.from_node)
+                        == Some(peer.node_id.as_str())
+                })
                 .count();
             let outbound_depth = mb.pending_outbound(&peer.node_id).await;
             let drops = journal
@@ -871,4 +895,101 @@ pub(super) async fn scm_mailbox_health(shared: &SharedState, writer: WriterRef<'
             json!({ "peers": peer_rows, "journal_stats": journal_stats }),
         )
         .await;
+}
+
+#[cfg(test)]
+mod mailbox_message_json_tests {
+    use super::*;
+    use baoclaw_core::mesh::mailbox::{MailboxEnvelope, MailboxMessageType};
+
+    fn identity(alias: &str) -> NodeIdentity {
+        NodeIdentity::generate(Some(alias.to_string()))
+    }
+
+    fn peer_record(id: &NodeIdentity, tier: TrustTier) -> MeshPeer {
+        MeshPeer {
+            node_id: id.node_id.clone(),
+            node_urn: id.node_urn.clone(),
+            alias: id.alias.clone(),
+            public_key_base64: id.public_key_base64.clone(),
+            trust_tier: tier,
+            endpoints: vec![],
+            first_seen_at: 1,
+            last_seen_at: 1,
+            pinned_at: 1,
+            allowed_projects: vec!["*".to_string()],
+            last_seen_seq: 0,
+        }
+    }
+
+    fn envelope(sender: &NodeIdentity, receiver: &NodeIdentity) -> MailboxEnvelope {
+        MailboxEnvelope::new(
+            sender.node_urn.clone(),
+            receiver.node_urn.clone(),
+            MailboxMessageType::StatusPing,
+            serde_json::json!({ "note": "hi" }),
+        )
+    }
+
+    #[test]
+    fn message_json_resolves_provenance_by_node_id() {
+        let sender = identity("sender");
+        let receiver = identity("receiver");
+        let envelope = envelope(&sender, &receiver).signed(&sender).unwrap();
+        let peers = vec![peer_record(&sender, TrustTier::Worker)];
+
+        let value = scm_mailbox_message_json(&envelope, &peers);
+        let provenance = &value["provenance"];
+        assert_eq!(
+            provenance["peer"].as_str(),
+            Some(sender.node_id.as_str()),
+            "from_node is a URN while peers key on the bare hex node id"
+        );
+        assert_eq!(provenance["alias"].as_str(), Some("sender"));
+        assert_eq!(provenance["tier"].as_str(), Some("worker"));
+        assert_eq!(provenance["attestation"].as_str(), Some("verified"));
+    }
+
+    #[test]
+    fn message_json_degrades_unpinned_and_unattested_senders() {
+        let sender = identity("sender");
+        let receiver = identity("receiver");
+
+        let mut bare = envelope(&sender, &receiver);
+        bare.ref_artifact_urn = Some("urn:baoclaw:artifact:proj:x".to_string());
+        bare.ref_artifact_hash = Some("hash-v1".to_string());
+        let value = scm_mailbox_message_json(&bare, &[]);
+        assert_eq!(value["provenance"]["peer"].as_str(), Some("unknown_peer"));
+        assert_eq!(value["provenance"]["attestation"].as_str(), Some("missing"));
+        assert_eq!(
+            value["ref_artifact_urn"].as_str(),
+            Some("urn:baoclaw:artifact:proj:x")
+        );
+        assert_eq!(value["ref_artifact_hash"].as_str(), Some("hash-v1"));
+
+        let attested = envelope(&sender, &receiver).signed(&sender).unwrap();
+        let value = scm_mailbox_message_json(&attested, &[]);
+        assert_eq!(
+            value["provenance"]["attestation"].as_str(),
+            Some("unknown_peer")
+        );
+    }
+
+    #[test]
+    fn message_json_flags_key_mismatch_as_invalid() {
+        let sender = identity("sender");
+        let impostor = identity("impostor");
+        let receiver = identity("receiver");
+        let envelope = envelope(&sender, &receiver).signed(&sender).unwrap();
+        let mut foreign_key = peer_record(&sender, TrustTier::Worker);
+        foreign_key.public_key_base64 = impostor.public_key_base64.clone();
+        let peers = vec![foreign_key];
+
+        let value = scm_mailbox_message_json(&envelope, &peers);
+        assert_eq!(
+            value["provenance"]["peer"].as_str(),
+            Some(sender.node_id.as_str())
+        );
+        assert_eq!(value["provenance"]["attestation"].as_str(), Some("invalid"));
+    }
 }

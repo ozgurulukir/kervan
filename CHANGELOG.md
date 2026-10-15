@@ -8,6 +8,16 @@ calendar versioning (`YYYY.MM.DD`).
 
 ## [Unreleased]
 
+### Added
+
+- Read-only mailbox oversight (issue #136): a bounded envelope lifecycle
+  journal (drop-oldest, observability only) behind four strictly read-only
+  IPC methods — `mailboxList`, `mailboxDetail`, `mailboxThread`,
+  `mailboxHealth` (aliases `mailbox.*`) — and a three-pane email-client
+  panel in the web gateway with provenance attestation badges, correlation
+  thread views, and per-peer depth/capacity health. No mutation surface
+  exists by construction.
+
 ### Security
 
 - Legacy mesh state migration no longer imports the node identity or peer

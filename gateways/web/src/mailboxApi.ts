@@ -24,10 +24,7 @@ export const MAILBOX_RPC_METHODS = [
 export type MailboxRpcMethod = (typeof MAILBOX_RPC_METHODS)[number];
 
 export type MailboxAttestation =
-  | "verified"
-  | "invalid"
-  | "missing"
-  | "unknown_peer";
+  "verified" | "invalid" | "missing" | "unknown_peer";
 
 export type MailboxFolder = "inbox" | "outbox" | "queued" | "expired";
 
@@ -55,6 +52,8 @@ export interface MailboxMessage {
   replyTo: string | null;
   createdAt: number | null;
   expiresAt: number | null;
+  refArtifactUrn: string | null;
+  refArtifactHash: string | null;
   senderTier: string | null;
   provenance: MailboxProvenance;
   queuedPeer: string | null;
@@ -133,15 +132,27 @@ export function sanitizeMailboxParams(
   method: MailboxRpcMethod,
   raw?: unknown,
 ): SanitizeOk | SanitizeErr {
-  if (method === "mailbox.list" || method === "mailbox.health") return { ok: true };
+  if (method === "mailbox.list" || method === "mailbox.health")
+    return { ok: true };
   const requiredId =
     method === "mailbox.detail" ? "message_id" : "correlation_id";
-  if (raw === undefined || raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ok: false, error: `${method} requires a '${requiredId}' string param` };
+  if (
+    raw === undefined ||
+    raw === null ||
+    typeof raw !== "object" ||
+    Array.isArray(raw)
+  ) {
+    return {
+      ok: false,
+      error: `${method} requires a '${requiredId}' string param`,
+    };
   }
   const value = (raw as Record<string, unknown>)[requiredId];
   if (typeof value !== "string" || value.trim().length === 0) {
-    return { ok: false, error: `${method} requires a non-empty string '${requiredId}'` };
+    return {
+      ok: false,
+      error: `${method} requires a non-empty string '${requiredId}'`,
+    };
   }
   return { ok: true, params: { [requiredId]: value.trim() } };
 }
@@ -152,7 +163,11 @@ function stringOrNull(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-function numberOrNull(value: unknown, warnings: string[], field: string): number | null {
+function numberOrNull(
+  value: unknown,
+  warnings: string[],
+  field: string,
+): number | null {
   if (value === undefined || value === null) return null;
   if (typeof value === "number" && Number.isFinite(value)) return value;
   warnings.push(`mailbox: non-numeric ${field} skipped`);
@@ -180,7 +195,12 @@ function normalizeProvenance(
 ): MailboxProvenance {
   if (!isPlainObject(raw)) {
     warnings.push("mailbox: message without provenance object");
-    return { peer: "unknown_peer", alias: null, tier: null, attestation: "unknown_peer" };
+    return {
+      peer: "unknown_peer",
+      alias: null,
+      tier: null,
+      attestation: "unknown_peer",
+    };
   }
   const attestationRaw = raw.attestation;
   const attestation: MailboxAttestation =
@@ -223,6 +243,8 @@ export function normalizeMailboxMessage(
     replyTo: stringOrNull(raw.reply_to),
     createdAt: numberOrNull(raw.created_at, warnings, "created_at"),
     expiresAt: numberOrNull(raw.expires_at, warnings, "expires_at"),
+    refArtifactUrn: stringOrNull(raw.ref_artifact_urn),
+    refArtifactHash: stringOrNull(raw.ref_artifact_hash),
     senderTier: stringOrNull(raw.sender_tier),
     provenance: normalizeProvenance(raw.provenance, warnings),
     queuedPeer: stringOrNull(raw.queued_peer),
@@ -285,7 +307,8 @@ export function normalizeMailboxDetail(
     return { message: null };
   }
   // A null/absent message is a legitimate miss, not malformed input.
-  if (raw.message === null || raw.message === undefined) return { message: null };
+  if (raw.message === null || raw.message === undefined)
+    return { message: null };
   return { message: normalizeMailboxMessage(raw.message, warnings) };
 }
 
@@ -362,12 +385,41 @@ export function normalizeMailboxHealth(
     warnings.push("mailbox: health response missing peers array");
   }
   const stats = isPlainObject(raw.journal_stats) ? raw.journal_stats : null;
-  if (stats === null) warnings.push("mailbox: health response missing journal_stats");
+  if (stats === null)
+    warnings.push("mailbox: health response missing journal_stats");
   const journalStats = { ...emptyStats };
   for (const key of JOURNAL_STATS_KEYS) {
-    const camel = key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()) as keyof MailboxJournalStats;
+    const camel = key.replace(/_([a-z])/g, (_, c: string) =>
+      c.toUpperCase(),
+    ) as keyof MailboxJournalStats;
     journalStats[camel] = numberOr(stats === null ? undefined : stats[key], 0);
   }
   return { peers, journalStats };
 }
 
+/**
+ * Dispatches normalization by RPC method. Unknown methods return null.
+ * Wired into the WS bridge: every daemon response forwarded to the browser
+ * passes through here first.
+ */
+export function normalizeMailboxResult(
+  method: MailboxRpcMethod,
+  raw: unknown,
+  warnings: string[],
+):
+  | MailboxListResult
+  | MailboxDetailResult
+  | MailboxThreadResult
+  | MailboxHealthResult
+  | null {
+  switch (method) {
+    case "mailbox.list":
+      return normalizeMailboxList(raw, warnings);
+    case "mailbox.detail":
+      return normalizeMailboxDetail(raw, warnings);
+    case "mailbox.thread":
+      return normalizeMailboxThread(raw, warnings);
+    case "mailbox.health":
+      return normalizeMailboxHealth(raw, warnings);
+  }
+}
