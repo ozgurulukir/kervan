@@ -112,7 +112,7 @@ impl ContextHandoffPayload {
     pub fn parse(payload: &Value) -> Result<Self, ThreadError> {
         let inner = payload
             .get("handoff")
-            .filter(Value::is_object)
+            .filter(|v| v.is_object())
             .unwrap_or(payload);
         if !inner.is_object() {
             return Err(ThreadError::MalformedHandoff(
