@@ -37,12 +37,15 @@ export const shutdownCommand: CliCommand = {
     let daemonPid: number | null = null;
     try {
       const socketDir = path.join(os.tmpdir(), "baoclaw-sockets");
-      for (const file of fs.readdirSync(socketDir)) {
+      const files = await fs.promises.readdir(socketDir);
+      for (const file of files) {
         if (!file.endsWith(".json")) continue;
         try {
-          const meta = JSON.parse(
-            fs.readFileSync(path.join(socketDir, file), "utf-8"),
+          const content = await fs.promises.readFile(
+            path.join(socketDir, file),
+            "utf-8",
           );
+          const meta = JSON.parse(content);
           if (meta.socket === ctx.socketPath) {
             daemonPid = meta.pid;
             break;

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import { describe, test } from "node:test";
 import {
   abortCommand,
   allModularCommands,
+  shutdownCommand,
   clearCommand,
   CommandRegistry,
   debugCommand,
@@ -456,5 +458,62 @@ describe("CommandRegistry", () => {
     await meshCommand.execute("pair desktop-node", ctx);
     assert.equal(pairedEndpoint, "192.168.1.55:7100");
     assert.equal(prompted, true);
+  });
+
+  test("shutdownCommand reads socket metadata asynchronously", async () => {
+    const os = await import("node:os");
+    const path = await import("node:path");
+
+    const socketDir = path.join(os.tmpdir(), "baoclaw-sockets");
+    fs.mkdirSync(socketDir, { recursive: true });
+
+    const mockSocketPath = path.join(socketDir, "test-shutdown-async.sock");
+    const metaFile = path.join(socketDir, "test-shutdown-async.json");
+    fs.writeFileSync(metaFile, JSON.stringify({ pid: 999999, socket: mockSocketPath }));
+
+    let shutdownCalled = false;
+    let controlClosed = false;
+    let clientDisconnected = false;
+
+    // Stub process.exit to avoid terminating test runner
+    const origExit = process.exit;
+    let exitCode: number | null = null;
+    (process as any).exit = (code?: number) => {
+      exitCode = code ?? 0;
+      throw new Error("PROCESS_EXIT_" + exitCode);
+    };
+
+    const ctx = createMockContext({
+      socketPath: mockSocketPath,
+      client: {
+        call: async (method: string) => {
+          if (method === "shutdown") shutdownCalled = true;
+          return {};
+        },
+        disconnect: async () => {
+          clientDisconnected = true;
+        },
+      } as any,
+      control: {
+        close: async () => {
+          controlClosed = true;
+        },
+      } as any,
+    });
+
+    try {
+      await shutdownCommand.execute("", ctx);
+    } catch (e: any) {
+      if (!e.message.startsWith("PROCESS_EXIT_")) throw e;
+    } finally {
+      process.exit = origExit;
+      try { fs.unlinkSync(metaFile); } catch {}
+      try { fs.unlinkSync(mockSocketPath); } catch {}
+    }
+
+    assert.equal(shutdownCalled, true);
+    assert.equal(controlClosed, true);
+    assert.equal(clientDisconnected, true);
+    assert.equal(exitCode, 0);
   });
 });
