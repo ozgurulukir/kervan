@@ -13,6 +13,7 @@ pub mod failover;
 pub mod stream_ingest;
 
 pub mod evolution;
+pub mod fixture;
 pub mod git_info;
 pub mod kit;
 pub mod memory;
