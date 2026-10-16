@@ -623,6 +623,9 @@ pub async fn run_query_loop(
                 }
                 overflow_retries += 1;
                 context_overflow_compact(messages, &tx, &config).await;
+                if let Some(ref sm) = config.session_memory {
+                    sm.set_message_count(messages.len());
+                }
                 continue; // retry the query loop
             }
 
@@ -882,6 +885,9 @@ async fn enforce_token_budget(
                     let keep = adaptive_keep_recent(&config.adaptive_compact);
                     match compact_messages(messages, tx.clone(), &*config, keep).await {
                         Ok(_) => {
+                            if let Some(ref sm) = config.session_memory {
+                                sm.set_message_count(messages.len());
+                            }
                             record_compact_feedback(
                                 &mut config.adaptive_compact,
                                 messages,
@@ -899,6 +905,9 @@ async fn enforce_token_budget(
                         }
                     }
                 } else {
+                    if let Some(ref sm) = config.session_memory {
+                        sm.set_message_count(messages.len());
+                    }
                     record_compact_feedback(&mut config.adaptive_compact, messages, tokens_before);
                     config.compact_fail_count = 0;
                 }
