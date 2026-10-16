@@ -28,6 +28,9 @@
 //!   `Handle::block_on`; outside any runtime (unit tests, CLI callers) a
 //!   throwaway multi-thread runtime blocks on the future. `block_in_place`
 //!   requires the multi-thread flavor the daemon already runs.
+//!
+//! v1: the startup `context_fn` supplies an empty inbox (mesh-lifetime decoupling);
+//! `TeamDispatcher` holds the daemon executor `Arc` for the process lifetime; no mesh dispatch in v1.
 
 use std::sync::Arc;
 
