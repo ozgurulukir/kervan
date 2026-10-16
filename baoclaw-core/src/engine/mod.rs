@@ -14,6 +14,7 @@ pub mod stream_ingest;
 
 pub mod evolution;
 pub mod fixture;
+pub mod fixture_dispatch;
 pub mod git_info;
 pub mod kit;
 pub mod memory;
