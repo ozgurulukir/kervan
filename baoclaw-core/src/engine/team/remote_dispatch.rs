@@ -410,7 +410,134 @@ pub async fn execute_remote_subagent(
             .extra("duration_ms", serde_json::json!(duration_ms)),
     );
 
+    // 24E E2 CAS return leg: materialize advertised CAS deliverables into the
+    // caller workspace. Dormant until workers publish `deliverables` (they
+    // inline text output today) — needs_cas_return is false for the current
+    // response shape, so this is a zero-cost guard.
+    if needs_cas_return(&scrubbed_data) {
+        run_cas_return_leg(dispatcher.as_ref(), peer, &scrubbed_data, cwd).await;
+    }
+
     Ok(agent_res)
+}
+
+/// One content-addressed deliverable advertised in a remote sub-agent's
+/// response payload (24E E2 CAS return leg).
+#[derive(Debug, Clone)]
+struct CasDeliverable {
+    path: String,
+    urn: String,
+    sha256: String,
+}
+
+/// Parses the `deliverables` array out of a remote response payload. Entries
+/// missing any of `path` / `urn` / `sha256` (or non-object entries) are
+/// skipped rather than failing the whole manifest.
+///
+/// Dormant-but-ready: today the mesh worker inlines its output as text, so no
+/// response carries a `deliverables` manifest and [`needs_cas_return`] is
+/// false everywhere. Worker-side manifest publication is a follow-up slice;
+/// this leg ships ready to land bytes the moment manifests appear.
+fn cas_manifest(data: &serde_json::Value) -> Vec<CasDeliverable> {
+    data.get("deliverables")
+        .and_then(|v| v.as_array())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|e| {
+                    let obj = e.as_object()?;
+                    Some(CasDeliverable {
+                        path: obj.get("path")?.as_str()?.to_string(),
+                        urn: obj.get("urn")?.as_str()?.to_string(),
+                        sha256: obj.get("sha256")?.as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// True when the remote response advertises CAS deliverables to materialize.
+fn needs_cas_return(data: &serde_json::Value) -> bool {
+    !cas_manifest(data).is_empty()
+}
+
+/// 24E E2 CAS return leg: materializes each advertised CAS deliverable into
+/// the caller's workspace. Fetches the artifact over the dispatcher's CAS
+/// back-channel, copies the verified cache file to `cwd/<path>`, then
+/// re-hashes the landed bytes against the advertised `sha256` — any mismatch
+/// (or traversal path) is removed / loudly skipped. The remote reference is
+/// always kept on failure: a missing local copy never fails the agent run.
+async fn run_cas_return_leg(
+    dispatcher: &dyn RemoteToolDispatcher,
+    peer: &RemoteNodeCapability,
+    data: &serde_json::Value,
+    cwd: &str,
+) {
+    for d in cas_manifest(data) {
+        let fetched = dispatcher
+            .fetch_artifact(&peer.node_urn, &d.urn, &d.sha256)
+            .await;
+        let cache_path = match fetched {
+            Some(Ok(p)) => p,
+            _ => {
+                eprintln!(
+                    "[cas-return] deliverable fetch failed: {} ({}) — keeping remote reference",
+                    d.path,
+                    fetched
+                        .as_ref()
+                        .and_then(|r| r.as_ref().err())
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "dispatcher lacks CAS fetch".into())
+                );
+                continue;
+            }
+        };
+        if d.path.contains("..") {
+            eprintln!(
+                "[cas-return] rejected traversal path '{}' from peer '{}' — skipped",
+                d.path, peer.alias
+            );
+            continue;
+        }
+        let dest = std::path::Path::new(cwd).join(&d.path);
+        if let Some(parent) = dest.parent() {
+            if let Err(e) = tokio::fs::create_dir_all(parent).await {
+                eprintln!(
+                    "[cas-return] mkdir {} failed: {e} — keeping remote reference",
+                    parent.display()
+                );
+                continue;
+            }
+        }
+        match tokio::fs::copy(&cache_path, &dest).await {
+            Err(e) => {
+                eprintln!(
+                    "[cas-return] copy to {} failed: {e} — keeping remote reference",
+                    dest.display()
+                );
+            }
+            Ok(_) => {
+                // Re-hash the landed bytes: the cache was verified at fetch
+                // time, but the local copy must stand on its own before the
+                // agent's downstream consumers trust it.
+                let landed = tokio::fs::read(&dest).await.unwrap_or_default();
+                use sha2::Digest as _;
+                let mut hasher = sha2::Sha256::new();
+                hasher.update(&landed);
+                let got = format!("{:x}", hasher.finalize());
+                if got != d.sha256 {
+                    let _ = tokio::fs::remove_file(&dest).await;
+                    eprintln!(
+                        "[cas-return] sha mismatch for {} (expected {}, got {}) — landed file removed",
+                        d.path, d.sha256, got
+                    );
+                } else {
+                    eprintln!("[cas-return] fetched {} sha ok from {}", d.path, peer.alias);
+                }
+            }
+        }
+    }
 }
 
 /// One pending remote sub-agent execution, resolved by pre-flight locality evaluation.
@@ -865,5 +992,157 @@ mod tests {
         let result = execute_remote_subagent_task(Some(dispatcher), None, None, task, rx).await;
         let err = result.unwrap_err();
         assert_eq!(err.code, "node_unreachable", "unexpected error: {err}");
+    }
+
+    // ---- 24E E2: CAS return leg ----
+
+    /// Dispatcher whose meta-tool RPCs are never reached; only the CAS
+    /// artifact back-channel is live, resolving to a caller-provided cache path.
+    struct FakeCasDispatcher(std::path::PathBuf);
+
+    #[async_trait::async_trait]
+    impl RemoteToolDispatcher for FakeCasDispatcher {
+        async fn dispatch(
+            &self,
+            _target_node_urn: &str,
+            _request: MetaToolRpcRequest,
+        ) -> Result<MetaToolRpcResponse, ToolError> {
+            Err(ToolError::ExecutionFailed("unused".into()))
+        }
+
+        async fn cancel(&self, _target_node_urn: &str, _call_id: &str) {}
+
+        async fn fetch_artifact(
+            &self,
+            _peer_urn: &str,
+            _urn: &str,
+            _sha256: &str,
+        ) -> Option<std::io::Result<std::path::PathBuf>> {
+            Some(Ok(self.0.clone()))
+        }
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(bytes);
+        format!("{:x}", h.finalize())
+    }
+
+    /// 24E E2: manifest parsing keeps exactly the well-formed deliverable entries —
+    /// non-objects, non-string fields, and entries missing urn/sha are skipped.
+    #[test]
+    fn t_cas_manifest_valid_and_malformed() {
+        let data: serde_json::Value = serde_json::json!({
+            "output": "text",
+            "deliverables": [
+                { "path": "sub/out.md", "urn": "urn:baoclaw:cas:a1", "sha256": sha256_hex(b"ok") },
+                "not-an-object",
+                { "path": 42, "urn": "urn:baoclaw:cas:b2", "sha256": "x" },
+                { "path": "no-urn.md" }
+            ]
+        });
+        let manifest = cas_manifest(&data);
+        assert_eq!(
+            manifest.len(),
+            1,
+            "only the valid entry survives: {manifest:?}"
+        );
+        assert_eq!(manifest[0].path, "sub/out.md");
+        assert_eq!(manifest[0].urn, "urn:baoclaw:cas:a1");
+        assert_eq!(manifest[0].sha256, sha256_hex(b"ok"));
+        assert!(needs_cas_return(&data));
+    }
+
+    /// 24E E2: the current worker response shape (inline text, no manifest)
+    /// must not trigger the CAS return leg.
+    #[test]
+    fn t_needs_cas_return_false_for_worker_shape() {
+        let data: serde_json::Value = serde_json::json!({ "agent_id": "a1", "output": "done" });
+        assert!(!needs_cas_return(&data));
+    }
+
+    /// 24E E2: a cache file whose bytes do not match the advertised sha256 must
+    /// never land in the caller's workspace — the landed copy is removed.
+    #[tokio::test]
+    async fn t_cas_return_corrupt_sha_removed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = tmp.path().join("cache.bin");
+        std::fs::write(&cache, "WRONG BYTES").unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "landed.txt", "urn": "urn:baoclaw:cas:a1",
+                  "sha256": sha256_hex(b"the genuine artifact") }
+            ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache)).as_ref(),
+            &cap(),
+            &data,
+            cwd.to_str().unwrap(),
+        )
+        .await;
+        assert!(
+            !cwd.join("landed.txt").exists(),
+            "corrupt-sha artifact must not survive in the workspace"
+        );
+    }
+
+    /// 24E E2: a traversal path from a (possibly hostile) peer is rejected
+    /// before any file is written outside the caller's workspace.
+    #[tokio::test]
+    async fn t_cas_return_rejects_path_traversal() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = tmp.path().join("cache.bin");
+        let content = b"evil bytes";
+        std::fs::write(&cache, content).unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "../evil", "urn": "urn:baoclaw:cas:a1",
+                  "sha256": sha256_hex(content) }
+            ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache)).as_ref(),
+            &cap(),
+            &data,
+            cwd.to_str().unwrap(),
+        )
+        .await;
+        assert!(
+            !tmp.path().join("evil").exists() && !cwd.join("evil").exists(),
+            "traversal path must not write outside the workspace"
+        );
+    }
+
+    /// 24E E2: the happy path — a sha-verified cache file lands at
+    /// `cwd/<path>` with byte-identical content.
+    #[tokio::test]
+    async fn t_cas_return_happy_path_lands_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = tmp.path().join("cache.bin");
+        let content = b"genuine artifact bytes";
+        std::fs::write(&cache, content).unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "sub/out.md", "urn": "urn:baoclaw:cas:a1",
+                  "sha256": sha256_hex(content) }
+            ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache)).as_ref(),
+            &cap(),
+            &data,
+            cwd.to_str().unwrap(),
+        )
+        .await;
+        let landed = tokio::fs::read(cwd.join("sub/out.md")).await.unwrap();
+        assert_eq!(landed, content, "landed bytes must match the artifact");
     }
 }
