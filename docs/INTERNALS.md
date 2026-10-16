@@ -64,6 +64,7 @@ To prevent loss of architectural context between sub-agent sessions, BaoClaw aut
 2. **Pipeline Integration:**
    - On artifact persistence in `TeamExecutor::maybe_persist_agent_artifact`, deliverables matching architectural patterns are asynchronously parsed by `DecisionExtractor`.
    - Extracted decisions are formatted as token-bounded declarative statements (`[Title] Decision. Context: ... Consequences: ...`) and upserted via `store.upsert_deliverable_decision()` with `category: MemoryCategory::Decision` and provenance `source: "deliverable:<urn>"`.
+   - The pipeline is gated by `memory.decision_extraction` in the config: `enabled: false` skips extraction entirely, and `min_importance` (default 0.85, clamped to 0.0–1.0) sets the importance assigned to persisted decisions.
 3. **Idempotency & Revision Updates:**
    - Exact-content matches are idempotent no-ops (`created: false`).
    - If a deliverable is revised with an updated decision under the same title or source URN, the existing entry is updated in-place (updating content, timestamp, and bumping `recall_count`) without generating duplicate entries.
