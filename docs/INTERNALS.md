@@ -1102,6 +1102,13 @@ To enable multi-host distributed fleet communications across physical machines a
 - **Pilots**: `examples/fixtures/morning-brief.json` (daily 08:30 brief → operator mailbox, digest, quiet 22–07) and `mailbox-duty.json` (`mailbox_delivered` trigger → inbox triage); toolbelts use registry names (`mailbox`, `CatalogTool`, `WebSearchTool`).
 - **v1 limitations**: inbox context empty in v1 (`notify_mailbox_delivered()` exists but drain-site wiring is deferred), so no fixture→fixture chain can occur yet — the breaker is pinned at the seam (`fire_trigger` with an explicit chain id) for when it lands; router-table channel mapping and turn-boundary session injection deferred.
 
+### Mesh hardening (24E) (`remote_dispatch.rs`, `discovery.rs`, `router.rs`)
+
+- **Session-riding dispatch**: `resolve_transport` checks the router's established-session table (`MeshTransportServer::list_active_peers`) first — dispatch rides the live Noise session (Stream 0x05 already multiplexes via router connections); advertised-endpoint dial is the fallback, gated by a 2s TCP probe (`discovery::probe_endpoint`, `DISPATCH_PROBE_TIMEOUT`). Unreachable targets fail LOUD with `TeamError node_unreachable` carrying alias + endpoint + outbound-first hint (peer dials HQ on NAT'd peers), and emit `dispatch.remote ok=false` with reason — no more silent 30-min hangs on stale mDNS endpoints.
+- **Beacon truth**: the mDNS beacon announces the transport server's ACTUAL bound port (`MeshTransportServer.local_addr`), not the configured one — ephemeral-port and stale-announce classes eliminated; mismatch is logged at start.
+- **CAS return leg (dormant-but-ready)**: if a remote dispatch response declares a `deliverables` manifest ({path, urn, sha256}), `run_cas_return_leg` fetches each artifact over the mesh CAS (`fetch_artifact` with internal rolling-hash verification), re-hashes landed bytes, rejects `..` traversal, and lands files under the workspace cwd; fetch/verify failures warn and keep the remote reference without failing the dispatch. Today the worker inlines text output (no manifest), so the leg is dormant — activation requires worker-side manifest publication (follow-up).
+- **v1 limitations**: live two-node NAT integration test is an ops step; worker-side deliverable manifest publication deferred.
+
 ## See also
 
 - [Mesh mailbox interim-state (PR #129 fold-in)](mesh-mailbox-interim-state.md)
