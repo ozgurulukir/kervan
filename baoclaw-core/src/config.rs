@@ -401,6 +401,12 @@ pub struct TeamsConfig {
     /// delegate). `false` restores exact full prompt inheritance.
     #[serde(default = "default_true")]
     pub lean_subagent_context: bool,
+    /// Telemetry emit (default true, 24C): gates the ONE team-rollup
+    /// `task.completed` line emitted per team execution onto the fleet
+    /// event feed. The per-agent 24A feed events stay unconditionally on —
+    /// this knob only silences the telemetry-enriched rollup emit.
+    #[serde(default = "default_true")]
+    pub telemetry_emit: bool,
 }
 
 fn default_teams_max_team_duration_secs() -> Option<u64> {
@@ -424,6 +430,7 @@ impl Default for TeamsConfig {
             git_merge_strategy: GitMergeStrategy::default(),
             tool_permissions: TeamToolPermissions::ReadOnly,
             lean_subagent_context: default_true(),
+            telemetry_emit: default_true(),
         }
     }
 }
@@ -1945,6 +1952,16 @@ mod tests {
         let bad: Result<BaoclawConfig, _> =
             serde_json::from_str(r#"{"teams": {"tool_permissions": "yolo"}}"#);
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn test_teams_telemetry_emit_knob() {
+        // Missing knob = rollup emit stays ON (24A per-agent lines unconditional).
+        let config: BaoclawConfig = serde_json::from_str(r#"{"teams": {}}"#).unwrap();
+        assert!(config.teams.telemetry_emit);
+        let config: BaoclawConfig =
+            serde_json::from_str(r#"{"teams": {"telemetry_emit": false}}"#).unwrap();
+        assert!(!config.teams.telemetry_emit);
     }
 
     #[test]

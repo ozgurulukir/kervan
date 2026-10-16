@@ -332,6 +332,26 @@ impl EventsFeed {
     }
 }
 
+/// 24C telemetry knob (`teams.telemetry.emit`, default true): gates ONLY the
+/// telemetry-enriched emits (the team-rollup `task.completed` line), NOT the
+/// base 24A feed events — session wake/end, mailbox, and the per-agent
+/// `task.completed` usage lines stay unconditionally on so the feed remains
+/// a complete audit substrate.
+static TELEMETRY_ENABLED: OnceLock<bool> = OnceLock::new();
+
+/// Seed the telemetry emit knob from `teams.telemetry.emit` at daemon
+/// startup. First write wins for the process lifetime (mirrors the `FEED`
+/// global above); an unset knob means enabled.
+pub fn set_telemetry_enabled(enabled: bool) {
+    let _ = TELEMETRY_ENABLED.set(enabled);
+}
+
+/// Whether telemetry-enriched emits (team rollup) may fire. Defaults to
+/// `true` when never seeded.
+pub fn telemetry_enabled() -> bool {
+    *TELEMETRY_ENABLED.get().unwrap_or(&true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +464,13 @@ mod tests {
             assert!(serde_json::from_str::<serde_json::Value>(line).is_ok());
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_telemetry_emit_knob_disables() {
+        // OnceLock one-shot: the ONLY set_telemetry_enabled call in the lib
+        // test suite (startup.rs L626 seed is a non-test path — verified).
+        set_telemetry_enabled(false);
+        assert!(!telemetry_enabled());
     }
 }
