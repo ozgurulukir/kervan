@@ -626,7 +626,7 @@ impl WakeManager {
             FeedEvent::new(EventKind::SessionWake)
                 .correlation_id(entry.clone())
                 .reason("inline"),
-        ); // fleet event feed (24A)
+        );
         let manager = Arc::clone(&self);
         tokio::spawn(async move {
             let text = handle
@@ -634,7 +634,7 @@ impl WakeManager {
                 .unwrap_or_else(|e| format!("Wake session error: {}", e));
             let _ignore = permit;
             manager.complete_history(&entry, &text).await;
-            emit_global(FeedEvent::new(EventKind::SessionEnd).correlation_id(entry.clone())); // fleet event feed (24A)
+            emit_global(FeedEvent::new(EventKind::SessionEnd).correlation_id(entry.clone()));
             let _ = manager.result_tx.send(WakeResult {
                 subscription_id: String::new(),
                 subscription_name: format!("inline:{label}"),
@@ -726,7 +726,7 @@ impl WakeManager {
             FeedEvent::new(EventKind::SessionWake)
                 .correlation_id(entry.clone())
                 .reason("scheduled"),
-        ); // fleet event feed (24A)
+        );
         let manager = Arc::clone(&self);
         let sub_id = sub.id.clone();
         let sub_name = sub.name.clone();
@@ -737,7 +737,7 @@ impl WakeManager {
                 .unwrap_or_else(|e| format!("Wake session error: {}", e));
             let _ignore = permit;
             manager.complete_history(&entry, &text).await;
-            emit_global(FeedEvent::new(EventKind::SessionEnd).correlation_id(entry.clone())); // fleet event feed (24A)
+            emit_global(FeedEvent::new(EventKind::SessionEnd).correlation_id(entry.clone()));
             manager.stamp_result(&sub_id, &text).await;
             let _ = manager.result_tx.send(WakeResult {
                 subscription_id: sub_id,

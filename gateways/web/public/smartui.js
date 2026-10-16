@@ -162,32 +162,22 @@
   }
 
   // ── {% expr %} inline substitution ───────────────────────────
-  // Pure helper alongside subst(): replaces {% expr %} with the
-  // HTML-ESCAPED value of the dotted lookup, and {%{ expr }%} with the
-  // raw value (explicit opt-out). Unresolved → em-dash, matching {{ }}.
-  function escapeHtml(s) {
-    return String(s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
+  // Pure helper alongside subst(): replaces {% expr %} with the value of
+  // the dotted lookup. Deliberately NO HTML escaping: every SmartUI sink
+  // is a text node (el() → textContent, see the security header), so
+  // escaped values would render their entities literally — and a "raw"
+  // variant would be indistinguishable today while becoming a model-driven
+  // HTML-injection path the moment an innerHTML sink appears. If an
+  // innerHTML sink is ever introduced, ALL substitution paths need
+  // escaping, not just this one. Unresolved → em-dash, matching {{ }}.
   function substInline(str, data) {
-    return (
-      String(str)
-        // raw variant first so its braces are not misread by the escaped form
-        .replace(/\{%\{\s*([\w.-]+(?:\.[\w.-]+)*)\s*\}%\}/g, (_, expr) => {
-          const v = lookup(data, expr);
-          if (v === undefined || v === null) return "—";
-          return typeof v === "object" ? JSON.stringify(v) : String(v);
-        })
-        .replace(/\{%\s*([\w.-]+(?:\.[\w.-]+)*)\s*%\}/g, (_, expr) => {
-          const v = lookup(data, expr);
-          if (v === undefined || v === null) return "—";
-          return escapeHtml(typeof v === "object" ? JSON.stringify(v) : v);
-        })
+    return String(str).replace(
+      /\{%\s*([\w.-]+(?:\.[\w.-]+)*)\s*%\}/g,
+      (_, expr) => {
+        const v = lookup(data, expr);
+        if (v === undefined || v === null) return "—";
+        return typeof v === "object" ? JSON.stringify(v) : String(v);
+      },
     );
   }
 
@@ -517,8 +507,10 @@
 
   // ── activity-feed: fleet event timeline + session-wake chip ──
   // Fetches the rotating event feed through the data channel (tail=N →
-  // gateway returns the last N JSONL rows), renders reverse-
-  // chronological rows, polls every 5s while connected. New
+  // gateway returns the last N JSONL rows). The data request also binds a
+  // gateway watcher (push on change); the 5s poll stays as a change-gated
+  // fallback — the timeline rebuilds only when the newest row changed, so
+  // idle polls cost one snapshot reply and a chip age refresh. New
   // mailbox.delivered correlation ids dispatch "baoclaw:mailbox-delivered"
   // so app.js can drive the mailbox panel's existing refresh path.
   const FEED_PATH = "events/live.jsonl";
@@ -575,67 +567,81 @@
     root.appendChild(list);
 
     let lastMail = {}; // correlation_id → seen
+    let lastSig = null; // rows-length + newest ts — gates rebuilds between events
     function render(rows) {
-      while (list.firstChild) list.removeChild(list.firstChild);
       const evs = (Array.isArray(rows) ? rows : [])
+        .filter((ev) => ev && typeof ev === "object")
         .slice(-FEED_MAX_ROWS)
         .reverse();
-      if (!evs.length) {
-        list.appendChild(
-          el(
-            "div",
-            "sui-tl-empty",
-            String(node.emptyText || "No fleet events yet."),
-          ),
-        );
+      // The "Ns ago" chip must tick every poll even when nothing happened,
+      // but the timeline rebuild and the mailbox-delivered dispatch only
+      // fire when the row set actually changed.
+      const sig = evs.length + ":" + (evs.length ? String(evs[0].ts) : "");
+      if (sig !== lastSig) {
+        lastSig = sig;
+        while (list.firstChild) list.removeChild(list.firstChild);
+        if (!evs.length) {
+          list.appendChild(
+            el(
+              "div",
+              "sui-tl-empty",
+              String(node.emptyText || "No fleet events yet."),
+            ),
+          );
+        }
+        const mailIds = {};
+        for (const ev of evs) {
+          const tone = feedTone(ev.kind);
+          const row = el("div", "sui-tl-item");
+          row.appendChild(el("span", "sui-tl-dot sui-tone-" + tone));
+          const body = el("div", "sui-tl-body");
+          const line = el("div", "sui-tl-line");
+          line.appendChild(el("span", "sui-tl-time", feedTime(ev.ts)));
+          line.appendChild(
+            el(
+              "span",
+              "sui-badge sui-tone-" + tone,
+              String(ev.kind || "event"),
+            ),
+          );
+          if (ev.node)
+            line.appendChild(
+              el("span", "sui-tl-node", String(ev.node).slice(0, 8)),
+            );
+          body.appendChild(line);
+          body.appendChild(
+            el("div", "sui-tl-summary", substInline(feedSummary(ev), ev)),
+          );
+          row.appendChild(body);
+          list.appendChild(row);
+          if (ev.kind === "mailbox.delivered" && ev.correlation_id)
+            mailIds[ev.correlation_id] = true;
+        }
+        // DOM cap: evs is sliced to FEED_MAX_ROWS before appending.
+        const fresh = Object.keys(mailIds).filter((id) => !lastMail[id]);
+        lastMail = mailIds;
+        if (fresh.length) {
+          try {
+            document.dispatchEvent(
+              new CustomEvent("baoclaw:mailbox-delivered", {
+                detail: { ids: fresh },
+              }),
+            );
+          } catch {
+            /* no CustomEvent — the panel's own timer still refreshes */
+          }
+        }
       }
-      const mailIds = {};
       let latestWake = null;
       for (const ev of evs) {
-        if (!ev || typeof ev !== "object") continue;
-        const tone = feedTone(ev.kind);
-        const row = el("div", "sui-tl-item");
-        row.appendChild(el("span", "sui-tl-dot sui-tone-" + tone));
-        const body = el("div", "sui-tl-body");
-        const line = el("div", "sui-tl-line");
-        line.appendChild(el("span", "sui-tl-time", feedTime(ev.ts)));
-        line.appendChild(
-          el("span", "sui-badge sui-tone-" + tone, String(ev.kind || "event")),
-        );
-        if (ev.node)
-          line.appendChild(
-            el("span", "sui-tl-node", String(ev.node).slice(0, 8)),
-          );
-        body.appendChild(line);
-        body.appendChild(
-          el("div", "sui-tl-summary", substInline(feedSummary(ev), ev)),
-        );
-        row.appendChild(body);
-        list.appendChild(row);
-        if (ev.kind === "mailbox.delivered" && ev.correlation_id)
-          mailIds[ev.correlation_id] = true;
         if (
           ev.kind === "session.wake" &&
           (!latestWake || String(ev.ts) > String(latestWake.ts))
         )
           latestWake = ev;
       }
-      // DOM cap: render() slices to FEED_MAX_ROWS before appending.
       const age = latestWake ? wakeAge(latestWake.ts) : null;
       chip.textContent = age ? "last wake " + age : "no wake seen";
-      const fresh = Object.keys(mailIds).filter((id) => !lastMail[id]);
-      lastMail = mailIds;
-      if (fresh.length) {
-        try {
-          document.dispatchEvent(
-            new CustomEvent("baoclaw:mailbox-delivered", {
-              detail: { ids: fresh },
-            }),
-          );
-        } catch {
-          /* no CustomEvent — the panel's own timer still refreshes */
-        }
-      }
     }
 
     let iv = 0;
@@ -649,6 +655,7 @@
       dataRequest({ action: "data", path: FEED_PATH, tail: FEED_MAX_ROWS })
         .then((res) => render(res && res.body !== undefined ? res.body : res))
         .catch(() => {
+          lastSig = null; // force a rebuild once the feed answers again
           while (list.firstChild) list.removeChild(list.firstChild);
           list.appendChild(
             el("div", "sui-tl-empty", "Event feed unavailable."),

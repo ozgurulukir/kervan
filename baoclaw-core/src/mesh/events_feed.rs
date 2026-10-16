@@ -5,15 +5,24 @@
 // (24C), and (3) fixture history (24D). Every payload field passes through the
 // WireScrubber before serialization, so the feed can never leak secrets.
 // Append-only line writes (`write_all` + `flush`) are crash-safe per line;
-// rotation at 5 MB renames the live file to `live.1.jsonl`.
+// rotation at 1 MB renames the live file to `live.1.jsonl`. The threshold
+// deliberately stays under the web gateway's 2 MiB data-file cap
+// (`MAX_DATA_FILE_BYTES` in dataChannel.ts) so a live feed file is always
+// servable — rotate-before-cap is a cross-language contract.
 //
-// Wiring choice (v1, documented): consumers use a process-global
-// `OnceLock<Arc<EventsFeed>>` (`global()`) instead of a kit-held field. The
-// emit sites (wake manager, mailbox drain, team executor, remote dispatch)
-// live in struct contexts that do not all carry the kit, and threading an
-// `Arc` through every constructor for an observability-only feed would touch
-// dozens of signatures. The global is lazily initialized against the default
-// home dir and overridable in tests via `init_global_at` (first caller wins).
+// Wiring choice (v1, documented): emit sites use a process-global
+// `OnceLock<Arc<EventsFeed>>` instead of a kit-held field. The emit sites
+// (wake manager, mailbox drain, team executor, remote dispatch) live in
+// struct contexts that do not all carry the kit, and threading an `Arc`
+// through every constructor for an observability-only feed would touch
+// dozens of signatures. The daemon bootstrap installs the global via
+// `init_global_default()`; before that install — and in test runs, which
+// never install it — `emit_global` is a no-op, keeping `cargo test`
+// hermetic (no writes to the real home feed). The feed Mutex is held across
+// the single-line append (a bounded, sub-millisecond local write): a
+// deliberate deviation from the no-blocking-I/O-under-lock guidance for a
+// line-sized observability sink; the only multi-syscall path is the
+// one-rename rotation.
 
 use crate::engine::session_persistence::default_baoclaw_home_dir;
 use crate::mesh::wire_scrubber::WireScrubber;
@@ -22,8 +31,12 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Rotation threshold: the live feed rolls over to `live.1.jsonl` at 5 MB.
-pub const FEED_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
+/// Rotation threshold: the live feed rolls over to `live.1.jsonl` at 1 MB.
+/// Must stay below the web gateway's 2 MiB data-file cap (MAX_DATA_FILE_BYTES
+/// in gateways/web/src/dataChannel.ts) so the live file is always servable —
+/// enforced at compile time.
+pub const FEED_ROTATE_BYTES: u64 = 1024 * 1024;
+const _: () = assert!(FEED_ROTATE_BYTES < 2 * 1024 * 1024);
 
 /// Feed file name inside the events directory.
 pub const FEED_FILE_NAME: &str = "live.jsonl";
@@ -63,9 +76,10 @@ impl EventKind {
 
 /// One feed record. Optional payload fields are scrubbed individually, so the
 /// serialized line is always valid JSONL (scrubbing never corrupts structure).
-#[derive(Debug, Clone, Default)]
+/// `kind` is mandatory — every line carries a whitelisted wire name.
+#[derive(Debug, Clone)]
 pub struct FeedEvent {
-    pub kind: Option<EventKind>,
+    pub kind: EventKind,
     pub agent: Option<String>,
     pub node: Option<String>,
     pub reason: Option<String>,
@@ -77,8 +91,12 @@ pub struct FeedEvent {
 impl FeedEvent {
     pub fn new(kind: EventKind) -> Self {
         Self {
-            kind: Some(kind),
-            ..Default::default()
+            kind,
+            agent: None,
+            node: None,
+            reason: None,
+            correlation_id: None,
+            extra: Vec::new(),
         }
     }
 
@@ -112,7 +130,7 @@ impl FeedEvent {
 /// `ts` is RFC 3339 UTC. Every string payload field passes through the
 /// scrubber, so the returned line is always parseable JSON with redacted
 /// secrets.
-pub fn encode_feed_line(event: &FeedEvent, scrubber: &WireScrubber, ts: &str) -> String {
+fn encode_feed_line(event: &FeedEvent, scrubber: &WireScrubber, ts: &str) -> String {
     // Assembled in insertion order (serde_json::Map would sort keys
     // alphabetically, breaking the stable "ts then kind" prefix contract).
     let mut parts: Vec<String> = Vec::with_capacity(6 + event.extra.len());
@@ -120,15 +138,12 @@ pub fn encode_feed_line(event: &FeedEvent, scrubber: &WireScrubber, ts: &str) ->
         "\"ts\":{}",
         serde_json::to_string(ts).unwrap_or_else(|_| "\"\"".into())
     ));
-    if let Some(kind) = event.kind {
-        parts.push(format!(
-            "\"kind\":{}",
-            serde_json::to_string(kind.as_str()).unwrap_or_else(|_| "\"\"".into())
-        ));
-    }
-    let scrub_opt = |s: &Option<String>| -> Option<String> {
-        s.as_ref().map(|v| scrubber.scrub_text(v))
-    };
+    parts.push(format!(
+        "\"kind\":{}",
+        serde_json::to_string(event.kind.as_str()).unwrap_or_else(|_| "\"\"".into())
+    ));
+    let scrub_opt =
+        |s: &Option<String>| -> Option<String> { s.as_ref().map(|v| scrubber.scrub_text(v)) };
     for (key, value) in [
         ("agent", scrub_opt(&event.agent)),
         ("node", scrub_opt(&event.node)),
@@ -192,7 +207,9 @@ impl EventsFeed {
 
     /// Default feed location: `~/.baoclaw/events/live.jsonl` (or `$BAOCLAW_HOME`).
     pub fn default_path() -> PathBuf {
-        default_baoclaw_home_dir().join("events").join(FEED_FILE_NAME)
+        default_baoclaw_home_dir()
+            .join("events")
+            .join(FEED_FILE_NAME)
     }
 
     /// Creates a feed writer at the default home location.
@@ -246,35 +263,17 @@ impl EventsFeed {
                 let _ = fs::rename(&inner.path, &rotated);
             }
         }
-        inner.file = Some(OpenOptions::new().create(true).append(true).open(&inner.path)?);
+        inner.file = Some(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&inner.path)?,
+        );
         Ok(())
-    }
-
-    /// Read the tail of the live feed (used by tests and diagnostics).
-    pub fn read_tail(&self, max_lines: usize) -> std::io::Result<Vec<String>> {
-        let path = self.inner.lock().ok().map(|i| i.path.clone());
-        let Some(path) = path else {
-            return Ok(Vec::new());
-        };
-        let content = fs::read_to_string(path).unwrap_or_default();
-        let lines: Vec<String> = content.lines().map(str::to_string).collect();
-        let skip = lines.len().saturating_sub(max_lines);
-        Ok(lines.into_iter().skip(skip).collect())
     }
 }
 
 static FEED: OnceLock<Arc<EventsFeed>> = OnceLock::new();
-
-/// Process-global feed handle (v1 wiring choice — see module docs).
-pub fn global() -> &'static Arc<EventsFeed> {
-    FEED.get_or_init(|| {
-        Arc::new(
-            EventsFeed::open_default()
-                .or_else(|_| EventsFeed::open_in(std::env::temp_dir()))
-                .unwrap_or_else(|_| dead_handle()),
-        )
-    })
-}
 
 /// Last-resort handle for a system with no writable directory at all.
 /// `emit` swallows the ensure_handle error, so records are silently
@@ -289,21 +288,48 @@ fn dead_handle() -> EventsFeed {
     }
 }
 
+/// Install the global feed at the default home location. Called once by the
+/// daemon bootstrap; first install wins for the process lifetime.
+pub fn init_global_default() -> &'static Arc<EventsFeed> {
+    init_global_at(default_baoclaw_home_dir().join("events"))
+}
+
 /// Install the global feed against an explicit directory (first caller wins;
-/// used by the daemon bootstrap and tests).
+/// daemon-bootstrap seam). Falls back to the default home, then to a dead
+/// handle that silently drops records — the feed must never take the daemon
+/// down at startup.
 pub fn init_global_at(dir: PathBuf) -> &'static Arc<EventsFeed> {
     FEED.get_or_init(|| {
-        Arc::new(
-            EventsFeed::open_in(dir)
-                .unwrap_or_else(|_| EventsFeed::open_default().expect("default feed dir writable")),
-        )
+        let opened = EventsFeed::open_in(dir).or_else(|_| EventsFeed::open_default());
+        match opened {
+            Ok(feed) => Arc::new(feed),
+            Err(_) => Arc::new(dead_handle()),
+        }
     })
 }
 
-/// Fire-and-forget emit against the global feed. Never panics, never blocks
-/// the caller on I/O beyond a single line append.
+/// Fire-and-forget emit against the global feed. A no-op until the daemon
+/// bootstrap installs the feed, so library tests never write the real home
+/// feed. Never panics; the caller never blocks beyond a single line append.
 pub fn emit_global(event: FeedEvent) {
-    global().emit(event);
+    if let Some(feed) = FEED.get() {
+        feed.emit(event);
+    }
+}
+
+#[cfg(test)]
+impl EventsFeed {
+    /// Test-only tail read; production consumers go through the gateway.
+    fn read_tail(&self, max_lines: usize) -> std::io::Result<Vec<String>> {
+        let path = self.inner.lock().ok().map(|i| i.path.clone());
+        let Some(path) = path else {
+            return Ok(Vec::new());
+        };
+        let content = fs::read_to_string(path).unwrap_or_default();
+        let lines: Vec<String> = content.lines().map(str::to_string).collect();
+        let skip = lines.len().saturating_sub(max_lines);
+        Ok(lines.into_iter().skip(skip).collect())
+    }
 }
 
 #[cfg(test)]
@@ -321,7 +347,11 @@ mod tests {
     #[test]
     fn test_append_and_line_format() {
         let (dir, feed) = temp_feed("append");
-        feed.emit(FeedEvent::new(EventKind::SessionWake).agent("alpha").reason("cron tick"));
+        feed.emit(
+            FeedEvent::new(EventKind::SessionWake)
+                .agent("alpha")
+                .reason("cron tick"),
+        );
         feed.emit(
             FeedEvent::new(EventKind::TaskCompleted)
                 .agent("beta")
@@ -366,9 +396,13 @@ mod tests {
             .agent("agent-a")
             .reason("token sk-ant-api03-abcdef1234567890abcdef1234567890 leaked");
         let line = encode_feed_line(&event, &scrubber, "2026-10-15T00:00:00Z");
-        assert!(!line.contains("sk-ant-api03"), "line must not contain raw key: {line}");
+        assert!(
+            !line.contains("sk-ant-api03"),
+            "line must not contain raw key: {line}"
+        );
         assert!(line.contains("[REDACTED_SECRET]"));
-        let parsed: serde_json::Value = serde_json::from_str(&line).expect("scrubbed line stays valid JSON");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&line).expect("scrubbed line stays valid JSON");
         assert_eq!(parsed["kind"], "mailbox.delivered");
         let (dir, feed) = temp_feed("scrub");
         feed.emit(event);

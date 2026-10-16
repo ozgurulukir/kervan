@@ -3181,21 +3181,25 @@ impl TeamExecutor {
             crate::engine::session_persistence::persist_session_state_async(sessions_dir, state)
                 .await;
 
-        // Propagate execution error if the agent failed, timed out, or aborted
-        pump_result?;
-
         // Build result
         let usage = AgentUsage::new(total_input_tokens, total_output_tokens);
         let duration_ms = start_time.elapsed().as_millis() as u64;
+        // Record both success and failure (mirrors dispatch.remote's `ok`
+        // field) — an operator watching the feed must see failed sub-agents
+        // too, so emit before the error propagation below.
         emit_global(
             FeedEvent::new(EventKind::TaskCompleted)
                 .agent(agent_id.clone())
+                .extra("ok", serde_json::json!(pump_result.is_ok()))
                 .extra("tokens_in", serde_json::json!(total_input_tokens))
                 .extra("tokens_out", serde_json::json!(total_output_tokens))
                 .extra("cost_usd", serde_json::json!(total_cost))
                 .extra("duration_ms", serde_json::json!(duration_ms))
                 .extra("turns", serde_json::json!(turn_count)),
-        ); // fleet event feed (24A)
+        );
+
+        // Propagate execution error if the agent failed, timed out, or aborted
+        pump_result?;
 
         let mut result = AgentResult::success(agent_id.clone(), final_text)
             .with_usage(usage)
