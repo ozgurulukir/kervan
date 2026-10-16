@@ -1094,8 +1094,7 @@ impl TeamExecutor {
             let team_task_clone = team_task.clone();
             let team_id_clone = team.id.clone();
             let event_tx_clone = self.event_tx.clone();
-            let (remote_dispatcher, mesh_peers) = self.remote_dispatch_handles();
-            let mesh_server = self.kit.mesh.server();
+            let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
             let agent_ref = team.get_agent(&agent_id).expect("agent exists").clone();
             let agent_project_slug = project_slug.clone();
 
@@ -1479,8 +1478,7 @@ impl TeamExecutor {
 
             annotate_locality(agent, remote_target.as_ref());
 
-            let (remote_dispatcher, mesh_peers) = self.remote_dispatch_handles();
-            let mesh_server = self.kit.mesh.server();
+            let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
 
             // Execute the agent
             let result = if let Some(peer) = remote_target {
@@ -1948,8 +1946,7 @@ impl TeamExecutor {
                 let agent_abort_rx = abort_rx.clone();
                 let team_id_clone = team.id.clone();
                 let event_tx_clone = self.event_tx.clone();
-                let (remote_dispatcher, mesh_peers) = self.remote_dispatch_handles();
-                let mesh_server = self.kit.mesh.server();
+                let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
                 let sub_agent_for_remote = agent_ref;
                 let node_project_slug = project_slug.clone();
 
