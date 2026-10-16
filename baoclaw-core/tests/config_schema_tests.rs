@@ -9,7 +9,7 @@ use baoclaw_core::config::{
     GatewaysConfig, ImageConfig, NetworkConfig, SearchConfig, TelegramConfig, WebConfig,
     WhatsAppConfig,
 };
-use baoclaw_core::engine::memory::decay::DecayConfig;
+use baoclaw_core::engine::memory::decay::{DecayConfig, DecisionExtractionConfig};
 use baoclaw_core::engine::memory::MemoryStore;
 use baoclaw_core::permissions::manager::{
     PermissionMode, PermissionRule, ToolPermissionContext, ToolPermissionRulesBySource,
@@ -74,6 +74,10 @@ async fn test_schema_typing_full_roundtrip() {
         max_entries: 500,
         cleanup_interval_hours: 12,
         prompt_char_budget: 8000,
+        decision_extraction: DecisionExtractionConfig {
+            enabled: false,
+            min_importance: 0.6,
+        },
     };
 
     let gateways_cfg = GatewaysConfig {
@@ -160,6 +164,8 @@ async fn test_schema_typing_full_roundtrip() {
     assert_eq!(loaded.permissions, Some(permissions_ctx));
     assert_eq!(loaded.memory.decay_rate, 0.95);
     assert_eq!(loaded.memory.prompt_char_budget, 8000);
+    assert!(!loaded.memory.decision_extraction.enabled);
+    assert_eq!(loaded.memory.decision_extraction.min_importance, 0.6);
     assert_eq!(
         loaded.gateways.telegram.token.as_deref(),
         Some("bot-token-123")
@@ -221,6 +227,8 @@ async fn test_legacy_config_missing_sections_gets_defaults() {
     assert_eq!(loaded.network.proxy, None);
     assert_eq!(loaded.memory.decay_rate, 0.99);
     assert_eq!(loaded.memory.prompt_char_budget, 6000);
+    assert!(loaded.memory.decision_extraction.enabled);
+    assert_eq!(loaded.memory.decision_extraction.min_importance, 0.85);
     assert_eq!(loaded.teams.max_team_duration_secs, Some(1800));
     assert_eq!(loaded.catalog.debounce_ms, 300);
     assert_eq!(loaded.catalog.max_lag, 10_000);
@@ -314,6 +322,7 @@ async fn test_memory_search_uses_in_memory_decay_config() {
         max_entries: 100,
         cleanup_interval_hours: 6,
         prompt_char_budget: 4000,
+        decision_extraction: DecisionExtractionConfig::default(),
     };
     store.set_decay_config(custom_decay.clone());
 
