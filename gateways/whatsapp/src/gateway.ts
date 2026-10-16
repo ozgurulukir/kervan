@@ -293,6 +293,15 @@ export class WhatsAppGateway {
         // Register sender → JID mapping (use replyJid so outbound replies go to the right place)
         this.senderTracker.registerSender(senderPhone, replyJid, isGroup);
 
+        // Mark message as read
+        if (msg.key && typeof sock.readMessages === "function") {
+          try {
+            await sock.readMessages([msg.key]);
+          } catch (err: any) {
+            logger.warn(`Failed to mark message as read: ${err.message}`);
+          }
+        }
+
         // ── Document message handling ──
         if (
           msg.message?.documentMessage ||
