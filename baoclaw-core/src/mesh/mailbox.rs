@@ -933,17 +933,15 @@ impl AgentMailbox {
                 ),
             )
             .await;
+            let from_node = node_id_from_urn(&envelope.from_node)
+                .map(str::to_string)
+                .unwrap_or_else(|| envelope.from_node.clone());
             emit_global(
                 FeedEvent::new(EventKind::MailboxDelivered)
-                    .node(
-                        node_id_from_urn(&envelope.from_node)
-                            .map(|s| s.to_string())
-                            .as_deref()
-                            .unwrap_or(envelope.from_node.as_str()),
-                    )
+                    .node(from_node)
                     .correlation_id(envelope.message_id.clone())
                     .extra("type", serde_json::json!(envelope.message_type.as_str())),
-            ); // fleet event feed (24A)
+            );
         }
 
         // Logical-session ingestion (issue #135): delivered envelopes group

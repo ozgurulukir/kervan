@@ -401,6 +401,10 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (BaoclawConfig, A
     // both are enforced deep inside tools that carry no config handle.
     config::init_bash_max_timeout_ms(baoclaw_config.bash_max_timeout_ms);
     config::init_max_parallel_tools(baoclaw_config.max_parallel_tools);
+    // Install the fleet event feed global so emit sites (wake, mailbox,
+    // executor, remote dispatch) record activity. Before this install — and
+    // in test runs, which never install — emits are no-ops.
+    baoclaw_core::mesh::events_feed::init_global_default();
 
     // === P1-1: Model profiles support ===
     // Resolve the primary profile (auto-migrated from old format by normalize_profiles).
