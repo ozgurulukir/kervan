@@ -2154,10 +2154,12 @@ mod tests {
         assert_eq!(loaded.fixtures.dir.as_deref(), Some("/tmp/fixture-pilots"));
 
         // Roundtrip preserves the section (same idiom as the teams test).
-        let mut original = BaoclawConfig::default();
-        original.fixtures = FixturesConfig {
-            enabled: true,
-            dir: Some("/tmp/fixture-pilots".to_string()),
+        let original = BaoclawConfig {
+            fixtures: FixturesConfig {
+                enabled: true,
+                dir: Some("/tmp/fixture-pilots".to_string()),
+            },
+            ..Default::default()
         };
         save_config_to(&original, &path).unwrap();
         let loaded = load_config_from(&path);
