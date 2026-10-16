@@ -8,16 +8,8 @@
 //! This keeps estimates accurate to within a single turn, vs the 4-8× error
 //! that `chars / 4` produces on CJK-heavy contexts.
 
-// Scaffold-stage allows: imports and helpers below land in subsequent tasks
-// (calibrate/estimate/should_compact). Remove these once Tasks 2-3 fill in the
-// methods that consume Arc/Mutex/Usage.
-#![allow(dead_code)]
-#![allow(unused_imports)]
-
-use crate::models::message::{Message, MessageContent, Usage};
+use crate::models::message::{Message, MessageContent};
 use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
 /// Persisted token counter state for fast startup recovery.
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
