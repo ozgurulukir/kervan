@@ -625,6 +625,10 @@ pub(super) async fn build_engine_registry(
             .with_wake(kit.wake.clone()),
     );
 
+    // 24C: seed the telemetry emit knob (teams.telemetry.emit, default true)
+    // before any team can run; first write wins for the process lifetime.
+    baoclaw_core::mesh::events_feed::set_telemetry_enabled(baoclaw_config.teams.telemetry_emit);
+
     registry.install_tail(vec![
         Arc::new(
             TeamTool::new_with_registry(Arc::clone(api_client), registry.clone(), kit.clone())

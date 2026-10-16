@@ -155,6 +155,115 @@ pub const SUBAGENT_EXCLUDED_TOOLS: &[&str] = &[
     "EvolveTool",
 ];
 
+/// One per-agent usage row for the 24C team rollup. Extracted from
+/// `SubAgent` at the emit site so the pure aggregation below stays
+/// testable without async team state.
+pub(crate) struct AgentUsageRow {
+    pub agent_id: String,
+    pub status: &'static str,
+    pub tokens_total: u64,
+    pub cost_usd: f64,
+}
+
+/// Pure payload for the per-agent `task.completed` usage extras (24C adds
+/// `model`): single source of truth for the field names the telemetry
+/// panel reads.
+fn usage_extras_json(
+    tokens_in: u64,
+    tokens_out: u64,
+    cost_usd: f64,
+    duration_ms: u64,
+    turns: u32,
+    model: &str,
+) -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("tokens_in", serde_json::json!(tokens_in)),
+        ("tokens_out", serde_json::json!(tokens_out)),
+        ("cost_usd", serde_json::json!(cost_usd)),
+        ("duration_ms", serde_json::json!(duration_ms)),
+        ("turns", serde_json::json!(turns)),
+        ("model", serde_json::json!(model)),
+    ]
+}
+
+/// Pure team-rollup computation (24C): sums the per-agent rows into the one
+/// `task.completed` line emitted under `agent="team-rollup"`. The token
+/// in/out split is not aggregated at team level (`SubAgent` carries only
+/// the combined `tokens_used`), so the rollup reports `tokens_total` plus a
+/// per-agent one-liner array.
+fn rollup_fields(
+    rows: &[AgentUsageRow],
+    team_id: &str,
+    success: bool,
+    duration_ms: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "rollup": true,
+        "team_id": team_id,
+        "success": success,
+        "agents": rows.len(),
+        "tokens_total": rows.iter().map(|r| r.tokens_total).sum::<u64>(),
+        "cost_usd": rows.iter().map(|r| r.cost_usd).sum::<f64>(),
+        "duration_ms": duration_ms,
+        "agents_detail": rows
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "agent": r.agent_id,
+                    "status": r.status,
+                    "tokens": r.tokens_total,
+                    "cost_usd": r.cost_usd,
+                })
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Wall-clock milliseconds between the team's RFC3339 `started_at` and
+/// `completed_at` stamps; `None` when either stamp is missing or unparseable.
+fn wall_duration_ms(started_at: &Option<String>, completed_at: &Option<String>) -> Option<u64> {
+    let start = chrono::DateTime::parse_from_rfc3339(started_at.as_ref()?).ok()?;
+    let end = chrono::DateTime::parse_from_rfc3339(completed_at.as_ref()?).ok()?;
+    Some((end - start).num_milliseconds().max(0) as u64)
+}
+
+/// 24C telemetry: ONE `task.completed` line per team execution under
+/// `agent="team-rollup"`. Knob-gated via `teams.telemetry.emit`
+/// (`mesh::events_feed::telemetry_enabled`) — the per-agent 24A feed
+/// events stay unconditionally on.
+fn emit_team_rollup(team: &AgentTeam, success: bool) {
+    if !crate::mesh::events_feed::telemetry_enabled() {
+        return;
+    }
+    let rows: Vec<AgentUsageRow> = team
+        .agents
+        .iter()
+        .map(|a| AgentUsageRow {
+            agent_id: a.id.clone(),
+            status: match a.status {
+                SubAgentStatus::Pending => "pending",
+                SubAgentStatus::Running => "running",
+                SubAgentStatus::Completed => "completed",
+                SubAgentStatus::Failed => "failed",
+                SubAgentStatus::Skipped => "skipped",
+            },
+            tokens_total: a.tokens_used,
+            cost_usd: a.cost_usd,
+        })
+        .collect();
+    let duration_ms = wall_duration_ms(&team.started_at, &team.completed_at).unwrap_or(0);
+    let mut event = FeedEvent::new(EventKind::TaskCompleted)
+        .agent("team-rollup")
+        .reason(format!("team {} rollup", team.id));
+    let fields = rollup_fields(&rows, &team.id, success, duration_ms);
+    if let Some(obj) = fields.as_object() {
+        for (key, value) in obj {
+            event = event.extra(key, value.clone());
+        }
+    }
+    emit_global(event);
+}
+
 /// Result of a team execution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeamResult {
@@ -1211,6 +1320,7 @@ impl TeamExecutor {
         } else {
             team.complete();
         }
+        emit_team_rollup(&team, !any_failed); // 24C telemetry (knob-gated)
 
         // Update stored team
         self.teams
@@ -1473,6 +1583,7 @@ impl TeamExecutor {
         } else {
             team.complete();
         }
+        emit_team_rollup(&team, !any_failed); // 24C telemetry (knob-gated)
 
         // Update stored team
         self.teams
@@ -2192,6 +2303,7 @@ impl TeamExecutor {
         } else {
             team.complete();
         }
+        emit_team_rollup(&team, !any_failed); // 24C telemetry (knob-gated)
 
         // Update stored team
         self.teams
@@ -3186,17 +3298,22 @@ impl TeamExecutor {
         let duration_ms = start_time.elapsed().as_millis() as u64;
         // Record both success and failure (mirrors dispatch.remote's `ok`
         // field) — an operator watching the feed must see failed sub-agents
-        // too, so emit before the error propagation below.
-        emit_global(
-            FeedEvent::new(EventKind::TaskCompleted)
-                .agent(agent_id.clone())
-                .extra("ok", serde_json::json!(pump_result.is_ok()))
-                .extra("tokens_in", serde_json::json!(total_input_tokens))
-                .extra("tokens_out", serde_json::json!(total_output_tokens))
-                .extra("cost_usd", serde_json::json!(total_cost))
-                .extra("duration_ms", serde_json::json!(duration_ms))
-                .extra("turns", serde_json::json!(turn_count)),
-        );
+        // too, so emit before the error propagation below. 24C adds the
+        // `model` id via the pure payload helper.
+        let mut completed = FeedEvent::new(EventKind::TaskCompleted)
+            .agent(agent_id.clone())
+            .extra("ok", serde_json::json!(pump_result.is_ok()));
+        for (key, value) in usage_extras_json(
+            total_input_tokens,
+            total_output_tokens,
+            total_cost,
+            duration_ms,
+            turn_count,
+            engine.get_model(),
+        ) {
+            completed = completed.extra(key, value);
+        }
+        emit_global(completed);
 
         // Propagate execution error if the agent failed, timed out, or aborted
         pump_result?;
@@ -4347,6 +4464,7 @@ fn select_subagent_append_prompt(
 #[cfg(test)]
 mod select_subagent_append_prompt_tests {
     use super::select_subagent_append_prompt;
+    use super::*;
 
     fn full() -> Option<String> {
         Some("FULL: skills + profile + team guidance".to_string())
@@ -4380,5 +4498,68 @@ mod select_subagent_append_prompt_tests {
     #[test]
     fn no_prompts_yields_none() {
         assert_eq!(select_subagent_append_prompt(true, &None, &None), None);
+    }
+
+    #[test]
+    fn usage_extras_payload_includes_model_and_usage_keys() {
+        let extras = usage_extras_json(10, 20, 0.5, 1_500, 3, "claude-sonnet-4-20250514");
+        let keys: Vec<&str> = extras.iter().map(|(k, _)| *k).collect();
+        for key in [
+            "tokens_in",
+            "tokens_out",
+            "cost_usd",
+            "duration_ms",
+            "turns",
+            "model",
+        ] {
+            assert!(keys.contains(&key), "missing usage key: {key}");
+        }
+        let model = extras
+            .iter()
+            .find(|(k, _)| *k == "model")
+            .expect("model key");
+        assert_eq!(model.1, serde_json::json!("claude-sonnet-4-20250514"));
+    }
+
+    #[test]
+    fn rollup_fields_sums_agent_rows() {
+        let rows = vec![
+            AgentUsageRow {
+                agent_id: "alpha".to_string(),
+                status: "completed",
+                tokens_total: 100,
+                cost_usd: 0.50,
+            },
+            AgentUsageRow {
+                agent_id: "beta".to_string(),
+                status: "failed",
+                tokens_total: 50,
+                cost_usd: 0.25,
+            },
+        ];
+        let rollup = rollup_fields(&rows, "team-1", false, 4_000);
+        assert_eq!(rollup["rollup"], true);
+        assert_eq!(rollup["team_id"], "team-1");
+        assert_eq!(rollup["success"], false);
+        assert_eq!(rollup["agents"], 2);
+        assert_eq!(rollup["tokens_total"], 150);
+        assert!((rollup["cost_usd"].as_f64().unwrap() - 0.75).abs() < 1e-9);
+        assert_eq!(rollup["duration_ms"], 4_000);
+        let detail = rollup["agents_detail"].as_array().expect("agents_detail");
+        assert_eq!(detail.len(), 2);
+        assert_eq!(detail[0]["agent"], "alpha");
+        assert_eq!(detail[0]["tokens"], 100);
+        assert_eq!(detail[1]["status"], "failed");
+        assert_eq!(detail[1]["cost_usd"], serde_json::json!(0.25));
+    }
+
+    #[test]
+    fn wall_duration_ms_parses_delta_and_none_on_missing_start() {
+        let start = Some("2026-10-15T00:00:00Z".to_string());
+        let end = Some("2026-10-15T00:00:02Z".to_string());
+        assert_eq!(wall_duration_ms(&start, &end), Some(2000));
+        // Either stamp missing => None (no fabricated durations).
+        assert_eq!(wall_duration_ms(&None, &end), None);
+        assert_eq!(wall_duration_ms(&start, &None), None);
     }
 }
