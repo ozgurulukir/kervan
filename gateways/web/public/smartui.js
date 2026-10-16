@@ -672,11 +672,15 @@
   // clear), filtered to kind === "task.completed". Two row shapes:
   //   • team rollup: agent === "team-rollup", extras carry agents /
   //     tokens_total / cost_usd / duration_ms / rollup / success and
-  //     optionally agents_detail — rendered as a grouped header row
-  //     with a badge; per-agent rows render underneath (agents_detail
-  //     wins over the standalone per-agent lines).
+  //     agents_detail — rendered as a grouped header row with per-agent
+  //     child rows underneath (agents_detail is authoritative).
   //   • standalone per-agent: extras carry tokens_in / tokens_out /
-  //     cost_usd / duration_ms / turns / model.
+  //     cost_usd / duration_ms / turns / model (ok:false on failure).
+  // In feed order (newest first) a rollup is OLDER than its agents, so its
+  // children are the standalone lines following it in the list; with
+  // agents_detail those same-agent lines are duplicates and are skipped,
+  // while lines with unknown agents (older feed eras) render bare.
+  // Standalone lines newer than every rollup are in-flight runs → bare.
   // Token bars scale against the max in the current view.
   const TELEMETRY_PATH = FEED_PATH;
   const TELEMETRY_POLL_MS = FEED_POLL_MS;
@@ -727,15 +731,20 @@
     const agent = String(ev.agent ?? ex.agent ?? "?");
     const detail = Array.isArray(ex.agents_detail) ? ex.agents_detail : null;
     const isRollup = agent === "team-rollup" || !!ex.rollup || !!detail;
+    // Rollups aggregate to tokens_total; agents_detail rows carry a flat
+    // `tokens`; standalone per-agent lines carry only the in/out split.
+    const inOut = (Number(ex.tokens_in) || 0) + (Number(ex.tokens_out) || 0);
     const tokens = isRollup
       ? Number(ex.tokens_total) || 0
-      : (Number(ex.tokens_in) || 0) + (Number(ex.tokens_out) || 0);
+      : Number(ex.tokens ?? inOut) || 0;
+    const failed = ex.ok === false || String(ex.status ?? "") === "failed";
     return {
       ts: ev.ts,
       agent,
       isRollup,
       detail,
       tokens,
+      failed,
       model: String(ex.model ?? ""),
       cost: Number(ex.cost_usd),
       ms: Number(ex.duration_ms),
@@ -743,6 +752,53 @@
       success: ex.success,
       agents: Number(ex.agents) || (detail ? detail.length : 0),
     };
+  }
+
+  /** Pure: group newest-first rows into display descriptors.
+   *  Returns [{kind:"rollup"|"agent", row}]. A rollup's children are its
+   *  agents_detail when present — same-agent standalone lines between it
+   *  and the next (older) rollup are duplicates and get skipped, while
+   *  unknown-agent lines render bare. Without agents_detail the fallback
+   *  children are exactly those following standalone lines. Lines newer
+   *  than every rollup are in-flight runs and render bare. */
+  function teleGroup(evs) {
+    const out = [];
+    let i = 0;
+    while (i < evs.length) {
+      const r = evs[i];
+      if (!r.isRollup) {
+        out.push({ kind: "agent", row: r });
+        i++;
+        continue;
+      }
+      out.push({ kind: "rollup", row: r });
+      if (r.detail && r.detail.length) {
+        r.detail.forEach((d) => {
+          const c = teleRow({
+            kind: "task.completed",
+            agent: d.agent ?? d.id,
+            extras: d,
+          });
+          if (c) out.push({ kind: "agent", row: c });
+        });
+        const childIds = new Set(
+          r.detail.map((d) => String(d.agent ?? d.id)),
+        );
+        i++;
+        while (i < evs.length && !evs[i].isRollup) {
+          if (!childIds.has(String(evs[i].agent)))
+            out.push({ kind: "agent", row: evs[i] });
+          i++;
+        }
+      } else {
+        i++;
+        while (i < evs.length && !evs[i].isRollup) {
+          out.push({ kind: "agent", row: evs[i] });
+          i++;
+        }
+      }
+    }
+    return out;
   }
 
   /** Horizontal token bar (width % of view max) + numeric label. */
@@ -764,10 +820,14 @@
   /** Per-agent line: agent (≤24ch), model, turns, cost, duration. */
   function teleAgentRow(r, max) {
     const row = el("div", "sui-tl-row");
-    row.appendChild(el("span", "sui-tl-dot sui-tone-ok"));
+    row.appendChild(
+      el("span", "sui-tl-dot " + (r.failed ? "sui-tone-error" : "sui-tone-ok")),
+    );
     const body = el("div", "sui-tl-body");
     const head = el("div", "sui-tl-head");
     head.appendChild(el("span", "sui-tl-title", teleTrunc(r.agent)));
+    if (r.failed)
+      head.appendChild(el("span", "sui-badge sui-tone-error", "failed"));
     if (r.model) head.appendChild(el("span", "sui-tl-when", r.model));
     if (r.turns > 0)
       head.appendChild(el("span", "sui-tl-when", r.turns + " turns"));
@@ -833,38 +893,19 @@
       evs.forEach((r) => {
         if (r.tokens > max) max = r.tokens;
       });
-      // Group: rollup header first, child rows underneath. agents_detail
-      // is authoritative; standalone per-agent lines since the previous
-      // rollup are the fallback children.
-      const rowsOut = [];
-      let pending = []; // standalone lines awaiting their rollup
-      for (const r of evs) {
-        if (r.isRollup) {
-          rowsOut.push(teleRollupRow(r, max));
-          const children =
-            r.detail && r.detail.length
-              ? r.detail
-                  .map((d) =>
-                    teleRow({
-                      kind: "task.completed",
-                      agent: d.agent ?? d.id,
-                      extras: d,
-                    }),
-                  )
-                  .filter(Boolean)
-              : pending;
-          children.forEach((c) => rowsOut.push(teleAgentRow(c, max)));
-          pending = [];
-        } else {
-          pending.push(r);
-        }
-      }
-      // Standalone runs with no rollup yet (in-flight) render bare.
-      pending.forEach((c) => rowsOut.push(teleAgentRow(c, max)));
+      // Group: rollup headers with their agent children; in-flight runs bare.
+      const groups = teleGroup(evs);
+      const dom = groups.map((g) =>
+        g.kind === "rollup"
+          ? teleRollupRow(g.row, max)
+          : teleAgentRow(g.row, max),
+      );
       // DOM cap: events are sliced to TELEMETRY_MAX_ROWS already; cap
       // again in case agents_detail inflates the child count.
-      rowsOut.slice(0, TELEMETRY_MAX_ROWS).forEach((n) => list.appendChild(n));
-      chip.textContent = evs.length + " runs";
+      dom.slice(0, TELEMETRY_MAX_ROWS).forEach((n) => list.appendChild(n));
+      // Completed runs = rollups; per-agent lines are their children.
+      const runs = evs.filter((r) => r.isRollup).length;
+      chip.textContent = runs + (runs === 1 ? " run" : " runs");
     }
 
     let iv = 0;
@@ -981,6 +1022,14 @@
     render,
     send: (p) =>
       window.dispatchEvent(new CustomEvent("smartui:send", { detail: p })),
-    telemetryBar, // pure helper (24C) — width % for token bars, testable
+    // Pure telemetry-model helpers (24C): no DOM, node-testable via a vm
+    // harness over this file (see src/smartuiTelemetry.test.ts).
+    telemetryBar,
+    teleRow,
+    teleGroup,
+    teleTime,
+    teleCost,
+    teleDuration,
+    teleTrunc,
   };
 })();

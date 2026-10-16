@@ -625,9 +625,9 @@ pub(super) async fn build_engine_registry(
             .with_wake(kit.wake.clone()),
     );
 
-    // 24C: seed the telemetry emit knob (teams.telemetry.emit, default true)
-    // before any team can run; first write wins for the process lifetime.
-    baoclaw_core::mesh::events_feed::set_telemetry_enabled(baoclaw_config.teams.telemetry_emit);
+    // 24C: the telemetry emit knob (teams.telemetry.emit) flows into each
+    // TeamExecutor via TeamTool's with_teams_config + the IPC team path
+    // reading shared.baoclaw_config — no process-global seed needed here.
 
     registry.install_tail(vec![
         Arc::new(

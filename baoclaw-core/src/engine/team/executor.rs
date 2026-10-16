@@ -190,22 +190,34 @@ fn usage_extras_json(
 /// `task.completed` line emitted under `agent="team-rollup"`. The token
 /// in/out split is not aggregated at team level (`SubAgent` carries only
 /// the combined `tokens_used`), so the rollup reports `tokens_total` plus a
-/// per-agent one-liner array.
+/// per-agent one-liner array. `duration_ms` is omitted entirely when the
+/// wall-clock stamps are missing or unparseable — a fabricated 0 would read
+/// as "instant team".
 fn rollup_fields(
     rows: &[AgentUsageRow],
     team_id: &str,
     success: bool,
-    duration_ms: u64,
+    duration_ms: Option<u64>,
 ) -> serde_json::Value {
-    serde_json::json!({
-        "rollup": true,
-        "team_id": team_id,
-        "success": success,
-        "agents": rows.len(),
-        "tokens_total": rows.iter().map(|r| r.tokens_total).sum::<u64>(),
-        "cost_usd": rows.iter().map(|r| r.cost_usd).sum::<f64>(),
-        "duration_ms": duration_ms,
-        "agents_detail": rows
+    let mut obj = serde_json::Map::new();
+    obj.insert("rollup".into(), serde_json::json!(true));
+    obj.insert("team_id".into(), serde_json::json!(team_id));
+    obj.insert("success".into(), serde_json::json!(success));
+    obj.insert("agents".into(), serde_json::json!(rows.len()));
+    obj.insert(
+        "tokens_total".into(),
+        serde_json::json!(rows.iter().map(|r| r.tokens_total).sum::<u64>()),
+    );
+    obj.insert(
+        "cost_usd".into(),
+        serde_json::json!(rows.iter().map(|r| r.cost_usd).sum::<f64>()),
+    );
+    if let Some(ms) = duration_ms {
+        obj.insert("duration_ms".into(), serde_json::json!(ms));
+    }
+    obj.insert(
+        "agents_detail".into(),
+        serde_json::json!(rows
             .iter()
             .map(|r| {
                 serde_json::json!({
@@ -215,8 +227,9 @@ fn rollup_fields(
                     "cost_usd": r.cost_usd,
                 })
             })
-            .collect::<Vec<_>>(),
-    })
+            .collect::<Vec<_>>()),
+    );
+    serde_json::Value::Object(obj)
 }
 
 /// Wall-clock milliseconds between the team's RFC3339 `started_at` and
@@ -227,14 +240,10 @@ fn wall_duration_ms(started_at: &Option<String>, completed_at: &Option<String>) 
     Some((end - start).num_milliseconds().max(0) as u64)
 }
 
-/// 24C telemetry: ONE `task.completed` line per team execution under
-/// `agent="team-rollup"`. Knob-gated via `teams.telemetry.emit`
-/// (`mesh::events_feed::telemetry_enabled`) — the per-agent 24A feed
-/// events stay unconditionally on.
-fn emit_team_rollup(team: &AgentTeam, success: bool) {
-    if !crate::mesh::events_feed::telemetry_enabled() {
-        return;
-    }
+/// Pure 24C team-rollup event builder: ONE `task.completed` line per team
+/// execution under `agent="team-rollup"`. No emit, no knob — callers decide
+/// whether the event reaches the feed, so tests stay hermetic.
+fn team_rollup_event(team: &AgentTeam, success: bool) -> FeedEvent {
     let rows: Vec<AgentUsageRow> = team
         .agents
         .iter()
@@ -251,7 +260,7 @@ fn emit_team_rollup(team: &AgentTeam, success: bool) {
             cost_usd: a.cost_usd,
         })
         .collect();
-    let duration_ms = wall_duration_ms(&team.started_at, &team.completed_at).unwrap_or(0);
+    let duration_ms = wall_duration_ms(&team.started_at, &team.completed_at);
     let mut event = FeedEvent::new(EventKind::TaskCompleted)
         .agent("team-rollup")
         .reason(format!("team {} rollup", team.id));
@@ -261,7 +270,7 @@ fn emit_team_rollup(team: &AgentTeam, success: bool) {
             event = event.extra(key, value.clone());
         }
     }
-    emit_global(event);
+    event
 }
 
 /// Result of a team execution.
@@ -383,6 +392,11 @@ pub struct TeamExecutor {
         Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
     /// Optional explicitly injected node capability pool (for testing or overrides).
     pub(crate) node_capability_pool: Option<Vec<crate::engine::team::remote::RemoteNodeCapability>>,
+    /// 24C telemetry knob (`teams.telemetry.emit`, default true): gates the
+    /// ONE team-rollup `task.completed` feed line per team close. The
+    /// per-agent 24A feed events stay unconditionally on. Held per-executor
+    /// (not a process global) so tests stay hermetic.
+    telemetry_emit: bool,
 }
 
 impl TeamExecutor {
@@ -409,6 +423,7 @@ impl TeamExecutor {
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
+            telemetry_emit: true,
         }
     }
 
@@ -477,6 +492,7 @@ impl TeamExecutor {
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
+            telemetry_emit: true,
         }
     }
 
@@ -504,6 +520,7 @@ impl TeamExecutor {
             mesh_peers: None,
             remote_dispatcher: None,
             node_capability_pool: None,
+            telemetry_emit: true,
         }
     }
 
@@ -617,6 +634,44 @@ impl TeamExecutor {
         Ok(())
     }
 
+    /// 24C telemetry knob override (`teams.telemetry.emit`). Default true;
+    /// wired from config at the executor construction sites that hold
+    /// `TeamsConfig`.
+    pub fn with_telemetry_emit(mut self, enabled: bool) -> Self {
+        self.telemetry_emit = enabled;
+        self
+    }
+
+    /// 24C telemetry: ONE `task.completed` rollup line per team close under
+    /// `agent="team-rollup"`, gated by `teams.telemetry_emit` (held on the
+    /// executor, not a process global). The per-agent 24A feed events stay
+    /// unconditionally on.
+    fn emit_team_rollup(&self, team: &AgentTeam, success: bool) {
+        if !self.telemetry_emit {
+            return;
+        }
+        emit_global(team_rollup_event(team, success));
+    }
+
+    /// Terminal team close: stamps completion (`fail`/`complete`) and emits
+    /// exactly one telemetry rollup. Every close path — normal completion,
+    /// timeout, preflight failure, operator abort — funnels through here so
+    /// no run ends unaccounted on the feed.
+    fn close_team(&self, team: &mut AgentTeam, error: Option<&str>) -> bool {
+        let success = match error {
+            Some(err) => {
+                team.fail(err);
+                false
+            }
+            None => {
+                team.complete();
+                true
+            }
+        };
+        self.emit_team_rollup(team, success);
+        success
+    }
+
     /// Execute a team.
     ///
     /// The execution mode (parallel, sequence, dag) is determined by `team.mode`.
@@ -706,7 +761,7 @@ impl TeamExecutor {
                     let mut timed_out_team =
                         self.get_team_status(&team_id).await.unwrap_or(team_clone);
                     let err_msg = format!("Team execution timed out after {}s", secs);
-                    timed_out_team.fail(&err_msg);
+                    self.close_team(&mut timed_out_team, Some(&err_msg));
                     self.teams
                         .write()
                         .await
@@ -879,7 +934,7 @@ impl TeamExecutor {
                     "Cannot use worktree isolation because '{}' is not a git repository. To fix, run 'git init' or disable isolate_worktrees.",
                     cwd.display()
                 );
-                team.fail(&err_msg);
+                self.close_team(&mut team, Some(&err_msg));
                 return TeamResult {
                     team,
                     success: false,
@@ -894,7 +949,7 @@ impl TeamExecutor {
                         "Failed to resolve current git branch for worktree isolation: {}",
                         e
                     );
-                    team.fail(&err_msg);
+                    self.close_team(&mut team, Some(&err_msg));
                     return TeamResult {
                         team,
                         success: false,
@@ -973,7 +1028,7 @@ impl TeamExecutor {
                         if let Some(a) = team.get_agent_mut(agent_id) {
                             a.fail(err_msg.clone());
                         }
-                        team.fail(&err_msg);
+                        self.close_team(&mut team, Some(&err_msg));
                         return TeamResult {
                             team,
                             success: false,
@@ -1019,7 +1074,7 @@ impl TeamExecutor {
                     Err(e) => {
                         let err_msg =
                             format!("Failed to create worktree for agent {}: {}", agent_id, e);
-                        team.fail(&err_msg);
+                        self.close_team(&mut team, Some(&err_msg));
                         return TeamResult {
                             team,
                             success: false,
@@ -1315,12 +1370,7 @@ impl TeamExecutor {
         team.shared_state = shared_state.read().await.clone();
         team.calculate_totals();
 
-        if any_failed {
-            team.fail("One or more agents failed");
-        } else {
-            team.complete();
-        }
-        emit_team_rollup(&team, !any_failed); // 24C telemetry (knob-gated)
+        self.close_team(&mut team, any_failed.then_some("One or more agents failed"));
 
         // Update stored team
         self.teams
@@ -1415,7 +1465,7 @@ impl TeamExecutor {
                 Err(e) => {
                     let err_msg = e.message.clone();
                     agent.fail(err_msg.clone());
-                    team.fail(&err_msg);
+                    self.close_team(&mut team, Some(&err_msg));
                     return TeamResult {
                         team,
                         success: false,
@@ -1578,12 +1628,10 @@ impl TeamExecutor {
         team.shared_state = shared_state.read().await.clone();
         team.calculate_totals();
 
-        if any_failed {
-            team.fail("One or more agents failed in sequence");
-        } else {
-            team.complete();
-        }
-        emit_team_rollup(&team, !any_failed); // 24C telemetry (knob-gated)
+        self.close_team(
+            &mut team,
+            any_failed.then_some("One or more agents failed in sequence"),
+        );
 
         // Update stored team
         self.teams
@@ -1637,7 +1685,7 @@ impl TeamExecutor {
                     "Cannot use worktree isolation because '{}' is not a git repository. To fix, run 'git init' or disable isolate_worktrees.",
                     cwd.display()
                 );
-                team.fail(&err_msg);
+                self.close_team(&mut team, Some(&err_msg));
                 return TeamResult {
                     team,
                     success: false,
@@ -1652,7 +1700,7 @@ impl TeamExecutor {
                         "Failed to resolve current git branch for worktree isolation: {}",
                         e
                     );
-                    team.fail(&err_msg);
+                    self.close_team(&mut team, Some(&err_msg));
                     return TeamResult {
                         team,
                         success: false,
@@ -1676,10 +1724,12 @@ impl TeamExecutor {
         let mut scheduler = match DagScheduler::from_team(&team) {
             Ok(s) => s,
             Err(e) => {
+                let err_msg = format!("Failed to create DAG scheduler: {}", e.message);
+                self.close_team(&mut team, Some(&err_msg));
                 return TeamResult {
                     team,
                     success: false,
-                    error: Some(format!("Failed to create DAG scheduler: {}", e.message)),
+                    error: Some(err_msg),
                     duration_ms: 0,
                 };
             }
@@ -1687,10 +1737,12 @@ impl TeamExecutor {
 
         // Build and validate the DAG (detects cycles, validates dependencies)
         if let Err(e) = scheduler.build() {
+            let err_msg = format!("Invalid DAG structure: {}", e.message);
+            self.close_team(&mut team, Some(&err_msg));
             return TeamResult {
                 team,
                 success: false,
-                error: Some(format!("Invalid DAG structure: {}", e.message)),
+                error: Some(err_msg),
                 duration_ms: 0,
             };
         }
@@ -2298,12 +2350,7 @@ impl TeamExecutor {
             String::new()
         };
 
-        if any_failed {
-            team.fail(err_msg.clone());
-        } else {
-            team.complete();
-        }
-        emit_team_rollup(&team, !any_failed); // 24C telemetry (knob-gated)
+        self.close_team(&mut team, any_failed.then_some(err_msg.as_str()));
 
         // Update stored team
         self.teams
@@ -3349,6 +3396,8 @@ impl TeamExecutor {
         if let Some(team) = self.teams.write().await.get_mut(team_id) {
             if team.status == TeamStatus::Running {
                 team.abort("User requested abort");
+                // 24C: an aborted run still burned tokens — emit its rollup.
+                self.emit_team_rollup(team, false);
                 return true;
             }
         }
@@ -3560,6 +3609,25 @@ mod tests {
             "claude-sonnet-4-20250514".to_string(),
             crate::engine::kit::HeadlessEngineKit::for_test(),
         )
+    }
+
+    #[test]
+    fn close_team_marks_and_reports() {
+        // make_executor() keeps telemetry_emit = true; emit_global is a
+        // no-op in lib tests (feed global uninstalled), so this pins the
+        // marking semantics without I/O.
+        let executor = make_executor();
+        let mut team = AgentTeam::new("team-1", "close me");
+        team.started_at = Some("2026-10-15T00:00:00Z".to_string());
+        // Fail path: status Failed + completed_at stamped.
+        assert!(!executor.close_team(&mut team, Some("boom")));
+        assert_eq!(team.status, TeamStatus::Failed);
+        assert!(team.completed_at.is_some());
+        // Complete path: status Completed.
+        let mut team = AgentTeam::new("team-2", "close me too");
+        assert!(executor.close_team(&mut team, None));
+        assert_eq!(team.status, TeamStatus::Completed);
+        assert!(team.completed_at.is_some());
     }
 
     #[tokio::test]
@@ -4537,7 +4605,7 @@ mod select_subagent_append_prompt_tests {
                 cost_usd: 0.25,
             },
         ];
-        let rollup = rollup_fields(&rows, "team-1", false, 4_000);
+        let rollup = rollup_fields(&rows, "team-1", false, Some(4_000));
         assert_eq!(rollup["rollup"], true);
         assert_eq!(rollup["team_id"], "team-1");
         assert_eq!(rollup["success"], false);
@@ -4551,6 +4619,49 @@ mod select_subagent_append_prompt_tests {
         assert_eq!(detail[0]["tokens"], 100);
         assert_eq!(detail[1]["status"], "failed");
         assert_eq!(detail[1]["cost_usd"], serde_json::json!(0.25));
+    }
+
+    #[test]
+    fn rollup_fields_omits_duration_when_stamps_missing() {
+        // A missing wall duration must be ABSENT, not a fabricated 0 —
+        // "instant team" is a lie the panel would render as "0ms".
+        let rollup = rollup_fields(&[], "team-1", true, None);
+        assert!(rollup.get("duration_ms").is_none());
+        assert_eq!(rollup["tokens_total"], 0);
+        let detail = rollup["agents_detail"].as_array().expect("agents_detail");
+        assert!(detail.is_empty());
+    }
+
+    #[test]
+    fn team_rollup_event_carries_totals_and_detail() {
+        let mut team = AgentTeam::new("team-1", "ship the thing");
+        let mut done = SubAgent::new("alpha", "do alpha");
+        done.complete("ok".to_string(), 100, 0.5);
+        let mut broken = SubAgent::new("beta", "do beta");
+        broken.fail("boom".to_string());
+        broken.tokens_used = 50;
+        broken.cost_usd = 0.25;
+        team.agents = vec![done, broken];
+        team.started_at = Some("2026-10-15T00:00:00Z".to_string());
+        team.completed_at = Some("2026-10-15T00:00:02Z".to_string());
+
+        let event = team_rollup_event(&team, false);
+        assert_eq!(event.agent.as_deref(), Some("team-rollup"));
+        let extras: serde_json::Value = event
+            .extra
+            .iter()
+            .cloned()
+            .collect::<serde_json::Map<String, serde_json::Value>>()
+            .into();
+        assert_eq!(extras["rollup"], true);
+        assert_eq!(extras["success"], false);
+        assert_eq!(extras["agents"], 2);
+        assert_eq!(extras["tokens_total"], 150);
+        assert!((extras["cost_usd"].as_f64().unwrap() - 0.75).abs() < 1e-9);
+        assert_eq!(extras["duration_ms"], 2_000);
+        let detail = extras["agents_detail"].as_array().expect("agents_detail");
+        assert_eq!(detail[1]["status"], "failed");
+        assert_eq!(detail[1]["tokens"], 50);
     }
 
     #[test]
