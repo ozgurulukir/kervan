@@ -229,6 +229,9 @@ pub struct BaoclawConfig {
     /// Multi-agent teams and DAG orchestration configuration.
     #[serde(default)]
     pub teams: TeamsConfig,
+    /// Deterministic fixture loop configuration (Plan 24D).
+    #[serde(default)]
+    pub fixtures: FixturesConfig,
     /// Ecosystem catalog and deliverable concurrency configuration.
     #[serde(default)]
     pub catalog: CatalogConfig,
@@ -347,6 +350,24 @@ pub enum TeamToolPermissions {
     /// out-of-cwd write boundary (granted write dirs) still applies at the
     /// tools' own validators. The snapshot is taken at daemon startup.
     Bypass,
+}
+
+/// Fixture loop configuration (Plan 24D).
+///
+/// Fixtures are the deterministic curation layer: the system decides WHO
+/// sees WHAT WHEN (schedules, triggers, toolbelts, budgets); the LLM only
+/// decides what a rendered fixture means and what to do about it.
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FixturesConfig {
+    /// Master switch for the fixture loop. Default `false` (24D D1a): the
+    /// loop stays off until the renderer/injector pilots land.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional override for the fixture directory. Default:
+    /// `<baoclaw_home>/_fixture/` (see
+    /// `crate::engine::fixture::default_fixture_dir`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
 }
 
 /// Teams and multi-agent DAG configuration.
@@ -1051,6 +1072,7 @@ impl Default for BaoclawConfig {
             primary_profile: None,
             fallback_profiles: Vec::new(),
             teams: TeamsConfig::default(),
+            fixtures: FixturesConfig::default(),
             catalog: CatalogConfig::default(),
             wake: WakeConfig::default(),
             gateways: GatewaysConfig::default(),
@@ -2110,6 +2132,36 @@ mod tests {
         // normalize_profiles runs during load_config_from, so normalize original too
         normalize_profiles(&mut original);
         assert_eq!(original, loaded);
+    }
+
+    #[test]
+    fn test_fixtures_config_default_off_and_roundtrip() {
+        // v1 (24D D1a): fixture loop is OFF until pilots land.
+        let config = BaoclawConfig::default();
+        assert!(!config.fixtures.enabled);
+        assert!(config.fixtures.dir.is_none());
+
+        // Section parses from JSON and drives the knobs.
+        let dir = TempDir::new().unwrap();
+        let path = config_in(dir.path());
+        std::fs::write(
+            &path,
+            r#"{"fixtures":{"enabled":true,"dir":"/tmp/fixture-pilots"}}"#,
+        )
+        .unwrap();
+        let loaded = load_config_from(&path);
+        assert!(loaded.fixtures.enabled);
+        assert_eq!(loaded.fixtures.dir.as_deref(), Some("/tmp/fixture-pilots"));
+
+        // Roundtrip preserves the section (same idiom as the teams test).
+        let mut original = BaoclawConfig::default();
+        original.fixtures = FixturesConfig {
+            enabled: true,
+            dir: Some("/tmp/fixture-pilots".to_string()),
+        };
+        save_config_to(&original, &path).unwrap();
+        let loaded = load_config_from(&path);
+        assert_eq!(original.fixtures, loaded.fixtures);
     }
 
     #[test]
