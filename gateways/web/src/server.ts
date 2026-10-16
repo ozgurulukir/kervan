@@ -647,7 +647,6 @@ async function main() {
       `   Host: ${host} (localhost-only default; use --host 0.0.0.0 for LAN access)`,
     );
     console.log(`   CWD: ${cwd}`);
-    console.log(`   Auth Token: ${expectedToken}`);
     console.log(`   Daemon: pid=${daemon.pid}`);
     console.log(`   Public: ${PUBLIC_DIR}\n`);
   });
