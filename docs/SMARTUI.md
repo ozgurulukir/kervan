@@ -81,11 +81,18 @@ A spec can declare data sources:
   parent directory so updates survive the daemon's atomic
   write-temp-then-rename persistence. Updates push over the existing
   WebSocket and the bound panels re-render automatically (a `● live` badge
-  marks hydrated panels). Files larger than 2 MiB are refused.
+  marks hydrated panels). Files larger than 2 MiB are refused — the fleet
+  event feed rotates at 1 MiB, under this cap, so `events/live.jsonl` is
+  always servable; a `tail` query param (1–1000) returns only the last N
+  JSONL rows.
 - Bindings reference data two ways: `{{name.sub.path}}` string interpolation
   anywhere in the spec, and `{ "$ref": "name.sub.path" }` for structural
   values (rows, labels, options). An unresolved ref falls back to `$default`
   if given, otherwise `[]` for collection fields and `—` otherwise.
+- A third inline form, `{% expr %}`, substitutes a dotted lookup inside
+  pre-built strings (e.g. computed summary lines). Values render as plain
+  text through `textContent` — no HTML escaping is applied or needed — and
+  unresolved refs fall back to `—`, matching `{{ }}`.
 - When a rendered message leaves the DOM, the client releases the file
   watcher; watchers are also freed when the socket closes.
 

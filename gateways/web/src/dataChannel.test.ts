@@ -328,4 +328,30 @@ describe("tail reads for the rotating event feed", () => {
     ]);
     closeDataWatchers(ws);
   });
+
+  test("a live file just past the 1 MiB rotation threshold is still servable", async () => {
+    // events_feed.rs rotates live.jsonl at 1 MiB; this gateway refuses
+    // files over MAX_DATA_FILE_BYTES. Rotation must fire first, or the
+    // activity feed spends the whole window above the cap returning errors.
+    const root = makeRoot();
+    const file = path.join(root, "live.jsonl");
+    const row =
+      JSON.stringify({ ts: "t", kind: "session.wake", pad: "x".repeat(96) }) +
+      "\n";
+    const count = Math.ceil((1024 * 1024 + 4096) / row.length);
+    fs.writeFileSync(file, row.repeat(count));
+    assert.ok(fs.statSync(file).size > 1024 * 1024);
+    assert.ok(fs.statSync(file).size < MAX_DATA_FILE_BYTES);
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      id: "t",
+      op: "watch",
+      path: file,
+      tail: 3,
+    });
+    const [reply] = ws.replies();
+    assert.equal(reply.op, "snapshot");
+    assert.equal((reply.body as unknown[]).length, 3);
+    closeDataWatchers(ws);
+  });
 });

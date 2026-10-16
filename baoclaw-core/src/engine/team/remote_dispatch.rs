@@ -298,11 +298,11 @@ pub async fn execute_remote_subagent(
     emit_global(
         FeedEvent::new(EventKind::DispatchRemote)
             .node(peer.node_urn.as_str())
-            .agent(peer.alias.clone())
+            .extra("alias", serde_json::json!(peer.alias))
             .extra("ok", serde_json::json!(!is_error))
             .extra("cost_usd", serde_json::json!(cost_usd))
             .extra("duration_ms", serde_json::json!(duration_ms)),
-    ); // fleet event feed (24A)
+    );
 
     Ok(agent_res)
 }
