@@ -668,13 +668,13 @@ fn in_quiet_hours(q: (u8, u8), now: DateTime<Utc>) -> bool {
 
 /// The deterministic fixture tick loop (24D D1b-ii): owns the registry, the
 /// persisted last-run state, the hop breaker, and the dispatcher seam. One
-/// [`tick`](FixtureEngine::tick) fires every schedule-due fixture;
-/// [`on_trigger`](FixtureEngine::on_trigger) fires every fixture listening
-/// to an event trigger. Governance-lite gates (quiet hours, hop limit) run
-/// in code before anything reaches the dispatcher, and every fire emits
-/// `fixture.run.start` / `fixture.run.end` to the global feed with
-/// consumption extras. The engine starts disabled; the daemon flips it on
-/// via `config.fixtures.enabled`.
+/// [`tick`](FixtureEngine::tick) fires every schedule-due fixture (and drains
+/// queued event triggers first); [`on_trigger`](FixtureEngine::on_trigger)
+/// fires every fixture listening to an event trigger. Governance-lite gates
+/// (quiet hours, hop limit) run in code before anything reaches the
+/// dispatcher, and every fire emits `fixture.run.start` / `fixture.run.end`
+/// to the global feed with consumption extras. The engine starts disabled;
+/// the daemon flips it on via `config.fixtures.enabled`.
 pub struct FixtureEngine {
     registry: FixtureRegistry,
     last_run: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
@@ -683,6 +683,12 @@ pub struct FixtureEngine {
     context_fn: std::sync::Arc<dyn Fn() -> FixtureContext + Send + Sync>,
     hop: std::sync::Mutex<HopTracker>,
     enabled: bool,
+    /// Event triggers queued since the last tick (24D D1c-ii). Producers push
+    /// through the shared Arc (see `TRIGGER_QUEUE` / `notify_mailbox_delivered`)
+    /// so a notify never locks the engine itself — a fixture dispatch can hold
+    /// the engine mutex for a whole team run, and the mailbox drain path must
+    /// not stall behind it. `tick` drains the queue before schedule checks.
+    trigger_queue: std::sync::Arc<std::sync::Mutex<Vec<TriggerSpec>>>,
 }
 
 impl FixtureEngine {
@@ -701,6 +707,7 @@ impl FixtureEngine {
             context_fn,
             hop: std::sync::Mutex::new(HopTracker::new(default_budget_max_hops())),
             enabled: false,
+            trigger_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         };
         engine.load_state();
         engine
@@ -831,6 +838,18 @@ impl FixtureEngine {
         if !self.enabled {
             return report;
         }
+        // Drain queued event triggers (24D D1c-ii) before schedule checks so a
+        // notify delivered since the last tick fires in this tick. A poisoned
+        // queue mutex drops the batch rather than wedging the loop.
+        let queued: Vec<TriggerSpec> = match self.trigger_queue.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => Vec::new(),
+        };
+        for trigger in &queued {
+            let r = self.on_trigger(trigger, now);
+            report.fired.extend(r.fired);
+            report.skipped.extend(r.skipped);
+        }
         let due: Vec<FixtureSpec> = self
             .registry
             .all()
@@ -875,6 +894,78 @@ impl FixtureEngine {
             }
         }
         report
+    }
+
+    /// Queues an event trigger for the next `tick` without touching engine
+    /// state. No-op while disabled (queued events would never drain anyway).
+    /// A poisoned queue mutex drops the event rather than panicking the
+    /// producer — notifications are best-effort.
+    pub fn queue_trigger(&self, trigger: TriggerSpec) {
+        if !self.enabled {
+            return;
+        }
+        // Poisoned mutex: drop the event, never poison the caller.
+        if let Ok(mut q) = self.trigger_queue.lock() {
+            q.push(trigger);
+        }
+    }
+
+    /// Shared queue handle for process-global producers (see
+    /// `TRIGGER_QUEUE`). Pushing through this Arc never locks the engine
+    /// itself, so a notify cannot stall behind an in-flight dispatch.
+    pub(crate) fn trigger_queue_arc(&self) -> std::sync::Arc<std::sync::Mutex<Vec<TriggerSpec>>> {
+        std::sync::Arc::clone(&self.trigger_queue)
+    }
+}
+
+// ---------- 24D D1c-ii: process-global engine handle + mailbox notify ----------
+//
+// The engine lives behind a process-global Arc so non-engine code (mailbox
+// delivery, wake subscriptions) can hand it trigger events without a reference
+// to it. Producers only ever touch `TRIGGER_QUEUE`; `ENGINE` is drained by the
+// tick loop's owner.
+
+static ENGINE: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<FixtureEngine>>> =
+    std::sync::OnceLock::new();
+static TRIGGER_QUEUE: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<TriggerSpec>>>> =
+    std::sync::OnceLock::new();
+static ENGINE_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Installs the process-global fixture engine. First install wins and returns
+/// `Some(handle)`; a duplicate install logs a warning and returns `None`,
+/// leaving the original engine (and its queue) untouched.
+pub fn install_engine(
+    engine: FixtureEngine,
+) -> Option<std::sync::Arc<std::sync::Mutex<FixtureEngine>>> {
+    ENGINE_ENABLED.store(engine.is_enabled(), std::sync::atomic::Ordering::SeqCst);
+    let queue = engine.trigger_queue_arc();
+    match ENGINE.set(std::sync::Arc::new(std::sync::Mutex::new(engine))) {
+        Err(_) => {
+            eprintln!("[fixture] WARNING: engine already installed; new install ignored");
+            None
+        }
+        Ok(()) => {
+            let _ = TRIGGER_QUEUE.set(queue);
+            ENGINE.get().cloned()
+        }
+    }
+}
+
+/// Mailbox-delivered hook: queues a `TriggerSpec::MailboxDelivered` event for
+/// the next tick. Never blocks on dispatch — it is queue-only behind a µs-scale
+/// mutex and returns even while the engine is mid-run. Drain-site wiring is
+/// deferred: D1c-ii startup calls `install_engine`; the mailbox.rs call site is
+/// a follow-up slice.
+pub fn notify_mailbox_delivered() {
+    use std::sync::atomic::Ordering::SeqCst;
+    if !ENGINE_ENABLED.load(SeqCst) {
+        return;
+    }
+    let Some(q) = TRIGGER_QUEUE.get() else {
+        return;
+    };
+    if let Ok(mut v) = q.lock() {
+        v.push(TriggerSpec::MailboxDelivered);
     }
 }
 
@@ -1612,5 +1703,91 @@ mod tests {
         // `default_baoclaw_home_dir().join(<subdir>)`.
         let dir = default_fixture_dir();
         assert!(dir.ends_with("_fixture"));
+    }
+
+    // ---------- 24D D1c-ii: trigger queue + install/notify ----------
+
+    #[test]
+    fn queue_then_tick_fires_queued_fixture_once() {
+        let dir = temp_state_dir("queue-tick");
+        let mut engine = engine_with(
+            &[triggered_spec(
+                "mailbox-duty",
+                TriggerSpec::MailboxDelivered,
+            )],
+            std::sync::Arc::new(RecordingDispatcher::new()),
+            dir.join(".state.json"),
+        );
+        engine.set_enabled(true);
+        engine.queue_trigger(TriggerSpec::MailboxDelivered);
+        let now = utc(2026, 7, 14, 9, 0, 0);
+        let report = engine.tick(now);
+        assert_eq!(report.fired, vec!["mailbox-duty".to_string()]);
+        // The first tick drained the queue; the next tick fires nothing.
+        let report = engine.tick(now + chrono::Duration::minutes(1));
+        assert!(report.fired.is_empty());
+    }
+
+    #[test]
+    fn queue_trigger_refuses_when_disabled() {
+        let dir = temp_state_dir("queue-disabled");
+        let mut engine = engine_with(
+            &[triggered_spec(
+                "mailbox-duty",
+                TriggerSpec::MailboxDelivered,
+            )],
+            std::sync::Arc::new(RecordingDispatcher::new()),
+            dir.join(".state.json"),
+        );
+        // Disabled: queue_trigger politely refuses the event.
+        engine.queue_trigger(TriggerSpec::MailboxDelivered);
+        engine.set_enabled(true);
+        let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
+        assert!(report.fired.is_empty());
+    }
+
+    #[test]
+    // process-global: sole installer test.
+    fn install_and_notify_lifecycle() {
+        // Pre-install notify is a silent no-op (no queue registered yet).
+        notify_mailbox_delivered();
+        let dir = temp_state_dir("install-notify");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[triggered_spec(
+                "mailbox-duty",
+                TriggerSpec::MailboxDelivered,
+            )],
+            dispatcher.clone(),
+            dir.join(".state.json"),
+        );
+        engine.set_enabled(true);
+        let handle = install_engine(engine).expect("first install wins");
+        notify_mailbox_delivered();
+        let now = utc(2026, 7, 14, 9, 0, 0);
+        handle.lock().expect("engine lock").tick(now);
+        assert_eq!(dispatcher.count(), 1);
+        // Queue already drained: a later tick must not refire.
+        handle
+            .lock()
+            .expect("engine lock")
+            .tick(now + chrono::Duration::minutes(1));
+        assert_eq!(dispatcher.count(), 1, "drained queue must not refire");
+        // Duplicate install is refused; the original engine keeps serving.
+        let mut second = engine_with(
+            &[],
+            std::sync::Arc::new(RecordingDispatcher::new()),
+            temp_state_dir("install-second").join(".state.json"),
+        );
+        // Keep it enabled: install_engine stores the flag before refusing, and
+        // the notify path below must still see the engine as enabled.
+        second.set_enabled(true);
+        assert!(install_engine(second).is_none());
+        notify_mailbox_delivered();
+        handle
+            .lock()
+            .expect("engine lock")
+            .tick(now + chrono::Duration::minutes(2));
+        assert_eq!(dispatcher.count(), 2);
     }
 }
