@@ -3477,7 +3477,8 @@ impl TeamExecutor {
     }
 
     /// Build an agent policy, respecting any per-agent overrides in metadata
-    /// (`allowed_tools`, `max_turns`, `max_tokens`, `timeout_secs`).
+    /// (`allowed_tools`, `max_turns`, `max_tokens`, `max_cost_usd`,
+    /// `timeout_secs`).
     pub fn build_agent_policy(
         team_policy: &crate::engine::team::policy::TeamPolicy,
         agent: Option<&SubAgent>,
@@ -3502,6 +3503,13 @@ impl TeamExecutor {
             if let Some(tokens_str) = agent.metadata.get("max_tokens") {
                 if let Ok(tokens) = tokens_str.parse::<u64>() {
                     policy.max_tokens = Some(tokens);
+                }
+            }
+            if let Some(cost_str) = agent.metadata.get("max_cost_usd") {
+                if let Ok(cost) = cost_str.parse::<f64>() {
+                    if cost > 0.0 {
+                        policy.max_cost_usd = Some(cost);
+                    }
                 }
             }
             if let Some(secs_str) = agent.metadata.get("timeout_secs") {
@@ -4237,6 +4245,31 @@ mod tests {
         let policy = TeamExecutor::build_agent_policy(&team_policy, Some(&plain));
         assert_eq!(policy.max_tokens, team_policy.max_tokens_per_agent);
         assert_eq!(policy.timeout_secs, team_policy.agent_timeout_secs);
+    }
+
+    #[test]
+    fn test_build_agent_policy_per_agent_cost_override() {
+        // Fixture runs (and any other per-agent budget metadata) tighten the
+        // cost cap below the team-policy default; the query loop enforces
+        // `max_cost_usd` via its budget_exceeded path.
+        let team_policy = crate::engine::team::policy::TeamPolicy::default();
+
+        let mut agent = SubAgent::new("frugal_worker", "Brief task");
+        agent
+            .metadata
+            .insert("max_cost_usd".to_string(), "0.5".to_string());
+        let policy = TeamExecutor::build_agent_policy(&team_policy, Some(&agent));
+        assert_eq!(policy.max_cost_usd, Some(0.5));
+
+        // Non-positive or unparseable values are ignored (team default wins).
+        for bad in ["0", "-1", "oops"] {
+            let mut agent = SubAgent::new("bad_worker", "Task");
+            agent
+                .metadata
+                .insert("max_cost_usd".to_string(), bad.to_string());
+            let policy = TeamExecutor::build_agent_policy(&team_policy, Some(&agent));
+            assert_eq!(policy.max_cost_usd, team_policy.max_cost_per_agent);
+        }
     }
 
     #[test]

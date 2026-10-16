@@ -1514,15 +1514,27 @@ fn start_fixture_engine(shared: &SharedState) {
         }
     });
     let mut engine = crate::engine::fixture::FixtureEngine::new(registry, dispatcher, context_fn);
+    // Run state lives NEXT to the fixtures being loaded (the registry ignores
+    // dotfiles), not in a hardcoded default dir.
+    engine = engine.with_state_path(dir.join(".state.json"));
     engine.set_enabled(true);
     if let Some(handle) = crate::engine::fixture::install_engine(engine) {
-        println!("[fixture] engine started ({fixture_count} fixtures)");
+        eprintln!("[fixture] engine started ({fixture_count} fixtures)");
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                if let Ok(mut e) = handle.lock() {
-                    e.tick(chrono::Utc::now());
-                }
+                // A tick is fully synchronous and can hold the engine mutex
+                // for a whole team run (minutes): shift it onto the blocking
+                // pool so no runtime worker stalls behind it.
+                let _ = tokio::task::spawn_blocking({
+                    let handle = std::sync::Arc::clone(&handle);
+                    move || {
+                        if let Ok(mut e) = handle.lock() {
+                            e.tick(chrono::Utc::now());
+                        }
+                    }
+                })
+                .await;
             }
         });
     }

@@ -7,17 +7,21 @@
 //! Mapping decisions (recon-driven):
 //! - The team spec type is [`AgentTeam`] (there is no `TeamSpec` in this
 //!   tree). One [`SubAgent`] carries the rendered prompt.
-//! - Toolbelt: neither `AgentTeam` nor `SubAgent` has a tool-allowlist field,
-//!   so the team layer cannot express one. Per the [`FixtureDispatcher`]
-//!   contract this is correct — toolbelt enforcement stays on the loop side;
-//!   no fields were invented here.
-//! - Budget: `BudgetCap.max_tokens` → `TeamBudget.max_tokens` and
-//!   `BudgetCap.max_cost_usd` → `TeamBudget.max_cost_usd` (the team layer
-//!   enforces both natively via `AgentTeam::is_budget_exceeded`).
-//!   `BudgetCap.max_hops` is cycle governance and stays loop-side.
-//!   `max_time_secs` is left `None` (no cap exists on `BudgetCap`; do not
-//!   invent one). A post-hoc cost-cap warn is kept as belt-and-braces since
-//!   executor-side enforcement granularity is per-agent.
+//! - Toolbelt: non-empty `spec.toolbelt` maps onto the per-agent
+//!   `allowed_tools` metadata key, which `TeamExecutor::build_agent_policy`
+//!   enforces against the sub-agent tool snapshot. Names must match registry
+//!   tool names (`mailbox`, `CatalogTool`, `WebSearchTool`, …); an empty
+//!   toolbelt leaves the agent unrestricted (minus the structural
+//!   sub-agent exclusions: team/agent-spawn and anti-tamper tools).
+//! - Budget: `BudgetCap.max_tokens` and `BudgetCap.max_cost_usd` map onto
+//!   the per-agent `max_tokens` / `max_cost_usd` metadata keys, which
+//!   `build_agent_policy` turns into the query-loop's enforced
+//!   `budget_exceeded` caps (`query_loop` checks both mid-run). They are
+//!   ALSO carried on `TeamBudget` for the record (the executor consults
+//!   `TeamBudget` only for `max_time_secs`, which is left `None` — no cap
+//!   exists on `BudgetCap`; do not invent one). `BudgetCap.max_hops` is
+//!   chain governance and stays loop-side (see `fixture::engine::HopTracker`).
+//!   A post-hoc cost-cap warn is kept as belt-and-braces reporting.
 //! - Model: `SubAgent` has no model field; the executor's default model
 //!   applies (no override — as required).
 //! - `run_id` becomes the sub-agent id (correlation) and is mirrored into
@@ -65,6 +69,9 @@ impl TeamDispatcher {
 
 /// Build the one-agent [`AgentTeam`] for one fixture run. Pure so the field
 /// mapping is unit-testable without an executor.
+///
+/// Enforcement channels (all consumed by `TeamExecutor::build_agent_policy`
+/// and the query loop): `allowed_tools`, `max_tokens`, `max_cost_usd`.
 pub fn build_team_spec(spec: &FixtureSpec, prompt: &str, run_id: &str) -> AgentTeam {
     let mut agent = SubAgent::new(run_id, prompt);
     agent.name = format!("fixture:{}", spec.id);
@@ -74,6 +81,25 @@ pub fn build_team_spec(spec: &FixtureSpec, prompt: &str, run_id: &str) -> AgentT
     agent
         .metadata
         .insert("fixture_run_id".to_string(), run_id.to_string());
+    // Toolbelt → enforced per-agent allowlist (registry tool names; empty =
+    // unrestricted minus structural sub-agent exclusions).
+    if !spec.toolbelt.is_empty() {
+        agent
+            .metadata
+            .insert("allowed_tools".to_string(), spec.toolbelt.join(","));
+    }
+    // Budget caps → enforced per-agent policy caps (query-loop
+    // budget_exceeded path), not just bookkeeping.
+    if let Some(tokens) = spec.budget.max_tokens {
+        agent
+            .metadata
+            .insert("max_tokens".to_string(), tokens.to_string());
+    }
+    if let Some(cost) = spec.budget.max_cost_usd {
+        agent
+            .metadata
+            .insert("max_cost_usd".to_string(), cost.to_string());
+    }
 
     let mut team = AgentTeam::new(
         format!("fixture-{}", spec.id),
@@ -92,7 +118,8 @@ pub fn build_team_spec(spec: &FixtureSpec, prompt: &str, run_id: &str) -> AgentT
 
 /// Map a [`TeamResult`] to a [`FixtureRunOutcome`]. Pure; `cost_cap` is the
 /// fixture's `budget.max_cost_usd` re-checked post-hoc (warn + summary note)
-/// on top of the team layer's native enforcement.
+/// on top of the per-agent policy enforcement (the policy stops the run; this
+/// surfaces the breach in the feed line).
 pub fn outcome_from_team_result(result: &TeamResult, cost_cap: Option<f64>) -> FixtureRunOutcome {
     let tokens_used: u64 = result.team.agents.iter().map(|a| a.tokens_used).sum();
     let cost_usd: f64 = result.team.agents.iter().map(|a| a.cost_usd).sum();
@@ -249,6 +276,52 @@ mod tests {
         assert_eq!(budget.max_tokens, Some(500));
         assert_eq!(budget.max_cost_usd, Some(0.1));
         assert_eq!(budget.max_time_secs, None); // never invent a time cap
+    }
+
+    #[test]
+    fn build_team_spec_enforces_toolbelt_and_budget_via_metadata() {
+        // Regression (24D review C3/I1): caps and the toolbelt must ride the
+        // per-agent metadata keys that `TeamExecutor::build_agent_policy`
+        // enforces, not just the decorative TeamBudget record.
+        let spec = spec_with_budget(BudgetCap {
+            max_tokens: Some(1234),
+            max_cost_usd: Some(0.25),
+            ..BudgetCap::default()
+        });
+        let mut spec = spec;
+        spec.toolbelt = vec!["mailbox".to_string(), "CatalogTool".to_string()];
+        let agent = &build_team_spec(&spec, "p", "r1").agents[0];
+        assert_eq!(
+            agent.metadata.get("allowed_tools").map(String::as_str),
+            Some("mailbox,CatalogTool")
+        );
+        assert_eq!(
+            agent.metadata.get("max_tokens").map(String::as_str),
+            Some("1234")
+        );
+        assert_eq!(
+            agent.metadata.get("max_cost_usd").map(String::as_str),
+            Some("0.25")
+        );
+    }
+
+    #[test]
+    fn build_team_spec_omits_metadata_when_unset() {
+        // Empty toolbelt = unrestricted (no allowed_tools key); no caps = no
+        // budget metadata keys (team-policy defaults still apply).
+        let mut spec = spec_with_budget(BudgetCap::default());
+        spec.toolbelt.clear();
+        let agent = &build_team_spec(&spec, "p", "r1").agents[0];
+        assert!(!agent.metadata.contains_key("allowed_tools"));
+        assert!(!agent.metadata.contains_key("max_tokens"));
+        assert!(!agent.metadata.contains_key("max_cost_usd"));
+        // With a toolbelt present the enforced allowlist rides along.
+        let spec = spec_with_budget(BudgetCap::default());
+        let agent = &build_team_spec(&spec, "p", "r1").agents[0];
+        assert_eq!(
+            agent.metadata.get("allowed_tools").map(String::as_str),
+            Some("read,grep")
+        );
     }
 
     #[test]
