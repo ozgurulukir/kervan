@@ -1467,9 +1467,72 @@ pub(super) fn start_wake_system(shared: &SharedState) {
     eprintln!("Wake: event-driven wake system started");
 }
 
+/// 24D D1c-ii: load the fixture registry and install the global fixture
+/// engine, then drive it from a 60s tick loop. No-op (with a log line) when
+/// `fixtures.enabled` is false.
+fn start_fixture_engine(shared: &SharedState) {
+    let cfg = shared.baoclaw_config.read().unwrap();
+    if !cfg.fixtures.enabled {
+        eprintln!("[fixture] disabled");
+        return;
+    }
+    let dir = cfg
+        .fixtures
+        .dir
+        .clone()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::engine::fixture::default_fixture_dir);
+    let Ok(registry) = crate::engine::fixture::FixtureRegistry::load(&dir) else {
+        eprintln!("[fixture] WARNING: registry load failed");
+        return;
+    };
+    let fixture_count = registry.all().len();
+    // Sub-agent toolbelt: exclude the team/agent tail tools so a fixture run
+    // cannot recursively spawn teams.
+    let subagent_tools =
+        shared
+            .tool_registry
+            .snapshot_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
+    let executor = std::sync::Arc::new(crate::engine::team::TeamExecutor::new(
+        std::sync::Arc::clone(&shared.api_client),
+        subagent_tools,
+        home_directory(),
+        cfg.model.clone(),
+        shared.headless_kit.clone(),
+    ));
+    let dispatcher = std::sync::Arc::new(crate::engine::fixture_dispatch::TeamDispatcher::new(
+        executor,
+    ));
+    // v1: the context callback supplies an empty inbox — mailbox context is
+    // decoupled from the engine lifetime; drain-site notify lands later.
+    let context_fn = std::sync::Arc::new(|| {
+        let now = chrono::Utc::now();
+        crate::engine::fixture::FixtureContext {
+            date: now.format("%Y-%m-%d").to_string(),
+            time: now.format("%H:%M").to_string(),
+            mailbox_lines: Vec::new(),
+        }
+    });
+    let mut engine = crate::engine::fixture::FixtureEngine::new(registry, dispatcher, context_fn);
+    engine.set_enabled(true);
+    if let Some(handle) = crate::engine::fixture::install_engine(engine) {
+        println!("[fixture] engine started ({fixture_count} fixtures)");
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                if let Ok(mut e) = handle.lock() {
+                    e.tick(chrono::Utc::now());
+                }
+            }
+        });
+    }
+}
+
 /// Start memory cleanup scheduler and install the graceful-shutdown signal
 /// handlers (SIGTERM/SIGINT; Windows SCM monitor on Windows).
 pub(super) fn start_background_tasks(shared: &SharedState) {
+    start_fixture_engine(shared);
+
     // ══════════════════════════════════════════════════════════
     // Start memory cleanup scheduler — runs periodic memory maintenance.
     // Applies decay to memories, archives low-importance ones,
