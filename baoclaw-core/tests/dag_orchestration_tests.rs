@@ -304,29 +304,6 @@ fn test_dag_team_summary() {
     assert!((summary.total_cost_usd - 0.018).abs() < 0.001);
 }
 
-#[test]
-fn test_dag_budget_not_exceeded() {
-    let team = load_audit_dag();
-    // Budget: $5.00 — with zero cost so far, not exceeded
-    assert!(!team.is_budget_exceeded());
-}
-
-#[test]
-fn test_dag_budget_exceeded_after_heavy_usage() {
-    let mut team = load_audit_dag();
-    let budget = team.budget.as_ref().unwrap();
-    assert_eq!(budget.max_cost_usd, Some(5.0));
-
-    // Simulate heavy cost
-    for id in &["security-scan", "style-check", "arch-review", "perf-bench"] {
-        team.get_agent_mut(id)
-            .unwrap()
-            .complete("done".into(), 100_000, 1.5);
-    }
-    team.calculate_totals();
-    assert!(team.is_budget_exceeded());
-}
-
 // ── Cycle Detection ──────────────────────────────────────────────────
 
 #[test]

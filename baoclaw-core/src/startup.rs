@@ -1493,13 +1493,18 @@ fn start_fixture_engine(shared: &SharedState) {
         shared
             .tool_registry
             .snapshot_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
-    let executor = std::sync::Arc::new(crate::engine::team::TeamExecutor::new(
-        std::sync::Arc::clone(&shared.api_client),
-        subagent_tools,
-        home_directory(),
-        cfg.model.clone(),
-        shared.headless_kit.clone(),
-    ));
+    let executor = std::sync::Arc::new(
+        crate::engine::team::TeamExecutor::new(
+            std::sync::Arc::clone(&shared.api_client),
+            subagent_tools,
+            home_directory(),
+            cfg.model.clone(),
+            shared.headless_kit.clone(),
+        )
+        // Fixture teams reach the executor without a budget; the configured
+        // default cost cap becomes their team-level backstop.
+        .with_default_team_budget_usd(cfg.teams.max_total_budget_usd),
+    );
     let dispatcher = std::sync::Arc::new(crate::engine::fixture_dispatch::TeamDispatcher::new(
         executor,
     ));
