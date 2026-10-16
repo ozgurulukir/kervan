@@ -9,29 +9,6 @@ use proptest::prelude::*;
 
 use baoclaw_core::tools::builtins::glob_tool::glob_search;
 
-/// Strategy for generating simple, valid glob patterns.
-#[allow(dead_code)] // reserved for future property tests
-fn valid_glob_pattern_strategy() -> impl Strategy<Value = String> {
-    prop_oneof![
-        // Extension patterns
-        Just("*.rs".to_string()),
-        Just("*.txt".to_string()),
-        Just("*.md".to_string()),
-        Just("*.json".to_string()),
-        // Recursive patterns
-        Just("**/*.rs".to_string()),
-        Just("**/*.txt".to_string()),
-        // Prefix patterns
-        prop::string::string_regex("[a-z]{1,5}")
-            .unwrap()
-            .prop_map(|s| format!("{}*.txt", s)),
-        // Exact name patterns
-        prop::string::string_regex("[a-z]{1,8}")
-            .unwrap()
-            .prop_map(|s| format!("{}.rs", s)),
-    ]
-}
-
 /// Strategy for generating a set of unique file names with a given extension.
 fn file_names_strategy(ext: &'static str) -> impl Strategy<Value = Vec<String>> {
     prop::collection::vec(prop::string::string_regex("[a-z]{1,10}").unwrap(), 1..10).prop_map(
