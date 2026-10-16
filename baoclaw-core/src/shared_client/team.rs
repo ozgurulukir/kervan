@@ -114,7 +114,8 @@ pub(super) async fn scm_team_spawn(
         target_cwd,
         shared.state_manager.get().model.clone(),
         team_kit,
-    );
+    )
+    .with_telemetry_emit(shared.baoclaw_config.read().unwrap().teams.telemetry_emit);
 
     match executor.create_team(task.clone(), config).await {
         Ok(mut team) => {
@@ -310,6 +311,7 @@ pub(super) async fn scm_team_execute(
                 shared.state_manager.get().model.clone(),
                 shared.headless_kit.clone(),
             )
+            .with_telemetry_emit(shared.baoclaw_config.read().unwrap().teams.telemetry_emit)
             .with_event_sender(event_tx)
             .with_checkpoint_gate(checkpoint_gate)
             .with_abort_sender(abort_tx);
@@ -466,6 +468,7 @@ pub(super) async fn scm_team_spawn_and_run(
         shared.state_manager.get().model.clone(),
         team_kit,
     )
+    .with_telemetry_emit(shared.baoclaw_config.read().unwrap().teams.telemetry_emit)
     .with_event_sender(event_tx.clone())
     .with_checkpoint_gate(checkpoint_gate.clone())
     .with_abort_sender(abort_tx.clone());
