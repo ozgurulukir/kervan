@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum PermissionMode {
@@ -80,7 +80,19 @@ pub enum PermissionResult {
 }
 
 pub struct PermissionManager {
-    context: RwLock<ToolPermissionContext>,
+    /// The rule context. `Arc` so a headless bridge can derive a child
+    /// manager (see [`Self::from_shared_context`]) that observes the live
+    /// rules without sharing the interactive instance's headless overlay.
+    context: Arc<RwLock<ToolPermissionContext>>,
+    /// Runtime-only allow overlay for headless toolbelt seeds (issue #164).
+    /// Written only by `seed_headless_toolbelt_allow`, which the headless
+    /// bridge setup calls on a DERIVED child manager — never on the
+    /// interactive session's instance — so seeded tools resolve to Allow on
+    /// headless engines while interactive channels still prompt. Lives
+    /// OUTSIDE `ToolPermissionContext`: never serialized, never persisted
+    /// to config, invisible to `get_context`. Deny rules above still win.
+    /// `pub(super)`: the seeding impl lives in `permissions::headless`.
+    pub(super) headless_toolbelt_allow: RwLock<Vec<PermissionRule>>,
 }
 
 /// Simple glob matching with `*` wildcard.
@@ -156,6 +168,17 @@ fn matches_rule(rule: &PermissionRule, tool_name: &str, input_description: Optio
     }
 }
 
+/// Whether any rule in a flat rule list matches (headless overlay lookup).
+fn find_matching_rule_in_list(
+    rules: &[PermissionRule],
+    tool_name: &str,
+    input_description: Option<&str>,
+) -> bool {
+    rules
+        .iter()
+        .any(|rule| matches_rule(rule, tool_name, input_description))
+}
+
 fn is_read_only_tool(tool_name: &str) -> bool {
     // "Read" is deliberately NOT a pattern: it would match FileRead, whose
     // out-of-cwd reads must reach the interactive prompt even in Plan mode
@@ -169,18 +192,34 @@ fn find_matching_rule_in_map(
     tool_name: &str,
     input_description: Option<&str>,
 ) -> bool {
-    rules.values().any(|rule_list| {
-        rule_list
-            .iter()
-            .any(|rule| matches_rule(rule, tool_name, input_description))
-    })
+    rules
+        .values()
+        .any(|rule_list| find_matching_rule_in_list(rule_list, tool_name, input_description))
 }
 
 impl PermissionManager {
     pub fn new(context: ToolPermissionContext) -> Self {
         Self {
-            context: RwLock::new(context),
+            context: Arc::new(RwLock::new(context)),
+            headless_toolbelt_allow: RwLock::new(Vec::new()),
         }
+    }
+
+    /// Shared-handle constructor for headless-derived managers: the child
+    /// and its parent mutate and observe the SAME rule context (inherit
+    /// semantics), while each keeps its own headless overlay. See
+    /// [`Self::headless_toolbelt_child`].
+    pub(super) fn from_shared_context(context: Arc<RwLock<ToolPermissionContext>>) -> Self {
+        Self {
+            context,
+            headless_toolbelt_allow: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// The shared context handle (headless derivation seam — see
+    /// [`Self::from_shared_context`]).
+    pub(super) fn shared_context(&self) -> Arc<RwLock<ToolPermissionContext>> {
+        Arc::clone(&self.context)
     }
 
     fn read_context(&self) -> std::sync::RwLockReadGuard<'_, ToolPermissionContext> {
@@ -195,10 +234,12 @@ impl PermissionManager {
     ///
     /// Evaluation order:
     /// 1. Deny rules (highest priority)
-    /// 2. Allow rules
-    /// 3. Ask rules
-    /// 4. Mode-specific defaults
-    /// 5. Default: Ask
+    /// 2. Headless toolbelt overlay (runtime seeds; only a derived headless
+    ///    manager ever carries entries)
+    /// 3. Allow rules
+    /// 4. Ask rules
+    /// 5. Mode-specific defaults
+    /// 6. Default: Ask
     pub fn check_permission(
         &self,
         tool_name: &str,
@@ -213,17 +254,31 @@ impl PermissionManager {
             };
         }
 
-        // Step 2: In BypassPermissions mode, allow all non-denied tools
+        // Step 2: Headless toolbelt overlay (issue #164). Only a manager
+        // derived for a headless bridge ever carries entries, so interactive
+        // sessions still prompt; the deny rules above stay authoritative.
+        if find_matching_rule_in_list(
+            &self
+                .headless_toolbelt_allow
+                .read()
+                .unwrap_or_else(|e| e.into_inner()),
+            tool_name,
+            input_description,
+        ) {
+            return PermissionResult::Allow;
+        }
+
+        // Step 3: In BypassPermissions mode, allow all non-denied tools
         if ctx.mode == PermissionMode::BypassPermissions {
             return PermissionResult::Allow;
         }
 
-        // Step 3: Check allow rules
+        // Step 4: Check allow rules
         if find_matching_rule_in_map(&ctx.always_allow_rules, tool_name, input_description) {
             return PermissionResult::Allow;
         }
 
-        // Step 4: Check ask rules
+        // Step 5: Check ask rules
         if find_matching_rule_in_map(&ctx.always_ask_rules, tool_name, input_description) {
             return PermissionResult::Ask {
                 message: format!(
@@ -233,7 +288,7 @@ impl PermissionManager {
             };
         }
 
-        // Step 5: Plan mode - allow read-only tools, ask for others
+        // Step 6: Plan mode - allow read-only tools, ask for others
         if ctx.mode == PermissionMode::Plan {
             if is_read_only_tool(tool_name) {
                 return PermissionResult::Allow;
@@ -243,7 +298,7 @@ impl PermissionManager {
             };
         }
 
-        // Step 6: Default - Ask
+        // Step 7: Default - Ask
         PermissionResult::Ask {
             message: format!("Tool '{}' requires permission", tool_name),
         }

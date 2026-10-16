@@ -544,6 +544,18 @@ blast radius stays limited to ephemeral worktrees. Boundary extension
 (out-of-cwd reads/writes beyond the configured dirs) always requires an
 interactive decision and remains impossible for sub-agents in every mode.
 
+**Headless toolbelt seeds (#164):** a headless engine cannot answer an Ask,
+so a tool its harness mandates (e.g. `mailbox` on fixture runs) was denied
+even under `inherit` when no interactive grant had ever covered it. When
+the fixture loop is enabled, the toolbelt names declared by the loaded
+fixtures are seeded at startup as runtime-only allow rules on the
+sub-agents' headless manager — restricted to the headless-safe list
+(`mailbox`, which carries its own security stack: WireScrubber DLP,
+receiver-side tier gate, 256 KiB cap). The seeds never reach the
+interactive session (it still prompts), are never written to config, and
+deny rules stay authoritative. See [Permissions](PERMISSIONS.md) for the
+full scoping rules.
+
 #### Automatic Artifact Persistence & Optimistic Concurrency
 
 Sub-agents in headless teams run with mutating tools restricted to ensure hermetic execution (relaxable per `teams.tool_permissions` above). To deliver tangible artifacts (e.g. audit reports, architecture summaries, HTML documents) safely under concurrency and crash scenarios:
