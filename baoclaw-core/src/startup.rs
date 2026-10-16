@@ -1500,9 +1500,14 @@ fn start_fixture_engine(shared: &SharedState) {
         cfg.model.clone(),
         shared.headless_kit.clone(),
     ));
-    let dispatcher = std::sync::Arc::new(crate::engine::fixture_dispatch::TeamDispatcher::new(
-        executor,
-    ));
+    let dispatcher = std::sync::Arc::new(
+        crate::engine::fixture_dispatch::TeamDispatcher::new(executor)
+            // 24D deliverable 5: late-bound mesh handles so runs with an
+            // output_contract.mailbox_to route into the agent mailbox at the
+            // post-dispatch slot (fixture::router). Handles bind when the
+            // mesh starts; until then output stays journal-only.
+            .with_mesh(shared.headless_kit.mesh.clone()),
+    );
     // v1: the context callback supplies an empty inbox — mailbox context is
     // decoupled from the engine lifetime; drain-site notify lands later.
     let context_fn = std::sync::Arc::new(|| {

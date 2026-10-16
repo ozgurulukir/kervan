@@ -17,6 +17,9 @@
 //!   and the [`render::FixtureDispatcher`] seam
 //! - [`engine`]: tick loop, persisted run state, governance gates
 //! - [`globals`]: process-global engine handle + trigger queue producers
+//! - [`router`]: output router table (24D deliverable 5) — maps the spec's
+//!   free-form `message_type` onto the closed tier-gated mailbox kinds and
+//!   delivers best-effort at the post-dispatch slot
 //!
 //! Registry layout: every `*.json` file under the fixture directory
 //! (`<baoclaw_home>/_fixture/` by default, override via `config.fixtures.dir`)
@@ -35,12 +38,14 @@ mod engine;
 mod globals;
 mod registry;
 mod render;
+mod router;
 mod spec;
 
 pub use engine::{FixtureEngine, HopTracker, TickReport};
 pub use globals::{install_engine, notify_mailbox_delivered};
 pub use registry::{default_fixture_dir, FixtureRegistry, LoadReport};
 pub use render::{FixtureContext, FixtureDispatcher, FixtureRunOutcome, NoopDispatcher};
+pub(crate) use router::route_after_execute;
 pub use spec::{
     is_due, next_due, validate_fixture, BudgetCap, FixtureSpec, OutputContract, ScheduleSpec,
     TriggerSpec,
