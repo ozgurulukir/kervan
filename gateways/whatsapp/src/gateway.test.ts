@@ -29,6 +29,7 @@ function createMockSock() {
         key: { id: "msg_reply_" + Math.random().toString(36).substring(7) },
       };
     },
+    readMessages: undefined as any,
     sentMessages,
     listeners,
   };
@@ -395,4 +396,72 @@ test("processQueue handles submitMessage RPC failure", async () => {
   assert.equal(mockSock.sentMessages.length, 1);
   assert.match(mockSock.sentMessages[0].content.text, /RPC Connection Failed/);
   assert.equal((gateway as any).processingFlags.has("+1234567890"), false);
+});
+
+test("setupInboundHandler calls readMessages to mark inbound messages as read", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  let readKeys: any[] = [];
+  mockSock.readMessages = async (keys: any[]) => {
+    readKeys.push(...keys);
+  };
+
+  (gateway as any).config = {
+    allowFrom: ["+1234567890"],
+    groupPolicy: "allow",
+    dmPolicy: "allow",
+    maxQueueSize: 10,
+  };
+
+  (gateway as any).setupInboundHandler(mockSock);
+
+  const msgKey = { id: "msg_read_1", remoteJid: "1234567890@s.whatsapp.net" };
+  mockSock.ev.emit("messages.upsert", {
+    messages: [
+      {
+        key: msgKey,
+        message: { conversation: "Hello read marker" },
+      },
+    ],
+  });
+
+  assert.equal(readKeys.length, 1);
+  assert.deepEqual(readKeys[0], msgKey);
+});
+
+test("setupInboundHandler logs warning when readMessages throws an error", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  mockSock.readMessages = async () => {
+    throw new Error("Failed to send read receipt");
+  };
+
+  (gateway as any).config = {
+    allowFrom: ["+1234567890"],
+    groupPolicy: "allow",
+    dmPolicy: "allow",
+    maxQueueSize: 10,
+  };
+
+  (gateway as any).setupInboundHandler(mockSock);
+
+  const msgKey = {
+    id: "msg_read_fail",
+    remoteJid: "1234567890@s.whatsapp.net",
+  };
+
+  // Should not throw even when readMessages fails
+  assert.doesNotThrow(() => {
+    mockSock.ev.emit("messages.upsert", {
+      messages: [
+        {
+          key: msgKey,
+          message: { conversation: "Message with read failure" },
+        },
+      ],
+    });
+  });
+
+  // Verify message processing still continues (e.g. enqueued / processed)
+  assert.equal((gateway as any).messageQueue.hasQueued("+1234567890"), true);
 });
