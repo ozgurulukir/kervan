@@ -667,6 +667,230 @@
     return root;
   };
 
+  // ── telemetry: per-run tokens/cost live view (24C) ───────────
+  // Same rotating event feed (tail=200, same 5s cadence + detached
+  // clear), filtered to kind === "task.completed". Two row shapes:
+  //   • team rollup: agent === "team-rollup", extras carry agents /
+  //     tokens_total / cost_usd / duration_ms / rollup / success and
+  //     optionally agents_detail — rendered as a grouped header row
+  //     with a badge; per-agent rows render underneath (agents_detail
+  //     wins over the standalone per-agent lines).
+  //   • standalone per-agent: extras carry tokens_in / tokens_out /
+  //     cost_usd / duration_ms / turns / model.
+  // Token bars scale against the max in the current view.
+  const TELEMETRY_PATH = FEED_PATH;
+  const TELEMETRY_POLL_MS = FEED_POLL_MS;
+  const TELEMETRY_MAX_ROWS = FEED_MAX_ROWS;
+
+  /** Pure: bar width % for tokens vs the max in the current view. */
+  function telemetryBar(tokens, max) {
+    const t = Math.max(0, Number(tokens) || 0);
+    const m = Math.max(0, Number(max) || 0);
+    if (m <= 0 || t <= 0) return 0;
+    return Math.min(100, Math.max(2, Math.round((t / m) * 100)));
+  }
+
+  function teleTime(ts) {
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return String(ts || "—");
+    const p = (x) => String(x).padStart(2, "0");
+    return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+
+  function teleCost(v) {
+    const n = Number(v);
+    return "$" + (isFinite(n) ? n.toFixed(4) : "0.0000");
+  }
+
+  function teleDuration(ms) {
+    const n = Number(ms);
+    if (!isFinite(n) || n < 0) return "—";
+    if (n < 1000) return Math.round(n) + "ms";
+    const s = n / 1000;
+    if (s < 60) return Math.round(s * 10) / 10 + "s";
+    const m = Math.floor(s / 60);
+    return m + "m" + Math.round(s - m * 60) + "s";
+  }
+
+  /** Agent ids truncate at 24 chars so long dispatcher ids fit. */
+  function teleTrunc(s) {
+    const v = String(s ?? "—");
+    return v.length > 24 ? v.slice(0, 23) + "…" : v;
+  }
+
+  /** Normalize a task.completed event into a display row (or null). */
+  function teleRow(ev) {
+    if (!ev || typeof ev !== "object") return null;
+    if (ev.kind !== "task.completed") return null;
+    // extras may arrive as a nested object (24C backend) or flat.
+    const ex = ev.extras && typeof ev.extras === "object" ? ev.extras : ev;
+    const agent = String(ev.agent ?? ex.agent ?? "?");
+    const detail = Array.isArray(ex.agents_detail) ? ex.agents_detail : null;
+    const isRollup = agent === "team-rollup" || !!ex.rollup || !!detail;
+    const tokens = isRollup
+      ? Number(ex.tokens_total) || 0
+      : (Number(ex.tokens_in) || 0) + (Number(ex.tokens_out) || 0);
+    return {
+      ts: ev.ts,
+      agent,
+      isRollup,
+      detail,
+      tokens,
+      model: String(ex.model ?? ""),
+      cost: Number(ex.cost_usd),
+      ms: Number(ex.duration_ms),
+      turns: Number(ex.turns),
+      success: ex.success,
+      agents: Number(ex.agents) || (detail ? detail.length : 0),
+    };
+  }
+
+  /** Horizontal token bar (width % of view max) + numeric label. */
+  function teleBarRow(tokens, max) {
+    const wrap = el("div", "sui-progress");
+    wrap.style.flexDirection = "row";
+    wrap.style.alignItems = "center";
+    wrap.style.gap = "6px";
+    const bar = el("div", "sui-progress-bar");
+    bar.style.flex = "1";
+    const fill = el("div", "sui-progress-fill sui-tone-accent");
+    fill.style.width = telemetryBar(tokens, max) + "%";
+    bar.appendChild(fill);
+    wrap.appendChild(bar);
+    wrap.appendChild(el("span", "sui-tl-when", String(Number(tokens) || 0)));
+    return wrap;
+  }
+
+  /** Per-agent line: agent (≤24ch), model, turns, cost, duration. */
+  function teleAgentRow(r, max) {
+    const row = el("div", "sui-tl-row");
+    row.appendChild(el("span", "sui-tl-dot sui-tone-ok"));
+    const body = el("div", "sui-tl-body");
+    const head = el("div", "sui-tl-head");
+    head.appendChild(el("span", "sui-tl-title", teleTrunc(r.agent)));
+    if (r.model) head.appendChild(el("span", "sui-tl-when", r.model));
+    if (r.turns > 0)
+      head.appendChild(el("span", "sui-tl-when", r.turns + " turns"));
+    head.appendChild(el("span", "sui-tl-when", teleCost(r.cost)));
+    head.appendChild(el("span", "sui-tl-when", teleDuration(r.ms)));
+    body.appendChild(head);
+    body.appendChild(teleBarRow(r.tokens, max));
+    row.appendChild(body);
+    return row;
+  }
+
+  /** Grouped header: team-rollup badge + totals + token bar. */
+  function teleRollupRow(r, max) {
+    const row = el("div", "sui-tl-row");
+    row.appendChild(el("span", "sui-tl-dot sui-tone-accent"));
+    const body = el("div", "sui-tl-body");
+    const head = el("div", "sui-tl-head");
+    head.appendChild(el("span", "sui-tl-title", "team rollup"));
+    head.appendChild(
+      el("span", "sui-badge sui-tone-accent", (r.agents || "?") + " agents"),
+    );
+    head.appendChild(el("span", "sui-tl-when", teleTime(r.ts)));
+    head.appendChild(el("span", "sui-tl-when", teleCost(r.cost)));
+    head.appendChild(el("span", "sui-tl-when", teleDuration(r.ms)));
+    if (r.success === false)
+      head.appendChild(el("span", "sui-badge sui-tone-error", "failed"));
+    body.appendChild(head);
+    body.appendChild(teleBarRow(r.tokens, max));
+    row.appendChild(body);
+    return row;
+  }
+
+  C["telemetry"] = function (node) {
+    const root = el("div", "sui-card sui-tone-default sui-feed");
+    const chip = el("span", "sui-badge sui-tone-info", "— runs");
+    const head = el("div", "sui-feed-head");
+    head.appendChild(
+      el("span", "sui-feed-title", String(node.title || "Run telemetry")),
+    );
+    head.appendChild(chip);
+    root.appendChild(head);
+    const list = el("div", "sui-timeline");
+    list.appendChild(el("div", "sui-tl-empty", "loading…"));
+    root.appendChild(list);
+
+    function render(rows) {
+      while (list.firstChild) list.removeChild(list.firstChild);
+      // newest first; task.completed rows only.
+      const evs = (Array.isArray(rows) ? rows : [])
+        .slice(-TELEMETRY_MAX_ROWS)
+        .reverse()
+        .map(teleRow)
+        .filter(Boolean);
+      if (!evs.length) {
+        list.appendChild(
+          el("div", "sui-tl-empty", String(node.emptyText || "no runs yet")),
+        );
+        chip.textContent = "0 runs";
+        return;
+      }
+      // Token bars scale against the max in the current view.
+      let max = 0;
+      evs.forEach((r) => {
+        if (r.tokens > max) max = r.tokens;
+      });
+      // Group: rollup header first, child rows underneath. agents_detail
+      // is authoritative; standalone per-agent lines since the previous
+      // rollup are the fallback children.
+      const rowsOut = [];
+      let pending = []; // standalone lines awaiting their rollup
+      for (const r of evs) {
+        if (r.isRollup) {
+          rowsOut.push(teleRollupRow(r, max));
+          const children =
+            r.detail && r.detail.length
+              ? r.detail
+                  .map((d) =>
+                    teleRow({
+                      kind: "task.completed",
+                      agent: d.agent ?? d.id,
+                      extras: d,
+                    }),
+                  )
+                  .filter(Boolean)
+              : pending;
+          children.forEach((c) => rowsOut.push(teleAgentRow(c, max)));
+          pending = [];
+        } else {
+          pending.push(r);
+        }
+      }
+      // Standalone runs with no rollup yet (in-flight) render bare.
+      pending.forEach((c) => rowsOut.push(teleAgentRow(c, max)));
+      // DOM cap: events are sliced to TELEMETRY_MAX_ROWS already; cap
+      // again in case agents_detail inflates the child count.
+      rowsOut.slice(0, TELEMETRY_MAX_ROWS).forEach((n) => list.appendChild(n));
+      chip.textContent = evs.length + " runs";
+    }
+
+    let iv = 0;
+    function poll() {
+      // Stop when detached (re-render replaces the node) — no leaked timers.
+      if (!root.isConnected) {
+        if (iv) clearInterval(iv);
+        iv = 0;
+        return;
+      }
+      dataRequest({
+        action: "data",
+        path: TELEMETRY_PATH,
+        tail: TELEMETRY_MAX_ROWS,
+      })
+        .then((res) => render(res && res.body !== undefined ? res.body : res))
+        .catch(() => {
+          while (list.firstChild) list.removeChild(list.firstChild);
+          list.appendChild(el("div", "sui-tl-empty", "Telemetry unavailable."));
+        });
+    }
+    poll();
+    iv = setInterval(poll, TELEMETRY_POLL_MS);
+    return root;
+  };
+
   function renderNode(node) {
     if (!node || typeof node !== "object")
       return document.createTextNode(String(node ?? ""));
@@ -757,5 +981,6 @@
     render,
     send: (p) =>
       window.dispatchEvent(new CustomEvent("smartui:send", { detail: p })),
+    telemetryBar, // pure helper (24C) — width % for token bars, testable
   };
 })();

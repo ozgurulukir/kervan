@@ -1084,6 +1084,13 @@ To enable multi-host distributed fleet communications across physical machines a
 - **Reply derives correlation**: `reply` looks up the original envelope, inherits its `correlation_id`, and stamps `reply_to`, keeping threads coherent without the agent manually copying thread ids.
 - **Doctrine skill**: agent-side guidance lives in `.baoclaw/skills/mailbox-doctrine/` (installed to `~/.baoclaw/skills/mailbox-doctrine/` — when mailbox vs dispatch, envelope semantics, payload-is-data, epistemic TTL, tiers & attestation, boundaries, step of faith); the tool schema embeds a mini-doctrine so the contract is visible even without the skill. Eleven unit tests cover the tool: pinned-peer enqueue with journal proof, unknown-peer fail-loud, unknown message-type rejection, over-cap rejection, loopback delivery with secret scrubbing, reply correlation, reply-to-unknown failure, tier-gate rejection/allowance with provenance, inbox snapshot shape, action-aware read-only gating, and the newest-window truncation flag.
 
+### Telemetry minimum (24C) (`team/executor.rs`, `mesh/events_feed.rs`, gateway `smartui.js`)
+
+- **Per-agent baseline (24A)**: every executor `task.completed` feed event already carries `model`, tokens, cost, duration, and turns for the individual agent, and that emit stays unconditional.
+- **Team rollup**: 24C adds ONE extra `task.completed` line per run under `agent="team-rollup"` at the 3 team finalize sites in `team/executor.rs` — agents count, `tokens_total` (deliberate name: `SubAgent` lacks an in/out token split, so only a total exists), cost, wall duration, and per-agent detail rows.
+- **Knob**: the rollup is gated by `teams.telemetry.emit` (default true), seeded once into a `OnceLock` in `mesh/events_feed.rs` at daemon startup; the gate covers only the rollup + enriched emits — the 24A per-agent feed stays unconditional.
+- **SmartUI panel**: a `telemetry` component (spec-mounted via `{"type":"telemetry"}`) renders rollup groups with per-agent child rows and proportional token bars, polling the feed every 5s.
+
 ## See also
 
 - [Mesh mailbox interim-state (PR #129 fold-in)](mesh-mailbox-interim-state.md)
