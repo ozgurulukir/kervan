@@ -18,7 +18,7 @@
 //! v1 status: the loop is gated off by `config.fixtures.enabled = false`
 //! until the renderer/injector pilots land; this registry is inert data.
 
-use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -601,10 +601,620 @@ impl FixtureDispatcher for NoopDispatcher {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 24D D1b-ii: tick engine — state, governance-lite, emits
+// ---------------------------------------------------------------------------
+
+use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
+
+/// Cycle breaker for fixture→fixture hops (governance-lite). The engine
+/// records one visit per correlation id; once a correlation's visit count
+/// exceeds [`HopTracker::max_hops`], [`HopTracker::allow`] returns `false`
+/// and the engine declines to fire instead of recursing.
+pub struct HopTracker {
+    visits: std::collections::HashMap<String, u8>,
+    /// Maximum allowed visits per correlation before the breaker trips.
+    pub max_hops: u8,
+}
+
+impl HopTracker {
+    pub fn new(max_hops: u8) -> Self {
+        Self {
+            visits: std::collections::HashMap::new(),
+            max_hops,
+        }
+    }
+
+    /// Record one visit for `correlation`; `true` while the running count is
+    /// within `max_hops`, `false` once the breaker has tripped.
+    pub fn allow(&mut self, correlation: &str) -> bool {
+        let entry = self.visits.entry(correlation.to_string()).or_insert(0);
+        *entry += 1;
+        *entry <= self.max_hops
+    }
+}
+
+/// Result of one [`FixtureEngine`] tick: which fixtures fired (by id) and
+/// which were skipped as `(id, reason)` — quiet hours, hop limit, etc.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TickReport {
+    /// Ids of fixtures that were dispatched this tick.
+    pub fired: Vec<String>,
+    /// `(id, reason)` for every due fixture the engine declined to fire.
+    pub skipped: Vec<(String, String)>,
+}
+
+/// Truncate a run summary for the feed line (char-boundary safe).
+fn truncate_summary(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+/// Whether `now`'s UTC hour falls inside the quiet window `q.0..q.1`.
+///
+/// Pure (no clock reads). The window wraps midnight: `(23, 7)` is quiet
+/// 23:00–06:59. `start == end` degenerates to "never quiet" (empty window);
+/// the `end` hour itself is not quiet (half-open window).
+fn in_quiet_hours(q: (u8, u8), now: DateTime<Utc>) -> bool {
+    let (start, end) = q;
+    let hour = u8::try_from(now.hour()).unwrap_or(0);
+    if start == end {
+        false
+    } else if start < end {
+        (start..end).contains(&hour)
+    } else {
+        hour >= start || hour < end
+    }
+}
+
+/// The deterministic fixture tick loop (24D D1b-ii): owns the registry, the
+/// persisted last-run state, the hop breaker, and the dispatcher seam. One
+/// [`tick`](FixtureEngine::tick) fires every schedule-due fixture;
+/// [`on_trigger`](FixtureEngine::on_trigger) fires every fixture listening
+/// to an event trigger. Governance-lite gates (quiet hours, hop limit) run
+/// in code before anything reaches the dispatcher, and every fire emits
+/// `fixture.run.start` / `fixture.run.end` to the global feed with
+/// consumption extras. The engine starts disabled; the daemon flips it on
+/// via `config.fixtures.enabled`.
+pub struct FixtureEngine {
+    registry: FixtureRegistry,
+    last_run: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
+    state_path: std::path::PathBuf,
+    dispatcher: std::sync::Arc<dyn FixtureDispatcher>,
+    context_fn: std::sync::Arc<dyn Fn() -> FixtureContext + Send + Sync>,
+    hop: std::sync::Mutex<HopTracker>,
+    enabled: bool,
+}
+
+impl FixtureEngine {
+    /// Builds an engine over `registry`, best-effort loading prior run state
+    /// from `<fixture_dir>/.state.json`.
+    pub fn new(
+        registry: FixtureRegistry,
+        dispatcher: std::sync::Arc<dyn FixtureDispatcher>,
+        context_fn: std::sync::Arc<dyn Fn() -> FixtureContext + Send + Sync>,
+    ) -> Self {
+        let mut engine = Self {
+            registry,
+            last_run: std::collections::HashMap::new(),
+            state_path: default_fixture_dir().join(".state.json"),
+            dispatcher,
+            context_fn,
+            hop: std::sync::Mutex::new(HopTracker::new(default_budget_max_hops())),
+            enabled: false,
+        };
+        engine.load_state();
+        engine
+    }
+
+    /// Builder override for the persisted state file (tests point this at a
+    /// tempdir). Re-reads run state from the new path so a second engine over
+    /// the same file resumes the schedule instead of refiring.
+    pub fn with_state_path(mut self, p: std::path::PathBuf) -> Self {
+        self.state_path = p;
+        self.last_run.clear();
+        self.load_state();
+        self
+    }
+
+    /// Builder override for the hop-breaker ceiling (tests exercise the
+    /// trip path with tight limits).
+    pub fn with_hop_limit(self, max_hops: u8) -> Self {
+        if let Ok(mut hop) = self.hop.lock() {
+            hop.max_hops = max_hops;
+        }
+        self
+    }
+
+    /// Enables/disables the fixture loop (wired to `config.fixtures.enabled`).
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    /// Whether the loop is currently enabled.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Best-effort load of `{ "fixture-id": "rfc3339", ... }` run state. A
+    /// missing file is the normal first boot (no-op); a corrupt one resets
+    /// to empty state with a warning (fail-open on state — governance gates
+    /// still apply on every fire).
+    fn load_state(&mut self) {
+        let Ok(content) = std::fs::read_to_string(&self.state_path) else {
+            return;
+        };
+        let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&content)
+        else {
+            eprintln!("[fixture] state corrupt, starting fresh");
+            self.last_run.clear();
+            return;
+        };
+        for (id, value) in map {
+            if let Some(ts) = value.as_str() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
+                    self.last_run.insert(id, dt.with_timezone(&Utc));
+                }
+            }
+        }
+    }
+
+    /// Best-effort persist of `last_run` (same shape as [`Self::load_state`]).
+    fn persist_state(&self) {
+        let mut map = serde_json::Map::new();
+        for (id, dt) in &self.last_run {
+            map.insert(id.clone(), serde_json::Value::String(dt.to_rfc3339()));
+        }
+        match serde_json::to_string_pretty(&map) {
+            Ok(body) => {
+                if let Err(e) = std::fs::write(&self.state_path, body) {
+                    eprintln!("[fixture] WARNING: could not persist run state: {e}");
+                }
+            }
+            Err(e) => eprintln!("[fixture] WARNING: could not serialize run state: {e}"),
+        }
+    }
+
+    /// Fire one fixture now: quiet-hours gate → hop gate → `fixture.run.start`
+    /// emit → render → dispatch → `fixture.run.end` emit (with consumption
+    /// extras) → record + persist last-run. `Ok(id)` on dispatch;
+    /// `Err(reason)` when a gate declined (reason lands in
+    /// [`TickReport::skipped`]).
+    fn fire(&mut self, spec: &FixtureSpec, now: DateTime<Utc>) -> Result<String, String> {
+        // Gate 1: quiet hours (delivery window, governance-lite).
+        if let Some(contract) = &spec.output_contract {
+            if let Some(q) = contract.quiet_hours {
+                if in_quiet_hours(q, now) {
+                    return Err(format!("quiet hours ({},{})", q.0, q.1));
+                }
+            }
+        }
+        // Gate 2: hop/cycle breaker (per-fixture correlation).
+        let correlation = format!("fixture:{}", spec.id);
+        {
+            let mut hop = self.hop.lock().expect("hop tracker mutex poisoned");
+            if !hop.allow(&correlation) {
+                return Err(format!("hop limit reached ({correlation})"));
+            }
+        }
+        let run_id = format!("{}:{}", spec.id, now.timestamp());
+        emit_global(
+            FeedEvent::new(EventKind::FixtureRunStart)
+                .reason(format!("fixture '{}' firing", spec.id))
+                .correlation_id(correlation.clone())
+                .extra("fixture", serde_json::Value::from(spec.id.clone()))
+                .extra("toolbelt", serde_json::Value::from(spec.toolbelt.len())),
+        );
+        let ctx = (self.context_fn)();
+        let rendered = render_template(spec, &ctx);
+        let outcome = self.dispatcher.dispatch(spec, rendered, &run_id);
+        emit_global(
+            FeedEvent::new(EventKind::FixtureRunEnd)
+                .reason(format!("fixture '{}' run {run_id}", spec.id))
+                .correlation_id(correlation)
+                .extra("ok", serde_json::Value::from(outcome.ok))
+                .extra("tokens_used", serde_json::Value::from(outcome.tokens_used))
+                .extra("cost_usd", serde_json::Value::from(outcome.cost_usd))
+                .extra("duration_ms", serde_json::Value::from(outcome.duration_ms))
+                .extra(
+                    "summary",
+                    serde_json::Value::from(truncate_summary(&outcome.summary, 200)),
+                ),
+        );
+        self.last_run.insert(spec.id.clone(), now);
+        self.persist_state();
+        Ok(spec.id.clone())
+    }
+
+    /// Fires every schedule-due fixture at `now`. No-op when disabled.
+    pub fn tick(&mut self, now: DateTime<Utc>) -> TickReport {
+        let mut report = TickReport::default();
+        if !self.enabled {
+            return report;
+        }
+        let due: Vec<FixtureSpec> = self
+            .registry
+            .all()
+            .iter()
+            .filter(|spec| {
+                spec.schedule.is_some()
+                    && is_due(
+                        spec.schedule.as_ref(),
+                        self.last_run.get(&spec.id).copied(),
+                        now,
+                    )
+            })
+            .cloned()
+            .collect();
+        for spec in &due {
+            match self.fire(spec, now) {
+                Ok(id) => report.fired.push(id),
+                Err(reason) => report.skipped.push((spec.id.clone(), reason)),
+            }
+        }
+        report
+    }
+
+    /// Fires every fixture listening to `trigger` (event path). No-op when
+    /// disabled.
+    pub fn on_trigger(&mut self, trigger: &TriggerSpec, now: DateTime<Utc>) -> TickReport {
+        let mut report = TickReport::default();
+        if !self.enabled {
+            return report;
+        }
+        let matching: Vec<FixtureSpec> = self
+            .registry
+            .all()
+            .iter()
+            .filter(|spec| spec.trigger.as_ref() == Some(trigger))
+            .cloned()
+            .collect();
+        for spec in &matching {
+            match self.fire(spec, now) {
+                Ok(id) => report.fired.push(id),
+                Err(reason) => report.skipped.push((spec.id.clone(), reason)),
+            }
+        }
+        report
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    // ---------- 24D D1b-ii: tick engine ----------
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Test dispatcher: counts dispatches and reports fixed consumption.
+    struct RecordingDispatcher {
+        calls: AtomicUsize,
+    }
+
+    impl RecordingDispatcher {
+        fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+            }
+        }
+        fn count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl FixtureDispatcher for RecordingDispatcher {
+        fn dispatch(
+            &self,
+            _spec: &FixtureSpec,
+            _rendered_prompt: String,
+            _run_id: &str,
+        ) -> FixtureRunOutcome {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            FixtureRunOutcome {
+                ok: true,
+                tokens_used: 11,
+                cost_usd: 0.02,
+                duration_ms: 7,
+                summary: "recording".to_string(),
+            }
+        }
+    }
+
+    /// Unique temp dir for engine state files.
+    fn temp_state_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fixture-engine-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn scheduled_spec(id: &str, schedule: ScheduleSpec) -> FixtureSpec {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "schedule": schedule,
+            "template": "Tick me."
+        }))
+        .expect("valid fixture spec")
+    }
+
+    fn triggered_spec(id: &str, trigger: TriggerSpec) -> FixtureSpec {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "trigger": trigger,
+            "template": "Trigger me."
+        }))
+        .expect("valid fixture spec")
+    }
+
+    fn quiet_spec(id: &str, quiet: (u8, u8), schedule: ScheduleSpec) -> FixtureSpec {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "schedule": schedule,
+            "template": "Quiet.",
+            "output_contract": { "quiet_hours": [quiet.0, quiet.1] }
+        }))
+        .expect("valid fixture spec")
+    }
+
+    fn engine_with(
+        specs: &[FixtureSpec],
+        dispatcher: std::sync::Arc<dyn FixtureDispatcher>,
+        state: PathBuf,
+    ) -> FixtureEngine {
+        let mut registry = FixtureRegistry::default();
+        for spec in specs {
+            registry.fixtures.push(spec.clone());
+        }
+        FixtureEngine::new(
+            registry,
+            dispatcher,
+            std::sync::Arc::new(|| FixtureContext {
+                date: "2026-07-14".to_string(),
+                time: "09:30".to_string(),
+                mailbox_lines: Vec::new(),
+            }),
+        )
+        .with_state_path(state)
+    }
+
+    #[test]
+    fn quiet_hours_pure_matrix() {
+        // Wrap-midnight window (23, 7): quiet 23:00–06:59.
+        assert!(in_quiet_hours((23, 7), utc(2026, 7, 14, 23, 0, 0)));
+        assert!(in_quiet_hours((23, 7), utc(2026, 7, 14, 2, 30, 0)));
+        assert!(!in_quiet_hours((23, 7), utc(2026, 7, 14, 12, 0, 0)));
+        assert!(!in_quiet_hours((23, 7), utc(2026, 7, 14, 7, 0, 0))); // end exclusive
+                                                                      // Same-day window (9, 18).
+        assert!(in_quiet_hours((9, 18), utc(2026, 7, 14, 9, 0, 0)));
+        assert!(in_quiet_hours((9, 18), utc(2026, 7, 14, 17, 59, 0)));
+        assert!(!in_quiet_hours((9, 18), utc(2026, 7, 14, 3, 0, 0)));
+        assert!(!in_quiet_hours((9, 18), utc(2026, 7, 14, 18, 0, 0)));
+        // Degenerate equal window: never quiet.
+        assert!(!in_quiet_hours((9, 9), utc(2026, 7, 14, 9, 0, 0)));
+        assert!(!in_quiet_hours((9, 9), utc(2026, 7, 14, 3, 0, 0)));
+    }
+
+    #[test]
+    fn tick_fires_due_and_persists_state() {
+        let dir = temp_state_dir("fire");
+        let state = dir.join(".state.json");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[scheduled_spec(
+                "brief-every-hour",
+                ScheduleSpec::EveryHours(1),
+            )],
+            dispatcher.clone(),
+            state.clone(),
+        );
+        engine.set_enabled(true);
+        let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
+        assert_eq!(report.fired, vec!["brief-every-hour".to_string()]);
+        assert!(report.skipped.is_empty());
+        assert_eq!(dispatcher.count(), 1);
+        assert!(state.exists(), "state file persisted after fire");
+        let body = std::fs::read_to_string(&state).expect("state readable");
+        assert!(body.contains("brief-every-hour"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tick_does_not_refire_before_interval() {
+        let dir = temp_state_dir("no-refire");
+        let state = dir.join(".state.json");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[scheduled_spec(
+                "brief-every-hour",
+                ScheduleSpec::EveryHours(1),
+            )],
+            dispatcher.clone(),
+            state.clone(),
+        );
+        engine.set_enabled(true);
+        let now = utc(2026, 7, 14, 9, 0, 0);
+        assert_eq!(engine.tick(now).fired.len(), 1);
+        // One minute later the 1h interval has not elapsed.
+        let report = engine.tick(now + ChronoDuration::minutes(1));
+        assert!(report.fired.is_empty());
+        assert_eq!(dispatcher.count(), 1);
+        // But just past the interval it is due again.
+        let report = engine.tick(now + ChronoDuration::seconds(3601));
+        assert_eq!(report.fired.len(), 1);
+        assert_eq!(dispatcher.count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_engine_is_noop() {
+        let dir = temp_state_dir("disabled");
+        let state = dir.join(".state.json");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[scheduled_spec(
+                "brief-every-minute",
+                ScheduleSpec::EveryMinutes(1),
+            )],
+            dispatcher.clone(),
+            state.clone(),
+        );
+        // new() starts disabled (loop is config-gated).
+        assert!(!engine.is_enabled());
+        let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
+        assert!(report.fired.is_empty());
+        assert!(report.skipped.is_empty());
+        let trig = engine.on_trigger(&TriggerSpec::Wake, utc(2026, 7, 14, 9, 0, 0));
+        assert!(trig.fired.is_empty());
+        assert_eq!(dispatcher.count(), 0);
+        assert!(!state.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn on_trigger_fires_matching_only() {
+        let dir = temp_state_dir("trigger");
+        let state = dir.join(".state.json");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[
+                triggered_spec("wake-duty", TriggerSpec::Wake),
+                triggered_spec("mailbox-duty", TriggerSpec::MailboxDelivered),
+                scheduled_spec("timer-duty", ScheduleSpec::EveryMinutes(5)),
+            ],
+            dispatcher.clone(),
+            state.clone(),
+        );
+        engine.set_enabled(true);
+        let report = engine.on_trigger(&TriggerSpec::Wake, utc(2026, 7, 14, 9, 0, 0));
+        assert_eq!(report.fired, vec!["wake-duty".to_string()]);
+        assert_eq!(dispatcher.count(), 1);
+        let report = engine.on_trigger(&TriggerSpec::MailboxDelivered, utc(2026, 7, 14, 9, 1, 0));
+        assert_eq!(report.fired, vec!["mailbox-duty".to_string()]);
+        assert_eq!(dispatcher.count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hop_limit_trips_across_fires() {
+        let dir = temp_state_dir("hops");
+        let state = dir.join(".state.json");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[triggered_spec("loop-prone", TriggerSpec::MailboxDelivered)],
+            dispatcher.clone(),
+            state.clone(),
+        )
+        .with_hop_limit(1);
+        engine.set_enabled(true);
+        let t0 = utc(2026, 7, 14, 9, 0, 0);
+        let first = engine.on_trigger(&TriggerSpec::MailboxDelivered, t0);
+        assert_eq!(first.fired, vec!["loop-prone".to_string()]);
+        // The same correlation again exceeds max_hops=1 → breaker trips.
+        let second = engine.on_trigger(&TriggerSpec::MailboxDelivered, t0);
+        assert!(second.fired.is_empty());
+        assert_eq!(
+            second.skipped,
+            vec![(
+                "loop-prone".to_string(),
+                "hop limit reached (fixture:loop-prone)".to_string()
+            )]
+        );
+        assert_eq!(dispatcher.count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quiet_hours_skip_lands_in_skipped() {
+        let dir = temp_state_dir("quiet");
+        let state = dir.join(".state.json");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        // Window (0, 24) is quiet at every hour.
+        let mut engine = engine_with(
+            &[quiet_spec(
+                "hushed-brief",
+                (0, 24),
+                ScheduleSpec::EveryMinutes(1),
+            )],
+            dispatcher.clone(),
+            state.clone(),
+        );
+        engine.set_enabled(true);
+        let report = engine.tick(utc(2026, 7, 14, 15, 0, 0));
+        assert!(report.fired.is_empty());
+        assert_eq!(
+            report.skipped,
+            vec![("hushed-brief".to_string(), "quiet hours (0,24)".to_string())]
+        );
+        assert_eq!(dispatcher.count(), 0);
+        assert!(!state.exists(), "a skipped run must not advance last_run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_reload_prevents_refire() {
+        let dir = temp_state_dir("reload");
+        let state = dir.join(".state.json");
+        let now = utc(2026, 7, 14, 9, 0, 0);
+        {
+            let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+            let mut engine = engine_with(
+                &[scheduled_spec(
+                    "brief-every-hour",
+                    ScheduleSpec::EveryHours(1),
+                )],
+                dispatcher.clone(),
+                state.clone(),
+            );
+            engine.set_enabled(true);
+            assert_eq!(engine.tick(now).fired.len(), 1);
+        }
+        // A second engine over the same state file resumes the schedule.
+        let dispatcher2 = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine2 = engine_with(
+            &[scheduled_spec(
+                "brief-every-hour",
+                ScheduleSpec::EveryHours(1),
+            )],
+            dispatcher2.clone(),
+            state.clone(),
+        );
+        engine2.set_enabled(true);
+        let report = engine2.tick(now + ChronoDuration::minutes(1));
+        assert!(report.fired.is_empty());
+        assert_eq!(dispatcher2.count(), 0);
+        // Due again once the full interval has elapsed since the persisted run.
+        let report = engine2.tick(now + ChronoDuration::seconds(3601));
+        assert_eq!(report.fired.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_state_starts_fresh() {
+        let dir = temp_state_dir("corrupt");
+        let state = dir.join(".state.json");
+        std::fs::write(&state, "{not json at all").unwrap();
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[scheduled_spec(
+                "brief-every-hour",
+                ScheduleSpec::EveryHours(1),
+            )],
+            dispatcher.clone(),
+            state.clone(),
+        );
+        engine.set_enabled(true);
+        // Fresh state → due immediately despite the corrupt file.
+        let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
+        assert_eq!(report.fired.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn render_spec(template: &str) -> FixtureSpec {
         serde_json::from_value(serde_json::json!({
