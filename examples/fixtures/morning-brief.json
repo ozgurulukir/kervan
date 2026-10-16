@@ -1,7 +1,7 @@
 {
   "id": "morning-brief",
   "schedule": { "daily_at": "08:30" },
-  "toolbelt": ["mailbox", "catalog_search", "web_search"],
+  "toolbelt": ["mailbox", "CatalogTool", "WebSearchTool"],
   "template": "Günlük brifing hazırla. Tarih: {{date}} {{time}}.\n\nInbox özeti:\n{{mailbox.inbox_summary}}\n\nKullanıcıya kısa bir brifing mailbox mesajı olarak gönder.",
   "budget": { "max_tokens": 100000, "max_cost_usd": 0.5, "max_hops": 4 },
   "output_contract": {
