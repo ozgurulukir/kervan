@@ -35,12 +35,23 @@
 //!
 //! v1: the startup `context_fn` supplies an empty inbox (mesh-lifetime decoupling);
 //! `TeamDispatcher` holds the daemon executor `Arc` for the process lifetime; no mesh dispatch in v1.
+//!
+//! Router slot (24D deliverable 5, issue #162): right after `block_on_execute`
+//! returns the [`TeamResult`] — before the 200-char summary clamp — the
+//! dispatcher hands the run to `fixture::router::route_after_execute`, which
+//! maps the spec's free-form `output_contract.message_type` onto the closed,
+//! tier-gated `MailboxMessageType` enum and best-effort delivers via the
+//! late-bound mesh mailbox (see `fixture::router` for the table). No mesh
+//! handle set bound ⇒ journal-only, exactly as before this slot existed; the
+//! mapping itself is pure-tested in `fixture::router`.
 
 use std::sync::Arc;
 
+use super::fixture::route_after_execute;
 use super::fixture::{FixtureDispatcher, FixtureRunOutcome, FixtureSpec};
 use super::team::executor::{TeamExecutor, TeamResult};
 use super::team::types::{AgentTeam, SubAgent, TeamBudget};
+use crate::engine::kit::MeshHandleSet;
 
 /// Summary length cap: first 200 chars of the final message or error.
 const SUMMARY_MAX_CHARS: usize = 200;
@@ -58,12 +69,26 @@ fn clamp_summary(text: &str) -> String {
 /// is taken here.
 pub struct TeamDispatcher {
     executor: Arc<TeamExecutor>,
+    /// Late-bound mesh handles for the mailbox router slot (24D deliverable
+    /// 5). Reads happen at dispatch time, so handles bound after construction
+    /// are visible (same rule as `MailboxTool`).
+    mesh: MeshHandleSet,
 }
 
 impl TeamDispatcher {
     /// Wrap an existing team executor.
     pub fn new(executor: Arc<TeamExecutor>) -> Self {
-        Self { executor }
+        Self {
+            executor,
+            mesh: MeshHandleSet::default(),
+        }
+    }
+
+    /// Late-bind the mesh handle set so run output with an
+    /// `output_contract.mailbox_to` routes into the agent mailbox.
+    pub fn with_mesh(mut self, mesh: MeshHandleSet) -> Self {
+        self.mesh = mesh;
+        self
     }
 }
 
@@ -195,6 +220,11 @@ impl FixtureDispatcher for TeamDispatcher {
         let team = build_team_spec(spec, &rendered_prompt, run_id);
         match block_on_execute(&self.executor, team) {
             Ok(result) => {
+                // Router slot (issue #162): map the spec's free-form
+                // message_type onto the tier-gated mailbox kinds and deliver
+                // best-effort, BEFORE the summary clamp so the envelope
+                // carries the full agent output. Never fails the run.
+                route_after_execute(&self.mesh, spec, &result, run_id);
                 let outcome = outcome_from_team_result(&result, spec.budget.max_cost_usd);
                 eprintln!(
                     "[fixture-dispatch] done {} (run {}): ok={} tokens={} cost=${:.4} dur={}ms summary={}",
