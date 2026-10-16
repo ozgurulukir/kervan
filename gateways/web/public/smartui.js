@@ -517,10 +517,18 @@
   const FEED_POLL_MS = 5000;
   const FEED_MAX_ROWS = 200;
 
-  function feedTone(kind) {
-    const k = String(kind || "");
+  /** Pure: tone class suffix for a feed event. An explicit `ok === false`
+   *  means failure regardless of kind — the mesh gate and mid-flight
+   *  dispatch failures emit under the success-sounding `dispatch.remote`
+   *  kind (and `task.completed` can report a failed run), so the color must
+   *  follow the verdict, not the name. Events without `ok` tone by kind,
+   *  with `mailbox.escalation` warned ahead of its info-toned `mailbox.*`
+   *  siblings. */
+  function feedTone(ev) {
+    if (ev && ev.ok === false) return "error";
+    const k = String((ev && ev.kind) || "");
     if (/error|fail|crash/.test(k)) return "error";
-    if (/warn/.test(k)) return "warn";
+    if (/warn|escalat/.test(k)) return "warn";
     if (/wake|session/.test(k)) return "accent";
     if (/mailbox/.test(k)) return "info";
     return "ok";
@@ -591,7 +599,7 @@
         }
         const mailIds = {};
         for (const ev of evs) {
-          const tone = feedTone(ev.kind);
+          const tone = feedTone(ev);
           const row = el("div", "sui-tl-item");
           row.appendChild(el("span", "sui-tl-dot sui-tone-" + tone));
           const body = el("div", "sui-tl-body");
@@ -669,13 +677,19 @@
 
   // ── telemetry: per-run tokens/cost live view (24C) ───────────
   // Same rotating event feed (tail=200, same 5s cadence + detached
-  // clear), filtered to kind === "task.completed". Two row shapes:
+  // clear), filtered to task.completed + dispatch.remote rows. Three row
+  // shapes:
   //   • team rollup: agent === "team-rollup", extras carry agents /
   //     tokens_total / cost_usd / duration_ms / rollup / success and
   //     agents_detail — rendered as a grouped header row with per-agent
   //     child rows underneath (agents_detail is authoritative).
   //   • standalone per-agent: extras carry tokens_in / tokens_out /
   //     cost_usd / duration_ms / turns / model (ok:false on failure).
+  //   • dispatch.remote: the dispatcher-side record of a mesh sub-agent —
+  //     node identity (8-char badge), peer alias, ok / cost_usd /
+  //     duration_ms, plus burn extras (tokens_in / tokens_out /
+  //     tool_calls) once the mesh emitter ships them — rendered only
+  //     when present.
   // In feed order (newest first) a rollup is OLDER than its agents, so its
   // children are the standalone lines following it in the list; with
   // agents_detail those same-agent lines are duplicates and are skipped,
@@ -722,17 +736,23 @@
     return v.length > 24 ? v.slice(0, 23) + "…" : v;
   }
 
-  /** Normalize a task.completed event into a display row (or null). */
+  /** Normalize a task.completed or dispatch.remote event into a display
+   *  row (or null). dispatch.remote rows carry the executing node identity
+   *  as an 8-char badge (same slice as the activity feed) and render burn
+   *  extras — tokens_in / tokens_out / tool_calls — only when present. */
   function teleRow(ev) {
     if (!ev || typeof ev !== "object") return null;
-    if (ev.kind !== "task.completed") return null;
-    // extras may arrive as a nested object (24C backend) or flat.
+    if (ev.kind !== "task.completed" && ev.kind !== "dispatch.remote")
+      return null;
+    // extras may arrive as a nested object (24C backend) or merged flat
+    // into the record (the JSONL feed emitter's shape).
     const ex = ev.extras && typeof ev.extras === "object" ? ev.extras : ev;
-    const agent = String(ev.agent ?? ex.agent ?? "?");
+    const agent = String(ev.agent ?? ex.agent ?? ex.alias ?? "?");
     const detail = Array.isArray(ex.agents_detail) ? ex.agents_detail : null;
     const isRollup = agent === "team-rollup" || !!ex.rollup || !!detail;
     // Rollups aggregate to tokens_total; agents_detail rows carry a flat
-    // `tokens`; standalone per-agent lines carry only the in/out split.
+    // `tokens`; standalone per-agent and dispatch.remote lines carry only
+    // the in/out split.
     const inOut = (Number(ex.tokens_in) || 0) + (Number(ex.tokens_out) || 0);
     const tokens = isRollup
       ? Number(ex.tokens_total) || 0
@@ -745,6 +765,8 @@
       detail,
       tokens,
       failed,
+      node: ev.node ? String(ev.node).slice(0, 8) : "",
+      toolCalls: ex.tool_calls == null ? null : Number(ex.tool_calls) || 0,
       model: String(ex.model ?? ""),
       cost: Number(ex.cost_usd),
       ms: Number(ex.duration_ms),
@@ -781,9 +803,7 @@
           });
           if (c) out.push({ kind: "agent", row: c });
         });
-        const childIds = new Set(
-          r.detail.map((d) => String(d.agent ?? d.id)),
-        );
+        const childIds = new Set(r.detail.map((d) => String(d.agent ?? d.id)));
         i++;
         while (i < evs.length && !evs[i].isRollup) {
           if (!childIds.has(String(evs[i].agent)))
@@ -817,7 +837,8 @@
     return wrap;
   }
 
-  /** Per-agent line: agent (≤24ch), model, turns, cost, duration. */
+  /** Per-agent line: agent (≤24ch), node badge, model, turns, tool calls,
+   *  cost, duration. */
   function teleAgentRow(r, max) {
     const row = el("div", "sui-tl-row");
     row.appendChild(
@@ -826,11 +847,20 @@
     const body = el("div", "sui-tl-body");
     const head = el("div", "sui-tl-head");
     head.appendChild(el("span", "sui-tl-title", teleTrunc(r.agent)));
+    if (r.node) head.appendChild(el("span", "sui-tl-node", r.node));
     if (r.failed)
       head.appendChild(el("span", "sui-badge sui-tone-error", "failed"));
     if (r.model) head.appendChild(el("span", "sui-tl-when", r.model));
     if (r.turns > 0)
       head.appendChild(el("span", "sui-tl-when", r.turns + " turns"));
+    if (r.toolCalls !== null)
+      head.appendChild(
+        el(
+          "span",
+          "sui-tl-when",
+          r.toolCalls + (r.toolCalls === 1 ? " tool" : " tools"),
+        ),
+      );
     head.appendChild(el("span", "sui-tl-when", teleCost(r.cost)));
     head.appendChild(el("span", "sui-tl-when", teleDuration(r.ms)));
     body.appendChild(head);
@@ -875,7 +905,7 @@
 
     function render(rows) {
       while (list.firstChild) list.removeChild(list.firstChild);
-      // newest first; task.completed rows only.
+      // newest first; task.completed + dispatch.remote rows only.
       const evs = (Array.isArray(rows) ? rows : [])
         .slice(-TELEMETRY_MAX_ROWS)
         .reverse()
@@ -1022,8 +1052,9 @@
     render,
     send: (p) =>
       window.dispatchEvent(new CustomEvent("smartui:send", { detail: p })),
-    // Pure telemetry-model helpers (24C): no DOM, node-testable via a vm
-    // harness over this file (see src/smartuiTelemetry.test.ts).
+    // Pure helpers: no DOM, node-testable via the stub-window harness
+    // (see src/smartuiTelemetry.test.ts, src/smartuiFeed.test.ts).
+    feedTone,
     telemetryBar,
     teleRow,
     teleGroup,
