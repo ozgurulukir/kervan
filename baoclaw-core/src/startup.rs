@@ -569,6 +569,9 @@ pub(super) async fn build_engine_registry(
         Arc::new(MemoryTool::new(Arc::clone(memory_store))),
         Arc::new(MemorySearchTool::new(Arc::clone(memory_store))),
         Arc::new(ProjectNoteTool::new()),
+        // 24B: agent-facing mesh mailbox (send/inbox/reply) — late-bound via
+        // MeshHandleSet so handle binding order never matters.
+        Arc::new(tools::builtins::MailboxTool::new(kit.mesh.clone())),
         Arc::new(tools::builtins::SkillTool::new(PathBuf::from(cwd_str))),
         Arc::new(tools::builtins::EvolveTool::new(Arc::clone(
             evolution_engine,
