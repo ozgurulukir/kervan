@@ -30,6 +30,11 @@ pub const MESH_SERVICE_TYPE: &str = "_baoclaw-mesh._tcp.local.";
 /// config gets an OS-assigned ephemeral port that peers must learn), else the
 /// configured `listen_port` (passive/disabled modes where no transport server
 /// was created).
+///
+/// The result is computed once at manager construction — the transport server
+/// never rebinds at runtime today. If a runtime rebind path is ever added,
+/// the beacon registration and its 30s refresh task below must be re-armed
+/// with the new port in the same change.
 pub(crate) fn beacon_port(config_port: u16, actual_bound: Option<u16>) -> u16 {
     actual_bound.unwrap_or(config_port)
 }

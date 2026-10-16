@@ -1487,7 +1487,7 @@ mod tests {
         );
 
         // Pre-bind: no dispatcher visible (the frozen-None production bug).
-        let (disp, _peers) = executor.remote_dispatch_handles();
+        let (disp, _peers, _server) = executor.remote_dispatch_handles();
         assert!(disp.is_none());
 
         // main.rs binds AFTER the server starts, on the original kit only.
@@ -1495,7 +1495,7 @@ mod tests {
             .set_remote_dispatcher(Some(std::sync::Arc::new(NoopDispatcher)));
 
         // The executor built from the earlier clone now sees the handle.
-        let (disp, _peers) = executor.remote_dispatch_handles();
+        let (disp, _peers, _server) = executor.remote_dispatch_handles();
         assert!(disp.is_some());
     }
 
