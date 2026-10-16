@@ -1081,6 +1081,7 @@ impl Tool for TeamTool {
             policy,
             team_kit,
         )
+        .with_telemetry_emit(self.config.telemetry_emit)
         .with_event_sender(event_tx);
 
         // Execute team
