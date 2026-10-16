@@ -1095,6 +1095,7 @@ impl TeamExecutor {
             let team_id_clone = team.id.clone();
             let event_tx_clone = self.event_tx.clone();
             let (remote_dispatcher, mesh_peers) = self.remote_dispatch_handles();
+            let mesh_server = self.kit.mesh.server();
             let agent_ref = team.get_agent(&agent_id).expect("agent exists").clone();
             let agent_project_slug = project_slug.clone();
 
@@ -1103,6 +1104,7 @@ impl TeamExecutor {
                     execute_remote_subagent_task(
                         remote_dispatcher,
                         mesh_peers,
+                        mesh_server,
                         RemoteSubagentTask {
                             peer,
                             agent: agent_ref,
@@ -1478,12 +1480,14 @@ impl TeamExecutor {
             annotate_locality(agent, remote_target.as_ref());
 
             let (remote_dispatcher, mesh_peers) = self.remote_dispatch_handles();
+            let mesh_server = self.kit.mesh.server();
 
             // Execute the agent
             let result = if let Some(peer) = remote_target {
                 execute_remote_subagent_task(
                     remote_dispatcher,
                     mesh_peers,
+                    mesh_server,
                     RemoteSubagentTask {
                         peer,
                         agent: agent.clone(),
@@ -1945,6 +1949,7 @@ impl TeamExecutor {
                 let team_id_clone = team.id.clone();
                 let event_tx_clone = self.event_tx.clone();
                 let (remote_dispatcher, mesh_peers) = self.remote_dispatch_handles();
+                let mesh_server = self.kit.mesh.server();
                 let sub_agent_for_remote = agent_ref;
                 let node_project_slug = project_slug.clone();
 
@@ -1954,6 +1959,7 @@ impl TeamExecutor {
                             execute_remote_subagent_task(
                                 remote_dispatcher,
                                 mesh_peers,
+                                mesh_server,
                                 RemoteSubagentTask {
                                     peer,
                                     agent: sub_agent,

@@ -30,7 +30,7 @@ use base64::Engine;
 use ed25519_dalek::VerifyingKey;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{watch, RwLock};
 
 pub(crate) type PeerRegistryHandle = Arc<RwLock<PeerRegistry>>;
@@ -40,6 +40,99 @@ pub(crate) type RemoteDispatcherHandle = Arc<dyn RemoteToolDispatcher>;
 /// Prevents unbounded frame expansion over Fleet Mesh Stream 0x05; dispatches exceeding
 /// this threshold fail loudly pre-send rather than delivering a truncated instruction set.
 pub const MAX_REMOTE_PROMPT_BYTES: usize = 1024 * 1024;
+
+/// Probe budget for the dispatch fallback-dial gate (24E E1). A stale advertised
+/// endpoint must fail in ~2s with a loud, actionable reason instead of burning the
+/// full 30s handshake budget (or, worst case, silently riding the 30-minute
+/// dispatch timeout) before surfacing a generic error.
+pub const DISPATCH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Transport resolution verdict for one remote dispatch (24E E1).
+///
+/// Resolution order:
+/// 1. An established Noise session exists for the target node (live entry in the
+///    mesh stream router's connection table, surfaced via
+///    `MeshTransportServer::list_active_peers`) => [`TransportResolution::RidingSession`].
+///    Stream 0x05 dispatch frames then multiplex over that existing session exactly
+///    the way mailbox (Stream 0x04) and abort (Stream 0x07) traffic already ride it —
+///    `MeshStreamRouter::ensure_connection` short-circuits the dial when the
+///    connection table hits.
+/// 2. No live session: each advertised endpoint is TCP-probe-gated (bounded connect).
+///    First endpoint that answers => [`TransportResolution::DialNeeded`] (the router
+///    dials it and joins it to the same multiplexer).
+/// 3. Every advertised endpoint failed the probe => [`TransportResolution::Unreachable`]
+///    with a loud reason. The dispatch aborts before the expensive dial/timeout and the
+///    failure is emitted on the `dispatch.remote` event feed with `ok=false`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportResolution {
+    /// Live Noise session for this peer: dispatch multiplexes over it (no dial).
+    RidingSession,
+    /// No live session; the endpoint answered the probe — dial it as fallback.
+    DialNeeded(String),
+    /// No live session and every advertised endpoint failed the probe.
+    Unreachable { reason: String },
+}
+
+/// Builds the loud, actionable reason carried by [`TransportResolution::Unreachable`]
+/// and propagated to both the `dispatch.remote` feed event (`ok=false` + `reason`)
+/// and the returned [`TeamError`]. Shared so tests can pin the exact wording.
+pub fn unreachable_reason(alias: &str, endpoints: &[String]) -> String {
+    let endpoint_desc = if endpoints.is_empty() {
+        "no advertised endpoint".to_string()
+    } else {
+        endpoints.join(", ")
+    };
+    format!(
+        "node '{alias}' unreachable (probe failed on {endpoint_desc}); mesh peer may be offline \
+         or behind NAT — check peer status/re-pair (outbound-first: peer dials HQ)"
+    )
+}
+
+/// Resolves the transport for one dispatch to `peer` (24E E1 session-riding).
+///
+/// `established_node_ids` is the live established-session table (node ids with an
+/// active transport session — the same source `build_node_capability_pool` uses for
+/// `is_reachable`); `endpoints` are the peer's advertised dial endpoints from the
+/// pinned registry. The probe reuses the bounded connect check from mesh discovery
+/// (`probe_endpoint`) with a caller-supplied timeout (see [`DISPATCH_PROBE_TIMEOUT`]).
+pub async fn resolve_transport(
+    peer: &RemoteNodeCapability,
+    established_node_ids: &HashSet<String>,
+    endpoints: &[String],
+    probe_timeout: Duration,
+) -> TransportResolution {
+    // 1. Session riding: a live connection to this node means Stream 0x05 frames
+    //    multiplex over the existing Noise session — no dial, no probe needed.
+    if established_node_ids.contains(&peer.node_id) {
+        return TransportResolution::RidingSession;
+    }
+    // 2. Probe-gated fallback dial: fail fast (bounded) on stale endpoints instead of
+    //    hanging the handshake budget against an offline/NATed peer.
+    for endpoint in endpoints {
+        if crate::mesh::discovery::probe_endpoint(endpoint, probe_timeout).await {
+            return TransportResolution::DialNeeded(endpoint.clone());
+        }
+    }
+    // 3. Loud failure with an actionable reason (zero silent timeout).
+    TransportResolution::Unreachable {
+        reason: unreachable_reason(&peer.alias, endpoints),
+    }
+}
+
+/// Emits the failure-path `dispatch.remote` feed event (24E E1). The 24A completion
+/// emit in [`execute_remote_subagent`] only fires once a response settles; dispatches
+/// that never reached the peer (unreachable target, failed dial) previously vanished
+/// without a trace. `ok=false` + `reason` make the miss loud on the fleet feed.
+pub(crate) fn emit_dispatch_failure(peer: &RemoteNodeCapability, agent_id: &str, reason: &str) {
+    emit_global(
+        FeedEvent::new(EventKind::DispatchRemote)
+            .node(peer.node_urn.as_str())
+            .agent(peer.alias.clone())
+            .extra("ok", serde_json::json!(false))
+            .extra("reason", serde_json::json!(reason))
+            .extra("agent_id", serde_json::json!(agent_id)),
+    );
+}
 
 fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
     if s.len() != 64 {
@@ -195,11 +288,24 @@ pub async fn execute_remote_subagent(
     // executing peer over Stream 0x07 (best effort, bounded wait).
     let response = tokio::select! {
         res = dispatcher.dispatch(&peer.node_urn, request) => {
-            res.map_err(|e| TeamError::with_agent(
-                "remote_dispatch_failed",
-                &agent.id,
-                format!("Remote execution failed on peer '{}' ({}): {}", peer.alias, peer.node_urn, e)
-            ))?
+            res.map_err(|e| {
+                // 24E E1: make the miss loud on the `dispatch.remote` feed (ok=false +
+                // reason) before the mapped TeamError propagates. Dispatches that fail
+                // mid-flight previously vanished without a fleet-visible trace.
+                emit_dispatch_failure(
+                    peer,
+                    &agent.id,
+                    &format!(
+                        "Remote execution failed on peer '{}' ({}): {}",
+                        peer.alias, peer.node_urn, e
+                    ),
+                );
+                TeamError::with_agent(
+                    "remote_dispatch_failed",
+                    &agent.id,
+                    format!("Remote execution failed on peer '{}' ({}): {}", peer.alias, peer.node_urn, e)
+                )
+            })?
         }
         _ = abort_rx.changed() => {
             if *abort_rx.borrow() {
@@ -327,6 +433,7 @@ pub(crate) struct RemoteSubagentTask {
 pub(crate) async fn execute_remote_subagent_task(
     dispatcher_opt: Option<RemoteDispatcherHandle>,
     registry_opt: Option<PeerRegistryHandle>,
+    server_opt: Option<std::sync::Arc<crate::mesh::MeshTransportServer>>,
     task: RemoteSubagentTask,
     abort_rx: watch::Receiver<bool>,
 ) -> Result<AgentResult, TeamError> {
@@ -358,6 +465,33 @@ pub(crate) async fn execute_remote_subagent_task(
             ),
         )
     })?;
+
+    // 24E E1: resolve the transport verdict BEFORE any dial or handshake work.
+    // Riding detection uses the live mesh stream-router connection table; the
+    // fallback probe reuses mesh discovery's bounded connect check. An
+    // unreachable peer aborts loudly here instead of burning the 30s handshake
+    // budget (or silently riding the 30-minute dispatch timeout).
+    let established: HashSet<String> = match server_opt {
+        Some(server) => server.list_active_peers().await.into_iter().collect(),
+        None => HashSet::new(),
+    };
+    let endpoints: Vec<String> = match registry_opt.as_ref() {
+        Some(reg_lock) => {
+            let reg = reg_lock.read().await;
+            reg.find_peer(&peer.node_urn)
+                .or_else(|| reg.find_peer(&peer.alias))
+                .map(|p| p.endpoints.clone())
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    match resolve_transport(&peer, &established, &endpoints, DISPATCH_PROBE_TIMEOUT).await {
+        TransportResolution::RidingSession | TransportResolution::DialNeeded(_) => {}
+        TransportResolution::Unreachable { reason } => {
+            emit_dispatch_failure(&peer, &agent.id, &reason);
+            return Err(TeamError::with_agent("node_unreachable", &agent.id, reason));
+        }
+    }
 
     let verifying_key = resolve_peer_verifying_key(&peer, registry_opt.as_ref()).await?;
 
@@ -587,5 +721,149 @@ impl super::executor::TeamExecutor {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::builtins::remote_proxy::MetaToolRpcResponse;
+    use crate::tools::trait_def::ToolError;
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    fn cap() -> RemoteNodeCapability {
+        RemoteNodeCapability::new("nodeid123", "urn:baoclaw:node:nodeid123", "laptop", vec![])
+    }
+
+    /// 24E E1: a live established session for this node id resolves to RidingSession —
+    /// the stale advertised endpoint must NOT be probed (no wasted connect budget).
+    #[tokio::test]
+    async fn t_riding_hit() {
+        let established: HashSet<String> = HashSet::from(["nodeid123".to_string()]);
+        let endpoints = vec!["127.0.0.1:1".to_string()];
+        let resolution =
+            resolve_transport(&cap(), &established, &endpoints, DISPATCH_PROBE_TIMEOUT).await;
+        assert!(
+            matches!(resolution, TransportResolution::RidingSession),
+            "dead endpoint must not be probed when a session is established"
+        );
+    }
+
+    /// 24E E1: stale endpoint fails the bounded probe => Unreachable with a loud reason
+    /// naming the alias, the endpoint, and the outbound-first remedy.
+    #[tokio::test]
+    async fn t_probe_fail_unreachable() {
+        let established: HashSet<String> = HashSet::new();
+        let endpoints = vec!["10.255.255.1:1".to_string()];
+        let resolution =
+            resolve_transport(&cap(), &established, &endpoints, DISPATCH_PROBE_TIMEOUT).await;
+        match resolution {
+            TransportResolution::Unreachable { reason } => {
+                assert!(
+                    reason.contains("laptop"),
+                    "reason must name alias: {reason}"
+                );
+                assert!(
+                    reason.contains("10.255.255.1:1"),
+                    "reason must name endpoint: {reason}"
+                );
+                assert!(
+                    reason.contains("outbound-first"),
+                    "reason must carry remedy: {reason}"
+                );
+            }
+            other => panic!("expected Unreachable, got {other:?}"),
+        }
+    }
+
+    /// 24E E1: no advertised endpoints => Unreachable with the explicit wording.
+    #[tokio::test]
+    async fn t_no_endpoints() {
+        let established: HashSet<String> = HashSet::new();
+        let endpoints: Vec<String> = vec![];
+        let resolution =
+            resolve_transport(&cap(), &established, &endpoints, DISPATCH_PROBE_TIMEOUT).await;
+        match resolution {
+            TransportResolution::Unreachable { reason } => {
+                assert!(
+                    reason.contains("no advertised endpoint"),
+                    "reason: {reason}"
+                );
+            }
+            other => panic!("expected Unreachable, got {other:?}"),
+        }
+    }
+
+    /// 24E E1: an endpoint that answers the bounded probe => DialNeeded(endpoint).
+    #[tokio::test]
+    async fn t_probe_ok_dial() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr").to_string();
+        let established: HashSet<String> = HashSet::new();
+        let endpoints = vec![addr.clone()];
+        let resolution =
+            resolve_transport(&cap(), &established, &endpoints, DISPATCH_PROBE_TIMEOUT).await;
+        assert_eq!(resolution, TransportResolution::DialNeeded(addr));
+    }
+
+    /// 24E E1: the dispatch probe budget is a bounded 2s connect window.
+    #[test]
+    fn t_probe_timeout_const() {
+        assert_eq!(DISPATCH_PROBE_TIMEOUT, Duration::from_secs(2));
+    }
+
+    /// 24E E1: a connect exceeding its timeout reports false (paused clock —
+    /// deterministic, no wall-clock wait).
+    #[tokio::test(start_paused = true)]
+    async fn t_probe_false_paused() {
+        assert!(
+            !crate::mesh::discovery::probe_endpoint("10.255.255.1:1", Duration::from_millis(100))
+                .await
+        );
+    }
+
+    /// Dispatcher that must never be reached by the gate.
+    struct NoopDispatcher;
+
+    #[async_trait::async_trait]
+    impl RemoteToolDispatcher for NoopDispatcher {
+        async fn dispatch(
+            &self,
+            _target_node_urn: &str,
+            _request: MetaToolRpcRequest,
+        ) -> Result<MetaToolRpcResponse, ToolError> {
+            Err(ToolError::ExecutionFailed("never reached".into()))
+        }
+
+        async fn cancel(&self, _target_node_urn: &str, _call_id: &str) {}
+    }
+
+    /// 24E E1 gate: an unreachable node aborts dispatch BEFORE any RPC — the dispatcher
+    /// is never reached and the loud `node_unreachable` error is returned.
+    #[tokio::test]
+    async fn t_gate_node_unreachable() {
+        let dispatcher: RemoteDispatcherHandle = Arc::new(NoopDispatcher);
+        let task = RemoteSubagentTask {
+            peer: cap(),
+            agent: SubAgent::new("a1", "p"),
+            prompt: "p".into(),
+            role: None,
+            team_task: None,
+            session_id: "s".into(),
+            team_id: "t".into(),
+            model: "m".into(),
+            cwd: ".".into(),
+            project_slug: "proj".into(),
+            isolate_worktrees: false,
+            policy: None,
+        };
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let _tx = tx;
+        let result = execute_remote_subagent_task(Some(dispatcher), None, None, task, rx).await;
+        let err = result.unwrap_err();
+        assert_eq!(err.code, "node_unreachable", "unexpected error: {err}");
     }
 }
