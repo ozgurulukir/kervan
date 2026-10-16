@@ -40,6 +40,7 @@ import {
   type PermissionDecision,
 } from "./permission.js";
 import { loadConfig } from "./config.js";
+import { createProxiedFetch, describeProxy } from "./proxyFetch.js";
 import { connectToDaemon } from "./daemon.js";
 import { ChatQueue } from "./chatQueue.js";
 import { markdownToTelegramHtml, extractBase64Images } from "./media.js";
@@ -187,6 +188,20 @@ async function main() {
 
   logger.info("BaoClaw Telegram Gateway starting (daemon mode)...");
 
+  // ── Egress proxy (fail fast, before any connection is made) ──
+  // Both the Bot transport and the raw file downloads route through this one
+  // fetch, so a configured proxy cannot be bypassed by a stray call site.
+  let telegramFetch: typeof fetch;
+  let egressMode: string;
+  try {
+    telegramFetch = createProxiedFetch(config.proxy);
+    egressMode = describeProxy(config.proxy);
+  } catch (err: any) {
+    logger.error(err.message);
+    process.exit(1);
+  }
+  logger.info(`Telegram egress: ${egressMode}`);
+
   // ── Discover and connect to daemon ──
   logger.info("Discovering BaoClaw daemon...");
   let ipcClient: IpcClient;
@@ -228,7 +243,7 @@ async function main() {
   }
 
   // ── Start Telegram bot ──
-  const bot = new Bot(config.token);
+  const bot = new Bot(config.token, { fetch: telegramFetch });
   const sendMessage = (
     chatId: number,
     text: string,
@@ -895,7 +910,7 @@ async function main() {
       try {
         await sendMessage(chatId, `📄 Processing file: ${fileName}...`);
         const fileLink = await getFileLink(doc.file_id);
-        const resp = await fetch(fileLink);
+        const resp = await telegramFetch(fileLink);
         const buffer = Buffer.from(await resp.arrayBuffer());
 
         // Route B: try native document block (PDF only)
@@ -959,7 +974,7 @@ async function main() {
       try {
         await sendMessage(chatId, "🖼️ Processing image...");
         const fileLink = await getFileLink(photo.file_id);
-        const resp = await fetch(fileLink);
+        const resp = await telegramFetch(fileLink);
         const buffer = Buffer.from(await resp.arrayBuffer());
 
         // Detect mime type from file extension

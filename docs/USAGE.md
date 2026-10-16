@@ -208,6 +208,12 @@ baoclaw-telegram         # long-running process that listens for Telegram update
 ```
 
 **Prerequisite**: `telegram.token` is configured in `~/.baoclaw/config.json`.
+**Optional egress proxy**: set `telegram.proxy` in `~/.baoclaw/config.json` to route
+ALL Telegram traffic (Bot API and file downloads) through a proxy. Supported proxy
+URLs: `http://`, `https://`, `socks5://`, `socks5h://` (credentials may be embedded).
+Without the knob the standard `HTTPS_PROXY`/`https_proxy` environment variables apply
+(honoring `NO_PROXY` for `api.telegram.org`); with neither, the gateway connects
+directly. A malformed proxy URL stops the gateway at startup with an actionable error.
 **Exit**: `Ctrl+C`
 
 ### 5. Feishu Bot
