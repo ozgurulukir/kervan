@@ -20,6 +20,7 @@ import { stubWindow } from "./smartuiTestSetup.js";
 import "../public/smartui.js";
 import {
   FORM_PROMPT_PREFIX,
+  MAX_FORM_ID_CHARS,
   handleFormAction,
   parseFormSubmission,
   type FormDeps,
@@ -101,6 +102,14 @@ describe("parseFormSubmission", () => {
     );
     assert.equal(parseFormSubmission({ form: "f", action: "a" }), null);
   });
+
+  test("whitelist-rebuilds the payload to exactly form/action/values", () => {
+    // Extra keys on the wire payload must never leak into the agent-visible
+    // prompt — the [smartui:form] body is a stable contract.
+    const out = parseFormSubmission({ ...validForm, forged: "key", id: "x" });
+    assert.deepEqual(out, validForm);
+    assert.deepEqual(Object.keys(out ?? {}), ["form", "action", "values"]);
+  });
 });
 
 describe("handleFormAction", () => {
@@ -126,6 +135,28 @@ describe("handleFormAction", () => {
     });
     assert.deepEqual(ws.replies(), []);
     assert.equal(ipc.calls.length, 0);
+  });
+
+  test("an oversized correlation id fails closed without a forward", () => {
+    // Bounded ids keep ack echoes and log lines sane; an oversized id
+    // cannot be acked, so the submitting form times out to its error state.
+    const ws = new FakeSocket();
+    const ipc = new FakeIpc();
+    handleFormAction(makeDeps(ipc, new RecordingTurns()), ws, {
+      id: "f".repeat(MAX_FORM_ID_CHARS + 1),
+      form: validForm,
+    });
+    assert.deepEqual(ws.replies(), []);
+    assert.equal(ipc.calls.length, 0);
+    // Exactly at the bound is still acceptable.
+    const ok = new FakeSocket();
+    const okIpc = new FakeIpc();
+    handleFormAction(makeDeps(okIpc, new RecordingTurns()), ok, {
+      id: "f".repeat(MAX_FORM_ID_CHARS),
+      form: validForm,
+    });
+    assert.equal(ok.replies()[0].ok, true);
+    assert.equal(okIpc.calls.length, 1);
   });
 
   test("a valid submission acks submitted and forwards the exact prompt", () => {
