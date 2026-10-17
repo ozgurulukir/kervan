@@ -76,6 +76,19 @@ pub struct TickReport {
     pub skipped: Vec<(String, String)>,
 }
 
+/// One queued event trigger plus the chain id it must fire under. `chain` is
+/// the originating fixture run's governance chain when the event is itself
+/// the output of a fixture run (the drain-site notify extracts it from the
+/// envelope) — the tick re-enters THAT chain so the [`HopTracker`] sees
+/// fixture→fixture loops; `None` marks an external event that starts a fresh
+/// chain. Queue entries coalesce on the full `(trigger, chain)` pair: a burst
+/// from one source fires once, distinct chains queue alongside each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QueuedTrigger {
+    pub(crate) trigger: TriggerSpec,
+    pub(crate) chain: Option<String>,
+}
+
 /// Truncate a run summary for the feed line (char-boundary safe).
 fn truncate_summary(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
@@ -123,9 +136,11 @@ pub struct FixtureEngine {
     /// so a notify never locks the engine itself — a fixture dispatch can hold
     /// the engine mutex for a whole team run, and the mailbox drain path must
     /// not stall behind it. `tick` drains the queue before schedule checks.
-    /// Duplicate trigger kinds are coalesced at queue time: a burst of N
-    /// deliveries runs the triggered fixture once, not N times.
-    trigger_queue: std::sync::Arc<std::sync::Mutex<Vec<TriggerSpec>>>,
+    /// Entries coalesce at queue time on the `(trigger, chain)` pair: a burst
+    /// of N deliveries from one source runs the triggered fixture once, not
+    /// N times; deliveries from distinct chains queue alongside each other so
+    /// each fire re-enters its own chain.
+    trigger_queue: std::sync::Arc<std::sync::Mutex<Vec<QueuedTrigger>>>,
 }
 
 impl FixtureEngine {
@@ -252,7 +267,7 @@ impl FixtureEngine {
         );
         let ctx = (self.context_fn)();
         let rendered = render_template(spec, &ctx);
-        let outcome = self.dispatcher.dispatch(spec, rendered, &run_id);
+        let outcome = self.dispatcher.dispatch(spec, rendered, &run_id, chain);
         emit_global(
             FeedEvent::new(EventKind::FixtureRunEnd)
                 .reason(format!("fixture '{}' run {run_id}", spec.id))
@@ -282,12 +297,12 @@ impl FixtureEngine {
         // Drain queued event triggers (24D D1c-ii) before schedule checks so a
         // notify delivered since the last tick fires in this tick. A poisoned
         // queue mutex drops the batch rather than wedging the loop.
-        let queued: Vec<TriggerSpec> = match self.trigger_queue.lock() {
+        let queued: Vec<QueuedTrigger> = match self.trigger_queue.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
             Err(_) => Vec::new(),
         };
-        for trigger in &queued {
-            let r = self.fire_trigger(trigger, None, now);
+        for entry in &queued {
+            let r = self.fire_trigger(&entry.trigger, entry.chain.as_deref(), now);
             report.fired.extend(r.fired);
             report.skipped.extend(r.skipped);
         }
@@ -318,8 +333,9 @@ impl FixtureEngine {
     /// Fires every fixture listening to `trigger` (event path). No-op when
     /// disabled. The whole event shares one chain: `chain` is the
     /// originating chain id when this event is itself the output of a
-    /// fixture run (the future drain-site notify passes the run's chain so
-    /// loops accumulate visits), `None` for a fresh external event.
+    /// fixture run (the drain-site notify extracts it from the delivered
+    /// envelope so loops accumulate visits), `None` for a fresh external
+    /// event.
     fn fire_trigger(
         &mut self,
         trigger: &TriggerSpec,
@@ -366,17 +382,19 @@ impl FixtureEngine {
     /// Queues an event trigger for the next `tick` without touching engine
     /// state. No-op while disabled (queued events would never drain anyway).
     /// A poisoned queue mutex drops the event rather than panicking the
-    /// producer — notifications are best-effort. Identical trigger kinds are
-    /// coalesced: a burst of N mailbox deliveries between two ticks queues a
-    /// single triage run, not N.
-    pub fn queue_trigger(&self, trigger: TriggerSpec) {
+    /// producer — notifications are best-effort. Entries coalesce on the
+    /// `(trigger, chain)` pair: a burst of N mailbox deliveries with the same
+    /// provenance between two ticks queues a single triage run, not N, while
+    /// a distinct source chain still queues alongside.
+    pub fn queue_trigger(&self, trigger: TriggerSpec, chain: Option<String>) {
         if !self.enabled {
             return;
         }
+        let entry = QueuedTrigger { trigger, chain };
         // Poisoned mutex: drop the event, never poison the caller.
         if let Ok(mut q) = self.trigger_queue.lock() {
-            if !q.contains(&trigger) {
-                q.push(trigger);
+            if !q.contains(&entry) {
+                q.push(entry);
             }
         }
     }
@@ -384,7 +402,7 @@ impl FixtureEngine {
     /// Shared queue handle for process-global producers (see
     /// `TRIGGER_QUEUE`). Pushing through this Arc never locks the engine
     /// itself, so a notify cannot stall behind an in-flight dispatch.
-    pub(crate) fn trigger_queue_arc(&self) -> std::sync::Arc<std::sync::Mutex<Vec<TriggerSpec>>> {
+    pub(crate) fn trigger_queue_arc(&self) -> std::sync::Arc<std::sync::Mutex<Vec<QueuedTrigger>>> {
         std::sync::Arc::clone(&self.trigger_queue)
     }
 }
@@ -399,11 +417,12 @@ pub(crate) mod test_support {
     use chrono::TimeZone;
     use std::sync::atomic::AtomicUsize;
 
-    /// Test dispatcher: counts dispatches, records run ids, reports fixed
-    /// consumption.
+    /// Test dispatcher: counts dispatches, records run ids and the governance
+    /// chain each fire ran under, reports fixed consumption.
     pub(crate) struct RecordingDispatcher {
         calls: AtomicUsize,
         run_ids: std::sync::Mutex<Vec<String>>,
+        chains: std::sync::Mutex<Vec<String>>,
     }
 
     impl RecordingDispatcher {
@@ -411,6 +430,7 @@ pub(crate) mod test_support {
             Self {
                 calls: AtomicUsize::new(0),
                 run_ids: std::sync::Mutex::new(Vec::new()),
+                chains: std::sync::Mutex::new(Vec::new()),
             }
         }
         pub(crate) fn count(&self) -> usize {
@@ -418,6 +438,10 @@ pub(crate) mod test_support {
         }
         pub(crate) fn run_ids(&self) -> Vec<String> {
             self.run_ids.lock().expect("run ids").clone()
+        }
+        /// The governance chain of every dispatch, in dispatch order.
+        pub(crate) fn chains(&self) -> Vec<String> {
+            self.chains.lock().expect("chains").clone()
         }
     }
 
@@ -427,12 +451,14 @@ pub(crate) mod test_support {
             _spec: &FixtureSpec,
             _rendered_prompt: String,
             run_id: &str,
+            chain: &str,
         ) -> FixtureRunOutcome {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.run_ids
                 .lock()
                 .expect("run ids")
                 .push(run_id.to_string());
+            self.chains.lock().expect("chains").push(chain.to_string());
             FixtureRunOutcome {
                 ok: true,
                 tokens_used: 11,
@@ -859,7 +885,7 @@ mod tests {
             dir.join(".state.json"),
         );
         engine.set_enabled(true);
-        engine.queue_trigger(TriggerSpec::MailboxDelivered);
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
         let now = utc(2026, 7, 14, 9, 0, 0);
         let report = engine.tick(now);
         assert_eq!(report.fired, vec!["mailbox-duty".to_string()]);
@@ -883,17 +909,129 @@ mod tests {
             dir.join(".state.json"),
         );
         engine.set_enabled(true);
-        engine.queue_trigger(TriggerSpec::MailboxDelivered);
-        engine.queue_trigger(TriggerSpec::MailboxDelivered);
-        engine.queue_trigger(TriggerSpec::MailboxDelivered);
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
         let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
         assert_eq!(report.fired, vec!["mailbox-duty".to_string()]);
         assert_eq!(dispatcher.count(), 1);
         // A different trigger kind still queues alongside.
-        engine.queue_trigger(TriggerSpec::MailboxDelivered);
-        engine.queue_trigger(TriggerSpec::Wake);
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
+        engine.queue_trigger(TriggerSpec::Wake, None);
         let report = engine.tick(utc(2026, 7, 14, 9, 1, 0));
         assert_eq!(report.fired.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_chain_fires_under_originating_chain() {
+        // Issue #162 residual: a trigger queued with the producing run's
+        // chain id must fire under THAT chain (a re-entry, visible to the
+        // breaker), not a fresh one.
+        let dir = temp_state_dir("queue-chain");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[triggered_spec(
+                "mailbox-duty",
+                TriggerSpec::MailboxDelivered,
+            )],
+            dispatcher.clone(),
+            dir.join(".state.json"),
+        );
+        engine.set_enabled(true);
+        engine.queue_trigger(
+            TriggerSpec::MailboxDelivered,
+            Some("sched:brief:1700".to_string()),
+        );
+        let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
+        assert_eq!(report.fired, vec!["mailbox-duty".to_string()]);
+        assert_eq!(
+            dispatcher.chains(),
+            vec!["sched:brief:1700".to_string()],
+            "the fire must re-enter the originating chain"
+        );
+        // No provenance (external mail): the fire starts a fresh chain.
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
+        let report = engine.tick(utc(2026, 7, 14, 9, 1, 0));
+        assert_eq!(report.fired, vec!["mailbox-duty".to_string()]);
+        let chains = dispatcher.chains();
+        assert_eq!(chains.len(), 2);
+        assert!(
+            chains[1].starts_with("trig:mailbox_delivered:"),
+            "unchained events must mint a fresh trigger chain, got {}",
+            chains[1]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queue_coalesces_per_chain_and_distinct_chains_queue_alongside() {
+        // Coalescing is per (trigger, chain): a burst from one source fires
+        // once; a second source chain still gets its own fire so its loop
+        // accounting is not conflated with the first.
+        let dir = temp_state_dir("queue-chain-coalesce");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[triggered_spec(
+                "mailbox-duty",
+                TriggerSpec::MailboxDelivered,
+            )],
+            dispatcher.clone(),
+            dir.join(".state.json"),
+        );
+        engine.set_enabled(true);
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, Some("c1".to_string()));
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, Some("c1".to_string()));
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, Some("c2".to_string()));
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
+        let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
+        assert_eq!(report.fired, vec!["mailbox-duty".to_string(); 3]);
+        let chains = dispatcher.chains();
+        assert_eq!(chains[0], "c1");
+        assert_eq!(chains[1], "c2");
+        assert!(chains[2].starts_with("trig:mailbox_delivered:"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_chain_refires_trip_breaker_across_hops() {
+        // Regression pin for the issue #162 failure mode: before chain
+        // plumbing, every queued fire started a FRESH chain, so a
+        // fixture→fixture loop could requeue forever without tripping. With
+        // provenance, re-entries under one chain accumulate visits and the
+        // breaker caps them at budget.max_hops.
+        let dir = temp_state_dir("queue-chain-hops");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[serde_json::from_value(serde_json::json!({
+                "id": "loop-prone",
+                "trigger": {"mailbox_delivered": {}},
+                "template": "Triage.",
+                "budget": {"max_hops": 2}
+            }))
+            .expect("valid spec")],
+            dispatcher.clone(),
+            dir.join(".state.json"),
+        );
+        engine.set_enabled(true);
+        let now = utc(2026, 7, 14, 9, 0, 0);
+        for hops in 0..2 {
+            engine.queue_trigger(TriggerSpec::MailboxDelivered, Some("loop".to_string()));
+            let report = engine.tick(now + chrono::Duration::minutes(hops));
+            assert_eq!(report.fired, vec!["loop-prone".to_string()], "hop {hops}");
+        }
+        // The third re-entry under the same chain trips the breaker.
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, Some("loop".to_string()));
+        let report = engine.tick(now + chrono::Duration::minutes(2));
+        assert!(report.fired.is_empty());
+        assert_eq!(
+            report.skipped,
+            vec![(
+                "loop-prone".to_string(),
+                "hop limit reached (chain loop)".to_string()
+            )]
+        );
+        assert_eq!(dispatcher.count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -909,7 +1047,7 @@ mod tests {
             dir.join(".state.json"),
         );
         // Disabled: queue_trigger politely refuses the event.
-        engine.queue_trigger(TriggerSpec::MailboxDelivered);
+        engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
         engine.set_enabled(true);
         let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
         assert!(report.fired.is_empty());
