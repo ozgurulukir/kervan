@@ -344,6 +344,14 @@ impl Tool for SubagentTaskTool {
         if let Some(ref branch) = worktree_branch {
             data["worktree_branch"] = serde_json::json!(branch);
         }
+        // Echo the caller's explicitly declared deliverable list so the
+        // sandbox worker can publish those files into the node's CAS store
+        // before attestation (issue #160 item 5). Missing or empty list:
+        // no echo, no publication.
+        let deliverables = crate::mesh::cas_publish::requested_deliverables(&input);
+        if !deliverables.is_empty() {
+            data["deliverables"] = serde_json::json!(deliverables);
+        }
         match run {
             Ok(result) => {
                 data["output"] = serde_json::json!(result.text.clone().unwrap_or_default());
@@ -637,5 +645,52 @@ mod tests {
         assert!(err
             .to_string()
             .contains("missing 'prompt', 'task', and 'team_task'"));
+    }
+
+    /// Issue #160 item 5: the caller's explicitly declared `deliverables`
+    /// list is echoed into the result data so the sandbox worker can publish
+    /// those files into the node's CAS store; an empty list stays absent.
+    #[tokio::test]
+    async fn test_subagent_task_echoes_deliverables_list() {
+        let runner = Arc::new(StubRunner {
+            seen: StdMutex::new(None),
+            result: AgentResult::success("agent-1", "files built".to_string()),
+        });
+        let tool = SubagentTaskTool::with_runner(runner, None);
+        let sandbox = TempDir::new().unwrap();
+        let ctx = ToolContext {
+            cwd: sandbox.path().to_path_buf(),
+            ..Default::default()
+        };
+
+        let with_list = serde_json::json!({
+            "agent_id": "agent-d",
+            "prompt": "produce artifacts",
+            "model": "test-model",
+            "deliverables": ["out/a.md", "b.bin", 42, ""],
+        });
+        let out = tool
+            .call(with_list, &ctx, &NoopProgressSender)
+            .await
+            .unwrap();
+        assert_eq!(
+            out.data["deliverables"],
+            serde_json::json!(["out/a.md", "b.bin"]),
+            "echo keeps the requested string paths, skipping non-strings"
+        );
+
+        let without_list = serde_json::json!({
+            "agent_id": "agent-d",
+            "prompt": "produce artifacts",
+            "model": "test-model",
+        });
+        let out = tool
+            .call(without_list, &ctx, &NoopProgressSender)
+            .await
+            .unwrap();
+        assert!(
+            out.data.get("deliverables").is_none(),
+            "missing list = no publication signal"
+        );
     }
 }

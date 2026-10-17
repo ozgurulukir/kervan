@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::io::AsyncReadExt;
 
 /// Chunk size for CAS streaming.
 ///
@@ -359,6 +360,26 @@ pub fn peer_allows_urn(peer: &MeshPeer, urn: &str) -> bool {
     }
 }
 
+/// Streams `path` through SHA-256 in bounded chunks and returns the hex
+/// digest. Bounded memory regardless of file size — the CAS transfer cap
+/// allows artifacts up to [`CAS_MAX_TRANSFER_BYTES`] (256 MiB), which must
+/// never be loaded whole just to fingerprint them. Shared by the receiver's
+/// re-verification and the worker-side publish path.
+pub async fn sha256_file_streaming(path: &Path) -> std::io::Result<String> {
+    const SHA_CHUNK_BYTES: usize = 64 * 1024;
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; SHA_CHUNK_BYTES];
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 /// Base64-encodes a chunk payload.
 pub fn encode_chunk(data: &[u8]) -> String {
     BASE64.encode(data)
@@ -522,5 +543,18 @@ mod tests {
             .expect_err("gap must be rejected");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(staging.received(), 128);
+    }
+
+    #[tokio::test]
+    async fn test_sha256_file_streaming_matches_digest_and_is_missing_aware() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = vec![0x3Cu8; CAS_CHUNK_SIZE * 3 + 7];
+        let path = dir.path().join("blob.bin");
+        std::fs::write(&path, &payload).unwrap();
+        let sha = sha256_file_streaming(&path).await.unwrap();
+        assert_eq!(sha, format!("{:x}", Sha256::digest(&payload)));
+        assert!(sha256_file_streaming(&dir.path().join("gone.bin"))
+            .await
+            .is_err());
     }
 }

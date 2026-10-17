@@ -8,6 +8,7 @@ pub mod attestation;
 pub mod beacon;
 pub mod bridge;
 pub mod cas;
+pub mod cas_publish;
 pub mod dedup;
 pub mod discovery;
 pub mod events_feed;
