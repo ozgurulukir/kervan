@@ -267,10 +267,10 @@ pub async fn execute_remote_subagent(
         duration_ms,
     ));
 
-    // 24E E2 CAS return leg: materialize advertised CAS deliverables into the
-    // caller workspace. Dormant until workers publish `deliverables` (they
-    // inline text output today) — needs_cas_return is false for the current
-    // response shape, so this is a zero-cost guard.
+    // 24E E2 CAS return leg: materialize the `deliverables` manifest the
+    // worker published into the attested response (see `mesh::cas_publish`)
+    // into the caller workspace. Responses without a manifest parse as empty,
+    // so the leg stays a zero-cost guard.
     if super::cas_return::needs_cas_return(&scrubbed_data) {
         super::cas_return::run_cas_return_leg(
             dispatcher.as_ref(),
