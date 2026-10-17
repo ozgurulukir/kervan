@@ -3,6 +3,11 @@
 use super::spec::FixtureSpec;
 use chrono::Utc;
 
+/// Per-subject char cap for one inbox line. Shared with the turn-boundary
+/// digest builder (`fixture::context`), which clamps the same segment
+/// before this renderer ever sees it.
+pub(crate) const SUBJECT_MAX_CHARS: usize = 80;
+
 /// Per-run context handed to [`render_template`]: a clock snapshot plus the
 /// mailbox lines the fixture session should see. Pure data — the renderer
 /// never reads the clock or the mailbox itself, so rendered output is a
@@ -20,14 +25,15 @@ pub struct FixtureContext {
 
 /// Renders one mailbox line as a compact JSON object with `from` / `subject`
 /// / `ts` keys. Lines are pipe-delimited `from|subject|ts`; missing segments
-/// degrade to empty strings. The subject is truncated to 80 chars so a long
-/// mailbox subject cannot dominate the prompt window.
+/// degrade to empty strings. The subject is truncated to
+/// [`SUBJECT_MAX_CHARS`] chars so a long mailbox subject cannot dominate the
+/// prompt window.
 fn mailbox_entry_json(line: &str) -> String {
     let mut parts = line.splitn(3, '|');
     let from = parts.next().unwrap_or("").trim();
     let subject_raw = parts.next().unwrap_or("").trim();
     let ts = parts.next().unwrap_or("").trim();
-    let subject: String = subject_raw.chars().take(80).collect();
+    let subject: String = subject_raw.chars().take(SUBJECT_MAX_CHARS).collect();
     serde_json::json!({ "from": from, "subject": subject, "ts": ts }).to_string()
 }
 
@@ -96,14 +102,19 @@ pub struct FixtureRunOutcome {
 /// `rendered_prompt` has already been through [`render_template`] (header,
 /// substitutions, injection fencing); implementers hand it to a real session
 /// and report consumption. Toolbelt and budget enforcement stays on the loop
-/// side of this seam, never in the dispatcher.
+/// side of this seam, never in the dispatcher. `chain` is the fire's
+/// governance chain id — implementers that route run output onward (the
+/// mailbox router slot) stamp it so downstream drain notifies re-enter the
+/// same chain.
 pub trait FixtureDispatcher: Send + Sync {
-    /// Dispatch one rendered fixture run identified by `run_id`.
+    /// Dispatch one rendered fixture run identified by `run_id`, belonging to
+    /// governance chain `chain`.
     fn dispatch(
         &self,
         spec: &FixtureSpec,
         rendered_prompt: String,
         run_id: &str,
+        chain: &str,
     ) -> FixtureRunOutcome;
 }
 
@@ -117,6 +128,7 @@ impl FixtureDispatcher for NoopDispatcher {
         spec: &FixtureSpec,
         rendered_prompt: String,
         run_id: &str,
+        _chain: &str,
     ) -> FixtureRunOutcome {
         eprintln!(
             "[fixture] noop dispatch id={} run_id={} prompt_bytes={}",
@@ -160,7 +172,7 @@ mod tests {
         // The trait object is usable behind Send + Sync bounds (threaded loop).
         _assert_send_sync::<NoopDispatcher>();
         let boxed: Box<dyn FixtureDispatcher> = Box::new(NoopDispatcher);
-        assert!(boxed.dispatch(&spec, rendered, "run-header").ok);
+        assert!(boxed.dispatch(&spec, rendered, "run-header", "chain-1").ok);
     }
 
     #[test]
@@ -220,7 +232,7 @@ mod tests {
     fn noop_dispatcher_returns_ok() {
         let spec = render_spec("noop me");
         let dispatcher = NoopDispatcher;
-        let outcome = dispatcher.dispatch(&spec, "rendered".to_string(), "run-1");
+        let outcome = dispatcher.dispatch(&spec, "rendered".to_string(), "run-1", "chain-1");
         assert!(outcome.ok);
         assert_eq!(outcome.tokens_used, 0);
         assert_eq!(outcome.cost_usd, 0.0);

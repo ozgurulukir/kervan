@@ -448,7 +448,61 @@
     return box;
   };
 
-  // Level 2: form — structured action round-trip
+  // Level 2: form — structured action round-trip with a correlated ack
+  // (#159). A submit stamps a page-unique id, hands the payload to the
+  // page bridge (app.js forwards it as a WS "form" action), and renders
+  // inline feedback folded from `formAck` messages: pending → success /
+  // error, with a deadline failing the state when no ack arrives (socket
+  // died, or no bridge at all — e.g. the static demo pages). The
+  // submission itself is never retried: every forward becomes a fresh
+  // agent prompt, so a retry could double-fire — only the ack has a
+  // deadline.
+  const FORM_ACK_TIMEOUT_MS = 8000;
+  let formSeq = 0;
+
+  /** Pure: the correlated wire payload for one submit. The id rides the
+   *  envelope — never inside the agent-visible form JSON, whose shape is
+   *  the stable `[smartui:form] {form, action, values}` contract. */
+  function formSubmitPayload(n, values, id) {
+    return {
+      id,
+      form: n.name ?? "form",
+      action: n.action ?? "submit",
+      values,
+    };
+  }
+
+  /** Pure: fold one formAck message into a submission's feedback state.
+   *  state is null while nothing is in flight, else
+   *  { id, phase: "pending"|"success"|"error", message, deadline }.
+   *  Latest ack for the id wins — the immediate "submitted" ack can still
+   *  be corrected by a later failure from the forward path — but the first
+   *  error sticks (no success resurrection), acks for other ids and junk
+   *  messages are ignored, and once past the deadline a pending state
+   *  fails as a timeout that nothing can clear. */
+  function formFeedbackNext(state, msg, now) {
+    if (!state) return state;
+    if (state.phase === "pending" && now >= state.deadline)
+      return {
+        id: state.id,
+        phase: "error",
+        message: "no confirmation received (timeout)",
+      };
+    if (!msg || typeof msg !== "object" || msg.id !== state.id) return state;
+    if (state.phase === "error") return state;
+    if (msg.ok === false)
+      return {
+        id: state.id,
+        phase: "error",
+        message: String(msg.message || "submission failed"),
+      };
+    return {
+      id: state.id,
+      phase: "success",
+      message: String(msg.message || "sent"),
+    };
+  }
+
   C.form = (n) => {
     const f = el("div", "sui-form");
     if (n.title) f.appendChild(el("div", "sui-card-title", n.title));
@@ -485,23 +539,76 @@
     });
     const btn = el("button", "sui-btn sui-form-submit", n.submit ?? "Submit");
     btn.type = "button";
+    const feedback = el("div", "sui-form-feedback");
+    let fbState = null; // formFeedbackNext state machine value
+    let fbTimer = 0;
+    const renderFeedback = () => {
+      feedback.innerHTML = "";
+      if (!fbState) return;
+      if (fbState.phase === "pending")
+        feedback.appendChild(el("span", "sui-badge sui-tone-info", "sending…"));
+      else if (fbState.phase === "success")
+        feedback.appendChild(
+          el("span", "sui-badge sui-tone-ok", "✓ " + fbState.message),
+        );
+      else
+        feedback.appendChild(
+          el("span", "sui-badge sui-tone-error", "✕ " + fbState.message),
+        );
+    };
+    const foldFeedback = (msg, now) => {
+      const next = formFeedbackNext(
+        fbState,
+        msg,
+        now == null ? Date.now() : now,
+      );
+      if (next === fbState) return;
+      fbState = next;
+      renderFeedback();
+    };
+    // Ack listener: self-releasing once the form leaves the DOM (live
+    // re-renders rebuild the component).
+    const onAck = (e) => {
+      if (!f.isConnected) {
+        window.removeEventListener("smartui:form-ack", onAck);
+        return;
+      }
+      foldFeedback(e && e.detail);
+    };
+    window.addEventListener("smartui:form-ack", onAck);
     btn.onclick = () => {
       const values = {};
       Object.keys(state).forEach((k) => {
         values[k] = state[k]();
       });
-      const payload = {
-        form: n.name ?? "form",
-        action: n.action ?? "submit",
-        values,
+      const id = "f" + ++formSeq;
+      fbState = {
+        id,
+        phase: "pending",
+        message: "",
+        deadline: Date.now() + FORM_ACK_TIMEOUT_MS,
       };
+      renderFeedback();
+      if (fbTimer) clearTimeout(fbTimer);
+      fbTimer = setTimeout(() => {
+        fbTimer = 0;
+        if (!f.isConnected) {
+          // The form left the DOM with no ack in sight — the ack listener
+          // would otherwise leak (it only self-removes when an ack fires
+          // while detached). Release it here too.
+          window.removeEventListener("smartui:form-ack", onAck);
+          return;
+        }
+        foldFeedback(null); // past the deadline the fold decides
+      }, FORM_ACK_TIMEOUT_MS);
       window.dispatchEvent(
-        new CustomEvent("smartui:send", {
-          detail: "[smartui:form] " + JSON.stringify(payload),
+        new CustomEvent("smartui:form", {
+          detail: formSubmitPayload(n, values, id),
         }),
       );
     };
     f.appendChild(btn);
+    f.appendChild(feedback);
     return f;
   };
 
@@ -570,6 +677,47 @@
       parts.push(k + "=" + v);
     }
     return parts.length ? parts.join(" ") : "—";
+  }
+
+  /** Pure: event identity for the rotation merge. The JSONL feed carries
+   *  no sequence numbers — ts (RFC 3339, emitted under the feed mutex, so
+   *  wall-order equals file-order) + kind + correlation_id together are
+   *  unique per emitted record, and the same record read from two file
+   *  generations carries identical fields. The join renders absent fields
+   *  as the literal "undefined" sentinel — safe because the emitter stamps
+   *  ns-precision RFC 3339 ts under the feed mutex, so two distinct
+   *  records never collapse onto one key — and framing-less rows
+   *  (unparseable lines arrive as { line }) never reach the join: they
+   *  fall back to full-content identity. */
+  function feedKey(ev) {
+    if (ev.ts == null && ev.kind == null) return JSON.stringify(ev);
+    return (
+      String(ev.ts) + "\n" + String(ev.kind) + "\n" + String(ev.correlation_id)
+    );
+  }
+
+  /** Pure: merge the previous view window with a freshly read body so the
+   *  feed survives rotation (#159). A rotation resets live.jsonl to a few
+   *  new rows and the gateway correctly serves the new generation — but
+   *  the operator's visible history would reset with it. Union prev +
+   *  next, dedupe by event identity (idempotent for the overlap a tail
+   *  window produces on normal appends), keep the newest `cap` rows: prior
+   *  entries persist until the new file alone covers the view window.
+   *  Rows arrive oldest-first and come back oldest-first; non-object rows
+   *  are dropped (the render filters them anyway). */
+  function mergeFeedRows(prev, next, cap) {
+    const merged = (Array.isArray(prev) ? prev : []).filter(
+      (ev) => ev && typeof ev === "object",
+    );
+    const seen = new Set(merged.map(feedKey));
+    for (const ev of Array.isArray(next) ? next : []) {
+      if (!ev || typeof ev !== "object") continue;
+      const key = feedKey(ev);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(ev);
+    }
+    return merged.slice(-Math.max(1, cap));
   }
 
   C["activity-feed"] = function (node) {
@@ -662,6 +810,7 @@
     }
 
     let iv = 0;
+    let rows = []; // rotation-merged view window (oldest first)
     function poll() {
       // Stop when detached (re-render replaces the node) — no leaked timers.
       if (!root.isConnected) {
@@ -670,7 +819,16 @@
         return;
       }
       dataRequest({ action: "data", path: FEED_PATH, tail: FEED_MAX_ROWS })
-        .then((res) => render(res && res.body !== undefined ? res.body : res))
+        .then((res) => {
+          // Rotation merge (#159): union the fresh body with the previous
+          // window so visible history survives the log rolling over.
+          rows = mergeFeedRows(
+            rows,
+            res && res.body !== undefined ? res.body : res,
+            FEED_MAX_ROWS,
+          );
+          render(rows);
+        })
         .catch(() => {
           lastSig = null; // force a rebuild once the feed answers again
           while (list.firstChild) list.removeChild(list.firstChild);
@@ -699,6 +857,9 @@
   //     duration_ms, plus burn extras (tokens_in / tokens_out /
   //     tool_calls) once the mesh emitter ships them — rendered only
   //     when present.
+  //   • fixture.run.end: scheduled fixture spend (tokens_used / cost_usd /
+  //     duration_ms / ok / summary) — a separate spend GROUP with its own
+  //     totals, never mixed into the agent task rollups (#162 item 7).
   // In feed order (newest first) a rollup is OLDER than its agents, so its
   // children are the standalone lines following it in the list; with
   // agents_detail those same-agent lines are duplicates and are skipped,
@@ -745,17 +906,50 @@
     return v.length > 24 ? v.slice(0, 23) + "…" : v;
   }
 
-  /** Normalize a task.completed or dispatch.remote event into a display
-   *  row (or null). dispatch.remote rows carry the executing node identity
-   *  as an 8-char badge (same slice as the activity feed) and render burn
-   *  extras — tokens_in / tokens_out / tool_calls — only when present. */
+  /** Normalize a task.completed, dispatch.remote, or fixture.run.end event
+   *  into a display row (or null). dispatch.remote rows carry the executing
+   *  node identity as an 8-char badge (same slice as the activity feed) and
+   *  render burn extras — tokens_in / tokens_out / tool_calls — only when
+   *  present. fixture.run.end rows are the fixture spend group (#162 item
+   *  7): isFixture set, isRollup never — the panel renders them separately
+   *  from the agent task rollups. */
   function teleRow(ev) {
     if (!ev || typeof ev !== "object") return null;
-    if (ev.kind !== "task.completed" && ev.kind !== "dispatch.remote")
+    const kind = ev.kind;
+    if (
+      kind !== "task.completed" &&
+      kind !== "dispatch.remote" &&
+      kind !== "fixture.run.end"
+    )
       return null;
     // extras may arrive as a nested object (24C backend) or merged flat
     // into the record (the JSONL feed emitter's shape).
     const ex = ev.extras && typeof ev.extras === "object" ? ev.extras : ev;
+    if (kind === "fixture.run.end") {
+      // The emitter folds the fixture id into the reason text:
+      // "fixture '<id>' run <run_id>" (engine/fixture/engine.rs).
+      const m = /fixture '([^']+)' run /.exec(
+        String(ex.reason ?? ev.reason ?? ""),
+      );
+      return {
+        ts: ev.ts,
+        agent: m ? m[1] : "fixture",
+        isRollup: false,
+        isFixture: true,
+        detail: null,
+        tokens: Number(ex.tokens_used) || 0,
+        failed: ex.ok === false,
+        node: ev.node ? nodeBadge(ev.node) : "",
+        toolCalls: null,
+        model: "",
+        cost: Number(ex.cost_usd),
+        ms: Number(ex.duration_ms),
+        turns: 0,
+        success: undefined,
+        agents: 0,
+        summary: String(ex.summary ?? ""),
+      };
+    }
     const agent = String(ev.agent ?? ex.agent ?? ex.alias ?? "?");
     const detail = Array.isArray(ex.agents_detail) ? ex.agents_detail : null;
     const isRollup = agent === "team-rollup" || !!ex.rollup || !!detail;
@@ -771,6 +965,7 @@
       ts: ev.ts,
       agent,
       isRollup,
+      isFixture: false,
       detail,
       tokens,
       failed,
@@ -782,6 +977,7 @@
       turns: Number(ex.turns),
       success: ex.success,
       agents: Number(ex.agents) || (detail ? detail.length : 0),
+      summary: "",
     };
   }
 
@@ -791,12 +987,19 @@
    *  and the next (older) rollup are duplicates and get skipped, while
    *  unknown-agent lines render bare. Without agents_detail the fallback
    *  children are exactly those following standalone lines. Lines newer
-   *  than every rollup are in-flight runs and render bare. */
+   *  than every rollup are in-flight runs and render bare. Fixture rows
+   *  (isFixture) are a separate spend group — the renderer draws them
+   *  outside this grouping, so they are skipped here and must never be
+   *  claimed as rollup children (#162 item 7). */
   function teleGroup(evs) {
     const out = [];
     let i = 0;
     while (i < evs.length) {
       const r = evs[i];
+      if (r.isFixture) {
+        i++;
+        continue;
+      }
       if (!r.isRollup) {
         out.push({ kind: "agent", row: r });
         i++;
@@ -814,14 +1017,14 @@
         });
         const childIds = new Set(r.detail.map((d) => String(d.agent ?? d.id)));
         i++;
-        while (i < evs.length && !evs[i].isRollup) {
+        while (i < evs.length && !evs[i].isRollup && !evs[i].isFixture) {
           if (!childIds.has(String(evs[i].agent)))
             out.push({ kind: "agent", row: evs[i] });
           i++;
         }
       } else {
         i++;
-        while (i < evs.length && !evs[i].isRollup) {
+        while (i < evs.length && !evs[i].isRollup && !evs[i].isFixture) {
           out.push({ kind: "agent", row: evs[i] });
           i++;
         }
@@ -899,6 +1102,64 @@
     return row;
   }
 
+  /** Pure: fixture spend group totals over the fixture rows in view —
+   *  the group's own numbers, kept apart from the agent task rollups. */
+  function teleFixtureTotals(rows) {
+    let tokens = 0;
+    let cost = 0;
+    (Array.isArray(rows) ? rows : []).forEach((r) => {
+      tokens += Number(r && r.tokens) || 0;
+      cost += Number(r && r.cost) || 0;
+    });
+    const runs = Array.isArray(rows) ? rows.length : 0;
+    return { runs, tokens, cost };
+  }
+
+  /** Fixture run line: fixture id, verdict, when, cost, duration, summary
+   *  + token bar. Visually a sibling of the agent lines, but only ever
+   *  rendered inside the fixture group. */
+  function teleFixtureRow(r, max) {
+    const row = el("div", "sui-tl-row");
+    row.appendChild(
+      el("span", "sui-tl-dot " + (r.failed ? "sui-tone-error" : "sui-tone-ok")),
+    );
+    const body = el("div", "sui-tl-body");
+    const head = el("div", "sui-tl-head");
+    head.appendChild(el("span", "sui-tl-title", teleTrunc(r.agent)));
+    head.appendChild(el("span", "sui-badge sui-tone-info", "fixture"));
+    if (r.failed)
+      head.appendChild(el("span", "sui-badge sui-tone-error", "failed"));
+    head.appendChild(el("span", "sui-tl-when", teleTime(r.ts)));
+    head.appendChild(el("span", "sui-tl-when", teleCost(r.cost)));
+    head.appendChild(el("span", "sui-tl-when", teleDuration(r.ms)));
+    body.appendChild(head);
+    if (r.summary) body.appendChild(el("div", "sui-tl-detail", r.summary));
+    body.appendChild(teleBarRow(r.tokens, max));
+    row.appendChild(body);
+    return row;
+  }
+
+  /** Fixture group header: its own totals (runs / cost / tokens). */
+  function teleFixtureHeader(totals) {
+    const row = el("div", "sui-tl-row");
+    row.appendChild(el("span", "sui-tl-dot sui-tone-info"));
+    const body = el("div", "sui-tl-body");
+    const head = el("div", "sui-tl-head");
+    head.appendChild(el("span", "sui-badge sui-tone-info", "fixture runs"));
+    head.appendChild(
+      el(
+        "span",
+        "sui-tl-when",
+        totals.runs + (totals.runs === 1 ? " run" : " runs"),
+      ),
+    );
+    head.appendChild(el("span", "sui-tl-when", teleCost(totals.cost)));
+    head.appendChild(el("span", "sui-tl-when", totals.tokens + " tok"));
+    body.appendChild(head);
+    row.appendChild(body);
+    return row;
+  }
+
   C["telemetry"] = function (node) {
     const root = el("div", "sui-card sui-tone-default sui-feed");
     const chip = el("span", "sui-badge sui-tone-info", "— runs");
@@ -914,7 +1175,8 @@
 
     function render(rows) {
       while (list.firstChild) list.removeChild(list.firstChild);
-      // newest first; task.completed + dispatch.remote rows only.
+      // newest first; task.completed + dispatch.remote + fixture.run.end
+      // rows only.
       const evs = (Array.isArray(rows) ? rows : [])
         .slice(-TELEMETRY_MAX_ROWS)
         .reverse()
@@ -932,17 +1194,35 @@
       evs.forEach((r) => {
         if (r.tokens > max) max = r.tokens;
       });
-      // Group: rollup headers with their agent children; in-flight runs bare.
+      // Group: rollup headers with their agent children; in-flight runs
+      // bare. Fixture runs draw as their own spend group below the task
+      // groups, with their own totals — never inside the task rollups.
       const groups = teleGroup(evs);
       const dom = groups.map((g) =>
         g.kind === "rollup"
           ? teleRollupRow(g.row, max)
           : teleAgentRow(g.row, max),
       );
-      // DOM cap: events are sliced to TELEMETRY_MAX_ROWS already; cap
-      // again in case agents_detail inflates the child count.
+      const fixtures = evs.filter((r) => r.isFixture);
+      const fixtureDom = [];
+      if (fixtures.length) {
+        // Cap the run rows FIRST, then prepend the header — slicing after
+        // the push would cost one run its slot exactly at the cap.
+        fixtureDom.push(
+          ...fixtures
+            .slice(0, TELEMETRY_MAX_ROWS)
+            .map((r) => teleFixtureRow(r, max)),
+        );
+        fixtureDom.unshift(teleFixtureHeader(teleFixtureTotals(fixtures)));
+      }
+      // DOM caps per group: events are sliced to TELEMETRY_MAX_ROWS
+      // already; cap again in case agents_detail inflates the child count
+      // — and cap the fixture group independently, so a task-heavy window
+      // cannot push fixture spend out of view (the #162 bug in reverse).
       dom.slice(0, TELEMETRY_MAX_ROWS).forEach((n) => list.appendChild(n));
+      fixtureDom.forEach((n) => list.appendChild(n));
       // Completed runs = rollups; per-agent lines are their children.
+      // Fixture runs are counted in the fixture group's own header.
       const runs = evs.filter((r) => r.isRollup).length;
       chip.textContent = runs + (runs === 1 ? " run" : " runs");
     }
@@ -1065,12 +1345,16 @@
     // (see src/smartuiTelemetry.test.ts, src/smartuiFeed.test.ts).
     feedTone,
     nodeBadge,
+    mergeFeedRows,
     telemetryBar,
     teleRow,
     teleGroup,
+    teleFixtureTotals,
     teleTime,
     teleCost,
     teleDuration,
     teleTrunc,
+    formSubmitPayload,
+    formFeedbackNext,
   };
 })();
