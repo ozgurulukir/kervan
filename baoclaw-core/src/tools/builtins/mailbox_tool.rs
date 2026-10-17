@@ -429,14 +429,14 @@ fn envelope_to_json(
         "from_alias": (if is_self {
             json!("self")
         } else {
-            peer.map(|p| p.alias.clone())
+            json!(peer.map(|p| p.alias.clone()))
         }),
         "sender_tier": sender_tier,
         "attested": envelope.attestation.is_some(),
         "attestation_verified": (if is_self {
             json!(envelope.attestation.is_some())
         } else {
-            peer.map(|p| envelope.verify_attestation(&p.public_key_base64))
+            json!(peer.map(|p| envelope.verify_attestation(&p.public_key_base64)))
         }),
         "correlation_id": envelope.correlation_id,
         "reply_to": envelope.reply_to,

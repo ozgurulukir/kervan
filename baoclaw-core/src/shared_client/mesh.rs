@@ -696,23 +696,23 @@ fn scm_mailbox_message_json(
         "ref_artifact_hash": envelope.ref_artifact_hash,
         "sender_tier": envelope.sender_tier,
         "provenance": {
-            "peer": (if is_self {
-                json!("self")
+            "peer": if is_self {
+                "self".to_string()
             } else {
                 matched
                     .map(|peer| peer.node_id.clone())
                     .unwrap_or_else(|| "unknown_peer".to_string())
-            }),
-            "alias": (if is_self {
-                json!("self")
+            },
+            "alias": if is_self {
+                Some("self".to_string())
             } else {
                 matched.map(|peer| peer.alias.clone())
-            }),
-            "tier": (if is_self {
-                json!(envelope.sender_tier)
+            },
+            "tier": if is_self {
+                Some(envelope.sender_tier)
             } else {
                 matched.map(|peer| peer.trust_tier)
-            }),
+            },
             "attestation": attestation_status,
         },
     })
@@ -732,11 +732,14 @@ pub(super) async fn scm_mailbox_list(shared: &SharedState, writer: WriterRef<'_>
             std::collections::HashMap::new();
         for envelope in mb.inbox_snapshot().await {
             seen.insert(envelope.message_id.clone());
-            inbox.push(scm_mailbox_message_json(&envelope, &peers, Some(own_urn.as_str())));
+            inbox.push(scm_mailbox_message_json(
+                &envelope,
+                &peers,
+                Some(own_urn.as_str()),
+            ));
         }
         for entry in mb.journal().await {
-            let message =
-                scm_mailbox_message_json(&entry.envelope, &peers, Some(own_urn.as_str()));
+            let message = scm_mailbox_message_json(&entry.envelope, &peers, Some(own_urn.as_str()));
             match entry.event {
                 baoclaw_core::mesh::mailbox::MailboxJournalEvent::Delivered => {
                     if seen.insert(entry.envelope.message_id.clone()) {
@@ -852,9 +855,7 @@ pub(super) async fn scm_mailbox_thread(
     let thread = baoclaw_core::mesh::mailbox::mailbox_thread(envelopes, &correlation_id);
     let messages: Vec<serde_json::Value> = thread
         .iter()
-        .map(|envelope| {
-            scm_mailbox_message_json(envelope, &peers, own_urn.as_deref())
-        })
+        .map(|envelope| scm_mailbox_message_json(envelope, &peers, own_urn.as_deref()))
         .collect();
 
     let mut guard = writer.lock().await;
