@@ -17,6 +17,9 @@
 //!   and the [`render::FixtureDispatcher`] seam
 //! - [`engine`]: tick loop, persisted run state, governance gates
 //! - [`globals`]: process-global engine handle + trigger queue producers
+//! - [`context`]: turn-boundary render context (24D deliverable 4) — the
+//!   live mailbox inbox digest behind `{{mailbox.inbox_summary}}`
+//! - [`digest`]: the pure folder-union + clamp machinery that digest feeds
 //! - [`router`]: output router table (24D deliverable 5) — maps the spec's
 //!   free-form `message_type` onto the closed tier-gated mailbox kinds and
 //!   delivers best-effort at the post-dispatch slot
@@ -34,6 +37,8 @@
 //! when enabled, daemon startup installs the engine and drives it from a
 //! 60s tick loop.
 
+mod context;
+mod digest;
 mod engine;
 mod globals;
 mod registry;
@@ -41,11 +46,12 @@ mod render;
 mod router;
 mod spec;
 
+pub use context::turn_boundary_context;
 pub use engine::{FixtureEngine, HopTracker, TickReport};
 pub use globals::{install_engine, notify_mailbox_delivered};
 pub use registry::{default_fixture_dir, FixtureRegistry, LoadReport};
 pub use render::{FixtureContext, FixtureDispatcher, FixtureRunOutcome, NoopDispatcher};
-pub(crate) use router::route_after_execute;
+pub(crate) use router::{fixture_chain_from_delivered, route_after_execute};
 pub use spec::{
     is_due, next_due, validate_fixture, BudgetCap, FixtureSpec, OutputContract, ScheduleSpec,
     TriggerSpec,

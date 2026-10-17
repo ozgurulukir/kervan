@@ -39,7 +39,12 @@ import {
   parsePermissionReply,
   type PermissionDecision,
 } from "./permission.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, baoclawHome } from "./config.js";
+import {
+  resolveEscalationChat,
+  startEscalationPush,
+  type EscalationPushHandle,
+} from "./escalations.js";
 import { createProxiedFetch, describeProxy } from "./proxyFetch.js";
 import { connectToDaemon } from "./daemon.js";
 import { ChatQueue } from "./chatQueue.js";
@@ -315,6 +320,27 @@ async function main() {
       `Telegram update error: ${err instanceof Error ? err.message : String(err)}`,
     );
   });
+
+  // ── Mailbox escalation push (issue #159) ──
+  // The daemon records envelope-loss escalations on the fleet event feed
+  // (<home>/events/live.jsonl), never on the IPC socket — tail the feed and
+  // push each one to the operator chat so envelope loss is noticed without
+  // watching the web feed.
+  let escalationPush: EscalationPushHandle | null = null;
+  const escalationChatId = resolveEscalationChat(config);
+  if (escalationChatId === null) {
+    logger.warn(
+      "No escalation chat resolved; mailbox escalations stay feed-only.",
+    );
+  } else {
+    escalationPush = startEscalationPush({
+      baoclawHome: baoclawHome(),
+      chatId: escalationChatId,
+      sendMessage,
+      log: (line) => logger.warn(line),
+    });
+    logger.info(`Mailbox escalation push armed (chat ${escalationChatId}).`);
+  }
 
   // ── Write PID file ──
   const pidData = {
@@ -1111,6 +1137,7 @@ async function main() {
   const shutdown = (signal: string) => {
     logger.info(`Shutdown (${signal})`);
     permissionManager.cleanup();
+    escalationPush?.stop();
     bot.stop();
     // Control first: the main client's onDisconnect handler exits the
     // process and would skip this cleanup.

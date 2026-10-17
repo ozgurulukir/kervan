@@ -33,8 +33,9 @@
 //!   throwaway multi-thread runtime blocks on the future. `block_in_place`
 //!   requires the multi-thread flavor the daemon already runs.
 //!
-//! v1: the startup `context_fn` supplies an empty inbox (mesh-lifetime decoupling);
-//! `TeamDispatcher` holds the daemon executor `Arc` for the process lifetime; no mesh dispatch in v1.
+//! The startup `context_fn` supplies the live mailbox inbox digest at each
+//! fire (turn-boundary injection, see `fixture::context`); `TeamDispatcher`
+//! holds the daemon executor `Arc` for the process lifetime.
 //!
 //! Router slot (24D deliverable 5, issue #162): right after `block_on_execute`
 //! returns the [`TeamResult`] — before the 200-char summary clamp — the
@@ -215,6 +216,7 @@ impl FixtureDispatcher for TeamDispatcher {
         spec: &FixtureSpec,
         rendered_prompt: String,
         run_id: &str,
+        chain: &str,
     ) -> FixtureRunOutcome {
         eprintln!("[fixture-dispatch] firing {} (run {})", spec.id, run_id);
         let team = build_team_spec(spec, &rendered_prompt, run_id);
@@ -223,8 +225,10 @@ impl FixtureDispatcher for TeamDispatcher {
                 // Router slot (issue #162): map the spec's free-form
                 // message_type onto the tier-gated mailbox kinds and deliver
                 // best-effort, BEFORE the summary clamp so the envelope
-                // carries the full agent output. Never fails the run.
-                route_after_execute(&self.mesh, spec, &result, run_id);
+                // carries the full agent output. The fire's governance chain
+                // rides along so the drain-site notify can re-enter it.
+                // Never fails the run.
+                route_after_execute(&self.mesh, spec, &result, run_id, chain);
                 let outcome = outcome_from_team_result(&result, spec.budget.max_cost_usd);
                 eprintln!(
                     "[fixture-dispatch] done {} (run {}): ok={} tokens={} cost=${:.4} dur={}ms summary={}",
