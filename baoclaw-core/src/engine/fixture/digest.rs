@@ -9,9 +9,9 @@
 //! after every delivery). The clamp keeps a huge inbox from blowing the
 //! prompt window: dedupe by message id, stable `created_at` order (the
 //! newest-wins window drops stale mail, never the latest, regardless of
-//! which source an envelope came from), a newest-lines cap, and per-subject
-//! pipe-sanitized char clamping (the renderer caps subjects again via its
-//! shared cap).
+//! which source an envelope came from), a newest-lines cap, and per-segment
+//! pipe-sanitized char clamping on the remote-influenced fields (the
+//! renderer caps subjects again via its shared cap).
 
 use super::render::SUBJECT_MAX_CHARS;
 use crate::mesh::mailbox::{node_id_from_urn, MailboxEnvelope};
@@ -45,34 +45,47 @@ pub(super) fn inbox_folder(
 /// Digest of one inbox folder: `from|subject|ts` pipe lines, the format the
 /// renderer's json-fenced data block consumes. Newest-wins clamp — the
 /// first lines of a deep queue are dropped, never the latest mail — and
-/// each subject is clamped to [`SUBJECT_MAX_CHARS`] chars without panicking
+/// each field clamped to [`SUBJECT_MAX_CHARS`] chars without panicking
 /// on multi-byte UTF-8 (the same truncation style as the run summary
-/// clamp). Pipes inside a subject are rewritten to `/` so a subject can
-/// never bleed into the renderer's `splitn(3, '|')` ts segment. The
-/// subject is the payload's `text` member when present (the mailbox send
-/// convention), else the compact payload serialization; both are DATA and
-/// stay inside the fenced block downstream.
+/// clamp). Pipes inside the from AND subject segments are rewritten to `/`
+/// so neither can bleed into the renderer's `splitn(3, '|')` ts segment:
+/// both are remote-influenced strings (the subject is payload data; the
+/// from falls back to the raw sender-chosen `from_node` when the URN does
+/// not parse — attestation only requires the signer match `from_node`, not
+/// any shape). The subject is the payload's `text` member when present
+/// (the mailbox send convention), else the compact payload serialization;
+/// both are DATA and stay inside the fenced block downstream.
 pub(super) fn inbox_digest_lines(folder: &[MailboxEnvelope]) -> Vec<String> {
     let start = folder.len().saturating_sub(DIGEST_MAX_LINES);
     folder[start..]
         .iter()
         .map(|envelope| {
-            let from = node_id_from_urn(&envelope.from_node)
+            let from_raw = node_id_from_urn(&envelope.from_node)
                 .unwrap_or(&envelope.from_node)
                 .to_string();
+            let from = sanitize_pipe_segment(&from_raw);
             let subject_raw = envelope
                 .payload
                 .get("text")
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| envelope.payload.to_string());
-            let subject: String = subject_raw
+            let subject: String = sanitize_pipe_segment(&subject_raw)
                 .chars()
-                .map(|c| if c == '|' { '/' } else { c })
                 .take(SUBJECT_MAX_CHARS)
                 .collect();
             format!("{from}|{subject}|{}", envelope.created_at)
         })
+        .collect()
+}
+
+/// The renderer consumes `from|subject|ts` lines via `splitn(3, '|')`, so
+/// `|` is the segment delimiter and must never appear inside a segment.
+/// Rewrite pipes to `/` in every remote-influenced segment value.
+fn sanitize_pipe_segment(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c == '|' { '/' } else { c })
         .collect()
 }
 
@@ -161,6 +174,41 @@ mod tests {
         assert_eq!(segments[0], peer.node_id);
         assert_eq!(segments[1], "hi/there");
         assert_eq!(segments[2], "1750000000");
+    }
+
+    // The from segment is sender-chosen too: `node_id_from_urn` only strips
+    // a well-formed URN prefix, and a from_node outside that shape (or a
+    // pipe smuggled past it) flows into the line verbatim. Sanitize it like
+    // the subject so the from/subject/ts splitn parse stays intact.
+    #[test]
+    fn pipe_in_from_never_pollutes_parse() {
+        let me = NodeIdentity::generate(Some("me".to_string()));
+        let mut hostile = MailboxEnvelope::new(
+            "evil|node-id".to_string(),
+            me.node_urn.clone(),
+            MailboxMessageType::StatusPing,
+            serde_json::json!({ "text": "hi" }),
+        );
+        hostile.created_at = 1_750_000_000;
+        let lines = inbox_digest_lines(&[hostile]);
+        let segments: Vec<&str> = lines[0].splitn(3, '|').collect();
+        assert_eq!(segments[0], "evil/node-id");
+        assert_eq!(segments[1], "hi");
+        assert_eq!(segments[2], "1750000000");
+
+        // A pipe behind a well-formed URN prefix survives the prefix strip —
+        // the sanitized value is what lands in the segment either way.
+        let mut smuggled = MailboxEnvelope::new(
+            "urn:baoclaw:node:a|b".to_string(),
+            me.node_urn.clone(),
+            MailboxMessageType::StatusPing,
+            serde_json::json!({ "text": "hi" }),
+        );
+        smuggled.created_at = 1_750_000_001;
+        let lines = inbox_digest_lines(&[smuggled]);
+        let segments: Vec<&str> = lines[0].splitn(3, '|').collect();
+        assert_eq!(segments[0], "a/b");
+        assert_eq!(segments[2], "1750000001");
     }
 
     // The union dedups by message id (an envelope present in BOTH the
