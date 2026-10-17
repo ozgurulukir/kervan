@@ -541,6 +541,12 @@ async fn test_feishu_gateway_fields_survive_config_rewrites() {
             "daemon-side saves must keep the camelCase key {key} the gateway reads"
         );
     }
+    for key in ["\"app_id\"", "\"app_secret\"", "\"allowed_chat_ids\""] {
+        assert!(
+            !saved_text.contains(key),
+            "snake_case spelling must not re-emerge in saves ({key})"
+        );
+    }
 }
 
 #[tokio::test]
@@ -607,6 +613,22 @@ async fn test_whatsapp_gateway_fields_survive_config_rewrites() {
         assert!(
             saved_text.contains(key),
             "daemon-side saves must keep the camelCase key {key} the gateway reads"
+        );
+    }
+    for key in [
+        "\"phone_number\"",
+        "\"allow_from\"",
+        "\"dm_policy\"",
+        "\"group_policy\"",
+        "\"max_queue_size\"",
+        "\"reconnect_max_ms\"",
+        "\"shared_session_id\"",
+        "\"media_enabled\"",
+        "\"media_max_size_mb\"",
+    ] {
+        assert!(
+            !saved_text.contains(key),
+            "snake_case spelling must not re-emerge in saves ({key})"
         );
     }
 }
