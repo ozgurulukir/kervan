@@ -46,15 +46,26 @@ impl Default for BudgetCap {
     }
 }
 
-/// Where a fixture's output goes and how it is classified (24D router input,
-/// model only in D1a).
+/// Where a fixture's output goes and how it is classified (24D router input).
+///
+/// Consumed by `fixture::router` at the post-dispatch delivery slot:
+/// `mailbox_to` resolves to this node (`self-operator`, or the `operator` /
+/// `self` spellings) or a pinned peer alias/URN; free-form `message_type`
+/// values map onto the closed, tier-gated `MailboxMessageType` enum with the
+/// raw value preserved as payload metadata.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct OutputContract {
     /// Mailbox destination: an alias, a peer URN, or `self-operator` for the
-    /// human operator's inbox.
+    /// human operator's inbox (`operator` / `self` are accepted spellings of
+    /// the same loopback). Unresolvable destinations fail closed — the
+    /// delivery is dropped (best-effort), the run keeps its outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mailbox_to: Option<String>,
-    /// Message type for the 24D router table (e.g. `brief`, `triage`).
+    /// Free-form message type for the router table (e.g. `brief`, `triage`,
+    /// `digest`). Not a mailbox enum member: the router maps it onto the
+    /// closed, tier-gated `MailboxMessageType` (artifact ref present →
+    /// `deliverable_ready`, else `context_handoff`) and preserves the raw
+    /// value as envelope metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_type: Option<String>,
     /// Quiet hours `(start_hour, end_hour)` in UTC — the window during which
