@@ -539,6 +539,17 @@
     return isNaN(d.getTime()) ? String(ts || "—") : d.toLocaleTimeString();
   }
 
+  /** Pure: 8-char node badge text. Feed `node` values arrive in two
+   *  shapes — the full URN (`dispatch.remote` emits the peer's node URN)
+   *  and the bare hex id (`mailbox.*` emitters strip the prefix) — so the
+   *  URN prefix is stripped before slicing, otherwise every badge would
+   *  show the constant "urn:baoc" instead of node identity. */
+  function nodeBadge(node) {
+    return String(node ?? "")
+      .replace(/^urn:baoclaw:node:/, "")
+      .slice(0, 8);
+  }
+
   function wakeAge(ts) {
     const d = new Date(ts);
     if (isNaN(d.getTime())) return null;
@@ -613,9 +624,7 @@
             ),
           );
           if (ev.node)
-            line.appendChild(
-              el("span", "sui-tl-node", String(ev.node).slice(0, 8)),
-            );
+            line.appendChild(el("span", "sui-tl-node", nodeBadge(ev.node)));
           body.appendChild(line);
           body.appendChild(
             el("div", "sui-tl-summary", substInline(feedSummary(ev), ev)),
@@ -765,7 +774,7 @@
       detail,
       tokens,
       failed,
-      node: ev.node ? String(ev.node).slice(0, 8) : "",
+      node: ev.node ? nodeBadge(ev.node) : "",
       toolCalls: ex.tool_calls == null ? null : Number(ex.tool_calls) || 0,
       model: String(ex.model ?? ""),
       cost: Number(ex.cost_usd),
@@ -1055,6 +1064,7 @@
     // Pure helpers: no DOM, node-testable via the stub-window harness
     // (see src/smartuiTelemetry.test.ts, src/smartuiFeed.test.ts).
     feedTone,
+    nodeBadge,
     telemetryBar,
     teleRow,
     teleGroup,
