@@ -67,11 +67,15 @@ pub(super) fn stamp_chain(envelope: &mut MailboxEnvelope, chain: &str) {
 }
 
 /// Whether `chain` matches a chain id this engine mints —
-/// `(sched|trig):<label>:<seq>` with label `[A-Za-z0-9._-]{1,64}`, seq
-/// `[0-9]{1,19}`, total length ≤ 128. Drain extraction is a remote-input
-/// boundary: the value becomes a [`crate::engine::fixture::HopTracker`] key,
-/// a feed correlation id, and skip-reason text, so anything outside the
-/// minted shapes is refused instead of entering governance state.
+/// `(sched|trig):<label>:<seq>` with label `[A-Za-z0-9._-]{1,` [`MAX_ID_LEN`]
+/// `}`, seq `[0-9]{1,19}`, total length ≤ 128. Drain extraction is a
+/// remote-input boundary: the value becomes a
+/// [`crate::engine::fixture::HopTracker`] key, a feed correlation id, and
+/// skip-reason text, so anything outside the minted shapes is refused
+/// instead of entering governance state. The label cap shares
+/// [`super::spec::MAX_ID_LEN`] with spec validation: minted labels are
+/// fixture ids (or trigger keys within the same width), so a chain this
+/// engine mints must always re-pass this gate.
 fn is_minted_chain(chain: &str) -> bool {
     if chain.len() > 128 {
         return false;
@@ -85,7 +89,7 @@ fn is_minted_chain(chain: &str) -> bool {
     let Some((label, seq)) = rest.split_once(':') else {
         return false;
     };
-    let label_ok = (1..=64).contains(&label.len())
+    let label_ok = (1..=super::spec::MAX_ID_LEN).contains(&label.len())
         && label
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
@@ -705,6 +709,36 @@ mod tests {
                 "minted chain {good:?} must pass"
             );
         }
+    }
+
+    #[test]
+    fn chain_round_trip_survives_max_length_fixture_id() {
+        // The scheduler mints `sched:<id>:<millis>`; the drain-site gate
+        // caps the label at spec::MAX_ID_LEN — the same constant spec
+        // validation uses to refuse longer ids. A max-length fixture id
+        // must therefore mint a chain that re-passes the gate intact:
+        // otherwise every re-entry would extract as None (fresh chain) and
+        // silently disable the hop breaker for that fixture.
+        let id = format!("{}a", "aa-".repeat(21)); // exactly MAX_ID_LEN, kebab
+        assert_eq!(id.len(), crate::engine::fixture::spec::MAX_ID_LEN);
+        let chain = format!("sched:{}:{}", id, 1_700_000_000_123_i64);
+        assert!(
+            is_minted_chain(&chain),
+            "minted chain must pass its own gate"
+        );
+
+        let mut envelope = MailboxEnvelope::new(
+            "urn:baoclaw:node:a",
+            "urn:baoclaw:node:b",
+            MailboxMessageType::ContextHandoff,
+            serde_json::json!({ "text": "fixture output" }),
+        );
+        stamp_chain(&mut envelope, &chain);
+        assert_eq!(
+            fixture_chain_from_delivered(&[envelope]),
+            Some(chain.clone()),
+            "drain extraction must recover the minted chain verbatim"
+        );
     }
 
     // ---------- slot integration (local loopback: no network) ----------
