@@ -1643,8 +1643,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // CAS deliverable-transfer leg (Stream 0x06): serves locally
                 // cached artifacts to authorized peers over the existing session
-                // multiplex. Authorization rides the pin registry's tenant
-                // boundary; integrity rides the receiver's SHA-256 verification.
+                // multiplex, and receives the worker-side publication of
+                // caller-requested deliverables (issue #160 item 5).
+                // Authorization rides the pin registry's tenant boundary;
+                // integrity rides the receiver's SHA-256 verification.
                 {
                     let cas_cache_dir = baoclaw_core::mesh::state::resolve_mesh_state_dir(Some(
                         &baoclaw_config.mesh,
@@ -1653,6 +1655,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .join("cas");
                     if let Ok(cas_store) = baoclaw_core::mesh::cas::CasStore::new(cas_cache_dir) {
                         let cas_store = Arc::new(cas_store);
+                        mesh_worker.set_cas_store(cas_store.clone());
                         let cas_serve =
                             baoclaw_core::mesh::cas::CasServeHandler::from_store(cas_store.clone());
                         router
