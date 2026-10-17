@@ -18,6 +18,11 @@ export interface TelegramConfig {
   allowedChatIds: number[];
   /** Explicit egress proxy URL; null = fall back to standard proxy env vars. */
   proxy: string | null;
+  /**
+   * Operator chat for mailbox-escalation pushes (fleet event feed tail);
+   * null = use the first allowedChatIds entry.
+   */
+  escalationChatId: number | null;
 }
 
 export interface FeishuConfig {
@@ -264,6 +269,7 @@ export function createDefaultConfig(): BaoClawConfig {
       token: "",
       allowedChatIds: [],
       proxy: null,
+      escalationChatId: null,
     },
     feishu: {
       allowedChatIds: [],
@@ -417,6 +423,11 @@ export function loadConfig(customPath?: string): BaoClawConfig {
       : [],
     proxy:
       typeof tg.proxy === "string" && tg.proxy.length > 0 ? tg.proxy : null,
+    escalationChatId:
+      typeof tg.escalationChatId === "number" &&
+      Number.isSafeInteger(tg.escalationChatId)
+        ? tg.escalationChatId
+        : null,
   };
 
   const feishu = raw.feishu ?? raw.gateways?.feishu ?? raw.extra?.feishu ?? {};

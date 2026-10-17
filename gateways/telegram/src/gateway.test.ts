@@ -171,3 +171,38 @@ describe("egress proxy wiring (static)", () => {
     );
   });
 });
+
+// Static escalation-push wiring guard (issue #159): main() cannot run under
+// unit tests, so assert its structure — the feed tailer must be armed with
+// the resolved operator chat and torn down on shutdown.
+describe("escalation push wiring (static)", () => {
+  const GATEWAY_SRC = readFileSync(
+    new URL("./gateway.ts", import.meta.url),
+    "utf-8",
+  );
+
+  test("main arms the escalation push from the shared module", () => {
+    assert.match(
+      GATEWAY_SRC,
+      /import \{\s*resolveEscalationChat,\s*startEscalationPush,\s*type EscalationPushHandle,\s*\} from "\.\/escalations\.js"/,
+    );
+    assert.match(
+      GATEWAY_SRC,
+      /startEscalationPush\(\{\s*baoclawHome:/,
+      "the push must be armed with an explicit BAOCLAW_HOME",
+    );
+    assert.match(GATEWAY_SRC, /resolveEscalationChat\(config\)/);
+  });
+
+  test("shutdown stops the escalation watcher", () => {
+    const shutdownIdx = GATEWAY_SRC.indexOf(
+      "const shutdown = (signal: string)",
+    );
+    const stopIdx = GATEWAY_SRC.indexOf("escalationPush?.stop();");
+    assert.ok(shutdownIdx > -1 && stopIdx > -1);
+    assert.ok(
+      stopIdx > shutdownIdx,
+      "escalationPush?.stop() must live inside the shutdown handler",
+    );
+  });
+});
