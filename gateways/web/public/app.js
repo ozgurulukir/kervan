@@ -1438,8 +1438,12 @@ window.addEventListener("smartui:rpc", (e) => {
 
 // SmartUI form round-trip köprüsü: correlated submit — the renderer stamps
 // an id and folds the gateway's formAck replies into inline feedback.
-// Without a live transport, fail the submission immediately so the form
-// shows the error state instead of waiting out its ack timeout.
+// The renderer's envelope is {id, form: <name>, action, values}; the wire
+// payload rebuilds the submission object in exactly {form, action, values}
+// key order so the gateway forwards a prompt byte-identical to the old
+// fire-and-forget `[smartui:form]` path. Without a live transport, fail
+// the submission immediately so the form shows the error state instead of
+// waiting out its ack timeout.
 window.addEventListener("smartui:form", (e) => {
   try {
     const m = e.detail || {};
@@ -1452,7 +1456,13 @@ window.addEventListener("smartui:form", (e) => {
       );
       return;
     }
-    w.send(JSON.stringify({ action: "form", id: m.id, form: m.form }));
+    w.send(
+      JSON.stringify({
+        action: "form",
+        id: m.id,
+        form: { form: m.form, action: m.action, values: m.values },
+      }),
+    );
   } catch (err) {
     console.error("smartui:form", err);
   }

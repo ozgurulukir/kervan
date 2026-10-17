@@ -7,8 +7,17 @@
 // reply with a failure ack, valid payloads forward byte-compatible prompts,
 // and every forward path (resolve / reject) settles into exactly one
 // terminal ack and releases the pending-turn guard.
+//
+// The last test is bridge-shaped: the app.js smartui:form listener rewaps
+// the renderer's envelope into the wire payload, and the unit tests on
+// either side of that bridge cannot see each other — so it rebuilds the
+// wire payload from formSubmitPayload's output (the renderer's public
+// shape) and pins the forwarded prompt. smartuiTestSetup is imported
+// BEFORE public/smartui.js so the stub window exists when the IIFE loads.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { stubWindow } from "./smartuiTestSetup.js";
+import "../public/smartui.js";
 import {
   FORM_PROMPT_PREFIX,
   handleFormAction,
@@ -182,5 +191,54 @@ describe("handleFormAction", () => {
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(ws.replies()[1].message, "boom");
     assert.equal(turns.ended, 1);
+  });
+
+  test("a bridge-rebuilt renderer payload forwards the legacy prompt", async () => {
+    // Integration pin: the renderer's envelope carries `form` as the NAME
+    // string; the app.js bridge must rebuild the submission object before
+    // it hits the wire. Feeding the handler the raw envelope (form: "x")
+    // must fail closed — and feeding it the bridge's rebuild must forward
+    // a prompt byte-identical to the old fire-and-forget path.
+    const ui = stubWindow.SmartUI as
+      | {
+          formSubmitPayload: (
+            node: unknown,
+            values: Record<string, unknown>,
+            id: string,
+          ) => Record<string, unknown>;
+        }
+      | undefined;
+    assert.ok(ui, "smartui.js must publish window.SmartUI on import");
+    const m = ui.formSubmitPayload(
+      { name: "deploy", action: "apply" },
+      { target: "staging" },
+      "f9",
+    );
+    // The raw envelope is NOT a valid wire payload — the bridge rewraps it.
+    const raw = new FakeSocket();
+    const rawIpc = new FakeIpc();
+    handleFormAction(makeDeps(rawIpc, new RecordingTurns()), raw, {
+      id: m.id,
+      form: m.form,
+    });
+    assert.equal(raw.replies()[0].ok, false);
+    assert.equal(rawIpc.calls.length, 0);
+    // The bridge's rebuild — exact app.js shape and key order.
+    const ws = new FakeSocket();
+    const ipc = new FakeIpc();
+    handleFormAction(makeDeps(ipc, new RecordingTurns()), ws, {
+      id: m.id,
+      form: { form: m.form, action: m.action, values: m.values },
+    });
+    assert.equal(ipc.calls.length, 1);
+    assert.deepEqual(ipc.calls[0].params, {
+      prompt:
+        FORM_PROMPT_PREFIX +
+        JSON.stringify({
+          form: "deploy",
+          action: "apply",
+          values: { target: "staging" },
+        }),
+    });
   });
 });
