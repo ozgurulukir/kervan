@@ -331,4 +331,37 @@ mod tests {
         std::fs::write(dir.path().join("broken.json"), "{not json").unwrap();
         assert!(FixtureRegistry::declared_toolbelt_union(dir.path()).is_empty());
     }
+
+    #[test]
+    fn load_caps_fixture_id_at_the_minted_chain_label_width() {
+        // The scheduler mints `sched:<id>:<millis>`; the drain-site
+        // extraction gate only recognizes labels up to spec::MAX_ID_LEN. A
+        // kebab-valid id over the cap must be rejected at load (tolerant
+        // skip, not a hard failure) or its chains would silently never
+        // re-enter the hop breaker.
+        let dir = tempfile::tempdir().unwrap();
+        let id_64 = format!("{}a", "aa-".repeat(21)); // 64 chars, kebab
+        let id_65 = format!("{}aa", "aa-".repeat(21)); // 65 chars, kebab
+        assert_eq!(id_64.len(), 64);
+        assert_eq!(id_65.len(), 65);
+        std::fs::write(
+            dir.path().join("ok-max-id.json"),
+            format!(r#"{{"id":"{id_64}","schedule":{{"every_hours":6}},"template":"A"}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("too-long-id.json"),
+            format!(r#"{{"id":"{id_65}","schedule":{{"every_hours":6}},"template":"B"}}"#),
+        )
+        .unwrap();
+
+        let registry = FixtureRegistry::load(dir.path()).unwrap();
+        let report = registry.load_report();
+        assert_eq!(report.loaded, 1);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].0, "too-long-id.json");
+        assert!(report.skipped[0].1.contains("at most 64 chars"));
+        assert!(registry.get(&id_64).is_some());
+        assert!(registry.get(&id_65).is_none());
+    }
 }

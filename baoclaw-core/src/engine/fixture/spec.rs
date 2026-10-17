@@ -7,6 +7,15 @@
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Maximum fixture `id` length. The minted governance chain id is
+/// `sched:<id>:<millis>`, and the drain-site extraction gate
+/// (`fixture::router::is_minted_chain`) only accepts labels up to this
+/// width — a longer id would mint a chain the drain site refuses to
+/// recognize, silently disabling the hop breaker for that fixture (every
+/// re-entry extracts as `None` and starts a fresh chain). Validation and
+/// extraction therefore share one constant.
+pub const MAX_ID_LEN: usize = 64;
+
 /// Per-fixture budget caps (24D governance, model only in D1a).
 ///
 /// The deterministic loop enforces these in code — the LLM can never spend
@@ -262,6 +271,15 @@ pub fn validate_fixture(spec: &FixtureSpec) -> Result<(), String> {
         return Err(format!(
             "id must be non-empty kebab-case, got '{}'",
             spec.id
+        ));
+    }
+    if spec.id.len() > MAX_ID_LEN {
+        return Err(format!(
+            "id must be at most {MAX_ID_LEN} chars, got '{}' ({} chars): the minted chain \
+             id 'sched:<id>:<millis>' must stay inside the drain-site extraction shape or \
+             the hop breaker never recognizes re-entries",
+            spec.id,
+            spec.id.len()
         ));
     }
     if spec.template.trim().is_empty() {
@@ -588,5 +606,30 @@ mod tests {
             ..OutputContract::default()
         });
         assert!(validate_fixture(&spec).is_ok());
+    }
+
+    #[test]
+    fn validation_caps_id_at_the_minted_chain_label_width() {
+        // Minted chains are `sched:<id>:<millis>`; the drain-site extraction
+        // gate caps the label at MAX_ID_LEN. A longer id would mint a chain
+        // the drain site refuses to recognize, silently disabling the hop
+        // breaker for that fixture — so validation refuses it up front.
+        let base = || FixtureSpec {
+            id: "ok-fixture".to_string(),
+            schedule: Some(ScheduleSpec::DailyAt(9, 0)),
+            trigger: None,
+            toolbelt: vec![],
+            template: "hello".to_string(),
+            budget: BudgetCap::default(),
+            output_contract: None,
+        };
+        let mut spec = base();
+        spec.id = "aa-".repeat(21) + "a"; // exactly 64 chars, kebab-case
+        assert_eq!(spec.id.len(), MAX_ID_LEN);
+        assert!(validate_fixture(&spec).is_ok());
+
+        spec.id.push('a'); // 65 chars: still kebab, now over the cap
+        assert_eq!(spec.id.len(), MAX_ID_LEN + 1);
+        assert!(validate_fixture(&spec).is_err());
     }
 }
