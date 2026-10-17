@@ -847,6 +847,9 @@
   //     duration_ms, plus burn extras (tokens_in / tokens_out /
   //     tool_calls) once the mesh emitter ships them — rendered only
   //     when present.
+  //   • fixture.run.end: scheduled fixture spend (tokens_used / cost_usd /
+  //     duration_ms / ok / summary) — a separate spend GROUP with its own
+  //     totals, never mixed into the agent task rollups (#162 item 7).
   // In feed order (newest first) a rollup is OLDER than its agents, so its
   // children are the standalone lines following it in the list; with
   // agents_detail those same-agent lines are duplicates and are skipped,
@@ -893,17 +896,50 @@
     return v.length > 24 ? v.slice(0, 23) + "…" : v;
   }
 
-  /** Normalize a task.completed or dispatch.remote event into a display
-   *  row (or null). dispatch.remote rows carry the executing node identity
-   *  as an 8-char badge (same slice as the activity feed) and render burn
-   *  extras — tokens_in / tokens_out / tool_calls — only when present. */
+  /** Normalize a task.completed, dispatch.remote, or fixture.run.end event
+   *  into a display row (or null). dispatch.remote rows carry the executing
+   *  node identity as an 8-char badge (same slice as the activity feed) and
+   *  render burn extras — tokens_in / tokens_out / tool_calls — only when
+   *  present. fixture.run.end rows are the fixture spend group (#162 item
+   *  7): isFixture set, isRollup never — the panel renders them separately
+   *  from the agent task rollups. */
   function teleRow(ev) {
     if (!ev || typeof ev !== "object") return null;
-    if (ev.kind !== "task.completed" && ev.kind !== "dispatch.remote")
+    const kind = ev.kind;
+    if (
+      kind !== "task.completed" &&
+      kind !== "dispatch.remote" &&
+      kind !== "fixture.run.end"
+    )
       return null;
     // extras may arrive as a nested object (24C backend) or merged flat
     // into the record (the JSONL feed emitter's shape).
     const ex = ev.extras && typeof ev.extras === "object" ? ev.extras : ev;
+    if (kind === "fixture.run.end") {
+      // The emitter folds the fixture id into the reason text:
+      // "fixture '<id>' run <run_id>" (engine/fixture/engine.rs).
+      const m = /fixture '([^']+)' run /.exec(
+        String(ex.reason ?? ev.reason ?? ""),
+      );
+      return {
+        ts: ev.ts,
+        agent: m ? m[1] : "fixture",
+        isRollup: false,
+        isFixture: true,
+        detail: null,
+        tokens: Number(ex.tokens_used) || 0,
+        failed: ex.ok === false,
+        node: ev.node ? nodeBadge(ev.node) : "",
+        toolCalls: null,
+        model: "",
+        cost: Number(ex.cost_usd),
+        ms: Number(ex.duration_ms),
+        turns: 0,
+        success: undefined,
+        agents: 0,
+        summary: String(ex.summary ?? ""),
+      };
+    }
     const agent = String(ev.agent ?? ex.agent ?? ex.alias ?? "?");
     const detail = Array.isArray(ex.agents_detail) ? ex.agents_detail : null;
     const isRollup = agent === "team-rollup" || !!ex.rollup || !!detail;
@@ -919,6 +955,7 @@
       ts: ev.ts,
       agent,
       isRollup,
+      isFixture: false,
       detail,
       tokens,
       failed,
@@ -930,6 +967,7 @@
       turns: Number(ex.turns),
       success: ex.success,
       agents: Number(ex.agents) || (detail ? detail.length : 0),
+      summary: "",
     };
   }
 
@@ -939,12 +977,19 @@
    *  and the next (older) rollup are duplicates and get skipped, while
    *  unknown-agent lines render bare. Without agents_detail the fallback
    *  children are exactly those following standalone lines. Lines newer
-   *  than every rollup are in-flight runs and render bare. */
+   *  than every rollup are in-flight runs and render bare. Fixture rows
+   *  (isFixture) are a separate spend group — the renderer draws them
+   *  outside this grouping, so they are skipped here and must never be
+   *  claimed as rollup children (#162 item 7). */
   function teleGroup(evs) {
     const out = [];
     let i = 0;
     while (i < evs.length) {
       const r = evs[i];
+      if (r.isFixture) {
+        i++;
+        continue;
+      }
       if (!r.isRollup) {
         out.push({ kind: "agent", row: r });
         i++;
@@ -962,14 +1007,14 @@
         });
         const childIds = new Set(r.detail.map((d) => String(d.agent ?? d.id)));
         i++;
-        while (i < evs.length && !evs[i].isRollup) {
+        while (i < evs.length && !evs[i].isRollup && !evs[i].isFixture) {
           if (!childIds.has(String(evs[i].agent)))
             out.push({ kind: "agent", row: evs[i] });
           i++;
         }
       } else {
         i++;
-        while (i < evs.length && !evs[i].isRollup) {
+        while (i < evs.length && !evs[i].isRollup && !evs[i].isFixture) {
           out.push({ kind: "agent", row: evs[i] });
           i++;
         }
@@ -1047,6 +1092,64 @@
     return row;
   }
 
+  /** Pure: fixture spend group totals over the fixture rows in view —
+   *  the group's own numbers, kept apart from the agent task rollups. */
+  function teleFixtureTotals(rows) {
+    let tokens = 0;
+    let cost = 0;
+    (Array.isArray(rows) ? rows : []).forEach((r) => {
+      tokens += Number(r && r.tokens) || 0;
+      cost += Number(r && r.cost) || 0;
+    });
+    const runs = Array.isArray(rows) ? rows.length : 0;
+    return { runs, tokens, cost };
+  }
+
+  /** Fixture run line: fixture id, verdict, when, cost, duration, summary
+   *  + token bar. Visually a sibling of the agent lines, but only ever
+   *  rendered inside the fixture group. */
+  function teleFixtureRow(r, max) {
+    const row = el("div", "sui-tl-row");
+    row.appendChild(
+      el("span", "sui-tl-dot " + (r.failed ? "sui-tone-error" : "sui-tone-ok")),
+    );
+    const body = el("div", "sui-tl-body");
+    const head = el("div", "sui-tl-head");
+    head.appendChild(el("span", "sui-tl-title", teleTrunc(r.agent)));
+    head.appendChild(el("span", "sui-badge sui-tone-info", "fixture"));
+    if (r.failed)
+      head.appendChild(el("span", "sui-badge sui-tone-error", "failed"));
+    head.appendChild(el("span", "sui-tl-when", teleTime(r.ts)));
+    head.appendChild(el("span", "sui-tl-when", teleCost(r.cost)));
+    head.appendChild(el("span", "sui-tl-when", teleDuration(r.ms)));
+    body.appendChild(head);
+    if (r.summary) body.appendChild(el("div", "sui-tl-detail", r.summary));
+    body.appendChild(teleBarRow(r.tokens, max));
+    row.appendChild(body);
+    return row;
+  }
+
+  /** Fixture group header: its own totals (runs / cost / tokens). */
+  function teleFixtureHeader(totals) {
+    const row = el("div", "sui-tl-row");
+    row.appendChild(el("span", "sui-tl-dot sui-tone-info"));
+    const body = el("div", "sui-tl-body");
+    const head = el("div", "sui-tl-head");
+    head.appendChild(el("span", "sui-badge sui-tone-info", "fixture runs"));
+    head.appendChild(
+      el(
+        "span",
+        "sui-tl-when",
+        totals.runs + (totals.runs === 1 ? " run" : " runs"),
+      ),
+    );
+    head.appendChild(el("span", "sui-tl-when", teleCost(totals.cost)));
+    head.appendChild(el("span", "sui-tl-when", totals.tokens + " tok"));
+    body.appendChild(head);
+    row.appendChild(body);
+    return row;
+  }
+
   C["telemetry"] = function (node) {
     const root = el("div", "sui-card sui-tone-default sui-feed");
     const chip = el("span", "sui-badge sui-tone-info", "— runs");
@@ -1062,7 +1165,8 @@
 
     function render(rows) {
       while (list.firstChild) list.removeChild(list.firstChild);
-      // newest first; task.completed + dispatch.remote rows only.
+      // newest first; task.completed + dispatch.remote + fixture.run.end
+      // rows only.
       const evs = (Array.isArray(rows) ? rows : [])
         .slice(-TELEMETRY_MAX_ROWS)
         .reverse()
@@ -1080,17 +1184,31 @@
       evs.forEach((r) => {
         if (r.tokens > max) max = r.tokens;
       });
-      // Group: rollup headers with their agent children; in-flight runs bare.
+      // Group: rollup headers with their agent children; in-flight runs
+      // bare. Fixture runs draw as their own spend group below the task
+      // groups, with their own totals — never inside the task rollups.
       const groups = teleGroup(evs);
       const dom = groups.map((g) =>
         g.kind === "rollup"
           ? teleRollupRow(g.row, max)
           : teleAgentRow(g.row, max),
       );
-      // DOM cap: events are sliced to TELEMETRY_MAX_ROWS already; cap
-      // again in case agents_detail inflates the child count.
+      const fixtures = evs.filter((r) => r.isFixture);
+      const fixtureDom = [];
+      if (fixtures.length) {
+        fixtureDom.push(teleFixtureHeader(teleFixtureTotals(fixtures)));
+        fixtures.forEach((r) => fixtureDom.push(teleFixtureRow(r, max)));
+      }
+      // DOM caps per group: events are sliced to TELEMETRY_MAX_ROWS
+      // already; cap again in case agents_detail inflates the child count
+      // — and cap the fixture group independently, so a task-heavy window
+      // cannot push fixture spend out of view (the #162 bug in reverse).
       dom.slice(0, TELEMETRY_MAX_ROWS).forEach((n) => list.appendChild(n));
+      fixtureDom
+        .slice(0, TELEMETRY_MAX_ROWS)
+        .forEach((n) => list.appendChild(n));
       // Completed runs = rollups; per-agent lines are their children.
+      // Fixture runs are counted in the fixture group's own header.
       const runs = evs.filter((r) => r.isRollup).length;
       chip.textContent = runs + (runs === 1 ? " run" : " runs");
     }
@@ -1217,6 +1335,7 @@
     telemetryBar,
     teleRow,
     teleGroup,
+    teleFixtureTotals,
     teleTime,
     teleCost,
     teleDuration,
