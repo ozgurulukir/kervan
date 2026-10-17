@@ -2,6 +2,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { securePrivateFile } from "./security.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("config");
 
 export interface ModelProfile {
   model: string;
@@ -289,6 +292,20 @@ export function createDefaultConfig(): BaoClawConfig {
   };
 }
 
+/**
+ * BAOCLAW_HOME root, with the same resolution rules configPath() applies to
+ * the env value: trimmed, falling back to the user's ~/.baoclaw. Surfaces
+ * that read non-config files under the home (e.g. the fleet event feed)
+ * share this helper so env handling never diverges.
+ */
+export function baoclawHome(): string {
+  const envHome = process.env.BAOCLAW_HOME?.trim();
+  if (envHome) return envHome;
+  const home =
+    process.env.HOME || process.env.USERPROFILE || os.homedir() || ".";
+  return path.join(home, ".baoclaw");
+}
+
 export function configPath(customPath?: string): string {
   if (customPath && customPath.trim() !== "") {
     return customPath;
@@ -299,12 +316,7 @@ export function configPath(customPath?: string): string {
   ) {
     return process.env.BAOCLAW_CONFIG_PATH;
   }
-  if (process.env.BAOCLAW_HOME && process.env.BAOCLAW_HOME.trim() !== "") {
-    return path.join(process.env.BAOCLAW_HOME, "config.json");
-  }
-  const home =
-    process.env.HOME || process.env.USERPROFILE || os.homedir() || ".";
-  return path.join(home, ".baoclaw", "config.json");
+  return path.join(baoclawHome(), "config.json");
 }
 
 export function normalizeProfiles(cfg: BaoClawConfig): void {
@@ -371,6 +383,21 @@ export function syncProfilesToLegacy(cfg: BaoClawConfig): void {
   }
 }
 
+/**
+ * Safe-integer chat id or null. Malformed explicit values are warned about
+ * (never silent) and ignored — escalations then target the first allowed
+ * chat, matching the unset default.
+ */
+function safeEscalationChatId(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isSafeInteger(raw)) return raw;
+  if (raw !== undefined && raw !== null) {
+    logger.warn(
+      `telegram.escalationChatId must be a safe integer chat id; ignoring ${String(raw)} (escalations will target the first allowed chat).`,
+    );
+  }
+  return null;
+}
+
 export function loadConfig(customPath?: string): BaoClawConfig {
   const filePath = configPath(customPath);
   securePrivateFile(filePath);
@@ -423,11 +450,7 @@ export function loadConfig(customPath?: string): BaoClawConfig {
       : [],
     proxy:
       typeof tg.proxy === "string" && tg.proxy.length > 0 ? tg.proxy : null,
-    escalationChatId:
-      typeof tg.escalationChatId === "number" &&
-      Number.isSafeInteger(tg.escalationChatId)
-        ? tg.escalationChatId
-        : null,
+    escalationChatId: safeEscalationChatId(tg.escalationChatId),
   };
 
   const feishu = raw.feishu ?? raw.gateways?.feishu ?? raw.extra?.feishu ?? {};

@@ -11,6 +11,7 @@ import {
   parseFeedChunk,
   resolveEscalationChat,
   startEscalationPush,
+  type EscalationPushHandle,
   type MailboxEscalationRecord,
 } from "./escalations.js";
 
@@ -289,6 +290,20 @@ describe("createEscalationPump", () => {
     assert.equal(pushed.length, 0);
   });
 
+  test("poll waits for a pending startup seek (no history replay)", async () => {
+    const state = {
+      text: JSON.stringify(escalationRow()) + "\n",
+      size: 100,
+    };
+    const { pump, pushed } = makePump(state);
+    // Seek registered but not yet settled: poll must wait for it instead of
+    // reading from offset 0 and replaying the whole feed.
+    const seek = pump.seekToEnd();
+    assert.equal(await pump.poll(), 0);
+    assert.equal(pushed.length, 0);
+    await seek;
+  });
+
   test("missing feed file is a silent no-op", async () => {
     const pump = createEscalationPump({
       feedPath: "/feed/absent.jsonl",
@@ -332,6 +347,7 @@ describe("makeFeedTailReader", () => {
 describe("startEscalationPush wiring", () => {
   test("tails the events dir: pre-existing rows stay history, appends push", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-push-"));
+    let handle: EscalationPushHandle | null = null;
     try {
       const eventsDir = path.join(home, "events");
       fs.mkdirSync(eventsDir);
@@ -339,7 +355,7 @@ describe("startEscalationPush wiring", () => {
       fs.writeFileSync(feedPath, JSON.stringify(escalationRow()) + "\n");
 
       const pushed: { chatId: number; text: string }[] = [];
-      const handle = startEscalationPush({
+      handle = startEscalationPush({
         baoclawHome: home,
         chatId: 555,
         sendMessage: async (chatId: number, text: string) => {
@@ -372,14 +388,17 @@ describe("startEscalationPush wiring", () => {
       await new Promise((r) => setTimeout(r, 80));
       assert.equal(pushed.length, 1, "stopped handle no longer pushes");
     } finally {
+      // Never leak the watcher, even on assertion failure.
+      handle?.stop();
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
 
   test("armWatch survives a missing events dir (retry path does not throw)", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-none-"));
+    let handle: EscalationPushHandle | null = null;
     try {
-      const handle = startEscalationPush({
+      handle = startEscalationPush({
         baoclawHome: home,
         chatId: 1,
         sendMessage: async () => {},
@@ -390,6 +409,7 @@ describe("startEscalationPush wiring", () => {
       handle.stop();
       assert.ok(true);
     } finally {
+      handle?.stop();
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
