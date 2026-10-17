@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import {
   createThinkingPreviewFlusher,
@@ -121,5 +122,52 @@ describe("resolveThinkingPreviewMode", () => {
     assert.equal(resolveThinkingPreviewMode("all"), "all");
     assert.equal(resolveThinkingPreviewMode("first"), "capped");
     assert.equal(resolveThinkingPreviewMode("junk"), "capped");
+  });
+});
+
+// Static egress-proxy wiring guard (issue #133): main() is a live daemon
+// wiring that unit tests cannot execute, so assert its structure instead —
+// every outbound call must ride the shared proxied fetch from proxyFetch.ts.
+describe("egress proxy wiring (static)", () => {
+  const GATEWAY_SRC = readFileSync(
+    new URL("./gateway.ts", import.meta.url),
+    "utf-8",
+  );
+
+  test("Bot transport is constructed with the proxied fetch", () => {
+    assert.match(
+      GATEWAY_SRC,
+      /new Bot\(config\.token, \{ fetch: telegramFetch \}\)/,
+    );
+    assert.match(
+      GATEWAY_SRC,
+      /import \{ createProxiedFetch, describeProxy \} from "\.\/proxyFetch\.js"/,
+    );
+  });
+
+  test("both file downloads ride the wrapper; no bare fetch call remains", () => {
+    assert.equal(
+      GATEWAY_SRC.match(/await telegramFetch\(fileLink\)/g)?.length,
+      2,
+      "document and photo downloads must both use the proxied fetch",
+    );
+    assert.doesNotMatch(GATEWAY_SRC, /await fetch\(/);
+  });
+
+  test("a malformed proxy fails startup before any connection is made", () => {
+    // The proxy resolution must happen inside main()'s fail-fast try/catch,
+    // before daemon discovery and Bot construction.
+    const setupIdx = GATEWAY_SRC.indexOf("createProxiedFetch(config.proxy)");
+    const daemonIdx = GATEWAY_SRC.indexOf("connectToDaemon()");
+    const botIdx = GATEWAY_SRC.indexOf("new Bot(");
+    assert.ok(setupIdx > -1 && daemonIdx > -1);
+    assert.ok(
+      setupIdx < daemonIdx,
+      "proxy resolution must run before daemon discovery",
+    );
+    assert.ok(
+      setupIdx < botIdx,
+      "proxy resolution must run before Bot construction",
+    );
   });
 });

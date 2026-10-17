@@ -84,6 +84,7 @@ async fn test_schema_typing_full_roundtrip() {
         telegram: TelegramConfig {
             token: Some("bot-token-123".to_string()),
             allowed_chat_ids: vec![111, 222],
+            proxy: Some("socks5://proxy.local:1080".to_string()),
             ..Default::default()
         },
         feishu: FeishuConfig {
@@ -172,8 +173,16 @@ async fn test_schema_typing_full_roundtrip() {
     );
     assert_eq!(loaded.gateways.telegram.allowed_chat_ids, vec![111, 222]);
     assert_eq!(
+        loaded.gateways.telegram.proxy.as_deref(),
+        Some("socks5://proxy.local:1080")
+    );
+    assert_eq!(
         loaded.telegram.as_ref().unwrap().token.as_deref(),
         Some("bot-token-123")
+    );
+    assert_eq!(
+        loaded.telegram.as_ref().unwrap().proxy.as_deref(),
+        Some("socks5://proxy.local:1080")
     );
     assert_eq!(loaded.gateways.feishu.app_id.as_deref(), Some("cli_app_id"));
     assert_eq!(
