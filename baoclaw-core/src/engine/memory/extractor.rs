@@ -471,6 +471,10 @@ impl DecisionExtractor {
 /// Orchestrator helper: parses deliverable content and idempotently upserts extracted
 /// decisions into the target [`MemoryStore`].
 ///
+/// Gated by `memory.decision_extraction` in the store's `DecayConfig`: when
+/// `enabled` is false no extraction or persistence happens. Persisted decisions
+/// receive `min_importance` (default 0.85, clamped to 0.0–1.0).
+///
 /// Returns the list of extracted decisions that were processed.
 pub async fn process_and_upsert_deliverable_decisions(
     content: &str,
@@ -478,6 +482,12 @@ pub async fn process_and_upsert_deliverable_decisions(
     path_hint: Option<&Path>,
     store: &MemoryStore,
 ) -> Vec<ExtractedDecision> {
+    let extraction_cfg = store.decay_config().decision_extraction;
+    if !extraction_cfg.enabled {
+        return Vec::new();
+    }
+    let min_importance = extraction_cfg.min_importance.clamp(0.0, 1.0);
+
     let decisions = DecisionExtractor::extract(content, path_hint);
     if decisions.is_empty() {
         return Vec::new();
@@ -507,9 +517,9 @@ pub async fn process_and_upsert_deliverable_decisions(
             source.clone()
         };
 
-        // Decisions start with high importance (0.85)
+        // Decisions start with the configured importance (default 0.85)
         if let Err(e) = store
-            .upsert_deliverable_decision(&decision_source, memory_content, 0.85)
+            .upsert_deliverable_decision(&decision_source, memory_content, min_importance)
             .await
         {
             eprintln!(

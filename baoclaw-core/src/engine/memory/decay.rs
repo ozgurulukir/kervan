@@ -32,12 +32,23 @@ const DEFAULT_CLEANUP_INTERVAL_HOURS: u64 = 24;
 /// Default character budget for the memory prompt fragment (6000 ≈ 1500 tokens).
 const DEFAULT_PROMPT_CHAR_BUDGET: usize = 6000;
 
+/// Default importance assigned to decisions extracted from deliverables (0.85).
+const DEFAULT_DECISION_MIN_IMPORTANCE: f64 = 0.85;
+
 fn default_cleanup_interval_hours() -> u64 {
     DEFAULT_CLEANUP_INTERVAL_HOURS
 }
 
 fn default_prompt_char_budget() -> usize {
     DEFAULT_PROMPT_CHAR_BUDGET
+}
+
+fn default_decision_min_importance() -> f64 {
+    DEFAULT_DECISION_MIN_IMPORTANCE
+}
+
+fn default_decision_extraction_enabled() -> bool {
+    true
 }
 
 /// Configuration for memory decay behavior.
@@ -79,6 +90,11 @@ pub struct DecayConfig {
     /// Default: 6000 (~1500 tokens).
     #[serde(default = "default_prompt_char_budget")]
     pub prompt_char_budget: usize,
+
+    /// Automatic architectural-decision extraction tuning.
+    /// Default: enabled, decisions persisted with importance 0.85.
+    #[serde(default)]
+    pub decision_extraction: DecisionExtractionConfig,
 }
 
 fn default_decay_rate() -> f64 {
@@ -116,6 +132,32 @@ impl Default for DecayConfig {
             max_entries: DEFAULT_MAX_ENTRIES,
             cleanup_interval_hours: DEFAULT_CLEANUP_INTERVAL_HOURS,
             prompt_char_budget: DEFAULT_PROMPT_CHAR_BUDGET,
+            decision_extraction: DecisionExtractionConfig::default(),
+        }
+    }
+}
+
+/// Configuration for automatic architectural-decision extraction from
+/// team deliverables (see [`crate::engine::memory::extractor`]).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DecisionExtractionConfig {
+    /// Whether deliverables are scanned and their decisions persisted.
+    /// Default: true (extraction active).
+    #[serde(default = "default_decision_extraction_enabled")]
+    pub enabled: bool,
+
+    /// Importance assigned to decisions persisted from deliverables.
+    /// Values outside 0.0–1.0 are clamped at the extraction site.
+    /// Default: 0.85.
+    #[serde(default = "default_decision_min_importance")]
+    pub min_importance: f64,
+}
+
+impl Default for DecisionExtractionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_importance: DEFAULT_DECISION_MIN_IMPORTANCE,
         }
     }
 }
@@ -502,6 +544,10 @@ mod tests {
             max_entries: 500,
             cleanup_interval_hours: 12,
             prompt_char_budget: 6000,
+            decision_extraction: DecisionExtractionConfig {
+                enabled: false,
+                min_importance: 0.6,
+            },
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: DecayConfig = serde_json::from_str(&json).unwrap();
@@ -516,6 +562,26 @@ mod tests {
         assert!((config.decay_rate - 0.95).abs() < f64::EPSILON);
         assert!((config.recall_boost - 0.1).abs() < f64::EPSILON); // default
         assert!((config.confirm_boost - 0.2).abs() < f64::EPSILON); // default
+                                                                    // Absent decision_extraction section falls back to current behavior
+        assert!(config.decision_extraction.enabled);
+        assert!((config.decision_extraction.min_importance - 0.85).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_decision_extraction_config_defaults_and_overrides() {
+        let config: DecayConfig = serde_json::from_str("{}").unwrap();
+        assert!(config.decision_extraction.enabled);
+        assert!((config.decision_extraction.min_importance - 0.85).abs() < f64::EPSILON);
+
+        let config: DecayConfig =
+            serde_json::from_str(r#"{"decision_extraction": {"min_importance": 0.5}}"#).unwrap();
+        assert!(config.decision_extraction.enabled); // partial section keeps default
+        assert!((config.decision_extraction.min_importance - 0.5).abs() < f64::EPSILON);
+
+        let config: DecayConfig =
+            serde_json::from_str(r#"{"decision_extraction": {"enabled": false}}"#).unwrap();
+        assert!(!config.decision_extraction.enabled);
+        assert!((config.decision_extraction.min_importance - 0.85).abs() < f64::EPSILON);
     }
 
     #[test]
