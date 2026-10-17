@@ -26,6 +26,7 @@ use crate::engine::team::checkpoint::CheckpointGate;
 use crate::engine::team::events::TeamEvent;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, watch, RwLock};
 use tokio::task::JoinSet;
@@ -126,6 +127,86 @@ fn mark_budget_exhausted(agent: &mut SubAgent, error: &TeamError) {
     }
 }
 
+/// Live team-spend ledger for one team run, shared by every agent of the run
+/// through `Arc` counters (issue #162 item 6). Cents keep the cost
+/// accumulator integral across threads. Each agent folds its spend in
+/// exactly once — at the authoritative `EngineEvent::Result`, or as the
+/// partial recorded by its abort/timeout/budget-trip path — so the ledger
+/// is never double-counted. Checked before every spawn and at each turn
+/// boundary of every agent pump.
+#[derive(Clone)]
+pub(crate) struct TeamBudgetGuard {
+    max_cost_cents: Option<u64>,
+    max_tokens: Option<u64>,
+    spend_cents: Arc<AtomicU64>,
+    spend_tokens: Arc<AtomicU64>,
+}
+
+impl TeamBudgetGuard {
+    fn new(budget: &TeamBudget) -> Self {
+        Self {
+            max_cost_cents: budget.max_cost_usd.map(|usd| (usd * 100.0).round() as u64),
+            max_tokens: budget.max_tokens,
+            spend_cents: Arc::new(AtomicU64::new(0)),
+            spend_tokens: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Fold one agent's spend into the shared ledger.
+    fn record(&self, tokens: u64, cost_usd: f64) {
+        self.spend_tokens.fetch_add(tokens, Ordering::Relaxed);
+        self.spend_cents.fetch_add(
+            (cost_usd * 100.0).round().max(0.0) as u64,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Breach reason when the shared spend (+ `pending_tokens` not yet folded
+    /// in by the calling agent) has met or exceeded a cap. Cost checks see
+    /// only recorded spend: an in-flight agent's cost lands at its terminal
+    /// `Result`.
+    fn breach_reason(&self, pending_tokens: u64) -> Option<String> {
+        let tokens = self.spend_tokens.load(Ordering::Relaxed) + pending_tokens;
+        if let Some(max) = self.max_tokens {
+            if tokens >= max {
+                return Some(format!(
+                    "team token budget reached: {tokens} >= {max} tokens"
+                ));
+            }
+        }
+        let cents = self.spend_cents.load(Ordering::Relaxed);
+        if let Some(max_cents) = self.max_cost_cents {
+            if cents >= max_cents {
+                return Some(format!(
+                    "team cost budget reached: ${:.2} >= ${:.2}",
+                    cents as f64 / 100.0,
+                    max_cents as f64 / 100.0
+                ));
+            }
+        }
+        None
+    }
+}
+
+/// Fold a completed agent run's authoritative spend into the team ledger.
+/// Local pumps record at their `EngineEvent::Result`; this covers remote
+/// runs (no local pump) and error-terminal runs at their join site.
+fn record_agent_spend(
+    guard: &TeamBudgetGuard,
+    result: &Result<crate::engine::team::policy::AgentResult, TeamError>,
+) {
+    match result {
+        Ok(r) => guard.record(
+            r.usage
+                .as_ref()
+                .map(crate::engine::team::policy::AgentUsage::total)
+                .unwrap_or(0),
+            r.cost_usd,
+        ),
+        Err(e) => guard.record(e.tokens_used, e.cost_usd),
+    }
+}
+
 /// Assemble the `TeamError` for a stashed `EngineEvent::Error`. The terminal
 /// `Result` that follows the Error carries the authoritative cumulative
 /// spend, so its totals win when they arrived; per-turn sums are the
@@ -166,8 +247,8 @@ pub(crate) struct AgentUsageRow {
 }
 
 /// Pure payload for the per-agent `task.completed` usage extras (24C adds
-/// `model`): single source of truth for the field names the telemetry
-/// panel reads.
+/// `model`, #161 adds `tool_calls`): single source of truth for the field
+/// names the telemetry panel reads (and that `dispatch.remote` mirrors).
 fn usage_extras_json(
     tokens_in: u64,
     tokens_out: u64,
@@ -175,6 +256,7 @@ fn usage_extras_json(
     duration_ms: u64,
     turns: u32,
     model: &str,
+    tool_calls: u32,
 ) -> Vec<(&'static str, serde_json::Value)> {
     vec![
         ("tokens_in", serde_json::json!(tokens_in)),
@@ -183,6 +265,7 @@ fn usage_extras_json(
         ("duration_ms", serde_json::json!(duration_ms)),
         ("turns", serde_json::json!(turns)),
         ("model", serde_json::json!(model)),
+        ("tool_calls", serde_json::json!(tool_calls)),
     ]
 }
 
@@ -230,6 +313,35 @@ fn rollup_fields(
             .collect::<Vec<_>>()),
     );
     serde_json::Value::Object(obj)
+}
+
+/// Budget-less teams inherit the configured default cost cap
+/// (`teams.max_total_budget_usd`) — before live enforcement, the cost/token
+/// caps were decorative for teams that reached the executor without a budget
+/// (issue #162 item 6). The injected budget carries no wall-clock cap, so
+/// teams without one keep their unbounded wall-clock behavior; an explicit
+/// team budget (including a deliberate tokens-only one) is never overridden.
+/// Pure so the injection contract is unit-testable without running a team.
+fn resolve_team_budget(team: &mut AgentTeam, default_cost_usd: f64) {
+    if team.budget.is_none() {
+        team.budget = Some(TeamBudget {
+            max_cost_usd: Some(default_cost_usd),
+            max_tokens: None,
+            max_time_secs: None,
+        });
+    }
+}
+
+/// Assemble the `TeamError` for a team-budget trip inside an agent pump
+/// (mid-run TurnEnd check). Pure so the observable contract — the shared
+/// `budget_exceeded` code plus the partial spend — stays pinned.
+fn team_budget_trip_error(
+    agent_id: &str,
+    reason: String,
+    turn_tokens: u64,
+    cost_usd: f64,
+) -> TeamError {
+    TeamError::with_agent(BUDGET_EXCEEDED_CODE, agent_id, reason).with_spend(turn_tokens, cost_usd)
 }
 
 /// Wall-clock milliseconds between the team's RFC3339 `started_at` and
@@ -392,11 +504,16 @@ pub struct TeamExecutor {
         Option<Arc<dyn crate::tools::builtins::remote_proxy::RemoteToolDispatcher>>,
     /// Optional explicitly injected node capability pool (for testing or overrides).
     pub(crate) node_capability_pool: Option<Vec<crate::engine::team::remote::RemoteNodeCapability>>,
-    /// 24C telemetry knob (`teams.telemetry.emit`, default true): gates the
+    /// 24C telemetry knob (`teams.telemetry_emit`, default true): gates the
     /// ONE team-rollup `task.completed` feed line per team close. The
     /// per-agent 24A feed events stay unconditionally on. Held per-executor
     /// (not a process global) so tests stay hermetic.
     telemetry_emit: bool,
+    /// Default cost cap (`teams.max_total_budget_usd`) applied to teams that
+    /// reach `execute()` without a budget. Construction sites holding
+    /// `TeamsConfig` wire the operator's value; the rest get the compiled
+    /// default.
+    default_team_budget_usd: f64,
 }
 
 impl TeamExecutor {
@@ -424,6 +541,7 @@ impl TeamExecutor {
             remote_dispatcher: None,
             node_capability_pool: None,
             telemetry_emit: true,
+            default_team_budget_usd: Self::compiled_default_team_budget(),
         }
     }
 
@@ -431,6 +549,21 @@ impl TeamExecutor {
     pub fn with_event_sender(mut self, tx: broadcast::Sender<TeamEvent>) -> Self {
         self.event_tx = Some(tx);
         self
+    }
+
+    /// Wire the default team cost cap (`teams.max_total_budget_usd`) from the
+    /// caller's `TeamsConfig`; construction sites without config keep the
+    /// compiled default.
+    pub fn with_default_team_budget_usd(mut self, usd: f64) -> Self {
+        self.default_team_budget_usd = usd;
+        self
+    }
+
+    /// Compiled fallback for the default team cost cap, mirroring
+    /// `TeamsConfig::default().max_total_budget_usd` so unwired construction
+    /// sites behave like an untouched config.
+    fn compiled_default_team_budget() -> f64 {
+        crate::config::TeamsConfig::default().max_total_budget_usd
     }
 
     /// Set a checkpoint gate for step-by-step and interactive control.
@@ -493,6 +626,7 @@ impl TeamExecutor {
             remote_dispatcher: None,
             node_capability_pool: None,
             telemetry_emit: true,
+            default_team_budget_usd: Self::compiled_default_team_budget(),
         }
     }
 
@@ -521,6 +655,7 @@ impl TeamExecutor {
             remote_dispatcher: None,
             node_capability_pool: None,
             telemetry_emit: true,
+            default_team_budget_usd: Self::compiled_default_team_budget(),
         }
     }
 
@@ -711,6 +846,16 @@ impl TeamExecutor {
             .await
             .insert(team.id.clone(), abort_tx.clone());
 
+        // Budget-less teams inherit the configured default cost cap
+        // (`teams.max_total_budget_usd`) here at the executor entry
+        // (issue #162 item 6); see `resolve_team_budget`.
+        resolve_team_budget(&mut team, self.default_team_budget_usd);
+        let budget_guard = TeamBudgetGuard::new(
+            team.budget
+                .as_ref()
+                .expect("resolve_team_budget guarantees a budget"),
+        );
+
         // Start the team
         team.start();
         self.teams
@@ -748,9 +893,9 @@ impl TeamExecutor {
             let mode = team.mode.clone();
             match tokio::time::timeout(std::time::Duration::from_secs(secs), async {
                 match mode {
-                    TeamMode::Parallel => self.execute_parallel(team, abort_rx).await,
-                    TeamMode::Sequence => self.execute_sequence(team, abort_rx).await,
-                    TeamMode::Dag => self.execute_dag(team, abort_rx).await,
+                    TeamMode::Parallel => self.execute_parallel(team, abort_rx, budget_guard).await,
+                    TeamMode::Sequence => self.execute_sequence(team, abort_rx, budget_guard).await,
+                    TeamMode::Dag => self.execute_dag(team, abort_rx, budget_guard).await,
                 }
             })
             .await
@@ -776,9 +921,9 @@ impl TeamExecutor {
             }
         } else {
             match team.mode {
-                TeamMode::Parallel => self.execute_parallel(team, abort_rx).await,
-                TeamMode::Sequence => self.execute_sequence(team, abort_rx).await,
-                TeamMode::Dag => self.execute_dag(team, abort_rx).await,
+                TeamMode::Parallel => self.execute_parallel(team, abort_rx, budget_guard).await,
+                TeamMode::Sequence => self.execute_sequence(team, abort_rx, budget_guard).await,
+                TeamMode::Dag => self.execute_dag(team, abort_rx, budget_guard).await,
             }
         };
 
@@ -915,6 +1060,7 @@ impl TeamExecutor {
         &self,
         mut team: AgentTeam,
         abort_rx: watch::Receiver<bool>,
+        budget: TeamBudgetGuard,
     ) -> TeamResult {
         let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
         let team_id = team.id.clone();
@@ -1042,8 +1188,26 @@ impl TeamExecutor {
 
         // Use JoinSet for concurrent execution
         let mut join_set = JoinSet::new();
+        let mut any_failed = false;
 
         for (agent_id, prompt, role, sid) in agent_info {
+            // Live team-budget enforcement: once the shared spend has met a
+            // cap, later spawns are denied instead of burning further
+            // (issue #162 item 6).
+            if let Some(reason) = budget.breach_reason(0) {
+                if let Some(agent) = team.get_agent_mut(&agent_id) {
+                    agent.skip(reason.clone());
+                }
+                if let Some(ref tx) = self.event_tx {
+                    let _ = tx.send(TeamEvent::Error {
+                        team_id: team_id.clone(),
+                        agent_id: Some(agent_id.clone()),
+                        error: format!("spawn skipped: {reason}"),
+                    });
+                }
+                any_failed = true;
+                continue;
+            }
             let remote_target = remote_targets
                 .remove(&agent_id)
                 .expect("pre-flight resolved locality for every agent");
@@ -1097,10 +1261,11 @@ impl TeamExecutor {
             let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
             let agent_ref = team.get_agent(&agent_id).expect("agent exists").clone();
             let agent_project_slug = project_slug.clone();
+            let budget_guard = budget.clone();
 
             join_set.spawn(async move {
                 let result = if let Some(peer) = remote_target {
-                    execute_remote_subagent_task(
+                    let res = execute_remote_subagent_task(
                         remote_dispatcher,
                         mesh_peers,
                         mesh_server,
@@ -1120,7 +1285,11 @@ impl TeamExecutor {
                         },
                         abort_rx_clone,
                     )
-                    .await
+                    .await;
+                    // Remote agents have no local pump: their authoritative
+                    // burn lands here so later spawn/turn checks see it.
+                    record_agent_spend(&budget_guard, &res);
+                    res
                 } else {
                     Self::execute_single_agent(
                         api_client,
@@ -1137,6 +1306,7 @@ impl TeamExecutor {
                         Some(sid),
                         Some(team_id_clone),
                         event_tx_clone,
+                        Some(&budget_guard),
                     )
                     .await
                 };
@@ -1146,7 +1316,6 @@ impl TeamExecutor {
         }
 
         // Collect results
-        let mut any_failed = false;
         while let Some(result) = join_set.join_next().await {
             match result {
                 Ok((agent_id, agent_result)) => {
@@ -1399,6 +1568,7 @@ impl TeamExecutor {
         &self,
         mut team: AgentTeam,
         abort_rx: watch::Receiver<bool>,
+        budget: TeamBudgetGuard,
     ) -> TeamResult {
         let shared_state = Arc::new(RwLock::new(team.shared_state.clone()));
         let team_id = team.id.clone();
@@ -1422,6 +1592,22 @@ impl TeamExecutor {
             // Check for abort
             if *abort_rx.borrow() {
                 agent.skip("Team aborted".to_string());
+                any_failed = true;
+                continue;
+            }
+
+            // Live team-budget enforcement: once the shared spend has met a
+            // cap, the remaining sequence agents are denied instead of
+            // burning further (issue #162 item 6).
+            if let Some(reason) = budget.breach_reason(0) {
+                agent.skip(reason.clone());
+                if let Some(ref tx) = self.event_tx {
+                    let _ = tx.send(TeamEvent::Error {
+                        team_id: team.id.clone(),
+                        agent_id: Some(agent.id.clone()),
+                        error: format!("spawn skipped: {reason}"),
+                    });
+                }
                 any_failed = true;
                 continue;
             }
@@ -1482,7 +1668,7 @@ impl TeamExecutor {
 
             // Execute the agent
             let result = if let Some(peer) = remote_target {
-                execute_remote_subagent_task(
+                let res = execute_remote_subagent_task(
                     remote_dispatcher,
                     mesh_peers,
                     mesh_server,
@@ -1502,7 +1688,11 @@ impl TeamExecutor {
                     },
                     abort_rx.clone(),
                 )
-                .await
+                .await;
+                // Remote agents have no local pump: their authoritative burn
+                // lands here so the next spawn check sees it.
+                record_agent_spend(&budget, &res);
+                res
             } else {
                 Self::execute_single_agent(
                     Arc::clone(&self.api_client),
@@ -1519,6 +1709,7 @@ impl TeamExecutor {
                     Some(session_id),
                     Some(team.id.clone()),
                     self.event_tx.clone(),
+                    Some(&budget),
                 )
                 .await
             };
@@ -1663,6 +1854,7 @@ impl TeamExecutor {
         &self,
         mut team: AgentTeam,
         abort_rx: watch::Receiver<bool>,
+        budget: TeamBudgetGuard,
     ) -> TeamResult {
         use crate::engine::team::scheduler::{DagScheduler, NodeStatus};
 
@@ -1813,6 +2005,37 @@ impl TeamExecutor {
 
             // Start ready agents
             for agent_id in ready_nodes {
+                // Live team-budget enforcement: once the shared spend has met
+                // a cap, later-wave spawns are denied instead of burning
+                // further (issue #162 item 6).
+                if let Some(reason) = budget.breach_reason(0) {
+                    let _ = scheduler.fail_node(&agent_id, Some(&reason));
+                    let _ = scheduler.skip_dependents(&agent_id, &reason);
+                    if let Some(agent) = team.get_agent_mut(&agent_id) {
+                        agent.skip(reason.clone());
+                    }
+                    // Mirror scheduler skips onto still-pending team agents so
+                    // the team result reflects every denied agent (same sync
+                    // as the dependency-failed join arm).
+                    for team_agent in &mut team.agents {
+                        if team_agent.status == SubAgentStatus::Pending {
+                            if let Some(node) = scheduler.get_node(&team_agent.id) {
+                                if node.status == NodeStatus::Skipped {
+                                    team_agent.skip(reason.clone());
+                                }
+                            }
+                        }
+                    }
+                    if let Some(ref tx) = self.event_tx {
+                        let _ = tx.send(TeamEvent::Error {
+                            team_id: team_id.clone(),
+                            agent_id: Some(agent_id.clone()),
+                            error: format!("spawn skipped: {reason}"),
+                        });
+                    }
+                    any_failed = true;
+                    continue;
+                }
                 // Get agent prompt and augment with upstream results if this node has dependencies
                 let mut prompt = team
                     .get_agent(&agent_id)
@@ -1949,10 +2172,11 @@ impl TeamExecutor {
                 let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
                 let sub_agent_for_remote = agent_ref;
                 let node_project_slug = project_slug.clone();
+                let budget_guard = budget.clone();
 
                 join_set.spawn(async move {
                     let result = if let Some(peer) = remote_target {
-                        if let Some(sub_agent) = sub_agent_for_remote {
+                        let res = if let Some(sub_agent) = sub_agent_for_remote {
                             execute_remote_subagent_task(
                                 remote_dispatcher,
                                 mesh_peers,
@@ -1980,7 +2204,12 @@ impl TeamExecutor {
                                 &agent_id_for_result,
                                 "Agent not found in team",
                             ))
-                        }
+                        };
+                        // Remote agents have no local pump: their
+                        // authoritative burn lands here so later spawn/turn
+                        // checks see it.
+                        record_agent_spend(&budget_guard, &res);
+                        res
                     } else {
                         Self::execute_single_agent(
                             api_client,
@@ -1997,6 +2226,7 @@ impl TeamExecutor {
                             Some(session_id),
                             Some(team_id_clone),
                             event_tx_clone,
+                            Some(&budget_guard),
                         )
                         .await
                     };
@@ -3078,6 +3308,7 @@ impl TeamExecutor {
         session_id: Option<String>,
         team_id: Option<String>,
         event_tx: Option<broadcast::Sender<TeamEvent>>,
+        budget: Option<&TeamBudgetGuard>,
     ) -> Result<crate::engine::team::policy::AgentResult, TeamError> {
         use crate::engine::team::policy::{AgentResult, AgentUsage};
 
@@ -3195,6 +3426,12 @@ impl TeamExecutor {
         // agent-written deliverable is never clobbered by the final message
         // (issue #82).
         let mut files_written: Vec<String> = Vec::new();
+        // Every ToolUse event of the run (`turns` counts LLM turns, not tool
+        // calls): emitted in the 24C usage extras (#161 item 2).
+        let mut tool_calls: u32 = 0;
+        // Set once the authoritative Result totals were folded into the team
+        // budget ledger; error paths that never saw a Result record partials.
+        let mut spend_recorded = false;
 
         // Policy wall-clock timeout wraps the whole event pump so agents
         // inherit `agent_timeout_secs` from the team policy.
@@ -3208,6 +3445,14 @@ impl TeamExecutor {
                     // busy-spin the whole agent run.
                     _ = crate::engine::wait_for_abort(abort_rx.clone()) => {
                         engine.abort();
+                        // Aborted agents still burned budget: record their
+                        // partial spend before returning.
+                        if let Some(guard) = budget {
+                            guard.record(
+                                turn_input_tokens + turn_output_tokens,
+                                total_cost,
+                            );
+                        }
                         return Err(TeamError::with_agent(
                             "aborted",
                             agent_id.clone(),
@@ -3231,10 +3476,33 @@ impl TeamExecutor {
                                 turn_count = turn_count.max(turn_id);
                                 turn_input_tokens += input_tokens;
                                 turn_output_tokens += output_tokens;
+                                // Live team-budget enforcement: check the
+                                // shared ledger plus this agent's not-yet-
+                                // recorded per-turn spend at every turn
+                                // boundary, so a runaway agent stops here
+                                // instead of at team close (issue #162 item 6).
+                                if let Some(guard) = budget {
+                                    if let Some(reason) = guard.breach_reason(
+                                        turn_input_tokens + turn_output_tokens,
+                                    ) {
+                                        engine.abort();
+                                        guard.record(
+                                            turn_input_tokens + turn_output_tokens,
+                                            total_cost,
+                                        );
+                                        return Err(team_budget_trip_error(
+                                            &agent_id,
+                                            reason,
+                                            turn_input_tokens + turn_output_tokens,
+                                            total_cost,
+                                        ));
+                                    }
+                                }
                             }
                             Some(EngineEvent::ToolUse {
                                 tool_name, input, ..
                             }) => {
+                                tool_calls += 1;
                                 if matches!(tool_name.as_str(), "FileWrite" | "FileEdit") {
                                     if let Some(path) =
                                         input.get("file_path").and_then(|v| v.as_str())
@@ -3269,6 +3537,16 @@ impl TeamExecutor {
                                 total_input_tokens = result.usage.input_tokens;
                                 total_output_tokens = result.usage.output_tokens;
                                 total_cost = result.total_cost_usd;
+                                // Authoritative point of the team budget
+                                // ledger: fires exactly once per agent (the
+                                // arm breaks the pump loop).
+                                if let Some(guard) = budget {
+                                    guard.record(
+                                        total_input_tokens + total_output_tokens,
+                                        total_cost,
+                                    );
+                                }
+                                spend_recorded = true;
                                 break;
                             }
                             Some(EngineEvent::Error(err)) => {
@@ -3284,6 +3562,14 @@ impl TeamExecutor {
                 }
             }
             if let Some(err) = pending_error {
+                // The pump ended without a Result: the per-turn sums are the
+                // only spend seen, so fold them in before surfacing the error
+                // (a Result-bearing run already recorded at its Result).
+                if let Some(guard) = budget {
+                    if !spend_recorded {
+                        guard.record(turn_input_tokens + turn_output_tokens, total_cost);
+                    }
+                }
                 return Err(finalize_team_error(
                     err,
                     &agent_id,
@@ -3302,6 +3588,11 @@ impl TeamExecutor {
                     // The dropped pump no longer drains events; stop the engine
                     // so the spawned query loop winds down too.
                     engine.abort();
+                    // Timed-out agents still burned budget: the pump never
+                    // reached its Result, so record the per-turn partials.
+                    if let Some(guard) = budget {
+                        guard.record(turn_input_tokens + turn_output_tokens, total_cost);
+                    }
                     Err(TeamError::with_agent(
                         "agent_timeout",
                         agent_id.clone(),
@@ -3360,6 +3651,7 @@ impl TeamExecutor {
             duration_ms,
             turn_count,
             engine.get_model(),
+            tool_calls,
         ) {
             completed = completed.extra(key, value);
         }
@@ -3438,7 +3730,6 @@ impl TeamExecutor {
                         agent.id.clone(),
                         agent.result.clone().unwrap_or_default(),
                     );
-                    result.cost_usd = agent.cost_usd;
                     result.cost_usd = agent.cost_usd;
                     result
                 }
@@ -4129,6 +4420,7 @@ mod tests {
             Some(session_id.clone()),
             Some("team-test".to_string()),
             None,
+            None,
         )
         .await;
 
@@ -4606,7 +4898,7 @@ mod select_subagent_append_prompt_tests {
 
     #[test]
     fn usage_extras_payload_includes_model_and_usage_keys() {
-        let extras = usage_extras_json(10, 20, 0.5, 1_500, 3, "claude-sonnet-4-20250514");
+        let extras = usage_extras_json(10, 20, 0.5, 1_500, 3, "claude-sonnet-4-20250514", 7);
         let keys: Vec<&str> = extras.iter().map(|(k, _)| *k).collect();
         for key in [
             "tokens_in",
@@ -4615,6 +4907,7 @@ mod select_subagent_append_prompt_tests {
             "duration_ms",
             "turns",
             "model",
+            "tool_calls",
         ] {
             assert!(keys.contains(&key), "missing usage key: {key}");
         }
@@ -4623,6 +4916,13 @@ mod select_subagent_append_prompt_tests {
             .find(|(k, _)| *k == "model")
             .expect("model key");
         assert_eq!(model.1, serde_json::json!("claude-sonnet-4-20250514"));
+        // #161 item 2: the tool-call count rides the same payload (turns
+        // counts LLM turns, tool_calls counts every ToolUse event).
+        let tool_calls = extras
+            .iter()
+            .find(|(k, _)| *k == "tool_calls")
+            .expect("tool_calls key");
+        assert_eq!(tool_calls.1, serde_json::json!(7));
     }
 
     #[test]
@@ -4708,5 +5008,306 @@ mod select_subagent_append_prompt_tests {
         // Either stamp missing => None (no fabricated durations).
         assert_eq!(wall_duration_ms(&None, &end), None);
         assert_eq!(wall_duration_ms(&start, &None), None);
+    }
+}
+
+/// Live TeamBudget enforcement + telemetry extras (#161 item 2, #162 item 6).
+/// Hermetic by construction: no LLM backend is reachable from lib tests, so
+/// the spawn-level trips use a $0.00 cap (denial happens before any engine
+/// starts) and the pump-side decision units are pure.
+#[cfg(test)]
+mod team_budget_tests {
+    use super::*;
+    use crate::api::client::ApiClientConfig;
+
+    fn make_executor() -> TeamExecutor {
+        TeamExecutor::new(
+            make_api_client(),
+            vec![],
+            PathBuf::from("/tmp"),
+            "claude-sonnet-4-20250514".to_string(),
+            crate::engine::kit::HeadlessEngineKit::for_test(),
+        )
+    }
+
+    fn make_api_client() -> Arc<UnifiedClient> {
+        Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: None,
+            max_retries: None,
+            api_path: None,
+        }))
+    }
+
+    fn zero_cost_budget() -> TeamBudget {
+        TeamBudget {
+            max_cost_usd: Some(0.0),
+            max_tokens: None,
+            max_time_secs: None,
+        }
+    }
+
+    /// Hermetic executor: tempdir cwd and sessions dir so nothing ever
+    /// reaches the real `~/.baoclaw`, plus an event tap for assertions.
+    fn hermetic_executor() -> (
+        TeamExecutor,
+        tokio::sync::broadcast::Receiver<TeamEvent>,
+        tempfile::TempDir,
+    ) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.sessions_dir = Some(temp_dir.path().join("sessions"));
+        let (tx, rx) = tokio::sync::broadcast::channel(64);
+        let executor = TeamExecutor::new(
+            make_api_client(),
+            vec![],
+            temp_dir.path().to_path_buf(),
+            "test-model".to_string(),
+            kit,
+        )
+        .with_event_sender(tx);
+        (executor, rx, temp_dir)
+    }
+
+    fn drain_errors(rx: &mut tokio::sync::broadcast::Receiver<TeamEvent>) -> Vec<String> {
+        let mut errors = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let TeamEvent::Error { error, .. } = event {
+                errors.push(error);
+            }
+        }
+        errors
+    }
+
+    #[test]
+    fn guard_records_spend_and_breaches_at_meet_or_exceed() {
+        let guard = TeamBudgetGuard::new(&TeamBudget {
+            max_cost_usd: Some(0.30),
+            max_tokens: Some(1_000),
+            max_time_secs: None,
+        });
+        assert_eq!(guard.breach_reason(0), None, "fresh ledger is under cap");
+
+        guard.record(400, 0.10);
+        guard.record(600, 0.20);
+        assert_eq!(guard.spend_tokens.load(Ordering::Relaxed), 1_000);
+        assert_eq!(guard.spend_cents.load(Ordering::Relaxed), 30);
+
+        // Caps bind at meet-or-exceed, matching the deleted snapshot check.
+        let reason = guard.breach_reason(0).expect("token cap met");
+        assert!(reason.contains("token budget"), "got: {reason}");
+    }
+
+    #[test]
+    fn guard_pending_tokens_trip_mid_run() {
+        // The TurnEnd check passes the calling agent's not-yet-recorded
+        // per-turn sums, so a single-agent team trips before its Result.
+        let guard = TeamBudgetGuard::new(&TeamBudget {
+            max_cost_usd: None,
+            max_tokens: Some(500),
+            max_time_secs: None,
+        });
+        assert_eq!(guard.breach_reason(400), None);
+        let reason = guard.breach_reason(600).expect("pending pushes over");
+        assert!(reason.contains("500"), "reason names the cap: {reason}");
+    }
+
+    #[test]
+    fn guard_zero_cap_trips_immediately() {
+        let guard = TeamBudgetGuard::new(&zero_cost_budget());
+        let reason = guard.breach_reason(0).expect("zero cap binds at once");
+        assert!(reason.contains("cost budget"), "got: {reason}");
+    }
+
+    #[test]
+    fn guard_without_caps_never_breaches() {
+        let guard = TeamBudgetGuard::new(&TeamBudget {
+            max_cost_usd: None,
+            max_tokens: None,
+            max_time_secs: Some(60),
+        });
+        guard.record(1_000_000, 99.0);
+        assert_eq!(guard.breach_reason(1_000_000), None);
+    }
+
+    #[test]
+    fn budget_trip_error_carries_code_spend_and_marks_agent() {
+        // The observable contract of the mid-run TurnEnd trip: the shared
+        // budget_exceeded code (orchestrators re-dispatch on it) plus the
+        // partial spend, which mark_budget_exhausted then surfaces.
+        let err = team_budget_trip_error("worker", "team cost budget reached".into(), 12_345, 0.0);
+        assert_eq!(err.code, BUDGET_EXCEEDED_CODE);
+        assert_eq!(err.agent_id.as_deref(), Some("worker"));
+        assert_eq!(err.tokens_used, 12_345);
+
+        let mut agent = SubAgent::new("worker", "Task");
+        mark_budget_exhausted(&mut agent, &err);
+        assert_eq!(
+            agent.metadata.get("budget_exhausted").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(agent.tokens_used, 12_345);
+    }
+
+    #[test]
+    fn resolve_team_budget_injects_cost_only_default() {
+        let mut team = AgentTeam::new("t", "task");
+        resolve_team_budget(&mut team, 10.0);
+        let budget = team.budget.expect("default injected");
+        assert_eq!(budget.max_cost_usd, Some(10.0));
+        assert_eq!(budget.max_tokens, None);
+        // No wall-clock surprise: budget-less teams keep their unbounded
+        // wall-clock behavior.
+        assert_eq!(budget.max_time_secs, None);
+    }
+
+    #[test]
+    fn resolve_team_budget_never_overrides_explicit_budget() {
+        let mut team = AgentTeam::new("t", "task").with_budget(TeamBudget {
+            max_cost_usd: None,
+            max_tokens: Some(1_000),
+            max_time_secs: Some(30),
+        });
+        resolve_team_budget(&mut team, 10.0);
+        let budget = team.budget.expect("kept");
+        assert_eq!(budget.max_cost_usd, None, "tokens-only budget untouched");
+        assert_eq!(budget.max_tokens, Some(1_000));
+        assert_eq!(budget.max_time_secs, Some(30));
+    }
+
+    #[test]
+    fn executor_default_budget_mirrors_config_default() {
+        let executor = make_executor();
+        assert_eq!(
+            executor.default_team_budget_usd,
+            crate::config::TeamsConfig::default().max_total_budget_usd
+        );
+    }
+
+    #[tokio::test]
+    async fn prespawn_budget_skip_parallel_denies_all_agents() {
+        let (executor, mut rx, _guard_dir) = hermetic_executor();
+        let mut team = executor
+            .create_team(
+                "Over budget".to_string(),
+                TeamConfig {
+                    budget: Some(zero_cost_budget()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        executor
+            .add_parallel_agents(&mut team, 2, "burn tokens")
+            .await
+            .unwrap();
+
+        let result = executor.execute(team).await;
+        assert!(!result.success, "$0.00 cap must deny the run");
+        for agent in &result.team.agents {
+            assert_eq!(agent.status, SubAgentStatus::Skipped);
+            let reason = agent.metadata.get("skip_reason").expect("skip reason");
+            assert!(reason.contains("budget"), "got: {reason}");
+        }
+        let errors = drain_errors(&mut rx);
+        assert_eq!(errors.len(), 2, "one denial event per agent: {errors:?}");
+        assert!(errors.iter().all(|e| e.contains("budget")));
+    }
+
+    #[tokio::test]
+    async fn prespawn_budget_skip_sequence_denies_remaining_agents() {
+        let (executor, mut rx, _guard_dir) = hermetic_executor();
+        let mut team = executor
+            .create_team(
+                "Over budget".to_string(),
+                TeamConfig {
+                    mode: TeamMode::Sequence,
+                    budget: Some(zero_cost_budget()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        executor
+            .add_parallel_agents(&mut team, 2, "burn tokens")
+            .await
+            .unwrap();
+
+        let result = executor.execute(team).await;
+        assert!(!result.success);
+        for agent in &result.team.agents {
+            assert_eq!(agent.status, SubAgentStatus::Skipped);
+            let reason = agent.metadata.get("skip_reason").expect("skip reason");
+            assert!(reason.contains("budget"), "got: {reason}");
+        }
+        assert!(
+            result.error.unwrap().contains("sequence"),
+            "sequence close path surfaced the failure"
+        );
+        let errors = drain_errors(&mut rx);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+    }
+
+    #[tokio::test]
+    async fn prespawn_budget_skip_dag_denies_wave_and_dependents() {
+        let (executor, mut rx, _guard_dir) = hermetic_executor();
+        let mut team = executor
+            .create_team(
+                "Over budget".to_string(),
+                TeamConfig {
+                    mode: TeamMode::Dag,
+                    budget: Some(zero_cost_budget()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        executor
+            .add_agent(&mut team, SubAgent::new("root", "wave zero"))
+            .await
+            .unwrap();
+        executor
+            .add_agent(
+                &mut team,
+                SubAgent::new("leaf", "wave one").with_dependency("root"),
+            )
+            .await
+            .unwrap();
+
+        let result = executor.execute(team).await;
+        assert!(!result.success);
+        // Wave-zero spawn denied; the dependent is skipped with it, and the
+        // scheduler drains instead of stalling (the test finishing proves
+        // termination).
+        for agent in &result.team.agents {
+            assert_eq!(agent.status, SubAgentStatus::Skipped, "{:?}", agent.id);
+            let reason = agent.metadata.get("skip_reason").expect("skip reason");
+            assert!(reason.contains("budget"), "got: {reason}");
+        }
+        let errors = drain_errors(&mut rx);
+        assert_eq!(errors.len(), 1, "the wave-zero denial: {errors:?}");
+    }
+
+    #[test]
+    fn record_agent_spend_folds_remote_results_and_error_partials() {
+        use crate::engine::team::policy::{AgentResult, AgentUsage};
+        let guard = TeamBudgetGuard::new(&TeamBudget {
+            max_cost_usd: Some(0.5),
+            max_tokens: None,
+            max_time_secs: None,
+        });
+
+        let ok = Ok(AgentResult::success("remote-1", "done".to_string())
+            .with_usage(AgentUsage::new(300, 200))
+            .with_cost(0.25));
+        record_agent_spend(&guard, &ok);
+        assert_eq!(guard.spend_tokens.load(Ordering::Relaxed), 500);
+        assert_eq!(guard.spend_cents.load(Ordering::Relaxed), 25);
+
+        let err = Err(TeamError::with_agent("aborted", "remote-2", "boom").with_spend(700, 0.5));
+        record_agent_spend(&guard, &err);
+        assert_eq!(guard.spend_tokens.load(Ordering::Relaxed), 1_200);
+        assert_eq!(guard.spend_cents.load(Ordering::Relaxed), 75);
+        assert!(guard.breach_reason(0).is_some(), "cap now breached");
     }
 }
