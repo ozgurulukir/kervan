@@ -243,6 +243,7 @@ mod tests {
             max_entries: 1000,
             cleanup_interval_hours: 24,
             prompt_char_budget: 6000,
+            decision_extraction: Default::default(),
         }
     }
 
