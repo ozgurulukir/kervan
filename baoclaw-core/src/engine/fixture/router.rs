@@ -183,7 +183,8 @@ pub(crate) fn plan_route(
 /// uses (kit handles → transport server → stream router → mailbox leg), so
 /// binding order never matters. `None` = mesh off or leg unbound: a normal
 /// configuration in which fixture output simply stays journal-only.
-async fn mailbox_from_mesh(mesh: &MeshHandleSet) -> Option<Arc<AgentMailbox>> {
+/// Shared with the turn-boundary context builder (`fixture::context`).
+pub(super) async fn mailbox_from_mesh(mesh: &MeshHandleSet) -> Option<Arc<AgentMailbox>> {
     let server = mesh.server()?;
     let router = server.state.stream_router.read().await.clone()?;
     router.mailbox().await

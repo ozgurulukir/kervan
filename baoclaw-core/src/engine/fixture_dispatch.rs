@@ -33,8 +33,9 @@
 //!   throwaway multi-thread runtime blocks on the future. `block_in_place`
 //!   requires the multi-thread flavor the daemon already runs.
 //!
-//! v1: the startup `context_fn` supplies an empty inbox (mesh-lifetime decoupling);
-//! `TeamDispatcher` holds the daemon executor `Arc` for the process lifetime; no mesh dispatch in v1.
+//! The startup `context_fn` supplies the live mailbox inbox digest at each
+//! fire (turn-boundary injection, see `fixture::context`); `TeamDispatcher`
+//! holds the daemon executor `Arc` for the process lifetime.
 //!
 //! Router slot (24D deliverable 5, issue #162): right after `block_on_execute`
 //! returns the [`TeamResult`] — before the 200-char summary clamp — the
