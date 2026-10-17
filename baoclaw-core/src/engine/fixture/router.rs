@@ -67,9 +67,9 @@ pub(super) fn stamp_chain(envelope: &mut MailboxEnvelope, chain: &str) {
 }
 
 /// Whether `chain` matches a chain id this engine mints —
-/// `(sched|trig):<label>:<seq>` with label `[A-Za-z0-9._-]{1,` [`MAX_ID_LEN`]
-/// `}`, seq `[0-9]{1,19}`, total length ≤ 128. Drain extraction is a
-/// remote-input boundary: the value becomes a
+/// `(sched|trig):<label>:<seq>` with label `[A-Za-z0-9._-]{1,64}`
+/// (= `spec::MAX_ID_LEN`), seq `[0-9]{1,19}`, total length ≤ 128. Drain
+/// extraction is a remote-input boundary: the value becomes a
 /// [`crate::engine::fixture::HopTracker`] key, a feed correlation id, and
 /// skip-reason text, so anything outside the minted shapes is refused
 /// instead of entering governance state. The label cap shares
