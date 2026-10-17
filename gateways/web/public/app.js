@@ -3808,7 +3808,22 @@ inputEl.focus();
   function payloadText(m) {
     const p = m ? m.payload : undefined;
     if (p === undefined || p === null) return "(empty payload)";
-    if (typeof p === "string") return p;
+    if (typeof p === "string") {
+      try {
+        const o = JSON.parse(p);
+        if (
+          o &&
+          typeof o === "object" &&
+          !Array.isArray(o) &&
+          typeof o.text === "string" &&
+          Object.keys(o).length <= 3
+        )
+          return o.text;
+      } catch (e) {
+        /* plain text payload */
+      }
+      return p;
+    }
     try {
       return JSON.stringify(p, null, 2);
     } catch (e) {
@@ -4101,6 +4116,26 @@ inputEl.focus();
         typeof data.folders === "object"
           ? data.folders
           : null;
+      // Issue #186: if the selected message vanished from every folder
+      // (in-memory journal cleared on daemon restart), retire the selection
+      // instead of leaving a dead payload/thread pane behind.
+      if (selectedId) {
+        const stillThere = Object.keys(foldersData || {}).some(function (k) {
+          return (
+            Array.isArray(foldersData[k]) &&
+            foldersData[k].some(function (x) {
+              return x && x.messageId === selectedId;
+            })
+          );
+        });
+        if (!stillThere) {
+          selectedId = null;
+          const threadBox = $("mailbox-thread-box");
+          if (threadBox) threadBox.innerHTML = "";
+          readingEl.innerHTML =
+            '<div class="mailbox-empty">Selection retired — the mailbox journal is in-memory and clears on daemon restart.</div>';
+        }
+      }
       // A stale list response must not flip the Health tab back to the panes.
       if (activeFolder !== "health") renderList();
     } else if (msg.method === "mailbox.detail") {
