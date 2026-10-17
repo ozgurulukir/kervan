@@ -1518,11 +1518,17 @@ fn start_fixture_engine(shared: &SharedState) {
         // default cost cap becomes their team-level backstop.
         .with_default_team_budget_usd(cfg.teams.max_total_budget_usd),
     );
-    let dispatcher = std::sync::Arc::new(crate::engine::fixture_dispatch::TeamDispatcher::new(
-        executor,
-    ));
-    // v1: the context callback supplies an empty inbox — mailbox context is
-    // decoupled from the engine lifetime; drain-site notify lands later.
+    let dispatcher = std::sync::Arc::new(
+        crate::engine::fixture_dispatch::TeamDispatcher::new(executor)
+            // 24D deliverable 5: late-bound mesh handles so runs with an
+            // output_contract.mailbox_to route into the agent mailbox at the
+            // post-dispatch slot (fixture::router). Handles bind when the
+            // mesh starts; until then output stays journal-only.
+            .with_mesh(shared.headless_kit.mesh.clone()),
+    );
+    // v1: the context callback supplies an empty inbox — rendered inbox
+    // context stays decoupled from the engine lifetime (the mailbox drain
+    // itself pokes the trigger queue at the drain site; see fixture::globals).
     let context_fn = std::sync::Arc::new(|| {
         let now = chrono::Utc::now();
         crate::engine::fixture::FixtureContext {
