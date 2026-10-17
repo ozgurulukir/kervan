@@ -313,3 +313,97 @@ fn test_config_reload_fails_on_corrupt_json_without_corrupting_live_state() {
     assert_eq!(running.model, "stable-model");
     assert_eq!(running.max_parallel_tools, 8);
 }
+
+#[test]
+fn test_config_set_gateway_snake_leaf_lands_on_renamed_spelling() {
+    // The gateway-facing leaves serialize in camelCase (the TS gateway
+    // loader reads that spelling only). A snake_case dotted key must be
+    // rewritten onto the serialized leaf, or the mutated object carries
+    // BOTH spellings and serde rejects the duplicate field on load.
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+
+    // (a) snake spelling under gateways.* applies…
+    let mut cfg = BaoclawConfig::default();
+    let res = apply_config_mutation(
+        &mut cfg,
+        "gateways.whatsapp.dm_policy",
+        json!("ignore"),
+        false,
+    );
+    assert!(res.is_ok(), "snake gateway leaf must apply: {res:?}");
+    assert_eq!(cfg.gateways.whatsapp.dm_policy, "ignore");
+
+    // …saves in the camelCase spelling only…
+    cfg.save_to(&config_path).unwrap();
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        saved_text.contains("\"dmPolicy\""),
+        "serialized leaf is camelCase, got: {saved_text}"
+    );
+    assert!(
+        !saved_text.contains("\"dm_policy\""),
+        "snake spelling must not re-emerge beside its rename"
+    );
+
+    // …and reloads WITHOUT a duplicate-field error, readable via the
+    // camelCase key the TS gateway loader consumes.
+    let reloaded = baoclaw_core::config::load_config_from(&config_path);
+    assert_eq!(reloaded.gateways.whatsapp.dm_policy, "ignore");
+    let raw: serde_json::Value = serde_json::from_str(&saved_text).unwrap();
+    assert_eq!(raw["gateways"]["whatsapp"]["dmPolicy"], "ignore");
+
+    // The telegram/feishu shared leaf normalizes to the same target.
+    let mut feishu_cfg = BaoclawConfig::default();
+    let res = apply_config_mutation(
+        &mut feishu_cfg,
+        "gateways.feishu.allowed_chat_ids",
+        json!(["oc_1", "oc_2"]),
+        false,
+    );
+    assert!(res.is_ok(), "shared snake leaf must apply: {res:?}");
+    assert_eq!(
+        feishu_cfg.gateways.feishu.allowed_chat_ids,
+        vec!["oc_1".to_string(), "oc_2".to_string()]
+    );
+
+    // (b) the camelCase spelling keeps working untouched.
+    let mut camel_cfg = BaoclawConfig::default();
+    let res = apply_config_mutation(
+        &mut camel_cfg,
+        "gateways.whatsapp.dmPolicy",
+        json!("allow"),
+        false,
+    );
+    assert!(res.is_ok(), "camel gateway leaf must apply: {res:?}");
+    assert_eq!(camel_cfg.gateways.whatsapp.dm_policy, "allow");
+
+    let res = apply_config_mutation(
+        &mut camel_cfg,
+        "gateways.telegram.escalation_chat_id",
+        json!(777),
+        false,
+    );
+    assert!(res.is_ok());
+    assert_eq!(camel_cfg.gateways.telegram.escalation_chat_id, Some(777));
+}
+
+#[test]
+fn test_config_set_non_gateway_snake_keys_are_not_rewritten() {
+    // The leaf-normalization table applies ONLY under gateways.*: every
+    // other section keeps its snake_case spelling end to end.
+    let mut cfg = BaoclawConfig::default();
+    let res = apply_config_mutation(&mut cfg, "catalog.debounce_ms", json!(400), false);
+    assert!(res.is_ok());
+    assert_eq!(cfg.catalog.debounce_ms, 400);
+
+    let text = serde_json::to_string(&cfg).unwrap();
+    assert!(text.contains("\"debounce_ms\""));
+    assert!(!text.contains("\"debounceMs\""));
+
+    // A snake leaf under gateways.* that maps to no rename passes through
+    // verbatim too (case-neutral single words never needed a rename).
+    let res = apply_config_mutation(&mut cfg, "gateways.web.port", json!(9091), false);
+    assert!(res.is_ok());
+    assert_eq!(cfg.gateways.web.port, Some(9091));
+}

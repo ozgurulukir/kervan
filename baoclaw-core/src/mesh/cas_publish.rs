@@ -539,10 +539,16 @@ mod tests {
     /// Defense-in-depth: an execution_dir outside the worker's worktree base
     /// (or a missing base — fail closed) refuses publication entirely, so a
     /// tool result can never point publication at arbitrary node paths.
+    /// The base and the rogue dir both REALLY exist, so canonicalize
+    /// succeeds on both sides and the refusal is exercised by the actual
+    /// `starts_with` containment comparison — not by a canonicalize failure
+    /// on a never-created base (which would pass even if the comparison
+    /// regressed to always-true).
     #[tokio::test]
     async fn t_request_level_refuses_exec_dir_outside_worktree_base() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&base).unwrap();
         let rogue_dir = tmp.path().join("rogue");
         write_exec_file(&rogue_dir, "x.txt", b"body");
         let store = CasStore::new(tmp.path().join("cas")).unwrap();
@@ -566,5 +572,34 @@ mod tests {
             .await;
         assert!(result_data.get("deliverables").is_none());
         assert!(!store.contains(&sha_hex(b"body")));
+    }
+
+    /// The positive control for the containment comparison above: an
+    /// execution dir INSIDE a real worktree base canonicalizes on both
+    /// sides and publishes — pinning that the gate accepts containment
+    /// (not merely that it refuses everything).
+    #[tokio::test]
+    async fn t_request_level_publishes_exec_dir_inside_worktree_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("worktrees");
+        let exec_dir = base.join("wt-a/exec");
+        write_exec_file(&exec_dir, "x.txt", b"body");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let mut result_data = serde_json::json!({ "execution_dir": exec_dir });
+        let request_input =
+            serde_json::json!({ "project_slug": "proj-x", "deliverables": ["x.txt"] });
+
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "call-11",
+            Some(&base),
+        )
+        .await;
+        let entries = result_data["deliverables"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["path"], "x.txt");
+        assert!(store.contains(&sha_hex(b"body")));
     }
 }
