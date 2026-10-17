@@ -3768,7 +3768,7 @@ inputEl.focus();
     }
   }
   function attClass(att) {
-    if (att === "verified") return "verified";
+    if (att === "verified" || att === "self") return "verified";
     if (att === "invalid" || att === "unknown_peer") return att;
     return "missing";
   }
@@ -3811,12 +3811,15 @@ inputEl.focus();
     if (typeof p === "string") {
       try {
         const o = JSON.parse(p);
+        // Unwrap ONLY the canonical single-key `{"text": ...}` fixture
+        // payload; multi-key objects keep the raw JSON render so sibling
+        // fields stay visible in the oversight pane.
         if (
           o &&
           typeof o === "object" &&
           !Array.isArray(o) &&
           typeof o.text === "string" &&
-          Object.keys(o).length <= 3
+          Object.keys(o).length === 1
         )
           return o.text;
       } catch (e) {
@@ -4118,9 +4121,11 @@ inputEl.focus();
           : null;
       // Issue #186: if the selected message vanished from every folder
       // (in-memory journal cleared on daemon restart), retire the selection
-      // instead of leaving a dead payload/thread pane behind.
-      if (selectedId) {
-        const stillThere = Object.keys(foldersData || {}).some(function (k) {
+      // instead of leaving a dead payload/thread pane behind. Only retire on
+      // positive evidence — a malformed response (foldersData null) keeps
+      // the current selection.
+      if (selectedId && foldersData) {
+        const stillThere = Object.keys(foldersData).some(function (k) {
           return (
             Array.isArray(foldersData[k]) &&
             foldersData[k].some(function (x) {
