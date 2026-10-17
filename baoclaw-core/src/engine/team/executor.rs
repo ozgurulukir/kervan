@@ -225,15 +225,17 @@ fn finalize_team_error(
 /// Tools strictly excluded from sub-agent toolsets.
 ///
 /// Sub-agents inherit project Long-Term Memory as read-only and communicate findings
-/// via `SharedState` (Blackboard). Mutating tools (`MemoryTool`, `EvolveTool`) as well
-/// as orchestration-level tools (`TeamTool`, `AgentTool`, `ToolSearchTool`) are filtered out
-/// to enforce anti-tamper single-writer integrity (`memory.jsonl`).
+/// via `SharedState` (Blackboard). Mutating tools (`MemoryTool`, `Evolve` — the
+/// self-improve builtin's registry name) as well as orchestration-level tools
+/// (`TeamTool`, `AgentTool`, `ToolSearchTool`) are filtered out to enforce
+/// anti-tamper single-writer integrity (`memory.jsonl`). Entries must match the
+/// tools' registry `name()`s exactly — a stale name silently stops excluding.
 pub const SUBAGENT_EXCLUDED_TOOLS: &[&str] = &[
     "TeamTool",
     "AgentTool",
     "ToolSearchTool",
     "MemoryTool",
-    "EvolveTool",
+    "Evolve",
 ];
 
 /// One per-agent usage row for the 24C team rollup. Extracted from
@@ -4369,10 +4371,16 @@ mod tests {
 
     #[test]
     fn test_subagent_toolset_excludes_memory_and_evolve() {
+        // Regression (anti-tamper exclusion): the list matches by registry
+        // name() and the self-improve builtin's registry name is "Evolve"
+        // (`EvolveTool` is only the Rust type name). The list once said
+        // "EvolveTool", a dead entry that let Evolve survive fixture and
+        // sub-agent toolsets — resolve_without(SUBAGENT_EXCLUDED_TOOLS) is
+        // the exact seam those runs use.
         let tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(NamedMockTool("BashTool")),
             Arc::new(NamedMockTool("MemoryTool")),
-            Arc::new(NamedMockTool("EvolveTool")),
+            Arc::new(NamedMockTool("Evolve")),
             Arc::new(NamedMockTool("TeamTool")),
             Arc::new(NamedMockTool("AgentTool")),
             Arc::new(NamedMockTool("ToolSearchTool")),
@@ -4385,10 +4393,29 @@ mod tests {
 
         assert_eq!(names, vec!["BashTool", "CustomTool"]);
         assert!(!names.contains(&"MemoryTool"));
-        assert!(!names.contains(&"EvolveTool"));
+        assert!(!names.contains(&"Evolve"));
         assert!(!names.contains(&"TeamTool"));
         assert!(!names.contains(&"AgentTool"));
         assert!(!names.contains(&"ToolSearchTool"));
+    }
+
+    #[test]
+    fn subagent_exclusion_list_pins_registry_names() {
+        // Wire-or-remove for the exclusion list itself: entries are matched
+        // against registry name()s, so a stale name is dead and silently
+        // stops excluding. The exact contents are pinned; the names must
+        // track the builtins' registry names (Evolve = the self-improve
+        // builtin's name; see evolve_tool).
+        assert_eq!(
+            SUBAGENT_EXCLUDED_TOOLS,
+            &[
+                "TeamTool",
+                "AgentTool",
+                "ToolSearchTool",
+                "MemoryTool",
+                "Evolve"
+            ]
+        );
     }
 
     #[tokio::test]

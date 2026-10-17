@@ -45,7 +45,7 @@ pub use engine::{FixtureEngine, HopTracker, TickReport};
 pub use globals::{install_engine, notify_mailbox_delivered};
 pub use registry::{default_fixture_dir, FixtureRegistry, LoadReport};
 pub use render::{FixtureContext, FixtureDispatcher, FixtureRunOutcome, NoopDispatcher};
-pub(crate) use router::route_after_execute;
+pub(crate) use router::{fixture_chain_from_delivered, route_after_execute};
 pub use spec::{
     is_due, next_due, validate_fixture, BudgetCap, FixtureSpec, OutputContract, ScheduleSpec,
     TriggerSpec,
