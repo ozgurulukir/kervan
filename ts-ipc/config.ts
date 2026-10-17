@@ -16,6 +16,8 @@ export interface ModelProfile {
 export interface TelegramConfig {
   token: string;
   allowedChatIds: number[];
+  /** Explicit egress proxy URL; null = fall back to standard proxy env vars. */
+  proxy: string | null;
 }
 
 export interface FeishuConfig {
@@ -261,6 +263,7 @@ export function createDefaultConfig(): BaoClawConfig {
     telegram: {
       token: "",
       allowedChatIds: [],
+      proxy: null,
     },
     feishu: {
       allowedChatIds: [],
@@ -412,6 +415,8 @@ export function loadConfig(customPath?: string): BaoClawConfig {
             typeof id === "number" && Number.isSafeInteger(id),
         )
       : [],
+    proxy:
+      typeof tg.proxy === "string" && tg.proxy.length > 0 ? tg.proxy : null,
   };
 
   const feishu = raw.feishu ?? raw.gateways?.feishu ?? raw.extra?.feishu ?? {};
