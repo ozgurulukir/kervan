@@ -252,6 +252,9 @@ pub async fn call_api_with_fallback(
                         config.compact_fail_count
                     );
                     reactive_compact(messages, None);
+                    if let Some(ref sm) = config.session_memory {
+                        sm.rebase(messages.len());
+                    }
                     let _ = tx.send(EngineEvent::Progress {
                             tool_use_id: String::new(),
                             data: serde_json::json!({"message": "Reactive compact applied, retrying..."}),
@@ -264,6 +267,9 @@ pub async fn call_api_with_fallback(
                 let tokens_before = estimate_tokens(messages);
                 match compact_messages(messages, tx.clone(), &*config, keep).await {
                     Ok(_) => {
+                        if let Some(ref sm) = config.session_memory {
+                            sm.rebase(messages.len());
+                        }
                         record_compact_feedback(
                             &mut config.adaptive_compact,
                             messages,
@@ -280,6 +286,9 @@ pub async fn call_api_with_fallback(
                         config.compact_fail_count += 1;
                         // Compaction failed, try reactive compact as fallback
                         reactive_compact(messages, None);
+                        if let Some(ref sm) = config.session_memory {
+                            sm.rebase(messages.len());
+                        }
                     }
                 }
             }
@@ -289,6 +298,9 @@ pub async fn call_api_with_fallback(
                 if matches!(&last.content, MessageContent::User { .. }) {
                     eprintln!("Bad request, removing last user message to keep history clean");
                     messages.pop();
+                    if let Some(ref sm) = config.session_memory {
+                        sm.rebase(messages.len());
+                    }
                 }
             }
             let err = EngineError {

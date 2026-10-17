@@ -184,6 +184,12 @@ impl SessionMemory {
         *guard = count;
     }
 
+    /// Explicitly rebase the recorded message count baseline when history shrinks
+    /// (e.g. after compaction or history trimming).
+    pub fn rebase(&self, count: usize) {
+        self.set_message_count(count);
+    }
+
     /// Messages since the last summary update, for freshness hints.
     /// `None` when freshness is unknown — the baseline is in-memory only and
     /// resets to 0 on process load, so a restored session cannot say how old
@@ -277,12 +283,19 @@ mod tests {
 
         // Perform zero-cost session memory compaction
         assert!(session_memory_compact(&mut mem, &sm.get()));
-        // History shrank to 11 (compaction). Before the rebase fix this
-        // condition was unsatisfiable for the rest of the session.
+        // History shrank to 11 (compaction: 1 boundary + 10 recent messages).
+        // Before the rebase fix, the update threshold condition (message_count >= last + UPDATE_INTERVAL)
+        // was unsatisfiable for the rest of the session because last remained at 50 while count dropped to 11.
         assert_eq!(mem.len(), 11);
 
+        // Self-healing rebase when checking should_update
         assert!(!sm.should_update(mem.len()));
-        // Next interval fires UPDATE_INTERVAL messages after the new size.
+        // Next interval fires UPDATE_INTERVAL messages after the new rebased baseline size.
+        assert!(sm.should_update(mem.len() + UPDATE_INTERVAL));
+
+        // Explicit rebase API call
+        sm.rebase(mem.len());
+        assert!(!sm.should_update(mem.len()));
         assert!(sm.should_update(mem.len() + UPDATE_INTERVAL));
     }
 
