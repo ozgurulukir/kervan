@@ -278,3 +278,29 @@ test("saveConfig atomically writes file with 0600 permissions on Unix", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("loadConfig maps telegram.escalationChatId with safe-integer validation", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-cfg-esc-"));
+  try {
+    const filePath = path.join(tmpDir, "config.json");
+
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({ telegram: { escalationChatId: 777 } }),
+    );
+    assert.strictEqual(loadConfig(filePath).telegram?.escalationChatId, 777);
+
+    // Malformed values fall back to null (first-allowed-chat semantics).
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({ telegram: { escalationChatId: "nope" } }),
+    );
+    assert.strictEqual(loadConfig(filePath).telegram?.escalationChatId, null);
+
+    // Absent knob defaults to null.
+    fs.writeFileSync(filePath, JSON.stringify({ telegram: { token: "t" } }));
+    assert.strictEqual(loadConfig(filePath).telegram?.escalationChatId, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
