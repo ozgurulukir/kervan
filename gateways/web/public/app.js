@@ -1109,6 +1109,12 @@ function connectTab(cwd) {
     if (msg.type === "data") {
       window.dispatchEvent(new CustomEvent("smartui:data", { detail: msg }));
     }
+    // SmartUI form round-trip: acks flow back for the inline feedback fold
+    if (msg.type === "formAck") {
+      window.dispatchEvent(
+        new CustomEvent("smartui:form-ack", { detail: msg }),
+      );
+    }
     if ((isDefault || isHome) && msg.type === "init") {
       const isHomeSession = msg.data?.session_id === "home";
       if (isHomeSession) {
@@ -1427,6 +1433,28 @@ window.addEventListener("smartui:rpc", (e) => {
     w.send(JSON.stringify(m));
   } catch (err) {
     console.error("smartui:rpc", err);
+  }
+});
+
+// SmartUI form round-trip köprüsü: correlated submit — the renderer stamps
+// an id and folds the gateway's formAck replies into inline feedback.
+// Without a live transport, fail the submission immediately so the form
+// shows the error state instead of waiting out its ack timeout.
+window.addEventListener("smartui:form", (e) => {
+  try {
+    const m = e.detail || {};
+    const w = getActiveWs();
+    if (!w || w.readyState !== 1 || !m.id) {
+      window.dispatchEvent(
+        new CustomEvent("smartui:form-ack", {
+          detail: { id: m.id, ok: false, message: "not connected" },
+        }),
+      );
+      return;
+    }
+    w.send(JSON.stringify({ action: "form", id: m.id, form: m.form }));
+  } catch (err) {
+    console.error("smartui:form", err);
   }
 });
 

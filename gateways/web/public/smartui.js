@@ -448,7 +448,61 @@
     return box;
   };
 
-  // Level 2: form — structured action round-trip
+  // Level 2: form — structured action round-trip with a correlated ack
+  // (#159). A submit stamps a page-unique id, hands the payload to the
+  // page bridge (app.js forwards it as a WS "form" action), and renders
+  // inline feedback folded from `formAck` messages: pending → success /
+  // error, with a deadline failing the state when no ack arrives (socket
+  // died, or no bridge at all — e.g. the static demo pages). The
+  // submission itself is never retried: every forward becomes a fresh
+  // agent prompt, so a retry could double-fire — only the ack has a
+  // deadline.
+  const FORM_ACK_TIMEOUT_MS = 8000;
+  let formSeq = 0;
+
+  /** Pure: the correlated wire payload for one submit. The id rides the
+   *  envelope — never inside the agent-visible form JSON, whose shape is
+   *  the stable `[smartui:form] {form, action, values}` contract. */
+  function formSubmitPayload(n, values, id) {
+    return {
+      id,
+      form: n.name ?? "form",
+      action: n.action ?? "submit",
+      values,
+    };
+  }
+
+  /** Pure: fold one formAck message into a submission's feedback state.
+   *  state is null while nothing is in flight, else
+   *  { id, phase: "pending"|"success"|"error", message, deadline }.
+   *  Latest ack for the id wins — the immediate "submitted" ack can still
+   *  be corrected by a later failure from the forward path — but the first
+   *  error sticks (no success resurrection), acks for other ids and junk
+   *  messages are ignored, and once past the deadline a pending state
+   *  fails as a timeout that nothing can clear. */
+  function formFeedbackNext(state, msg, now) {
+    if (!state) return state;
+    if (state.phase === "pending" && now >= state.deadline)
+      return {
+        id: state.id,
+        phase: "error",
+        message: "no confirmation received (timeout)",
+      };
+    if (!msg || typeof msg !== "object" || msg.id !== state.id) return state;
+    if (state.phase === "error") return state;
+    if (msg.ok === false)
+      return {
+        id: state.id,
+        phase: "error",
+        message: String(msg.message || "submission failed"),
+      };
+    return {
+      id: state.id,
+      phase: "success",
+      message: String(msg.message || "sent"),
+    };
+  }
+
   C.form = (n) => {
     const f = el("div", "sui-form");
     if (n.title) f.appendChild(el("div", "sui-card-title", n.title));
@@ -485,23 +539,70 @@
     });
     const btn = el("button", "sui-btn sui-form-submit", n.submit ?? "Submit");
     btn.type = "button";
+    const feedback = el("div", "sui-form-feedback");
+    let fbState = null; // formFeedbackNext state machine value
+    let fbTimer = 0;
+    const renderFeedback = () => {
+      feedback.innerHTML = "";
+      if (!fbState) return;
+      if (fbState.phase === "pending")
+        feedback.appendChild(el("span", "sui-badge sui-tone-info", "sending…"));
+      else if (fbState.phase === "success")
+        feedback.appendChild(
+          el("span", "sui-badge sui-tone-ok", "✓ " + fbState.message),
+        );
+      else
+        feedback.appendChild(
+          el("span", "sui-badge sui-tone-error", "✕ " + fbState.message),
+        );
+    };
+    const foldFeedback = (msg, now) => {
+      const next = formFeedbackNext(
+        fbState,
+        msg,
+        now == null ? Date.now() : now,
+      );
+      if (next === fbState) return;
+      fbState = next;
+      renderFeedback();
+    };
+    // Ack listener: self-releasing once the form leaves the DOM (live
+    // re-renders rebuild the component).
+    const onAck = (e) => {
+      if (!f.isConnected) {
+        window.removeEventListener("smartui:form-ack", onAck);
+        return;
+      }
+      foldFeedback(e && e.detail);
+    };
+    window.addEventListener("smartui:form-ack", onAck);
     btn.onclick = () => {
       const values = {};
       Object.keys(state).forEach((k) => {
         values[k] = state[k]();
       });
-      const payload = {
-        form: n.name ?? "form",
-        action: n.action ?? "submit",
-        values,
+      const id = "f" + ++formSeq;
+      fbState = {
+        id,
+        phase: "pending",
+        message: "",
+        deadline: Date.now() + FORM_ACK_TIMEOUT_MS,
       };
+      renderFeedback();
+      if (fbTimer) clearTimeout(fbTimer);
+      fbTimer = setTimeout(() => {
+        fbTimer = 0;
+        if (!f.isConnected) return;
+        foldFeedback(null); // past the deadline the fold decides
+      }, FORM_ACK_TIMEOUT_MS);
       window.dispatchEvent(
-        new CustomEvent("smartui:send", {
-          detail: "[smartui:form] " + JSON.stringify(payload),
+        new CustomEvent("smartui:form", {
+          detail: formSubmitPayload(n, values, id),
         }),
       );
     };
     f.appendChild(btn);
+    f.appendChild(feedback);
     return f;
   };
 
@@ -1072,5 +1173,7 @@
     teleCost,
     teleDuration,
     teleTrunc,
+    formSubmitPayload,
+    formFeedbackNext,
   };
 })();
