@@ -1530,7 +1530,8 @@ fn start_fixture_engine(shared: &SharedState) {
     // LIVE mailbox inbox digest at every fire (turn boundary) — late-bound
     // through the same handle set as the dispatcher, so a mesh leg that is
     // not bound yet (or mesh off) degrades to the empty form, never a
-    // failed fire. See fixture::context for the clamp + resolution path.
+    // failed fire. See fixture::context for the resolution path and
+    // fixture::digest for the clamp.
     let mesh = shared.headless_kit.mesh.clone();
     let context_fn =
         std::sync::Arc::new(move || crate::engine::fixture::turn_boundary_context(&mesh));
