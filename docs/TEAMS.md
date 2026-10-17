@@ -496,7 +496,12 @@ abort/timeout), every spawn is denied once a cap is met, and each agent
 stops at its next turn boundary with `budget_exceeded` when the shared
 spend trips. Teams created without a budget inherit
 `teams.max_total_budget_usd` (default $10) as a cost-only cap — an
-explicit team budget always wins.
+explicit team budget always wins. At close, the executor emits ONE
+`task.completed` rollup line (agent `team-rollup`: agents count, token
+total, cost, wall duration, per-agent detail) so every terminal path —
+including timeouts and operator aborts — is accounted; the
+`teams.telemetry_emit` knob (default `true`) gates that rollup only,
+never the per-agent feed events.
 
 #### Sub-Agent System Prompt (`teams.lean_subagent_context`)
 
