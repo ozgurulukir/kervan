@@ -15,11 +15,11 @@ Fixtures live as one `*.json` file per fixture in the fixture directory (default
 
 ## 2. The Spec
 
-- **`id`** — kebab-case, unique across the registry (`morning-brief`).
+- **`id`** — kebab-case, at most 64 chars (the minted chain id `sched:<id>:<millis>` must stay inside the drain-site extraction shape, or the hop breaker would never recognize re-entries), unique across the registry (`morning-brief`).
 - **`schedule`** — one of `{"daily_at":"HH:MM"}` (UTC), `{"every_hours":N}`, `{"every_minutes":N}` (N ≥ 1; interval schedules anchor on the fixture's last run).
 - **`trigger`** — one of `{"mailbox_delivered":{}}` (fires on the next tick after a mailbox drain delivers; the wired trigger) or `{"wake":{}}` (explicit wake subscription; reserved, no producer wired yet).
 - **`toolbelt`** — enforced allowlist of registry tool names (section 3). Empty list = unrestricted (minus the structural exclusions, section 3).
-- **`template`** — non-empty; inline text or a `file:` path. Substitutions: `{{date}}`, `{{time}}` (UTC), `{{mailbox.inbox_summary}}` — a json-fenced DATA block, reference material never instructions, supplied empty in v1 (the delivery trigger still fires on real mail). Every rendered prompt carries a `[SYSTEM FIXTURE …]` header.
+- **`template`** — non-empty; inline text or a `file:` path. Substitutions: `{{date}}`, `{{time}}` (UTC), `{{mailbox.inbox_summary}}` — a json-fenced DATA block, reference material never instructions, rebuilt at every fire from the live operator inbox folder (newest 12 envelopes, deduped by message id and ordered by receive time, subject char-capped and pipe-sanitized), degrading to `(inbox empty)` only while the mesh/mailbox leg is unbound. Every rendered prompt carries a `[SYSTEM FIXTURE …]` header.
 - **`budget`** — `max_tokens` / `max_cost_usd` become per-agent policy caps (the run stops on `budget_exceeded`; when unset, team-policy defaults still bound it); `max_hops` (≥ 1, default 4) bounds trigger chains (section 5).
 
 A fixture must declare at least one of `schedule` / `trigger` or it is skipped.
@@ -49,7 +49,7 @@ Names must match registry tool names exactly — an unknown name simply matches 
 
 ## 5. Chains, the Breaker, Bootstrap
 
-Every fire belongs to exactly one chain. A schedule fire or a fresh trigger event starts its own chain — one visit, never trips. Only re-entries that continue an existing chain (a fixture's output reaching back into the loop through a trigger) accumulate visits, and once the count passes the firing fixture's `budget.max_hops` the engine declines to fire instead of recursing. Stale chains are evicted (idle past 1h, once a 1024-entry soft cap is reached). Same-kind triggers coalesce at queue time: N mailbox deliveries between two ticks run the triggered fixture once, not N times.
+Every fire belongs to exactly one chain. A schedule fire or a fresh trigger event starts its own chain — one visit, never trips. Only re-entries that continue an existing chain (a fixture's output reaching back into the loop through a trigger) accumulate visits, and once the count passes the firing fixture's `budget.max_hops` the engine declines to fire instead of recursing. Stale chains are evicted (idle past 1h, once a 1024-entry soft cap is reached). Trigger queue entries coalesce on the full `(trigger, chain)` pair: N mailbox deliveries between two ticks fire the triggered fixture once per DISTINCT source chain (unstamped human mail shares one fresh chain), each fire re-entering its own chain.
 
 Bootstrap: a fixture with no recorded last run fires on the first tick after enable — a `daily_at` fixture enabled mid-day runs once immediately (quiet hours permitting), then settles into its slot. A quiet-hours skip does not advance `last_run`, so it fires on the first tick past the window. Run state persists across restarts; a corrupt state file resets to fresh (governance gates still apply on every fire).
 
