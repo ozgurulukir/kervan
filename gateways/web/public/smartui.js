@@ -673,6 +673,43 @@
     return parts.length ? parts.join(" ") : "—";
   }
 
+  /** Pure: event identity for the rotation merge. The JSONL feed carries
+   *  no sequence numbers — ts (RFC 3339, emitted under the feed mutex, so
+   *  wall-order equals file-order) + kind + correlation_id together are
+   *  unique per emitted record, and the same record read from two file
+   *  generations carries identical fields. Framing-less rows (unparseable
+   *  lines arrive as { line }) fall back to full-content identity. */
+  function feedKey(ev) {
+    if (ev.ts == null && ev.kind == null) return JSON.stringify(ev);
+    return (
+      String(ev.ts) + "\n" + String(ev.kind) + "\n" + String(ev.correlation_id)
+    );
+  }
+
+  /** Pure: merge the previous view window with a freshly read body so the
+   *  feed survives rotation (#159). A rotation resets live.jsonl to a few
+   *  new rows and the gateway correctly serves the new generation — but
+   *  the operator's visible history would reset with it. Union prev +
+   *  next, dedupe by event identity (idempotent for the overlap a tail
+   *  window produces on normal appends), keep the newest `cap` rows: prior
+   *  entries persist until the new file alone covers the view window.
+   *  Rows arrive oldest-first and come back oldest-first; non-object rows
+   *  are dropped (the render filters them anyway). */
+  function mergeFeedRows(prev, next, cap) {
+    const merged = (Array.isArray(prev) ? prev : []).filter(
+      (ev) => ev && typeof ev === "object",
+    );
+    const seen = new Set(merged.map(feedKey));
+    for (const ev of Array.isArray(next) ? next : []) {
+      if (!ev || typeof ev !== "object") continue;
+      const key = feedKey(ev);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(ev);
+    }
+    return merged.slice(-Math.max(1, cap));
+  }
+
   C["activity-feed"] = function (node) {
     const root = el("div", "sui-card sui-tone-default sui-feed");
     const chip = el("span", "sui-badge sui-tone-accent", "last wake —");
@@ -763,6 +800,7 @@
     }
 
     let iv = 0;
+    let rows = []; // rotation-merged view window (oldest first)
     function poll() {
       // Stop when detached (re-render replaces the node) — no leaked timers.
       if (!root.isConnected) {
@@ -771,7 +809,16 @@
         return;
       }
       dataRequest({ action: "data", path: FEED_PATH, tail: FEED_MAX_ROWS })
-        .then((res) => render(res && res.body !== undefined ? res.body : res))
+        .then((res) => {
+          // Rotation merge (#159): union the fresh body with the previous
+          // window so visible history survives the log rolling over.
+          rows = mergeFeedRows(
+            rows,
+            res && res.body !== undefined ? res.body : res,
+            FEED_MAX_ROWS,
+          );
+          render(rows);
+        })
         .catch(() => {
           lastSig = null; // force a rebuild once the feed answers again
           while (list.firstChild) list.removeChild(list.firstChild);
@@ -1166,6 +1213,7 @@
     // (see src/smartuiTelemetry.test.ts, src/smartuiFeed.test.ts).
     feedTone,
     nodeBadge,
+    mergeFeedRows,
     telemetryBar,
     teleRow,
     teleGroup,
