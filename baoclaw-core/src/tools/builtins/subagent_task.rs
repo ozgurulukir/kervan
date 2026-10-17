@@ -95,6 +95,9 @@ impl SubagentRunner for ExecutorSubagentRunner {
             spec.session_id,
             spec.team_id,
             None,
+            // Inbound remote dispatch runs on the executing node without the
+            // caller team's ledger; budget caps ride the per-agent policy.
+            None,
         )
         .await
     }

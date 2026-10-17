@@ -550,6 +550,29 @@ resolve:
   directories (including mid-session "Always allow" grants). Uncovered
   calls are denied immediately with a hint pointing at this knob — never a
   300-second stall.
+
+  **Headless toolbelt seeds (#164):** a headless engine cannot answer an
+  Ask, so a tool its harness *mandates* was denied 100% of the time when no
+  interactive grant had ever covered it (the tool shipped after daemon
+  startup; `inherit` mirrors recorded rules only). When the fixture loop is
+  enabled (`fixtures.enabled`), the toolbelt names declared by the loaded
+  fixtures are collected at startup and seeded as runtime-only allow rules
+  on the sub-agents' headless manager — but only for tools on the
+  headless-safe list (currently `mailbox`, which carries its own security
+  stack by design: per-field WireScrubber DLP, a receiver-side tier gate,
+  and the 256 KiB message cap). A fixture declaring `mailbox` therefore
+  gets its `send` leg resolved to Allow instead of an instant fail-closed
+  deny. The seeds are narrow by construction: tool-name-scoped (never a
+  wildcard), never extended to toolbelt names outside the safe list, never
+  applied to the interactive session (it still prompts), never persisted to
+  `config.json`, and always subordinate to deny rules. With the fixture
+  loop disabled, or when no fixture declares the tool, nothing is seeded
+  and headless behavior is exactly the pre-seed fail-closed default. The
+  seed is scoped to the headless surface, not to individual runs: while a
+  fixture declares `mailbox`, a sub-agent run whose allowlist excludes the
+  tool still gains nothing (the tool is filtered out of its snapshot), but
+  an *unrestricted* headless run (no `allowed_tools`) can reach the seeded
+  tool ungated.
 - `"bypass"` — everything not matched by a deny rule is allowed;
   `always_ask` rules are skipped. The snapshot is taken at daemon startup
   and never flips the interactive session's own mode. Being a copy, it does

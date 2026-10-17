@@ -7,7 +7,10 @@
 // by a rollup with agents_detail, and the no-detail fallback must attach
 // the standalone lines OLDER than a rollup (the ones after it in the
 // newest-first list), never the newer ones. Also pins failed-state
-// propagation (ok:false / status:"failed") and the telemetryBar clamps.
+// propagation (ok:false / status:"failed") and the telemetryBar clamps,
+// plus #161's dispatch.remote rows: the panel must keep mesh-dispatch
+// records (node badge + burn extras rendered only when present) instead of
+// filtering them out.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stubWindow } from "./smartuiTestSetup.js";
@@ -20,6 +23,10 @@ interface TeleRow {
   detail: unknown[] | null;
   tokens: number;
   failed: boolean;
+  /** 8-char node badge text ("" when the event carries no node). */
+  node: string;
+  /** tool_calls burn extra; null when the emitter did not send it. */
+  toolCalls: number | null;
   cost: number;
   ms: number;
   turns: number;
@@ -29,10 +36,9 @@ interface TeleRow {
 
 interface TeleApi {
   telemetryBar: (tokens: number, max: number) => number;
+  nodeBadge: (node: unknown) => string;
   teleRow: (ev: unknown) => TeleRow | null;
-  teleGroup: (
-    evs: TeleRow[],
-  ) => { kind: "rollup" | "agent"; row: TeleRow }[];
+  teleGroup: (evs: TeleRow[]) => { kind: "rollup" | "agent"; row: TeleRow }[];
   teleCost: (v: number) => string;
   teleDuration: (ms: number) => string;
   teleTrunc: (s: string) => string;
@@ -201,4 +207,110 @@ test("telemetry formatters degrade honestly", async () => {
   assert.equal(ui.teleDuration(65_400), "1m5s");
   assert.equal(ui.teleDuration(Number.NaN), "—");
   assert.equal(ui.teleTrunc("x".repeat(30)), "x".repeat(23) + "…");
+});
+
+// ── #161: dispatch.remote rows (mesh sub-agent dispatch records) ──
+
+test("teleRow keeps dispatch.remote rows with node badge and failure state", async () => {
+  const ui = loadSmartUi();
+  // Failure-path shape (remote_dispatch/mod.rs): top-level agent = peer
+  // alias, ok:false + reason, node = the executing node's URN.
+  const failed = ui.teleRow({
+    kind: "dispatch.remote",
+    ts: "2026-10-16T00:00:00Z",
+    node: "urn:baoclaw:node:9f8e7d6c",
+    agent: "laptop",
+    ok: false,
+    reason: "node_unreachable",
+    agent_id: "a1",
+  });
+  assert.ok(failed, "dispatch.remote rows must not be filtered out");
+  assert.equal(failed.agent, "laptop");
+  assert.equal(failed.failed, true);
+  assert.equal(failed.isRollup, false);
+  // The badge is node IDENTITY: the URN prefix is stripped before the
+  // 8-char slice (the activity feed badge renders the same helper), so a
+  // URN-shaped node never shows the constant "urn:baoc".
+  assert.equal(failed.node, "9f8e7d6c");
+  // No node on the event → empty badge, never "undefined".
+  const noNode = ui.teleRow({
+    kind: "dispatch.remote",
+    ts: "2026-10-16T00:00:00Z",
+    alias: "laptop",
+    ok: true,
+  });
+  assert.ok(noNode);
+  assert.equal(noNode.node, "");
+  // Bare hex ids (the mailbox.* emitters strip the prefix Rust-side) pass
+  // through the same slice unchanged.
+  const hex = ui.teleRow({
+    kind: "task.completed",
+    ts: "2026-10-16T00:00:00Z",
+    node: "9f8e7d6cabbab00ba",
+    agent: "solo",
+  });
+  assert.ok(hex);
+  assert.equal(hex.node, "9f8e7d6c");
+});
+
+test("nodeBadge strips the node URN prefix and slices identity", async () => {
+  const ui = loadSmartUi();
+  assert.equal(ui.nodeBadge("urn:baoclaw:node:9f8e7d6cabbab00ba"), "9f8e7d6c");
+  assert.equal(ui.nodeBadge("9f8e7d6cabbab00ba"), "9f8e7d6c");
+  assert.equal(ui.nodeBadge(""), "");
+  assert.equal(ui.nodeBadge(undefined), "");
+  // Other URN namespaces are not node URNs — left alone (sliced only).
+  assert.equal(ui.nodeBadge("urn:baoclaw:artifact:p:d.html"), "urn:baoc");
+});
+
+test("teleRow sums dispatch.remote burn extras only when present", async () => {
+  const ui = loadSmartUi();
+  // Planned mesh-emitter shape: tokens_in/tokens_out/tool_calls ride the
+  // flat record (same key names as the per-agent task.completed extras).
+  const full = ui.teleRow({
+    kind: "dispatch.remote",
+    ts: "2026-10-16T00:00:00Z",
+    node: "urn:baoclaw:node:9f8e7d6c",
+    alias: "laptop",
+    ok: true,
+    tokens_in: 60,
+    tokens_out: 40,
+    cost_usd: 0.02,
+    duration_ms: 1500,
+    tool_calls: 7,
+  });
+  assert.ok(full);
+  assert.equal(full.tokens, 100); // in/out split sums into the token bar
+  assert.equal(full.toolCalls, 7);
+  assert.equal(full.agent, "laptop"); // success rows carry the flat alias
+  assert.equal(full.failed, false);
+  assert.equal(full.cost, 0.02);
+  assert.equal(full.ms, 1500);
+  // Today's live shape (ok/cost_usd/duration_ms only): degrade to no bar
+  // and no tool chip — the row still renders.
+  const bare = ui.teleRow({
+    kind: "dispatch.remote",
+    ts: "2026-10-16T00:00:00Z",
+    node: "urn:baoclaw:node:9f8e7d6c",
+    alias: "laptop",
+    ok: true,
+    cost_usd: 0.02,
+    duration_ms: 1500,
+  });
+  assert.ok(bare);
+  assert.equal(bare.tokens, 0);
+  assert.equal(bare.toolCalls, null);
+});
+
+test("teleRow still drops non-usage kinds", async () => {
+  const ui = loadSmartUi();
+  assert.equal(
+    ui.teleRow({ kind: "session.wake", ts: "2026-10-16T00:00:00Z" }),
+    null,
+  );
+  assert.equal(
+    ui.teleRow({ kind: "mailbox.delivered", ts: "2026-10-16T00:00:00Z" }),
+    null,
+  );
+  assert.equal(ui.teleRow(null), null);
 });

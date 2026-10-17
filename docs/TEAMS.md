@@ -489,6 +489,15 @@ IPC stream surface them as agent progress lines, and a TeamTool run
 collects them into a "Budget Pressure During Run" section of its output
 (and `budget_warnings` in the structured data).
 
+Team-level caps (`max_cost_usd` / `max_tokens` on the team budget) are
+enforced live, not just at close: a shared per-run spend ledger is
+updated from each agent's authoritative usage (and its partials on
+abort/timeout), every spawn is denied once a cap is met, and each agent
+stops at its next turn boundary with `budget_exceeded` when the shared
+spend trips. Teams created without a budget inherit
+`teams.max_total_budget_usd` (default $10) as a cost-only cap — an
+explicit team budget always wins.
+
 #### Sub-Agent System Prompt (`teams.lean_subagent_context`)
 
 Sub-agents are leaf executors (they cannot delegate), so inheriting the
@@ -543,6 +552,18 @@ first mutating tool call. Combined with `teams.isolate_worktrees`, the
 blast radius stays limited to ephemeral worktrees. Boundary extension
 (out-of-cwd reads/writes beyond the configured dirs) always requires an
 interactive decision and remains impossible for sub-agents in every mode.
+
+**Headless toolbelt seeds (#164):** a headless engine cannot answer an Ask,
+so a tool its harness mandates (e.g. `mailbox` on fixture runs) was denied
+even under `inherit` when no interactive grant had ever covered it. When
+the fixture loop is enabled, the toolbelt names declared by the loaded
+fixtures are seeded at startup as runtime-only allow rules on the
+sub-agents' headless manager — restricted to the headless-safe list
+(`mailbox`, which carries its own security stack: WireScrubber DLP,
+receiver-side tier gate, 256 KiB cap). The seeds never reach the
+interactive session (it still prompts), are never written to config, and
+deny rules stay authoritative. See [Permissions](PERMISSIONS.md) for the
+full scoping rules.
 
 #### Automatic Artifact Persistence & Optimistic Concurrency
 
