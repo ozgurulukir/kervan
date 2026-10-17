@@ -102,14 +102,19 @@ pub struct FixtureRunOutcome {
 /// `rendered_prompt` has already been through [`render_template`] (header,
 /// substitutions, injection fencing); implementers hand it to a real session
 /// and report consumption. Toolbelt and budget enforcement stays on the loop
-/// side of this seam, never in the dispatcher.
+/// side of this seam, never in the dispatcher. `chain` is the fire's
+/// governance chain id — implementers that route run output onward (the
+/// mailbox router slot) stamp it so downstream drain notifies re-enter the
+/// same chain.
 pub trait FixtureDispatcher: Send + Sync {
-    /// Dispatch one rendered fixture run identified by `run_id`.
+    /// Dispatch one rendered fixture run identified by `run_id`, belonging to
+    /// governance chain `chain`.
     fn dispatch(
         &self,
         spec: &FixtureSpec,
         rendered_prompt: String,
         run_id: &str,
+        chain: &str,
     ) -> FixtureRunOutcome;
 }
 
@@ -123,6 +128,7 @@ impl FixtureDispatcher for NoopDispatcher {
         spec: &FixtureSpec,
         rendered_prompt: String,
         run_id: &str,
+        _chain: &str,
     ) -> FixtureRunOutcome {
         eprintln!(
             "[fixture] noop dispatch id={} run_id={} prompt_bytes={}",
@@ -166,7 +172,7 @@ mod tests {
         // The trait object is usable behind Send + Sync bounds (threaded loop).
         _assert_send_sync::<NoopDispatcher>();
         let boxed: Box<dyn FixtureDispatcher> = Box::new(NoopDispatcher);
-        assert!(boxed.dispatch(&spec, rendered, "run-header").ok);
+        assert!(boxed.dispatch(&spec, rendered, "run-header", "chain-1").ok);
     }
 
     #[test]
@@ -226,7 +232,7 @@ mod tests {
     fn noop_dispatcher_returns_ok() {
         let spec = render_spec("noop me");
         let dispatcher = NoopDispatcher;
-        let outcome = dispatcher.dispatch(&spec, "rendered".to_string(), "run-1");
+        let outcome = dispatcher.dispatch(&spec, "rendered".to_string(), "run-1", "chain-1");
         assert!(outcome.ok);
         assert_eq!(outcome.tokens_used, 0);
         assert_eq!(outcome.cost_usd, 0.0);

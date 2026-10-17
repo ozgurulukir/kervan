@@ -35,6 +35,7 @@ import {
   mayForwardTerminalEvent,
 } from "./streamOwnership.js";
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
+import { handleFormAction, type FormMsg } from "./formChannel.js";
 
 /**
  * initialize response. The additive `client_id` is this connection's
@@ -594,6 +595,23 @@ async function main() {
           case "data": {
             // SmartUI live binding: read/watch a whitelisted file
             void handleDataAction(DATA_ALLOWED_ROOT, ws, msg as DataMsg);
+            break;
+          }
+          case "form": {
+            // SmartUI form round-trip (#159): validate the correlated
+            // submission, forward it as the same chat prompt the agent
+            // already consumes, and echo formAck outcomes for the inline
+            // feedback. Fire-and-forget — the terminal ack lands when the
+            // daemon settles the submitMessage RPC (a whole agent turn).
+            void handleFormAction(
+              {
+                ipc,
+                beginTurn: () => pendingTurns.begin(),
+                endTurn: () => pendingTurns.end(),
+              },
+              ws,
+              msg as FormMsg,
+            );
             break;
           }
           case "permission": {
