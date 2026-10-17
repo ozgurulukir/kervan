@@ -3,6 +3,11 @@
 use super::spec::FixtureSpec;
 use chrono::Utc;
 
+/// Per-subject char cap for one inbox line. Shared with the turn-boundary
+/// digest builder (`fixture::context`), which clamps the same segment
+/// before this renderer ever sees it.
+pub(crate) const SUBJECT_MAX_CHARS: usize = 80;
+
 /// Per-run context handed to [`render_template`]: a clock snapshot plus the
 /// mailbox lines the fixture session should see. Pure data — the renderer
 /// never reads the clock or the mailbox itself, so rendered output is a
@@ -20,14 +25,15 @@ pub struct FixtureContext {
 
 /// Renders one mailbox line as a compact JSON object with `from` / `subject`
 /// / `ts` keys. Lines are pipe-delimited `from|subject|ts`; missing segments
-/// degrade to empty strings. The subject is truncated to 80 chars so a long
-/// mailbox subject cannot dominate the prompt window.
+/// degrade to empty strings. The subject is truncated to
+/// [`SUBJECT_MAX_CHARS`] chars so a long mailbox subject cannot dominate the
+/// prompt window.
 fn mailbox_entry_json(line: &str) -> String {
     let mut parts = line.splitn(3, '|');
     let from = parts.next().unwrap_or("").trim();
     let subject_raw = parts.next().unwrap_or("").trim();
     let ts = parts.next().unwrap_or("").trim();
-    let subject: String = subject_raw.chars().take(80).collect();
+    let subject: String = subject_raw.chars().take(SUBJECT_MAX_CHARS).collect();
     serde_json::json!({ "from": from, "subject": subject, "ts": ts }).to_string()
 }
 

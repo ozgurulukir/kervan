@@ -1526,17 +1526,14 @@ fn start_fixture_engine(shared: &SharedState) {
             // mesh starts; until then output stays journal-only.
             .with_mesh(shared.headless_kit.mesh.clone()),
     );
-    // v1: the context callback supplies an empty inbox — rendered inbox
-    // context stays decoupled from the engine lifetime (the mailbox drain
-    // itself pokes the trigger queue at the drain site; see fixture::globals).
-    let context_fn = std::sync::Arc::new(|| {
-        let now = chrono::Utc::now();
-        crate::engine::fixture::FixtureContext {
-            date: now.format("%Y-%m-%d").to_string(),
-            time: now.format("%H:%M").to_string(),
-            mailbox_lines: Vec::new(),
-        }
-    });
+    // 24D deliverable 4 (issue #162 item 3): the render context reads the
+    // LIVE mailbox inbox digest at every fire (turn boundary) — late-bound
+    // through the same handle set as the dispatcher, so a mesh leg that is
+    // not bound yet (or mesh off) degrades to the empty form, never a
+    // failed fire. See fixture::context for the clamp + resolution path.
+    let mesh = shared.headless_kit.mesh.clone();
+    let context_fn =
+        std::sync::Arc::new(move || crate::engine::fixture::turn_boundary_context(&mesh));
     let mut engine = crate::engine::fixture::FixtureEngine::new(registry, dispatcher, context_fn);
     // Run state lives NEXT to the fixtures being loaded (the registry ignores
     // dotfiles), not in a hardcoded default dir.
