@@ -4,7 +4,7 @@ use super::spec::FixtureSpec;
 use chrono::Utc;
 
 /// Per-subject char cap for one inbox line. Shared with the turn-boundary
-/// digest builder (`fixture::context`), which clamps the same segment
+/// digest builder (`fixture::digest`), which clamps the same segment
 /// before this renderer ever sees it.
 pub(crate) const SUBJECT_MAX_CHARS: usize = 80;
 

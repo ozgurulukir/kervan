@@ -453,3 +453,182 @@ async fn test_telegram_escalation_chat_id_survives_config_rewrites() {
         "daemon-side saves must keep the camelCase key the gateway reads"
     );
 }
+
+#[tokio::test]
+async fn test_telegram_allowlist_survives_config_rewrites() {
+    // The TS Telegram gateway loader reads only camelCase
+    // `allowedChatIds`; the typed field must rename to it (keeping the
+    // snake_case spelling as a read alias) so daemon-side load->mutate->save
+    // rewrites never convert the key and empty the allowlist.
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let gateway_json = r#"{
+        "model": "test-model",
+        "telegram": {
+            "token": "tok_123",
+            "allowedChatIds": [111, 222]
+        }
+    }"#;
+    std::fs::write(&config_path, gateway_json).unwrap();
+
+    let loaded = load_config_from(&config_path);
+    assert_eq!(loaded.gateways.telegram.allowed_chat_ids, vec![111, 222]);
+
+    persist_context_to_config_at(&config_path, &ToolPermissionContext::default()).unwrap();
+    let reloaded = load_config_from(&config_path);
+    assert_eq!(
+        reloaded.gateways.telegram.allowed_chat_ids,
+        vec![111, 222],
+        "allowlist must survive the production rewrite path"
+    );
+
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        saved_text.contains("\"allowedChatIds\""),
+        "daemon-side saves must keep the camelCase key the gateway reads"
+    );
+    assert!(
+        !saved_text.contains("\"allowed_chat_ids\""),
+        "snake_case spelling must not re-emerge in saves"
+    );
+}
+
+#[tokio::test]
+async fn test_feishu_gateway_fields_survive_config_rewrites() {
+    // The TS Feishu gateway loader reads camelCase appId/appSecret/
+    // allowedChatIds only; daemon-side rewrites must keep those spellings.
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let gateway_json = r#"{
+        "model": "test-model",
+        "feishu": {
+            "appId": "cli_test_app",
+            "appSecret": "shush",
+            "allowedChatIds": ["oc_chat_a", "oc_chat_b"]
+        }
+    }"#;
+    std::fs::write(&config_path, gateway_json).unwrap();
+
+    let loaded = load_config_from(&config_path);
+    assert_eq!(
+        loaded.gateways.feishu.allowed_chat_ids,
+        vec!["oc_chat_a".to_string(), "oc_chat_b".to_string()]
+    );
+    assert_eq!(
+        loaded.gateways.feishu.app_id.as_deref(),
+        Some("cli_test_app")
+    );
+
+    persist_context_to_config_at(&config_path, &ToolPermissionContext::default()).unwrap();
+    let reloaded = load_config_from(&config_path);
+    assert_eq!(
+        reloaded.gateways.feishu.allowed_chat_ids,
+        vec!["oc_chat_a".to_string(), "oc_chat_b".to_string()]
+    );
+    assert_eq!(
+        reloaded.gateways.feishu.app_id.as_deref(),
+        Some("cli_test_app")
+    );
+    assert_eq!(
+        reloaded.gateways.feishu.app_secret.as_deref(),
+        Some("shush")
+    );
+
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    for key in ["\"appId\"", "\"appSecret\"", "\"allowedChatIds\""] {
+        assert!(
+            saved_text.contains(key),
+            "daemon-side saves must keep the camelCase key {key} the gateway reads"
+        );
+    }
+    for key in ["\"app_id\"", "\"app_secret\"", "\"allowed_chat_ids\""] {
+        assert!(
+            !saved_text.contains(key),
+            "snake_case spelling must not re-emerge in saves ({key})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_whatsapp_gateway_fields_survive_config_rewrites() {
+    // The TS WhatsApp gateway loader reads camelCase keys only; daemon-side
+    // rewrites must not convert them to snake_case (which would silently
+    // reset allowFrom, policies, and knobs to defaults).
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let gateway_json = r#"{
+        "model": "test-model",
+        "whatsapp": {
+            "enabled": true,
+            "phoneNumber": "+15550001111",
+            "allowFrom": ["+15550002222"],
+            "dmPolicy": "allow",
+            "groupPolicy": "ignore",
+            "maxQueueSize": 77,
+            "reconnectMaxMs": 12345,
+            "sharedSessionId": "wa-shared",
+            "mediaEnabled": false,
+            "mediaMaxSizeMb": 24
+        }
+    }"#;
+    std::fs::write(&config_path, gateway_json).unwrap();
+
+    let loaded = load_config_from(&config_path);
+    assert_eq!(
+        loaded.gateways.whatsapp.allow_from,
+        vec!["+15550002222".to_string()]
+    );
+    assert_eq!(loaded.gateways.whatsapp.dm_policy, "allow");
+
+    persist_context_to_config_at(&config_path, &ToolPermissionContext::default()).unwrap();
+    let reloaded = load_config_from(&config_path);
+    assert_eq!(
+        reloaded.gateways.whatsapp.phone_number.as_deref(),
+        Some("+15550001111")
+    );
+    assert_eq!(
+        reloaded.gateways.whatsapp.allow_from,
+        vec!["+15550002222".to_string()]
+    );
+    assert_eq!(reloaded.gateways.whatsapp.dm_policy, "allow");
+    assert_eq!(reloaded.gateways.whatsapp.group_policy, "ignore");
+    assert_eq!(reloaded.gateways.whatsapp.max_queue_size, 77);
+    assert_eq!(reloaded.gateways.whatsapp.reconnect_max_ms, 12_345);
+    assert_eq!(reloaded.gateways.whatsapp.shared_session_id, "wa-shared");
+    assert!(!reloaded.gateways.whatsapp.media_enabled);
+    assert_eq!(reloaded.gateways.whatsapp.media_max_size_mb, 24);
+
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    for key in [
+        "\"phoneNumber\"",
+        "\"allowFrom\"",
+        "\"dmPolicy\"",
+        "\"groupPolicy\"",
+        "\"maxQueueSize\"",
+        "\"reconnectMaxMs\"",
+        "\"sharedSessionId\"",
+        "\"mediaEnabled\"",
+        "\"mediaMaxSizeMb\"",
+    ] {
+        assert!(
+            saved_text.contains(key),
+            "daemon-side saves must keep the camelCase key {key} the gateway reads"
+        );
+    }
+    for key in [
+        "\"phone_number\"",
+        "\"allow_from\"",
+        "\"dm_policy\"",
+        "\"group_policy\"",
+        "\"max_queue_size\"",
+        "\"reconnect_max_ms\"",
+        "\"shared_session_id\"",
+        "\"media_enabled\"",
+        "\"media_max_size_mb\"",
+    ] {
+        assert!(
+            !saved_text.contains(key),
+            "snake_case spelling must not re-emerge in saves ({key})"
+        );
+    }
+}
