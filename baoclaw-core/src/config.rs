@@ -629,7 +629,11 @@ pub struct GatewaysConfig {
 pub struct TelegramConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    #[serde(default, alias = "allowedChatIds")]
+    /// Renamed to the camelCase spelling the TS gateway loader reads
+    /// (ts-ipc/config.ts); the snake_case spelling stays as an alias so
+    /// older config files still load, while daemon-side load->mutate->save
+    /// rewrites keep the key in the gateway-consumed form.
+    #[serde(default, rename = "allowedChatIds", alias = "allowed_chat_ids")]
     pub allowed_chat_ids: Vec<i64>,
     #[serde(
         default,
@@ -663,11 +667,25 @@ pub struct TelegramConfig {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeishuConfig {
-    #[serde(default, alias = "appId", skip_serializing_if = "Option::is_none")]
+    /// Gateway-facing fields rename to the camelCase spellings the TS
+    /// gateway loader reads (ts-ipc/config.ts); snake_case stays as an
+    /// alias so older config files still load, while daemon-side
+    /// load->mutate->save rewrites keep the keys gateway-consumed.
+    #[serde(
+        default,
+        rename = "appId",
+        alias = "app_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub app_id: Option<String>,
-    #[serde(default, alias = "appSecret", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "appSecret",
+        alias = "app_secret",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub app_secret: Option<String>,
-    #[serde(default, alias = "allowedChatIds")]
+    #[serde(default, rename = "allowedChatIds", alias = "allowed_chat_ids")]
     pub allowed_chat_ids: Vec<String>,
     #[serde(default, alias = "botOpenId", skip_serializing_if = "Option::is_none")]
     pub bot_open_id: Option<String>,
@@ -701,35 +719,59 @@ fn default_whatsapp_media_max_size_mb() -> usize {
 pub struct WhatsAppConfig {
     #[serde(default)]
     pub enabled: bool,
+    /// Gateway-facing fields rename to the camelCase spellings the TS
+    /// gateway loader reads (ts-ipc/config.ts); snake_case stays as an
+    /// alias so older config files still load, while daemon-side
+    /// load->mutate->save rewrites keep the keys gateway-consumed.
     #[serde(
         default,
-        alias = "phoneNumber",
+        rename = "phoneNumber",
+        alias = "phone_number",
         skip_serializing_if = "Option::is_none"
     )]
     pub phone_number: Option<String>,
-    #[serde(default, alias = "allowFrom")]
+    #[serde(default, rename = "allowFrom", alias = "allow_from")]
     pub allow_from: Vec<String>,
-    #[serde(default = "default_whatsapp_dm_policy", alias = "dmPolicy")]
+    #[serde(
+        default = "default_whatsapp_dm_policy",
+        rename = "dmPolicy",
+        alias = "dm_policy"
+    )]
     pub dm_policy: String,
-    #[serde(default = "default_whatsapp_group_policy", alias = "groupPolicy")]
+    #[serde(
+        default = "default_whatsapp_group_policy",
+        rename = "groupPolicy",
+        alias = "group_policy"
+    )]
     pub group_policy: String,
-    #[serde(default = "default_whatsapp_max_queue_size", alias = "maxQueueSize")]
+    #[serde(
+        default = "default_whatsapp_max_queue_size",
+        rename = "maxQueueSize",
+        alias = "max_queue_size"
+    )]
     pub max_queue_size: usize,
     #[serde(
         default = "default_whatsapp_reconnect_max_ms",
-        alias = "reconnectMaxMs"
+        rename = "reconnectMaxMs",
+        alias = "reconnect_max_ms"
     )]
     pub reconnect_max_ms: u64,
     #[serde(
         default = "default_whatsapp_shared_session_id",
-        alias = "sharedSessionId"
+        rename = "sharedSessionId",
+        alias = "shared_session_id"
     )]
     pub shared_session_id: String,
-    #[serde(default = "default_true", alias = "mediaEnabled")]
+    #[serde(
+        default = "default_true",
+        rename = "mediaEnabled",
+        alias = "media_enabled"
+    )]
     pub media_enabled: bool,
     #[serde(
         default = "default_whatsapp_media_max_size_mb",
-        alias = "mediaMaxSizeMb"
+        rename = "mediaMaxSizeMb",
+        alias = "media_max_size_mb"
     )]
     pub media_max_size_mb: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
