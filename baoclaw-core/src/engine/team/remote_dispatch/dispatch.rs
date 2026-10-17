@@ -18,6 +18,29 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
+/// Pure payload for the dispatcher-side `dispatch.remote` usage line (#161
+/// item 4): same extra key names as the executor's per-agent usage extras
+/// (`usage_extras_json`) so the web telemetry panel can render both burn
+/// kinds uniformly. Pure so the field contract stays pinned without a live
+/// feed.
+fn dispatch_remote_event(
+    peer: &RemoteNodeCapability,
+    ok: bool,
+    tokens_in: u64,
+    tokens_out: u64,
+    cost_usd: f64,
+    duration_ms: u64,
+) -> FeedEvent {
+    FeedEvent::new(EventKind::DispatchRemote)
+        .node(peer.node_urn.as_str())
+        .extra("alias", serde_json::json!(peer.alias))
+        .extra("ok", serde_json::json!(ok))
+        .extra("tokens_in", serde_json::json!(tokens_in))
+        .extra("tokens_out", serde_json::json!(tokens_out))
+        .extra("cost_usd", serde_json::json!(cost_usd))
+        .extra("duration_ms", serde_json::json!(duration_ms))
+}
+
 /// Everything required to run one sub-agent on one remote peer.
 pub struct RemoteSubagentDispatch<'a> {
     pub dispatcher: Arc<dyn RemoteToolDispatcher>,
@@ -235,14 +258,14 @@ pub async fn execute_remote_subagent(
     });
     agent_res.cost_usd = cost_usd;
     agent_res.duration_ms = duration_ms;
-    emit_global(
-        FeedEvent::new(EventKind::DispatchRemote)
-            .node(peer.node_urn.as_str())
-            .extra("alias", serde_json::json!(peer.alias))
-            .extra("ok", serde_json::json!(!is_error))
-            .extra("cost_usd", serde_json::json!(cost_usd))
-            .extra("duration_ms", serde_json::json!(duration_ms)),
-    );
+    emit_global(dispatch_remote_event(
+        peer,
+        !is_error,
+        input_tokens,
+        output_tokens,
+        cost_usd,
+        duration_ms,
+    ));
 
     // 24E E2 CAS return leg: materialize advertised CAS deliverables into the
     // caller workspace. Dormant until workers publish `deliverables` (they
@@ -260,4 +283,110 @@ pub async fn execute_remote_subagent(
     }
 
     Ok(agent_res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_cap;
+    use super::*;
+    use crate::mesh::identity::NodeIdentity;
+    use crate::mesh::ToolAttestationEnvelope;
+    use crate::tools::builtins::remote_proxy::MetaToolRpcResponse;
+    use crate::tools::trait_def::{ToolError, ToolResult};
+
+    #[test]
+    fn dispatch_remote_event_carries_usage_keys_matching_executor_extras() {
+        // #161 item 4: the dispatcher-side burn line must use the same extra
+        // key names as the executor's per-agent usage extras so the web
+        // telemetry panel can render both kinds uniformly.
+        let peer = test_cap();
+        let event = dispatch_remote_event(&peer, true, 120, 80, 0.5, 1_400);
+        assert_eq!(event.kind, EventKind::DispatchRemote);
+        let extras: serde_json::Value = event
+            .extra
+            .iter()
+            .cloned()
+            .collect::<serde_json::Map<String, serde_json::Value>>()
+            .into();
+        assert_eq!(extras["ok"], true);
+        assert_eq!(extras["tokens_in"], 120);
+        assert_eq!(extras["tokens_out"], 80);
+        assert_eq!(extras["cost_usd"], serde_json::json!(0.5));
+        assert_eq!(extras["duration_ms"], 1_400);
+        assert_eq!(extras["alias"], serde_json::json!(peer.alias));
+    }
+
+    /// Dispatcher that answers with a correctly signed success envelope
+    /// carrying usage numbers (the data the `dispatch.remote` extras emit).
+    struct SignedUsageDispatcher {
+        identity: NodeIdentity,
+        data: serde_json::Value,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteToolDispatcher for SignedUsageDispatcher {
+        async fn dispatch(
+            &self,
+            _target_node_urn: &str,
+            request: MetaToolRpcRequest,
+        ) -> Result<MetaToolRpcResponse, ToolError> {
+            let result = ToolResult {
+                data: self.data.clone(),
+                is_error: false,
+            };
+            let payload = serde_json::to_vec(&result).unwrap();
+            let attestation =
+                ToolAttestationEnvelope::sign(&request.call_id, &self.identity, &payload).unwrap();
+            Ok(MetaToolRpcResponse {
+                call_id: request.call_id,
+                result,
+                attestation,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_remote_subagent_maps_usage_into_result_feeding_the_extras() {
+        let identity = NodeIdentity::generate(Some("burn-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let dispatcher: Arc<dyn RemoteToolDispatcher> = Arc::new(SignedUsageDispatcher {
+            identity,
+            data: serde_json::json!({
+                "output": "remote ok",
+                "input_tokens": 120,
+                "output_tokens": 80,
+                "cost_usd": 0.5,
+            }),
+        });
+        let peer = test_cap();
+        let agent = SubAgent::new("r1", "burn tokens remotely");
+        let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+
+        let result = execute_remote_subagent(RemoteSubagentDispatch {
+            dispatcher: Arc::clone(&dispatcher),
+            peer: &peer,
+            verifying_key: &verifying_key,
+            agent: &agent,
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "t",
+            model: "m",
+            cwd: ".",
+            project_slug: "proj",
+            isolate_worktrees: false,
+            policy: None,
+            abort_rx,
+        })
+        .await
+        .expect("signed round trip");
+
+        assert!(result.success);
+        // These parsed numbers are exactly what dispatch_remote_event emits
+        // as tokens_in/tokens_out/cost_usd (pinned separately above).
+        let usage = result.usage.expect("usage");
+        assert_eq!(usage.total(), 200);
+        assert!((result.cost_usd - 0.5).abs() < 1e-9);
+    }
 }

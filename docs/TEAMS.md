@@ -489,6 +489,15 @@ IPC stream surface them as agent progress lines, and a TeamTool run
 collects them into a "Budget Pressure During Run" section of its output
 (and `budget_warnings` in the structured data).
 
+Team-level caps (`max_cost_usd` / `max_tokens` on the team budget) are
+enforced live, not just at close: a shared per-run spend ledger is
+updated from each agent's authoritative usage (and its partials on
+abort/timeout), every spawn is denied once a cap is met, and each agent
+stops at its next turn boundary with `budget_exceeded` when the shared
+spend trips. Teams created without a budget inherit
+`teams.max_total_budget_usd` (default $10) as a cost-only cap — an
+explicit team budget always wins.
+
 #### Sub-Agent System Prompt (`teams.lean_subagent_context`)
 
 Sub-agents are leaf executors (they cannot delegate), so inheriting the
