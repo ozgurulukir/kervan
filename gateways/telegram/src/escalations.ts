@@ -1,14 +1,11 @@
 /**
- * Mailbox escalation push (issue #159): the daemon writes envelope-loss
- * escalations (`mailbox.escalation`) to the fleet event feed at
- * `<BAOCLAW_HOME>/events/live.jsonl`, never over the IPC socket. This module
- * tails that feed (like the web gateway's data channel) and pushes each
- * escalation to the operator chat; send failures are logged, never fatal.
+ * Mailbox escalation push (issue #159): tails the daemon's fleet event feed
+ * (`<BAOCLAW_HOME>/events/live.jsonl`, the only `mailbox.escalation`
+ * transport) and pushes each one to the operator chat; failures only log.
  */
 import * as fs from "fs";
 import * as path from "path";
 
-/** Feed file name inside the daemon's events directory (daemon contract). */
 export const FEED_FILE_NAME = "live.jsonl";
 
 /** Coalesce an append burst (write + flush + rotation) into one read. */
@@ -18,6 +15,7 @@ export const ESCALATION_POLL_DEBOUNCE_MS = 150;
 export const ESCALATION_WATCH_RETRY_MS = 10_000;
 
 const DEFAULT_DEDUPE_CAPACITY = 512;
+const PAST_END = Number.MAX_SAFE_INTEGER; // read past end -> current size
 
 /**
  * One `mailbox.escalation` feed row: `correlation_id` is the lost envelope's
@@ -62,11 +60,7 @@ export function formatEscalation(record: MailboxEscalationRecord): string {
   return lines.join("\n");
 }
 
-/**
- * Resolve the push target: explicit `telegram.escalationChatId` wins, else
- * the first allowlisted chat (startup refuses an empty allowlist, so a live
- * gateway always has a fallback target).
- */
+/** Push target: explicit `telegram.escalationChatId` wins, else the first allowed chat. */
 export function resolveEscalationChat(cfg: {
   escalationChatId: number | null;
   allowedChatIds: number[];
@@ -95,18 +89,23 @@ export function parseFeedChunk(
  * File-tail seam: `readNew` returns the bytes appended since `offset`
  * (stream-decoded, so multi-byte characters split across polls never corrupt
  * a line) plus the file size (rotation detector); null = no file yet.
- * Reading past the end is legal and yields the current size — the seek seam.
+ * `reset` drops decoder state: a rotation landing mid-UTF-8-sequence would
+ * otherwise corrupt the new generation's first characters.
  */
 export interface FeedTailReader {
   readNew(
     path: string,
     offset: number,
   ): Promise<{ text: string; size: number } | null>;
+  reset?(): void;
 }
 
 export function makeFeedTailReader(): FeedTailReader {
-  const decoder = new TextDecoder("utf-8");
+  let decoder = new TextDecoder("utf-8");
   return {
+    reset: () => {
+      decoder = new TextDecoder("utf-8");
+    },
     readNew: async (path, offset) => {
       let fh: fs.promises.FileHandle;
       try {
@@ -131,7 +130,6 @@ export function makeFeedTailReader(): FeedTailReader {
 export interface EscalationPumpDeps {
   feedPath: string;
   reader: FeedTailReader;
-  /** Deliver one formatted notice. Throw = delivery failure (logged). */
   push: (message: string) => Promise<unknown>;
   onError?: (err: unknown) => void;
   dedupeCapacity?: number;
@@ -149,8 +147,8 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
   const seen = new Set<string>();
   let offset = 0;
   let rest = "";
+  let seekPromise: Promise<void> | null = null;
 
-  /** Feed appended text through; returns how many notices were pushed. */
   async function ingestText(chunk: string): Promise<number> {
     const { lines, rest: tail } = parseFeedChunk(rest, chunk);
     rest = tail;
@@ -160,7 +158,7 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
       try {
         row = JSON.parse(line);
       } catch {
-        continue; // not JSON — not ours
+        continue;
       }
       if (!isMailboxEscalation(row)) continue;
       // Redelivery key: message id + reason (a new reason = a new loss).
@@ -172,10 +170,11 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
         if (oldest !== undefined) seen.delete(oldest);
       }
       try {
+        // Plain text by design: node/type/correlation_id are feed-borne
+        // (remote-peer-influenced) — escape before ever adding a parse_mode.
         await deps.push(formatEscalation(row));
         pushed += 1;
       } catch (err) {
-        // Delivery failure must never crash the gateway: log and continue.
         deps.onError?.(err);
       }
     }
@@ -186,25 +185,26 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
     seenCount(): number {
       return seen.size;
     },
-    /** Skip history: start at the current end (no replay on gateway restart). */
-    async seekToEnd(): Promise<void> {
-      try {
-        const tail = await deps.reader.readNew(
-          deps.feedPath,
-          Number.MAX_SAFE_INTEGER,
-        );
-        if (tail !== null) {
-          offset = tail.size;
-          rest = "";
+    // Skip history (start at end): polls wait out this memoized seek instead
+    // of replaying the feed from offset 0 on a startup race.
+    seekToEnd(): Promise<void> {
+      seekPromise ??= (async () => {
+        try {
+          const tail = await deps.reader.readNew(deps.feedPath, PAST_END);
+          if (tail !== null) {
+            offset = tail.size;
+            rest = "";
+          }
+        } catch (err) {
+          deps.onError?.(err);
         }
-      } catch (err) {
-        deps.onError?.(err);
-      }
+      })();
+      return seekPromise;
     },
-    /** Raw-text ingest: poll's building block and the direct test seam. */
     ingestText,
     /** Read whatever was appended since the last poll and push escalations. */
     async poll(): Promise<number> {
+      if (seekPromise) await seekPromise;
       const read = async () => {
         try {
           return await deps.reader.readNew(deps.feedPath, offset);
@@ -216,10 +216,10 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
       let appended = await read();
       if (appended === null) return 0;
       if (appended.size < offset) {
-        // Rotated or truncated: the fresh generation starts at zero — the
-        // first read was sliced with the stale offset, so re-read from 0.
+        // Rotated/truncated: fresh generation starts at 0 — re-read from it.
         rest = "";
         offset = 0;
+        deps.reader.reset?.(); // rotation may land mid-UTF-8-sequence
         appended = await read();
         if (appended === null) return 0;
       }

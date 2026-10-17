@@ -39,7 +39,7 @@ import {
   parsePermissionReply,
   type PermissionDecision,
 } from "./permission.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, baoclawHome } from "./config.js";
 import {
   resolveEscalationChat,
   startEscalationPush,
@@ -334,8 +334,7 @@ async function main() {
     );
   } else {
     escalationPush = startEscalationPush({
-      baoclawHome:
-        process.env.BAOCLAW_HOME || path.join(os.homedir(), ".baoclaw"),
+      baoclawHome: baoclawHome(),
       chatId: escalationChatId,
       sendMessage,
       log: (line) => logger.warn(line),
