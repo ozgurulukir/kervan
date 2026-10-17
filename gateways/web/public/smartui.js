@@ -683,8 +683,12 @@
    *  no sequence numbers — ts (RFC 3339, emitted under the feed mutex, so
    *  wall-order equals file-order) + kind + correlation_id together are
    *  unique per emitted record, and the same record read from two file
-   *  generations carries identical fields. Framing-less rows (unparseable
-   *  lines arrive as { line }) fall back to full-content identity. */
+   *  generations carries identical fields. The join renders absent fields
+   *  as the literal "undefined" sentinel — safe because the emitter stamps
+   *  ns-precision RFC 3339 ts under the feed mutex, so two distinct
+   *  records never collapse onto one key — and framing-less rows
+   *  (unparseable lines arrive as { line }) never reach the join: they
+   *  fall back to full-content identity. */
   function feedKey(ev) {
     if (ev.ts == null && ev.kind == null) return JSON.stringify(ev);
     return (
@@ -1202,17 +1206,21 @@
       const fixtures = evs.filter((r) => r.isFixture);
       const fixtureDom = [];
       if (fixtures.length) {
-        fixtureDom.push(teleFixtureHeader(teleFixtureTotals(fixtures)));
-        fixtures.forEach((r) => fixtureDom.push(teleFixtureRow(r, max)));
+        // Cap the run rows FIRST, then prepend the header — slicing after
+        // the push would cost one run its slot exactly at the cap.
+        fixtureDom.push(
+          ...fixtures
+            .slice(0, TELEMETRY_MAX_ROWS)
+            .map((r) => teleFixtureRow(r, max)),
+        );
+        fixtureDom.unshift(teleFixtureHeader(teleFixtureTotals(fixtures)));
       }
       // DOM caps per group: events are sliced to TELEMETRY_MAX_ROWS
       // already; cap again in case agents_detail inflates the child count
       // — and cap the fixture group independently, so a task-heavy window
       // cannot push fixture spend out of view (the #162 bug in reverse).
       dom.slice(0, TELEMETRY_MAX_ROWS).forEach((n) => list.appendChild(n));
-      fixtureDom
-        .slice(0, TELEMETRY_MAX_ROWS)
-        .forEach((n) => list.appendChild(n));
+      fixtureDom.forEach((n) => list.appendChild(n));
       // Completed runs = rollups; per-agent lines are their children.
       // Fixture runs are counted in the fixture group's own header.
       const runs = evs.filter((r) => r.isRollup).length;
