@@ -413,3 +413,43 @@ async fn test_team_wall_clock_timeout_enforcement() {
     assert!(!result.success);
     assert!(result.error.unwrap().contains("timed out after 0s"));
 }
+
+#[tokio::test]
+async fn test_telegram_escalation_chat_id_survives_config_rewrites() {
+    // issue #159 follow-up: the TS gateway writes the camelCase
+    // `escalationChatId` key; the typed TelegramConfig must preserve it
+    // across the daemon's load->mutate->save rewrites (permission persist,
+    // telemetry toggle, system config set) in the SAME spelling, or the
+    // gateway silently loses the knob.
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let gateway_json = r#"{
+        "model": "test-model",
+        "telegram": {
+            "token": "tok_123",
+            "allowedChatIds": [111],
+            "escalationChatId": 777
+        }
+    }"#;
+    std::fs::write(&config_path, gateway_json).unwrap();
+
+    let loaded = load_config_from(&config_path);
+    assert_eq!(loaded.gateways.telegram.escalation_chat_id, Some(777));
+    assert_eq!(
+        loaded.telegram.as_ref().unwrap().escalation_chat_id,
+        Some(777)
+    );
+
+    // Production rewrite path: permission persist must keep the knob.
+    persist_context_to_config_at(&config_path, &ToolPermissionContext::default()).unwrap();
+    let reloaded = load_config_from(&config_path);
+    assert_eq!(reloaded.gateways.telegram.escalation_chat_id, Some(777));
+
+    // The saved spelling must stay camelCase so the TS gateway keeps
+    // reading it (rename, not alias).
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        saved_text.contains("\"escalationChatId\""),
+        "daemon-side saves must keep the camelCase key the gateway reads"
+    );
+}

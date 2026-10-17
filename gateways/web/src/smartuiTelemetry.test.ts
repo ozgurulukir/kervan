@@ -10,7 +10,10 @@
 // propagation (ok:false / status:"failed") and the telemetryBar clamps,
 // plus #161's dispatch.remote rows: the panel must keep mesh-dispatch
 // records (node badge + burn extras rendered only when present) instead of
-// filtering them out.
+// filtering them out. #162 item 7 pins the fixture.run.end spend group:
+// fixture rows map with isFixture (never a rollup), teleGroup must not
+// swallow them into rollup child claiming, and teleFixtureTotals sums the
+// group's own runs/tokens/cost apart from the agent task numbers.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stubWindow } from "./smartuiTestSetup.js";
@@ -20,6 +23,8 @@ interface TeleRow {
   ts: unknown;
   agent: string;
   isRollup: boolean;
+  /** #162 item 7: fixture.run.end rows — the separate spend group. */
+  isFixture: boolean;
   detail: unknown[] | null;
   tokens: number;
   failed: boolean;
@@ -32,6 +37,8 @@ interface TeleRow {
   turns: number;
   success: unknown;
   agents: number;
+  /** fixture.run.end summary text ("" on task rows). */
+  summary: string;
 }
 
 interface TeleApi {
@@ -39,6 +46,11 @@ interface TeleApi {
   nodeBadge: (node: unknown) => string;
   teleRow: (ev: unknown) => TeleRow | null;
   teleGroup: (evs: TeleRow[]) => { kind: "rollup" | "agent"; row: TeleRow }[];
+  teleFixtureTotals: (rows: TeleRow[]) => {
+    runs: number;
+    tokens: number;
+    cost: number;
+  };
   teleCost: (v: number) => string;
   teleDuration: (ms: number) => string;
   teleTrunc: (s: string) => string;
@@ -312,5 +324,104 @@ test("teleRow still drops non-usage kinds", async () => {
     ui.teleRow({ kind: "mailbox.delivered", ts: "2026-10-16T00:00:00Z" }),
     null,
   );
+  // The fixture START marker carries no spend — only run.end rolls in.
+  assert.equal(
+    ui.teleRow({ kind: "fixture.run.start", ts: "2026-10-16T00:00:00Z" }),
+    null,
+  );
   assert.equal(ui.teleRow(null), null);
+});
+
+// ── #162 item 7: fixture.run.end spend rolls into its own group ──
+// Scheduled fixture spend (tokens_used / cost_usd / duration_ms) used to
+// be invisible: the panel filtered kind === "task.completed" (plus the
+// #161 dispatch.remote rows). Fixture runs are their own spend GROUP —
+// separate totals, never mixed into the agent task rollups. Wire shape
+// mirrors engine/fixture/engine.rs: ok / tokens_used / cost_usd /
+// duration_ms / summary merged flat, fixture id inside the reason text.
+
+const fixtureRun = (extra: object = {}) => ({
+  kind: "fixture.run.end",
+  ts: "2026-10-16T00:00:00Z",
+  reason: "fixture 'inbox-duty' run inbox-duty:1760000000:3",
+  correlation_id: "trig:mailbox.delivered:1",
+  ok: true,
+  tokens_used: 420,
+  cost_usd: 0.0073,
+  duration_ms: 9100,
+  summary: "triaged 4 messages",
+  ...extra,
+});
+
+test("teleRow maps fixture.run.end spend as a fixture row, never a task row", async () => {
+  const ui = loadSmartUi();
+  const row = ui.teleRow(fixtureRun());
+  assert.ok(row, "fixture.run.end must render in the panel");
+  assert.equal(row.isFixture, true);
+  // Not a rollup: the run counter counts team rollups only, so fixture
+  // spend can never inflate the task-run numbers.
+  assert.equal(row.isRollup, false);
+  // The fixture id is parsed out of the reason text.
+  assert.equal(row.agent, "inbox-duty");
+  // tokens_used is the fixture burn — not the in/out split, not `tokens`.
+  assert.equal(row.tokens, 420);
+  assert.equal(row.cost, 0.0073);
+  assert.equal(row.ms, 9100);
+  assert.equal(row.failed, false);
+  assert.equal(row.summary, "triaged 4 messages");
+  // ok:false → failure state like every other row.
+  assert.equal(ui.teleRow(fixtureRun({ ok: false }))?.failed, true);
+  // Unparseable/absent reason degrades to a generic label.
+  assert.equal(ui.teleRow(fixtureRun({ reason: null }))?.agent, "fixture");
+  assert.equal(ui.teleRow(fixtureRun({ reason: undefined }))?.agent, "fixture");
+});
+
+test("teleGroup keeps fixture rows out of the task groups", async () => {
+  const ui = loadSmartUi();
+  // Newest first: a fixture end, THEN a rollup with agents_detail, then
+  // the rollup's own agent line. The fixture sits between them — it must
+  // not be swallowed as a rollup child, and the agent line must still be
+  // claimed (deduped) by the rollup.
+  const detail = [
+    { agent: "a1", status: "completed", tokens: 100, cost_usd: 0.1 },
+  ];
+  const evs = [
+    ui.teleRow(fixtureRun()),
+    ui.teleRow(rollup(detail)),
+    ui.teleRow(agentLine("a1", 60, 40)),
+  ].filter((r): r is TeleRow => r !== null);
+  const groups = ui.teleGroup(evs);
+  assert.deepEqual(
+    groups.map((g) => [g.kind, g.row.agent]),
+    [
+      ["rollup", "team-rollup"],
+      ["agent", "a1"], // detail child still claimed
+    ],
+  );
+  assert.ok(groups.every((g) => g.row.isFixture !== true));
+  // …and a fixture between standalone lines must not absorb them either.
+  const loose = [
+    ui.teleRow(agentLine("b1", 70, 30)),
+    ui.teleRow(fixtureRun()),
+    ui.teleRow(agentLine("a2", 30, 20)),
+  ].filter((r): r is TeleRow => r !== null);
+  assert.deepEqual(
+    ui.teleGroup(loose).map((g) => g.row.agent),
+    ["b1", "a2"],
+  );
+});
+
+test("teleFixtureTotals sums the fixture group separately from task runs", async () => {
+  const ui = loadSmartUi();
+  const f1 = ui.teleRow(fixtureRun());
+  const f2 = ui.teleRow(
+    fixtureRun({ tokens_used: 80, cost_usd: 0.0027, ok: false }),
+  );
+  assert.ok(f1 && f2);
+  const totals = ui.teleFixtureTotals([f1, f2]);
+  assert.equal(totals.runs, 2);
+  assert.equal(totals.tokens, 500);
+  assert.ok(Math.abs(totals.cost - 0.01) < 1e-9);
+  // Degenerate input degrades honestly.
+  assert.deepEqual(ui.teleFixtureTotals([]), { runs: 0, tokens: 0, cost: 0 });
 });

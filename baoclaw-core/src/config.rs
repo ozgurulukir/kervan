@@ -646,6 +646,19 @@ pub struct TelegramConfig {
     /// but config round-trips must preserve the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
+    /// Operator chat for the gateway's mailbox-escalation pushes (issue #159).
+    /// The TS gateway reads the camelCase key, so the field renames to it —
+    /// not merely aliases — keeping the load→mutate→save rewrites (permission
+    /// persist, telemetry toggle, system config set) preserving the knob in
+    /// the spelling the gateway consumes (same preservation contract as
+    /// `proxy`, which needs no rename because its name is case-neutral).
+    #[serde(
+        default,
+        rename = "escalationChatId",
+        alias = "escalation_chat_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub escalation_chat_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

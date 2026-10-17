@@ -959,10 +959,17 @@ impl AgentMailbox {
         if !delivered.is_empty() {
             // Fixture-engine poke (issue #162): a delivered batch queues a
             // `mailbox_delivered` trigger for the next fixture tick, so
-            // `mailbox-duty`-style specs fire on real mail. Queue-only,
-            // µs-scale, and a self-noop while the engine is disabled or
-            // uninstalled — it never blocks or fails the drain.
-            notify_mailbox_delivered();
+            // `mailbox-duty`-style specs fire on real mail. The batch's
+            // fixture provenance rides along (the first fixture-stamped
+            // envelope's chain id, see `fixture::router::stamp_chain`), so
+            // the fire re-enters the producing run's governance chain and
+            // the hop breaker bounds fixture→fixture loops; unstamped mail
+            // notifies with no chain (fresh chain). Queue-only, µs-scale,
+            // and a self-noop while the engine is disabled or uninstalled —
+            // it never blocks or fails the drain.
+            notify_mailbox_delivered(
+                crate::engine::fixture::fixture_chain_from_delivered(&delivered).as_deref(),
+            );
             self.fire_wake(&delivered).await;
         }
         delivered
