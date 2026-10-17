@@ -18,6 +18,7 @@ export function loadConfig(customPath?: string): TelegramConfig {
       token: process.env.TELEGRAM_BOT_TOKEN || "",
       allowedChatIds: [],
       proxy: null,
+      escalationChatId: null,
     }
   );
 }
