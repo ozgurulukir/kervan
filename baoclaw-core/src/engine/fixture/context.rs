@@ -32,8 +32,11 @@ async fn fetch_inbox_folder(mailbox: &AgentMailbox) -> Vec<MailboxEnvelope> {
 
 /// Clock-only context: the empty-inbox form. Also the fallback when no
 /// runtime can be parked for the live snapshot.
+///
+/// `{{date}}`/`{{time}}` render the operator's local wall clock (issue #186),
+/// not UTC.
 fn clock_context() -> FixtureContext {
-    let now = chrono::Utc::now();
+    let now = chrono::Local::now();
     FixtureContext {
         date: now.format("%Y-%m-%d").to_string(),
         time: now.format("%H:%M").to_string(),
@@ -157,5 +160,32 @@ mod tests {
         assert_eq!(ctx.date.len(), 10, "YYYY-MM-DD");
         assert!(ctx.date.starts_with("20"));
         assert_eq!(ctx.time.len(), 5, "HH:MM");
+    }
+
+    /// Issue #186: the fixture clock uses the operator's local wall clock;
+    /// `{{time}}` must stay a parseable `HH:MM` pair regardless of TZ.
+    #[test]
+    fn clock_context_time_is_local_hhmm() {
+        let ctx = clock_context();
+        let mut parts = ctx.time.split(':');
+        let hh = parts.next().unwrap_or_default();
+        let mm = parts.next().unwrap_or_default();
+        assert!(
+            parts.next().is_none(),
+            "time must be HH:MM, got {:?}",
+            ctx.time
+        );
+        assert_eq!(hh.len(), 2, "two-digit hour, got {:?}", ctx.time);
+        assert_eq!(mm.len(), 2, "two-digit minute, got {:?}", ctx.time);
+        assert!(
+            hh.parse::<u32>().map(|h| h < 24).unwrap_or(false),
+            "hour in 00..=23, got {:?}",
+            ctx.time
+        );
+        assert!(
+            mm.parse::<u32>().map(|m| m < 60).unwrap_or(false),
+            "minute in 00..=59, got {:?}",
+            ctx.time
+        );
     }
 }
