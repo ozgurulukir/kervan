@@ -44,19 +44,37 @@ export interface FormDeps {
   endTurn(): void;
 }
 
+/** A validated submission — exactly the keys the agent-visible prompt
+ *  carries; anything else on the wire payload is dropped here. */
+export interface FormSubmission {
+  form: string;
+  action: string;
+  values: Record<string, unknown>;
+}
+
+/** Upper bound for the correlation id: the renderer stamps short
+ *  page-unique ids, and an oversized (forged or buggy) id must not ride
+ *  into ack echoes and log lines. Longer ids fail closed — they cannot be
+ *  acked, so the submitting form times out to its visible error state. */
+export const MAX_FORM_ID_CHARS = 128;
+
 /** Validate a submission payload: { form: string, action: string,
- *  values: object }. Returns the payload as-is, or null when malformed —
- *  malformed submissions are never forwarded. */
-export function parseFormSubmission(
-  raw: unknown,
-): Record<string, unknown> | null {
+ *  values: object }. Whitelist-rebuilds the payload so extra keys never
+ *  leak into the agent-visible prompt ([smartui:form] body is a stable
+ *  contract); returns null when malformed — malformed submissions are
+ *  never forwarded. */
+export function parseFormSubmission(raw: unknown): FormSubmission | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.form !== "string" || r.form.length === 0) return null;
   if (typeof r.action !== "string" || r.action.length === 0) return null;
   if (!r.values || typeof r.values !== "object" || Array.isArray(r.values))
     return null;
-  return r;
+  return {
+    form: r.form,
+    action: r.action,
+    values: r.values as Record<string, unknown>,
+  };
 }
 
 /** Handle one `form` WS message. Fire-and-forget on purpose: the terminal
@@ -67,7 +85,8 @@ export function handleFormAction(
   ws: FormSocket,
   msg: FormMsg,
 ): void {
-  const id = typeof msg.id === "string" && msg.id.length > 0 ? msg.id : "";
+  const rawId = typeof msg.id === "string" ? msg.id : "";
+  const id = rawId.length > 0 && rawId.length <= MAX_FORM_ID_CHARS ? rawId : "";
   const ack = (ok: boolean, message: string): void => {
     if (!id) return; // uncorrelatable — nothing to reply to
     try {

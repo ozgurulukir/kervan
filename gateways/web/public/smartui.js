@@ -592,7 +592,13 @@
       if (fbTimer) clearTimeout(fbTimer);
       fbTimer = setTimeout(() => {
         fbTimer = 0;
-        if (!f.isConnected) return;
+        if (!f.isConnected) {
+          // The form left the DOM with no ack in sight — the ack listener
+          // would otherwise leak (it only self-removes when an ack fires
+          // while detached). Release it here too.
+          window.removeEventListener("smartui:form-ack", onAck);
+          return;
+        }
         foldFeedback(null); // past the deadline the fold decides
       }, FORM_ACK_TIMEOUT_MS);
       window.dispatchEvent(
