@@ -22,6 +22,10 @@
 //! (`spec_message_type`), so operators can still see what the fixture author
 //! asked for once the envelope is journaled/rendered. Unknown spec values map
 //! to `context_handoff` and never error — mailbox routing is best-effort.
+//! The envelope payload also carries the producing run's governance chain id
+//! (`fixture_chain_id`, see [`stamp_chain`]): when the receiving node drains
+//! that envelope, its fixture trigger re-enters the SAME chain, so the hop
+//! breaker bounds fixture→fixture loops instead of restarting one per fire.
 //!
 //! Tier gating is untouched: the mapped kind inherits the enum's `min_tier`
 //! semantics (a remote receiver rejects `context_handoff` from below
@@ -48,6 +52,63 @@ use std::sync::Arc;
 /// Catalog artifact URN prefix. A run output referencing one of these carries
 /// an artifact reference and maps to `deliverable_ready`.
 pub(crate) const ARTIFACT_URN_PREFIX: &str = "urn:baoclaw:artifact:";
+
+/// Payload key the router stamps with the producing run's governance chain
+/// id. At the drain site this is the fixture→fixture loop provenance: the
+/// queued trigger re-enters THAT chain so the hop breaker can bound
+/// fixture→fixture loops instead of mistaking every re-entry for a fresh
+/// fire. Envelopes without the key (human/peer mail) notify with no chain.
+const FIXTURE_CHAIN_PAYLOAD_KEY: &str = "fixture_chain_id";
+
+/// Write site of [`FIXTURE_CHAIN_PAYLOAD_KEY`]: stamps the originating
+/// run's chain id onto a delivery envelope's payload.
+pub(super) fn stamp_chain(envelope: &mut MailboxEnvelope, chain: &str) {
+    envelope.payload[FIXTURE_CHAIN_PAYLOAD_KEY] = serde_json::json!(chain);
+}
+
+/// Whether `chain` matches a chain id this engine mints —
+/// `(sched|trig):<label>:<seq>` with label `[A-Za-z0-9._-]{1,64}`, seq
+/// `[0-9]{1,19}`, total length ≤ 128. Drain extraction is a remote-input
+/// boundary: the value becomes a [`crate::engine::fixture::HopTracker`] key,
+/// a feed correlation id, and skip-reason text, so anything outside the
+/// minted shapes is refused instead of entering governance state.
+fn is_minted_chain(chain: &str) -> bool {
+    if chain.len() > 128 {
+        return false;
+    }
+    let Some((kind, rest)) = chain.split_once(':') else {
+        return false;
+    };
+    if !matches!(kind, "sched" | "trig") {
+        return false;
+    }
+    let Some((label, seq)) = rest.split_once(':') else {
+        return false;
+    };
+    let label_ok = (1..=64).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    let seq_ok = (1..=19).contains(&seq.len()) && seq.bytes().all(|b| b.is_ascii_digit());
+    label_ok && seq_ok
+}
+
+/// Read side of [`stamp_chain`]: the first envelope in a delivered batch
+/// carrying a VALID minted chain id supplies the drain notify's chain; a
+/// batch with no fixture provenance (unstamped mail, non-string payload
+/// values, or values outside the minted shapes) yields `None` — a fresh
+/// chain at the fire. A malformed value is skipped, not fatal: a corrupted
+/// payload must not blind the breaker to a legitimate fixture envelope
+/// behind it in the same batch.
+pub(crate) fn fixture_chain_from_delivered(envelopes: &[MailboxEnvelope]) -> Option<String> {
+    envelopes.iter().find_map(|e| {
+        e.payload
+            .get(FIXTURE_CHAIN_PAYLOAD_KEY)
+            .and_then(|v| v.as_str())
+            .filter(|c| is_minted_chain(c))
+            .map(str::to_string)
+    })
+}
 
 /// `output_contract.mailbox_to` values that resolve to this node's own inbox
 /// (the human operator). `self-operator` is the documented canonical alias;
@@ -98,7 +159,8 @@ pub(crate) enum RouteDecision {
     /// carries `text` + `fixture_id` + `run_id` + the raw spec value as
     /// `spec_message_type`, + `artifact_urn` when detected; `to_node` is the
     /// resolved destination — own node for loopback, pinned peer otherwise).
-    /// Boxed: the envelope dwarfs the journal-only variant.
+    /// The fire's governance chain is stamped on at the send slot (see
+    /// [`stamp_chain`]). Boxed: the envelope dwarfs the journal-only variant.
     Deliver(Box<MailboxEnvelope>),
 }
 
@@ -196,6 +258,7 @@ async fn route_run_output(
     spec: &FixtureSpec,
     result: &TeamResult,
     run_id: &str,
+    chain: &str,
 ) {
     let Some(mailbox) = mailbox_from_mesh(mesh).await else {
         return;
@@ -215,9 +278,13 @@ async fn route_run_output(
         &self_urn,
         peers.as_ref(),
     );
-    let RouteDecision::Deliver(envelope) = decision else {
+    let RouteDecision::Deliver(mut envelope) = decision else {
         return;
     };
+    // Provenance stamp (issue #162): the producing run's chain id rides the
+    // payload so the receiving node's drain notify re-enters this chain and
+    // the hop breaker sees the fixture→fixture hop.
+    stamp_chain(&mut envelope, chain);
     let run = &spec.id;
     if let Err(e) = mailbox.send(*envelope).await {
         eprintln!("[fixture-router] WARN {run} run {run_id}: delivery failed: {e}");
@@ -226,17 +293,20 @@ async fn route_run_output(
 
 /// The delivery slot, called from [`TeamDispatcher::dispatch`] right after
 /// `block_on_execute` returns the [`TeamResult`] and before the summary is
-/// clamped — so the envelope carries the full agent output. Synchronous like
-/// its caller; inside a runtime it rides `block_in_place` exactly like the
-/// execution leg, outside any runtime it uses a throwaway runtime. Routing
-/// is best-effort and never fails the run.
+/// clamped — so the envelope carries the full agent output. `chain` is the
+/// fire's governance chain id, stamped onto the envelope payload as
+/// `fixture_chain_id`. Synchronous like its caller; inside a runtime it
+/// rides `block_in_place` exactly like the execution leg, outside any
+/// runtime it uses a throwaway runtime. Routing is best-effort and never
+/// fails the run.
 pub(crate) fn route_after_execute(
     mesh: &MeshHandleSet,
     spec: &FixtureSpec,
     result: &TeamResult,
     run_id: &str,
+    chain: &str,
 ) {
-    let route = route_run_output(mesh, spec, result, run_id);
+    let route = route_run_output(mesh, spec, result, run_id, chain);
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => tokio::task::block_in_place(|| handle.block_on(route)),
         Err(_) => match tokio::runtime::Runtime::new() {
@@ -509,6 +579,131 @@ mod tests {
             None,
         );
         assert!(matches!(decision, RouteDecision::JournalOnly));
+    }
+
+    // ---------- chain provenance stamp / extract ----------
+
+    #[test]
+    fn chain_stamp_extract_round_trip_and_unstamped_is_none() {
+        let mut envelope = MailboxEnvelope::new(
+            "urn:baoclaw:node:a",
+            "urn:baoclaw:node:b",
+            MailboxMessageType::ContextHandoff,
+            serde_json::json!({ "text": "hi" }),
+        );
+        // Unstamped (external) mail must not fabricate provenance.
+        assert_eq!(fixture_chain_from_delivered(&[envelope.clone()]), None);
+        stamp_chain(&mut envelope, "sched:morning-brief:1700");
+        assert_eq!(
+            envelope.payload[FIXTURE_CHAIN_PAYLOAD_KEY],
+            serde_json::json!("sched:morning-brief:1700")
+        );
+        assert_eq!(
+            fixture_chain_from_delivered(&[envelope]),
+            Some("sched:morning-brief:1700".to_string())
+        );
+    }
+
+    #[test]
+    fn chain_extract_first_stamped_envelope_wins_in_mixed_batch() {
+        let plain = MailboxEnvelope::new(
+            "urn:a",
+            "urn:b",
+            MailboxMessageType::StatusPing,
+            serde_json::json!({ "note": "human mail" }),
+        );
+        let mut stamped = MailboxEnvelope::new(
+            "urn:a",
+            "urn:b",
+            MailboxMessageType::ContextHandoff,
+            serde_json::json!({ "text": "fixture output" }),
+        );
+        stamp_chain(&mut stamped, "trig:mailbox_delivered:7");
+        // The batch coalesces into one notify: the first fixture-stamped
+        // envelope supplies the chain.
+        assert_eq!(
+            fixture_chain_from_delivered(&[plain, stamped]),
+            Some("trig:mailbox_delivered:7".to_string())
+        );
+
+        // Edge: two DIFFERENT stamped chains in one batch — the documented
+        // trade-off is first-stamped-wins (the batch notifies once, never
+        // once per distinct chain), independent of batch order.
+        let mut sched = MailboxEnvelope::new(
+            "urn:a",
+            "urn:b",
+            MailboxMessageType::ContextHandoff,
+            serde_json::json!({ "text": "sched output" }),
+        );
+        stamp_chain(&mut sched, "sched:brief:1700");
+        let mut trig = MailboxEnvelope::new(
+            "urn:a",
+            "urn:b",
+            MailboxMessageType::ContextHandoff,
+            serde_json::json!({ "text": "trig output" }),
+        );
+        stamp_chain(&mut trig, "trig:mailbox_delivered:9");
+        assert_eq!(
+            fixture_chain_from_delivered(&[sched.clone(), trig.clone()]),
+            Some("sched:brief:1700".to_string())
+        );
+        assert_eq!(
+            fixture_chain_from_delivered(&[trig, sched]),
+            Some("trig:mailbox_delivered:9".to_string())
+        );
+    }
+
+    #[test]
+    fn chain_extract_refuses_values_outside_minted_shapes() {
+        // The extracted value is unvalidated remote input that becomes
+        // governance state (HopTracker keys, feed correlation, skip-reason
+        // text): only chains this engine mints pass — `(sched|trig):
+        // <label[A-Za-z0-9._-]{1,64}>:<seq[0-9]{1,19}>`, total length ≤ 128.
+        let envelope_with = |value: serde_json::Value| {
+            MailboxEnvelope::new(
+                "urn:a",
+                "urn:b",
+                MailboxMessageType::ContextHandoff,
+                serde_json::json!({ "fixture_chain_id": value }),
+            )
+        };
+        for bad in [
+            "engine:brief:1".to_string(),           // prefix never minted
+            "sched:br!ef:1".to_string(),            // label charset
+            "sched:br ef:1".to_string(),            // whitespace
+            "sched:bréf:1".to_string(),             // non-ascii label
+            "sched:brief".to_string(),              // missing seq segment
+            "sched:brief:".to_string(),             // empty seq
+            "sched::1700".to_string(),              // empty label
+            "sched:brief:17x".to_string(),          // non-digit seq
+            "sched:brief:1:2".to_string(),          // extra segment
+            format!("sched:{}:1", "a".repeat(65)),  // label over 64
+            format!("sched:a:{}", "1".repeat(20)),  // seq over 19 digits
+            format!("sched:{}:1", "a".repeat(200)), // total length over 128
+        ] {
+            assert_eq!(
+                fixture_chain_from_delivered(&[envelope_with(serde_json::json!(bad))]),
+                None,
+                "must refuse non-minted chain {bad:?}"
+            );
+        }
+        // A non-string payload value (number) is not provenance at all.
+        assert_eq!(
+            fixture_chain_from_delivered(&[envelope_with(serde_json::json!(1700))]),
+            None
+        );
+        // The exact minted shapes pass.
+        for good in [
+            "sched:brief:1700".to_string(),
+            "trig:mailbox_delivered:42".to_string(),
+            format!("sched:{}:{}", "a".repeat(64), "9".repeat(19)),
+        ] {
+            assert_eq!(
+                fixture_chain_from_delivered(&[envelope_with(serde_json::json!(good))]),
+                Some(good.clone()),
+                "minted chain {good:?} must pass"
+            );
+        }
     }
 
     // ---------- slot integration (local loopback: no network) ----------
