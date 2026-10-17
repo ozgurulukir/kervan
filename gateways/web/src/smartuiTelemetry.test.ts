@@ -36,6 +36,7 @@ interface TeleRow {
 
 interface TeleApi {
   telemetryBar: (tokens: number, max: number) => number;
+  nodeBadge: (node: unknown) => string;
   teleRow: (ev: unknown) => TeleRow | null;
   teleGroup: (evs: TeleRow[]) => { kind: "rollup" | "agent"; row: TeleRow }[];
   teleCost: (v: number) => string;
@@ -227,8 +228,10 @@ test("teleRow keeps dispatch.remote rows with node badge and failure state", asy
   assert.equal(failed.agent, "laptop");
   assert.equal(failed.failed, true);
   assert.equal(failed.isRollup, false);
-  // Same 8-char slice the activity feed badge renders for ev.node.
-  assert.equal(failed.node, "urn:baoc");
+  // The badge is node IDENTITY: the URN prefix is stripped before the
+  // 8-char slice (the activity feed badge renders the same helper), so a
+  // URN-shaped node never shows the constant "urn:baoc".
+  assert.equal(failed.node, "9f8e7d6c");
   // No node on the event → empty badge, never "undefined".
   const noNode = ui.teleRow({
     kind: "dispatch.remote",
@@ -238,6 +241,26 @@ test("teleRow keeps dispatch.remote rows with node badge and failure state", asy
   });
   assert.ok(noNode);
   assert.equal(noNode.node, "");
+  // Bare hex ids (the mailbox.* emitters strip the prefix Rust-side) pass
+  // through the same slice unchanged.
+  const hex = ui.teleRow({
+    kind: "task.completed",
+    ts: "2026-10-16T00:00:00Z",
+    node: "9f8e7d6cabbab00ba",
+    agent: "solo",
+  });
+  assert.ok(hex);
+  assert.equal(hex.node, "9f8e7d6c");
+});
+
+test("nodeBadge strips the node URN prefix and slices identity", async () => {
+  const ui = loadSmartUi();
+  assert.equal(ui.nodeBadge("urn:baoclaw:node:9f8e7d6cabbab00ba"), "9f8e7d6c");
+  assert.equal(ui.nodeBadge("9f8e7d6cabbab00ba"), "9f8e7d6c");
+  assert.equal(ui.nodeBadge(""), "");
+  assert.equal(ui.nodeBadge(undefined), "");
+  // Other URN namespaces are not node URNs — left alone (sliced only).
+  assert.equal(ui.nodeBadge("urn:baoclaw:artifact:p:d.html"), "urn:baoc");
 });
 
 test("teleRow sums dispatch.remote burn extras only when present", async () => {
