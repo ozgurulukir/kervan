@@ -171,9 +171,10 @@ impl MailboxTool {
         // drains — drain is the wake path, owned by the mailbox/session layer.
         let snapshot = mailbox.inbox_snapshot().await;
         let (window, truncated) = inbox_window(&snapshot, limit);
+        let own_urn = mailbox.identity().node_urn.clone();
         let inbox: Vec<Value> = window
             .iter()
-            .map(|e| envelope_to_json(e, peers.as_ref()))
+            .map(|e| envelope_to_json(e, peers.as_ref(), Some(own_urn.as_str())))
             .collect();
 
         let stats = mailbox.stats().await;
@@ -410,17 +411,33 @@ fn build_envelope(
 ///
 /// sender_tier = pinned registry tier for known peers (what the local gate
 /// enforced); envelope self-declared tier fallback for unknown/loopback senders.
-fn envelope_to_json(envelope: &MailboxEnvelope, peers: Option<&PeerRegistry>) -> Value {
+fn envelope_to_json(
+    envelope: &MailboxEnvelope,
+    peers: Option<&PeerRegistry>,
+    own_urn: Option<&str>,
+) -> Value {
     let peer = peers.and_then(|reg| reg.find_peer(&envelope.from_node));
+    // Self-addressed mail resolves provenance to "self" instead of the
+    // misleading unknown-peer rendering (issue #186).
+    let is_self = own_urn == Some(envelope.from_node.as_str());
     let sender_tier = peer.map(|p| p.trust_tier).unwrap_or(envelope.sender_tier);
     json!({
         "message_id": envelope.message_id,
         "message_type": envelope.message_type.as_str(),
         "from": envelope.from_node,
-        "from_alias": peer.map(|p| p.alias.clone()),
+        "from_self": is_self,
+        "from_alias": (if is_self {
+            json!("self")
+        } else {
+            peer.map(|p| p.alias.clone())
+        }),
         "sender_tier": sender_tier,
         "attested": envelope.attestation.is_some(),
-        "attestation_verified": peer.map(|p| envelope.verify_attestation(&p.public_key_base64)),
+        "attestation_verified": (if is_self {
+            json!(envelope.attestation.is_some())
+        } else {
+            peer.map(|p| envelope.verify_attestation(&p.public_key_base64))
+        }),
         "correlation_id": envelope.correlation_id,
         "reply_to": envelope.reply_to,
         "ref_artifact_urn": envelope.ref_artifact_urn,
@@ -814,12 +831,34 @@ mod tests {
         assert_eq!(h.mailbox.stats().await.delivered_total, 1);
 
         let reg = h.registry.read().await.clone();
-        let rendered = envelope_to_json(&env, Some(&reg));
+        let rendered = envelope_to_json(&env, Some(&reg), None);
         // Provenance is the *pinned* registry tier (what the local gate enforced),
         // not the envelope's self-declared tier.
         assert_eq!(rendered["sender_tier"], json!("observer"));
         assert_eq!(rendered["attested"], json!(true));
         assert_eq!(rendered["from_alias"], json!("peer"));
+    }
+
+    /// Self-addressed envelopes (from == own urn) render as "self" provenance
+    /// with from_self=true, not unknown-peer/None (issue #186).
+    #[tokio::test]
+    async fn test_envelope_to_json_flags_self_addressed() {
+        let h = harness(TrustTier::Worker).await;
+        let env = build_envelope(
+            &h.me.node_urn,
+            &h.me.node_urn,
+            MailboxMessageType::StatusPing,
+            "self note",
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let data = envelope_to_json(&env, None, Some(h.me.node_urn.as_str()));
+        assert_eq!(data["from_self"], json!(true));
+        assert_eq!(data["from_alias"], json!("self"));
+        assert_eq!(data["attestation_verified"], json!(false));
     }
 
     #[tokio::test]
