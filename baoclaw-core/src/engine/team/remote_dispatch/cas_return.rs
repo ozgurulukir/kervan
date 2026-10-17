@@ -16,22 +16,11 @@
 
 use super::RemoteNodeCapability;
 use crate::fs_atomic::validate_in_tree_rel;
+use crate::mesh::cas::sha256_file_streaming;
+use crate::mesh::cas_publish::MAX_CAS_DELIVERABLES;
 use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
 use crate::tools::builtins::remote_proxy::RemoteToolDispatcher;
-use sha2::Digest;
 use std::path::{Path, PathBuf};
-use tokio::io::AsyncReadExt;
-
-/// Upper bound on deliverables materialized per dispatch. A peer advertising
-/// thousands of entries could otherwise pin the dispatch path for minutes
-/// (each CAS fetch carries its own transfer budget); excess entries are
-/// loudly skipped, remote references stay intact.
-pub const MAX_CAS_DELIVERABLES: usize = 16;
-
-/// Streaming re-hash chunk size — bounds re-verify memory to this buffer
-/// instead of loading the artifact (up to `CAS_MAX_TRANSFER_BYTES`, 256 MiB)
-/// into RAM.
-const SHA_CHUNK_BYTES: usize = 64 * 1024;
 
 /// One content-addressed deliverable advertised in a remote sub-agent's
 /// response payload (24E E2 CAS return leg).
@@ -46,10 +35,9 @@ struct CasDeliverable {
 /// missing any of `path` / `urn` / `sha256` (or non-object entries) are
 /// skipped rather than failing the whole manifest.
 ///
-/// Dormant-but-ready: today the mesh worker inlines its output as text, so no
-/// response carries a `deliverables` manifest and [`needs_cas_return`] is
-/// false everywhere. Worker-side manifest publication is a follow-up slice;
-/// this leg ships ready to land bytes the moment manifests appear.
+/// The manifest is produced worker-side by `mesh::cas_publish` after an
+/// inbound execution and rides the attested response; this leg still treats
+/// every entry as untrusted peer input.
 fn cas_manifest(data: &serde_json::Value) -> Vec<CasDeliverable> {
     data.get("deliverables")
         .and_then(|v| v.as_array())
@@ -100,25 +88,13 @@ fn emit_cas_outcome(
     emit_global(event);
 }
 
-/// Streams `path` in [`SHA_CHUNK_BYTES`] chunks through SHA-256 and compares
-/// against `expected` — bounded memory, unlike a whole-file read.
+/// Re-verifies the cache bytes STREAMING against `expected` via
+/// `sha256_file_streaming` (64 KiB chunks) — bounded memory instead of
+/// loading the artifact (up to `CAS_MAX_TRANSFER_BYTES`, 256 MiB) into RAM.
 async fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
-    let mut file = tokio::fs::File::open(path)
+    let got = sha256_file_streaming(path)
         .await
-        .map_err(|e| format!("open failed: {e}"))?;
-    let mut hasher = sha2::Sha256::new();
-    let mut buf = vec![0u8; SHA_CHUNK_BYTES];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("read failed: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let got = format!("{:x}", hasher.finalize());
+        .map_err(|e| format!("read failed: {e}"))?;
     if got != expected {
         return Err(format!("sha mismatch (expected {expected}, got {got})"));
     }
@@ -304,9 +280,9 @@ mod tests {
         let data: serde_json::Value = serde_json::json!({
             "output": "text",
             "deliverables": [
-                { "path": "sub/out.md", "urn": "urn:baoclaw:cas:a1", "sha256": sha256_hex(b"ok") },
+                { "path": "sub/out.md", "urn": "urn:baoclaw:artifact:proj-x:a1", "sha256": sha256_hex(b"ok") },
                 "not-an-object",
-                { "path": 42, "urn": "urn:baoclaw:cas:b2", "sha256": "x" },
+                { "path": 42, "urn": "urn:baoclaw:artifact:proj-x:b2", "sha256": "x" },
                 { "path": "no-urn.md" }
             ]
         });
@@ -317,7 +293,7 @@ mod tests {
             "only the valid entry survives: {manifest:?}"
         );
         assert_eq!(manifest[0].path, "sub/out.md");
-        assert_eq!(manifest[0].urn, "urn:baoclaw:cas:a1");
+        assert_eq!(manifest[0].urn, "urn:baoclaw:artifact:proj-x:a1");
         assert_eq!(manifest[0].sha256, sha256_hex(b"ok"));
         assert!(needs_cas_return(&data));
     }
@@ -341,7 +317,7 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         let data: serde_json::Value = serde_json::json!({
             "deliverables": [
-                { "path": "landed.txt", "urn": "urn:baoclaw:cas:a1",
+                { "path": "landed.txt", "urn": "urn:baoclaw:artifact:proj-x:a1",
                   "sha256": sha256_hex(b"the genuine artifact") }
             ]
         });
@@ -371,7 +347,7 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         let data: serde_json::Value = serde_json::json!({
             "deliverables": [
-                { "path": "../evil", "urn": "urn:baoclaw:cas:a1",
+                { "path": "../evil", "urn": "urn:baoclaw:artifact:proj-x:a1",
                   "sha256": sha256_hex(content) }
             ]
         });
@@ -403,7 +379,7 @@ mod tests {
         let escape_target = tmp.path().join("escape").join("evil");
         let data: serde_json::Value = serde_json::json!({
             "deliverables": [
-                { "path": escape_target.to_str().unwrap(), "urn": "urn:baoclaw:cas:a1",
+                { "path": escape_target.to_str().unwrap(), "urn": "urn:baoclaw:artifact:proj-x:a1",
                   "sha256": sha256_hex(content) }
             ]
         });
@@ -435,7 +411,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, cwd.join("link.txt")).unwrap();
         let data: serde_json::Value = serde_json::json!({
             "deliverables": [
-                { "path": "link.txt", "urn": "urn:baoclaw:cas:a1",
+                { "path": "link.txt", "urn": "urn:baoclaw:artifact:proj-x:a1",
                   "sha256": sha256_hex(content) }
             ]
         });
@@ -471,7 +447,7 @@ mod tests {
             .map(|i| {
                 serde_json::json!({
                     "path": format!("out-{i}.txt"),
-                    "urn": format!("urn:baoclaw:cas:c{i}"),
+                    "urn": format!("urn:baoclaw:artifact:proj-x:c{i}"),
                     "sha256": sha256_hex(content)
                 })
             })
@@ -508,7 +484,7 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         let data: serde_json::Value = serde_json::json!({
             "deliverables": [
-                { "path": "sub/out.md", "urn": "urn:baoclaw:cas:a1",
+                { "path": "sub/out.md", "urn": "urn:baoclaw:artifact:proj-x:a1",
                   "sha256": sha256_hex(content) }
             ]
         });
@@ -522,5 +498,49 @@ mod tests {
         .await;
         let landed = tokio::fs::read(cwd.join("sub/out.md")).await.unwrap();
         assert_eq!(landed, content, "landed bytes must match the artifact");
+    }
+
+    /// Issue #160 item 5 e2e (in one process): the worker-side publish helper
+    /// content-addresses a produced file into a real [`CasStore`], the
+    /// manifest it returns drives [`run_cas_return_leg`] through a dispatcher
+    /// backed by that same store, and the bytes land at `cwd/<path>`.
+    #[tokio::test]
+    async fn t_cas_publish_then_return_leg_lands_file() {
+        use crate::mesh::cas::{CasStore, CAS_MAX_TRANSFER_BYTES};
+        use crate::mesh::cas_publish;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(CasStore::new(tmp.path().join("cas")).unwrap());
+        let exec_dir = tmp.path().join("exec");
+        let content = b"genuine worker artifact";
+        std::fs::create_dir_all(exec_dir.join("out")).unwrap();
+        std::fs::write(exec_dir.join("out/deliver.md"), content).unwrap();
+
+        let manifest = cas_publish::publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/deliver.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "e2e-call",
+        )
+        .await;
+        assert_eq!(manifest.len(), 1, "publish happy path: {manifest:?}");
+        assert!(store.contains(&manifest[0].sha256));
+
+        let sha256 = manifest[0].sha256.clone();
+        let data = serde_json::json!({ "deliverables": manifest });
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(store.cache_path(&sha256))).as_ref(),
+            &test_cap(),
+            "a1",
+            &data,
+            cwd.to_str().unwrap(),
+        )
+        .await;
+        let landed = tokio::fs::read(cwd.join("out/deliver.md")).await.unwrap();
+        assert_eq!(landed, content, "published bytes must round-trip home");
     }
 }
