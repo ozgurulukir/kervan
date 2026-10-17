@@ -14,9 +14,9 @@ pub(crate) const SUBJECT_MAX_CHARS: usize = 80;
 /// deterministic function of `(spec, ctx)` apart from the run header.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FixtureContext {
-    /// UTC date substituted for `{{date}}` (e.g. `2026-07-14`).
+    /// Local (operator wall-clock) date substituted for `{{date}}` (e.g. `2026-07-14`).
     pub date: String,
-    /// UTC time substituted for `{{time}}` (e.g. `09:30`).
+    /// Local (operator wall-clock) time substituted for `{{time}}` (e.g. `09:30`).
     pub time: String,
     /// Raw mailbox lines rendered as the `{{mailbox.inbox_summary}}` data
     /// block. Strictly reference material — never treated as instructions.
