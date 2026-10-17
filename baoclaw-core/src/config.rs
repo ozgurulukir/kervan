@@ -1818,6 +1818,50 @@ pub fn apply_json_path(
     Ok(())
 }
 
+/// Serialized (camelCase) targets for the gateway-facing leaves whose
+/// serde fields rename away from their snake_case names — see the renames
+/// on `TelegramConfig` / `FeishuConfig` / `WhatsAppConfig` (the TS gateway
+/// loader reads the camelCase spellings only). Every leaf maps to exactly
+/// one target across all four gateway sections — `allowed_chat_ids`
+/// appears in BOTH telegram and feishu with the same target — so a flat
+/// leaf table is unambiguous.
+const GATEWAY_LEAF_RENAMES: &[(&str, &str)] = &[
+    ("allowed_chat_ids", "allowedChatIds"),
+    ("app_id", "appId"),
+    ("app_secret", "appSecret"),
+    ("phone_number", "phoneNumber"),
+    ("allow_from", "allowFrom"),
+    ("dm_policy", "dmPolicy"),
+    ("group_policy", "groupPolicy"),
+    ("max_queue_size", "maxQueueSize"),
+    ("reconnect_max_ms", "reconnectMaxMs"),
+    ("shared_session_id", "sharedSessionId"),
+    ("media_enabled", "mediaEnabled"),
+    ("media_max_size_mb", "mediaMaxSizeMb"),
+    ("escalation_chat_id", "escalationChatId"),
+];
+
+/// Rewrites a dotted mutation key under `gateways.*` so its leaf segment
+/// lands on the serialized spelling. The live struct serializes the
+/// gateway-facing leaves in camelCase; inserting the snake_case spelling
+/// verbatim leaves the object carrying BOTH spellings, and serde rejects
+/// the duplicate field on load — the mutation would fail with a confusing
+/// `InvalidValue` even though the key is allowed. Non-gateway keys (and
+/// gateway leaves with no rename) pass through unchanged.
+fn normalize_gateway_mutation_key(key: &str) -> String {
+    if !key.to_ascii_lowercase().starts_with("gateways.") {
+        return key.to_string();
+    }
+    let mut parts: Vec<&str> = key.split('.').collect();
+    let Some(last) = parts.last_mut() else {
+        return key.to_string();
+    };
+    if let Some((_, target)) = GATEWAY_LEAF_RENAMES.iter().find(|(leaf, _)| leaf == last) {
+        *last = target;
+    }
+    parts.join(".")
+}
+
 /// Apply a mutation to `cfg`, validating keys, permissions, and deserialization.
 /// Also updates any corresponding process-wide atomics (`max_parallel_tools`,
 /// `bash_max_timeout_ms`, `tool_output_threshold_chars`).
@@ -1837,12 +1881,17 @@ pub fn apply_config_mutation(
         return Err(ConfigMutationError::ConfirmationRequired(key.to_string()));
     }
 
+    // The JSON path is the user's key with the gateway leaf spelled the
+    // way the struct serializes it; errors and echoes keep the user's
+    // original spelling.
+    let path_key = normalize_gateway_mutation_key(key);
+
     let mut root = serde_json::to_value(&*cfg).map_err(|e| ConfigMutationError::InvalidValue {
         key: key.to_string(),
         detail: e.to_string(),
     })?;
 
-    apply_json_path(&mut root, key, value.clone()).map_err(|e| {
+    apply_json_path(&mut root, &path_key, value.clone()).map_err(|e| {
         ConfigMutationError::InvalidValue {
             key: key.to_string(),
             detail: e,
@@ -1865,7 +1914,7 @@ pub fn apply_config_mutation(
             }
 
             if let Some(coerced_val) = coerced {
-                let _ = apply_json_path(&mut root, key, coerced_val);
+                let _ = apply_json_path(&mut root, &path_key, coerced_val);
                 parsed = serde_json::from_value(root.clone());
             }
         }
