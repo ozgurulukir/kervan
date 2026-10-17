@@ -40,6 +40,21 @@ impl FixtureRegistry {
     /// - Unknown toolbelt entries → warn-and-keep (`eprintln!` in the
     ///   engine's namespaced `[fixture] WARNING` idiom).
     pub fn load(dir: &Path) -> std::io::Result<Self> {
+        let registry = Self::load_quiet(dir)?;
+        eprintln!(
+            "[fixture] loaded {} fixture(s) from {} ({} skipped)",
+            registry.report.loaded,
+            dir.display(),
+            registry.report.skipped.len()
+        );
+        Ok(registry)
+    }
+
+    /// `load` without the namespaced `[fixture]` log lines. Startup-side
+    /// probes (the headless toolbelt declaration,
+    /// [`Self::declared_toolbelt_union`]) run before the engine's own load
+    /// and must not double-log the registry summary.
+    pub fn load_quiet(dir: &Path) -> std::io::Result<Self> {
         let mut registry = Self::default();
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -111,13 +126,30 @@ impl FixtureRegistry {
             registry.report.loaded += 1;
             registry.fixtures.push(spec);
         }
-        eprintln!(
-            "[fixture] loaded {} fixture(s) from {} ({} skipped)",
-            registry.report.loaded,
-            dir.display(),
-            registry.report.skipped.len()
-        );
         Ok(registry)
+    }
+
+    /// The toolbelt names the fixture harness declares for headless runs:
+    /// the union across every loaded fixture spec in `dir`, deduped
+    /// case-insensitively (permission rules match case-insensitively), in
+    /// first-seen order. Best effort: a missing or unreadable directory
+    /// yields an empty declaration — no declaration, no seeds. Callers gate
+    /// on `fixtures.enabled` (a disabled loop declares nothing).
+    pub fn declared_toolbelt_union(dir: &Path) -> Vec<String> {
+        let Ok(registry) = Self::load_quiet(dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = Vec::new();
+        for spec in registry.all() {
+            for entry in &spec.toolbelt {
+                let entry = entry.trim();
+                if entry.is_empty() || names.iter().any(|n| n.eq_ignore_ascii_case(entry)) {
+                    continue;
+                }
+                names.push(entry.to_string());
+            }
+        }
+        names
     }
 
     /// Crate-test constructor: build a registry straight from specs without
@@ -256,5 +288,47 @@ mod tests {
         // `default_baoclaw_home_dir().join(<subdir>)`.
         let dir = default_fixture_dir();
         assert!(dir.ends_with("_fixture"));
+    }
+
+    #[test]
+    fn declared_toolbelt_union_collects_and_dedupes_case_insensitively() {
+        // The headless bridge seeds from this union (#164): every declared
+        // name survives, duplicates collapse across files, order is
+        // first-seen (sorted paths), and non-toolbelt fixtures contribute
+        // nothing.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("a-mailbox.json"),
+            r#"{"id":"a-mailbox","trigger":{"wake":{}},"template":"T.","toolbelt":["mailbox"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("b-brief.json"),
+            r#"{"id":"b-brief","schedule":{"daily_at":"07:30"},"template":"B."}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("c-mixed.json"),
+            r#"{"id":"c-mixed","trigger":{"wake":{}},"template":"M.","toolbelt":["Mailbox","research","mailbox"]}"#,
+        )
+        .unwrap();
+
+        let names = FixtureRegistry::declared_toolbelt_union(dir.path());
+        assert_eq!(names, vec!["mailbox".to_string(), "research".to_string()]);
+    }
+
+    #[test]
+    fn declared_toolbelt_union_is_empty_for_missing_dir_or_invalid_files() {
+        // Missing directory → no declaration, no seeds.
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nope");
+        assert!(FixtureRegistry::declared_toolbelt_union(&missing).is_empty());
+
+        // Present but empty directory → same.
+        assert!(FixtureRegistry::declared_toolbelt_union(dir.path()).is_empty());
+
+        // A malformed file is skipped, not fatal.
+        std::fs::write(dir.path().join("broken.json"), "{not json").unwrap();
+        assert!(FixtureRegistry::declared_toolbelt_union(dir.path()).is_empty());
     }
 }

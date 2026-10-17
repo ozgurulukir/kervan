@@ -1439,11 +1439,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         startup::build_permission_state(&baoclaw_config).await;
     let granted_search_dirs = permissions::GrantedSearchDirs::default();
     let granted_write_dirs = permissions::GrantedWriteDirs::default();
+    // What the fixture harness declares for headless runs: the union of
+    // toolbelt names across the enabled fixtures. Threaded into the headless
+    // bridge so declared headless-safe tools (mailbox) resolve to Allow
+    // instead of an instant fail-closed deny (#164). Empty when the fixture
+    // loop is disabled — no declaration, no seeds.
+    let declared_toolbelt = if baoclaw_config.fixtures.enabled {
+        let dir = baoclaw_config
+            .fixtures
+            .dir
+            .clone()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::engine::fixture::default_fixture_dir);
+        crate::engine::fixture::FixtureRegistry::declared_toolbelt_union(&dir)
+    } else {
+        Vec::new()
+    };
     headless_kit.permission = startup::build_team_permission_bridge(
         &baoclaw_config.teams,
         &permission_manager,
         &granted_search_dirs,
         &granted_write_dirs,
+        &declared_toolbelt,
     )
     .await;
 
