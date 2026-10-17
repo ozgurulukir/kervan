@@ -641,6 +641,11 @@ pub struct TelegramConfig {
     pub cwd: Option<String>,
     #[serde(default, alias = "sessionId", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Optional egress proxy URL (http/https/socks5) for the Telegram gateway.
+    /// Mirrors `WhatsAppConfig::proxy`; the daemon itself never dials Telegram,
+    /// but config round-trips must preserve the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
