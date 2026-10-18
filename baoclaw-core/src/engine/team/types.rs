@@ -171,6 +171,13 @@ pub struct SubAgent {
     /// Default is false (fails loudly).
     #[serde(default)]
     pub fallback_local: bool,
+
+    /// Deliverable files (relative paths) the agent declares it will produce;
+    /// on remote dispatch they are published into the peer's CAS store and
+    /// returned as a {path, urn, sha256} manifest (issue #180). Local runs
+    /// ignore the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deliverables: Vec<String>,
 }
 
 impl SubAgent {
@@ -196,6 +203,7 @@ impl SubAgent {
             node_affinity: None,
             required_capabilities: Vec::new(),
             fallback_local: false,
+            deliverables: Vec::new(),
         }
     }
 

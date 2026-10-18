@@ -30,6 +30,9 @@ pub(crate) struct RemoteSubagentTask {
     pub project_slug: String,
     pub isolate_worktrees: bool,
     pub policy: Option<AgentPolicy>,
+    /// Caller-declared deliverable paths (relative), published into the
+    /// peer's CAS store by the worker and returned as a manifest (issue #180).
+    pub deliverables: Vec<String>,
 }
 
 /// Resolves the dispatcher and pinned verifying key, then dispatches one sub-agent remotely.
@@ -53,6 +56,7 @@ pub(crate) async fn execute_remote_subagent_task(
         project_slug,
         isolate_worktrees,
         policy,
+        deliverables,
     } = task;
 
     let dispatcher = dispatcher_opt.ok_or_else(|| {
@@ -113,6 +117,7 @@ pub(crate) async fn execute_remote_subagent_task(
         project_slug: &project_slug,
         isolate_worktrees,
         policy: policy.as_ref(),
+        deliverables,
         abort_rx,
     })
     .await
@@ -160,6 +165,7 @@ mod tests {
             project_slug: "proj".into(),
             isolate_worktrees: false,
             policy: None,
+            deliverables: Vec::new(),
         };
         let (tx, rx) = tokio::sync::watch::channel(false);
         let _tx = tx;

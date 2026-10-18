@@ -25,7 +25,6 @@
 use crate::fs_atomic::validate_in_tree_rel;
 use crate::mesh::cas::{sha256_file_streaming, CasStore, CAS_MAX_TRANSFER_BYTES};
 use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Upper bound on deliverables published per dispatch, mirroring the caller
@@ -172,24 +171,18 @@ pub async fn publish_deliverables(
             }
         };
         if !store.contains(&sha256) {
-            // Async-persistence convention: the sync read + tmp/rename cache
-            // write run on the blocking pool. The bytes are re-hashed inside
-            // the closure so a file swapped between the contains-check and
-            // the read can never be stored under a digest it does not match
-            // — the verified hash gates the rename.
+            // Async-persistence convention: the streaming cache write runs on
+            // the blocking pool. `write_file_verified` re-verifies the
+            // regular-file verdict at read time (the async verdict above and
+            // this blocking read can be seconds apart), re-checks the size cap
+            // mid-stream, and re-hashes while copying so the verified digest
+            // gates the rename — a file swapped between the contains-check and
+            // the read can never be stored under a digest it does not match.
             let cache_store = store.clone();
             let cache_file = file.clone();
             let cache_sha = sha256.clone();
             let written = tokio::task::spawn_blocking(move || {
-                let bytes = std::fs::read(&cache_file)?;
-                let got = format!("{:x}", Sha256::digest(&bytes));
-                if !got.eq_ignore_ascii_case(&cache_sha) {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("file mutated during publication (digest now {got})"),
-                    ));
-                }
-                cache_store.write_bytes(&cache_sha, &bytes).map(|_| ())
+                cache_store.write_file_verified(&cache_sha, &cache_file, max_file_bytes)
             })
             .await;
             if let Err(reason) = written
