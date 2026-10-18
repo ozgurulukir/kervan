@@ -1359,23 +1359,21 @@ mod mailbox_thread_tests {
     }
 }
 
-/// Appends one JSONL line to the journal file (create-if-missing), 0600 on
-/// first creation — the journal carries envelope payload snapshots.
+/// Appends one JSONL line to the journal file (create-if-missing), 0600 at
+/// creation time (the mode only applies to the fresh file, so an existing
+/// journal's permissions are never touched) — the journal carries envelope
+/// payload snapshots and must never blink into existence world-readable.
 async fn append_journal_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     use tokio::io::AsyncWriteExt;
-    let existed = tokio::fs::try_exists(path).await.unwrap_or(true);
     let mut f = tokio::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(path)
         .await?;
     f.write_all(line.as_bytes()).await?;
     f.write_all(b"\n").await?;
     f.flush().await?;
-    if !existed {
-        let _ = tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).await;
-    }
     Ok(())
 }
 
