@@ -41,6 +41,144 @@ describe("formatForWhatsApp", () => {
       "*bold* and _italic_",
     );
   });
+
+  // Edge cases: Headings
+  describe("headings", () => {
+    test("converts level 2 headings (## heading) to bold *heading*", () => {
+      assert.strictEqual(formatForWhatsApp("## Title"), "*Title*");
+      assert.strictEqual(
+        formatForWhatsApp("Header line\n## Subtitle\nText"),
+        "Header line\n*Subtitle*Text",
+      );
+    });
+
+    test("converts level 3 headings (### heading) to bold *heading*", () => {
+      assert.strictEqual(formatForWhatsApp("### Section"), "*Section*");
+      assert.strictEqual(
+        formatForWhatsApp("Line 1\n### Section 3\nLine 2"),
+        "Line 1\n*Section 3*Line 2",
+      );
+    });
+
+    test("does not treat mid-line ## or ### as headings", () => {
+      assert.strictEqual(
+        formatForWhatsApp("Text ## not a heading"),
+        "Text ## not a heading",
+      );
+    });
+  });
+
+  // Edge cases: Checkbox tasks
+  describe("checkbox tasks", () => {
+    test("converts checked task (- [x]) to ✅ emoji", () => {
+      assert.strictEqual(formatForWhatsApp("- [x] done task"), "✅ done task");
+      assert.strictEqual(
+        formatForWhatsApp("Prefix\n- [x] completed"),
+        "Prefix\n✅ completed",
+      );
+    });
+
+    test("converts unchecked task (- [ ]) to ☐ emoji", () => {
+      assert.strictEqual(formatForWhatsApp("- [ ] todo task"), "☐ todo task");
+      assert.strictEqual(
+        formatForWhatsApp("Prefix\n- [ ] pending"),
+        "Prefix\n☐ pending",
+      );
+    });
+
+    test("handles extra spacing after checkbox brackets", () => {
+      assert.strictEqual(
+        formatForWhatsApp("- [x]   spaced task"),
+        "✅ spaced task",
+      );
+    });
+
+    test("does not convert mid-line checkbox tasks", () => {
+      assert.strictEqual(
+        formatForWhatsApp("Note: - [x] not at start"),
+        "Note: - [x] not at start",
+      );
+    });
+  });
+
+  // Edge cases: Links
+  describe("markdown links", () => {
+    test("converts [text](url) to url", () => {
+      assert.strictEqual(
+        formatForWhatsApp("Click [here](https://example.com) for details"),
+        "Click https://example.com for details",
+      );
+    });
+
+    test("handles nested brackets inside link text", () => {
+      assert.strictEqual(
+        formatForWhatsApp("Check [[link]](https://example.com/page)"),
+        "Check https://example.com/page",
+      );
+    });
+
+    test("preserves malformed or unclosed link syntax", () => {
+      assert.strictEqual(
+        formatForWhatsApp("[broken link(https://example.com)"),
+        "[broken link(https://example.com)",
+      );
+      assert.strictEqual(
+        formatForWhatsApp("[incomplete link]"),
+        "[incomplete link]",
+      );
+      assert.strictEqual(formatForWhatsApp("[no url]()"), "");
+    });
+  });
+
+  // Edge cases: Code blocks & inline code
+  describe("code formatting edge cases", () => {
+    test("handles unclosed code block (```) gracefully", () => {
+      assert.strictEqual(
+        formatForWhatsApp("```js\nconst x = 1;\nno end"),
+        "```js\nconst x = 1;\nno end",
+      );
+    });
+
+    test("does not process markdown inside code blocks", () => {
+      const codeBlock = "```\n**bold** and *italic* and [link](url)\n```";
+      assert.strictEqual(formatForWhatsApp(codeBlock), codeBlock);
+    });
+
+    test("handles unclosed inline code (`) gracefully", () => {
+      assert.strictEqual(
+        formatForWhatsApp("use `npm install without close"),
+        "use `npm install without close",
+      );
+    });
+
+    test("does not process markdown inside inline code", () => {
+      assert.strictEqual(
+        formatForWhatsApp("code `**not bold**` end"),
+        "code `**not bold**` end",
+      );
+    });
+  });
+
+  // Edge cases: Unclosed bold/italic and empty inputs
+  describe("syntax edge cases and empty input", () => {
+    test("handles unclosed **bold syntax gracefully", () => {
+      assert.strictEqual(
+        formatForWhatsApp("**unclosed bold text"),
+        "**unclosed bold text",
+      );
+    });
+
+    test("handles unclosed *italic syntax gracefully", () => {
+      assert.strictEqual(
+        formatForWhatsApp("*unclosed italic text"),
+        "*unclosed italic text",
+      );
+    });
+
+    test("handles empty string input", () => {
+      assert.strictEqual(formatForWhatsApp(""), "");
+    });
+  });
 });
 
 describe("splitMessage", () => {
