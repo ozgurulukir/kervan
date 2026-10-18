@@ -503,6 +503,38 @@
     };
   }
 
+  // Shared form-ack dispatch (issue #182 teardown): one window listener
+  // folds acks into every live form and releases detached ones, and each
+  // new form sweeps the registry on registration. Per-form window
+  // listeners could only self-release when the NEXT ack happened to fire
+  // while the form was already detached, so a removed form kept its
+  // listener + closure alive indefinitely on form-heavy pages.
+  const liveForms = new Set();
+
+  /** Pure partition of form registry entries into connected and detached.
+   *  The teardown contract: a detached form is never folded again and is
+   *  released from the registry at the next ack or registration. */
+  function partitionLiveForms(entries) {
+    const live = [];
+    const detached = [];
+    for (const entry of entries) {
+      (entry.f && entry.f.isConnected ? live : detached).push(entry);
+    }
+    return { live, detached };
+  }
+
+  function reapDetachedForms() {
+    for (const entry of partitionLiveForms(liveForms).detached)
+      liveForms.delete(entry);
+  }
+
+  window.addEventListener("smartui:form-ack", (e) => {
+    const parts = partitionLiveForms(liveForms);
+    parts.detached.forEach((entry) => liveForms.delete(entry));
+    const detail = e && e.detail;
+    parts.live.forEach((entry) => entry.fold(detail));
+  });
+
   C.form = (n) => {
     const f = el("div", "sui-form");
     if (n.title) f.appendChild(el("div", "sui-card-title", n.title));
@@ -566,16 +598,11 @@
       fbState = next;
       renderFeedback();
     };
-    // Ack listener: self-releasing once the form leaves the DOM (live
-    // re-renders rebuild the component).
-    const onAck = (e) => {
-      if (!f.isConnected) {
-        window.removeEventListener("smartui:form-ack", onAck);
-        return;
-      }
-      foldFeedback(e && e.detail);
-    };
-    window.addEventListener("smartui:form-ack", onAck);
+    // Ack handling rides the shared window listener (issue #182): the
+    // form registers itself and is folded while connected; the registry
+    // reaps it once detached (next ack or next form registration).
+    reapDetachedForms();
+    liveForms.add({ f, fold: foldFeedback });
     btn.onclick = () => {
       const values = {};
       Object.keys(state).forEach((k) => {
@@ -593,10 +620,9 @@
       fbTimer = setTimeout(() => {
         fbTimer = 0;
         if (!f.isConnected) {
-          // The form left the DOM with no ack in sight — the ack listener
-          // would otherwise leak (it only self-removes when an ack fires
-          // while detached). Release it here too.
-          window.removeEventListener("smartui:form-ack", onAck);
+          // The form left the DOM with no ack in sight — nothing to fold.
+          // The shared registry releases the detached entry at the next
+          // ack or form registration.
           return;
         }
         foldFeedback(null); // past the deadline the fold decides
@@ -1139,6 +1165,22 @@
     return row;
   }
 
+  /** Fixture spend group assembly (#182): cap the run rows FIRST, then
+   *  prepend the totals header — slicing after the unshift would cost one
+   *  run its slot exactly at the cap. Pure over row objects + the DOM
+   *  builders so the ordering contract stays pinned: the header is always
+   *  present when any fixture row exists (rendered before the rows), at
+   *  most `cap` run rows follow it, and the totals are computed over ALL
+   *  rows in view, capped or not. */
+  function teleFixtureGroup(fixtures, max, cap) {
+    if (!Array.isArray(fixtures) || !fixtures.length)
+      return { header: null, rows: [] };
+    return {
+      header: teleFixtureHeader(teleFixtureTotals(fixtures)),
+      rows: fixtures.slice(0, cap).map((r) => teleFixtureRow(r, max)),
+    };
+  }
+
   /** Fixture group header: its own totals (runs / cost / tokens). */
   function teleFixtureHeader(totals) {
     const row = el("div", "sui-tl-row");
@@ -1204,23 +1246,14 @@
           : teleAgentRow(g.row, max),
       );
       const fixtures = evs.filter((r) => r.isFixture);
-      const fixtureDom = [];
-      if (fixtures.length) {
-        // Cap the run rows FIRST, then prepend the header — slicing after
-        // the push would cost one run its slot exactly at the cap.
-        fixtureDom.push(
-          ...fixtures
-            .slice(0, TELEMETRY_MAX_ROWS)
-            .map((r) => teleFixtureRow(r, max)),
-        );
-        fixtureDom.unshift(teleFixtureHeader(teleFixtureTotals(fixtures)));
-      }
+      const fixtureGroup = teleFixtureGroup(fixtures, max, TELEMETRY_MAX_ROWS);
       // DOM caps per group: events are sliced to TELEMETRY_MAX_ROWS
       // already; cap again in case agents_detail inflates the child count
       // — and cap the fixture group independently, so a task-heavy window
       // cannot push fixture spend out of view (the #162 bug in reverse).
       dom.slice(0, TELEMETRY_MAX_ROWS).forEach((n) => list.appendChild(n));
-      fixtureDom.forEach((n) => list.appendChild(n));
+      if (fixtureGroup.header) list.appendChild(fixtureGroup.header);
+      fixtureGroup.rows.forEach((n) => list.appendChild(n));
       // Completed runs = rollups; per-agent lines are their children.
       // Fixture runs are counted in the fixture group's own header.
       const runs = evs.filter((r) => r.isRollup).length;
@@ -1228,6 +1261,7 @@
     }
 
     let iv = 0;
+    let rows = []; // rotation-merged view window (oldest first)
     function poll() {
       // Stop when detached (re-render replaces the node) — no leaked timers.
       if (!root.isConnected) {
@@ -1240,7 +1274,18 @@
         path: TELEMETRY_PATH,
         tail: TELEMETRY_MAX_ROWS,
       })
-        .then((res) => render(res && res.body !== undefined ? res.body : res))
+        .then((res) => {
+          // Rotation merge (issue #182, mirrors the feed panel's #159
+          // fix): this panel polls the same rotating feed — without the
+          // merge, task/fixture spend history resets at every 1 MB
+          // rollover.
+          rows = mergeFeedRows(
+            rows,
+            res && res.body !== undefined ? res.body : res,
+            TELEMETRY_MAX_ROWS,
+          );
+          render(rows);
+        })
         .catch(() => {
           while (list.firstChild) list.removeChild(list.firstChild);
           list.appendChild(el("div", "sui-tl-empty", "Telemetry unavailable."));
@@ -1346,10 +1391,12 @@
     feedTone,
     nodeBadge,
     mergeFeedRows,
+    partitionLiveForms,
     telemetryBar,
     teleRow,
     teleGroup,
     teleFixtureTotals,
+    teleFixtureGroup,
     teleTime,
     teleCost,
     teleDuration,
