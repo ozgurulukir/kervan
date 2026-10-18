@@ -414,3 +414,128 @@ describe("startEscalationPush wiring", () => {
     }
   });
 });
+
+describe("feed generation recovery (#181)", () => {
+  test("a throwing onError never poisons the memoized seek or kills the pump", async () => {
+    let failReads = true;
+    const state = { text: "", size: 0 };
+    let handlerCalls = 0;
+    const pump = createEscalationPump({
+      feedPath: "/feed/live.jsonl",
+      reader: {
+        readNew: async (_path: string, offset: number) => {
+          if (failReads) throw new Error("io glitch");
+          return { text: state.text.slice(offset), size: state.size };
+        },
+      },
+      push: async () => {},
+      // The poisoning trap: the handler itself throws inside the catch.
+      onError: () => {
+        handlerCalls += 1;
+        throw new Error("handler boom");
+      },
+    });
+    // The seek read fails AND the handler throws: the memoized promise must
+    // still resolve — previously it rejected forever and every later poll
+    // died awaiting it.
+    await pump.seekToEnd();
+    assert.equal(handlerCalls, 1);
+    failReads = false;
+    state.text =
+      '{"kind":"mailbox.escalation","correlation_id":"m1","reason":"stale"}\n';
+    state.size = state.text.length;
+    assert.equal(await pump.poll(), 1, "the pump keeps delivering");
+  });
+
+  test("recreate-after-delete: a fresh feed at size ≥ the stale offset re-syncs", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-recreate-"));
+    try {
+      const feedPath = path.join(dir, "live.jsonl");
+      const first =
+        JSON.stringify(escalationRow({ correlation_id: "m1" })) + "\n";
+      fs.writeFileSync(feedPath, first);
+      const reader = makeFeedTailReader();
+      const pushed: string[] = [];
+      const pump = createEscalationPump({
+        feedPath,
+        reader,
+        push: async (message: string) => {
+          pushed.push(message);
+        },
+      });
+      assert.equal(await pump.poll(), 1);
+      // Delete the feed, then recreate it LARGER than the stale offset with
+      // the new escalation inside the first generation's byte range — the
+      // byte offset alone cannot see the generation change, so the poll
+      // must treat a missing feed as a fresh generation.
+      fs.rmSync(feedPath);
+      assert.equal(await pump.poll(), 0);
+      const recreated =
+        JSON.stringify(escalationRow({ correlation_id: "m2" })) +
+        "\n" +
+        "x".repeat(first.length);
+      assert.ok(
+        Buffer.byteLength(recreated) >= Buffer.byteLength(first),
+        "test setup: the recreated feed must not be a shrink",
+      );
+      fs.writeFileSync(feedPath, recreated);
+      assert.equal(
+        await pump.poll(),
+        1,
+        "the recreated generation must be re-read from byte 0",
+      );
+      assert.ok(pushed.some((m) => m.includes("m2")));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rotation-reset with the real reader: decoder state drops with the dead generation", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-rot-"));
+    try {
+      const feedPath = path.join(dir, "live.jsonl");
+      // Generation 1 ends mid-UTF-8-sequence: the trailing 0xC3 byte leaves
+      // pending state in the stream decoder. A pad line keeps generation 1
+      // strictly larger than generation 2 so the switch is a shrink.
+      const gen1 = Buffer.from(
+        '{"kind":"mailbox.escalation","correlation_id":"m1","reason":"stale"}\n' +
+          '{"pad":"' +
+          "x".repeat(160) +
+          '"}\n',
+        "utf8",
+      );
+      const gen1Tail = Buffer.from([0xc3]);
+      fs.writeFileSync(feedPath, Buffer.concat([gen1, gen1Tail]));
+      const reader = makeFeedTailReader();
+      const pushed: string[] = [];
+      const pump = createEscalationPump({
+        feedPath,
+        reader,
+        push: async (message: string) => {
+          pushed.push(message);
+        },
+      });
+      assert.equal(await pump.poll(), 1);
+      // Rotate to a SHORTER fresh generation whose first line carries
+      // multi-byte characters: without the decoder reset the pending 0xC3
+      // corrupts the first decoded character and the line stops parsing.
+      const gen2 =
+        JSON.stringify(
+          escalationRow({ correlation_id: "m2", node: "nödé-2" }),
+        ) + "\n";
+      assert.ok(
+        Buffer.byteLength(gen2) < gen1.length + gen1Tail.length,
+        "test setup: rotation must be a shrink",
+      );
+      fs.rmSync(feedPath);
+      fs.writeFileSync(feedPath, gen2);
+      assert.equal(await pump.poll(), 1, "the rotated generation parses");
+      assert.ok(
+        pushed.some((m) => m.includes("nödé-2")),
+        "multi-byte node text survives the generation switch",
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
