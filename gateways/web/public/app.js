@@ -3989,6 +3989,16 @@ inputEl.focus();
       msgs
         .map(function (tm) {
           if (!tm || typeof tm !== "object") return "";
+          // The selected message is already rendered in full by the reading
+          // pane directly below this thread box (payload card included), so
+          // rendering its payload here too duplicated it back-to-back —
+          // most visibly for 1-message threads ("🧵 Thread (1 message…)").
+          // Thread rows show summary only for the message open in the
+          // detail pane; every other thread row keeps its full payload.
+          const isOpenInDetail =
+            typeof tm.messageId === "string" &&
+            tm.messageId !== "" &&
+            tm.messageId === selectedId;
           return (
             '<div class="mailbox-thread-item">' +
             provStrip(tm) +
@@ -4001,9 +4011,12 @@ inputEl.focus();
             " · " +
             esc(str(tm.type)) +
             "</div>" +
-            '<div class="mailbox-msg-payload">' +
-            esc(payloadText(tm)) +
-            "</div></div>"
+            (isOpenInDetail
+              ? ""
+              : '<div class="mailbox-msg-payload">' +
+                esc(payloadText(tm)) +
+                "</div>") +
+            "</div>"
           );
         })
         .join("");

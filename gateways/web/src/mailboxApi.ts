@@ -24,7 +24,7 @@ export const MAILBOX_RPC_METHODS = [
 export type MailboxRpcMethod = (typeof MAILBOX_RPC_METHODS)[number];
 
 export type MailboxAttestation =
-  "verified" | "invalid" | "missing" | "unknown_peer";
+  "verified" | "self" | "invalid" | "missing" | "unknown_peer";
 
 export type MailboxFolder = "inbox" | "outbox" | "queued" | "expired";
 
@@ -182,8 +182,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// "self" is emitted by the Rust daemon (shared_client/mesh.rs) for
+// self-addressed loopback mail whose signature verifies against the node's
+// own key — it must pass through uncoerced, not fall into the "invalid"
+// fallback below.
 const ATTESTATION_VALUES: readonly MailboxAttestation[] = [
   "verified",
+  "self",
   "invalid",
   "missing",
   "unknown_peer",
