@@ -25,6 +25,20 @@ use tokio::sync::{Notify, RwLock};
 /// RFC 6763 DNS-SD service type for BaoClaw distributed fleet mesh daemons.
 pub const MESH_SERVICE_TYPE: &str = "_baoclaw-mesh._tcp.local.";
 
+/// Resolves the port a discovery beacon should advertise: the transport
+/// server's actually bound port when a listener is up (a `listen_port: 0`
+/// config gets an OS-assigned ephemeral port that peers must learn), else the
+/// configured `listen_port` (passive/disabled modes where no transport server
+/// was created).
+///
+/// The result is computed once at manager construction — the transport server
+/// never rebinds at runtime today. If a runtime rebind path is ever added,
+/// the beacon registration and its 30s refresh task below must be re-armed
+/// with the new port in the same change.
+pub(crate) fn beacon_port(config_port: u16, actual_bound: Option<u16>) -> u16 {
+    actual_bound.unwrap_or(config_port)
+}
+
 /// Manages LAN service registration, browsing, and discovery events.
 pub struct MeshDiscoveryManager {
     identity: NodeIdentity,
@@ -62,10 +76,21 @@ impl MeshDiscoveryManager {
         let daemon = ServiceDaemon::new().map_err(io::Error::other)?;
         let local_caps = detect_system_capabilities(&config.capabilities);
 
+        // 24E E2: advertise the transport server's actual bound port — config
+        // `listen_port: 0` means "pick an ephemeral port", and beacons must
+        // announce the real one or peers dial a dead endpoint.
+        let actual_port = transport_server.as_ref().map(|s| s.local_addr.port());
+        let effective_port = beacon_port(config.listen_port, actual_port);
+        if effective_port != config.listen_port {
+            eprintln!(
+                "[mesh] beacon announcing actual bound port {} (config said {})",
+                effective_port, config.listen_port
+            );
+        }
+
         // 1. Service Registration (unless passive mode)
         if config.discovery_mode != "passive" {
-            let beacon =
-                DiscoveryBeaconPayload::create(&identity, config.listen_port, &local_caps)?;
+            let beacon = DiscoveryBeaconPayload::create(&identity, effective_port, &local_caps)?;
             let instance_name = format!("{}_{}", identity.alias, &identity.node_id[..8]);
             let host_name = format!("{}.local.", identity.alias);
 
@@ -83,7 +108,7 @@ impl MeshDiscoveryManager {
                 &instance_name,
                 &host_name,
                 "",
-                config.listen_port,
+                effective_port,
                 properties,
             )
             .map_err(io::Error::other)?
@@ -92,13 +117,13 @@ impl MeshDiscoveryManager {
             daemon.register(service_info).map_err(io::Error::other)?;
             eprintln!(
                 "[mesh-discovery] Registered mDNS service '{}' on port {}",
-                instance_name, config.listen_port
+                instance_name, effective_port
             );
 
             // Periodic mDNS announcement refresh task (every 30 seconds)
             let r_daemon = daemon.clone();
             let r_identity = identity.clone();
-            let r_port = config.listen_port;
+            let r_port = effective_port;
             let r_caps = local_caps.clone();
             let r_notify = shutdown_notify.clone();
 
@@ -609,4 +634,29 @@ pub async fn probe_endpoint(endpoint: &str, timeout_duration: Duration) -> bool 
         .await
         .map(|res| res.is_ok())
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beacon_port;
+
+    /// 24E E2: no transport server bound (passive/disabled mode) → the beacon
+    /// announces the configured port.
+    #[test]
+    fn t_beacon_port_falls_back_to_config() {
+        assert_eq!(beacon_port(8443, None), 8443);
+    }
+
+    /// 24E E2: an actually bound transport port wins over the config value.
+    #[test]
+    fn t_beacon_port_prefers_actual_bound() {
+        assert_eq!(beacon_port(8443, Some(9999)), 9999);
+    }
+
+    /// 24E E2: `listen_port: 0` (ephemeral) + a bound port → the actual port
+    /// is announced; port 0 must never reach the wire.
+    #[test]
+    fn t_beacon_port_ephemeral_config_announces_actual() {
+        assert_eq!(beacon_port(0, Some(41234)), 41234);
+    }
 }

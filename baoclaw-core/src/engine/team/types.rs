@@ -560,23 +560,6 @@ impl AgentTeam {
         self.total_cost_usd = self.agents.iter().map(|a| a.cost_usd).sum();
     }
 
-    /// Check if budget is exceeded.
-    pub fn is_budget_exceeded(&self) -> bool {
-        if let Some(budget) = &self.budget {
-            if let Some(max_cost) = budget.max_cost_usd {
-                if self.total_cost_usd >= max_cost {
-                    return true;
-                }
-            }
-            if let Some(max_tokens) = budget.max_tokens {
-                if self.total_tokens >= max_tokens {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     /// Get completed agent IDs.
     pub fn completed_agent_ids(&self) -> std::collections::HashSet<&str> {
         self.agents
@@ -792,30 +775,6 @@ mod tests {
         let results = team.collect_results();
         assert_eq!(results.len(), 1);
         assert_eq!(results.get("agent-1"), Some(&"Result 1".to_string()));
-    }
-
-    #[test]
-    fn test_team_budget_exceeded() {
-        let mut team = AgentTeam::new("team-1", "Task").with_budget(TeamBudget {
-            max_cost_usd: Some(0.1),
-            max_tokens: None,
-            max_time_secs: None,
-        });
-
-        let mut agent = SubAgent::new("agent-1", "Task");
-        agent.complete("Result".to_string(), 100, 0.05);
-        team.add_agent(agent);
-        team.calculate_totals();
-
-        assert!(!team.is_budget_exceeded());
-
-        // Add another agent to exceed budget
-        let mut agent2 = SubAgent::new("agent-2", "Task");
-        agent2.complete("Result".to_string(), 100, 0.06);
-        team.add_agent(agent2);
-        team.calculate_totals();
-
-        assert!(team.is_budget_exceeded());
     }
 
     #[test]

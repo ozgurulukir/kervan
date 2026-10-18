@@ -39,7 +39,13 @@ import {
   parsePermissionReply,
   type PermissionDecision,
 } from "./permission.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, baoclawHome } from "./config.js";
+import {
+  resolveEscalationChat,
+  startEscalationPush,
+  type EscalationPushHandle,
+} from "./escalations.js";
+import { createProxiedFetch, describeProxy } from "./proxyFetch.js";
 import { connectToDaemon } from "./daemon.js";
 import { ChatQueue } from "./chatQueue.js";
 import { markdownToTelegramHtml, extractBase64Images } from "./media.js";
@@ -187,6 +193,20 @@ async function main() {
 
   logger.info("BaoClaw Telegram Gateway starting (daemon mode)...");
 
+  // ── Egress proxy (fail fast, before any connection is made) ──
+  // Both the Bot transport and the raw file downloads route through this one
+  // fetch, so a configured proxy cannot be bypassed by a stray call site.
+  let telegramFetch: typeof fetch;
+  let egressMode: string;
+  try {
+    telegramFetch = createProxiedFetch(config.proxy);
+    egressMode = describeProxy(config.proxy);
+  } catch (err: any) {
+    logger.error(err.message);
+    process.exit(1);
+  }
+  logger.info(`Telegram egress: ${egressMode}`);
+
   // ── Discover and connect to daemon ──
   logger.info("Discovering BaoClaw daemon...");
   let ipcClient: IpcClient;
@@ -228,7 +248,7 @@ async function main() {
   }
 
   // ── Start Telegram bot ──
-  const bot = new Bot(config.token);
+  const bot = new Bot(config.token, { fetch: telegramFetch });
   const sendMessage = (
     chatId: number,
     text: string,
@@ -300,6 +320,27 @@ async function main() {
       `Telegram update error: ${err instanceof Error ? err.message : String(err)}`,
     );
   });
+
+  // ── Mailbox escalation push (issue #159) ──
+  // The daemon records envelope-loss escalations on the fleet event feed
+  // (<home>/events/live.jsonl), never on the IPC socket — tail the feed and
+  // push each one to the operator chat so envelope loss is noticed without
+  // watching the web feed.
+  let escalationPush: EscalationPushHandle | null = null;
+  const escalationChatId = resolveEscalationChat(config);
+  if (escalationChatId === null) {
+    logger.warn(
+      "No escalation chat resolved; mailbox escalations stay feed-only.",
+    );
+  } else {
+    escalationPush = startEscalationPush({
+      baoclawHome: baoclawHome(),
+      chatId: escalationChatId,
+      sendMessage,
+      log: (line) => logger.warn(line),
+    });
+    logger.info(`Mailbox escalation push armed (chat ${escalationChatId}).`);
+  }
 
   // ── Write PID file ──
   const pidData = {
@@ -895,7 +936,7 @@ async function main() {
       try {
         await sendMessage(chatId, `📄 Processing file: ${fileName}...`);
         const fileLink = await getFileLink(doc.file_id);
-        const resp = await fetch(fileLink);
+        const resp = await telegramFetch(fileLink);
         const buffer = Buffer.from(await resp.arrayBuffer());
 
         // Route B: try native document block (PDF only)
@@ -959,7 +1000,7 @@ async function main() {
       try {
         await sendMessage(chatId, "🖼️ Processing image...");
         const fileLink = await getFileLink(photo.file_id);
-        const resp = await fetch(fileLink);
+        const resp = await telegramFetch(fileLink);
         const buffer = Buffer.from(await resp.arrayBuffer());
 
         // Detect mime type from file extension
@@ -1096,6 +1137,7 @@ async function main() {
   const shutdown = (signal: string) => {
     logger.info(`Shutdown (${signal})`);
     permissionManager.cleanup();
+    escalationPush?.stop();
     bot.stop();
     // Control first: the main client's onDisconnect handler exits the
     // process and would skip this cleanup.

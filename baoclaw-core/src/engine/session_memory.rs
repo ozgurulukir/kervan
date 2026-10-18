@@ -189,14 +189,17 @@ impl SessionMemory {
     /// resets to 0 on process load, so a restored session cannot say how old
     /// its carried-over summary is.
     pub fn messages_since_update(&self, current_count: usize) -> Option<usize> {
-        let last = *self
+        let mut last = self
             .last_update_count
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if last == 0 || current_count < last {
+        if *last == 0 {
             None
         } else {
-            Some(current_count - last)
+            if current_count < *last {
+                *last = current_count;
+            }
+            Some(current_count - *last)
         }
     }
 
@@ -247,15 +250,40 @@ mod tests {
 
     #[test]
     fn test_should_update_rebases_after_history_shrinks() {
+        use crate::engine::compact::session_memory_compact;
+        use crate::models::message::{ApiUserMessage, Message, MessageContent};
+
         let dir = tempfile::tempdir().unwrap();
         let sm = SessionMemory::load_in(dir.path(), "unit-rebase");
         sm.update("# Memory\nA real summary with plenty of content.".to_string());
-        sm.set_message_count(50);
+
+        let mut mem: Vec<Message> = (0..50)
+            .map(|i| Message {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                content: MessageContent::User {
+                    message: ApiUserMessage {
+                        role: "user".to_string(),
+                        content: serde_json::Value::String(format!("msg {}", i)),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
+                },
+            })
+            .collect();
+
+        sm.set_message_count(mem.len());
+        assert_eq!(mem.len(), 50);
+
+        // Perform zero-cost session memory compaction
+        assert!(session_memory_compact(&mut mem, &sm.get()));
         // History shrank to 11 (compaction). Before the rebase fix this
         // condition was unsatisfiable for the rest of the session.
-        assert!(!sm.should_update(11));
+        assert_eq!(mem.len(), 11);
+
+        assert!(!sm.should_update(mem.len()));
         // Next interval fires UPDATE_INTERVAL messages after the new size.
-        assert!(sm.should_update(21));
+        assert!(sm.should_update(mem.len() + UPDATE_INTERVAL));
     }
 
     #[test]
@@ -267,8 +295,8 @@ mod tests {
         assert_eq!(sm.messages_since_update(30), None);
         sm.set_message_count(20);
         assert_eq!(sm.messages_since_update(30), Some(10));
-        // History shrank below the baseline → unknown again.
-        assert_eq!(sm.messages_since_update(5), None);
+        // History shrank below the baseline → re-anchors to current count (0 since update).
+        assert_eq!(sm.messages_since_update(5), Some(0));
     }
 
     #[test]

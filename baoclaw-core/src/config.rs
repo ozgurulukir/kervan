@@ -229,6 +229,9 @@ pub struct BaoclawConfig {
     /// Multi-agent teams and DAG orchestration configuration.
     #[serde(default)]
     pub teams: TeamsConfig,
+    /// Deterministic fixture loop configuration (Plan 24D).
+    #[serde(default)]
+    pub fixtures: FixturesConfig,
     /// Ecosystem catalog and deliverable concurrency configuration.
     #[serde(default)]
     pub catalog: CatalogConfig,
@@ -349,6 +352,24 @@ pub enum TeamToolPermissions {
     Bypass,
 }
 
+/// Fixture loop configuration (Plan 24D).
+///
+/// Fixtures are the deterministic curation layer: the system decides WHO
+/// sees WHAT WHEN (schedules, triggers, toolbelts, budgets); the LLM only
+/// decides what a rendered fixture means and what to do about it.
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FixturesConfig {
+    /// Master switch for the fixture loop. Default `false` (24D D1a): the
+    /// loop stays off until the renderer/injector pilots land.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional override for the fixture directory. Default:
+    /// `<baoclaw_home>/_fixture/` (see
+    /// `crate::engine::fixture::default_fixture_dir`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+}
+
 /// Teams and multi-agent DAG configuration.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TeamsConfig {
@@ -401,6 +422,12 @@ pub struct TeamsConfig {
     /// delegate). `false` restores exact full prompt inheritance.
     #[serde(default = "default_true")]
     pub lean_subagent_context: bool,
+    /// Telemetry emit (default true, 24C): gates the ONE team-rollup
+    /// `task.completed` line emitted per team execution onto the fleet
+    /// event feed. The per-agent 24A feed events stay unconditionally on —
+    /// this knob only silences the telemetry-enriched rollup emit.
+    #[serde(default = "default_true")]
+    pub telemetry_emit: bool,
 }
 
 fn default_teams_max_team_duration_secs() -> Option<u64> {
@@ -424,6 +451,7 @@ impl Default for TeamsConfig {
             git_merge_strategy: GitMergeStrategy::default(),
             tool_permissions: TeamToolPermissions::ReadOnly,
             lean_subagent_context: default_true(),
+            telemetry_emit: default_true(),
         }
     }
 }
@@ -601,7 +629,11 @@ pub struct GatewaysConfig {
 pub struct TelegramConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    #[serde(default, alias = "allowedChatIds")]
+    /// Renamed to the camelCase spelling the TS gateway loader reads
+    /// (ts-ipc/config.ts); the snake_case spelling stays as an alias so
+    /// older config files still load, while daemon-side load->mutate->save
+    /// rewrites keep the key in the gateway-consumed form.
+    #[serde(default, rename = "allowedChatIds", alias = "allowed_chat_ids")]
     pub allowed_chat_ids: Vec<i64>,
     #[serde(
         default,
@@ -613,15 +645,47 @@ pub struct TelegramConfig {
     pub cwd: Option<String>,
     #[serde(default, alias = "sessionId", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Optional egress proxy URL (http/https/socks5) for the Telegram gateway.
+    /// Mirrors `WhatsAppConfig::proxy`; the daemon itself never dials Telegram,
+    /// but config round-trips must preserve the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// Operator chat for the gateway's mailbox-escalation pushes (issue #159).
+    /// The TS gateway reads the camelCase key, so the field renames to it —
+    /// not merely aliases — keeping the load→mutate→save rewrites (permission
+    /// persist, telemetry toggle, system config set) preserving the knob in
+    /// the spelling the gateway consumes (same preservation contract as
+    /// `proxy`, which needs no rename because its name is case-neutral).
+    #[serde(
+        default,
+        rename = "escalationChatId",
+        alias = "escalation_chat_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub escalation_chat_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeishuConfig {
-    #[serde(default, alias = "appId", skip_serializing_if = "Option::is_none")]
+    /// Gateway-facing fields rename to the camelCase spellings the TS
+    /// gateway loader reads (ts-ipc/config.ts); snake_case stays as an
+    /// alias so older config files still load, while daemon-side
+    /// load->mutate->save rewrites keep the keys gateway-consumed.
+    #[serde(
+        default,
+        rename = "appId",
+        alias = "app_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub app_id: Option<String>,
-    #[serde(default, alias = "appSecret", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "appSecret",
+        alias = "app_secret",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub app_secret: Option<String>,
-    #[serde(default, alias = "allowedChatIds")]
+    #[serde(default, rename = "allowedChatIds", alias = "allowed_chat_ids")]
     pub allowed_chat_ids: Vec<String>,
     #[serde(default, alias = "botOpenId", skip_serializing_if = "Option::is_none")]
     pub bot_open_id: Option<String>,
@@ -655,35 +719,59 @@ fn default_whatsapp_media_max_size_mb() -> usize {
 pub struct WhatsAppConfig {
     #[serde(default)]
     pub enabled: bool,
+    /// Gateway-facing fields rename to the camelCase spellings the TS
+    /// gateway loader reads (ts-ipc/config.ts); snake_case stays as an
+    /// alias so older config files still load, while daemon-side
+    /// load->mutate->save rewrites keep the keys gateway-consumed.
     #[serde(
         default,
-        alias = "phoneNumber",
+        rename = "phoneNumber",
+        alias = "phone_number",
         skip_serializing_if = "Option::is_none"
     )]
     pub phone_number: Option<String>,
-    #[serde(default, alias = "allowFrom")]
+    #[serde(default, rename = "allowFrom", alias = "allow_from")]
     pub allow_from: Vec<String>,
-    #[serde(default = "default_whatsapp_dm_policy", alias = "dmPolicy")]
+    #[serde(
+        default = "default_whatsapp_dm_policy",
+        rename = "dmPolicy",
+        alias = "dm_policy"
+    )]
     pub dm_policy: String,
-    #[serde(default = "default_whatsapp_group_policy", alias = "groupPolicy")]
+    #[serde(
+        default = "default_whatsapp_group_policy",
+        rename = "groupPolicy",
+        alias = "group_policy"
+    )]
     pub group_policy: String,
-    #[serde(default = "default_whatsapp_max_queue_size", alias = "maxQueueSize")]
+    #[serde(
+        default = "default_whatsapp_max_queue_size",
+        rename = "maxQueueSize",
+        alias = "max_queue_size"
+    )]
     pub max_queue_size: usize,
     #[serde(
         default = "default_whatsapp_reconnect_max_ms",
-        alias = "reconnectMaxMs"
+        rename = "reconnectMaxMs",
+        alias = "reconnect_max_ms"
     )]
     pub reconnect_max_ms: u64,
     #[serde(
         default = "default_whatsapp_shared_session_id",
-        alias = "sharedSessionId"
+        rename = "sharedSessionId",
+        alias = "shared_session_id"
     )]
     pub shared_session_id: String,
-    #[serde(default = "default_true", alias = "mediaEnabled")]
+    #[serde(
+        default = "default_true",
+        rename = "mediaEnabled",
+        alias = "media_enabled"
+    )]
     pub media_enabled: bool,
     #[serde(
         default = "default_whatsapp_media_max_size_mb",
-        alias = "mediaMaxSizeMb"
+        rename = "mediaMaxSizeMb",
+        alias = "media_max_size_mb"
     )]
     pub media_max_size_mb: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1044,6 +1132,7 @@ impl Default for BaoclawConfig {
             primary_profile: None,
             fallback_profiles: Vec::new(),
             teams: TeamsConfig::default(),
+            fixtures: FixturesConfig::default(),
             catalog: CatalogConfig::default(),
             wake: WakeConfig::default(),
             gateways: GatewaysConfig::default(),
@@ -1729,6 +1818,50 @@ pub fn apply_json_path(
     Ok(())
 }
 
+/// Serialized (camelCase) targets for the gateway-facing leaves whose
+/// serde fields rename away from their snake_case names — see the renames
+/// on `TelegramConfig` / `FeishuConfig` / `WhatsAppConfig` (the TS gateway
+/// loader reads the camelCase spellings only). Every leaf maps to exactly
+/// one target across all four gateway sections — `allowed_chat_ids`
+/// appears in BOTH telegram and feishu with the same target — so a flat
+/// leaf table is unambiguous.
+const GATEWAY_LEAF_RENAMES: &[(&str, &str)] = &[
+    ("allowed_chat_ids", "allowedChatIds"),
+    ("app_id", "appId"),
+    ("app_secret", "appSecret"),
+    ("phone_number", "phoneNumber"),
+    ("allow_from", "allowFrom"),
+    ("dm_policy", "dmPolicy"),
+    ("group_policy", "groupPolicy"),
+    ("max_queue_size", "maxQueueSize"),
+    ("reconnect_max_ms", "reconnectMaxMs"),
+    ("shared_session_id", "sharedSessionId"),
+    ("media_enabled", "mediaEnabled"),
+    ("media_max_size_mb", "mediaMaxSizeMb"),
+    ("escalation_chat_id", "escalationChatId"),
+];
+
+/// Rewrites a dotted mutation key under `gateways.*` so its leaf segment
+/// lands on the serialized spelling. The live struct serializes the
+/// gateway-facing leaves in camelCase; inserting the snake_case spelling
+/// verbatim leaves the object carrying BOTH spellings, and serde rejects
+/// the duplicate field on load — the mutation would fail with a confusing
+/// `InvalidValue` even though the key is allowed. Non-gateway keys (and
+/// gateway leaves with no rename) pass through unchanged.
+fn normalize_gateway_mutation_key(key: &str) -> String {
+    if !key.to_ascii_lowercase().starts_with("gateways.") {
+        return key.to_string();
+    }
+    let mut parts: Vec<&str> = key.split('.').collect();
+    let Some(last) = parts.last_mut() else {
+        return key.to_string();
+    };
+    if let Some((_, target)) = GATEWAY_LEAF_RENAMES.iter().find(|(leaf, _)| leaf == last) {
+        *last = target;
+    }
+    parts.join(".")
+}
+
 /// Apply a mutation to `cfg`, validating keys, permissions, and deserialization.
 /// Also updates any corresponding process-wide atomics (`max_parallel_tools`,
 /// `bash_max_timeout_ms`, `tool_output_threshold_chars`).
@@ -1748,12 +1881,17 @@ pub fn apply_config_mutation(
         return Err(ConfigMutationError::ConfirmationRequired(key.to_string()));
     }
 
+    // The JSON path is the user's key with the gateway leaf spelled the
+    // way the struct serializes it; errors and echoes keep the user's
+    // original spelling.
+    let path_key = normalize_gateway_mutation_key(key);
+
     let mut root = serde_json::to_value(&*cfg).map_err(|e| ConfigMutationError::InvalidValue {
         key: key.to_string(),
         detail: e.to_string(),
     })?;
 
-    apply_json_path(&mut root, key, value.clone()).map_err(|e| {
+    apply_json_path(&mut root, &path_key, value.clone()).map_err(|e| {
         ConfigMutationError::InvalidValue {
             key: key.to_string(),
             detail: e,
@@ -1776,7 +1914,7 @@ pub fn apply_config_mutation(
             }
 
             if let Some(coerced_val) = coerced {
-                let _ = apply_json_path(&mut root, key, coerced_val);
+                let _ = apply_json_path(&mut root, &path_key, coerced_val);
                 parsed = serde_json::from_value(root.clone());
             }
         }
@@ -1948,6 +2086,16 @@ mod tests {
     }
 
     #[test]
+    fn test_teams_telemetry_emit_knob() {
+        // Missing knob = rollup emit stays ON (24A per-agent lines unconditional).
+        let config: BaoclawConfig = serde_json::from_str(r#"{"teams": {}}"#).unwrap();
+        assert!(config.teams.telemetry_emit);
+        let config: BaoclawConfig =
+            serde_json::from_str(r#"{"teams": {"telemetry_emit": false}}"#).unwrap();
+        assert!(!config.teams.telemetry_emit);
+    }
+
+    #[test]
     fn test_file_not_exist_creates_default() {
         let dir = TempDir::new().unwrap();
         let path = config_in(dir.path());
@@ -2093,6 +2241,38 @@ mod tests {
         // normalize_profiles runs during load_config_from, so normalize original too
         normalize_profiles(&mut original);
         assert_eq!(original, loaded);
+    }
+
+    #[test]
+    fn test_fixtures_config_default_off_and_roundtrip() {
+        // v1 (24D D1a): fixture loop is OFF until pilots land.
+        let config = BaoclawConfig::default();
+        assert!(!config.fixtures.enabled);
+        assert!(config.fixtures.dir.is_none());
+
+        // Section parses from JSON and drives the knobs.
+        let dir = TempDir::new().unwrap();
+        let path = config_in(dir.path());
+        std::fs::write(
+            &path,
+            r#"{"fixtures":{"enabled":true,"dir":"/tmp/fixture-pilots"}}"#,
+        )
+        .unwrap();
+        let loaded = load_config_from(&path);
+        assert!(loaded.fixtures.enabled);
+        assert_eq!(loaded.fixtures.dir.as_deref(), Some("/tmp/fixture-pilots"));
+
+        // Roundtrip preserves the section (same idiom as the teams test).
+        let original = BaoclawConfig {
+            fixtures: FixturesConfig {
+                enabled: true,
+                dir: Some("/tmp/fixture-pilots".to_string()),
+            },
+            ..Default::default()
+        };
+        save_config_to(&original, &path).unwrap();
+        let loaded = load_config_from(&path);
+        assert_eq!(original.fixtures, loaded.fixtures);
     }
 
     #[test]

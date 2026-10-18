@@ -2,7 +2,10 @@ use std::sync::Arc;
 use tempfile::tempdir;
 
 use baoclaw_core::engine::catalog::deliverable::ConflictPolicy;
-use baoclaw_core::engine::memory::{MemoryCategory, MemoryStore};
+use baoclaw_core::engine::memory::{
+    process_and_upsert_deliverable_decisions, DecayConfig, DecisionExtractionConfig,
+    MemoryCategory, MemoryStore,
+};
 use baoclaw_core::engine::team::executor::TeamExecutor;
 use baoclaw_core::engine::team::SubAgent;
 
@@ -235,4 +238,107 @@ Reduced CPU usage and latency on 10MB+ transfers.
     assert!(entries[0]
         .source
         .starts_with("deliverable:urn:baoclaw:artifact:"));
+}
+
+const RFC_FIXTURE: &str = r#"# RFC 0007: Memory Decay Tuning
+
+## Context
+Long-term memories must fade when unused to stay within the prompt budget.
+
+## Decision
+We will apply exponential decay with a configurable per-day rate.
+
+## Consequences
+Frequently recalled memories stay relevant; stale ones archive automatically.
+"#;
+
+async fn extract_fixture(store: &MemoryStore) -> usize {
+    let processed = process_and_upsert_deliverable_decisions(
+        RFC_FIXTURE,
+        "urn:baoclaw:artifact:rfc-0007",
+        Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md")),
+        store,
+    )
+    .await;
+    processed.len()
+}
+
+#[tokio::test]
+async fn test_default_threshold_persists_decisions_with_0_85_importance() {
+    let tmp = tempdir().unwrap();
+    let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+    // No configuration touched: default DecayConfig must keep today's behavior.
+    assert_eq!(extract_fixture(&store).await, 1);
+
+    let entries = store.list().await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].importance, 0.85);
+}
+
+#[tokio::test]
+async fn test_configured_min_importance_overrides_default_threshold() {
+    for min_importance in [0.5, 0.95] {
+        let tmp = tempdir().unwrap();
+        let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+        let cfg = DecayConfig {
+            decision_extraction: DecisionExtractionConfig {
+                min_importance,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        store.set_decay_config(cfg);
+
+        assert_eq!(extract_fixture(&store).await, 1);
+        let entries = store.list().await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].importance, min_importance);
+    }
+}
+
+#[tokio::test]
+async fn test_disabled_decision_extraction_persists_nothing() {
+    let tmp = tempdir().unwrap();
+    let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+    let cfg = DecayConfig {
+        decision_extraction: DecisionExtractionConfig {
+            enabled: false,
+            min_importance: 0.85,
+        },
+        ..Default::default()
+    };
+    store.set_decay_config(cfg);
+
+    // Architectural fixture, but extraction is switched off: nothing persisted.
+    assert_eq!(extract_fixture(&store).await, 0);
+    let entries = store.list().await;
+    assert!(
+        entries.is_empty(),
+        "Disabled extraction must not persist decisions"
+    );
+}
+
+#[tokio::test]
+async fn test_out_of_range_min_importance_is_clamped() {
+    for (configured, expected) in [(1.5, 1.0), (-0.2, 0.0)] {
+        let tmp = tempdir().unwrap();
+        let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+        let cfg = DecayConfig {
+            decision_extraction: DecisionExtractionConfig {
+                min_importance: configured,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        store.set_decay_config(cfg);
+
+        assert_eq!(extract_fixture(&store).await, 1);
+        let entries = store.list().await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].importance, expected);
+    }
 }

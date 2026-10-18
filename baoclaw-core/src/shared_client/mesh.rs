@@ -657,18 +657,38 @@ async fn scm_mailbox_peers(shared: &SharedState) -> Vec<MeshPeer> {
 fn scm_mailbox_message_json(
     envelope: &baoclaw_core::mesh::mailbox::MailboxEnvelope,
     peers: &[MeshPeer],
+    own: Option<(&str, &str)>,
 ) -> serde_json::Value {
     // Envelope endpoints are node URNs; registry peers key on the bare hex id.
     let sender_node_id =
         baoclaw_core::mesh::mailbox::node_id_from_urn(&envelope.from_node).unwrap_or_default();
     let matched = peers.iter().find(|peer| peer.node_id == sender_node_id);
-    let attestation_status = match envelope.attestation {
-        None => "missing",
-        Some(_) => match matched {
-            Some(peer) if envelope.verify_attestation(&peer.public_key_base64) => "verified",
-            Some(_) => "invalid",
-            None => "unknown_peer",
-        },
+    // Self-addressed mail (from == own urn, loopback notes) never matches a
+    // pinned peer: resolve provenance to "self" instead of the misleading
+    // "unknown_peer" (issue #186). The "self" attestation status is earned —
+    // the signature must verify against the node's OWN key, because the
+    // inbound gate only checks the *sender peer's* pinned key, so a pinned
+    // peer could otherwise forge `from_node = our urn` mail.
+    let self_key: Option<&str> =
+        own.and_then(|(urn, key)| (urn == envelope.from_node).then_some(key));
+    let is_self = self_key.is_some();
+    let attestation_status = if let Some(own_key) = self_key {
+        if envelope.attestation.is_none() {
+            "missing"
+        } else if envelope.verify_attestation(own_key) {
+            "self"
+        } else {
+            "invalid"
+        }
+    } else {
+        match envelope.attestation {
+            None => "missing",
+            Some(_) => match matched {
+                Some(peer) if envelope.verify_attestation(&peer.public_key_base64) => "verified",
+                Some(_) => "invalid",
+                None => "unknown_peer",
+            },
+        }
     };
     json!({
         "message_id": envelope.message_id,
@@ -684,11 +704,23 @@ fn scm_mailbox_message_json(
         "ref_artifact_hash": envelope.ref_artifact_hash,
         "sender_tier": envelope.sender_tier,
         "provenance": {
-            "peer": matched
-                .map(|peer| peer.node_id.clone())
-                .unwrap_or_else(|| "unknown_peer".to_string()),
-            "alias": matched.map(|peer| peer.alias.clone()),
-            "tier": matched.map(|peer| peer.trust_tier),
+            "peer": if is_self {
+                "self".to_string()
+            } else {
+                matched
+                    .map(|peer| peer.node_id.clone())
+                    .unwrap_or_else(|| "unknown_peer".to_string())
+            },
+            "alias": if is_self {
+                Some("self".to_string())
+            } else {
+                matched.map(|peer| peer.alias.clone())
+            },
+            "tier": if is_self {
+                Some(envelope.sender_tier)
+            } else {
+                matched.map(|peer| peer.trust_tier)
+            },
             "attestation": attestation_status,
         },
     })
@@ -702,15 +734,20 @@ pub(super) async fn scm_mailbox_list(shared: &SharedState, writer: WriterRef<'_>
     let mut expired: Vec<serde_json::Value> = Vec::new();
 
     if let Some(mb) = scm_mailbox_resolve(shared).await {
+        let identity = mb.identity();
+        let own = Some((
+            identity.node_urn.as_str(),
+            identity.public_key_base64.as_str(),
+        ));
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut outbox_slot: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         for envelope in mb.inbox_snapshot().await {
             seen.insert(envelope.message_id.clone());
-            inbox.push(scm_mailbox_message_json(&envelope, &peers));
+            inbox.push(scm_mailbox_message_json(&envelope, &peers, own));
         }
         for entry in mb.journal().await {
-            let message = scm_mailbox_message_json(&entry.envelope, &peers);
+            let message = scm_mailbox_message_json(&entry.envelope, &peers, own);
             match entry.event {
                 baoclaw_core::mesh::mailbox::MailboxJournalEvent::Delivered => {
                     if seen.insert(entry.envelope.message_id.clone()) {
@@ -738,7 +775,7 @@ pub(super) async fn scm_mailbox_list(shared: &SharedState, writer: WriterRef<'_>
         }
         for (target_node_id, envelopes) in mb.outbound_snapshot().await {
             for envelope in envelopes {
-                let mut message = scm_mailbox_message_json(&envelope, &peers);
+                let mut message = scm_mailbox_message_json(&envelope, &peers, own);
                 message["queued_peer"] = json!(target_node_id);
                 queued.push(message);
             }
@@ -771,19 +808,24 @@ pub(super) async fn scm_mailbox_detail(
     let peers = scm_mailbox_peers(shared).await;
     let mut message: Option<serde_json::Value> = None;
     if let Some(mb) = scm_mailbox_resolve(shared).await {
+        let identity = mb.identity();
+        let own = Some((
+            identity.node_urn.as_str(),
+            identity.public_key_base64.as_str(),
+        ));
         message = mb
             .journal()
             .await
             .iter()
             .find(|entry| entry.envelope.message_id == message_id)
-            .map(|entry| scm_mailbox_message_json(&entry.envelope, &peers));
+            .map(|entry| scm_mailbox_message_json(&entry.envelope, &peers, own));
         if message.is_none() {
             message = mb
                 .inbox_snapshot()
                 .await
                 .iter()
                 .find(|envelope| envelope.message_id == message_id)
-                .map(|envelope| scm_mailbox_message_json(envelope, &peers));
+                .map(|envelope| scm_mailbox_message_json(envelope, &peers, own));
         }
         if message.is_none() {
             message = mb
@@ -792,7 +834,7 @@ pub(super) async fn scm_mailbox_detail(
                 .iter()
                 .flat_map(|(_, envelopes)| envelopes.iter())
                 .find(|envelope| envelope.message_id == message_id)
-                .map(|envelope| scm_mailbox_message_json(envelope, &peers));
+                .map(|envelope| scm_mailbox_message_json(envelope, &peers, own));
         }
     }
 
@@ -807,8 +849,14 @@ pub(super) async fn scm_mailbox_thread(
     correlation_id: String,
 ) {
     let peers = scm_mailbox_peers(shared).await;
+    let mut own: Option<(String, String)> = None;
     let mut envelopes: Vec<baoclaw_core::mesh::mailbox::MailboxEnvelope> = Vec::new();
     if let Some(mb) = scm_mailbox_resolve(shared).await {
+        let identity = mb.identity();
+        own = Some((
+            identity.node_urn.clone(),
+            identity.public_key_base64.clone(),
+        ));
         envelopes.extend(mb.inbox_snapshot().await);
         for (_, outbound) in mb.outbound_snapshot().await {
             envelopes.extend(outbound);
@@ -822,7 +870,13 @@ pub(super) async fn scm_mailbox_thread(
     let thread = baoclaw_core::mesh::mailbox::mailbox_thread(envelopes, &correlation_id);
     let messages: Vec<serde_json::Value> = thread
         .iter()
-        .map(|envelope| scm_mailbox_message_json(envelope, &peers))
+        .map(|envelope| {
+            scm_mailbox_message_json(
+                envelope,
+                &peers,
+                own.as_ref().map(|(urn, key)| (urn.as_str(), key.as_str())),
+            )
+        })
         .collect();
 
     let mut guard = writer.lock().await;
@@ -938,7 +992,7 @@ mod mailbox_message_json_tests {
         let envelope = envelope(&sender, &receiver).signed(&sender).unwrap();
         let peers = vec![peer_record(&sender, TrustTier::Worker)];
 
-        let value = scm_mailbox_message_json(&envelope, &peers);
+        let value = scm_mailbox_message_json(&envelope, &peers, None);
         let provenance = &value["provenance"];
         assert_eq!(
             provenance["peer"].as_str(),
@@ -958,7 +1012,7 @@ mod mailbox_message_json_tests {
         let mut bare = envelope(&sender, &receiver);
         bare.ref_artifact_urn = Some("urn:baoclaw:artifact:proj:x".to_string());
         bare.ref_artifact_hash = Some("hash-v1".to_string());
-        let value = scm_mailbox_message_json(&bare, &[]);
+        let value = scm_mailbox_message_json(&bare, &[], None);
         assert_eq!(value["provenance"]["peer"].as_str(), Some("unknown_peer"));
         assert_eq!(value["provenance"]["attestation"].as_str(), Some("missing"));
         assert_eq!(
@@ -968,7 +1022,7 @@ mod mailbox_message_json_tests {
         assert_eq!(value["ref_artifact_hash"].as_str(), Some("hash-v1"));
 
         let attested = envelope(&sender, &receiver).signed(&sender).unwrap();
-        let value = scm_mailbox_message_json(&attested, &[]);
+        let value = scm_mailbox_message_json(&attested, &[], None);
         assert_eq!(
             value["provenance"]["attestation"].as_str(),
             Some("unknown_peer")
@@ -985,11 +1039,244 @@ mod mailbox_message_json_tests {
         foreign_key.public_key_base64 = impostor.public_key_base64.clone();
         let peers = vec![foreign_key];
 
-        let value = scm_mailbox_message_json(&envelope, &peers);
+        let value = scm_mailbox_message_json(&envelope, &peers, None);
         assert_eq!(
             value["provenance"]["peer"].as_str(),
             Some(sender.node_id.as_str())
         );
         assert_eq!(value["provenance"]["attestation"].as_str(), Some("invalid"));
+    }
+
+    /// Self-addressed mail (from == own urn) resolves provenance to "self",
+    /// not "unknown_peer" — even when attested and unpinned (issue #186).
+    #[test]
+    fn message_json_resolves_self_addressed_as_self() {
+        let me = identity("me");
+        let envelope = envelope(&me, &me).signed(&me).unwrap();
+        let value = scm_mailbox_message_json(
+            &envelope,
+            &[],
+            Some((me.node_urn.as_str(), me.public_key_base64.as_str())),
+        );
+        let provenance = &value["provenance"];
+        assert_eq!(provenance["peer"].as_str(), Some("self"));
+        assert_eq!(provenance["alias"].as_str(), Some("self"));
+        assert_eq!(provenance["attestation"].as_str(), Some("self"));
+        assert_eq!(provenance["tier"].as_str(), Some("worker"));
+    }
+
+    /// Unsigned loopback mail is "self" provenance with a "missing"
+    /// attestation — the peer/alias resolution must not depend on signing.
+    #[test]
+    fn message_json_self_addressed_unsigned_is_missing_attestation() {
+        let me = identity("me");
+        let envelope = envelope(&me, &me);
+        let value = scm_mailbox_message_json(
+            &envelope,
+            &[],
+            Some((me.node_urn.as_str(), me.public_key_base64.as_str())),
+        );
+        assert_eq!(value["provenance"]["peer"].as_str(), Some("self"));
+        assert_eq!(value["provenance"]["attestation"].as_str(), Some("missing"));
+    }
+
+    /// A pinned peer can deliver mail whose `from_node` string-equals our own
+    /// URN (the inbound gate verifies against the *sender's* pinned key, and
+    /// `signer_node_urn == from_node` is a plain string check). Such a forged
+    /// envelope must render "invalid" — under the pre-fix rule it showed
+    /// "self" because any present attestation was trusted (issue #186).
+    #[test]
+    fn message_json_rejects_forged_self_attestation() {
+        let me = identity("me");
+        let forger = identity("forger");
+        let mut forged = envelope(&me, &me).signed(&forger).unwrap();
+        // Spoof the signer URN to pass the `signer_node_urn == from_node`
+        // string check while keeping the forger's signature bytes.
+        if let Some(attestation) = forged.attestation.as_mut() {
+            attestation.signer_node_urn = me.node_urn.clone();
+        }
+        let value = scm_mailbox_message_json(
+            &forged,
+            &[],
+            Some((me.node_urn.as_str(), me.public_key_base64.as_str())),
+        );
+        assert_eq!(value["provenance"]["peer"].as_str(), Some("self"));
+        assert_eq!(value["provenance"]["attestation"].as_str(), Some("invalid"));
+    }
+}
+
+/// Live-daemon loopback repro (issue #186 follow-up): the operator's daemon
+/// renders GENUINE self-addressed mail as attestation "invalid", while every
+/// in-memory unit test verifies fine. This module replays the exact live
+/// sequence — persisted identity load (parse_persisted from a temp
+/// `mesh_identity.json` in the on-disk file format) → AgentMailbox →
+/// build_envelope-shaped loopback send → drain → journal Delivered entry —
+/// and hex-diffs the signing bytes at sign time vs verify time to expose ANY
+/// byte divergence between the two.
+#[cfg(test)]
+mod live_loopback_attestation_repro {
+    use super::scm_mailbox_message_json;
+    use baoclaw_core::mesh::identity::NodeIdentity;
+    use baoclaw_core::mesh::mailbox::{
+        AgentMailbox, MailboxEnvelope, MailboxJournalEvent, MailboxMessageType,
+    };
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The canonical signing bytes exactly as `MailboxEnvelope::signing_bytes`
+    /// computes them: the envelope clone with the attestation cleared.
+    fn signing_bytes(envelope: &MailboxEnvelope) -> Vec<u8> {
+        let mut unsigned = envelope.clone();
+        unsigned.attestation = None;
+        serde_json::to_vec(&unsigned).expect("serialize unsigned envelope")
+    }
+
+    /// Byte-level diff of two hex dumps; returns a human-readable divergence
+    /// report (empty when identical).
+    fn hex_diff(a: &[u8], b: &[u8]) -> String {
+        if a == b {
+            return String::new();
+        }
+        let mut report = format!(
+            "SIGN-TIME  ({} bytes): {}\nVERIFY-TIME ({} bytes): {}\n",
+            a.len(),
+            hex(a),
+            b.len(),
+            hex(b)
+        );
+        for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+            if x != y {
+                report.push_str(&format!(
+                    "  first divergent byte at offset {i}: sign=0x{x:02x} verify=0x{y:02x}\n"
+                ));
+                break;
+            }
+        }
+        if a.len() != b.len() {
+            report.push_str(&format!("  length differs: {} vs {}\n", a.len(), b.len()));
+        }
+        report
+    }
+
+    /// The live daemon bootstrap sequence: mint-or-load the identity from the
+    /// persisted file (restart path — `parse_persisted`), build the mailbox
+    /// exactly like main.rs, and loopback-send a build_envelope-shaped
+    /// self-addressed mail. The journal's Delivered envelope must verify
+    /// against the node's OWN key and render attestation "self".
+    #[tokio::test]
+    async fn live_loopback_self_mail_verifies_and_renders_self() {
+        let dir = tempfile::TempDir::new().expect("temp state dir");
+        let id_path = dir.path().join("mesh_identity.json");
+
+        // Mint (first boot) — save_to writes the exact live file format.
+        let minted = NodeIdentity::load_or_create(&id_path, Some("live-node".to_string()))
+            .expect("mint identity");
+        // Restart path — the daemon loads from disk via parse_persisted.
+        let loaded = NodeIdentity::load_or_create(&id_path, None).expect("reload identity");
+        assert_eq!(
+            minted.node_id, loaded.node_id,
+            "restart must preserve the node identity"
+        );
+        assert_eq!(
+            minted.public_key_base64, loaded.public_key_base64,
+            "public key field must match the persisted seed"
+        );
+
+        let mailbox = AgentMailbox::new(loaded.clone());
+        let self_urn = loaded.node_urn.clone();
+
+        // Exactly what mailbox_tool::build_envelope produces for
+        // {"action":"send","to":"self","payload":…}.
+        let payload = "loopback note — redeploy went out, checks green ✅";
+        let envelope = MailboxEnvelope::new(
+            self_urn.clone(),
+            self_urn.clone(),
+            MailboxMessageType::StatusPing,
+            serde_json::json!({ "text": payload }),
+        );
+        let sign_time_bytes = signing_bytes(&envelope);
+        let message_id = envelope.message_id.clone();
+
+        mailbox.send(envelope).await.expect("loopback send");
+
+        // The UI renders the journal's Delivered entry (scm_mailbox_list).
+        let journal = mailbox.journal().await;
+        let delivered = journal
+            .iter()
+            .find(|entry| {
+                entry.event == MailboxJournalEvent::Delivered
+                    && entry.envelope.message_id == message_id
+            })
+            .expect("delivered journal entry for the loopback mail");
+
+        let verify_time_bytes = signing_bytes(&delivered.envelope);
+        let divergence = hex_diff(&sign_time_bytes, &verify_time_bytes);
+        assert!(
+            divergence.is_empty(),
+            "signing bytes diverged between sign time and verify time:\n{divergence}"
+        );
+
+        assert!(
+            delivered
+                .envelope
+                .verify_attestation(&loaded.public_key_base64),
+            "genuine loopback mail must verify against the node's own key"
+        );
+
+        let value = scm_mailbox_message_json(
+            &delivered.envelope,
+            &[],
+            Some((loaded.node_urn.as_str(), loaded.public_key_base64.as_str())),
+        );
+        assert_eq!(value["provenance"]["peer"].as_str(), Some("self"));
+        assert_eq!(
+            value["provenance"]["attestation"].as_str(),
+            Some("self"),
+            "genuine self-attested loopback mail must render attestation 'self', not 'invalid'"
+        );
+    }
+
+    /// The queue/clone path must never round-trip the envelope through serde.
+    /// If any hop between sign and verify re-serializes (queue persistence, a
+    /// future journal file, the wake payload), the signature must still hold —
+    /// serde Value/enum/u64 non-determinism would otherwise break it silently.
+    #[tokio::test]
+    async fn loopback_survives_a_serde_round_trip_of_the_envelope() {
+        let identity = NodeIdentity::from_seed(&[7u8; 32], Some("rt-node".to_string()));
+        let mailbox = AgentMailbox::new(identity.clone());
+        let self_urn = identity.node_urn.clone();
+
+        let envelope = MailboxEnvelope::new(
+            self_urn.clone(),
+            self_urn.clone(),
+            MailboxMessageType::TaskRequest,
+            serde_json::json!({ "text": "carry {\"nested\": true} unicode ✓ — seed 7" }),
+        )
+        .with_tier(baoclaw_core::mesh::peers::TrustTier::Worker);
+        let message_id = envelope.message_id.clone();
+        mailbox.send(envelope).await.expect("loopback send");
+
+        let journal = mailbox.journal().await;
+        let entry = journal
+            .iter()
+            .find(|e| {
+                e.event == MailboxJournalEvent::Delivered && e.envelope.message_id == message_id
+            })
+            .expect("delivered entry");
+
+        // Round-trip the envelope exactly like any JSON persistence hop would.
+        let wire = serde_json::to_vec(&entry.envelope).expect("serialize envelope");
+        let round_tripped: MailboxEnvelope = serde_json::from_slice(&wire).expect("parse envelope");
+        assert_eq!(
+            signing_bytes(&round_tripped),
+            signing_bytes(&entry.envelope),
+            "a serde round trip must not alter the canonical signing bytes"
+        );
+        assert!(
+            round_tripped.verify_attestation(&identity.public_key_base64),
+            "signature must survive a serde round trip"
+        );
     }
 }

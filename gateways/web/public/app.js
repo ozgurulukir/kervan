@@ -1109,6 +1109,12 @@ function connectTab(cwd) {
     if (msg.type === "data") {
       window.dispatchEvent(new CustomEvent("smartui:data", { detail: msg }));
     }
+    // SmartUI form round-trip: acks flow back for the inline feedback fold
+    if (msg.type === "formAck") {
+      window.dispatchEvent(
+        new CustomEvent("smartui:form-ack", { detail: msg }),
+      );
+    }
     if ((isDefault || isHome) && msg.type === "init") {
       const isHomeSession = msg.data?.session_id === "home";
       if (isHomeSession) {
@@ -1427,6 +1433,38 @@ window.addEventListener("smartui:rpc", (e) => {
     w.send(JSON.stringify(m));
   } catch (err) {
     console.error("smartui:rpc", err);
+  }
+});
+
+// SmartUI form round-trip köprüsü: correlated submit — the renderer stamps
+// an id and folds the gateway's formAck replies into inline feedback.
+// The renderer's envelope is {id, form: <name>, action, values}; the wire
+// payload rebuilds the submission object in exactly {form, action, values}
+// key order so the gateway forwards a prompt byte-identical to the old
+// fire-and-forget `[smartui:form]` path. Without a live transport, fail
+// the submission immediately so the form shows the error state instead of
+// waiting out its ack timeout.
+window.addEventListener("smartui:form", (e) => {
+  try {
+    const m = e.detail || {};
+    const w = getActiveWs();
+    if (!w || w.readyState !== 1 || !m.id) {
+      window.dispatchEvent(
+        new CustomEvent("smartui:form-ack", {
+          detail: { id: m.id, ok: false, message: "not connected" },
+        }),
+      );
+      return;
+    }
+    w.send(
+      JSON.stringify({
+        action: "form",
+        id: m.id,
+        form: { form: m.form, action: m.action, values: m.values },
+      }),
+    );
+  } catch (err) {
+    console.error("smartui:form", err);
   }
 });
 
@@ -3730,7 +3768,7 @@ inputEl.focus();
     }
   }
   function attClass(att) {
-    if (att === "verified") return "verified";
+    if (att === "verified" || att === "self") return "verified";
     if (att === "invalid" || att === "unknown_peer") return att;
     return "missing";
   }
@@ -3770,7 +3808,37 @@ inputEl.focus();
   function payloadText(m) {
     const p = m ? m.payload : undefined;
     if (p === undefined || p === null) return "(empty payload)";
-    if (typeof p === "string") return p;
+    // build_envelope wraps payload as a REAL JSON OBJECT {"text": payload};
+    // unwrap the same canonical single-key shape here as the string branch
+    // below, so object-form payloads render as text instead of raw JSON.
+    // Multi-key objects and non-string text keep the raw render (cb57844).
+    if (
+      p &&
+      typeof p === "object" &&
+      !Array.isArray(p) &&
+      Object.keys(p).length === 1 &&
+      typeof p.text === "string"
+    )
+      return p.text;
+    if (typeof p === "string") {
+      try {
+        const o = JSON.parse(p);
+        // Unwrap ONLY the canonical single-key `{"text": ...}` fixture
+        // payload; multi-key objects keep the raw JSON render so sibling
+        // fields stay visible in the oversight pane.
+        if (
+          o &&
+          typeof o === "object" &&
+          !Array.isArray(o) &&
+          typeof o.text === "string" &&
+          Object.keys(o).length === 1
+        )
+          return o.text;
+      } catch (e) {
+        /* plain text payload */
+      }
+      return p;
+    }
     try {
       return JSON.stringify(p, null, 2);
     } catch (e) {
@@ -3921,6 +3989,16 @@ inputEl.focus();
       msgs
         .map(function (tm) {
           if (!tm || typeof tm !== "object") return "";
+          // The selected message is already rendered in full by the reading
+          // pane directly below this thread box (payload card included), so
+          // rendering its payload here too duplicated it back-to-back —
+          // most visibly for 1-message threads ("🧵 Thread (1 message…)").
+          // Thread rows show summary only for the message open in the
+          // detail pane; every other thread row keeps its full payload.
+          const isOpenInDetail =
+            typeof tm.messageId === "string" &&
+            tm.messageId !== "" &&
+            tm.messageId === selectedId;
           return (
             '<div class="mailbox-thread-item">' +
             provStrip(tm) +
@@ -3933,9 +4011,12 @@ inputEl.focus();
             " · " +
             esc(str(tm.type)) +
             "</div>" +
-            '<div class="mailbox-msg-payload">' +
-            esc(payloadText(tm)) +
-            "</div></div>"
+            (isOpenInDetail
+              ? ""
+              : '<div class="mailbox-msg-payload">' +
+                esc(payloadText(tm)) +
+                "</div>") +
+            "</div>"
           );
         })
         .join("");
@@ -4063,6 +4144,28 @@ inputEl.focus();
         typeof data.folders === "object"
           ? data.folders
           : null;
+      // Issue #186: if the selected message vanished from every folder
+      // (in-memory journal cleared on daemon restart), retire the selection
+      // instead of leaving a dead payload/thread pane behind. Only retire on
+      // positive evidence — a malformed response (foldersData null) keeps
+      // the current selection.
+      if (selectedId && foldersData) {
+        const stillThere = Object.keys(foldersData).some(function (k) {
+          return (
+            Array.isArray(foldersData[k]) &&
+            foldersData[k].some(function (x) {
+              return x && x.messageId === selectedId;
+            })
+          );
+        });
+        if (!stillThere) {
+          selectedId = null;
+          const threadBox = $("mailbox-thread-box");
+          if (threadBox) threadBox.innerHTML = "";
+          readingEl.innerHTML =
+            '<div class="mailbox-empty">Selection retired — the mailbox journal is in-memory and clears on daemon restart.</div>';
+        }
+      }
       // A stale list response must not flip the Health tab back to the panes.
       if (activeFolder !== "health") renderList();
     } else if (msg.method === "mailbox.detail") {
@@ -4117,5 +4220,20 @@ inputEl.focus();
   });
   $("btn-mailbox-refresh").addEventListener("click", function () {
     refresh();
+  });
+  // 24A layer 4: the SmartUI activity-feed component dispatches this when
+  // new mailbox.delivered correlation ids appear in the fleet event feed —
+  // drive the panel's existing refresh path. The panel's own poll timer
+  // fallback above is untouched (event fires only while panel is open).
+  document.addEventListener("baoclaw:mailbox-delivered", function (ev) {
+    if (
+      !panel.classList.contains("hidden") &&
+      ev &&
+      ev.detail &&
+      ev.detail.ids &&
+      ev.detail.ids.length
+    ) {
+      refresh();
+    }
   });
 })();

@@ -873,6 +873,10 @@ impl QueryEngine {
         self.messages = vec![boundary];
         self.messages.extend(recent_messages);
 
+        if let Some(ref sm) = self.config.session_memory {
+            sm.set_message_count(self.messages.len());
+        }
+
         let tokens_after = estimate_tokens(&self.messages);
 
         Ok(CompactResult {
@@ -1103,6 +1107,7 @@ impl QueryEngine {
                         let mut msgs = self.messages.to_vec();
                         if session_memory_compact(&mut msgs, &sm.get()) {
                             self.messages = msgs;
+                            sm.set_message_count(self.messages.len());
                             eprintln!(
                                 "Session-memory compact applied ({} messages remaining)",
                                 self.messages.len()

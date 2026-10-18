@@ -9,7 +9,7 @@ use baoclaw_core::config::{
     GatewaysConfig, ImageConfig, NetworkConfig, SearchConfig, TelegramConfig, WebConfig,
     WhatsAppConfig,
 };
-use baoclaw_core::engine::memory::decay::DecayConfig;
+use baoclaw_core::engine::memory::decay::{DecayConfig, DecisionExtractionConfig};
 use baoclaw_core::engine::memory::MemoryStore;
 use baoclaw_core::permissions::manager::{
     PermissionMode, PermissionRule, ToolPermissionContext, ToolPermissionRulesBySource,
@@ -74,12 +74,17 @@ async fn test_schema_typing_full_roundtrip() {
         max_entries: 500,
         cleanup_interval_hours: 12,
         prompt_char_budget: 8000,
+        decision_extraction: DecisionExtractionConfig {
+            enabled: false,
+            min_importance: 0.6,
+        },
     };
 
     let gateways_cfg = GatewaysConfig {
         telegram: TelegramConfig {
             token: Some("bot-token-123".to_string()),
             allowed_chat_ids: vec![111, 222],
+            proxy: Some("socks5://proxy.local:1080".to_string()),
             ..Default::default()
         },
         feishu: FeishuConfig {
@@ -160,14 +165,24 @@ async fn test_schema_typing_full_roundtrip() {
     assert_eq!(loaded.permissions, Some(permissions_ctx));
     assert_eq!(loaded.memory.decay_rate, 0.95);
     assert_eq!(loaded.memory.prompt_char_budget, 8000);
+    assert!(!loaded.memory.decision_extraction.enabled);
+    assert_eq!(loaded.memory.decision_extraction.min_importance, 0.6);
     assert_eq!(
         loaded.gateways.telegram.token.as_deref(),
         Some("bot-token-123")
     );
     assert_eq!(loaded.gateways.telegram.allowed_chat_ids, vec![111, 222]);
     assert_eq!(
+        loaded.gateways.telegram.proxy.as_deref(),
+        Some("socks5://proxy.local:1080")
+    );
+    assert_eq!(
         loaded.telegram.as_ref().unwrap().token.as_deref(),
         Some("bot-token-123")
+    );
+    assert_eq!(
+        loaded.telegram.as_ref().unwrap().proxy.as_deref(),
+        Some("socks5://proxy.local:1080")
     );
     assert_eq!(loaded.gateways.feishu.app_id.as_deref(), Some("cli_app_id"));
     assert_eq!(
@@ -221,6 +236,8 @@ async fn test_legacy_config_missing_sections_gets_defaults() {
     assert_eq!(loaded.network.proxy, None);
     assert_eq!(loaded.memory.decay_rate, 0.99);
     assert_eq!(loaded.memory.prompt_char_budget, 6000);
+    assert!(loaded.memory.decision_extraction.enabled);
+    assert_eq!(loaded.memory.decision_extraction.min_importance, 0.85);
     assert_eq!(loaded.teams.max_team_duration_secs, Some(1800));
     assert_eq!(loaded.catalog.debounce_ms, 300);
     assert_eq!(loaded.catalog.max_lag, 10_000);
@@ -314,6 +331,7 @@ async fn test_memory_search_uses_in_memory_decay_config() {
         max_entries: 100,
         cleanup_interval_hours: 6,
         prompt_char_budget: 4000,
+        decision_extraction: DecisionExtractionConfig::default(),
     };
     store.set_decay_config(custom_decay.clone());
 
@@ -394,4 +412,223 @@ async fn test_team_wall_clock_timeout_enforcement() {
     let result = executor.execute(team).await;
     assert!(!result.success);
     assert!(result.error.unwrap().contains("timed out after 0s"));
+}
+
+#[tokio::test]
+async fn test_telegram_escalation_chat_id_survives_config_rewrites() {
+    // issue #159 follow-up: the TS gateway writes the camelCase
+    // `escalationChatId` key; the typed TelegramConfig must preserve it
+    // across the daemon's load->mutate->save rewrites (permission persist,
+    // telemetry toggle, system config set) in the SAME spelling, or the
+    // gateway silently loses the knob.
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let gateway_json = r#"{
+        "model": "test-model",
+        "telegram": {
+            "token": "tok_123",
+            "allowedChatIds": [111],
+            "escalationChatId": 777
+        }
+    }"#;
+    std::fs::write(&config_path, gateway_json).unwrap();
+
+    let loaded = load_config_from(&config_path);
+    assert_eq!(loaded.gateways.telegram.escalation_chat_id, Some(777));
+    assert_eq!(
+        loaded.telegram.as_ref().unwrap().escalation_chat_id,
+        Some(777)
+    );
+
+    // Production rewrite path: permission persist must keep the knob.
+    persist_context_to_config_at(&config_path, &ToolPermissionContext::default()).unwrap();
+    let reloaded = load_config_from(&config_path);
+    assert_eq!(reloaded.gateways.telegram.escalation_chat_id, Some(777));
+
+    // The saved spelling must stay camelCase so the TS gateway keeps
+    // reading it (rename, not alias).
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        saved_text.contains("\"escalationChatId\""),
+        "daemon-side saves must keep the camelCase key the gateway reads"
+    );
+}
+
+#[tokio::test]
+async fn test_telegram_allowlist_survives_config_rewrites() {
+    // The TS Telegram gateway loader reads only camelCase
+    // `allowedChatIds`; the typed field must rename to it (keeping the
+    // snake_case spelling as a read alias) so daemon-side load->mutate->save
+    // rewrites never convert the key and empty the allowlist.
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let gateway_json = r#"{
+        "model": "test-model",
+        "telegram": {
+            "token": "tok_123",
+            "allowedChatIds": [111, 222]
+        }
+    }"#;
+    std::fs::write(&config_path, gateway_json).unwrap();
+
+    let loaded = load_config_from(&config_path);
+    assert_eq!(loaded.gateways.telegram.allowed_chat_ids, vec![111, 222]);
+
+    persist_context_to_config_at(&config_path, &ToolPermissionContext::default()).unwrap();
+    let reloaded = load_config_from(&config_path);
+    assert_eq!(
+        reloaded.gateways.telegram.allowed_chat_ids,
+        vec![111, 222],
+        "allowlist must survive the production rewrite path"
+    );
+
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        saved_text.contains("\"allowedChatIds\""),
+        "daemon-side saves must keep the camelCase key the gateway reads"
+    );
+    assert!(
+        !saved_text.contains("\"allowed_chat_ids\""),
+        "snake_case spelling must not re-emerge in saves"
+    );
+}
+
+#[tokio::test]
+async fn test_feishu_gateway_fields_survive_config_rewrites() {
+    // The TS Feishu gateway loader reads camelCase appId/appSecret/
+    // allowedChatIds only; daemon-side rewrites must keep those spellings.
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let gateway_json = r#"{
+        "model": "test-model",
+        "feishu": {
+            "appId": "cli_test_app",
+            "appSecret": "shush",
+            "allowedChatIds": ["oc_chat_a", "oc_chat_b"]
+        }
+    }"#;
+    std::fs::write(&config_path, gateway_json).unwrap();
+
+    let loaded = load_config_from(&config_path);
+    assert_eq!(
+        loaded.gateways.feishu.allowed_chat_ids,
+        vec!["oc_chat_a".to_string(), "oc_chat_b".to_string()]
+    );
+    assert_eq!(
+        loaded.gateways.feishu.app_id.as_deref(),
+        Some("cli_test_app")
+    );
+
+    persist_context_to_config_at(&config_path, &ToolPermissionContext::default()).unwrap();
+    let reloaded = load_config_from(&config_path);
+    assert_eq!(
+        reloaded.gateways.feishu.allowed_chat_ids,
+        vec!["oc_chat_a".to_string(), "oc_chat_b".to_string()]
+    );
+    assert_eq!(
+        reloaded.gateways.feishu.app_id.as_deref(),
+        Some("cli_test_app")
+    );
+    assert_eq!(
+        reloaded.gateways.feishu.app_secret.as_deref(),
+        Some("shush")
+    );
+
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    for key in ["\"appId\"", "\"appSecret\"", "\"allowedChatIds\""] {
+        assert!(
+            saved_text.contains(key),
+            "daemon-side saves must keep the camelCase key {key} the gateway reads"
+        );
+    }
+    for key in ["\"app_id\"", "\"app_secret\"", "\"allowed_chat_ids\""] {
+        assert!(
+            !saved_text.contains(key),
+            "snake_case spelling must not re-emerge in saves ({key})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_whatsapp_gateway_fields_survive_config_rewrites() {
+    // The TS WhatsApp gateway loader reads camelCase keys only; daemon-side
+    // rewrites must not convert them to snake_case (which would silently
+    // reset allowFrom, policies, and knobs to defaults).
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.json");
+    let gateway_json = r#"{
+        "model": "test-model",
+        "whatsapp": {
+            "enabled": true,
+            "phoneNumber": "+15550001111",
+            "allowFrom": ["+15550002222"],
+            "dmPolicy": "allow",
+            "groupPolicy": "ignore",
+            "maxQueueSize": 77,
+            "reconnectMaxMs": 12345,
+            "sharedSessionId": "wa-shared",
+            "mediaEnabled": false,
+            "mediaMaxSizeMb": 24
+        }
+    }"#;
+    std::fs::write(&config_path, gateway_json).unwrap();
+
+    let loaded = load_config_from(&config_path);
+    assert_eq!(
+        loaded.gateways.whatsapp.allow_from,
+        vec!["+15550002222".to_string()]
+    );
+    assert_eq!(loaded.gateways.whatsapp.dm_policy, "allow");
+
+    persist_context_to_config_at(&config_path, &ToolPermissionContext::default()).unwrap();
+    let reloaded = load_config_from(&config_path);
+    assert_eq!(
+        reloaded.gateways.whatsapp.phone_number.as_deref(),
+        Some("+15550001111")
+    );
+    assert_eq!(
+        reloaded.gateways.whatsapp.allow_from,
+        vec!["+15550002222".to_string()]
+    );
+    assert_eq!(reloaded.gateways.whatsapp.dm_policy, "allow");
+    assert_eq!(reloaded.gateways.whatsapp.group_policy, "ignore");
+    assert_eq!(reloaded.gateways.whatsapp.max_queue_size, 77);
+    assert_eq!(reloaded.gateways.whatsapp.reconnect_max_ms, 12_345);
+    assert_eq!(reloaded.gateways.whatsapp.shared_session_id, "wa-shared");
+    assert!(!reloaded.gateways.whatsapp.media_enabled);
+    assert_eq!(reloaded.gateways.whatsapp.media_max_size_mb, 24);
+
+    let saved_text = std::fs::read_to_string(&config_path).unwrap();
+    for key in [
+        "\"phoneNumber\"",
+        "\"allowFrom\"",
+        "\"dmPolicy\"",
+        "\"groupPolicy\"",
+        "\"maxQueueSize\"",
+        "\"reconnectMaxMs\"",
+        "\"sharedSessionId\"",
+        "\"mediaEnabled\"",
+        "\"mediaMaxSizeMb\"",
+    ] {
+        assert!(
+            saved_text.contains(key),
+            "daemon-side saves must keep the camelCase key {key} the gateway reads"
+        );
+    }
+    for key in [
+        "\"phone_number\"",
+        "\"allow_from\"",
+        "\"dm_policy\"",
+        "\"group_policy\"",
+        "\"max_queue_size\"",
+        "\"reconnect_max_ms\"",
+        "\"shared_session_id\"",
+        "\"media_enabled\"",
+        "\"media_max_size_mb\"",
+    ] {
+        assert!(
+            !saved_text.contains(key),
+            "snake_case spelling must not re-emerge in saves ({key})"
+        );
+    }
 }

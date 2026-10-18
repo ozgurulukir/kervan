@@ -401,6 +401,10 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (BaoclawConfig, A
     // both are enforced deep inside tools that carry no config handle.
     config::init_bash_max_timeout_ms(baoclaw_config.bash_max_timeout_ms);
     config::init_max_parallel_tools(baoclaw_config.max_parallel_tools);
+    // Install the fleet event feed global so emit sites (wake, mailbox,
+    // executor, remote dispatch) record activity. Before this install — and
+    // in test runs, which never install — emits are no-ops.
+    baoclaw_core::mesh::events_feed::init_global_default();
 
     // === P1-1: Model profiles support ===
     // Resolve the primary profile (auto-migrated from old format by normalize_profiles).
@@ -565,6 +569,9 @@ pub(super) async fn build_engine_registry(
         Arc::new(MemoryTool::new(Arc::clone(memory_store))),
         Arc::new(MemorySearchTool::new(Arc::clone(memory_store))),
         Arc::new(ProjectNoteTool::new()),
+        // 24B: agent-facing mesh mailbox (send/inbox/reply) — late-bound via
+        // MeshHandleSet so handle binding order never matters.
+        Arc::new(tools::builtins::MailboxTool::new(kit.mesh.clone())),
         Arc::new(tools::builtins::SkillTool::new(PathBuf::from(cwd_str))),
         Arc::new(tools::builtins::EvolveTool::new(Arc::clone(
             evolution_engine,
@@ -617,6 +624,10 @@ pub(super) async fn build_engine_registry(
         TaskManager::with_registry(Arc::clone(api_client), registry.clone(), kit.clone())
             .with_wake(kit.wake.clone()),
     );
+
+    // 24C: the telemetry emit knob (teams.telemetry.emit) flows into each
+    // TeamExecutor via TeamTool's with_teams_config + the IPC team path
+    // reading shared.baoclaw_config — no process-global seed needed here.
 
     registry.install_tail(vec![
         Arc::new(
@@ -924,7 +935,8 @@ pub(super) fn bootstrap_home_session_in(
 /// Create the daemon permission gate and manager, seeding the manager from
 /// config `extra["permissions"]`. Called BEFORE the tool registry is built:
 /// TeamTool clones the headless kit at construction, so the
-/// `teams.tool_permissions` bridge must already share this manager Arc.
+/// `teams.tool_permissions` bridge must already share this manager's rule
+/// context.
 pub(super) async fn build_permission_state(
     baoclaw_config: &BaoclawConfig,
 ) -> (
@@ -958,24 +970,36 @@ pub(super) async fn build_permission_state(
 /// Resolve `teams.tool_permissions` into the headless permission bridge the
 /// kit carries for team sub-agent engines. `ReadOnly` (the default) yields
 /// `None`: sub-agents fail closed at their tools' own checks, as before.
-/// `Inherit` shares the daemon's live manager, so config allow/deny rules
-/// and mid-session "Always allow" grants apply to sub-agents. `Bypass`
+/// `Inherit` derives a headless child manager that shares the daemon's live
+/// rule context, so config allow/deny rules and mid-session "Always allow"
+/// grants apply to sub-agents — and seeds it with `declared_toolbelt`
+/// (issue #164): the toolbelt names the headless harness declares, turned
+/// into whole-tool allow rules for headless-safe tools on the headless
+/// instance ONLY, so the interactive session still prompts. `Bypass`
 /// snapshots the context with the mode flipped to BypassPermissions — deny
 /// rules still win, ask rules are skipped, and the snapshot is taken once
-/// at startup.
+/// at startup (already allow-all short of deny rules, so no seeding).
 pub(super) async fn build_team_permission_bridge(
     teams_config: &crate::config::TeamsConfig,
     permission_manager: &Arc<tokio::sync::RwLock<permissions::manager::PermissionManager>>,
     granted_search_dirs: &permissions::GrantedSearchDirs,
     granted_write_dirs: &permissions::GrantedWriteDirs,
+    declared_toolbelt: &[String],
 ) -> Option<permissions::PermissionBridge> {
     use permissions::manager::PermissionMode;
 
     match teams_config.tool_permissions {
         crate::config::TeamToolPermissions::ReadOnly => None,
         crate::config::TeamToolPermissions::Inherit => {
+            // Headless derivation: the child shares the live rule context
+            // (inherit semantics preserved) but carries the toolbelt seeds
+            // on its own overlay, so interactive channels still prompt.
+            let child = permission_manager
+                .read()
+                .await
+                .headless_toolbelt_child(declared_toolbelt);
             Some(permissions::PermissionBridge::headless(
-                Arc::clone(permission_manager),
+                Arc::new(tokio::sync::RwLock::new(child)),
                 Arc::clone(granted_search_dirs),
                 Arc::clone(granted_write_dirs),
             ))
@@ -1456,9 +1480,93 @@ pub(super) fn start_wake_system(shared: &SharedState) {
     eprintln!("Wake: event-driven wake system started");
 }
 
+/// 24D D1c-ii: load the fixture registry and install the global fixture
+/// engine, then drive it from a 60s tick loop. No-op (with a log line) when
+/// `fixtures.enabled` is false.
+fn start_fixture_engine(shared: &SharedState) {
+    let cfg = shared.baoclaw_config.read().unwrap();
+    if !cfg.fixtures.enabled {
+        eprintln!("[fixture] disabled");
+        return;
+    }
+    let dir = cfg
+        .fixtures
+        .dir
+        .clone()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::engine::fixture::default_fixture_dir);
+    let Ok(registry) = crate::engine::fixture::FixtureRegistry::load(&dir) else {
+        eprintln!("[fixture] WARNING: registry load failed");
+        return;
+    };
+    let fixture_count = registry.all().len();
+    // Sub-agent toolbelt: exclude the team/agent tail tools so a fixture run
+    // cannot recursively spawn teams.
+    let subagent_tools =
+        shared
+            .tool_registry
+            .snapshot_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
+    let executor = std::sync::Arc::new(
+        crate::engine::team::TeamExecutor::new(
+            std::sync::Arc::clone(&shared.api_client),
+            subagent_tools,
+            home_directory(),
+            cfg.model.clone(),
+            shared.headless_kit.clone(),
+        )
+        // Fixture teams reach the executor without a budget; the configured
+        // default cost cap becomes their team-level backstop.
+        .with_default_team_budget_usd(cfg.teams.max_total_budget_usd),
+    );
+    let dispatcher = std::sync::Arc::new(
+        crate::engine::fixture_dispatch::TeamDispatcher::new(executor)
+            // 24D deliverable 5: late-bound mesh handles so runs with an
+            // output_contract.mailbox_to route into the agent mailbox at the
+            // post-dispatch slot (fixture::router). Handles bind when the
+            // mesh starts; until then output stays journal-only.
+            .with_mesh(shared.headless_kit.mesh.clone()),
+    );
+    // 24D deliverable 4 (issue #162 item 3): the render context reads the
+    // LIVE mailbox inbox digest at every fire (turn boundary) — late-bound
+    // through the same handle set as the dispatcher, so a mesh leg that is
+    // not bound yet (or mesh off) degrades to the empty form, never a
+    // failed fire. See fixture::context for the resolution path and
+    // fixture::digest for the clamp.
+    let mesh = shared.headless_kit.mesh.clone();
+    let context_fn =
+        std::sync::Arc::new(move || crate::engine::fixture::turn_boundary_context(&mesh));
+    let mut engine = crate::engine::fixture::FixtureEngine::new(registry, dispatcher, context_fn);
+    // Run state lives NEXT to the fixtures being loaded (the registry ignores
+    // dotfiles), not in a hardcoded default dir.
+    engine = engine.with_state_path(dir.join(".state.json"));
+    engine.set_enabled(true);
+    if let Some(handle) = crate::engine::fixture::install_engine(engine) {
+        eprintln!("[fixture] engine started ({fixture_count} fixtures)");
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                // A tick is fully synchronous and can hold the engine mutex
+                // for a whole team run (minutes): shift it onto the blocking
+                // pool so no runtime worker stalls behind it.
+                let _ = tokio::task::spawn_blocking({
+                    let handle = std::sync::Arc::clone(&handle);
+                    move || {
+                        if let Ok(mut e) = handle.lock() {
+                            e.tick(chrono::Utc::now());
+                        }
+                    }
+                })
+                .await;
+            }
+        });
+    }
+}
+
 /// Start memory cleanup scheduler and install the graceful-shutdown signal
 /// handlers (SIGTERM/SIGINT; Windows SCM monitor on Windows).
 pub(super) fn start_background_tasks(shared: &SharedState) {
+    start_fixture_engine(shared);
+
     // ══════════════════════════════════════════════════════════
     // Start memory cleanup scheduler — runs periodic memory maintenance.
     // Applies decay to memories, archives low-importance ones,
@@ -1525,7 +1633,6 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 if crate::windows_service::is_shutdown_requested() {
-                    tracing::info!("Windows SCM requested shutdown, persisting sessions...");
                     eprintln!("[daemon] Windows SCM requested shutdown, persisting sessions...");
                     let _ = reg.persist_all().await;
                     mcp_manager.shutdown_all().await;
@@ -1825,6 +1932,7 @@ mod team_permission_tests {
             &manager,
             &permissions::GrantedSearchDirs::default(),
             &permissions::GrantedWriteDirs::default(),
+            &[],
         )
         .await;
         assert!(
@@ -1834,22 +1942,23 @@ mod team_permission_tests {
     }
 
     #[tokio::test]
-    async fn inherit_shares_the_live_manager_and_is_not_interactive() {
+    async fn inherit_shares_the_live_rules_and_is_not_interactive() {
         let (_gate, manager) = build_permission_state(&BaoclawConfig::default()).await;
         let bridge = build_team_permission_bridge(
             &teams_with(TeamToolPermissions::Inherit),
             &manager,
             &permissions::GrantedSearchDirs::default(),
             &permissions::GrantedWriteDirs::default(),
+            &[],
         )
         .await
         .expect("inherit must resolve a bridge");
 
         assert!(!bridge.interactive);
-        // Same manager: a rule added to the daemon's manager (e.g. an
+        // Shared rule context (a derived headless child, not the same
+        // manager instance): a rule added to the daemon's manager (e.g. an
         // interactive AllowAlways grant) reaches sub-agents without a
         // restart.
-        assert!(Arc::ptr_eq(&bridge.manager, &manager));
         manager
             .write()
             .await
@@ -1858,6 +1967,150 @@ mod team_permission_tests {
             bridge.manager.read().await.check_permission("Bash", None),
             PermissionResult::Allow
         );
+    }
+
+    // --- Headless toolbelt seeding (issue #164) ---
+
+    #[tokio::test]
+    async fn inherit_seeds_declared_mailbox_toolbelt_headless_only() {
+        let (_gate, manager) = build_permission_state(&BaoclawConfig::default()).await;
+        let bridge = build_team_permission_bridge(
+            &teams_with(TeamToolPermissions::Inherit),
+            &manager,
+            &permissions::GrantedSearchDirs::default(),
+            &permissions::GrantedWriteDirs::default(),
+            &["mailbox".to_string()],
+        )
+        .await
+        .expect("inherit must resolve a bridge");
+
+        let send_input = r#"{"action":"send","to":"self","body":"status_ping"}"#;
+        // The mandated send leg resolves to Allow — no Ask, so the headless
+        // executor no longer fails closed on the harness toolbelt.
+        assert_eq!(
+            bridge
+                .manager
+                .read()
+                .await
+                .check_permission("mailbox", Some(send_input)),
+            PermissionResult::Allow
+        );
+        // Case-insensitive whole-tool coverage.
+        assert_eq!(
+            bridge
+                .manager
+                .read()
+                .await
+                .check_permission("Mailbox", None),
+            PermissionResult::Allow
+        );
+
+        // The interactive session's manager does NOT carry the seed: it
+        // still prompts for mailbox (headless-only scoping).
+        assert!(matches!(
+            manager
+                .read()
+                .await
+                .check_permission("mailbox", Some(send_input)),
+            PermissionResult::Ask { .. }
+        ));
+        // Runtime-only seed: never persisted with the context.
+        assert!(manager
+            .read()
+            .await
+            .get_context()
+            .always_allow_rules
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn inherit_without_declaration_keeps_mailbox_fail_closed() {
+        let (_gate, manager) = build_permission_state(&BaoclawConfig::default()).await;
+        // Empty declaration (fixture loop disabled or no toolbelt entries).
+        let bridge = build_team_permission_bridge(
+            &teams_with(TeamToolPermissions::Inherit),
+            &manager,
+            &permissions::GrantedSearchDirs::default(),
+            &permissions::GrantedWriteDirs::default(),
+            &[],
+        )
+        .await
+        .expect("inherit must resolve a bridge");
+
+        // Uncovered Ask → the headless executor still fails closed.
+        assert!(matches!(
+            bridge
+                .manager
+                .read()
+                .await
+                .check_permission("mailbox", None),
+            PermissionResult::Ask { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn deny_rule_beats_the_headless_toolbelt_seed() {
+        let mut cfg = BaoclawConfig::default();
+        cfg.extra.insert(
+            "permissions".to_string(),
+            serde_json::json!({
+                "always_deny_rules": {
+                    "system": [{"tool_name": "mailbox", "rule_content": null}]
+                }
+            }),
+        );
+        let (_gate, manager) = build_permission_state(&cfg).await;
+        let bridge = build_team_permission_bridge(
+            &teams_with(TeamToolPermissions::Inherit),
+            &manager,
+            &permissions::GrantedSearchDirs::default(),
+            &permissions::GrantedWriteDirs::default(),
+            &["mailbox".to_string()],
+        )
+        .await
+        .expect("inherit must resolve a bridge");
+
+        // Deny rules stay authoritative over the runtime seed.
+        assert!(matches!(
+            bridge
+                .manager
+                .read()
+                .await
+                .check_permission("mailbox", None),
+            PermissionResult::Deny { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn toolbelt_names_outside_the_safe_list_gain_nothing() {
+        let (_gate, manager) = build_permission_state(&BaoclawConfig::default()).await;
+        let bridge = build_team_permission_bridge(
+            &teams_with(TeamToolPermissions::Inherit),
+            &manager,
+            &permissions::GrantedSearchDirs::default(),
+            &permissions::GrantedWriteDirs::default(),
+            &["Bash".to_string(), "FileWrite".to_string()],
+        )
+        .await
+        .expect("inherit must resolve a bridge");
+
+        // Only headless-safe tools may be seeded: Bash/FileWrite stay gated.
+        assert!(matches!(
+            bridge
+                .manager
+                .read()
+                .await
+                .check_permission("Bash", Some("rm -rf /")),
+            PermissionResult::Ask { .. }
+        ));
+        assert!(matches!(
+            bridge
+                .manager
+                .read()
+                .await
+                .check_permission("FileWrite", None),
+            PermissionResult::Ask { .. }
+        ));
     }
 
     #[tokio::test]
@@ -1877,6 +2130,7 @@ mod team_permission_tests {
             &manager,
             &permissions::GrantedSearchDirs::default(),
             &permissions::GrantedWriteDirs::default(),
+            &[],
         )
         .await
         .expect("bypass must resolve a bridge");

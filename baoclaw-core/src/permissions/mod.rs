@@ -2,6 +2,7 @@
 
 pub mod distributed_gate;
 pub mod gate;
+pub mod headless;
 pub mod manager;
 
 pub use distributed_gate::{
@@ -62,6 +63,12 @@ impl PermissionBridge {
     /// A bridge for engines with no human attached: fresh gate nobody
     /// answers, `interactive` false. The manager decides everything; rules
     /// that fall through to Ask fail closed at the executor.
+    ///
+    /// The manager handed in is normally a headless-derived child
+    /// ([`PermissionManager::headless_toolbelt_child`]) that shares the
+    /// live rule context plus the harness-declared toolbelt seeds
+    /// (`permissions::headless`) — so `inherit` semantics hold while the
+    /// interactive session's own manager keeps prompting.
     pub fn headless(
         manager: Arc<tokio::sync::RwLock<PermissionManager>>,
         granted_dirs: GrantedSearchDirs,
