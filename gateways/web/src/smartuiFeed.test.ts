@@ -81,6 +81,24 @@ test("feedTone warns on mailbox.escalation", async () => {
   assert.equal(ui.feedTone(ev("mailbox.delivered")), "info");
 });
 
+test("feedTone warns on fixture.run.skip governance skips (#172)", async () => {
+  const ui = loadSmartUi();
+  // A hop-limit / quiet-hours rejection is an audit event, not a success:
+  // without the pin it falls through to the default green tone (the kind
+  // matches neither the error nor the warn regexes).
+  assert.equal(
+    ui.feedTone(
+      ev("fixture.run.skip", {
+        reason: "hop limit reached (chain sched:mailbox-duty:1752478800000)",
+        fixture: "mailbox-duty",
+      }),
+    ),
+    "warn",
+  );
+  // Successful fixture runs stay success-toned.
+  assert.equal(ui.feedTone(ev("fixture.run.end", { ok: true })), "ok");
+});
+
 // ── rotation-merged feed view (#159 item 5) ──────────────────────
 
 /** Events with distinct timestamps, oldest first. */
