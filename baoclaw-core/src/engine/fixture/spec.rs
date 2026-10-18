@@ -4,7 +4,8 @@
 //! `is_due` schedule calculus. No clock reads and no I/O — callers pass
 //! `now_utc` so schedules are deterministically testable.
 
-use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, LocalResult, NaiveTime, Offset, TimeZone, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
 /// Maximum fixture `id` length. The minted governance chain id is
@@ -86,10 +87,13 @@ pub struct OutputContract {
 
 /// Schedule shapes, deserialized from single-key JSON objects:
 /// `{"daily_at":"09:05"}`, `{"every_hours":6}`, `{"every_minutes":30}`.
+/// `daily_at` additionally accepts an optional IANA `tz` key —
+/// `{"daily_at":"08:30","tz":"Europe/Istanbul"}` — resolving the wall time
+/// in that zone each evaluation; without `tz` the time is UTC (issue #192).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleSpec {
-    /// Every day at HH:MM UTC.
-    DailyAt(u8, u8),
+    /// Every day at HH:MM in `tz` (`None` = UTC).
+    DailyAt(u8, u8, Option<Tz>),
     /// Every N hours, anchored on the fixture's last run.
     EveryHours(u16),
     /// Every N minutes, anchored on the fixture's last run.
@@ -100,11 +104,17 @@ impl Serialize for ScheduleSpec {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serde_json::Map::new();
         match *self {
-            ScheduleSpec::DailyAt(h, m) => {
+            ScheduleSpec::DailyAt(h, m, tz) => {
                 map.insert(
                     "daily_at".to_string(),
                     serde_json::Value::String(format!("{h:02}:{m:02}")),
                 );
+                if let Some(tz) = tz {
+                    map.insert(
+                        "tz".to_string(),
+                        serde_json::Value::String(tz.name().to_string()),
+                    );
+                }
             }
             ScheduleSpec::EveryHours(n) => {
                 map.insert("every_hours".to_string(), serde_json::Value::from(n));
@@ -122,16 +132,32 @@ impl<'de> Deserialize<'de> for ScheduleSpec {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Raw {
-            DailyAt { daily_at: String },
-            EveryHours { every_hours: u16 },
-            EveryMinutes { every_minutes: u16 },
+            DailyAt {
+                daily_at: String,
+                #[serde(default)]
+                tz: Option<String>,
+            },
+            EveryHours {
+                every_hours: u16,
+            },
+            EveryMinutes {
+                every_minutes: u16,
+            },
         }
         let raw = Raw::deserialize(deserializer)?;
         Ok(match raw {
-            Raw::DailyAt { daily_at } => {
+            Raw::DailyAt { daily_at, tz } => {
                 let (h, m) = parse_hhmm(&daily_at)
                     .map_err(|e| serde::de::Error::custom(format!("invalid daily_at: {e}")))?;
-                ScheduleSpec::DailyAt(h, m)
+                let tz = match tz {
+                    None => None,
+                    Some(name) => Some(name.parse::<Tz>().map_err(|_| {
+                        serde::de::Error::custom(format!(
+                            "invalid tz '{name}': expected an IANA time zone name (e.g. Europe/Istanbul)"
+                        ))
+                    })?),
+                };
+                ScheduleSpec::DailyAt(h, m, tz)
             }
             Raw::EveryHours { every_hours } => {
                 if every_hours == 0 {
@@ -313,12 +339,35 @@ pub fn validate_fixture(spec: &FixtureSpec) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolves a local wall time in `tz` to a UTC instant. Ambiguous local
+/// times (DST fall-back repeats) take the EARLIER occurrence; local times
+/// inside a spring-forward gap (which never occur on the wall clock) are
+/// projected with the offset in force one day earlier, i.e. they fire at
+/// the first instant after the gap. Both conventions are deterministic so
+/// `next_due` stays a pure function.
+fn local_wall_time_to_utc(tz: Tz, naive_local: chrono::NaiveDateTime) -> DateTime<Utc> {
+    match tz.from_local_datetime(&naive_local) {
+        LocalResult::Single(dt) => dt.with_timezone(&Utc),
+        LocalResult::Ambiguous(earliest, _latest) => earliest.with_timezone(&Utc),
+        LocalResult::None => {
+            let ref_naive = naive_local - ChronoDuration::days(1);
+            let offset_secs = match tz.from_local_datetime(&ref_naive) {
+                LocalResult::Single(dt) => dt.offset().fix().local_minus_utc(),
+                LocalResult::Ambiguous(a, _) => a.offset().fix().local_minus_utc(),
+                LocalResult::None => 0,
+            };
+            Utc.from_utc_datetime(&(naive_local - ChronoDuration::seconds(i64::from(offset_secs))))
+        }
+    }
+}
+
 /// First schedule occurrence strictly after `now_utc` (pure; no clock reads).
 ///
-/// - `DailyAt(h, m)`: today at h:m UTC, or tomorrow if that instant is not
-///   strictly in the future. The strict-`>` rule is the anti-double-fire
-///   guarantee: when the scheduler records `last_run == fire instant`,
-///   `next_due(last_run)` rolls over to the next day instead of refiring.
+/// - `DailyAt(h, m, tz)`: today at h:m in `tz` (`None` = UTC), or tomorrow
+///   if that instant is not strictly in the future. The strict-`>` rule is
+///   the anti-double-fire guarantee: when the scheduler records
+///   `last_run == fire instant`, `next_due(last_run)` rolls over to the
+///   next day instead of refiring.
 /// - `EveryHours(n)` / `EveryMinutes(n)`: `now_utc + interval` (interval
 ///   schedules are anchored on the caller's reference instant — pass
 ///   `last_run` as `now_utc` to compute the next due from the last run).
@@ -328,18 +377,26 @@ pub fn validate_fixture(spec: &FixtureSpec) -> Result<(), String> {
 /// fixture never silently fires "immediately".
 pub fn next_due(schedule: &ScheduleSpec, now_utc: DateTime<Utc>) -> DateTime<Utc> {
     match *schedule {
-        ScheduleSpec::DailyAt(h, m) => {
+        ScheduleSpec::DailyAt(h, m, tz) => {
             let Some(time) = NaiveTime::from_hms_opt(u32::from(h), u32::from(m), 0) else {
                 return now_utc + ChronoDuration::days(1);
             };
-            let today = now_utc.date_naive().and_time(time);
-            let today_due = Utc.from_utc_datetime(&today);
+            let Some(tz) = tz else {
+                let today_due = Utc.from_utc_datetime(&now_utc.date_naive().and_time(time));
+                if today_due > now_utc {
+                    return today_due;
+                }
+                return Utc.from_utc_datetime(
+                    &(now_utc.date_naive() + ChronoDuration::days(1)).and_time(time),
+                );
+            };
+            let today_local = now_utc.with_timezone(&tz).date_naive();
+            let today_due = local_wall_time_to_utc(tz, today_local.and_time(time));
             if today_due > now_utc {
                 today_due
             } else {
-                Utc.from_utc_datetime(
-                    &(now_utc.date_naive() + ChronoDuration::days(1)).and_time(time),
-                )
+                let tomorrow_local = today_local + ChronoDuration::days(1);
+                local_wall_time_to_utc(tz, tomorrow_local.and_time(time))
             }
         }
         ScheduleSpec::EveryHours(n) => now_utc + ChronoDuration::hours(i64::from(n)),
@@ -384,7 +441,7 @@ mod tests {
     #[test]
     fn parses_daily_at_shape() {
         let spec: ScheduleSpec = serde_json::from_str(r#"{"daily_at":"09:05"}"#).unwrap();
-        assert_eq!(spec, ScheduleSpec::DailyAt(9, 5));
+        assert_eq!(spec, ScheduleSpec::DailyAt(9, 5, None));
     }
 
     #[test]
@@ -411,8 +468,8 @@ mod tests {
     #[test]
     fn schedule_roundtrips_through_json() {
         for spec in [
-            ScheduleSpec::DailyAt(9, 5),
-            ScheduleSpec::DailyAt(23, 59),
+            ScheduleSpec::DailyAt(9, 5, None),
+            ScheduleSpec::DailyAt(23, 59, None),
             ScheduleSpec::EveryHours(6),
             ScheduleSpec::EveryMinutes(30),
         ] {
@@ -448,7 +505,7 @@ mod tests {
         }"#;
         let spec: FixtureSpec = serde_json::from_str(json).unwrap();
         assert_eq!(spec.id, "morning-brief");
-        assert_eq!(spec.schedule, Some(ScheduleSpec::DailyAt(7, 30)));
+        assert_eq!(spec.schedule, Some(ScheduleSpec::DailyAt(7, 30, None)));
         assert!(spec.trigger.is_none());
         assert_eq!(
             spec.toolbelt,
@@ -486,7 +543,7 @@ mod tests {
 
     #[test]
     fn daily_at_rolls_over_to_tomorrow_when_past() {
-        let sched = ScheduleSpec::DailyAt(9, 5);
+        let sched = ScheduleSpec::DailyAt(9, 5, None);
         // 10:00 on Oct 15 → next occurrence is Oct 16 09:05.
         assert_eq!(
             next_due(&sched, utc(2026, 10, 15, 10, 0, 0)),
@@ -501,7 +558,7 @@ mod tests {
 
     #[test]
     fn daily_at_stays_today_when_time_in_future() {
-        let sched = ScheduleSpec::DailyAt(9, 5);
+        let sched = ScheduleSpec::DailyAt(9, 5, None);
         assert_eq!(
             next_due(&sched, utc(2026, 10, 15, 8, 0, 0)),
             utc(2026, 10, 15, 9, 5, 0)
@@ -549,7 +606,7 @@ mod tests {
 
     #[test]
     fn no_last_run_means_first_run_due() {
-        let sched = ScheduleSpec::DailyAt(23, 0);
+        let sched = ScheduleSpec::DailyAt(23, 0, None);
         assert!(is_due(Some(&sched), None, utc(2026, 10, 15, 5, 0, 0)));
     }
 
@@ -559,7 +616,7 @@ mod tests {
     fn validation_rejects_empty_id_template_and_gateless_fixture() {
         let base = || FixtureSpec {
             id: "ok-fixture".to_string(),
-            schedule: Some(ScheduleSpec::DailyAt(9, 0)),
+            schedule: Some(ScheduleSpec::DailyAt(9, 0, None)),
             trigger: None,
             toolbelt: vec![],
             template: "hello".to_string(),
@@ -616,7 +673,7 @@ mod tests {
         // breaker for that fixture — so validation refuses it up front.
         let base = || FixtureSpec {
             id: "ok-fixture".to_string(),
-            schedule: Some(ScheduleSpec::DailyAt(9, 0)),
+            schedule: Some(ScheduleSpec::DailyAt(9, 0, None)),
             trigger: None,
             toolbelt: vec![],
             template: "hello".to_string(),
@@ -631,5 +688,82 @@ mod tests {
         spec.id.push('a'); // 65 chars: still kebab, now over the cap
         assert_eq!(spec.id.len(), MAX_ID_LEN + 1);
         assert!(validate_fixture(&spec).is_err());
+    }
+
+    // ---------- tz-aware daily_at (issue #192) ----------
+
+    #[test]
+    fn parses_daily_at_with_iana_tz() {
+        let spec: ScheduleSpec =
+            serde_json::from_str(r#"{"daily_at":"08:30","tz":"Europe/Istanbul"}"#).unwrap();
+        assert_eq!(
+            spec,
+            ScheduleSpec::DailyAt(8, 30, Some(chrono_tz::Tz::Europe__Istanbul))
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_tz_name() {
+        assert!(serde_json::from_str::<ScheduleSpec>(
+            r#"{"daily_at":"08:30","tz":"Mars/Olympus"}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<ScheduleSpec>(r#"{"daily_at":"08:30","tz":""}"#).is_err());
+    }
+
+    #[test]
+    fn tz_free_daily_at_serializes_without_a_tz_key() {
+        // Back-compat wire shape: no tz round-trips to exactly the old form.
+        let json = serde_json::to_string(&ScheduleSpec::DailyAt(9, 5, None)).unwrap();
+        assert_eq!(json, r#"{"daily_at":"09:05"}"#);
+        let tz_json = serde_json::to_string(&ScheduleSpec::DailyAt(
+            8,
+            30,
+            Some(chrono_tz::Tz::Europe__Istanbul),
+        ))
+        .unwrap();
+        assert_eq!(tz_json, r#"{"daily_at":"08:30","tz":"Europe/Istanbul"}"#);
+    }
+
+    #[test]
+    fn tz_aware_daily_at_resolves_wall_time_to_utc() {
+        // The issue's exact scenario: "08:30" in permanent +03 must fire at
+        // 05:30 UTC, not be written as a lying 08:30 UTC.
+        let sched = ScheduleSpec::DailyAt(8, 30, Some(chrono_tz::Tz::Europe__Istanbul));
+        // 04:00 UTC = 07:00 +03 → today's 08:30 +03 (= 05:30 UTC) is future.
+        assert_eq!(
+            next_due(&sched, utc(2026, 10, 15, 4, 0, 0)),
+            utc(2026, 10, 15, 5, 30, 0)
+        );
+        // 06:00 UTC = 09:00 +03 → past today's slot, rolls to tomorrow.
+        assert_eq!(
+            next_due(&sched, utc(2026, 10, 15, 6, 0, 0)),
+            utc(2026, 10, 16, 5, 30, 0)
+        );
+    }
+
+    #[test]
+    fn dst_gap_fires_at_the_end_of_the_gap() {
+        // America/New_York springs forward 2026-03-08 at 02:00 local; wall
+        // 02:30 does not exist. Convention: project with the offset in force
+        // one day earlier (EST, -05:00) → 07:30 UTC = 03:30 EDT, the first
+        // instant after the gap.
+        let sched = ScheduleSpec::DailyAt(2, 30, Some(chrono_tz::Tz::America__New_York));
+        assert_eq!(
+            next_due(&sched, utc(2026, 3, 8, 5, 0, 0)),
+            utc(2026, 3, 8, 7, 30, 0)
+        );
+    }
+
+    #[test]
+    fn dst_ambiguous_wall_time_takes_the_earlier_occurrence() {
+        // America/New_York falls back 2026-11-01: local 01:30 happens twice
+        // (01:30 EDT = 05:30 UTC, then 01:30 EST = 06:30 UTC). The earliest
+        // occurrence wins so the fixture fires once, deterministically.
+        let sched = ScheduleSpec::DailyAt(1, 30, Some(chrono_tz::Tz::America__New_York));
+        assert_eq!(
+            next_due(&sched, utc(2026, 10, 31, 12, 0, 0)),
+            utc(2026, 11, 1, 5, 30, 0)
+        );
     }
 }

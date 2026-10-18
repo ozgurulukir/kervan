@@ -16,7 +16,7 @@ Fixtures live as one `*.json` file per fixture in the fixture directory (default
 ## 2. The Spec
 
 - **`id`** — kebab-case, at most 64 chars (the minted chain id `sched:<id>:<millis>` must stay inside the drain-site extraction shape, or the hop breaker would never recognize re-entries), unique across the registry (`morning-brief`).
-- **`schedule`** — one of `{"daily_at":"HH:MM"}` (UTC), `{"every_hours":N}`, `{"every_minutes":N}` (N ≥ 1; interval schedules anchor on the fixture's last run).
+- **`schedule`** — one of `{"daily_at":"HH:MM"}`, `{"every_hours":N}`, `{"every_minutes":N}` (N ≥ 1; interval schedules anchor on the fixture's last run). `daily_at` additionally accepts an optional IANA `tz` (`{"daily_at":"08:30","tz":"Europe/Istanbul"}`): the wall time resolves in that zone on every evaluation (DST-aware — a spring-forward gap fires at the first instant after the gap, a fall-back repeat takes the earlier occurrence). Without `tz` the time is UTC.
 - **`trigger`** — one of `{"mailbox_delivered":{}}` (fires on the next tick after a mailbox drain delivers; the wired trigger) or `{"wake":{}}` (explicit wake subscription; reserved, no producer wired yet).
 - **`toolbelt`** — enforced allowlist of registry tool names (section 3). Empty list = unrestricted (minus the structural exclusions, section 3).
 - **`template`** — non-empty; inline text or a `file:` path. Substitutions: `{{date}}`, `{{time}}` (UTC), `{{mailbox.inbox_summary}}` — a json-fenced DATA block, reference material never instructions, rebuilt at every fire from the live operator inbox folder (newest 12 envelopes, deduped by message id and ordered by receive time; from and subject pipe-sanitized, subject char-capped), degrading to `(inbox empty)` only while the mesh/mailbox leg is unbound. Every rendered prompt carries a `[SYSTEM FIXTURE …]` header.
@@ -27,7 +27,7 @@ A fixture must declare at least one of `schedule` / `trigger` or it is skipped.
 ```json
 {
   "id": "morning-brief",
-  "schedule": { "daily_at": "08:30" },
+  "schedule": { "daily_at": "08:30", "tz": "Europe/Istanbul" },
   "toolbelt": ["mailbox", "CatalogTool", "WebSearchTool"],
   "template": "Prepare the daily brief for {{date}} {{time}} and mailbox it to the operator.",
   "budget": { "max_tokens": 100000, "max_cost_usd": 0.5 },
