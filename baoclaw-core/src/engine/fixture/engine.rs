@@ -266,13 +266,16 @@ impl FixtureEngine {
         // chains carry a single visit; only re-entries under the same chain
         // can trip the breaker.
         let max_hops = spec.budget.max_hops;
-        {
+        let hop_rejected = {
             let mut hop = self.hop.lock().expect("hop tracker mutex poisoned");
-            if !hop.allow(chain, max_hops, now) {
-                let reason = format!("hop limit reached (chain {chain})");
-                emit_global(skip_event(&spec.id, chain, &reason));
-                return Err(reason);
-            }
+            !hop.allow(chain, max_hops, now)
+        };
+        if hop_rejected {
+            // The skip emit rides NO lock: the feed write is blocking file
+            // I/O and must never happen while the hop mutex is held.
+            let reason = format!("hop limit reached (chain {chain})");
+            emit_global(skip_event(&spec.id, chain, &reason));
+            return Err(reason);
         }
         self.run_seq += 1;
         let run_id = format!("{}:{}:{}", spec.id, now.timestamp(), self.run_seq);
