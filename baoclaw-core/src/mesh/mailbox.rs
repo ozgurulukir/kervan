@@ -703,7 +703,8 @@ impl AgentMailbox {
 
     /// Accepts an inbound envelope from a *pinned* peer, returning the ack the
     /// router puts back on the wire. Runs the full gate stack: addressed-to-self
-    /// (no open relay), dedup, TTL, size, pinned-tier gating, attestation.
+    /// (no open relay), dedup, TTL, size, session-identity binding, pinned-tier
+    /// gating, attestation.
     pub async fn accept_inbound(&self, peer: &MeshPeer, envelope: &MailboxEnvelope) -> MailboxAck {
         let reject = |reason: &str| MailboxAck {
             message_id: envelope.message_id.clone(),
@@ -775,6 +776,29 @@ impl AgentMailbox {
                 return reject("payload too large");
             }
             Err(e) => return reject(&e.to_string()),
+        }
+
+        // Session-identity binding (issue #183): the claimed sender must be
+        // the session's pinned peer. The attestation alone cannot catch a
+        // forgery — it only requires `signer_node_urn == from_node` over
+        // sender-chosen bytes, and the attestation struct rides the wire, so
+        // a hostile pinned worker can sign mail attributed to any URN it
+        // names and still verify against its own pinned key.
+        if envelope.from_node != peer.node_urn {
+            self.state.lock().await.stats.rejected_total += 1;
+            let reason = "from_node does not match the session peer".to_string();
+            self.journal_push(
+                MailboxJournalEvent::Rejected,
+                envelope,
+                Some(reason.clone()),
+                Some(
+                    node_id_from_urn(&envelope.from_node)
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
+            )
+            .await;
+            return reject(&reason);
         }
 
         let required = envelope.message_type.min_tier();
@@ -1534,6 +1558,44 @@ mod tests {
             ack.reason.as_deref(),
             Some("attestation verification failed")
         );
+    }
+
+    #[tokio::test]
+    async fn test_forged_from_node_rejected_against_session_peer() {
+        // Issue #183: the attestation only requires signer == from_node over
+        // sender-chosen bytes, and the attestation struct rides the wire — so
+        // a hostile pinned worker can attribute mail to any URN it names and
+        // still verify against its own pinned key. The session binding must
+        // refuse the forgery before tier gating sees it.
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let victim = identity("victim");
+        let mailbox = AgentMailbox::new(receiver.clone());
+        let director = peer_record(&sender, TrustTier::Director);
+
+        let mut forged = envelope(&victim, &receiver, MailboxMessageType::StatusPing);
+        forged.message_id = unique_id("forged-from");
+        let sig = sender
+            .sign(&forged.signing_bytes().expect("signing bytes"))
+            .expect("hostile signature");
+        forged.attestation = Some(MailboxAttestation {
+            signer_node_urn: forged.from_node.clone(),
+            signature_base64: BASE64.encode(sig),
+        });
+        let ack = mailbox.accept_inbound(&director, &forged).await;
+        assert!(!ack.accepted, "the forged attribution must be refused");
+        assert_eq!(
+            ack.reason.as_deref(),
+            Some("from_node does not match the session peer")
+        );
+
+        // An honest peer passes unchanged.
+        let honest = envelope(&sender, &receiver, MailboxMessageType::StatusPing)
+            .signed(&sender)
+            .unwrap();
+        let ack = mailbox.accept_inbound(&director, &honest).await;
+        assert!(ack.accepted, "honest pinned-peer mail is untouched");
+        assert_eq!(mailbox.stats().await.rejected_total, 1);
     }
 
     #[tokio::test]
