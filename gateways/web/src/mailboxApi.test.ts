@@ -168,6 +168,39 @@ describe("normalizeMailboxMessage", () => {
     assert.equal(warnings.length, 1);
   });
 
+  test("self attestation passes through uncoerced, without warnings", () => {
+    // The Rust daemon (shared_client/mesh.rs) emits attestation:"self" for
+    // self-addressed loopback mail whose signature verifies against the
+    // node's own key. It must not be coerced to "invalid" (which is what the
+    // mailbox panel showed before "self" joined the whitelist).
+    const warnings: string[] = [];
+    const m = normalizeMailboxMessage(
+      {
+        message_id: "m-self",
+        from: "self",
+        to: "self",
+        type: "status_ping",
+        payload: { body: "loopback" },
+        provenance: {
+          peer: "self",
+          alias: "self",
+          tier: "worker",
+          attestation: "self",
+        },
+      },
+      warnings,
+    );
+    assert.ok(m);
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(m.provenance, {
+      peer: "self",
+      alias: "self",
+      tier: "worker",
+      attestation: "self",
+    });
+    assert.notEqual(m.provenance.attestation, "invalid");
+  });
+
   test("malformed entries are skipped with a warning, never throw", () => {
     for (const garbage of [null, undefined, 42, "nope", [], true]) {
       const warnings: string[] = [];
@@ -242,6 +275,65 @@ describe("normalizeMailboxList", () => {
     const list = normalizeMailboxList("nope", warnings);
     assert.equal(list.generatedAt, null);
     assert.equal(warnings.length, 1);
+  });
+});
+
+describe("attestation self through the list entry point", () => {
+  const selfEnvelope = {
+    message_id: "m-self",
+    from: "self",
+    to: "self",
+    type: "status_ping",
+    payload: { body: "loopback" },
+    correlation_id: "c-self",
+    provenance: {
+      peer: "self",
+      alias: "self",
+      tier: "worker",
+      attestation: "self",
+    },
+  };
+
+  test("normalizeMailboxList yields attestation 'self', no warnings, no coercion", () => {
+    const warnings: string[] = [];
+    const list = normalizeMailboxList(
+      {
+        folders: { inbox: [selfEnvelope], outbox: [], queued: [], expired: [] },
+        generated_at: 1700000000,
+      },
+      warnings,
+    );
+    assert.deepEqual(warnings, []);
+    assert.equal(list.folders.inbox.length, 1);
+    assert.deepEqual(list.folders.inbox[0].provenance, {
+      peer: "self",
+      alias: "self",
+      tier: "worker",
+      attestation: "self",
+    });
+    assert.notEqual(list.folders.inbox[0].provenance.attestation, "invalid");
+  });
+
+  test("unknown garbage attestation still coerces to invalid (guard)", () => {
+    const warnings: string[] = [];
+    const list = normalizeMailboxList(
+      {
+        folders: {
+          inbox: [
+            {
+              message_id: "m-garbage",
+              provenance: { peer: "p", attestation: "bogus_status" },
+            },
+          ],
+          outbox: [],
+          queued: [],
+          expired: [],
+        },
+      },
+      warnings,
+    );
+    assert.equal(list.folders.inbox[0].provenance.attestation, "invalid");
+    assert.ok(warnings.some((w) => w.includes("unknown attestation status")));
   });
 });
 
