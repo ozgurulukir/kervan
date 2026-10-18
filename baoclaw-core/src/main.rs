@@ -1501,13 +1501,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &id_path,
             baoclaw_config.mesh.node_alias.clone(),
         ) {
-            Ok(identity) => match baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path) {
-                Ok(registry) => (Some(identity), Some(registry)),
-                Err(e) => {
-                    eprintln!("[mesh] Failed to initialize peer registry: {}", e);
-                    (None, None)
+            Ok(identity) => {
+                // Self-diagnosing startup log (issue #186 follow-up): the
+                // RESOLVED identity path, node URN, and a pubkey fingerprint
+                // (first 12 hex of SHA-256 over the advertised key). Never
+                // logs the key or seed itself.
+                let resolved_id_path =
+                    std::fs::canonicalize(&id_path).unwrap_or_else(|_| id_path.clone());
+                eprintln!(
+                    "[mesh] identity: file={} urn={} pubkey_fp={}",
+                    resolved_id_path.display(),
+                    identity.node_urn,
+                    identity.pubkey_fingerprint()
+                );
+                match baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path) {
+                    Ok(registry) => (Some(identity), Some(registry)),
+                    Err(e) => {
+                        eprintln!("[mesh] Failed to initialize peer registry: {}", e);
+                        (None, None)
+                    }
                 }
-            },
+            }
             Err(e) => {
                 eprintln!("[mesh] Failed to load node identity: {}", e);
                 (None, None)

@@ -1633,7 +1633,6 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 if crate::windows_service::is_shutdown_requested() {
-                    tracing::info!("Windows SCM requested shutdown, persisting sessions...");
                     eprintln!("[daemon] Windows SCM requested shutdown, persisting sessions...");
                     let _ = reg.persist_all().await;
                     mcp_manager.shutdown_all().await;
