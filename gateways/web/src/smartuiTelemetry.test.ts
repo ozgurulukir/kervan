@@ -51,6 +51,12 @@ interface TeleApi {
     tokens: number;
     cost: number;
   };
+  teleFixtureGroup: (
+    fixtures: TeleRow[],
+    max: number,
+    cap: number,
+  ) => { header: unknown; rows: unknown[] };
+  mergeFeedRows: (prev: unknown, next: unknown, cap: number) => unknown[];
   teleCost: (v: number) => string;
   teleDuration: (ms: number) => string;
   teleTrunc: (s: string) => string;
@@ -424,4 +430,52 @@ test("teleFixtureTotals sums the fixture group separately from task runs", async
   assert.ok(Math.abs(totals.cost - 0.01) < 1e-9);
   // Degenerate input degrades honestly.
   assert.deepEqual(ui.teleFixtureTotals([]), { runs: 0, tokens: 0, cost: 0 });
+});
+
+test("teleFixtureGroup pins header-first and the run-row cap (#182)", async () => {
+  const ui = loadSmartUi();
+  const rows = Array.from({ length: 30 }, (_, i) =>
+    ui.teleRow(fixtureRun({ correlation_id: "trig:mailbox.delivered:" + i })),
+  ).filter((r): r is TeleRow => r !== null);
+  const cap = 8;
+  const group = ui.teleFixtureGroup(rows, 100, cap);
+  // The off-by-one the extraction pins: the totals header must exist and
+  // lead the group while the run rows are capped — slicing AFTER the
+  // unshift would cost one run its slot exactly at the cap.
+  assert.ok(group.header, "the totals header must exist for a non-empty group");
+  assert.equal(group.rows.length, cap, "run rows are capped at `cap`");
+  // …and the totals span ALL rows in view, capped or not.
+  const totals = ui.teleFixtureTotals(rows);
+  assert.equal(totals.runs, 30);
+  // Empty view → no group at all.
+  assert.deepEqual(ui.teleFixtureGroup([], 100, cap), {
+    header: null,
+    rows: [],
+  });
+});
+
+test("mergeFeedRows keeps the telemetry window across a rotation (#182)", async () => {
+  const ui = loadSmartUi();
+  // The telemetry panel adopts the feed's rotation merge (issue #182):
+  // after the 1 MB rollover the watcher serves only the fresh file, and
+  // the union with the previous window must dedupe the overlap and cap at
+  // the telemetry window (TELEMETRY_MAX_ROWS = 200) — task/fixture spend
+  // history survives the rollover instead of resetting.
+  const ev = (n: number, kind = "task.completed") => ({
+    ts: "2026-10-16T00:00:" + String(n).padStart(2, "0") + "Z",
+    kind,
+    correlation_id: "r" + n,
+  });
+  const before = [ev(1), ev(2), ev(3)];
+  const after = [ev(3), ev(4)]; // 3 straddles the rollover
+  const merged = ui.mergeFeedRows(before, after, 200) as Array<{
+    correlation_id: string;
+  }>;
+  assert.deepEqual(
+    merged.map((e) => e.correlation_id),
+    ["r1", "r2", "r3", "r4"],
+  );
+  // The cap holds for a telemetry-sized window.
+  const flood = Array.from({ length: 250 }, (_, i) => ev(i + 10));
+  assert.equal(ui.mergeFeedRows(before, flood, 200).length, 200);
 });
