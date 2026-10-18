@@ -1439,11 +1439,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         startup::build_permission_state(&baoclaw_config).await;
     let granted_search_dirs = permissions::GrantedSearchDirs::default();
     let granted_write_dirs = permissions::GrantedWriteDirs::default();
+    // What the fixture harness declares for headless runs: the union of
+    // toolbelt names across the enabled fixtures. Threaded into the headless
+    // bridge so declared headless-safe tools (mailbox) resolve to Allow
+    // instead of an instant fail-closed deny (#164). Empty when the fixture
+    // loop is disabled — no declaration, no seeds.
+    let declared_toolbelt = if baoclaw_config.fixtures.enabled {
+        let dir = baoclaw_config
+            .fixtures
+            .dir
+            .clone()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::engine::fixture::default_fixture_dir);
+        crate::engine::fixture::FixtureRegistry::declared_toolbelt_union(&dir)
+    } else {
+        Vec::new()
+    };
     headless_kit.permission = startup::build_team_permission_bridge(
         &baoclaw_config.teams,
         &permission_manager,
         &granted_search_dirs,
         &granted_write_dirs,
+        &declared_toolbelt,
     )
     .await;
 
@@ -1484,13 +1501,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &id_path,
             baoclaw_config.mesh.node_alias.clone(),
         ) {
-            Ok(identity) => match baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path) {
-                Ok(registry) => (Some(identity), Some(registry)),
-                Err(e) => {
-                    eprintln!("[mesh] Failed to initialize peer registry: {}", e);
-                    (None, None)
+            Ok(identity) => {
+                // Self-diagnosing startup log (issue #186 follow-up): the
+                // RESOLVED identity path, node URN, and a pubkey fingerprint
+                // (first 12 hex of SHA-256 over the advertised key). Never
+                // logs the key or seed itself.
+                let resolved_id_path =
+                    std::fs::canonicalize(&id_path).unwrap_or_else(|_| id_path.clone());
+                eprintln!(
+                    "[mesh] identity: file={} urn={} pubkey_fp={}",
+                    resolved_id_path.display(),
+                    identity.node_urn,
+                    identity.pubkey_fingerprint()
+                );
+                match baoclaw_core::mesh::PeerRegistry::load_or_create(&peers_path) {
+                    Ok(registry) => (Some(identity), Some(registry)),
+                    Err(e) => {
+                        eprintln!("[mesh] Failed to initialize peer registry: {}", e);
+                        (None, None)
+                    }
                 }
-            },
+            }
             Err(e) => {
                 eprintln!("[mesh] Failed to load node identity: {}", e);
                 (None, None)
@@ -1626,8 +1657,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 // CAS deliverable-transfer leg (Stream 0x06): serves locally
                 // cached artifacts to authorized peers over the existing session
-                // multiplex. Authorization rides the pin registry's tenant
-                // boundary; integrity rides the receiver's SHA-256 verification.
+                // multiplex, and receives the worker-side publication of
+                // caller-requested deliverables (issue #160 item 5).
+                // Authorization rides the pin registry's tenant boundary;
+                // integrity rides the receiver's SHA-256 verification.
                 {
                     let cas_cache_dir = baoclaw_core::mesh::state::resolve_mesh_state_dir(Some(
                         &baoclaw_config.mesh,
@@ -1636,6 +1669,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .join("cas");
                     if let Ok(cas_store) = baoclaw_core::mesh::cas::CasStore::new(cas_cache_dir) {
                         let cas_store = Arc::new(cas_store);
+                        mesh_worker.set_cas_store(cas_store.clone());
                         let cas_serve =
                             baoclaw_core::mesh::cas::CasServeHandler::from_store(cas_store.clone());
                         router

@@ -368,17 +368,30 @@ pub(crate) mod mask_tests {
     #[test]
     fn test_masks_nested_extra_secrets() {
         // Configs flatten unknown sections (e.g. telegram) into `extra`;
-        // their credentials must not survive config.show.
+        // their credentials must not survive config.show. Both spellings
+        // are pinned: the gateway config fields renamed to camelCase
+        // (commit round: allowedChatIds / appSecret …), and the matcher
+        // must stay spelling-agnostic or the renamed keys would leak
+        // plaintext into the config.show / config.reload / config.set
+        // responses.
         let mut v = json!({
             "model": "m",
             "extra": {
                 "telegram": { "token": "123456:ABC-DEF-GHI", "allowedChatIds": [1] },
-                "feishu": { "app_secret": "supersecret" }
+                "feishu": {
+                    "app_secret": "supersecret",
+                    "appSecret": "camelSecret",
+                    "botOpenId": "ou_plain"
+                }
             }
         });
         mask_secret_values(&mut v);
         assert_eq!(v["extra"]["telegram"]["token"], "1234****-GHI");
         assert_eq!(v["extra"]["feishu"]["app_secret"], "supe****cret");
+        // The camelCase rename must not bypass the matcher.
+        assert_eq!(v["extra"]["feishu"]["appSecret"], "came****cret");
+        // Non-secret keys pass through untouched.
+        assert_eq!(v["extra"]["feishu"]["botOpenId"], "ou_plain");
         assert_eq!(v["extra"]["telegram"]["allowedChatIds"][0], 1);
     }
 

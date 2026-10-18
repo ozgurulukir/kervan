@@ -22,10 +22,12 @@
 //    than a silent queue flush.
 // 7. No open relay: a node only accepts envelopes addressed to itself.
 
+use super::events_feed::{emit_global, EventKind, FeedEvent};
 use super::extraction::ExtractionGuard;
 use super::identity::{NodeIdentity, NODE_URN_PREFIX};
 use super::peers::{MeshPeer, TrustTier};
 use super::thread::LogicalSessionManager;
+use crate::engine::fixture::notify_mailbox_delivered;
 use crate::engine::wake::{WakeEvent, WakeManager};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -647,6 +649,7 @@ impl AgentMailbox {
                     Some(target_node_id.clone()),
                 )
                 .await;
+                emit_escalation(&evicted, "outbound_evicted");
             }
         }
         self.journal_push(
@@ -846,6 +849,7 @@ impl AgentMailbox {
                 ),
             )
             .await;
+            emit_escalation(&evicted, "inbox_overflow");
         }
     }
 
@@ -903,6 +907,7 @@ impl AgentMailbox {
                 ),
             )
             .await;
+            emit_escalation(envelope, "expired");
         }
         for envelope in &stale {
             self.journal_push(
@@ -919,6 +924,7 @@ impl AgentMailbox {
                 ),
             )
             .await;
+            emit_escalation(envelope, "stale");
         }
         for envelope in &delivered {
             self.journal_push(
@@ -932,6 +938,15 @@ impl AgentMailbox {
                 ),
             )
             .await;
+            let from_node = node_id_from_urn(&envelope.from_node)
+                .map(str::to_string)
+                .unwrap_or_else(|| envelope.from_node.clone());
+            emit_global(
+                FeedEvent::new(EventKind::MailboxDelivered)
+                    .node(from_node)
+                    .correlation_id(envelope.message_id.clone())
+                    .extra("type", serde_json::json!(envelope.message_type.as_str())),
+            );
         }
 
         // Logical-session ingestion (issue #135): delivered envelopes group
@@ -942,6 +957,19 @@ impl AgentMailbox {
         }
 
         if !delivered.is_empty() {
+            // Fixture-engine poke (issue #162): a delivered batch queues a
+            // `mailbox_delivered` trigger for the next fixture tick, so
+            // `mailbox-duty`-style specs fire on real mail. The batch's
+            // fixture provenance rides along (the first fixture-stamped
+            // envelope's chain id, see `fixture::router::stamp_chain`), so
+            // the fire re-enters the producing run's governance chain and
+            // the hop breaker bounds fixture→fixture loops; unstamped mail
+            // notifies with no chain (fresh chain). Queue-only, µs-scale,
+            // and a self-noop while the engine is disabled or uninstalled —
+            // it never blocks or fails the drain.
+            notify_mailbox_delivered(
+                crate::engine::fixture::fixture_chain_from_delivered(&delivered).as_deref(),
+            );
             self.fire_wake(&delivered).await;
         }
         delivered
@@ -1052,6 +1080,27 @@ impl AgentMailbox {
 /// Strips the node URN prefix, yielding the hex node id.
 pub fn node_id_from_urn(urn: &str) -> Option<&str> {
     urn.strip_prefix(NODE_URN_PREFIX).filter(|s| !s.is_empty())
+}
+
+/// Operator-facing envelope-loss signal on the fleet feed (issue #159):
+/// emitted only when an envelope is destroyed without delivery — drain-time
+/// TTL expiry, epistemic stale drop, inbox overflow drop-oldest, and outbound
+/// queue eviction. Security rejections and retryable flush failures stay
+/// journal-only: rejected mail never entered the queue (the sender can
+/// correct and resend), and a failed flush attempt loses nothing. The
+/// correlation id is the lost envelope's `message_id`, matching the
+/// `MailboxDelivered` emit's convention.
+fn emit_escalation(envelope: &MailboxEnvelope, reason: &str) {
+    let from_node = node_id_from_urn(&envelope.from_node)
+        .map(str::to_string)
+        .unwrap_or_else(|| envelope.from_node.clone());
+    emit_global(
+        FeedEvent::new(EventKind::MailboxEscalation)
+            .node(from_node)
+            .correlation_id(envelope.message_id.clone())
+            .extra("reason", serde_json::json!(reason))
+            .extra("type", serde_json::json!(envelope.message_type.as_str())),
+    );
 }
 
 fn tier_rank(tier: TrustTier) -> u8 {
@@ -1796,5 +1845,183 @@ mod tests {
             Some(MailboxJournalEvent::Expired)
         );
         assert_eq!(event_of("drain-stale"), Some(MailboxJournalEvent::Stale));
+    }
+
+    // ---- mailbox.escalation feed wiring (issue #159) ----
+    //
+    // `emit_global` is a no-op until the process-global feed is installed,
+    // and the install is first-install-wins: these tests share ONE feed at
+    // a per-process tempdir (no other test in the crate installs it). Lines
+    // are asserted per unique message id, so concurrently running tests —
+    // and stale lines from earlier runs on the same pid — never interfere;
+    // the shared file is therefore never deleted in-test.
+
+    fn ensure_escalation_feed() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "baoclaw-mailbox-escalation-feed-{}",
+            std::process::id()
+        ));
+        crate::mesh::events_feed::init_global_at(dir.clone());
+        dir
+    }
+
+    /// Feed lines (parsed) whose serialized form mentions `message_id` —
+    /// escalation events carry it as `correlation_id`.
+    fn feed_lines_for(dir: &std::path::Path, message_id: &str) -> Vec<serde_json::Value> {
+        let content = std::fs::read_to_string(dir.join("live.jsonl")).unwrap_or_default();
+        content
+            .lines()
+            .filter(|line| line.contains(message_id))
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn unique_id(tag: &str) -> String {
+        format!("{tag}-{}", uuid::Uuid::new_v4())
+    }
+
+    #[tokio::test]
+    async fn test_drain_expired_emits_mailbox_escalation() {
+        let dir = ensure_escalation_feed();
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let mailbox = AgentMailbox::new(receiver.clone());
+
+        let mut expired = envelope(&sender, &receiver, MailboxMessageType::StatusPing);
+        expired.message_id = unique_id("esc-expired");
+        expired.expires_at = now_secs() - 1;
+        mailbox.enqueue_inbox(&expired).await;
+
+        assert!(mailbox.drain_inbox().await.is_empty());
+        let lines = feed_lines_for(&dir, &expired.message_id);
+        assert_eq!(
+            lines.len(),
+            1,
+            "exactly one feed line for the lost envelope"
+        );
+        assert_eq!(lines[0]["kind"], "mailbox.escalation");
+        assert_eq!(lines[0]["reason"], "expired");
+        assert_eq!(lines[0]["type"], "status_ping");
+        assert_eq!(lines[0]["correlation_id"], expired.message_id);
+        assert_eq!(lines[0]["node"], serde_json::json!(sender.node_id));
+    }
+
+    #[tokio::test]
+    async fn test_drain_stale_emits_mailbox_escalation() {
+        let dir = ensure_escalation_feed();
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let mailbox = AgentMailbox::new(receiver.clone());
+        let urn = "urn:baoclaw:artifact:proj:weights";
+
+        let mut stale = envelope(&sender, &receiver, MailboxMessageType::DeliverableReady)
+            .with_artifact_ref(urn, "hash-v1");
+        stale.message_id = unique_id("esc-stale");
+        let mut versions = StdHashMap::new();
+        versions.insert(urn.to_string(), "hash-v2".to_string());
+        mailbox
+            .set_artifact_resolver(Arc::new(FakeVersions(versions)))
+            .await;
+        mailbox.enqueue_inbox(&stale).await;
+
+        assert!(mailbox.drain_inbox().await.is_empty());
+        let lines = feed_lines_for(&dir, &stale.message_id);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["kind"], "mailbox.escalation");
+        assert_eq!(lines[0]["reason"], "stale");
+        assert_eq!(lines[0]["type"], "deliverable_ready");
+        assert_eq!(lines[0]["node"], serde_json::json!(sender.node_id));
+    }
+
+    #[tokio::test]
+    async fn test_inbox_overflow_emits_mailbox_escalation() {
+        let dir = ensure_escalation_feed();
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let mailbox = AgentMailbox::with_capacity(receiver.clone(), 1);
+
+        let mut first = envelope(&sender, &receiver, MailboxMessageType::StatusPing);
+        first.message_id = unique_id("esc-inbox-evicted");
+        let mut second = envelope(&sender, &receiver, MailboxMessageType::StatusPing);
+        second.message_id = unique_id("esc-inbox-survivor");
+        mailbox.enqueue_inbox(&first).await;
+        mailbox.enqueue_inbox(&second).await;
+
+        let lines = feed_lines_for(&dir, &first.message_id);
+        assert_eq!(lines.len(), 1, "the drop-oldest victim must be escalated");
+        assert_eq!(lines[0]["kind"], "mailbox.escalation");
+        assert_eq!(lines[0]["reason"], "inbox_overflow");
+        // The surviving envelope is not lost, so it is not escalated.
+        assert!(feed_lines_for(&dir, &second.message_id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_outbound_eviction_emits_mailbox_escalation() {
+        let dir = ensure_escalation_feed();
+        let sender = identity("sender");
+        let target = identity("target");
+        let mailbox = AgentMailbox::with_capacity(sender.clone(), 2);
+        mailbox
+            .set_wire_dispatcher(Arc::new(OfflineDispatcher))
+            .await;
+
+        let mut evicted = envelope(&sender, &target, MailboxMessageType::TaskRequest);
+        evicted.message_id = unique_id("esc-outbound-evicted");
+        mailbox.send(evicted.clone()).await.expect("queue envelope");
+        for _ in 0..2 {
+            let mut env = envelope(&sender, &target, MailboxMessageType::TaskRequest);
+            env.message_id = unique_id("esc-outbound-kept");
+            mailbox.send(env).await.expect("queue envelope");
+        }
+
+        let lines = feed_lines_for(&dir, &evicted.message_id);
+        assert_eq!(lines.len(), 1, "the evicted envelope must be escalated");
+        assert_eq!(lines[0]["kind"], "mailbox.escalation");
+        assert_eq!(lines[0]["reason"], "outbound_evicted");
+        assert_eq!(lines[0]["type"], "task_request");
+        assert_eq!(lines[0]["node"], serde_json::json!(sender.node_id));
+    }
+
+    #[tokio::test]
+    async fn test_security_rejection_stays_journal_only() {
+        let dir = ensure_escalation_feed();
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let mailbox = AgentMailbox::new(receiver.clone());
+        let observer = peer_record(&sender, TrustTier::Observer);
+
+        let mut handoff = envelope(&sender, &receiver, MailboxMessageType::ContextHandoff);
+        handoff.message_id = unique_id("esc-rejected");
+        let handoff = handoff.signed(&sender).unwrap();
+        let ack = mailbox.accept_inbound(&observer, &handoff).await;
+        assert!(!ack.accepted, "Observer may not hand off context");
+        assert!(
+            feed_lines_for(&dir, &handoff.message_id).is_empty(),
+            "security rejections must never reach the fleet feed"
+        );
+        let journal = mailbox.journal().await;
+        assert_eq!(journal.len(), 1, "the rejection is journaled instead");
+        assert_eq!(journal[0].event, MailboxJournalEvent::Rejected);
+    }
+
+    #[tokio::test]
+    async fn test_delivered_drain_emits_delivered_not_escalation() {
+        let dir = ensure_escalation_feed();
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let mailbox = AgentMailbox::new(receiver.clone());
+
+        let mut live = envelope(&sender, &receiver, MailboxMessageType::StatusPing);
+        live.message_id = unique_id("esc-delivered");
+        mailbox.enqueue_inbox(&live).await;
+
+        let drained = mailbox.drain_inbox().await;
+        assert_eq!(drained.len(), 1);
+        let lines = feed_lines_for(&dir, &live.message_id);
+        assert_eq!(lines.len(), 1, "delivered mail surfaces once on the feed");
+        assert_eq!(
+            lines[0]["kind"], "mailbox.delivered",
+            "a delivered envelope is never escalated"
+        );
     }
 }

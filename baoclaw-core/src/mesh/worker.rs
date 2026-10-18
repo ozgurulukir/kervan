@@ -5,8 +5,14 @@
 // 2. Confines executions to designated ephemeral worktrees via ExtractionGuard.
 // 3. Cryptographically signs results using the node's sovereign Ed25519 identity (ToolAttestationEnvelope).
 // 4. Private keys remain secluded in NodeIdentity memory and are never serialized or leaked.
+// 5. Caller-requested deliverables (issue #160 item 5) are published into the
+//    local CAS store BEFORE scrub/attestation so the manifest ({path, urn,
+//    sha256}) is part of the signed payload; publication failures degrade
+//    loudly and never fail the run.
 
 use super::attestation::ToolAttestationEnvelope;
+use super::cas::CasStore;
+use super::cas_publish;
 use super::extraction::ExtractionGuard;
 use super::identity::NodeIdentity;
 use crate::engine::query_engine::NoopProgressSender;
@@ -24,6 +30,10 @@ pub struct MeshWorker {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
     worktree_base: Option<PathBuf>,
     extraction_guard: ExtractionGuard,
+    /// Local CAS cache for deliverable publication; `None` (unbound) disables
+    /// publication entirely. Set once at startup and cloned out per dispatch
+    /// (sync lock, never held across an await).
+    cas: Arc<std::sync::RwLock<Option<Arc<CasStore>>>>,
 }
 
 impl MeshWorker {
@@ -34,6 +44,7 @@ impl MeshWorker {
             tools: Arc::new(RwLock::new(HashMap::new())),
             worktree_base,
             extraction_guard: ExtractionGuard::new(),
+            cas: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
@@ -43,6 +54,13 @@ impl MeshWorker {
             .write()
             .await
             .insert(tool.name().to_string(), tool);
+    }
+
+    /// Binds the local CAS store so caller-requested deliverables produced by
+    /// inbound executions are published into it (issue #160 item 5). Unbound
+    /// (the default), no manifest is ever produced.
+    pub fn set_cas_store(&self, store: Arc<CasStore>) {
+        *self.cas.write().expect("cas store lock") = Some(store);
     }
 
     /// Sandbox root handed to inbound executions as their cwd (None = the
@@ -103,14 +121,21 @@ impl MeshWorker {
                 })?
         };
 
-        // 3. Execute tool locally
+        // 3. Execute tool locally (input cloned: publication below still
+        //    needs the request's declared deliverables + project slug)
         let progress = NoopProgressSender;
-        let mut result = tool.call(request.input, context, &progress).await?;
+        let mut result = tool.call(request.input.clone(), context, &progress).await?;
 
-        // 4. Scrub outbound result data with ExtractionGuard
+        // 4. Publish caller-requested deliverables into the local CAS store
+        //    BEFORE scrub/attestation: the manifest ({path, urn, sha256})
+        //    must be part of the signed payload. Failures degrade loudly
+        //    inside the publish helper and never fail the run.
+        self.publish_cas_manifest(&request, &mut result).await;
+
+        // 5. Scrub outbound result data with ExtractionGuard
         result.data = self.extraction_guard.scrub_value(&result.data);
 
-        // 5. Sign result with local sovereign Ed25519 identity (Attestation)
+        // 6. Sign result with local sovereign Ed25519 identity (Attestation)
         let payload_bytes = serde_json::to_vec(&result).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to serialize result for attestation: {e}"))
         })?;
@@ -127,6 +152,30 @@ impl MeshWorker {
             attestation,
         })
     }
+
+    /// Publishes the request's declared deliverables into the CAS store and
+    /// injects the manifest into the tool result. No-ops when the store is
+    /// unbound or the request lists no deliverables.
+    async fn publish_cas_manifest(&self, request: &MetaToolRpcRequest, result: &mut ToolResult) {
+        // Publication rides the subagent_task contract only: its tenant gate
+        // (project_slug → artifact URN) and sandbox semantics are defined for
+        // that tool, so no other tool's input may trigger publication.
+        if request.tool_name != "subagent_task" {
+            return;
+        }
+        let store = self.cas.read().expect("cas store lock").clone();
+        let Some(store) = store else {
+            return;
+        };
+        cas_publish::publish_request_deliverables(
+            &store,
+            &request.input,
+            &mut result.data,
+            &request.call_id,
+            self.worktree_base.as_deref(),
+        )
+        .await;
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +184,7 @@ mod tests {
     use crate::tools::trait_def::{JsonSchema, ProgressSender, ToolResult};
     use async_trait::async_trait;
     use serde_json::Value;
+    use sha2::{Digest, Sha256};
 
     struct DummyEchoTool;
 
@@ -198,5 +248,156 @@ mod tests {
             .attestation
             .verify(&id.verifying_key().unwrap(), &payload_bytes, None)
             .is_ok());
+    }
+
+    /// Writes a fixed artifact under `context.cwd` (the execution dir) and
+    /// reports that dir — the inbound-worker shape of `subagent_task` (the
+    /// tool-name gate keys publication on this contract).
+    struct FileWritingTool;
+
+    #[async_trait]
+    impl Tool for FileWritingTool {
+        fn name(&self) -> &str {
+            "subagent_task"
+        }
+
+        fn input_schema(&self) -> JsonSchema {
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            }
+        }
+
+        fn prompt(&self) -> String {
+            "Writes an artifact file".to_string()
+        }
+
+        async fn call(
+            &self,
+            input: Value,
+            context: &ToolContext,
+            _progress: &dyn ProgressSender,
+        ) -> Result<ToolResult, ToolError> {
+            let rel = input
+                .get("write")
+                .and_then(|v| v.as_str())
+                .unwrap_or("out/artifact.txt");
+            let dest = context.cwd.join(rel);
+            if let Some(parent) = dest.parent() {
+                tokio::fs::create_dir_all(parent).await.unwrap();
+            }
+            tokio::fs::write(&dest, b"artifact bytes").await.unwrap();
+            Ok(ToolResult {
+                data: serde_json::json!({
+                    "execution_dir": context.cwd.to_string_lossy(),
+                }),
+                is_error: false,
+            })
+        }
+    }
+
+    fn deliverables_request(tool: &str) -> MetaToolRpcRequest {
+        MetaToolRpcRequest {
+            call_id: "req-deliv".to_string(),
+            tool_name: tool.to_string(),
+            input: serde_json::json!({
+                "write": "out/artifact.txt",
+                "project_slug": "proj-x",
+                "deliverables": ["out/artifact.txt"],
+            }),
+            caller_node_urn: "urn:baoclaw:node:caller".to_string(),
+            locality: crate::tools::trait_def::ExecutionLocality::Local,
+            timestamp: 1000,
+        }
+    }
+
+    /// Issue #160 item 5: with the CAS store bound, a tool that produced a
+    /// requested file yields an attested response whose `deliverables`
+    /// manifest carries the relative path, a 5-part URN, and the sha256 —
+    /// and the bytes live in the store under that digest.
+    #[tokio::test]
+    async fn test_worker_publishes_requested_deliverables_into_cas() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let id = NodeIdentity::generate(Some("pub-node".to_string()));
+        // Worktree base bounds publication (the execution dir must sit inside it).
+        let worker = MeshWorker::new(id.clone(), Some(tmp.path().to_path_buf()));
+        let store = Arc::new(CasStore::new(tmp.path().join("cas")).unwrap());
+        worker.set_cas_store(store.clone());
+        worker.register_tool(Arc::new(FileWritingTool)).await;
+
+        let ctx = ToolContext {
+            cwd: exec_dir.clone(),
+            ..Default::default()
+        };
+        let resp = worker
+            .execute_request(deliverables_request("subagent_task"), &ctx)
+            .await
+            .unwrap();
+
+        let manifest = resp.result.data["deliverables"]
+            .as_array()
+            .expect("manifest injected");
+        assert_eq!(manifest.len(), 1);
+        assert_eq!(manifest[0]["path"], "out/artifact.txt");
+        let sha = manifest[0]["sha256"].as_str().unwrap();
+        let urn = manifest[0]["urn"].as_str().unwrap();
+        assert_eq!(sha, format!("{:x}", Sha256::digest(b"artifact bytes")));
+        assert_eq!(urn, format!("urn:baoclaw:artifact:proj-x:{sha}"));
+        assert_eq!(urn.split(':').count(), 5);
+        assert!(store.contains(sha));
+
+        // The manifest is part of the signed payload.
+        let payload_bytes = serde_json::to_vec(&resp.result).unwrap();
+        assert!(resp
+            .attestation
+            .verify(&id.verifying_key().unwrap(), &payload_bytes, None)
+            .is_ok());
+    }
+
+    /// Issue #160 item 5: with the CAS store unbound, publication is fully
+    /// dormant — no manifest, and the run still succeeds.
+    #[tokio::test]
+    async fn test_worker_without_cas_store_produces_no_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let id = NodeIdentity::generate(Some("plain-node".to_string()));
+        let worker = MeshWorker::new(id, None);
+        worker.register_tool(Arc::new(FileWritingTool)).await;
+
+        let ctx = ToolContext {
+            cwd: exec_dir,
+            ..Default::default()
+        };
+        let resp = worker
+            .execute_request(deliverables_request("subagent_task"), &ctx)
+            .await
+            .unwrap();
+        assert!(resp.result.data.get("deliverables").is_none());
+    }
+
+    /// The plain echo path is unaffected by publication when no deliverables
+    /// are requested.
+    #[tokio::test]
+    async fn test_mesh_worker_echo_without_deliverables_unchanged() {
+        let id = NodeIdentity::generate(Some("worker-node".to_string()));
+        let worker = MeshWorker::new(id.clone(), None);
+        worker.register_tool(Arc::new(DummyEchoTool)).await;
+        let req = MetaToolRpcRequest {
+            call_id: "req-02".to_string(),
+            tool_name: "dummy_echo".to_string(),
+            input: serde_json::json!({ "message": "hi" }),
+            caller_node_urn: "urn:baoclaw:node:caller".to_string(),
+            locality: crate::tools::trait_def::ExecutionLocality::Local,
+            timestamp: 1001,
+        };
+        let ctx = ToolContext::default();
+        let resp = worker.execute_request(req, &ctx).await.unwrap();
+        assert_eq!(resp.result.data["echo"]["message"], "hi");
+        assert!(resp.result.data.get("deliverables").is_none());
     }
 }

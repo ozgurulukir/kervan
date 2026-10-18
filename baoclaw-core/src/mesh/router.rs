@@ -1597,6 +1597,25 @@ impl RemoteToolDispatcher for MeshToolDispatcher {
             .send_abort(target_node_urn, call_id, "caller aborted")
             .await;
     }
+
+    /// 24E E2 CAS return leg: pulls a content-addressed deliverable from the
+    /// peer over Stream 0x06, resolving to the hash-verified cache path.
+    /// Requires the local CAS store slot to be bound; an unbound store
+    /// (`None`) surfaces as `Some(Err)` so the caller logs a loud, actionable
+    /// failure instead of silently keeping the remote reference.
+    async fn fetch_artifact(
+        &self,
+        peer_urn: &str,
+        urn: &str,
+        sha256: &str,
+    ) -> Option<std::io::Result<std::path::PathBuf>> {
+        let store = self.router.cas_store.read().await.clone()?;
+        Some(
+            self.router
+                .fetch_artifact(peer_urn, urn, sha256, store)
+                .await,
+        )
+    }
 }
 
 /// Outbound federated-search leg of the router: implements

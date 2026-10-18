@@ -8,6 +8,7 @@ import {
   closeDataWatchers,
   handleDataAction,
   parseDataFile,
+  parseTail,
   safeDataPath,
   type DataSocket,
 } from "./dataChannel.js";
@@ -258,5 +259,99 @@ describe("handleDataAction", () => {
       ws.replies().some((m) => m.op === "update"),
       false,
     );
+  });
+});
+
+describe("parseTail", () => {
+  test("clamps to 1..1000 and ignores non-numbers", () => {
+    assert.equal(parseTail(200), 200);
+    assert.equal(parseTail(0), 1);
+    assert.equal(parseTail(-5), 1);
+    assert.equal(parseTail(99_999), 1000);
+    assert.equal(parseTail(2.9), 2);
+    assert.equal(parseTail("200"), null);
+    assert.equal(parseTail(undefined), null);
+    assert.equal(parseTail(Number.NaN), null);
+  });
+});
+
+describe("tail reads for the rotating event feed", () => {
+  test("snapshot returns only the last N jsonl rows", async () => {
+    const root = makeRoot();
+    const file = path.join(root, "live.jsonl");
+    fs.writeFileSync(file, '{"n":1}\n{"n":2}\n{"n":3}\n{"n":4}\n');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      id: "t",
+      op: "watch",
+      path: file,
+      tail: 2,
+    });
+    const [reply] = ws.replies();
+    assert.equal(reply.op, "snapshot");
+    assert.deepEqual(reply.body, [{ n: 3 }, { n: 4 }]);
+    closeDataWatchers(ws);
+  });
+
+  test("updates keep the tail clamp across an append", async () => {
+    const root = makeRoot();
+    const file = path.join(root, "live.jsonl");
+    fs.writeFileSync(file, '{"n":1}\n');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      id: "t",
+      op: "watch",
+      path: file,
+      tail: 2,
+    });
+    fs.appendFileSync(file, '{"n":2}\n{"n":3}\n{"n":4}\n');
+    await until(() => ws.replies().some((m) => m.op === "update"));
+    assert.deepEqual(ws.replies().find((m) => m.op === "update")?.body, [
+      { n: 3 },
+      { n: 4 },
+    ]);
+    closeDataWatchers(ws);
+  });
+
+  test("an update still arrives after a rotation rename + recreate", async () => {
+    const root = makeRoot();
+    const file = path.join(root, "live.jsonl");
+    fs.writeFileSync(file, '{"n":1}\n');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "t", op: "watch", path: file });
+    // Rotating feeds rename live.jsonl -> live.1.jsonl, then recreate it.
+    fs.renameSync(file, path.join(root, "live.1.jsonl"));
+    fs.writeFileSync(file, '{"n":2}\n');
+    await until(() => ws.replies().some((m) => m.op === "update"));
+    assert.deepEqual(ws.replies().find((m) => m.op === "update")?.body, [
+      { n: 2 },
+    ]);
+    closeDataWatchers(ws);
+  });
+
+  test("a live file just past the 1 MiB rotation threshold is still servable", async () => {
+    // events_feed.rs rotates live.jsonl at 1 MiB; this gateway refuses
+    // files over MAX_DATA_FILE_BYTES. Rotation must fire first, or the
+    // activity feed spends the whole window above the cap returning errors.
+    const root = makeRoot();
+    const file = path.join(root, "live.jsonl");
+    const row =
+      JSON.stringify({ ts: "t", kind: "session.wake", pad: "x".repeat(96) }) +
+      "\n";
+    const count = Math.ceil((1024 * 1024 + 4096) / row.length);
+    fs.writeFileSync(file, row.repeat(count));
+    assert.ok(fs.statSync(file).size > 1024 * 1024);
+    assert.ok(fs.statSync(file).size < MAX_DATA_FILE_BYTES);
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      id: "t",
+      op: "watch",
+      path: file,
+      tail: 3,
+    });
+    const [reply] = ws.replies();
+    assert.equal(reply.op, "snapshot");
+    assert.equal((reply.body as unknown[]).length, 3);
+    closeDataWatchers(ws);
   });
 });

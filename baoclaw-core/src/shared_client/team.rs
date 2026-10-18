@@ -114,6 +114,15 @@ pub(super) async fn scm_team_spawn(
         target_cwd,
         shared.state_manager.get().model.clone(),
         team_kit,
+    )
+    .with_telemetry_emit(shared.baoclaw_config.read().unwrap().teams.telemetry_emit)
+    .with_default_team_budget_usd(
+        shared
+            .baoclaw_config
+            .read()
+            .unwrap()
+            .teams
+            .max_total_budget_usd,
     );
 
     match executor.create_team(task.clone(), config).await {
@@ -310,6 +319,15 @@ pub(super) async fn scm_team_execute(
                 shared.state_manager.get().model.clone(),
                 shared.headless_kit.clone(),
             )
+            .with_telemetry_emit(shared.baoclaw_config.read().unwrap().teams.telemetry_emit)
+            .with_default_team_budget_usd(
+                shared
+                    .baoclaw_config
+                    .read()
+                    .unwrap()
+                    .teams
+                    .max_total_budget_usd,
+            )
             .with_event_sender(event_tx)
             .with_checkpoint_gate(checkpoint_gate)
             .with_abort_sender(abort_tx);
@@ -465,6 +483,15 @@ pub(super) async fn scm_team_spawn_and_run(
         target_cwd.clone(),
         shared.state_manager.get().model.clone(),
         team_kit,
+    )
+    .with_telemetry_emit(shared.baoclaw_config.read().unwrap().teams.telemetry_emit)
+    .with_default_team_budget_usd(
+        shared
+            .baoclaw_config
+            .read()
+            .unwrap()
+            .teams
+            .max_total_budget_usd,
     )
     .with_event_sender(event_tx.clone())
     .with_checkpoint_gate(checkpoint_gate.clone())

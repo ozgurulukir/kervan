@@ -1,0 +1,416 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { describe, test } from "node:test";
+import {
+  createEscalationPump,
+  formatEscalation,
+  isMailboxEscalation,
+  makeFeedTailReader,
+  parseFeedChunk,
+  resolveEscalationChat,
+  startEscalationPush,
+  type EscalationPushHandle,
+  type MailboxEscalationRecord,
+} from "./escalations.js";
+
+/** A feed row shaped like the daemon's `mailbox.escalation` lines. */
+function escalationRow(overrides: Partial<MailboxEscalationRecord> = {}) {
+  return {
+    ts: "2026-10-17T00:00:00Z",
+    kind: "mailbox.escalation",
+    node: "alpha-1",
+    correlation_id: "msg-42",
+    reason: "expired",
+    type: "context_handoff",
+    ...overrides,
+  };
+}
+
+describe("isMailboxEscalation", () => {
+  test("accepts only mailbox.escalation rows", () => {
+    assert.equal(isMailboxEscalation(escalationRow()), true);
+    assert.equal(
+      isMailboxEscalation(escalationRow({ kind: "mailbox.delivered" })),
+      false,
+    );
+    assert.equal(
+      isMailboxEscalation(escalationRow({ kind: "session.wake" })),
+      false,
+    );
+    assert.equal(isMailboxEscalation({ kind: null }), false);
+    assert.equal(isMailboxEscalation("mailbox.escalation"), false);
+    assert.equal(isMailboxEscalation(null), false);
+    assert.equal(isMailboxEscalation(undefined), false);
+  });
+});
+
+describe("formatEscalation", () => {
+  test("renders reason, node, message id and type", () => {
+    const text = formatEscalation(escalationRow());
+    assert.match(text, /^⚠️ Envelope lost \(expired\)$/m);
+    assert.match(text, /^Node: alpha-1$/m);
+    assert.match(text, /^Message: msg-42$/m);
+    assert.match(text, /^Type: context_handoff$/m);
+  });
+
+  test("degrades gracefully on missing fields", () => {
+    const text = formatEscalation({ kind: "mailbox.escalation" });
+    assert.match(text, /Envelope lost \(unknown\)/);
+    assert.doesNotMatch(text, /Node:/);
+    assert.doesNotMatch(text, /Message:/);
+    assert.doesNotMatch(text, /Type:/);
+  });
+
+  test("keeps every reason token verbatim", () => {
+    for (const reason of [
+      "expired",
+      "stale",
+      "inbox_overflow",
+      "outbound_evicted",
+    ]) {
+      const text = formatEscalation(escalationRow({ reason }));
+      assert.match(text, new RegExp(`Envelope lost \\(${reason}\\)`));
+    }
+  });
+});
+
+describe("resolveEscalationChat", () => {
+  test("explicit knob wins over the allowlist", () => {
+    assert.equal(
+      resolveEscalationChat({
+        escalationChatId: 777,
+        allowedChatIds: [111, 222],
+      }),
+      777,
+    );
+  });
+
+  test("falls back to the first allowed chat", () => {
+    assert.equal(
+      resolveEscalationChat({
+        escalationChatId: null,
+        allowedChatIds: [111, 222],
+      }),
+      111,
+    );
+  });
+
+  test("non-integer or unsafe knob values fall through to the fallback", () => {
+    for (const bad of [NaN, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.equal(
+        resolveEscalationChat({ escalationChatId: bad, allowedChatIds: [111] }),
+        111,
+      );
+    }
+  });
+
+  test("no knob and empty allowlist yields null", () => {
+    assert.equal(
+      resolveEscalationChat({ escalationChatId: null, allowedChatIds: [] }),
+      null,
+    );
+  });
+});
+
+describe("parseFeedChunk", () => {
+  test("splits complete lines and buffers the partial tail", () => {
+    const first = parseFeedChunk("", '{"a":1}\n{"a":2}\n{"a"');
+    assert.deepEqual(first.lines, ['{"a":1}', '{"a":2}']);
+    assert.equal(first.rest, '{"a"');
+
+    const second = parseFeedChunk(first.rest, ":3}\n");
+    assert.deepEqual(second.lines, ['{"a":3}']);
+    assert.equal(second.rest, "");
+  });
+
+  test("skips blank lines", () => {
+    const parsed = parseFeedChunk("", '\n\n{"a":1}\n\n');
+    assert.deepEqual(parsed.lines, ['{"a":1}']);
+    assert.equal(parsed.rest, "");
+  });
+});
+
+/**
+ * Offset-aware fake tail reader over an in-memory file image (hermetic):
+ * `text` is the whole file, and reads return only the part past `offset`,
+ * exactly like the real byte-tail reader for ASCII content.
+ */
+function fakeReader(state: { text: string; size: number }) {
+  return {
+    readNew: async (path: string, offset: number) =>
+      path === "/feed/live.jsonl"
+        ? { text: state.text.slice(offset), size: state.size }
+        : null,
+  };
+}
+
+function makePump(state: { text: string; size: number }, extra = {}) {
+  const pushed: string[] = [];
+  const errors: unknown[] = [];
+  const pump = createEscalationPump({
+    feedPath: "/feed/live.jsonl",
+    reader: fakeReader(state),
+    push: async (message: string) => {
+      pushed.push(message);
+    },
+    onError: (err: unknown) => {
+      errors.push(err);
+    },
+    ...extra,
+  });
+  return { pump, pushed, errors };
+}
+
+describe("createEscalationPump", () => {
+  test("pushes only escalation rows, formatted, across several lines", async () => {
+    const state = {
+      text:
+        JSON.stringify(escalationRow()) +
+        "\n" +
+        JSON.stringify({ kind: "mailbox.delivered", node: "x" }) +
+        "\nnot json at all\n" +
+        JSON.stringify(
+          escalationRow({ correlation_id: "msg-43", reason: "stale" }),
+        ) +
+        "\n",
+      size: 200,
+    };
+    const { pump, pushed, errors } = makePump(state);
+    assert.equal(await pump.poll(), 2);
+    assert.equal(pushed.length, 2);
+    assert.match(pushed[0], /Envelope lost \(expired\)/);
+    assert.match(pushed[0], /Message: msg-42/);
+    assert.match(pushed[1], /Envelope lost \(stale\)/);
+    assert.equal(errors.length, 0);
+  });
+
+  test("holds a partial line until its remainder arrives", async () => {
+    const row = JSON.stringify(escalationRow());
+    const state = { text: row.slice(0, 20), size: 20 };
+    const { pump, pushed } = makePump(state);
+    assert.equal(await pump.poll(), 0);
+    assert.equal(pushed.length, 0);
+
+    state.text = row + "\n";
+    state.size = row.length + 1;
+    assert.equal(await pump.poll(), 1);
+    assert.equal(pushed.length, 1);
+  });
+
+  test("suppresses redelivered escalations (same correlation id + reason)", async () => {
+    const row = JSON.stringify(escalationRow());
+    const state = {
+      text: row + "\n" + row + "\n",
+      size: 2 * row.length + 2,
+    };
+    const { pump, pushed } = makePump(state);
+    assert.equal(await pump.poll(), 1);
+    assert.equal(pump.seenCount(), 1);
+    // Same message id but a different reason is a distinct loss — pushed.
+    state.text += JSON.stringify(escalationRow({ reason: "stale" })) + "\n";
+    state.size += 40;
+    assert.equal(await pump.poll(), 1);
+    assert.equal(pushed.length, 2);
+  });
+
+  test("evicts the oldest dedupe entry beyond the capacity", async () => {
+    const row = JSON.stringify(escalationRow());
+    const other = JSON.stringify(escalationRow({ correlation_id: "msg-99" }));
+    const state = { text: row + "\n", size: row.length + 1 };
+    const { pump, pushed } = makePump(state, { dedupeCapacity: 1 });
+    assert.equal(await pump.poll(), 1);
+    state.text += other + "\n";
+    state.size += other.length + 1;
+    assert.equal(await pump.poll(), 1);
+    assert.equal(pump.seenCount(), 1); // capacity 1: msg-42 was evicted
+    // Re-delivery of the evicted event is pushed again.
+    state.text += row + "\n";
+    state.size += row.length + 1;
+    await pump.poll();
+    assert.equal(pushed.length, 3);
+  });
+
+  test("delivery failures are logged, never thrown; later events still push", async () => {
+    const state = {
+      text:
+        JSON.stringify(escalationRow()) +
+        "\n" +
+        JSON.stringify(escalationRow({ correlation_id: "msg-43" })) +
+        "\n",
+      size: 200,
+    };
+    const errors: unknown[] = [];
+    let fail = true;
+    const pushed: string[] = [];
+    const pump = createEscalationPump({
+      feedPath: "/feed/live.jsonl",
+      reader: fakeReader(state),
+      push: async (message: string) => {
+        if (fail) throw new Error("telegram down");
+        pushed.push(message);
+      },
+      onError: (err: unknown) => {
+        errors.push(err);
+      },
+    });
+    assert.equal(await pump.poll(), 0); // nothing thrown
+    assert.equal(errors.length, 2);
+    fail = false;
+    state.text +=
+      JSON.stringify(escalationRow({ correlation_id: "msg-44" })) + "\n";
+    state.size += 50;
+    assert.equal(await pump.poll(), 1);
+    assert.equal(pushed.length, 1);
+  });
+
+  test("rotation (size shrinks below offset) resets the tail", async () => {
+    const row = JSON.stringify(escalationRow());
+    const filler = "x".repeat(5000);
+    const state = { text: filler + "\n", size: 5001 };
+    const { pump, pushed } = makePump(state);
+    assert.equal(await pump.poll(), 0); // offset now tracks 5001
+    // Daemon rotated: fresh live.jsonl holds one new event, size way below
+    // the previously tracked offset.
+    state.text = row + "\n";
+    state.size = row.length + 1;
+    assert.equal(await pump.poll(), 1);
+    assert.equal(pushed.length, 1);
+  });
+
+  test("seekToEnd skips existing history", async () => {
+    const state = {
+      text: JSON.stringify(escalationRow()) + "\n",
+      size: 100,
+    };
+    const { pump, pushed } = makePump(state);
+    await pump.seekToEnd();
+    assert.equal(await pump.poll(), 0);
+    assert.equal(pushed.length, 0);
+  });
+
+  test("poll waits for a pending startup seek (no history replay)", async () => {
+    const state = {
+      text: JSON.stringify(escalationRow()) + "\n",
+      size: 100,
+    };
+    const { pump, pushed } = makePump(state);
+    // Seek registered but not yet settled: poll must wait for it instead of
+    // reading from offset 0 and replaying the whole feed.
+    const seek = pump.seekToEnd();
+    assert.equal(await pump.poll(), 0);
+    assert.equal(pushed.length, 0);
+    await seek;
+  });
+
+  test("missing feed file is a silent no-op", async () => {
+    const pump = createEscalationPump({
+      feedPath: "/feed/absent.jsonl",
+      reader: {
+        readNew: async () => null,
+      },
+      push: async () => {},
+    });
+    await pump.seekToEnd();
+    assert.equal(await pump.poll(), 0);
+  });
+});
+
+describe("makeFeedTailReader", () => {
+  test("reads appended bytes from a real tempdir file and reports size", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-esc-"));
+    try {
+      const feedPath = path.join(dir, "live.jsonl");
+      const firstLine = '{"kind":"session.wake"}\n';
+      fs.writeFileSync(feedPath, firstLine);
+      const reader = makeFeedTailReader();
+      const first = await reader.readNew(feedPath, 0);
+      assert.equal(first?.size, firstLine.length);
+      assert.equal(first?.text, firstLine);
+      assert.deepEqual(await reader.readNew(feedPath, firstLine.length), {
+        text: "",
+        size: firstLine.length,
+      });
+      assert.equal(await reader.readNew(path.join(dir, "nope.jsonl"), 0), null);
+      const secondLine = '{"kind":"mailbox.escalation"}\n';
+      fs.appendFileSync(feedPath, secondLine);
+      const second = await reader.readNew(feedPath, firstLine.length);
+      assert.equal(second?.text, secondLine);
+      assert.equal(second?.size, firstLine.length + secondLine.length);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("startEscalationPush wiring", () => {
+  test("tails the events dir: pre-existing rows stay history, appends push", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-push-"));
+    let handle: EscalationPushHandle | null = null;
+    try {
+      const eventsDir = path.join(home, "events");
+      fs.mkdirSync(eventsDir);
+      const feedPath = path.join(eventsDir, "live.jsonl");
+      fs.writeFileSync(feedPath, JSON.stringify(escalationRow()) + "\n");
+
+      const pushed: { chatId: number; text: string }[] = [];
+      handle = startEscalationPush({
+        baoclawHome: home,
+        chatId: 555,
+        sendMessage: async (chatId: number, text: string) => {
+          pushed.push({ chatId, text });
+        },
+        log: () => {},
+        debounceMs: 10,
+        retryMs: 50,
+      });
+      // Give seekToEnd a moment, then append a fresh escalation.
+      await new Promise((r) => setTimeout(r, 50));
+      fs.appendFileSync(
+        feedPath,
+        JSON.stringify(escalationRow({ correlation_id: "msg-live" })) + "\n",
+      );
+      const deadline = Date.now() + 2000;
+      while (pushed.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(pushed.length, 1, "exactly the appended escalation pushes");
+      assert.equal(pushed[0].chatId, 555);
+      assert.match(pushed[0].text, /Message: msg-live/);
+
+      handle.stop();
+      fs.appendFileSync(
+        feedPath,
+        JSON.stringify(escalationRow({ correlation_id: "msg-after-stop" })) +
+          "\n",
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(pushed.length, 1, "stopped handle no longer pushes");
+    } finally {
+      // Never leak the watcher, even on assertion failure.
+      handle?.stop();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("armWatch survives a missing events dir (retry path does not throw)", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-none-"));
+    let handle: EscalationPushHandle | null = null;
+    try {
+      handle = startEscalationPush({
+        baoclawHome: home,
+        chatId: 1,
+        sendMessage: async () => {},
+        log: () => {},
+        debounceMs: 5,
+        retryMs: 10,
+      });
+      handle.stop();
+      assert.ok(true);
+    } finally {
+      handle?.stop();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

@@ -52,6 +52,20 @@ pub trait RemoteToolDispatcher: Send + Sync {
     /// without a back-channel are a no-op; the mesh stream router forwards the
     /// signal over Stream 0x07 so the remote run stops burning tokens.
     async fn cancel(&self, _target_node_urn: &str, _call_id: &str) {}
+
+    /// Fetches a content-addressed deliverable artifact from the remote peer's
+    /// CAS store over Stream 0x06, resolving to the hash-verified cache path
+    /// (24E E2 CAS return leg). Dispatchers without a CAS back-channel return
+    /// `None`; the caller then keeps the remote reference instead of
+    /// materializing the file locally.
+    async fn fetch_artifact(
+        &self,
+        _peer_urn: &str,
+        _urn: &str,
+        _sha256: &str,
+    ) -> Option<std::io::Result<std::path::PathBuf>> {
+        None
+    }
 }
 
 /// First-class federated meta-tool wrapping a remote node's capability.

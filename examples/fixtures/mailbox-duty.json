@@ -1,0 +1,8 @@
+{
+  "id": "mailbox-duty",
+  "trigger": { "mailbox_delivered": {} },
+  "toolbelt": ["mailbox", "CatalogTool"],
+  "template": "Inbox'u triage et: actionable maddeler için toolbelt'inle hareket et, gerektiğinde reply at, operator sınıfı konuları operatöre mailbox ile escalate et. Tarih: {{date}} {{time}}.",
+  "budget": { "max_tokens": 50000, "max_cost_usd": 0.2, "max_hops": 4 },
+  "output_contract": { "mailbox_to": "operator", "message_type": "triage" }
+}

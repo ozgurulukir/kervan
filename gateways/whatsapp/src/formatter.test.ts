@@ -182,23 +182,77 @@ describe("formatForWhatsApp", () => {
 });
 
 describe("splitMessage", () => {
-  test("returns single chunk for short messages", () => {
-    const result = splitMessage("hello", 4096);
-    assert.deepStrictEqual(result, ["hello"]);
+  test("returns single chunk array containing empty string for empty input", () => {
+    const result = splitMessage("");
+    assert.deepStrictEqual(result, [""]);
   });
 
-  test("splits long messages", () => {
-    const long = "a".repeat(5000);
-    const chunks = splitMessage(long, 4096);
-    assert.ok(chunks.length >= 2);
+  test("uses default maxLength of 4000 when not specified", () => {
+    const exact4000 = "a".repeat(4000);
+    assert.deepStrictEqual(splitMessage(exact4000), [exact4000]);
+
+    const length4001 = "a".repeat(4001);
+    const chunks = splitMessage(length4001);
+    assert.deepStrictEqual(chunks, ["a".repeat(4000), "a"]);
+  });
+
+  test("returns single chunk for messages shorter than or equal to maxLength", () => {
+    const text = "Hello, WhatsApp!";
+    assert.deepStrictEqual(splitMessage(text, 20), ["Hello, WhatsApp!"]);
+
+    const exact = "a".repeat(10);
+    assert.deepStrictEqual(splitMessage(exact, 10), [exact]);
+  });
+
+  test("splits at paragraph boundary (\\n\\n) when available within maxLength", () => {
+    // "para1\n\npara2" where maxLength falls inside para2
+    const para1 = "First paragraph here.";
+    const para2 = "Second paragraph here is much longer.";
+    const text = `${para1}\n\n${para2}`;
+    // Limit to 30 chars: para1 + "\n\n" is 23 chars <= 30
+    const chunks = splitMessage(text, 40);
+    assert.strictEqual(chunks[0], `${para1}\n\n`);
+    assert.strictEqual(chunks[1], para2);
+    assert.strictEqual(chunks.join(""), text);
+  });
+
+  test("splits at line boundary (\\n) when no paragraph boundary exists within maxLength", () => {
+    const line1 = "Line one text";
+    const line2 = "Line two text long";
+    const text = `${line1}\n${line2}`;
+    // Limit to 20 chars: line1 + "\n" is 14 chars <= 20
+    const chunks = splitMessage(text, 20);
+    assert.strictEqual(chunks[0], `${line1}\n`);
+    assert.strictEqual(chunks[1], line2);
+    assert.strictEqual(chunks.join(""), text);
+  });
+
+  test("falls back to hard split when no paragraph or line break exists within maxLength", () => {
+    const longWord = "abcdefghijklmnopqrstuvwxyz";
+    const chunks = splitMessage(longWord, 10);
+    assert.deepStrictEqual(chunks, ["abcdefghij", "klmnopqrst", "uvwxyz"]);
+    assert.strictEqual(chunks.join(""), longWord);
+  });
+
+  test("handles multi-chunk splitting across complex text structures", () => {
+    const text = [
+      "Header Paragraph",
+      "",
+      "First bullet point in itemized list that is relatively long.",
+      "Second bullet point in itemized list.",
+      "",
+      "A concluding paragraph at the very end of the document.",
+    ].join("\n");
+
+    const maxLen = 40;
+    const chunks = splitMessage(text, maxLen);
+
     for (const chunk of chunks) {
-      assert.ok(chunk.length <= 4096);
+      assert.ok(
+        chunk.length <= maxLen,
+        `Chunk length ${chunk.length} exceeds limit ${maxLen}`,
+      );
     }
-  });
-
-  test("concatenation preserves original", () => {
-    const text = "paragraph one\n\nparagraph two\n\n" + "x".repeat(4000);
-    const chunks = splitMessage(text, 4096);
     assert.strictEqual(chunks.join(""), text);
   });
 });

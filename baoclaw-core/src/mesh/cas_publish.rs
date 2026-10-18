@@ -1,0 +1,605 @@
+// Worker-side CAS manifest publication (issue #160 item 5).
+//
+// After an inbound `subagent_task` execution, the [`crate::mesh::MeshWorker`]
+// publishes the caller-requested deliverable files into the node's local
+// [`CasStore`] and injects a `deliverables` manifest ({path, urn, sha256})
+// into the attested response; the caller materializes them via the CAS return
+// leg (`remote_dispatch/cas_return.rs`).
+//
+// Contract:
+// - Discovery is an EXPLICIT LIST: the request's optional `deliverables`
+//   array names the produced files the caller wants back (relative paths).
+//   An empty or missing list means no publication; an empty `project_slug`
+//   skips entirely (the peer tenant gate could never resolve a slugless URN).
+// - Every requested path re-passes worktree containment before any read:
+//   lexical validation (absolute paths and `..` rejected), a regular-file
+//   check that refuses symlinks, and a canonical-parent check that refuses
+//   symlinked intermediate directories escaping the execution dir.
+//   Hardlinks are indistinguishable from regular files and are not refused —
+//   no escalation: anything the sandboxed agent can hardlink it can read.
+// - The manifest carries only path / urn / sha256 — never absolute paths,
+//   file contents, or environment material.
+// - Every failure is loud (stderr + `dispatch.remote` feed event) and never
+//   fails the agent run: publication degrades, the execution outcome stands.
+
+use crate::fs_atomic::validate_in_tree_rel;
+use crate::mesh::cas::{sha256_file_streaming, CasStore, CAS_MAX_TRANSFER_BYTES};
+use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+/// Upper bound on deliverables published per dispatch, mirroring the caller
+/// side's materialization cap. Excess requested paths are loudly skipped.
+pub const MAX_CAS_DELIVERABLES: usize = 16;
+
+/// One published deliverable entry injected into the attested response
+/// manifest. The wire shape the CAS return leg parses.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PublishedDeliverable {
+    pub path: String,
+    pub urn: String,
+    pub sha256: String,
+}
+
+/// Extracts the caller-declared `deliverables` relative paths from a
+/// `subagent_task` request input. Non-string and empty entries are skipped;
+/// an empty or missing list means no publication.
+pub fn requested_deliverables(input: &serde_json::Value) -> Vec<String> {
+    input
+        .get("deliverables")
+        .and_then(|v| v.as_array())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Builds the 5-part artifact URN (`urn:baoclaw:artifact:<project>:<id>`)
+/// whose `parts[3]` the serving node's tenant gate resolves to the project.
+/// The content hash is the id: serving resolves by digest, and a slugless or
+/// 4-part URN would fail [`crate::mesh::cas::peer_allows_urn`] closed.
+pub fn artifact_urn(project_slug: &str, sha256: &str) -> String {
+    format!("urn:baoclaw:artifact:{project_slug}:{sha256}")
+}
+
+/// Mirrors the CAS return leg's failure-visibility pattern: `ok` stays `true`
+/// (the dispatch itself succeeded), `status` carries the per-file verdict.
+fn emit_cas_publish(call_id: &str, path: &str, status: &str, reason: &str) {
+    emit_global(
+        FeedEvent::new(EventKind::DispatchRemote)
+            .extra("ok", serde_json::json!(true))
+            .extra("call_id", serde_json::json!(call_id))
+            .extra(
+                "cas_publish",
+                serde_json::json!({ "path": path, "status": status }),
+            )
+            .extra("reason", serde_json::json!(reason)),
+    );
+}
+
+fn skip_loudly(call_id: &str, path: &str, status: &str, reason: &str) {
+    eprintln!("[cas-publish] skipping '{path}' ({status}): {reason}");
+    emit_cas_publish(call_id, path, status, reason);
+}
+
+/// Containment + regular-file gate for one requested path: lexical
+/// validation, symlink refusal (final component and intermediate
+/// directories), and existence. Returns the verified file path.
+async fn resolve_contained_file(execution_dir: &Path, rel: &str) -> Result<PathBuf, String> {
+    validate_in_tree_rel(Path::new(rel)).map_err(|e| e.to_string())?;
+    let file = execution_dir.join(rel);
+    let meta = tokio::fs::symlink_metadata(&file)
+        .await
+        .map_err(|e| format!("not accessible: {e}"))?;
+    if meta.is_symlink() {
+        return Err("path is a symlink".to_string());
+    }
+    if !meta.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    // Lexical validation cannot see pre-existing symlinks inside the
+    // execution dir, so the canonical parent must stay inside the canonical
+    // execution dir (the file exists, hence its parent does too).
+    let canon_dir = tokio::fs::canonicalize(execution_dir)
+        .await
+        .map_err(|e| format!("canonicalize exec dir failed: {e}"))?;
+    let parent = file
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| execution_dir.to_path_buf());
+    let canon_parent = tokio::fs::canonicalize(&parent)
+        .await
+        .map_err(|e| format!("canonicalize parent failed: {e}"))?;
+    if !canon_parent.starts_with(&canon_dir) {
+        return Err("symlinked parent escapes the execution dir".to_string());
+    }
+    Ok(file)
+}
+
+/// Publishes the requested deliverable files into `store`, returning the
+/// manifest entries for everything that made it. Per-file failures are loud
+/// (stderr + feed event) and skipped; the run never fails here.
+/// `max_file_bytes` bounds a single publish (production passes
+/// [`CAS_MAX_TRANSFER_BYTES`], tests shrink it).
+pub async fn publish_deliverables(
+    store: &CasStore,
+    execution_dir: &Path,
+    project_slug: &str,
+    requested: &[String],
+    max_file_bytes: usize,
+    call_id: &str,
+) -> Vec<PublishedDeliverable> {
+    if requested.len() > MAX_CAS_DELIVERABLES {
+        let reason = format!(
+            "{} requested deliverables exceed the {} cap — excess skipped",
+            requested.len(),
+            MAX_CAS_DELIVERABLES
+        );
+        eprintln!("[cas-publish] {reason}");
+        emit_cas_publish(call_id, "*", "manifest_truncated", &reason);
+    }
+    let mut manifest = Vec::new();
+    for rel in requested.iter().take(MAX_CAS_DELIVERABLES) {
+        let file = match resolve_contained_file(execution_dir, rel).await {
+            Ok(f) => f,
+            Err(reason) => {
+                skip_loudly(call_id, rel, "path_rejected", &reason);
+                continue;
+            }
+        };
+        let len = tokio::fs::metadata(&file)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if len as usize > max_file_bytes {
+            skip_loudly(
+                call_id,
+                rel,
+                "oversize",
+                &format!("file size {len} exceeds the CAS cap {max_file_bytes}"),
+            );
+            continue;
+        }
+        let sha256 = match sha256_file_streaming(&file).await {
+            Ok(sha) => sha,
+            Err(e) => {
+                skip_loudly(call_id, rel, "hash_failed", &e.to_string());
+                continue;
+            }
+        };
+        if !store.contains(&sha256) {
+            // Async-persistence convention: the sync read + tmp/rename cache
+            // write run on the blocking pool. The bytes are re-hashed inside
+            // the closure so a file swapped between the contains-check and
+            // the read can never be stored under a digest it does not match
+            // — the verified hash gates the rename.
+            let cache_store = store.clone();
+            let cache_file = file.clone();
+            let cache_sha = sha256.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                let bytes = std::fs::read(&cache_file)?;
+                let got = format!("{:x}", Sha256::digest(&bytes));
+                if !got.eq_ignore_ascii_case(&cache_sha) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("file mutated during publication (digest now {got})"),
+                    ));
+                }
+                cache_store.write_bytes(&cache_sha, &bytes).map(|_| ())
+            })
+            .await;
+            if let Err(reason) = written
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map(|_| ()).map_err(|e| e.to_string()))
+            {
+                skip_loudly(call_id, rel, "cache_write_failed", &reason);
+                continue;
+            }
+        }
+        manifest.push(PublishedDeliverable {
+            path: rel.clone(),
+            urn: artifact_urn(project_slug, &sha256),
+            sha256,
+        });
+    }
+    manifest
+}
+
+/// Request-shaped publication for one inbound execution: reads the requested
+/// paths and project slug from the request input, the execution dir from the
+/// tool result, publishes into `store`, and overwrites
+/// `result_data["deliverables"]` with the manifest. No-ops when nothing was
+/// requested or the slug is missing (the result data is left untouched).
+/// `worktree_base` bounds the accepted execution dir: a dir outside it (or a
+/// missing base — fail closed) refuses publication loudly, so the tool
+/// result can never point publication at arbitrary node paths.
+pub async fn publish_request_deliverables(
+    store: &CasStore,
+    request_input: &serde_json::Value,
+    result_data: &mut serde_json::Value,
+    call_id: &str,
+    worktree_base: Option<&Path>,
+) {
+    let requested = requested_deliverables(request_input);
+    if requested.is_empty() {
+        return;
+    }
+    let project_slug = request_input
+        .get("project_slug")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if project_slug.is_empty() {
+        skip_loudly(
+            call_id,
+            "*",
+            "skipped_no_project",
+            "deliverables requested without 'project_slug' — the tenant gate could never resolve the artifact URN",
+        );
+        return;
+    }
+    let Some(exec_dir) = result_data
+        .get("execution_dir")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+    else {
+        skip_loudly(
+            call_id,
+            "*",
+            "skipped_no_exec_dir",
+            "deliverables requested but the tool result carries no execution_dir",
+        );
+        return;
+    };
+    let bounded = match (worktree_base, tokio::fs::canonicalize(&exec_dir).await) {
+        (Some(base), Ok(dir)) => match tokio::fs::canonicalize(base).await {
+            Ok(base) => dir.starts_with(&base),
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    if !bounded {
+        skip_loudly(
+            call_id,
+            "*",
+            "skipped_outside_worktree",
+            "execution_dir is missing or outside the worktree base — publication refused",
+        );
+        return;
+    }
+    let manifest = publish_deliverables(
+        store,
+        &exec_dir,
+        &project_slug,
+        &requested,
+        CAS_MAX_TRANSFER_BYTES,
+        call_id,
+    )
+    .await;
+    result_data["deliverables"] = serde_json::json!(manifest);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::cas::extract_project_from_urn;
+    use sha2::{Digest, Sha256};
+
+    fn sha_hex(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn write_exec_file(dir: &Path, rel: &str, bytes: &[u8]) {
+        let dest = dir.join(rel);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(dest, bytes).unwrap();
+    }
+
+    /// Publish happy path: the file is content-addressed into the store and
+    /// the manifest entry carries a correct 5-part URN.
+    #[tokio::test]
+    async fn t_publish_happy_path_populates_store_and_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        let content = b"published artifact";
+        write_exec_file(&exec_dir, "out/a.md", content);
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+
+        let manifest = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "call-1",
+        )
+        .await;
+
+        assert_eq!(manifest.len(), 1, "{manifest:?}");
+        let sha = sha_hex(content);
+        assert_eq!(manifest[0].path, "out/a.md");
+        assert_eq!(manifest[0].sha256, sha);
+        assert_eq!(
+            manifest[0].urn,
+            format!("urn:baoclaw:artifact:proj-x:{sha}")
+        );
+        assert_eq!(
+            extract_project_from_urn(&manifest[0].urn),
+            Some("proj-x".to_string()),
+            "tenant gate must resolve the URN's project"
+        );
+        assert!(store.contains(&sha));
+        assert_eq!(store.read(&sha).unwrap(), content);
+    }
+
+    /// Worktree-escape candidates (`..` traversal, absolute paths) are
+    /// rejected before any byte is read; nothing lands in the store.
+    #[tokio::test]
+    async fn t_publish_rejects_escape_candidates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        std::fs::write(tmp.path().join("escape.txt"), b"outside").unwrap();
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let requested = vec![
+            "../escape.txt".to_string(),
+            tmp.path().join("escape.txt").to_string_lossy().to_string(),
+        ];
+
+        let manifest = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &requested,
+            CAS_MAX_TRANSFER_BYTES,
+            "call-2",
+        )
+        .await;
+
+        assert!(
+            manifest.is_empty(),
+            "escapes must not publish: {manifest:?}"
+        );
+        assert!(!store.contains(&sha_hex(b"outside")));
+    }
+
+    /// Oversize files and entries beyond the per-dispatch cap are skipped
+    /// loudly while the rest of the run still succeeds.
+    #[tokio::test]
+    async fn t_publish_skips_oversize_and_excess_loudly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        write_exec_file(&exec_dir, "big.bin", &[0u8; 16]);
+        write_exec_file(&exec_dir, "small.bin", b"ok");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+
+        let manifest = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["big.bin".to_string(), "small.bin".to_string()],
+            8,
+            "call-3",
+        )
+        .await;
+        assert_eq!(
+            manifest.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
+            vec!["small.bin"],
+            "oversize file skipped, sibling published"
+        );
+
+        let requested: Vec<String> = (0..MAX_CAS_DELIVERABLES + 5)
+            .map(|i| {
+                let rel = format!("many-{i}.txt");
+                write_exec_file(&exec_dir, &rel, format!("body-{i}").as_bytes());
+                rel
+            })
+            .collect();
+        let manifest = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &requested,
+            CAS_MAX_TRANSFER_BYTES,
+            "call-4",
+        )
+        .await;
+        assert_eq!(manifest.len(), MAX_CAS_DELIVERABLES);
+    }
+
+    /// Request-level gate: an empty project_slug means NO publication — the
+    /// result data is left untouched and the store stays empty.
+    #[tokio::test]
+    async fn t_request_level_empty_project_slug_skips_publication() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        write_exec_file(&exec_dir, "a.txt", b"body");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let mut result_data = serde_json::json!({ "execution_dir": exec_dir });
+        let request_input = serde_json::json!({ "project_slug": "", "deliverables": ["a.txt"] });
+
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "call-5",
+            Some(tmp.path()),
+        )
+        .await;
+
+        assert!(result_data.get("deliverables").is_none());
+        assert!(!store.contains(&sha_hex(b"body")));
+    }
+
+    /// Request-level happy path: the manifest is injected into the result
+    /// data as object entries; an empty list means no publication at all.
+    #[tokio::test]
+    async fn t_request_level_injects_manifest_and_respects_empty_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        write_exec_file(&exec_dir, "sub/b.txt", b"deliver me");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let mut result_data = serde_json::json!({ "execution_dir": exec_dir });
+        let request = |deliverables: serde_json::Value| serde_json::json!({ "project_slug": "proj-x", "deliverables": deliverables });
+
+        publish_request_deliverables(
+            &store,
+            &request(serde_json::json!([])),
+            &mut result_data,
+            "call-6",
+            Some(tmp.path()),
+        )
+        .await;
+        assert!(result_data.get("deliverables").is_none());
+
+        publish_request_deliverables(
+            &store,
+            &request(serde_json::json!(["sub/b.txt"])),
+            &mut result_data,
+            "call-6",
+            Some(tmp.path()),
+        )
+        .await;
+        let entries = result_data["deliverables"].as_array().unwrap();
+        let sha = sha_hex(b"deliver me");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["path"], "sub/b.txt");
+        assert_eq!(entries[0]["sha256"], serde_json::json!(sha));
+        assert_eq!(
+            entries[0]["urn"],
+            serde_json::json!(format!("urn:baoclaw:artifact:proj-x:{sha}"))
+        );
+    }
+
+    /// A symlinked FINAL component is refused: a link pointing outside the
+    /// execution dir must not publish the outside bytes, and the run
+    /// continues (store untouched, no panic).
+    #[tokio::test]
+    async fn t_publish_refuses_symlinked_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, b"secret bytes").unwrap();
+        std::os::unix::fs::symlink(&outside, exec_dir.join("link.txt")).unwrap();
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+
+        let manifest = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["link.txt".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "call-7",
+        )
+        .await;
+
+        assert!(
+            manifest.is_empty(),
+            "symlinked file must be refused: {manifest:?}"
+        );
+        assert!(!store.contains(&sha_hex(b"secret bytes")));
+    }
+
+    /// A symlinked INTERMEDIATE directory is refused by the canonical-parent
+    /// check: lexical validation alone cannot see `sub` → outside-dir, and
+    /// nothing inside may be reachable through an escaping link.
+    #[tokio::test]
+    async fn t_publish_refuses_symlinked_parent_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("x.txt"), b"escapee").unwrap();
+        std::os::unix::fs::symlink(&outside, exec_dir.join("sub")).unwrap();
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+
+        let manifest = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["sub/x.txt".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "call-8",
+        )
+        .await;
+
+        assert!(
+            manifest.is_empty(),
+            "symlinked parent must be refused: {manifest:?}"
+        );
+        assert!(!store.contains(&sha_hex(b"escapee")));
+    }
+
+    /// Defense-in-depth: an execution_dir outside the worker's worktree base
+    /// (or a missing base — fail closed) refuses publication entirely, so a
+    /// tool result can never point publication at arbitrary node paths.
+    /// The base and the rogue dir both REALLY exist, so canonicalize
+    /// succeeds on both sides and the refusal is exercised by the actual
+    /// `starts_with` containment comparison — not by a canonicalize failure
+    /// on a never-created base (which would pass even if the comparison
+    /// regressed to always-true).
+    #[tokio::test]
+    async fn t_request_level_refuses_exec_dir_outside_worktree_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("worktrees");
+        std::fs::create_dir_all(&base).unwrap();
+        let rogue_dir = tmp.path().join("rogue");
+        write_exec_file(&rogue_dir, "x.txt", b"body");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let mut result_data = serde_json::json!({ "execution_dir": rogue_dir });
+        let request_input =
+            serde_json::json!({ "project_slug": "proj-x", "deliverables": ["x.txt"] });
+
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "call-9",
+            Some(&base),
+        )
+        .await;
+        assert!(result_data.get("deliverables").is_none());
+        assert!(!store.contains(&sha_hex(b"body")));
+
+        // Fail closed when no base exists at all.
+        publish_request_deliverables(&store, &request_input, &mut result_data, "call-10", None)
+            .await;
+        assert!(result_data.get("deliverables").is_none());
+        assert!(!store.contains(&sha_hex(b"body")));
+    }
+
+    /// The positive control for the containment comparison above: an
+    /// execution dir INSIDE a real worktree base canonicalizes on both
+    /// sides and publishes — pinning that the gate accepts containment
+    /// (not merely that it refuses everything).
+    #[tokio::test]
+    async fn t_request_level_publishes_exec_dir_inside_worktree_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("worktrees");
+        let exec_dir = base.join("wt-a/exec");
+        write_exec_file(&exec_dir, "x.txt", b"body");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let mut result_data = serde_json::json!({ "execution_dir": exec_dir });
+        let request_input =
+            serde_json::json!({ "project_slug": "proj-x", "deliverables": ["x.txt"] });
+
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "call-11",
+            Some(&base),
+        )
+        .await;
+        let entries = result_data["deliverables"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["path"], "x.txt");
+        assert!(store.contains(&sha_hex(b"body")));
+    }
+}
