@@ -213,8 +213,8 @@ Environment variables:
 - `BAOCLAW_TG_THINKING` — Telegram gateway: Thought (💭) preview policy; `off` = never send, `all` = one preview per thinking→assistant transition (legacy), unset or any other value = capped at one preview per turn (default)
 - `BAOCLAW_WEB_TOKEN` / `BAOCLAW_WEB_HOST` — Web gateway auth token and bind host (port comes from the `--port` flag)
 - `BAOCLAW_WAKE_WEBHOOK_TOKEN` — wake webhook listener bearer token (env only, never in config files); unset or empty = every request rejected
-- `BAOCLAW_CONFIG_PATH` — explicit config file path override (takes highest precedence across core, CLI/TUI, and gateways)
-- `BAOCLAW_HOME` — directory containing `config.json` (`~/.baoclaw` override across core, CLI/TUI, and gateways)
+- `BAOCLAW_CONFIG_PATH` — explicit config file path override (takes highest precedence across core, CLI/TUI, and gateways); the value is trimmed, blank = unset
+- `BAOCLAW_HOME` — directory containing `config.json` (`~/.baoclaw` override across core, CLI/TUI, and gateways); the value is trimmed everywhere (the shared `baoclawHome()` TS helper and the Rust `config_path`), blank = unset, so a whitespace-padded value cannot fork a second root
 - `XDG_RUNTIME_DIR` — daemon socket location on Linux
 
 ### 5-Tier Configuration Hierarchy

@@ -927,7 +927,7 @@ To eliminate duplicated configuration loaders across TypeScript client surfaces,
 1. **Schema & Model Parity**:
    - Mirrors `baoclaw_core::config::BaoclawConfig` models into strongly-typed TypeScript interfaces (`BaoClawConfig`, `ModelProfile`, `TelegramConfig`, `FeishuConfig`, `WhatsAppConfig`, `WebConfig`, `WakeConfig`, `TeamsConfig`, `CatalogConfig`, `MemoryDecayConfig`, `NetworkConfig`).
 2. **Standard Path Resolution**:
-   - Unifies path precedence across Rust and TypeScript: `customPath` > `BAOCLAW_CONFIG_PATH` > `BAOCLAW_HOME/config.json` > `~/.baoclaw/config.json`.
+   - Unifies path precedence across Rust and TypeScript: `customPath` > `BAOCLAW_CONFIG_PATH` > `BAOCLAW_HOME/config.json` > `~/.baoclaw/config.json`. The env handling never diverges (issue #181): every surface reads the home through the shared `baoclawHome()` helper (trimmed, blank = unset), the web data channel and the CLI's telegram gateway launcher included, and the Rust `config_path` applies the same trim to both `BAOCLAW_HOME` and `BAOCLAW_CONFIG_PATH` — a whitespace-padded value resolves to the same root everywhere instead of forking a second one.
 3. **Atomic Persistence & File Security**:
    - `saveConfig()` writes via a PID-and-timestamp-tagged `.tmp` file and performs an atomic rename, strictly enforcing `0600` file permissions on POSIX platforms.
 4. **Credential Resolution & Secret Masking**:
