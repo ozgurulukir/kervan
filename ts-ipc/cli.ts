@@ -32,6 +32,7 @@ import {
   resolveApiKey,
   configPath,
   maskSecretValues,
+  baoclawHome,
 } from "./config.js";
 // @ts-ignore — pdf-parse and mammoth loaded dynamically for CJS compat
 let pdf: any;
@@ -4598,8 +4599,10 @@ async function main() {
     const cmd_telegram = async (args: string): Promise<void> => {
       const telegramArgs = args.trim();
       const subCmd = telegramArgs.split(/\s+/)[0] || "";
-      const baoclawHome =
-        process.env.BAOCLAW_HOME || path.join(os.homedir(), ".baoclaw");
+      // Shared helper (#181): the trimmed BAOCLAW_HOME resolution every
+      // surface uses, so the CLI never forks a second root from a
+      // whitespace-padded env value.
+      const homeDir = baoclawHome();
       const tgPidFile = path.join(
         os.homedir(),
         ".baoclaw",
@@ -4616,7 +4619,7 @@ async function main() {
       } catch {}
 
       const gatewayCandidates = [
-        path.join(baoclawHome, "gateways", "telegram", "src", "gateway.ts"),
+        path.join(homeDir, "gateways", "telegram", "src", "gateway.ts"),
         ...(scriptDir
           ? [
               path.resolve(
@@ -4630,7 +4633,7 @@ async function main() {
             ]
           : []),
         path.join(process.cwd(), "gateways", "telegram", "src", "gateway.ts"),
-        path.join(baoclawHome, "baoclaw-telegram", "src", "gateway.ts"),
+        path.join(homeDir, "baoclaw-telegram", "src", "gateway.ts"),
       ];
       const gatewayScript =
         gatewayCandidates.find((p) => fs.existsSync(p)) || gatewayCandidates[0];
@@ -4665,25 +4668,19 @@ async function main() {
 
         // Find tsx binary: hoisted workspace root first, then relative repo root, then legacy layout
         const tsxCandidates = [
-          path.join(baoclawHome, "node_modules", ".bin", "tsx"),
+          path.join(homeDir, "node_modules", ".bin", "tsx"),
           ...(scriptDir
             ? [path.resolve(scriptDir, "..", "node_modules", ".bin", "tsx")]
             : []),
           path.join(
-            baoclawHome,
+            homeDir,
             "gateways",
             "telegram",
             "node_modules",
             ".bin",
             "tsx",
           ),
-          path.join(
-            baoclawHome,
-            "baoclaw-telegram",
-            "node_modules",
-            ".bin",
-            "tsx",
-          ),
+          path.join(homeDir, "baoclaw-telegram", "node_modules", ".bin", "tsx"),
         ];
         const tsxPath =
           tsxCandidates.find((p) => fs.existsSync(p)) ||
@@ -4693,7 +4690,7 @@ async function main() {
         const logFd = fs.openSync(tgLogFile, "a");
         try {
           const child = spawn(process.execPath, [tsxPath, gatewayScript], {
-            cwd: baoclawHome,
+            cwd: homeDir,
             stdio: ["ignore", logFd, logFd],
             env: { ...process.env, BAOCLAW_TELEGRAM_CWD: process.cwd() },
             detached: true,

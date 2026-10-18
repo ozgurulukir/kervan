@@ -148,6 +148,16 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
   let offset = 0;
   let rest = "";
   let seekPromise: Promise<void> | null = null;
+  // Caller-supplied handler, isolated (#181): a throwing onError inside a
+  // catch must not poison the memoized seek promise or kill the pump —
+  // the handler is a logging sink, never pump-fatal.
+  const safeOnError = (err: unknown) => {
+    try {
+      deps.onError?.(err);
+    } catch {
+      /* handler failure is not the pump's failure */
+    }
+  };
 
   async function ingestText(chunk: string): Promise<number> {
     const { lines, rest: tail } = parseFeedChunk(rest, chunk);
@@ -175,7 +185,7 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
         await deps.push(formatEscalation(row));
         pushed += 1;
       } catch (err) {
-        deps.onError?.(err);
+        safeOnError(err);
       }
     }
     return pushed;
@@ -196,7 +206,7 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
             rest = "";
           }
         } catch (err) {
-          deps.onError?.(err);
+          safeOnError(err);
         }
       })();
       return seekPromise;
@@ -209,12 +219,22 @@ export function createEscalationPump(deps: EscalationPumpDeps) {
         try {
           return await deps.reader.readNew(deps.feedPath, offset);
         } catch (err) {
-          deps.onError?.(err);
+          safeOnError(err);
           return null;
         }
       };
       let appended = await read();
-      if (appended === null) return 0;
+      if (appended === null) {
+        // Feed absent: the next appearance is a fresh generation (first
+        // creation, or the recreate after a delete) — drop stale byte
+        // state now, or a recreated feed at size ≥ the stale offset would
+        // resume mid-file and hide its first escalations (issue #181).
+        // A later re-read replays deduped history, never a double push.
+        offset = 0;
+        rest = "";
+        deps.reader.reset?.();
+        return 0;
+      }
       if (appended.size < offset) {
         // Rotated/truncated: fresh generation starts at 0 — re-read from it.
         rest = "";

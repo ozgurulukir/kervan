@@ -1151,17 +1151,22 @@ impl Default for BaoclawConfig {
     }
 }
 
+/// Normalized home-dir env value: trimmed, empty/whitespace → `None`
+/// (issue #181 — a whitespace-padded `BAOCLAW_HOME` must not fork a second
+/// config root; the TS `baoclawHome()` helper applies the same trim).
+fn normalized_env_dir(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 /// Returns the config file path: ~/.baoclaw/config.json (or BAOCLAW_CONFIG_PATH if set).
 pub fn config_path() -> PathBuf {
-    if let Ok(custom) = std::env::var("BAOCLAW_CONFIG_PATH") {
-        if !custom.is_empty() {
-            return PathBuf::from(custom);
-        }
+    if let Some(custom) = normalized_env_dir(std::env::var("BAOCLAW_CONFIG_PATH").ok()) {
+        return PathBuf::from(custom);
     }
-    if let Ok(baoclaw_home) = std::env::var("BAOCLAW_HOME") {
-        if !baoclaw_home.is_empty() {
-            return PathBuf::from(baoclaw_home).join("config.json");
-        }
+    if let Some(baoclaw_home) = normalized_env_dir(std::env::var("BAOCLAW_HOME").ok()) {
+        return PathBuf::from(baoclaw_home).join("config.json");
     }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -1846,8 +1851,12 @@ const GATEWAY_LEAF_RENAMES: &[(&str, &str)] = &[
 /// gateway-facing leaves in camelCase; inserting the snake_case spelling
 /// verbatim leaves the object carrying BOTH spellings, and serde rejects
 /// the duplicate field on load — the mutation would fail with a confusing
-/// `InvalidValue` even though the key is allowed. Non-gateway keys (and
-/// gateway leaves with no rename) pass through unchanged.
+/// `InvalidValue` even though the key is allowed. The leaf match is
+/// case-insensitive (issue #181) so an odd-cased leaf such as
+/// `gateways.whatsapp.DM_POLICY` normalizes to the canonical spelling
+/// instead of landing verbatim as an ignored unknown field.
+/// Non-gateway keys (and gateway leaves with no rename) pass through
+/// unchanged.
 fn normalize_gateway_mutation_key(key: &str) -> String {
     if !key.to_ascii_lowercase().starts_with("gateways.") {
         return key.to_string();
@@ -1856,7 +1865,10 @@ fn normalize_gateway_mutation_key(key: &str) -> String {
     let Some(last) = parts.last_mut() else {
         return key.to_string();
     };
-    if let Some((_, target)) = GATEWAY_LEAF_RENAMES.iter().find(|(leaf, _)| leaf == last) {
+    if let Some((_, target)) = GATEWAY_LEAF_RENAMES
+        .iter()
+        .find(|(leaf, _)| last.eq_ignore_ascii_case(leaf))
+    {
         *last = target;
     }
     parts.join(".")
@@ -2516,5 +2528,70 @@ mod tests {
         let err = reload_config_from_path(&mut running, &path);
         assert!(matches!(err, Err(ConfigReloadError::InvalidJson(_))));
         assert_eq!(running.model, "reloaded-model");
+    }
+
+    #[test]
+    fn camel_case_secret_leaves_fail_closed() {
+        // Issue #181 pin: the secret gate keys on a lowercase contains(), so
+        // the camelCase spellings the TS gateway loader reads are refused
+        // exactly like their snake_case sources — verified by inspection
+        // during #179's re-review, now pinned.
+        let mut cfg = BaoclawConfig::default();
+        let res = apply_config_mutation(
+            &mut cfg,
+            "gateways.feishu.appSecret",
+            serde_json::json!("x"),
+            true,
+        );
+        assert_eq!(res, Err(ConfigMutationError::SecretNotAllowed));
+    }
+
+    #[test]
+    fn string_coercion_retry_lands_on_the_normalized_leaf() {
+        // Issue #181 pin: a string value on a renamed numeric leaf takes the
+        // coercion retry AND the normalized (camelCase) JSON path — the
+        // mutation succeeds instead of failing on the uncoercible string,
+        // and the live struct carries the coerced number.
+        let mut cfg = BaoclawConfig::default();
+        let res = apply_config_mutation(
+            &mut cfg,
+            "gateways.whatsapp.max_queue_size",
+            serde_json::json!("77"),
+            false,
+        );
+        assert!(res.is_ok(), "coercion retry must succeed: {res:?}");
+        assert_eq!(cfg.gateways.whatsapp.max_queue_size, 77);
+    }
+
+    #[test]
+    fn odd_cased_gateway_leaf_normalizes_to_the_serialized_spelling() {
+        // Issue #181: `DM_POLICY` (odd casing) used to skip the rename table
+        // and land verbatim — serde ignored the unknown field, so the
+        // mutation was a silent no-op. The case-insensitive leaf lookup
+        // normalizes it onto `dmPolicy`.
+        let mut cfg = BaoclawConfig::default();
+        assert_eq!(cfg.gateways.whatsapp.dm_policy, "allow_all");
+        let res = apply_config_mutation(
+            &mut cfg,
+            "gateways.whatsapp.DM_POLICY",
+            serde_json::json!("deny_all"),
+            false,
+        );
+        assert!(res.is_ok(), "odd-cased leaf must mutate cleanly: {res:?}");
+        assert_eq!(cfg.gateways.whatsapp.dm_policy, "deny_all");
+    }
+
+    #[test]
+    fn env_home_dirs_are_trimmed_and_blank_rejected() {
+        // Issue #181: the Rust side matches the TS `baoclawHome()` helper —
+        // a whitespace-padded BAOCLAW_HOME resolves to the same root, and a
+        // blank one falls through instead of forking a hidden config root.
+        assert_eq!(
+            normalized_env_dir(Some("  /tmp/home  ".to_string())),
+            Some("/tmp/home".to_string())
+        );
+        assert_eq!(normalized_env_dir(Some("   ".to_string())), None);
+        assert_eq!(normalized_env_dir(Some(String::new())), None);
+        assert_eq!(normalized_env_dir(None), None);
     }
 }
