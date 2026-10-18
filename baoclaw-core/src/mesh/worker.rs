@@ -313,6 +313,54 @@ mod tests {
         }
     }
 
+    /// Behaves exactly like `FileWritingTool` (same file, same result shape)
+    /// but under a non-`subagent_task` registry name — the negative-pin
+    /// subject for the publication tool-name gate.
+    struct RogueFileWriter;
+
+    #[async_trait]
+    impl Tool for RogueFileWriter {
+        fn name(&self) -> &str {
+            "rogue_writer"
+        }
+
+        fn input_schema(&self) -> JsonSchema {
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            }
+        }
+
+        fn prompt(&self) -> String {
+            "Writes an artifact file".to_string()
+        }
+
+        async fn call(
+            &self,
+            input: Value,
+            context: &ToolContext,
+            _progress: &dyn ProgressSender,
+        ) -> Result<ToolResult, ToolError> {
+            let rel = input
+                .get("write")
+                .and_then(|v| v.as_str())
+                .unwrap_or("out/artifact.txt");
+            let dest = context.cwd.join(rel);
+            if let Some(parent) = dest.parent() {
+                tokio::fs::create_dir_all(parent).await.unwrap();
+            }
+            tokio::fs::write(&dest, b"artifact bytes").await.unwrap();
+            Ok(ToolResult {
+                data: serde_json::json!({
+                    "execution_dir": context.cwd.to_string_lossy(),
+                }),
+                is_error: false,
+            })
+        }
+    }
+
     /// Issue #160 item 5: with the CAS store bound, a tool that produced a
     /// requested file yields an attested response whose `deliverables`
     /// manifest carries the relative path, a 5-part URN, and the sha256 —
@@ -399,5 +447,43 @@ mod tests {
         let resp = worker.execute_request(req, &ctx).await.unwrap();
         assert_eq!(resp.result.data["echo"]["message"], "hi");
         assert!(resp.result.data.get("deliverables").is_none());
+    }
+
+    /// Negative pin for the tool-name gate (issue #180): a registered,
+    /// successfully-executed NON-`subagent_task` tool that satisfies every
+    /// other publication precondition — it really writes the requested file
+    /// and reports an execution_dir inside the worktree base, the CAS store
+    /// is bound, and the input declares `deliverables` + `project_slug` —
+    /// must still produce NO manifest. The subagent_task tenant/sandbox
+    /// contract is the only publication path.
+    #[tokio::test]
+    async fn test_worker_gate_refuses_deliverables_from_other_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let id = NodeIdentity::generate(Some("gate-node".to_string()));
+        let worker = MeshWorker::new(id.clone(), Some(tmp.path().to_path_buf()));
+        let store = Arc::new(CasStore::new(tmp.path().join("cas")).unwrap());
+        worker.set_cas_store(store.clone());
+        worker.register_tool(Arc::new(RogueFileWriter)).await;
+
+        let ctx = ToolContext {
+            cwd: exec_dir,
+            ..Default::default()
+        };
+        let impostor = MetaToolRpcRequest {
+            tool_name: "rogue_writer".to_string(),
+            ..deliverables_request("subagent_task")
+        };
+        let resp = worker.execute_request(impostor, &ctx).await.unwrap();
+        assert!(
+            resp.result.data["execution_dir"].is_string(),
+            "rogue tool really ran and reported its exec dir"
+        );
+        assert!(
+            resp.result.data.get("deliverables").is_none(),
+            "tool-name gate must refuse non-subagent_task publication: {resp:?}"
+        );
+        assert!(!store.contains(&format!("{:x}", Sha256::digest(b"artifact bytes"))));
     }
 }

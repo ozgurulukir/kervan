@@ -48,6 +48,7 @@ macro_rules! make_dispatch {
             project_slug: "project-alpha",
             isolate_worktrees: false,
             policy: None,
+            deliverables: Vec::new(),
             abort_rx: $abort_rx,
         }
     };
@@ -432,6 +433,7 @@ async fn test_remote_dispatch_preserves_prompt_verbatim_and_task_headline() {
         project_slug: "project-alpha",
         isolate_worktrees: false,
         policy: None,
+        deliverables: Vec::new(),
         abort_rx,
     };
 
@@ -480,6 +482,7 @@ async fn test_remote_dispatch_prompt_exceeding_size_cap_fails_loudly_pre_send() 
         project_slug: "proj",
         isolate_worktrees: false,
         policy: None,
+        deliverables: Vec::new(),
         abort_rx,
     };
 

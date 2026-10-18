@@ -179,6 +179,74 @@ impl CasStore {
     pub fn staging_path(&self, id: &str) -> PathBuf {
         self.root.join(format!(".tmp-{id}"))
     }
+
+    /// Streams `src` into the cache under `sha256` through a staging file,
+    /// hashing on the fly with a bounded copy buffer (memory never grows with
+    /// file size). `src` is re-verified as a regular non-symlink file at read
+    /// time — the earlier async verdict and this blocking read can be seconds
+    /// apart. The rename happens only when the streamed digest matches
+    /// `sha256` AND the byte count stayed within `max_bytes`, so a file swapped
+    /// or grown mid-copy never lands in the cache under a digest it does not
+    /// match. Returns the stored byte count.
+    pub fn write_file_verified(
+        &self,
+        sha256: &str,
+        src: &Path,
+        max_bytes: usize,
+    ) -> std::io::Result<u64> {
+        let meta = std::fs::symlink_metadata(src)?;
+        if meta.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "path is a symlink at read time",
+            ));
+        }
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "path is not a regular file at read time",
+            ));
+        }
+        let dest = self.cache_path(sha256);
+        let tmp = self.staging_path(&format!("pub-{}", uuid::Uuid::new_v4()));
+        let copied = (|| -> std::io::Result<u64> {
+            let mut reader = std::io::BufReader::new(std::fs::File::open(src)?);
+            let mut writer = std::fs::File::create(&tmp)?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; CAS_CHUNK_SIZE];
+            let mut total: u64 = 0;
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+                if total > max_bytes as u64 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("file grew past the {max_bytes}-byte CAS cap during publication"),
+                    ));
+                }
+                hasher.update(&buf[..n]);
+                writer.write_all(&buf[..n])?;
+            }
+            writer.sync_all()?;
+            drop(writer);
+            let got = format!("{:x}", hasher.finalize());
+            if !got.eq_ignore_ascii_case(sha256) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("file mutated during publication (digest now {got})"),
+                ));
+            }
+            std::fs::rename(&tmp, &dest)?;
+            Ok(total)
+        })();
+        if copied.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        copied
+    }
 }
 
 /// Reassembles an artifact on the receiving side, verifying integrity before
@@ -556,5 +624,101 @@ mod tests {
         assert!(sha256_file_streaming(&dir.path().join("gone.bin"))
             .await
             .is_err());
+    }
+
+    /// Happy path: the source streams into the cache under its digest, the
+    /// stored bytes match, and the byte count is returned.
+    #[test]
+    fn test_write_file_verified_stores_matching_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::new(dir.path().join("cas")).unwrap();
+        let payload = vec![0x7Eu8; CAS_CHUNK_SIZE * 2 + 3];
+        let src = dir.path().join("artifact.bin");
+        std::fs::write(&src, &payload).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&payload));
+
+        let stored = store
+            .write_file_verified(&sha, &src, CAS_MAX_TRANSFER_BYTES)
+            .unwrap();
+
+        assert_eq!(stored, payload.len() as u64);
+        assert!(store.contains(&sha));
+        assert_eq!(store.read(&sha).unwrap(), payload);
+    }
+
+    /// A symlinked source is refused at read time — publication must not read
+    /// through a link swapped in after the async verdict — and nothing lands
+    /// in the cache or is left in staging.
+    #[test]
+    fn test_write_file_verified_refuses_symlink_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::new(dir.path().join("cas")).unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, b"secret bytes").unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let sha = format!("{:x}", Sha256::digest(b"secret bytes"));
+
+        let err = store
+            .write_file_verified(&sha, &link, CAS_MAX_TRANSFER_BYTES)
+            .unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err}");
+
+        assert!(!store.contains(&sha));
+        assert!(
+            std::fs::read_dir(store.root)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".tmp-")),
+            "no staging leftovers expected"
+        );
+    }
+
+    /// A file that grows past the cap mid-stream (the metadata check happened
+    /// earlier) is aborted by the in-stream cap check, and no cache entry or
+    /// staging leftover remains.
+    #[test]
+    fn test_write_file_verified_refuses_oversize_midstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::new(dir.path().join("cas")).unwrap();
+        let payload = vec![0x11u8; CAS_CHUNK_SIZE * 3];
+        let src = dir.path().join("grown.bin");
+        std::fs::write(&src, &payload).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&payload));
+
+        let err = store
+            .write_file_verified(&sha, &src, CAS_CHUNK_SIZE)
+            .unwrap_err();
+        assert!(err.to_string().contains("cap"), "{err}");
+
+        assert!(!store.contains(&sha));
+        assert!(
+            std::fs::read_dir(store.root)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".tmp-")),
+            "no staging leftovers expected"
+        );
+    }
+
+    /// A digest mismatch (the earlier hash pass and the streaming copy saw
+    /// different content) is refused: the verified digest gates the rename,
+    /// so nothing is stored under a digest the bytes do not match.
+    #[test]
+    fn test_write_file_verified_refuses_digest_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::new(dir.path().join("cas")).unwrap();
+        let payload = b"current bytes";
+        let src = dir.path().join("mutated.bin");
+        std::fs::write(&src, payload).unwrap();
+        let expected = format!("{:x}", Sha256::digest(b"earlier bytes"));
+
+        let err = store
+            .write_file_verified(&expected, &src, CAS_MAX_TRANSFER_BYTES)
+            .unwrap_err();
+        assert!(err.to_string().contains("mutated"), "{err}");
+
+        assert!(!store.contains(&expected));
+        assert!(!store.contains(&format!("{:x}", Sha256::digest(payload))));
     }
 }

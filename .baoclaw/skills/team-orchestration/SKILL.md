@@ -100,6 +100,7 @@ When custom workflows are needed, specify the exact team topology using `mode: "
 - `max_turns` (integer, optional): Per-agent turn limit (overrides top-level default).
 - `node_affinity` (string, optional): Target fleet mesh node URN/alias (e.g. `"gpu-box-01"`). (See `fleet-mesh` skill).
 - `required_capabilities` (array of strings, optional): Required host capabilities (e.g. `["cuda", "gpu"]`).
+- `deliverables` (array of relative paths, optional): Files the agent declares it will produce. On fleet-mesh remote dispatch they are published into the executing node's CAS store and returned as a verified `{path, urn, sha256}` manifest that the caller materializes locally; local runs ignore the list. (See `fleet-mesh` skill).
 
 ### Custom DAG Example: Multi-Wave Code Audit with Synthesis
 
