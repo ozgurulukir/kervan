@@ -44,7 +44,7 @@ The tier gate lives on the **receiving** node: the envelope's kind is checked ag
 
 ## 6. Boundaries
 
-Queues are bounded per peer (256, drop-oldest) and the inbox bound mirrors them — a flooded queue silently loses its oldest envelopes. The lifecycle journal (last 1024 events) is observability only: `inbox` shows the awaiting-drain snapshot (read-only, never drains) plus journal tail with provenance, so triage survives delivery. Sending is restricted to pinned peers (or `self` for a loopback that exercises dedup + drain locally — useful to test your own mail path). Sends are secret-scrubbed and attested automatically; do not paste secrets into payloads expecting the scrubber as license — redact deliberately.
+Queues are bounded per peer (256, drop-oldest) and the inbox bound mirrors them — a flooded queue silently loses its oldest envelopes. The lifecycle journal (last 1024 events, persisted to disk and restored across daemon restarts) is observability only: `inbox` shows the awaiting-drain snapshot (read-only, never drains) plus journal tail with provenance, so triage survives delivery. Sending is restricted to pinned peers (or `self` for a loopback that exercises dedup + drain locally — useful to test your own mail path). Sends are secret-scrubbed and attested automatically; do not paste secrets into payloads expecting the scrubber as license — redact deliberately.
 
 ## 7. The Step of Faith
 
