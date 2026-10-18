@@ -34,6 +34,10 @@ interface FormApi {
     msg: unknown,
     now: number,
   ) => FeedbackState | null;
+  partitionLiveForms: (entries: unknown) => {
+    live: unknown[];
+    detached: unknown[];
+  };
 }
 
 function loadSmartUi(): FormApi {
@@ -139,4 +143,24 @@ test("formFeedbackNext times a pending submission out exactly once", async () =>
     ),
     timedOut,
   );
+});
+
+test("partitionLiveForms splits the form registry for the shared ack dispatch (#182)", async () => {
+  const ui = loadSmartUi();
+  // The teardown contract (issue #182): per-form window listeners only
+  // self-released when the NEXT ack fired while the form was already
+  // detached, so a removed form kept its listener + closure alive. The
+  // shared dispatch folds connected forms and reaps detached ones.
+  const live = { f: { isConnected: true }, fold: () => {} };
+  const gone = { f: { isConnected: false }, fold: () => {} };
+  const parts = ui.partitionLiveForms([live, gone]);
+  assert.deepEqual(parts.live, [live], "connected forms stay in the fold set");
+  assert.deepEqual(
+    parts.detached,
+    [gone],
+    "detached forms are reaped, never folded again",
+  );
+  // Junk entries (no form ref) count as detached — never folded.
+  assert.equal(ui.partitionLiveForms([{ fold: () => {} }]).detached.length, 1);
+  assert.equal(ui.partitionLiveForms([]).live.length, 0);
 });
