@@ -54,6 +54,7 @@ pub enum EventKind {
     MailboxEscalation,
     FixtureRunStart,
     FixtureRunEnd,
+    FixtureRunSkip,
     TaskCompleted,
     DispatchRemote,
 }
@@ -68,6 +69,7 @@ impl EventKind {
             EventKind::MailboxEscalation => "mailbox.escalation",
             EventKind::FixtureRunStart => "fixture.run.start",
             EventKind::FixtureRunEnd => "fixture.run.end",
+            EventKind::FixtureRunSkip => "fixture.run.skip",
             EventKind::TaskCompleted => "task.completed",
             EventKind::DispatchRemote => "dispatch.remote",
         }
@@ -387,6 +389,7 @@ mod tests {
             (EventKind::MailboxEscalation, "mailbox.escalation"),
             (EventKind::FixtureRunStart, "fixture.run.start"),
             (EventKind::FixtureRunEnd, "fixture.run.end"),
+            (EventKind::FixtureRunSkip, "fixture.run.skip"),
             (EventKind::TaskCompleted, "task.completed"),
             (EventKind::DispatchRemote, "dispatch.remote"),
         ];

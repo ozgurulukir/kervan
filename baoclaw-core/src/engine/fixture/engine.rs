@@ -94,6 +94,20 @@ fn truncate_summary(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+/// The `fixture.run.skip` feed record for a declined fire (issue #172 gap 2):
+/// a governance skip must be auditable in the live feed, not only in the
+/// in-memory [`TickReport`] — the 2026-10-17 self-feed loop diagnosis was
+/// blinded exactly by this hole. Pure so the wire shape stays test-pinned;
+/// the emission itself rides `emit_global` (a no-op until the daemon
+/// bootstrap installs the feed).
+fn skip_event(spec_id: &str, chain: &str, reason: &str) -> FeedEvent {
+    FeedEvent::new(EventKind::FixtureRunSkip)
+        .reason(format!("fixture '{spec_id}' skipped: {reason}"))
+        .correlation_id(chain.to_string())
+        .extra("fixture", serde_json::Value::from(spec_id.to_string()))
+        .extra("reason", serde_json::Value::from(reason.to_string()))
+}
+
 /// Whether `now`'s UTC hour falls inside the quiet window `q.0..q.1`.
 ///
 /// Pure (no clock reads). The window wraps midnight: `(23, 7)` is quiet
@@ -242,7 +256,9 @@ impl FixtureEngine {
         if let Some(contract) = &spec.output_contract {
             if let Some(q) = contract.quiet_hours {
                 if in_quiet_hours(q, now) {
-                    return Err(format!("quiet hours ({},{})", q.0, q.1));
+                    let reason = format!("quiet hours ({},{})", q.0, q.1);
+                    emit_global(skip_event(&spec.id, chain, &reason));
+                    return Err(reason);
                 }
             }
         }
@@ -250,11 +266,16 @@ impl FixtureEngine {
         // chains carry a single visit; only re-entries under the same chain
         // can trip the breaker.
         let max_hops = spec.budget.max_hops;
-        {
+        let hop_rejected = {
             let mut hop = self.hop.lock().expect("hop tracker mutex poisoned");
-            if !hop.allow(chain, max_hops, now) {
-                return Err(format!("hop limit reached (chain {chain})"));
-            }
+            !hop.allow(chain, max_hops, now)
+        };
+        if hop_rejected {
+            // The skip emit rides NO lock: the feed write is blocking file
+            // I/O and must never happen while the hop mutex is held.
+            let reason = format!("hop limit reached (chain {chain})");
+            emit_global(skip_event(&spec.id, chain, &reason));
+            return Err(reason);
         }
         self.run_seq += 1;
         let run_id = format!("{}:{}:{}", spec.id, now.timestamp(), self.run_seq);
@@ -711,6 +732,86 @@ mod tests {
         assert_eq!(r.fired, vec!["loop-prone".to_string()]);
         assert_eq!(dispatcher.count(), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_trigger_chain_accumulates_across_ticks() {
+        // Issue #172 gap 1, end-to-end over the QUEUE path the live self-feed
+        // loop rode (drain-site notify → TRIGGER_QUEUE → tick): re-entries
+        // under one chain must accumulate visits across ticks and trip the
+        // breaker, not restart a fresh chain per fire.
+        let dir = temp_state_dir("queue-loop");
+        let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+        let mut engine = engine_with(
+            &[serde_json::from_value(serde_json::json!({
+                "id": "mailbox-duty",
+                "trigger": {"mailbox_delivered": {}},
+                "template": "Triage.",
+                "budget": {"max_hops": 2}
+            }))
+            .expect("valid spec")],
+            dispatcher.clone(),
+            dir.join(".state.json"),
+        );
+        engine.set_enabled(true);
+        let now = utc(2026, 7, 14, 9, 0, 0);
+        // Each simulated delivery re-notifies under the SAME chain (the
+        // producing run's governance chain, as the drain site extracts it).
+        for tick in 0..2u64 {
+            engine.queue_trigger(
+                TriggerSpec::MailboxDelivered,
+                Some("sched:mailbox-duty:1752478800000".to_string()),
+            );
+            let report = engine.tick(now + chrono::Duration::minutes(tick as i64));
+            assert_eq!(
+                report.fired,
+                vec!["mailbox-duty".to_string()],
+                "tick {tick}: within max_hops the loop keeps running"
+            );
+            assert!(report.skipped.is_empty());
+        }
+        // The third loop iteration trips the breaker — the unbounded 17x
+        // self-feed loop is impossible on this path.
+        engine.queue_trigger(
+            TriggerSpec::MailboxDelivered,
+            Some("sched:mailbox-duty:1752478800000".to_string()),
+        );
+        let report = engine.tick(now + chrono::Duration::minutes(2));
+        assert!(report.fired.is_empty());
+        assert_eq!(
+            report.skipped,
+            vec![(
+                "mailbox-duty".to_string(),
+                "hop limit reached (chain sched:mailbox-duty:1752478800000)".to_string()
+            )]
+        );
+        assert_eq!(dispatcher.count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skip_event_pins_wire_shape() {
+        // Issue #172 gap 2: the skip record's wire shape — consumers key on
+        // the kind string, the correlation carries the chain, and the reason
+        // is machine-readable without parsing the prose.
+        let ev = skip_event("mailbox-duty", "sched:mailbox-duty:1", "hop limit reached");
+        assert_eq!(ev.kind.as_str(), "fixture.run.skip");
+        assert_eq!(ev.correlation_id.as_deref(), Some("sched:mailbox-duty:1"));
+        let reason = ev.extra.iter().find(|(k, _)| k == "reason");
+        assert_eq!(
+            reason.map(|(_, v)| v.as_str().unwrap_or_default()),
+            Some("hop limit reached")
+        );
+        let fixture = ev.extra.iter().find(|(k, _)| k == "fixture");
+        assert_eq!(
+            fixture.map(|(_, v)| v.as_str().unwrap_or_default()),
+            Some("mailbox-duty")
+        );
+        assert!(ev
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("mailbox-duty"));
     }
 
     #[test]
