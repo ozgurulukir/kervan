@@ -29,6 +29,7 @@ use super::peers::{MeshPeer, TrustTier};
 use super::thread::LogicalSessionManager;
 use crate::engine::fixture::notify_mailbox_delivered;
 use crate::engine::wake::{WakeEvent, WakeManager};
+use crate::fs_atomic::write_atomic_async;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -36,6 +37,8 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -100,7 +103,7 @@ impl MailboxJournalEvent {
 }
 
 /// One journal record: the event, the full envelope snapshot, and context.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MailboxJournalEntry {
     pub seq: u64,
     pub recorded_at: u64,
@@ -453,6 +456,15 @@ struct MailboxState {
     journal_next_seq: u64,
 }
 
+/// Disk persistence for the oversight journal (issue #192): entries append
+/// to `path` as JSONL, compacted back to the in-memory window every
+/// `MAILBOX_JOURNAL_CAPACITY` appends so the file stays bounded. Every disk
+/// failure degrades to stderr — observability never gates delivery.
+struct JournalStore {
+    path: PathBuf,
+    appends_since_compact: AtomicUsize,
+}
+
 /// Store-and-forward agent mailbox for one node.
 #[derive(Clone)]
 pub struct AgentMailbox {
@@ -460,6 +472,7 @@ pub struct AgentMailbox {
     capacity: usize,
     guard: ExtractionGuard,
     state: Arc<Mutex<MailboxState>>,
+    journal_store: Arc<RwLock<Option<Arc<JournalStore>>>>,
     dispatcher: Arc<RwLock<Option<Arc<dyn MailboxWireDispatcher>>>>,
     artifact_versions: Arc<RwLock<Option<Arc<dyn ArtifactVersionResolver>>>>,
     wake: Arc<RwLock<Option<Arc<WakeManager>>>>,
@@ -485,6 +498,7 @@ impl AgentMailbox {
                 journal: VecDeque::new(),
                 journal_next_seq: 0,
             })),
+            journal_store: Arc::new(RwLock::new(None)),
             dispatcher: Arc::new(RwLock::new(None)),
             artifact_versions: Arc::new(RwLock::new(None)),
             wake: Arc::new(RwLock::new(None)),
@@ -502,7 +516,9 @@ impl AgentMailbox {
     }
 
     /// Appends one lifecycle record to the bounded journal (drop-oldest).
-    /// Observability only: callers never branch on journal state.
+    /// Observability only: callers never branch on journal state. When a
+    /// journal store is bound, the entry also lands on disk (issue #192) —
+    /// the append runs OUTSIDE the state lock and never fails the run.
     async fn journal_push(
         &self,
         event: MailboxJournalEvent,
@@ -510,20 +526,117 @@ impl AgentMailbox {
         reason: Option<String>,
         peer_node_id: Option<String>,
     ) {
-        let mut state = self.state.lock().await;
-        let seq = state.journal_next_seq;
-        state.journal_next_seq += 1;
-        state.journal.push_back(MailboxJournalEntry {
-            seq,
-            recorded_at: now_secs(),
-            event,
-            envelope: envelope.clone(),
-            reason,
-            peer_node_id,
-        });
-        while state.journal.len() > MAILBOX_JOURNAL_CAPACITY {
-            state.journal.pop_front();
+        let (entry, journal_len) = {
+            let mut state = self.state.lock().await;
+            let seq = state.journal_next_seq;
+            state.journal_next_seq += 1;
+            let entry = MailboxJournalEntry {
+                seq,
+                recorded_at: now_secs(),
+                event,
+                envelope: envelope.clone(),
+                reason,
+                peer_node_id,
+            };
+            state.journal.push_back(entry.clone());
+            while state.journal.len() > MAILBOX_JOURNAL_CAPACITY {
+                state.journal.pop_front();
+            }
+            (entry, state.journal.len())
+        };
+        let Some(store) = self.journal_store.read().await.clone() else {
+            return;
+        };
+        match serde_json::to_string(&entry) {
+            Ok(line) => {
+                if let Err(e) = append_journal_line(&store.path, &line).await {
+                    eprintln!("[mailbox-journal] append failed: {e}");
+                }
+            }
+            Err(e) => eprintln!("[mailbox-journal] serialize failed: {e}"),
         }
+        // Compact once per journal window so the file never grows without
+        // bound: rewrite it with exactly the in-memory entries. A raced
+        // reset only delays the compaction to the next window.
+        if store.appends_since_compact.fetch_add(1, Ordering::Relaxed) + 1
+            >= MAILBOX_JOURNAL_CAPACITY
+        {
+            store.appends_since_compact.store(0, Ordering::Relaxed);
+            if let Err(e) = self.compact_journal(&store.path, journal_len).await {
+                eprintln!("[mailbox-journal] compaction failed: {e}");
+            }
+        }
+    }
+
+    /// Rewrites the journal file with the current in-memory window
+    /// (atomic tmp + rename via `fs_atomic`).
+    async fn compact_journal(
+        &self,
+        path: &std::path::Path,
+        journal_len: usize,
+    ) -> std::io::Result<()> {
+        let lines = {
+            let state = self.state.lock().await;
+            let mut buf = String::with_capacity(journal_len * 256);
+            for entry in &state.journal {
+                buf.push_str(&serde_json::to_string(entry).map_err(|e| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+                })?);
+                buf.push('\n');
+            }
+            buf
+        };
+        write_atomic_async(path.to_path_buf(), lines.into_bytes()).await
+    }
+
+    /// Binds the journal's disk store (issue #192). Unbound (the default),
+    /// the journal stays in-memory only — fixture and test mailboxes are
+    /// unaffected.
+    pub async fn set_journal_store(&self, path: PathBuf) {
+        *self.journal_store.write().await = Some(Arc::new(JournalStore {
+            path,
+            appends_since_compact: AtomicUsize::new(0),
+        }));
+    }
+
+    /// Seeds the in-memory journal from the bound store's JSONL file
+    /// (issue #192). Malformed lines are skipped with a count on stderr;
+    /// only the newest `capacity` entries survive the in-memory bound and
+    /// the sequence counter continues after the highest loaded seq, so ids
+    /// stay monotonic across restarts. A missing file is a fresh start.
+    pub async fn load_journal(&self) {
+        let Some(store) = self.journal_store.read().await.clone() else {
+            return;
+        };
+        let Ok(raw) = tokio::fs::read_to_string(&store.path).await else {
+            return;
+        };
+        let (mut loaded, mut skipped) = (Vec::new(), 0usize);
+        for line in raw.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<MailboxJournalEntry>(line) {
+                Ok(entry) => loaded.push(entry),
+                Err(_) => skipped += 1,
+            }
+        }
+        if skipped > 0 {
+            eprintln!("[mailbox-journal] skipped {skipped} malformed line(s) while restoring");
+        }
+        let mut state = self.state.lock().await;
+        let next_seq = loaded
+            .iter()
+            .map(|e| e.seq)
+            .max()
+            .map(|max| max.saturating_add(1))
+            .unwrap_or(state.journal_next_seq);
+        if loaded.len() > MAILBOX_JOURNAL_CAPACITY {
+            let drop = loaded.len() - MAILBOX_JOURNAL_CAPACITY;
+            loaded.drain(..drop);
+        }
+        state.journal = loaded.into();
+        state.journal_next_seq = next_seq;
     }
 
     /// Read-only observability: the lifecycle journal, oldest first.
@@ -1244,6 +1357,24 @@ mod mailbox_thread_tests {
     fn thread_empty_input_yields_empty_thread() {
         assert!(mailbox_thread(Vec::new(), "t1").is_empty());
     }
+}
+
+/// Appends one JSONL line to the journal file (create-if-missing), 0600 at
+/// creation time (the mode only applies to the fresh file, so an existing
+/// journal's permissions are never touched) — the journal carries envelope
+/// payload snapshots and must never blink into existence world-readable.
+async fn append_journal_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut f = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+        .await?;
+    f.write_all(line.as_bytes()).await?;
+    f.write_all(b"\n").await?;
+    f.flush().await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2085,5 +2216,146 @@ mod tests {
             lines[0]["kind"], "mailbox.delivered",
             "a delivered envelope is never escalated"
         );
+    }
+
+    /// Issue #192: with a journal store bound, queued envelopes land on disk
+    /// (JSONL, 0600 on creation) and a FRESH mailbox instance seeding from
+    /// the same file restores the exact journal window, continuing the
+    /// sequence monotonically.
+    #[tokio::test]
+    async fn test_journal_persists_across_mailbox_instances() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let journal_path = tmp.path().join("mailbox-journal.jsonl");
+        let sender = identity("persist-sender");
+        let target = identity("persist-target");
+
+        let first = AgentMailbox::new(sender.clone());
+        first.set_journal_store(journal_path.clone()).await;
+        for i in 0..3 {
+            let mut env = envelope(&sender, &target, MailboxMessageType::StatusPing);
+            env.message_id = format!("persist-{i}");
+            first.send(env).await.expect("queue envelope");
+        }
+        let live = first.journal().await;
+        assert_eq!(live.len(), 3);
+
+        // 0600 on first creation: the journal snapshots envelope payloads.
+        let mode = std::fs::metadata(&journal_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "journal file must be operator-only");
+
+        // A fresh process (new mailbox instance, same node identity — a
+        // restart keeps the node's identity) seeds from the same file.
+        let second = AgentMailbox::new(sender.clone());
+        second.set_journal_store(journal_path.clone()).await;
+        second.load_journal().await;
+        let restored = second.journal().await;
+        assert_eq!(
+            restored, live,
+            "restart must restore the exact journal window"
+        );
+
+        // The sequence continues after the loaded maximum (no reuse).
+        let mut env = envelope(&sender, &target, MailboxMessageType::StatusPing);
+        env.message_id = "persist-post-restart".to_string();
+        second.send(env).await.expect("queue envelope");
+        let journal = second.journal().await;
+        assert_eq!(journal.len(), 4);
+        assert_eq!(journal[3].envelope.message_id, "persist-post-restart");
+        assert!(
+            journal[3].seq > restored[2].seq,
+            "post-restart seq must be strictly greater than the loaded max"
+        );
+    }
+
+    /// Tolerant restore: a torn/corrupt line (crash mid-append) is skipped
+    /// with the valid remainder intact.
+    #[tokio::test]
+    async fn test_journal_restore_skips_malformed_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let journal_path = tmp.path().join("mailbox-journal.jsonl");
+        let sender = identity("torn-sender");
+        let target = identity("torn-target");
+
+        let writer = AgentMailbox::new(sender.clone());
+        writer.set_journal_store(journal_path.clone()).await;
+        let mut env = envelope(&sender, &target, MailboxMessageType::StatusPing);
+        env.message_id = "torn-valid-1".to_string();
+        writer.send(env).await.expect("queue envelope");
+        let valid_line = std::fs::read_to_string(&journal_path).unwrap();
+
+        // Simulate a torn append: half a line between two valid records.
+        let mut env = envelope(&sender, &target, MailboxMessageType::StatusPing);
+        env.message_id = "torn-valid-2".to_string();
+        writer.send(env).await.expect("queue envelope");
+        let good = std::fs::read_to_string(&journal_path).unwrap();
+        let (first_line, rest) = good.split_once('\n').unwrap();
+        std::fs::write(
+            &journal_path,
+            format!("{first_line}\n{{\"seq\":99,\"torn\n{rest}"),
+        )
+        .unwrap();
+        drop(valid_line);
+
+        let reader = AgentMailbox::new(identity("torn-reader"));
+        reader.set_journal_store(journal_path).await;
+        reader.load_journal().await;
+
+        let journal = reader.journal().await;
+        assert_eq!(
+            journal
+                .iter()
+                .map(|e| e.envelope.message_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["torn-valid-1", "torn-valid-2"],
+            "the torn middle line must be skipped, valid lines kept"
+        );
+        assert_eq!(journal[1].seq, 1);
+    }
+
+    /// The disk file stays bounded: once per journal window the store is
+    /// rewritten with exactly the in-memory window, so the oldest entries
+    /// leave the file instead of accumulating forever.
+    #[tokio::test]
+    async fn test_journal_file_compacts_to_the_memory_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let journal_path = tmp.path().join("mailbox-journal.jsonl");
+        let sender = identity("compact-sender");
+        let target = identity("compact-target");
+        // Oversized queue capacity so per-peer evictions cannot add their
+        // own journal entries and pollute the count.
+        let mailbox = AgentMailbox::with_capacity(sender.clone(), MAILBOX_JOURNAL_CAPACITY * 3);
+        mailbox.set_journal_store(journal_path.clone()).await;
+
+        let total = MAILBOX_JOURNAL_CAPACITY * 2 + 4;
+        for i in 0..total {
+            let mut env = envelope(&sender, &target, MailboxMessageType::StatusPing);
+            env.message_id = format!("compact-{i}");
+            mailbox.send(env).await.expect("queue envelope");
+        }
+
+        // Compactions fired at appends #1024 and #2048: the file now holds
+        // the post-#2048 window (seqs 1024..2047) plus the 4 trailing
+        // appends — the first 1024 entries are gone from disk.
+        let raw = std::fs::read_to_string(&journal_path).unwrap();
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(
+            lines.len(),
+            MAILBOX_JOURNAL_CAPACITY + 4,
+            "file must hold the compaction window plus trailing appends"
+        );
+        let first: MailboxJournalEntry = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first.seq, MAILBOX_JOURNAL_CAPACITY as u64);
+
+        // The in-memory window is the newest CAPACITY entries; disk holds
+        // the last compaction window plus the trailing appends — both start
+        // at or after seq CAPACITY, so the oldest quarter is gone from both.
+        let journal = mailbox.journal().await;
+        assert_eq!(journal.len(), MAILBOX_JOURNAL_CAPACITY);
+        assert_eq!(journal[0].seq, (total - MAILBOX_JOURNAL_CAPACITY) as u64);
     }
 }

@@ -1617,6 +1617,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mailbox = Arc::new(baoclaw_core::mesh::mailbox::AgentMailbox::new(
                     identity.clone(),
                 ));
+                // Oversight journal persists across restarts (issue #192):
+                // JSONL in the mesh state dir, seeded back at startup.
+                mailbox
+                    .set_journal_store(
+                        baoclaw_core::mesh::resolve_mesh_state_dir(Some(&baoclaw_config.mesh))
+                            .join("mailbox-journal.jsonl"),
+                    )
+                    .await;
+                mailbox.load_journal().await;
                 mailbox.set_wake(Arc::clone(&wake_manager)).await;
                 if let Some(ref catalog) = headless_kit.catalog {
                     mailbox
