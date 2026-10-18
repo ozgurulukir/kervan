@@ -525,9 +525,10 @@ impl MeshStreamRouter {
 
     /// Serves an inbound Stream 0x04 envelope: peers absent from the pinned
     /// registry are dropped (no open relay), then the mailbox runs the
-    /// addressed-to-self, TTL, size, pinned-tier, and attestation gates and
-    /// answers with an ack so the at-least-once sender can retire its entry.
-    /// A delivered envelope drains into a wake session on this node.
+    /// addressed-to-self, TTL, size, session-identity binding, pinned-tier,
+    /// and attestation gates and answers with an ack so the at-least-once
+    /// sender can retire its entry. A delivered envelope drains into a wake
+    /// session on this node.
     async fn handle_mailbox_envelope(
         &self,
         node_id: &str,
