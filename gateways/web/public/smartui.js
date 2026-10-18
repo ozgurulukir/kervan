@@ -630,10 +630,12 @@
    *  kind (and `task.completed` can report a failed run), so the color must
    *  follow the verdict, not the name. Events without `ok` tone by kind,
    *  with `mailbox.escalation` warned ahead of its info-toned `mailbox.*`
-   *  siblings. */
+   *  siblings, and a governance skip (`fixture.run.skip`, issue #172) warned
+   *  so an audit rejection never renders as a green success. */
   function feedTone(ev) {
     if (ev && ev.ok === false) return "error";
     const k = String((ev && ev.kind) || "");
+    if (k === "fixture.run.skip") return "warn";
     if (/error|fail|crash/.test(k)) return "error";
     if (/warn|escalat/.test(k)) return "warn";
     if (/wake|session/.test(k)) return "accent";
