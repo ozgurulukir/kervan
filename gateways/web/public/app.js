@@ -3808,6 +3808,18 @@ inputEl.focus();
   function payloadText(m) {
     const p = m ? m.payload : undefined;
     if (p === undefined || p === null) return "(empty payload)";
+    // build_envelope wraps payload as a REAL JSON OBJECT {"text": payload};
+    // unwrap the same canonical single-key shape here as the string branch
+    // below, so object-form payloads render as text instead of raw JSON.
+    // Multi-key objects and non-string text keep the raw render (cb57844).
+    if (
+      p &&
+      typeof p === "object" &&
+      !Array.isArray(p) &&
+      Object.keys(p).length === 1 &&
+      typeof p.text === "string"
+    )
+      return p.text;
     if (typeof p === "string") {
       try {
         const o = JSON.parse(p);

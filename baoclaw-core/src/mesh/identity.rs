@@ -126,6 +126,47 @@ impl NodeIdentity {
         seed.copy_from_slice(&persisted.secret_key_bytes);
         let mut id = Self::from_seed(&seed, Some(persisted.alias));
         id.created_at = persisted.created_at;
+
+        // Fail-closed consistency assert: the advertised identity
+        // (`node_id` / `public_key_base64`) must be derived from the same seed
+        // we are about to sign with. A mismatch means the file was tampered
+        // with (e.g. pubkey swapped onto a foreign seed) — the daemon would
+        // otherwise sign with a key that does not match its advertised
+        // public key, and every attestation/peer verification would break.
+        let derived_pub = id
+            .verifying_key()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?
+            .to_bytes();
+        let advertised_pub = BASE64
+            .decode(persisted.public_key_base64.as_bytes())
+            .map_err(|e| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Invalid base64 in identity public_key_base64: {}", e),
+                )
+            })?;
+        if advertised_pub != derived_pub.as_slice() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Identity file inconsistent: public_key_base64 does not match the \
+                     seed-derived key (advertised node_id={}, derived node_id={}). \
+                     Refusing to load a tampered identity — regenerate mesh_identity.json.",
+                    persisted.node_id, id.node_id
+                ),
+            ));
+        }
+        if !persisted.node_id.eq_ignore_ascii_case(id.node_id.as_str()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Identity file inconsistent: node_id does not match the seed-derived \
+                     key (advertised node_id={}, derived node_id={}). Refusing to load a \
+                     tampered identity — regenerate mesh_identity.json.",
+                    persisted.node_id, id.node_id
+                ),
+            ));
+        }
         Ok(id)
     }
 
@@ -183,6 +224,17 @@ impl NodeIdentity {
     pub fn verifying_key(&self) -> Result<VerifyingKey, std::io::Error> {
         let signing = self.signing_key()?;
         Ok(signing.verifying_key())
+    }
+
+    /// Non-sensitive fingerprint of the ADVERTISED public key: the first 12
+    /// hex chars of SHA-256 over the decoded `public_key_base64` bytes.
+    /// For operator startup logs only — never logs the key or the seed itself.
+    pub fn pubkey_fingerprint(&self) -> String {
+        let pub_bytes = BASE64
+            .decode(self.public_key_base64.as_bytes())
+            .unwrap_or_default();
+        let digest = Sha256::digest(&pub_bytes);
+        hex_encode(&digest)[..12].to_string()
     }
 
     /// Signs an arbitrary message using the node's Ed25519 private key.
@@ -297,5 +349,72 @@ mod tests {
         assert_eq!(id1.node_id, id2.node_id);
         assert_eq!(id1.node_urn, id2.node_urn);
         assert_eq!(id1.secret_key_bytes, id2.secret_key_bytes);
+    }
+
+    #[test]
+    fn test_parse_persisted_rejects_tampered_pubkey() {
+        // Fail-closed: a persisted identity whose advertised public key /
+        // node_id does not derive from the seed must be rejected, never
+        // silently signed with the seed while advertising a foreign key.
+        let id = NodeIdentity::from_seed(&[7u8; 32], Some("honest-node".to_string()));
+        let mut persisted: serde_json::Value = serde_json::to_value(PersistedNodeIdentity {
+            node_id: id.node_id.clone(),
+            node_urn: id.node_urn.clone(),
+            alias: id.alias.clone(),
+            public_key_base64: id.public_key_base64.clone(),
+            created_at: id.created_at,
+            secret_key_bytes: id.secret_key_bytes.clone(),
+        })
+        .expect("serialize persisted identity");
+
+        // Swap in a foreign public key (different seed → different pubkey).
+        let foreign = NodeIdentity::from_seed(&[9u8; 32], None);
+        persisted["public_key_base64"] =
+            serde_json::Value::String(foreign.public_key_base64.clone());
+        let tampered = serde_json::to_vec(&persisted).expect("serialize tampered");
+        let err =
+            NodeIdentity::parse_persisted(&tampered).expect_err("tampered pubkey must fail closed");
+        assert!(err.to_string().contains("inconsistent"));
+
+        // Tampered node_id (hex form) must also be rejected.
+        let mut persisted2: serde_json::Value = serde_json::to_value(PersistedNodeIdentity {
+            node_id: id.node_id.clone(),
+            node_urn: id.node_urn.clone(),
+            alias: id.alias.clone(),
+            public_key_base64: id.public_key_base64.clone(),
+            created_at: id.created_at,
+            secret_key_bytes: id.secret_key_bytes.clone(),
+        })
+        .expect("serialize persisted identity");
+        persisted2["node_id"] = serde_json::Value::String(foreign.node_id.clone());
+        let tampered2 = serde_json::to_vec(&persisted2).expect("serialize tampered node_id");
+        assert!(NodeIdentity::parse_persisted(&tampered2).is_err());
+
+        // Honest (self-consistent) files still load.
+        let honest = serde_json::to_vec(
+            &serde_json::to_value(PersistedNodeIdentity {
+                node_id: id.node_id.clone(),
+                node_urn: id.node_urn.clone(),
+                alias: id.alias.clone(),
+                public_key_base64: id.public_key_base64.clone(),
+                created_at: id.created_at,
+                secret_key_bytes: id.secret_key_bytes.clone(),
+            })
+            .expect("serialize honest"),
+        )
+        .expect("serialize honest bytes");
+        assert!(NodeIdentity::parse_persisted(&honest).is_ok());
+    }
+
+    #[test]
+    fn test_pubkey_fingerprint_shape_and_determinism() {
+        let id = NodeIdentity::from_seed(&[5u8; 32], Some("fp-node".to_string()));
+        let fp = id.pubkey_fingerprint();
+        assert_eq!(fp.len(), 12);
+        assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
+        // Deterministic for the same identity, distinct across identities.
+        assert_eq!(fp, id.pubkey_fingerprint());
+        let other = NodeIdentity::from_seed(&[6u8; 32], None);
+        assert_ne!(fp, other.pubkey_fingerprint());
     }
 }
