@@ -438,11 +438,21 @@ mod tests {
     /// Write a POSIX-sh fake MCP server into a tempdir and return its spec
     /// for use with [`McpClient::connect`]. Scripts echo the request id back
     /// from the raw line (no jq dependency) so the demux matches.
+    ///
+    /// The script lands via write-tmp → chmod → rename: spawning a file that
+    /// was JUST written and chmod'ed in place intermittently fails with
+    /// `ETXTBSY` ("Text file busy") on this machine's filesystem stack — the
+    /// exec races the write still being attributed to the inode. Renaming
+    /// the finished file into place closes that window (the spawned path is
+    /// never re-opened for write after it exists), which is the shared
+    /// resource behind the handshake-test flakes tracked in issue #185.
     fn write_fake_server(dir: &Path, name: &str, script: &str) -> McpServerInfo {
         let path = dir.join(name);
-        std::fs::write(&path, script).unwrap();
+        let staging = dir.join(format!("{name}.staging"));
+        std::fs::write(&staging, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&staging, &path).unwrap();
         stdio_spec("fake", path.to_str().unwrap(), HashMap::new())
     }
 
@@ -510,11 +520,17 @@ done
 exit 0
 "#;
 
+    /// Headroom against parallel-suite load: the test pins PROTOCOL
+    /// semantics (ping answered, sampling degraded, catalog shape), not a
+    /// boot-latency SLA — each handshake leg shares the caller's budget, and
+    /// a 5s budget flaked under full-suite parallel builds (issue #185).
+    const HANDSHAKE_TEST_BUDGET: Duration = Duration::from_secs(30);
+
     #[tokio::test]
     async fn connect_handshake_list_and_verify_ping_sampling_handling() {
         let dir = tempfile::TempDir::new().unwrap();
         let spec = write_fake_server(dir.path(), "happy.sh", HAPPY_SERVER);
-        let (client, tools) = connect_at(&spec, Duration::from_secs(5)).await;
+        let (client, tools) = connect_at(&spec, HANDSHAKE_TEST_BUDGET).await;
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "echo_tool");
         assert_eq!(
@@ -527,7 +543,7 @@ exit 0
             Some("probe ping=ok sampling=ok")
         );
         let outcome = client
-            .call_tool("echo_tool", json!({"text": "hi"}), Duration::from_secs(5))
+            .call_tool("echo_tool", json!({"text": "hi"}), HANDSHAKE_TEST_BUDGET)
             .await
             .unwrap();
         assert_eq!(outcome.data, json!("echoed"));
@@ -629,13 +645,19 @@ done
 
     #[tokio::test]
     async fn crash_during_handshake_maps_to_closed() {
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let spec = write_fake_server(dir.path(), "crash.sh", CRASH_AFTER_INIT_SERVER);
-        let result = McpClient::connect(&spec, Duration::from_secs(5)).await;
+        let result = McpClient::connect(&spec, Duration::from_secs(30)).await;
         match result {
-            Err(McpError::Closed) | Err(McpError::Timeout(_)) => {}
-            Err(other) => panic!("expected Closed/Timeout, got {other}"),
-            Ok(_) => panic!("expected Closed/Timeout, got Ok"),
+            // The verdict for a server that died mid-handshake is "fails,
+            // never hangs": Closed (the reader classified the EOF first),
+            // Timeout (a leg starved under load), or Io (the
+            // notifications/initialized write hit the dead child's stdin as
+            // EPIPE before the reader's EOF landed — a pure race, observed
+            // under full-suite parallel builds, issue #185).
+            Err(McpError::Closed) | Err(McpError::Timeout(_)) | Err(McpError::Io(_)) => {}
+            Err(other) => panic!("expected Closed/Timeout/Io, got {other}"),
+            Ok(_) => panic!("expected Closed/Timeout/Io, got Ok"),
         }
     }
 }
