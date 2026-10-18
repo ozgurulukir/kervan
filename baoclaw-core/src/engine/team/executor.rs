@@ -1262,6 +1262,7 @@ impl TeamExecutor {
             let event_tx_clone = self.event_tx.clone();
             let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
             let agent_ref = team.get_agent(&agent_id).expect("agent exists").clone();
+            let agent_deliverables = agent_ref.deliverables.clone();
             let agent_project_slug = project_slug.clone();
             let budget_guard = budget.clone();
 
@@ -1284,6 +1285,7 @@ impl TeamExecutor {
                             project_slug: agent_project_slug,
                             isolate_worktrees: is_isolated,
                             policy: Some(agent_policy.clone()),
+                            deliverables: agent_deliverables,
                         },
                         abort_rx_clone,
                     )
@@ -1687,6 +1689,7 @@ impl TeamExecutor {
                         project_slug: project_slug.clone(),
                         isolate_worktrees: is_isolated,
                         policy: Some(agent_policy.clone()),
+                        deliverables: agent.deliverables.clone(),
                     },
                     abort_rx.clone(),
                 )
@@ -2173,6 +2176,10 @@ impl TeamExecutor {
                 let event_tx_clone = self.event_tx.clone();
                 let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
                 let sub_agent_for_remote = agent_ref;
+                let agent_deliverables = sub_agent_for_remote
+                    .as_ref()
+                    .map(|a| a.deliverables.clone())
+                    .unwrap_or_default();
                 let node_project_slug = project_slug.clone();
                 let budget_guard = budget.clone();
 
@@ -2196,6 +2203,7 @@ impl TeamExecutor {
                                     project_slug: node_project_slug,
                                     isolate_worktrees: is_isolated,
                                     policy: Some(agent_policy),
+                                    deliverables: agent_deliverables,
                                 },
                                 agent_abort_rx,
                             )
