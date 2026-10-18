@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { baoclawHome } from "baoclaw-ipc/config";
 
 /** Updates are pushed over the WS in one message — refuse to buffer more. */
 export const MAX_DATA_FILE_BYTES = 2 * 1024 * 1024;
@@ -46,9 +47,10 @@ interface WatchEntry {
 const watchers = new WeakMap<object, Map<string, WatchEntry>>();
 
 export function resolveDataRoot(): string {
-  return path.resolve(
-    process.env.BAOCLAW_HOME || path.join(os.homedir(), ".baoclaw"),
-  );
+  // Shared helper (#181): the trimmed BAOCLAW_HOME resolution the CLI and
+  // ts-ipc use, so a whitespace-padded env value cannot fork a second
+  // data root away from where the daemon writes the feed.
+  return path.resolve(baoclawHome());
 }
 
 /**
