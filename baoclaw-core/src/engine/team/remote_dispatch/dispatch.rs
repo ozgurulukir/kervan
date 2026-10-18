@@ -57,6 +57,10 @@ pub struct RemoteSubagentDispatch<'a> {
     pub project_slug: &'a str,
     pub isolate_worktrees: bool,
     pub policy: Option<&'a AgentPolicy>,
+    /// Caller-declared deliverable paths (relative); the worker publishes them
+    /// into its CAS store and returns the {path, urn, sha256} manifest inside
+    /// the attested response (issue #180). An empty list publishes nothing.
+    pub deliverables: Vec<String>,
     pub abort_rx: watch::Receiver<bool>,
 }
 
@@ -80,6 +84,7 @@ pub async fn execute_remote_subagent(
         project_slug,
         isolate_worktrees,
         policy,
+        deliverables,
         mut abort_rx,
     } = params;
 
@@ -127,6 +132,7 @@ pub async fn execute_remote_subagent(
             "timeout_secs": policy.map(|p| p.timeout_secs),
             "node_affinity": agent.node_affinity,
             "required_capabilities": agent.required_capabilities,
+            "deliverables": deliverables,
         }),
         caller_node_urn: caller_urn,
         locality: ExecutionLocality::Remote {
@@ -377,6 +383,7 @@ mod tests {
             project_slug: "proj",
             isolate_worktrees: false,
             policy: None,
+            deliverables: Vec::new(),
             abort_rx,
         })
         .await
@@ -388,5 +395,116 @@ mod tests {
         let usage = result.usage.expect("usage");
         assert_eq!(usage.total(), 200);
         assert!((result.cost_usd - 0.5).abs() < 1e-9);
+    }
+
+    /// Issue #180: the team-executor plumbing must carry the agent's declared
+    /// `deliverables` into the `subagent_task` request input — the worker-side
+    /// publication contract (`mesh::cas_publish::requested_deliverables`)
+    /// reads exactly that field.
+    #[tokio::test]
+    async fn execute_remote_subagent_forwards_agent_deliverables_in_request_input() {
+        struct CapturingDispatcher {
+            identity: NodeIdentity,
+            captured: std::sync::Mutex<Option<serde_json::Value>>,
+        }
+
+        #[async_trait::async_trait]
+        impl RemoteToolDispatcher for CapturingDispatcher {
+            async fn dispatch(
+                &self,
+                _target_node_urn: &str,
+                request: MetaToolRpcRequest,
+            ) -> Result<MetaToolRpcResponse, ToolError> {
+                *self.captured.lock().expect("capture lock") = Some(request.input);
+                let result = ToolResult {
+                    data: serde_json::json!({ "output": "ok" }),
+                    is_error: false,
+                };
+                let payload = serde_json::to_vec(&result).unwrap();
+                let attestation =
+                    ToolAttestationEnvelope::sign(&request.call_id, &self.identity, &payload)
+                        .unwrap();
+                Ok(MetaToolRpcResponse {
+                    call_id: request.call_id,
+                    result,
+                    attestation,
+                })
+            }
+
+            async fn cancel(&self, _target_node_urn: &str, _call_id: &str) {}
+        }
+
+        let identity = NodeIdentity::generate(Some("plumb-node".to_string()));
+        let verifying_key = identity.verifying_key().expect("verifying key");
+        let captured = Arc::new(CapturingDispatcher {
+            identity,
+            captured: std::sync::Mutex::new(None),
+        });
+        let mut agent = SubAgent::new("d1", "declare deliverables");
+        agent.deliverables = vec!["out/report.md".to_string(), "build/bin".to_string()];
+        let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+
+        execute_remote_subagent(RemoteSubagentDispatch {
+            dispatcher: Arc::clone(&captured) as Arc<dyn RemoteToolDispatcher>,
+            peer: &test_cap(),
+            verifying_key: &verifying_key,
+            agent: &agent,
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "t",
+            model: "m",
+            cwd: ".",
+            project_slug: "proj",
+            isolate_worktrees: false,
+            policy: None,
+            deliverables: agent.deliverables.clone(),
+            abort_rx,
+        })
+        .await
+        .expect("signed round trip");
+
+        let input = captured
+            .captured
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .expect("request captured");
+        assert_eq!(
+            input["deliverables"],
+            serde_json::json!(["out/report.md", "build/bin"])
+        );
+
+        // The no-deliverables default keeps the field present but empty: the
+        // worker contract treats an empty list as no publication.
+        let (_tx, abort_rx) = tokio::sync::watch::channel(false);
+        execute_remote_subagent(RemoteSubagentDispatch {
+            dispatcher: Arc::clone(&captured) as Arc<dyn RemoteToolDispatcher>,
+            peer: &test_cap(),
+            verifying_key: &verifying_key,
+            agent: &SubAgent::new("d2", "no deliverables"),
+            prompt: "p",
+            role: None,
+            team_task: None,
+            session_id: "s",
+            team_id: "t",
+            model: "m",
+            cwd: ".",
+            project_slug: "proj",
+            isolate_worktrees: false,
+            policy: None,
+            deliverables: Vec::new(),
+            abort_rx,
+        })
+        .await
+        .expect("signed round trip");
+        let input = captured
+            .captured
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .expect("request captured");
+        assert_eq!(input["deliverables"], serde_json::json!([]));
     }
 }
