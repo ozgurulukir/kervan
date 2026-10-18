@@ -675,7 +675,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Scheduled & Periodic Tasks:** When the user asks for scheduled recurring checks, periodic audits, or future reminders, use `CronTool(operation: \"add\", name: \"...\", schedule: \"...\", prompt: \"...\")`. Use `CronTool(operation: \"list\")` to inspect scheduled jobs.\n\
      - **Event-Driven Wake-ups:** When the user wants something to happen automatically when an event fires (a team or background task finishing, a catalog artifact appearing, a cron job ending, an inbound webhook), use `WakeTool(operation: \"add\", name: \"...\", event_pattern: \"team.completed|task.completed|artifact.created|cron.job_finished|*\", prompt: \"...\")` instead of scheduling a polling cron job. Pass `TaskTool(operation: \"start\", ..., on_completion: \"<subscription name or follow-up prompt>\")` to react to a task's result the moment it lands. Inspect recent wakes with `WakeTool(operation: \"history\")`.\n\
      - **Background & Asynchronous Tasks:** When the user asks to run long-running builds, tests, or benchmarks in the background while continuing conversation, use `TaskTool(operation: \"start\", description: \"...\", prompt: \"...\")`. Inspect progress or fetch finished results with `TaskTool(operation: \"status\", task_id: \"...\")` or `TaskTool(operation: \"list\")`, and cancel tasks with `TaskTool(operation: \"stop\", task_id: \"...\")`.\n\
-     - **Self-Improvement & Rules:** Use `EvolveTool(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
+     - **Self-Improvement & Rules:** Use `Evolve(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
      - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`) or `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`) to route specialized tasks to connected mesh peers. A routed sub-agent executes in an ephemeral sandbox worktree on the peer host, and its results come back Ed25519-attestation verified and tagged `locality: \"remote\"`. Routing fails loudly when no connected peer matches (or the mesh transport is unavailable); set `fallback_local: true` to explicitly allow local execution when the peer cannot be resolved.\n\
      - **Domain Skills & Modular Guidelines:** For detailed execution workflows, load the focused companion skills: `Skill(skill: \"team-orchestration\")` for multi-stage DAGs, `Skill(skill: \"team-worktrees\")` for git worktree isolation, `Skill(skill: \"catalog-lineage\")` for deliverable freshness and W3C PROV staleness diagnosis, or `Skill(skill: \"fleet-mesh\")` for distributed multi-host fleet operations."
@@ -1785,7 +1785,10 @@ mod resolve_session_tests {
         assert!(prompt_str.contains("ProjectTool"));
         assert!(prompt_str.contains("CronTool"));
         assert!(prompt_str.contains("TaskTool"));
-        assert!(prompt_str.contains("EvolveTool"));
+        // The registry name is `Evolve` (issue #184): the prompt must teach
+        // the identifier schema-driven invocation actually resolves.
+        assert!(prompt_str.contains("Evolve(operation:"));
+        assert!(!prompt_str.contains("EvolveTool"));
         assert!(prompt_str.contains("ProjectNoteTool"));
         assert!(prompt_str.contains("TodoWriteTool"));
         assert!(prompt_str.contains("ToolSearchTool"));
