@@ -955,7 +955,7 @@
     const ex = ev.extras && typeof ev.extras === "object" ? ev.extras : ev;
     if (kind === "fixture.run.end") {
       // The emitter folds the fixture id into the reason text:
-      // "fixture '<id>' run <run_id>" (engine/fixture/engine.rs).
+      // "fixture '<id>' run <run_id>" (engine/fixture/engine/mod.rs).
       const m = /fixture '([^']+)' run /.exec(
         String(ex.reason ?? ev.reason ?? ""),
       );
