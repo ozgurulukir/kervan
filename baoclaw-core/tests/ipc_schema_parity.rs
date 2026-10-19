@@ -73,16 +73,18 @@ fn test_ipc_schema_parity_with_typescript() {
         }
     }
 
-    assert_eq!(
-        rust_methods.len(),
-        123,
-        "Expected exactly 123 Rust ClientMethod methods, found {}",
+    // Sanity bounds only: exact counts belong to the diff assertions below, which fail on any
+    // one-side addition. These guards catch catastrophic parser drift (empty or half-parsed
+    // sets) after a router.rs/protocol.ts format change, without pinning a magic number that
+    // goes stale on every benign RPC addition.
+    assert!(
+        rust_methods.len() >= 100,
+        "Suspiciously few Rust ClientMethod methods parsed ({}), parser/format drift in router.rs?",
         rust_methods.len()
     );
-    assert_eq!(
-        ts_methods.len(),
-        123,
-        "Expected exactly 123 TypeScript ALL_IPC_METHODS methods, found {}",
+    assert!(
+        ts_methods.len() >= 100,
+        "Suspiciously few TypeScript ALL_IPC_METHODS methods parsed ({}), parser/format drift in protocol.ts?",
         ts_methods.len()
     );
 
