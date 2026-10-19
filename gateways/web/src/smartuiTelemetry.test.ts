@@ -343,7 +343,7 @@ test("teleRow still drops non-usage kinds", async () => {
 // be invisible: the panel filtered kind === "task.completed" (plus the
 // #161 dispatch.remote rows). Fixture runs are their own spend GROUP —
 // separate totals, never mixed into the agent task rollups. Wire shape
-// mirrors engine/fixture/engine.rs: ok / tokens_used / cost_usd /
+// mirrors engine/fixture/engine/mod.rs: ok / tokens_used / cost_usd /
 // duration_ms / summary merged flat, fixture id inside the reason text.
 
 const fixtureRun = (extra: object = {}) => ({
