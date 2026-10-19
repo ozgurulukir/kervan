@@ -6,9 +6,10 @@
 //! DO about it. The LLM never crosses tier gates, budgets, or foreign
 //! sessions — enforcement stays in code.
 //!
-//! Layout (split for reviewability: logic submodules stay under the 300-line
-//! file ceiling and tests live in dedicated `tests.rs` files beside the code
-//! they cover):
+//! Layout (split for reviewability: tests live in dedicated `tests.rs` files
+//! beside the code they cover; the extracted logic submodules sit well under
+//! the 300-line ceiling, while the engine and router cores remain slightly
+//! over it as single cohesive units):
 //! - [`spec`]: declarative spec model, validation, schedule math
 //! - [`registry`]: on-disk `*.json` registry with tolerant per-file loads
 //! - [`render`]: prompt renderer (provenance header, payload-is-data fence)
