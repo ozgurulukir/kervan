@@ -6,10 +6,17 @@ import * as net from "node:net";
 import { ALL_IPC_METHODS, isIpcMethod, IpcClient } from "./index.js";
 
 describe("IPC Protocol Contract & Schema Parity", () => {
-  it("ALL_IPC_METHODS contains exactly 127 distinct RPC methods", () => {
-    assert.strictEqual(ALL_IPC_METHODS.length, 127);
+  it("ALL_IPC_METHODS holds distinct RPC methods above a parser-sanity floor", () => {
     const unique = new Set(ALL_IPC_METHODS);
-    assert.strictEqual(unique.size, 127, "All method names must be unique");
+    assert.strictEqual(
+      unique.size,
+      ALL_IPC_METHODS.length,
+      `All method names must be unique (array holds ${ALL_IPC_METHODS.length})`,
+    );
+    assert.ok(
+      ALL_IPC_METHODS.length >= 100,
+      `ALL_IPC_METHODS must hold at least 100 methods, found ${ALL_IPC_METHODS.length} — registration or parser drift suspected`,
+    );
   });
 
   it("isIpcMethod guard validates valid and invalid methods correctly", () => {
@@ -54,10 +61,14 @@ describe("IPC Protocol Contract & Schema Parity", () => {
       rustMethods.push(match[1]);
     }
 
+    assert.ok(
+      rustMethods.length >= 100,
+      `Expected at least 100 serde rename attributes in ClientMethod, found ${rustMethods.length} — parser drift suspected`,
+    );
     assert.strictEqual(
       rustMethods.length,
-      127,
-      `Expected 127 serde rename attributes in ClientMethod, found ${rustMethods.length}`,
+      ALL_IPC_METHODS.length,
+      `Method count mismatch: router.rs parses ${rustMethods.length} serde renames while ALL_IPC_METHODS holds ${ALL_IPC_METHODS.length}`,
     );
 
     const rustSet = new Set(rustMethods);

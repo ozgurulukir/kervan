@@ -57,7 +57,7 @@ Every RPC method added to `baoclaw-core/src/ipc/router.rs` (`ClientMethod` enum)
 1. `ts-ipc/protocol.ts` — in `ALL_IPC_METHODS` array.
 2. `ts-ipc/protocol/methods.ts` — in `IpcMethodMap` with typed params and return schemas.
 3. `ts-ipc/protocol/payloads.ts` — exported TypeScript interfaces.
-4. `ts-ipc/protocol.test.ts` — asserts exact method count parity (regex checks against `router.rs`).
+4. `ts-ipc/protocol.test.ts` — asserts bidirectional set parity against the `#[serde(rename)]` methods parsed from `router.rs`, with parser-sanity lower bounds instead of absolute count pins (mirrors `baoclaw-core/tests/ipc_schema_parity.rs`).
 
 ### B. Tool Development Contract
 
