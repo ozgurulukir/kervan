@@ -23,6 +23,18 @@ pub enum CatalogEvent {
         category: IndexCategory,
         path: String,
         size_bytes: u64,
+        /// Content-addressed identity asserted by the registering path
+        /// (CAS land or harvest backfill). Absent for legacy events and for
+        /// producers that do not vouch for content addressing.
+        #[serde(default)]
+        content_sha256: Option<String>,
+        /// URN of the mesh node the bytes originated from (CAS return legs).
+        #[serde(default)]
+        origin_node: Option<String>,
+        #[serde(default)]
+        agent_id: Option<String>,
+        #[serde(default)]
+        team_id: Option<String>,
     },
     EntryUpdated {
         urn: String,
@@ -46,6 +58,7 @@ pub struct CatalogQuery {
     pub keyword: Option<String>,
     pub team_id: Option<String>,
     pub agent_id: Option<String>,
+    pub content_sha256: Option<String>,
     pub limit: Option<usize>,
 }
 
@@ -525,6 +538,21 @@ impl CatalogStore {
         let cat = entry.category;
         let path_str = entry.relative_path.display().to_string();
         let size_bytes = entry.size_bytes;
+        // Provenance rides the broadcast event when the registering path
+        // asserted it (ADR #180 Phase 1): the sha marker and origin node are
+        // stamped into entry metadata, agent/team come from the provenance.
+        let reg_sha = entry
+            .metadata
+            .get("content_sha256")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let reg_origin = entry
+            .metadata
+            .get("origin_node")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let reg_agent = entry.provenance.agent_id.clone();
+        let reg_team = entry.provenance.team_id.clone();
 
         let event = UncommittedEvent::entry_recorded(entry.clone(), inputs, None, None)?;
 
@@ -568,6 +596,10 @@ impl CatalogStore {
                 category: cat,
                 path: path_str,
                 size_bytes,
+                content_sha256: reg_sha,
+                origin_node: reg_origin,
+                agent_id: reg_agent,
+                team_id: reg_team,
             }
         };
         self.emit_catalog_event(broadcast_event).await;
@@ -658,6 +690,20 @@ impl CatalogStore {
         guard.entries.values().cloned().collect()
     }
 
+    /// Find entries by content hash (sha-256 hex). Backed by the fold's
+    /// content index; local (node-local) registrations only — cross-node
+    /// discovery rides the fleet bus (ADR #180 Phase 2).
+    pub async fn find_by_sha(&self, content_sha256: &str) -> Vec<IndexEntry> {
+        let guard = self.state.read().await;
+        match guard.by_content_hash.get(content_sha256) {
+            Some(urns) => urns
+                .iter()
+                .filter_map(|urn| guard.entries.get(urn).cloned())
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// Filter entries according to a `CatalogQuery`.
     pub async fn query(&self, query: &CatalogQuery) -> Vec<IndexEntry> {
         let guard = self.state.read().await;
@@ -683,6 +729,11 @@ impl CatalogStore {
                 }
                 if let Some(ref aid) = query.agent_id {
                     if e.provenance.agent_id.as_deref() != Some(aid.as_str()) {
+                        return false;
+                    }
+                }
+                if let Some(ref sha) = query.content_sha256 {
+                    if e.content_hash != *sha {
                         return false;
                     }
                 }
@@ -1643,6 +1694,112 @@ mod tests {
             !invalidated.contains(&"urn:baoclaw:artifact:test:unrelated".to_string()),
             "Empty dependency string caused false-positive invalidation!"
         );
+    }
+
+    /// W1 compat: a pre-change `EntryRegistered` event JSON (without the
+    /// serde-default provenance fields) must replay cleanly, and a modern
+    /// event carrying the new fields must round-trip losslessly.
+    #[test]
+    fn test_entry_registered_schema_compat_and_roundtrip() {
+        let legacy_json = r#"{"type":"entry_registered","urn":"urn:baoclaw:artifact:p:legacy","category":"artifact","path":"docs/old.md","size_bytes":7}"#;
+        let event: CatalogEvent = serde_json::from_str(legacy_json).unwrap();
+        match event {
+            CatalogEvent::EntryRegistered {
+                urn,
+                content_sha256,
+                origin_node,
+                agent_id,
+                team_id,
+                ..
+            } => {
+                assert_eq!(urn, "urn:baoclaw:artifact:p:legacy");
+                assert!(
+                    content_sha256.is_none()
+                        && origin_node.is_none()
+                        && agent_id.is_none()
+                        && team_id.is_none(),
+                    "missing legacy fields must deserialize as None"
+                );
+            }
+            other => panic!("expected EntryRegistered, got {:?}", other),
+        }
+
+        let modern = CatalogEvent::EntryRegistered {
+            urn: "urn:baoclaw:artifact:p:modern".to_string(),
+            category: IndexCategory::Artifact,
+            path: "docs/new.md".to_string(),
+            size_bytes: 11,
+            content_sha256: Some("beef".to_string()),
+            origin_node: Some("urn:baoclaw:node:peer-1".to_string()),
+            agent_id: Some("a1".to_string()),
+            team_id: Some("t1".to_string()),
+        };
+        let json = serde_json::to_string(&modern).unwrap();
+        let back: CatalogEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, modern, "new fields must round-trip");
+    }
+
+    /// W1+W3: a sha-stamped registration survives disk reopen (event replay
+    /// rebuilds the content index) and answers find-by-sha / query filters.
+    #[tokio::test]
+    async fn test_find_by_sha_survives_reopen_and_query_filter() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let catalog_path = temp_dir.path().join("catalog.jsonl");
+        let sha = IndexEntry::compute_sha256(b"content-addressed bytes");
+
+        let entry = IndexEntry {
+            urn: "urn:baoclaw:artifact:proj:sha-1".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Sha Pinned".to_string(),
+            relative_path: PathBuf::from("artifacts/pinned.bin"),
+            content_hash: sha.clone(),
+            size_bytes: 23,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance {
+                project_slug: "proj".to_string(),
+                agent_id: Some("agent-7".to_string()),
+                team_id: Some("team-7".to_string()),
+                ..Default::default()
+            },
+            metadata: serde_json::json!({
+                "content_sha256": sha,
+                "origin_node": "urn:baoclaw:node:peer-9",
+            }),
+        };
+
+        {
+            let store = CatalogStore::open(&catalog_path).await.unwrap();
+            store.insert(entry).await.unwrap();
+        }
+
+        let store2 = CatalogStore::open(&catalog_path).await.unwrap();
+        let by_sha = store2.find_by_sha(&sha).await;
+        assert_eq!(by_sha.len(), 1, "replayed fold must answer find-by-sha");
+        assert_eq!(by_sha[0].urn, "urn:baoclaw:artifact:proj:sha-1");
+        assert_eq!(
+            by_sha[0].provenance.agent_id.as_deref(),
+            Some("agent-7"),
+            "provenance must survive replay"
+        );
+        assert_eq!(
+            by_sha[0]
+                .metadata
+                .get("origin_node")
+                .and_then(|v| v.as_str()),
+            Some("urn:baoclaw:node:peer-9")
+        );
+
+        let query = CatalogQuery {
+            content_sha256: Some(sha),
+            ..Default::default()
+        };
+        let filtered = store2.query(&query).await;
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].urn, "urn:baoclaw:artifact:proj:sha-1");
+
+        let miss = store2.find_by_sha(&"0".repeat(64)).await;
+        assert!(miss.is_empty(), "unknown sha must not match");
     }
 
     #[tokio::test]

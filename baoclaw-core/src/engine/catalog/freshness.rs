@@ -36,6 +36,17 @@ impl FreshnessEngine {
         cwd: &Path,
         policy: &FreshnessPolicy,
     ) -> FreshnessStatus {
+        // Entries registered with a content-addressed identity (the event
+        // carried content_sha256 — CAS land or harvest backfill) are
+        // immutable: their staleness basis is the bytes themselves, never the
+        // git context or ambient mtimes they were parked next to (ADR #180).
+        // Tamper detection, TTL, and explicit upstream dirtiness still apply.
+        let sha_anchored = entry
+            .metadata
+            .get("content_sha256")
+            .and_then(|v| v.as_str())
+            .is_some();
+
         // 1. Verify physical file existence and content hash integrity
         let file_path = cwd.join(&entry.relative_path);
         if !file_path.exists() {
@@ -81,7 +92,12 @@ impl FreshnessEngine {
             }
         }
 
-        // 4. Check Git context if available
+        // 4/5. Environment-drift checks (git context, ambient mtimes) — the
+        // part sha-anchored entries are exempt from.
+        if sha_anchored {
+            return FreshnessStatus::Fresh;
+        }
+
         let is_git_repo = cwd.join(".git").exists();
         if is_git_repo {
             // 4a. Check branch invalidation
@@ -544,5 +560,178 @@ mod tests {
             }
             other => panic!("Expected GitDelta, got {:?}", other),
         }
+    }
+
+    /// W4: a sha-anchored entry (event carried content_sha256) is immutable —
+    /// a changed git head must NOT stale it, while an identical entry without
+    /// the sha marker still goes GitDelta-stale (old behavior guarded).
+    #[tokio::test]
+    async fn test_sha_anchored_entry_exempt_from_git_head_staleness() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo_dir = temp.path();
+        let run_git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo_dir)
+                .output()
+                .expect("failed to execute git")
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+
+        std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+        std::fs::write(repo_dir.join("src/lib.rs"), "pub fn foo() {}").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "Initial commit"]);
+        let head1 = String::from_utf8_lossy(&run_git(&["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_string();
+
+        let artifact_path = repo_dir.join("docs/report.html");
+        std::fs::create_dir_all(repo_dir.join("docs")).unwrap();
+        std::fs::write(&artifact_path, "<html>immutable</html>").unwrap();
+        let sha = IndexEntry::compute_sha256(b"<html>immutable</html>");
+
+        let make_entry = |sha_anchored: bool| IndexEntry {
+            urn: if sha_anchored {
+                "urn:baoclaw:artifact:test:sha-pinned".to_string()
+            } else {
+                "urn:baoclaw:artifact:test:plain".to_string()
+            },
+            category: IndexCategory::Artifact,
+            name: "Report".to_string(),
+            relative_path: PathBuf::from("docs/report.html"),
+            content_hash: sha.clone(),
+            size_bytes: 20,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance {
+                git_commit: Some(head1.clone()),
+                git_branch: Some("master".to_string()),
+                ..Default::default()
+            },
+            metadata: if sha_anchored {
+                serde_json::json!({ "content_sha256": sha })
+            } else {
+                serde_json::json!({})
+            },
+        };
+
+        // Move the repo forward past the entries' base commit.
+        std::fs::write(repo_dir.join("src/lib.rs"), "pub fn foo_changed() {}").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "Modify src/lib.rs"]);
+        let head2 = String::from_utf8_lossy(&run_git(&["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_string();
+        assert_ne!(head1, head2);
+
+        let policy = FreshnessPolicy {
+            scope_paths: vec!["src/**".to_string()],
+            check_working_tree: true,
+            invalidate_on_branch_change: false,
+            ttl_secs: None,
+        };
+        let engine = FreshnessEngine::new();
+
+        let plain = engine
+            .check_freshness(&make_entry(false), repo_dir, &policy)
+            .await;
+        match plain {
+            FreshnessStatus::Stale(StalenessReason::GitDelta { base_sha, .. }) => {
+                assert_eq!(base_sha, head1, "non-sha entry must still git-stale")
+            }
+            other => panic!("Expected GitDelta for non-sha entry, got {:?}", other),
+        }
+
+        let pinned = engine
+            .check_freshness(&make_entry(true), repo_dir, &policy)
+            .await;
+        assert_eq!(
+            pinned,
+            FreshnessStatus::Fresh,
+            "sha-anchored entry must stay fresh under a changed git head"
+        );
+    }
+
+    /// W4: in a non-git workspace, a sha-anchored entry ignores ambient
+    /// mtimes newer than its created_at, while a non-sha twin still reports
+    /// MtimeOutdated. Tampered bytes still fail the content check for both.
+    #[tokio::test]
+    async fn test_sha_anchored_entry_exempt_from_mtime_staleness() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = temp.path();
+        // The non-git mtime scanner globs the scope; nested so
+        // `artifacts/**` resolves to the artifact file itself.
+        std::fs::create_dir_all(ws.join("artifacts/sub")).unwrap();
+        let artifact = ws.join("artifacts/sub/out.bin");
+        let content = b"cas-landed bytes";
+        std::fs::write(&artifact, content).unwrap();
+        let sha = IndexEntry::compute_sha256(content);
+
+        let old_time = Utc::now() - Duration::days(10);
+        let make_entry = |sha_anchored: bool| IndexEntry {
+            urn: if sha_anchored {
+                "urn:baoclaw:artifact:test:sha-pinned-mtime".to_string()
+            } else {
+                "urn:baoclaw:artifact:test:plain-mtime".to_string()
+            },
+            category: IndexCategory::Artifact,
+            name: "Out".to_string(),
+            relative_path: PathBuf::from("artifacts/sub/out.bin"),
+            content_hash: sha.clone(),
+            size_bytes: content.len() as u64,
+            created_at: old_time,
+            updated_at: old_time,
+            provenance: Provenance::default(),
+            metadata: if sha_anchored {
+                serde_json::json!({ "content_sha256": sha })
+            } else {
+                serde_json::json!({})
+            },
+        };
+
+        let policy = FreshnessPolicy {
+            scope_paths: vec!["artifacts/**".to_string()],
+            // TTL stays active for sha-anchored entries (policy-driven), so
+            // disable it here to reach the mtime branch under test.
+            ttl_secs: None,
+            ..Default::default()
+        };
+        let engine = FreshnessEngine::new();
+
+        // The artifact file's mtime is NOW, well after the entry's created_at.
+        let plain = engine
+            .check_freshness(&make_entry(false), ws, &policy)
+            .await;
+        assert!(
+            matches!(
+                plain,
+                FreshnessStatus::Stale(StalenessReason::MtimeOutdated { .. })
+            ),
+            "non-sha entry must still mtime-stale, got {:?}",
+            plain
+        );
+
+        let pinned = engine.check_freshness(&make_entry(true), ws, &policy).await;
+        assert_eq!(
+            pinned,
+            FreshnessStatus::Fresh,
+            "sha-anchored entry must stay fresh under an aged mtime"
+        );
+
+        // Tamper detection survives the exemption: clobbered bytes fail the
+        // content check even for a sha-anchored entry.
+        std::fs::write(&artifact, b"clobbered").unwrap();
+        let tampered = engine.check_freshness(&make_entry(true), ws, &policy).await;
+        assert!(
+            matches!(
+                tampered,
+                FreshnessStatus::Stale(StalenessReason::ContentMismatch { .. })
+            ),
+            "sha-anchored entry must still detect tampered bytes, got {:?}",
+            tampered
+        );
     }
 }

@@ -14,6 +14,8 @@ pub struct CatalogState {
     pub entries: HashMap<String, IndexEntry>,
     pub by_category: HashMap<IndexCategory, HashSet<String>>,
     pub by_path: HashMap<PathBuf, String>,
+    /// content hash → registered URNs (find-by-sha index).
+    pub by_content_hash: HashMap<String, HashSet<String>>,
     pub dependents: HashMap<String, HashSet<String>>,
     pub inputs: HashMap<String, Vec<InputRef>>,
 }
@@ -55,6 +57,12 @@ pub fn apply(state: &mut CatalogState, event: &CatalogEventRecord) -> Result<(),
                         set.remove(&urn);
                     }
                 }
+                if let Some(set) = state.by_content_hash.get_mut(&prev.content_hash) {
+                    set.remove(&urn);
+                    if set.is_empty() {
+                        state.by_content_hash.remove(&prev.content_hash);
+                    }
+                }
                 if let Some(prev_inputs) = state.inputs.get(&urn) {
                     for input in prev_inputs {
                         if let Some(deps) = state.dependents.get_mut(&input.urn) {
@@ -70,6 +78,11 @@ pub fn apply(state: &mut CatalogState, event: &CatalogEventRecord) -> Result<(),
                 .or_default()
                 .insert(urn.clone());
             state.by_path.insert(rel, urn.clone());
+            state
+                .by_content_hash
+                .entry(payload.entry.content_hash.clone())
+                .or_default()
+                .insert(urn.clone());
 
             // Index upstream -> downstream dependencies
             for input in &payload.inputs {
@@ -99,6 +112,12 @@ pub fn apply(state: &mut CatalogState, event: &CatalogEventRecord) -> Result<(),
                         set.remove(urn);
                     }
                     state.by_path.remove(&entry.relative_path);
+                    if let Some(set) = state.by_content_hash.get_mut(&entry.content_hash) {
+                        set.remove(urn);
+                        if set.is_empty() {
+                            state.by_content_hash.remove(&entry.content_hash);
+                        }
+                    }
                 }
                 if let Some(prev_inputs) = state.inputs.remove(urn) {
                     for input in prev_inputs {

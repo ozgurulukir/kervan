@@ -63,12 +63,18 @@ pub enum DeliverableOutcome {
         version: i64,
         versioned_path: PathBuf,
         pointer_path: PathBuf,
+        /// SHA-256 hex of the committed content, computed here so callers can
+        /// register/annotate without re-reading or re-hashing (ADR #180).
+        #[serde(default)]
+        content_hash: String,
     },
     /// Identical content already committed as latest; pointer verified, no new event appended.
     Unchanged {
         version: i64,
         versioned_path: PathBuf,
         pointer_path: PathBuf,
+        #[serde(default)]
+        content_hash: String,
     },
     /// Precondition failed; conflict handled according to policy.
     Conflict {
@@ -138,6 +144,7 @@ pub fn record_deliverable(
                     version: last.version,
                     versioned_path: full_versioned,
                     pointer_path: full_pointer,
+                    content_hash,
                 });
             }
         }
@@ -157,7 +164,7 @@ pub fn record_deliverable(
     let event = UncommittedEvent::deliverable_version_recorded(
         urn,
         params.versioned_rel.to_string_lossy().to_string(),
-        content_hash,
+        content_hash.clone(),
         params.causation_id,
         params.correlation_id,
     )?;
@@ -175,6 +182,7 @@ pub fn record_deliverable(
                 version: committed[0].version,
                 versioned_path: full_versioned,
                 pointer_path: full_pointer,
+                content_hash,
             })
         }
         Err(CatalogError::PreconditionFailed(fail)) => match params.policy {
@@ -198,6 +206,7 @@ pub fn record_deliverable(
                     version: committed[0].version,
                     versioned_path: full_versioned,
                     pointer_path: full_pointer,
+                    content_hash,
                 })
             }
         },
