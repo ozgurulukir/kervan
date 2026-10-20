@@ -33,6 +33,9 @@ pub(crate) struct RemoteSubagentTask {
     /// Caller-declared deliverable paths (relative), published into the
     /// peer's CAS store by the worker and returned as a manifest (issue #180).
     pub deliverables: Vec<String>,
+    /// Node-local catalog sink for the CAS return leg's land-time
+    /// registration (ADR #180 Phase 1). `None` skips registration.
+    pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
 }
 
 /// Resolves the dispatcher and pinned verifying key, then dispatches one sub-agent remotely.
@@ -57,6 +60,7 @@ pub(crate) async fn execute_remote_subagent_task(
         isolate_worktrees,
         policy,
         deliverables,
+        catalog,
     } = task;
 
     let dispatcher = dispatcher_opt.ok_or_else(|| {
@@ -118,6 +122,7 @@ pub(crate) async fn execute_remote_subagent_task(
         isolate_worktrees,
         policy: policy.as_ref(),
         deliverables,
+        catalog,
         abort_rx,
     })
     .await
@@ -166,6 +171,7 @@ mod tests {
             isolate_worktrees: false,
             policy: None,
             deliverables: Vec::new(),
+            catalog: None,
         };
         let (tx, rx) = tokio::sync::watch::channel(false);
         let _tx = tx;

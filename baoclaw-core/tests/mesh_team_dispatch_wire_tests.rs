@@ -49,6 +49,7 @@ macro_rules! make_dispatch {
             isolate_worktrees: false,
             policy: None,
             deliverables: Vec::new(),
+            catalog: None,
             abort_rx: $abort_rx,
         }
     };
@@ -434,6 +435,7 @@ async fn test_remote_dispatch_preserves_prompt_verbatim_and_task_headline() {
         isolate_worktrees: false,
         policy: None,
         deliverables: Vec::new(),
+        catalog: None,
         abort_rx,
     };
 
@@ -483,6 +485,7 @@ async fn test_remote_dispatch_prompt_exceeding_size_cap_fails_loudly_pre_send() 
         isolate_worktrees: false,
         policy: None,
         deliverables: Vec::new(),
+        catalog: None,
         abort_rx,
     };
 
