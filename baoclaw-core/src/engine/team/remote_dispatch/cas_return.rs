@@ -15,7 +15,7 @@
 //   bytes never touch the workspace (no land-then-remove window).
 
 use super::RemoteNodeCapability;
-use crate::engine::catalog::{CatalogStore, IndexCategory, IndexEntry, Provenance};
+use crate::engine::catalog::{CatalogStore, IndexEntry, Provenance};
 use crate::fs_atomic::validate_in_tree_rel;
 use crate::mesh::cas::sha256_file_streaming;
 use crate::mesh::cas_publish::MAX_CAS_DELIVERABLES;
@@ -106,6 +106,15 @@ async fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
 /// Phase 1): sha-anchored (the VERIFIED manifest sha), origin-stamped with
 /// the peer URN, manifest-declared only. Cache/CAS blobs are never
 /// registered — the transfer cache is scaffolding, not deliverable material.
+///
+/// Hardening (#210) — the manifest URN is peer-supplied and untrusted:
+/// - the parsed URN project must pass the peer's tenant gate
+///   (`RemoteNodeCapability::allows_project`, mirroring `MeshPeer`
+///   semantics); malformed URNs have no project to validate and fail
+///   closed instead of registering as generic "remote" artifacts;
+/// - `CatalogStore::insert` is a URN-keyed upsert, so a URN already held
+///   by a DIFFERENT origin (or by a locally-produced entry with no origin
+///   stamp) is never overwritten — same-origin re-landings keep working.
 async fn register_cas_landing(
     catalog: &CatalogStore,
     peer: &RemoteNodeCapability,
@@ -114,17 +123,53 @@ async fn register_cas_landing(
     deliverable: &CasDeliverable,
     dest: &Path,
 ) -> Result<(), String> {
+    // Tenant gate: unlisted projects fail closed, per the tenant-boundary
+    // invariant the deliverable/search request paths already enforce.
+    let (category, project) = match crate::engine::catalog::IndexEntry::parse_urn(&deliverable.urn)
+    {
+        Ok((cat, project, _)) => (cat, project),
+        Err(e) => {
+            return Err(format!(
+                "malformed URN '{}' from peer '{}': {e} — refusing registration",
+                deliverable.urn, peer.alias
+            ))
+        }
+    };
+    if !peer.allows_project(&project) {
+        return Err(format!(
+            "peer '{}' is not allowed to register project '{project}' (tenant gate) — refusing registration",
+            peer.alias
+        ));
+    }
+    // Origin-collision guard: refuse the upsert when the existing entry is
+    // not this peer's own previous landing.
+    if let Some(existing) = catalog.get(&deliverable.urn).await {
+        let same_origin = existing
+            .metadata
+            .get("origin_node")
+            .and_then(|v| v.as_str())
+            .is_some_and(|o| o == peer.node_urn);
+        let same_source = existing
+            .metadata
+            .get("source")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s == "cas_return");
+        if !same_origin || !same_source {
+            return Err(format!(
+                "URN '{}' is already registered from another origin ({}) — refusing overwrite",
+                deliverable.urn,
+                existing
+                    .metadata
+                    .get("origin_node")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("local entry, no origin stamp")
+            ));
+        }
+    }
     let size_bytes = tokio::fs::metadata(dest)
         .await
         .map(|m| m.len())
         .unwrap_or(0);
-    // Category and project come from the worker-published URN when it parses;
-    // malformed URNs still register as generic artifacts.
-    let (category, project) = match crate::engine::catalog::IndexEntry::parse_urn(&deliverable.urn)
-    {
-        Ok((cat, project, _)) => (cat, project),
-        Err(_) => (IndexCategory::Artifact, "remote".to_string()),
-    };
     let name = dest
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -824,5 +869,222 @@ mod tests {
             "only LANDED manifest deliverables may register"
         );
         assert_eq!(catalog.list_all().await.len(), 0);
+    }
+
+    /// #210 tenant gate: a peer whose pinned allowlist covers `proj-x` may
+    /// not register a landing under `proj-y` — the file still lands (the
+    /// transfer is done), but nothing enters the catalog.
+    #[tokio::test]
+    async fn t_cas_return_tenant_gate_blocks_unlisted_project() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let content = b"cross-project artifact";
+        let cache = tmp.path().join("cache.bin");
+        std::fs::write(&cache, content).unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let catalog = CatalogStore::new_in_memory();
+        let sha = sha256_hex(content);
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "out/foreign.md", "urn": "urn:baoclaw:artifact:proj-y:d9",
+                  "sha256": sha }
+            ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache)).as_ref(),
+            &test_cap(),
+            "a1",
+            &data,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        let landed = tokio::fs::read(cwd.join("out/foreign.md")).await.unwrap();
+        assert_eq!(
+            landed, content,
+            "the tenant gate must not affect the transfer"
+        );
+        assert!(
+            catalog.list_all().await.is_empty(),
+            "unlisted-project landing must not register"
+        );
+    }
+
+    /// #210: a malformed peer-supplied URN has no project to tenant-check —
+    /// registration fails closed instead of entering the catalog as a
+    /// generic "remote" artifact.
+    #[tokio::test]
+    async fn t_cas_return_refuses_malformed_urn_registration() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let content = b"malformed-urn artifact";
+        let cache = tmp.path().join("cache.bin");
+        std::fs::write(&cache, content).unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let catalog = CatalogStore::new_in_memory();
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "out/no-urn-shape.md", "urn": "not-a-urn",
+                  "sha256": sha256_hex(content) }
+            ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache)).as_ref(),
+            &test_cap(),
+            "a1",
+            &data,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        assert!(
+            cwd.join("out/no-urn-shape.md").is_file(),
+            "registration refusal must not affect the transfer"
+        );
+        assert!(
+            catalog.list_all().await.is_empty(),
+            "malformed URNs must fail closed at registration"
+        );
+    }
+
+    /// #210 origin-collision guard: a URN already registered by peer A must
+    /// not be overwritten by peer B's landing of the same URN — the local
+    /// entry keeps A's verified sha and origin stamp even though B's bytes
+    /// still land on disk.
+    #[tokio::test]
+    async fn t_cas_return_refuses_cross_origin_urn_overwrite() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let catalog = CatalogStore::new_in_memory();
+        let urn = "urn:baoclaw:artifact:proj-x:shared";
+        let content_a = b"peer A's original artifact";
+        let content_b = b"peer B's hostile replacement";
+        let sha_a = sha256_hex(content_a);
+        let sha_b = sha256_hex(content_b);
+
+        let cache_a = tmp.path().join("a.bin");
+        std::fs::write(&cache_a, content_a).unwrap();
+        let data_a: serde_json::Value = serde_json::json!({
+            "deliverables": [ { "path": "out/shared.md", "urn": urn, "sha256": sha_a } ]
+        });
+        let peer_a = test_cap();
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache_a)).as_ref(),
+            &peer_a,
+            "agent-a",
+            &data_a,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        let cache_b = tmp.path().join("b.bin");
+        std::fs::write(&cache_b, content_b).unwrap();
+        let data_b: serde_json::Value = serde_json::json!({
+            "deliverables": [ { "path": "out/shared.md", "urn": urn, "sha256": sha_b } ]
+        });
+        let peer_b =
+            RemoteNodeCapability::new("nodeB", "urn:baoclaw:node:nodeB", "desktop", vec![])
+                .with_allowed_projects(vec!["proj-x".to_string()]);
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache_b)).as_ref(),
+            &peer_b,
+            "agent-b",
+            &data_b,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        let on_disk = tokio::fs::read(cwd.join("out/shared.md")).await.unwrap();
+        assert_eq!(
+            on_disk, content_b,
+            "the refusal is registration-only; the transfer itself must stand"
+        );
+        let entry = catalog.get(urn).await.expect("peer A's entry must survive");
+        assert_eq!(
+            entry.content_hash, sha_a,
+            "foreign overwrite must be refused"
+        );
+        assert_eq!(
+            entry.metadata.get("origin_node").and_then(|v| v.as_str()),
+            Some(peer_a.node_urn.as_str()),
+            "origin stamp must stay with the first landing peer"
+        );
+        assert!(
+            catalog.find_by_sha(&sha_b).await.is_empty(),
+            "peer B's content must not be registered anywhere"
+        );
+    }
+
+    /// #210: same-origin re-landings keep working — the same peer landing
+    /// the same URN with new content still refreshes the catalog entry
+    /// (the upsert stays keyed on origin + source equality).
+    #[tokio::test]
+    async fn t_cas_return_same_origin_relanding_upserts() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let catalog = CatalogStore::new_in_memory();
+        let urn = "urn:baoclaw:artifact:proj-x:rerun";
+        let old_content = b"stale run output";
+        let new_content = b"fresh run output";
+        let peer = test_cap();
+
+        let cache_old = tmp.path().join("old.bin");
+        std::fs::write(&cache_old, old_content).unwrap();
+        let data_old: serde_json::Value = serde_json::json!({
+            "deliverables": [ { "path": "out/rerun.md", "urn": urn,
+                                "sha256": sha256_hex(old_content) } ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache_old)).as_ref(),
+            &peer,
+            "a1",
+            &data_old,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        let cache_new = tmp.path().join("new.bin");
+        std::fs::write(&cache_new, new_content).unwrap();
+        let data_new: serde_json::Value = serde_json::json!({
+            "deliverables": [ { "path": "out/rerun.md", "urn": urn,
+                                "sha256": sha256_hex(new_content) } ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache_new)).as_ref(),
+            &peer,
+            "a1",
+            &data_new,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        let entry = catalog
+            .get(urn)
+            .await
+            .expect("re-landing must keep the entry");
+        assert_eq!(
+            entry.content_hash,
+            sha256_hex(new_content),
+            "same-origin re-landing must refresh the registered sha"
+        );
+        assert_eq!(catalog.list_all().await.len(), 1);
     }
 }
