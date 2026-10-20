@@ -97,6 +97,7 @@ async fn test_criterion_1_eight_racing_writers_optimistic_concurrency() {
                 version,
                 versioned_path,
                 pointer_path,
+                ..
             } => {
                 recorded_count += 1;
                 assert_eq!(version, 1);

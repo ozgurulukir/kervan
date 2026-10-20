@@ -61,6 +61,9 @@ pub struct RemoteSubagentDispatch<'a> {
     /// into its CAS store and returns the {path, urn, sha256} manifest inside
     /// the attested response (issue #180). An empty list publishes nothing.
     pub deliverables: Vec<String>,
+    /// Node-local catalog sink for the CAS return leg's land-time
+    /// registration (ADR #180 Phase 1). `None` skips registration.
+    pub catalog: Option<Arc<crate::engine::catalog::CatalogStore>>,
     pub abort_rx: watch::Receiver<bool>,
 }
 
@@ -85,6 +88,7 @@ pub async fn execute_remote_subagent(
         isolate_worktrees,
         policy,
         deliverables,
+        catalog,
         mut abort_rx,
     } = params;
 
@@ -284,6 +288,8 @@ pub async fn execute_remote_subagent(
             &agent.id,
             &scrubbed_data,
             cwd,
+            team_id,
+            catalog.as_deref(),
         )
         .await;
     }
@@ -384,6 +390,7 @@ mod tests {
             isolate_worktrees: false,
             policy: None,
             deliverables: Vec::new(),
+            catalog: None,
             abort_rx,
         })
         .await
@@ -460,6 +467,7 @@ mod tests {
             isolate_worktrees: false,
             policy: None,
             deliverables: agent.deliverables.clone(),
+            catalog: None,
             abort_rx,
         })
         .await
@@ -495,6 +503,7 @@ mod tests {
             isolate_worktrees: false,
             policy: None,
             deliverables: Vec::new(),
+            catalog: None,
             abort_rx,
         })
         .await

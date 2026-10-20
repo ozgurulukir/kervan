@@ -32,10 +32,9 @@ pub(super) async fn scm_catalog_list(
     let query = CatalogQuery {
         category: cat_filter,
         project,
-        team_id: None,
-        agent_id: None,
         keyword: None,
         limit: if limit == 0 { Some(50) } else { Some(limit) },
+        ..Default::default()
     };
 
     let entries = catalog.query(&query).await;
@@ -124,10 +123,9 @@ pub(super) async fn scm_catalog_query(
     let query = CatalogQuery {
         category: cat_filter,
         project,
-        team_id: None,
-        agent_id: None,
         keyword: query_str,
         limit: if limit == 0 { Some(50) } else { Some(limit) },
+        ..Default::default()
     };
 
     let entries = catalog.query(&query).await;

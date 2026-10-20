@@ -15,6 +15,7 @@
 //   bytes never touch the workspace (no land-then-remove window).
 
 use super::RemoteNodeCapability;
+use crate::engine::catalog::{CatalogStore, IndexCategory, IndexEntry, Provenance};
 use crate::fs_atomic::validate_in_tree_rel;
 use crate::mesh::cas::sha256_file_streaming;
 use crate::mesh::cas_publish::MAX_CAS_DELIVERABLES;
@@ -101,6 +102,66 @@ async fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Registers one landed deliverable in the node-local catalog (ADR #180
+/// Phase 1): sha-anchored (the VERIFIED manifest sha), origin-stamped with
+/// the peer URN, manifest-declared only. Cache/CAS blobs are never
+/// registered — the transfer cache is scaffolding, not deliverable material.
+async fn register_cas_landing(
+    catalog: &CatalogStore,
+    peer: &RemoteNodeCapability,
+    agent_id: &str,
+    team_id: &str,
+    deliverable: &CasDeliverable,
+    dest: &Path,
+) -> Result<(), String> {
+    let size_bytes = tokio::fs::metadata(dest)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    // Category and project come from the worker-published URN when it parses;
+    // malformed URNs still register as generic artifacts.
+    let (category, project) = match crate::engine::catalog::IndexEntry::parse_urn(&deliverable.urn)
+    {
+        Ok((cat, project, _)) => (cat, project),
+        Err(_) => (IndexCategory::Artifact, "remote".to_string()),
+    };
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| deliverable.path.clone());
+
+    let entry = IndexEntry {
+        urn: deliverable.urn.clone(),
+        category,
+        name,
+        relative_path: PathBuf::from(&deliverable.path),
+        content_hash: deliverable.sha256.clone(),
+        size_bytes,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        provenance: Provenance {
+            project_slug: project,
+            agent_id: Some(agent_id.to_string()),
+            team_id: if team_id.is_empty() {
+                None
+            } else {
+                Some(team_id.to_string())
+            },
+            ..Default::default()
+        },
+        metadata: serde_json::json!({
+            "content_sha256": deliverable.sha256,
+            "origin_node": peer.node_urn,
+            "source": "cas_return",
+        }),
+    };
+
+    catalog
+        .insert(entry)
+        .await
+        .map_err(|e| format!("catalog insert: {e}"))
+}
+
 /// Materializes each advertised CAS deliverable into the caller's workspace.
 /// Failures at any stage are loud (stderr + `dispatch.remote` feed event)
 /// and never fail the agent run — a missing local copy keeps the remote
@@ -111,6 +172,8 @@ pub(super) async fn run_cas_return_leg(
     agent_id: &str,
     data: &serde_json::Value,
     cwd: &str,
+    team_id: &str,
+    catalog: Option<&CatalogStore>,
 ) {
     let manifest = cas_manifest(data);
     if manifest.len() > MAX_CAS_DELIVERABLES {
@@ -227,6 +290,28 @@ pub(super) async fn run_cas_return_leg(
                     d.path, peer.alias
                 );
                 emit_cas_outcome(peer, agent_id, &d.path, "landed", None);
+                // 6. Register the landed deliverable in the node-local catalog
+                //    (ADR #180 Phase 1) — a NON-FATAL side effect: the bytes
+                //    are already in the workspace, so a registration failure
+                //    stays loud (stderr + feed event) while the transfer
+                //    keeps its success.
+                if let Some(catalog) = catalog {
+                    if let Err(e) =
+                        register_cas_landing(catalog, peer, agent_id, team_id, &d, &dest).await
+                    {
+                        eprintln!(
+                            "[cas-return] catalog registration failed for {}: {e} — transfer unaffected",
+                            d.path
+                        );
+                        emit_cas_outcome(
+                            peer,
+                            agent_id,
+                            &d.path,
+                            "catalog_registration_failed",
+                            Some(&e),
+                        );
+                    }
+                }
             }
         }
     }
@@ -235,6 +320,7 @@ pub(super) async fn run_cas_return_leg(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::catalog::CatalogEvent;
     use crate::engine::team::remote_dispatch::test_cap;
     use crate::tools::builtins::remote_proxy::{MetaToolRpcRequest, MetaToolRpcResponse};
     use crate::tools::trait_def::ToolError;
@@ -327,6 +413,8 @@ mod tests {
             "a1",
             &data,
             cwd.to_str().unwrap(),
+            "t1",
+            None,
         )
         .await;
         assert!(
@@ -357,6 +445,8 @@ mod tests {
             "a1",
             &data,
             cwd.to_str().unwrap(),
+            "t1",
+            None,
         )
         .await;
         assert!(
@@ -389,6 +479,8 @@ mod tests {
             "a1",
             &data,
             cwd.to_str().unwrap(),
+            "t1",
+            None,
         )
         .await;
         assert!(
@@ -421,6 +513,8 @@ mod tests {
             "a1",
             &data,
             cwd.to_str().unwrap(),
+            "t1",
+            None,
         )
         .await;
         assert!(
@@ -459,6 +553,8 @@ mod tests {
             "a1",
             &data,
             cwd.to_str().unwrap(),
+            "t1",
+            None,
         )
         .await;
         let landed = std::fs::read_dir(&cwd)
@@ -494,6 +590,8 @@ mod tests {
             "a1",
             &data,
             cwd.to_str().unwrap(),
+            "t1",
+            None,
         )
         .await;
         let landed = tokio::fs::read(cwd.join("sub/out.md")).await.unwrap();
@@ -538,9 +636,193 @@ mod tests {
             "a1",
             &data,
             cwd.to_str().unwrap(),
+            "t1",
+            None,
         )
         .await;
         let landed = tokio::fs::read(cwd.join("out/deliver.md")).await.unwrap();
         assert_eq!(landed, content, "published bytes must round-trip home");
+    }
+
+    /// Dispatcher that never resolves any CAS artifact — the fetch stage
+    /// fails, so nothing lands and nothing may register.
+    struct NoFetchDispatcher;
+
+    #[async_trait::async_trait]
+    impl RemoteToolDispatcher for NoFetchDispatcher {
+        async fn dispatch(
+            &self,
+            _target_node_urn: &str,
+            _request: MetaToolRpcRequest,
+        ) -> Result<MetaToolRpcResponse, ToolError> {
+            Err(ToolError::ExecutionFailed("unused".into()))
+        }
+
+        async fn cancel(&self, _target_node_urn: &str, _call_id: &str) {}
+
+        async fn fetch_artifact(
+            &self,
+            _peer_urn: &str,
+            _urn: &str,
+            _sha256: &str,
+        ) -> Option<std::io::Result<std::path::PathBuf>> {
+            None
+        }
+    }
+
+    /// W2+W3: a landed CAS deliverable registers in the node-local catalog
+    /// under the VERIFIED manifest sha — queryable by sha with full
+    /// provenance (origin node, agent, team) — and the broadcast
+    /// `EntryRegistered` carries the same sha/origin fields.
+    #[tokio::test]
+    async fn t_cas_return_registers_landed_deliverable_by_sha() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let content = b"manifest-declared artifact";
+        let cache = tmp.path().join("cache.bin");
+        std::fs::write(&cache, content).unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let catalog = CatalogStore::new_in_memory();
+        let mut rx = catalog.subscribe();
+
+        let sha = sha256_hex(content);
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "out/deliver.md", "urn": "urn:baoclaw:artifact:proj-x:d1",
+                  "sha256": sha }
+            ]
+        });
+        let peer = test_cap();
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache)).as_ref(),
+            &peer,
+            "agent-9",
+            &data,
+            cwd.to_str().unwrap(),
+            "team-9",
+            Some(&catalog),
+        )
+        .await;
+
+        let landed = tokio::fs::read(cwd.join("out/deliver.md")).await.unwrap();
+        assert_eq!(landed, content, "transfer must land the bytes");
+
+        let hits = catalog.find_by_sha(&sha).await;
+        assert_eq!(hits.len(), 1, "landed deliverable must be findable by sha");
+        assert_eq!(hits[0].urn, "urn:baoclaw:artifact:proj-x:d1");
+        assert_eq!(hits[0].relative_path.to_string_lossy(), "out/deliver.md");
+        assert_eq!(hits[0].content_hash, sha);
+        assert_eq!(
+            hits[0].metadata.get("origin_node").and_then(|v| v.as_str()),
+            Some(peer.node_urn.as_str()),
+            "origin must be stamped with the peer node URN"
+        );
+        assert_eq!(hits[0].provenance.agent_id.as_deref(), Some("agent-9"));
+        assert_eq!(hits[0].provenance.team_id.as_deref(), Some("team-9"));
+
+        let event = rx.try_recv().expect("EntryRegistered must broadcast");
+        match event {
+            CatalogEvent::EntryRegistered {
+                ref urn,
+                ref content_sha256,
+                ref origin_node,
+                ref agent_id,
+                ref team_id,
+                ..
+            } => {
+                assert_eq!(urn, "urn:baoclaw:artifact:proj-x:d1");
+                assert_eq!(content_sha256.as_deref(), Some(sha.as_str()));
+                assert_eq!(origin_node.as_deref(), Some(peer.node_urn.as_str()));
+                assert_eq!(agent_id.as_deref(), Some("agent-9"));
+                assert_eq!(team_id.as_deref(), Some("team-9"));
+            }
+            other => panic!("expected EntryRegistered broadcast, got {other:?}"),
+        }
+    }
+
+    /// W2: catalog registration is a NON-FATAL side effect — an induced
+    /// registration failure (read-only store) must not fail the transfer.
+    #[tokio::test]
+    async fn t_cas_return_registration_failure_is_non_fatal() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let content = b"artifact bytes";
+        let cache = tmp.path().join("cache.bin");
+        std::fs::write(&cache, content).unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        // Materialize the events db, then reopen it read-only so every
+        // insert fails.
+        let db_path = tmp.path().join("cat.db");
+        drop(CatalogStore::open(&db_path).await.unwrap());
+        let catalog = CatalogStore::open_read_only(&db_path).await.unwrap();
+        assert!(catalog.is_read_only());
+
+        let sha = sha256_hex(content);
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "out/deliver.md", "urn": "urn:baoclaw:artifact:proj-x:d2",
+                  "sha256": sha }
+            ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache)).as_ref(),
+            &test_cap(),
+            "a1",
+            &data,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        let landed = tokio::fs::read(cwd.join("out/deliver.md")).await.unwrap();
+        assert_eq!(
+            landed, content,
+            "registration failure must not affect the transfer"
+        );
+        assert!(
+            catalog.find_by_sha(&sha).await.is_empty(),
+            "read-only store must have stayed empty"
+        );
+    }
+
+    /// W2: a deliverable whose fetch fails never lands — and must never
+    /// register. Cache/CAS blobs are not catalog material.
+    #[tokio::test]
+    async fn t_cas_return_fetch_failure_does_not_register() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let catalog = CatalogStore::new_in_memory();
+        let sha = sha256_hex(b"never fetched");
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "out/missing.md", "urn": "urn:baoclaw:artifact:proj-x:d3",
+                  "sha256": sha }
+            ]
+        });
+        run_cas_return_leg(
+            Arc::new(NoFetchDispatcher).as_ref(),
+            &test_cap(),
+            "a1",
+            &data,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        assert!(
+            !cwd.join("out/missing.md").exists(),
+            "fetch failure must not land bytes"
+        );
+        assert!(
+            catalog.find_by_sha(&sha).await.is_empty(),
+            "only LANDED manifest deliverables may register"
+        );
+        assert_eq!(catalog.list_all().await.len(), 0);
     }
 }
