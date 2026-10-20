@@ -202,7 +202,8 @@ impl super::executor::TeamExecutor {
                     caps,
                 )
                 .with_reachable(is_reachable)
-                .with_trust_tier(peer.trust_tier),
+                .with_trust_tier(peer.trust_tier)
+                .with_allowed_projects(peer.allowed_projects.clone()),
             );
         }
 
@@ -284,7 +285,10 @@ impl super::executor::TeamExecutor {
 }
 
 /// Shared across the submodule test mods (transport, task, cas_return).
+/// Carries a realistic pinned-peer allowlist so cas_return's tenant gate
+/// passes for the `proj-x` URNs the fixtures use.
 #[cfg(test)]
 pub(crate) fn test_cap() -> RemoteNodeCapability {
     RemoteNodeCapability::new("nodeid123", "urn:baoclaw:node:nodeid123", "laptop", vec![])
+        .with_allowed_projects(vec!["proj-x".to_string()])
 }
