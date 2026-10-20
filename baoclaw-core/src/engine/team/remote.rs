@@ -32,6 +32,11 @@ pub struct RemoteNodeCapability {
     pub is_reachable: bool,
     #[serde(default)]
     pub trust_tier: Option<crate::mesh::TrustTier>,
+    /// Project slugs this peer's pinned record allows (from `MeshPeer`),
+    /// consumed by the tenant gate on peer-driven catalog writes. Empty
+    /// (or a missing tier) fails closed — `allows_project` returns false.
+    #[serde(default)]
+    pub allowed_projects: Vec<String>,
 }
 
 impl RemoteNodeCapability {
@@ -49,6 +54,7 @@ impl RemoteNodeCapability {
             capabilities,
             is_reachable: true,
             trust_tier: Some(crate::mesh::TrustTier::Worker),
+            allowed_projects: Vec::new(),
         }
     }
 
@@ -62,6 +68,36 @@ impl RemoteNodeCapability {
     pub fn with_trust_tier(mut self, tier: crate::mesh::TrustTier) -> Self {
         self.trust_tier = Some(tier);
         self
+    }
+
+    /// Sets the allowed-project list copied from the peer's pinned record.
+    pub fn with_allowed_projects(mut self, allowed_projects: Vec<String>) -> Self {
+        self.allowed_projects = allowed_projects;
+        self
+    }
+
+    /// Tenant gate for peer-driven catalog writes. Deliberately stricter
+    /// than `MeshPeer::allows_project` (which excludes only `Untrusted`):
+    /// writing requires Worker or above, `*` grants every project,
+    /// otherwise case-insensitive membership. An unknown tier or empty
+    /// list fails closed.
+    pub fn allows_project(&self, project: &str) -> bool {
+        if !matches!(
+            self.trust_tier,
+            Some(
+                crate::mesh::TrustTier::Worker
+                    | crate::mesh::TrustTier::Director
+                    | crate::mesh::TrustTier::Admin
+            )
+        ) {
+            return false;
+        }
+        if self.allowed_projects.iter().any(|p| p == "*") {
+            return true;
+        }
+        self.allowed_projects
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(project))
     }
 
     /// Checks if this node satisfies all required capability tags.
