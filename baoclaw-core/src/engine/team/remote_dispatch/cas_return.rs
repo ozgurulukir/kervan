@@ -23,6 +23,13 @@ use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
 use crate::tools::builtins::remote_proxy::RemoteToolDispatcher;
 use std::path::{Path, PathBuf};
 
+/// Serializes the origin-collision guard + insert pair in
+/// `register_cas_landing`. `CatalogStore::insert` is a URN-keyed upsert, so
+/// two concurrent landing legs for the same URN must not interleave between
+/// the `get` guard and the insert — the async mutex is held across the
+/// store awaits by design.
+static CAS_REGISTRATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// One content-addressed deliverable advertised in a remote sub-agent's
 /// response payload (24E E2 CAS return leg).
 #[derive(Debug, Clone)]
@@ -109,12 +116,15 @@ async fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
 ///
 /// Hardening (#210) — the manifest URN is peer-supplied and untrusted:
 /// - the parsed URN project must pass the peer's tenant gate
-///   (`RemoteNodeCapability::allows_project`, mirroring `MeshPeer`
-///   semantics); malformed URNs have no project to validate and fail
-///   closed instead of registering as generic "remote" artifacts;
+///   (`RemoteNodeCapability::allows_project`, the Worker-or-above variant
+///   of the `MeshPeer` tenant boundary); malformed URNs have no project to
+///   validate and fail closed instead of registering as generic "remote"
+///   artifacts;
 /// - `CatalogStore::insert` is a URN-keyed upsert, so a URN already held
 ///   by a DIFFERENT origin (or by a locally-produced entry with no origin
 ///   stamp) is never overwritten — same-origin re-landings keep working.
+///   The guard and the insert run under `CAS_REGISTRATION_LOCK` so two
+///   concurrent landing legs cannot interleave past the guard.
 async fn register_cas_landing(
     catalog: &CatalogStore,
     peer: &RemoteNodeCapability,
@@ -140,31 +150,6 @@ async fn register_cas_landing(
             "peer '{}' is not allowed to register project '{project}' (tenant gate) — refusing registration",
             peer.alias
         ));
-    }
-    // Origin-collision guard: refuse the upsert when the existing entry is
-    // not this peer's own previous landing.
-    if let Some(existing) = catalog.get(&deliverable.urn).await {
-        let same_origin = existing
-            .metadata
-            .get("origin_node")
-            .and_then(|v| v.as_str())
-            .is_some_and(|o| o == peer.node_urn);
-        let same_source = existing
-            .metadata
-            .get("source")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| s == "cas_return");
-        if !same_origin || !same_source {
-            return Err(format!(
-                "URN '{}' is already registered from another origin ({}) — refusing overwrite",
-                deliverable.urn,
-                existing
-                    .metadata
-                    .get("origin_node")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("local entry, no origin stamp")
-            ));
-        }
     }
     let size_bytes = tokio::fs::metadata(dest)
         .await
@@ -201,6 +186,32 @@ async fn register_cas_landing(
         }),
     };
 
+    // Origin-collision guard + insert as one critical section: refuse the
+    // upsert when the existing entry is not this peer's own previous landing.
+    let _guard = CAS_REGISTRATION_LOCK.lock().await;
+    if let Some(existing) = catalog.get(&deliverable.urn).await {
+        let same_origin = existing
+            .metadata
+            .get("origin_node")
+            .and_then(|v| v.as_str())
+            .is_some_and(|o| o == peer.node_urn);
+        let same_source = existing
+            .metadata
+            .get("source")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s == "cas_return");
+        if !same_origin || !same_source {
+            return Err(format!(
+                "URN '{}' is already registered from another origin ({}) — refusing overwrite",
+                deliverable.urn,
+                existing
+                    .metadata
+                    .get("origin_node")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("local entry, no origin stamp")
+            ));
+        }
+    }
     catalog
         .insert(entry)
         .await
