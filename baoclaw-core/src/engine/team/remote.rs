@@ -76,9 +76,11 @@ impl RemoteNodeCapability {
         self
     }
 
-    /// Tenant gate mirroring `MeshPeer::allows_project`: only Worker and
-    /// above pass, `*` grants every project, otherwise case-insensitive
-    /// membership. An unknown tier or empty list fails closed.
+    /// Tenant gate for peer-driven catalog writes. Deliberately stricter
+    /// than `MeshPeer::allows_project` (which excludes only `Untrusted`):
+    /// writing requires Worker or above, `*` grants every project,
+    /// otherwise case-insensitive membership. An unknown tier or empty
+    /// list fails closed.
     pub fn allows_project(&self, project: &str) -> bool {
         if !matches!(
             self.trust_tier,
