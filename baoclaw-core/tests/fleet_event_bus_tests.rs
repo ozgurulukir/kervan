@@ -36,6 +36,10 @@ async fn test_fleet_event_bus_multichannel_filtering() {
         category: IndexCategory::Artifact,
         path: "types.d.ts".to_string(),
         size_bytes: 1024,
+        content_sha256: None,
+        origin_node: None,
+        agent_id: None,
+        team_id: None,
     };
     bus.publish("shared-sdk", ev1);
 
@@ -45,6 +49,10 @@ async fn test_fleet_event_bus_multichannel_filtering() {
         category: IndexCategory::Skill,
         path: "skills/render.md".to_string(),
         size_bytes: 256,
+        content_sha256: None,
+        origin_node: None,
+        agent_id: None,
+        team_id: None,
     };
     bus.publish("web-client", ev2);
 

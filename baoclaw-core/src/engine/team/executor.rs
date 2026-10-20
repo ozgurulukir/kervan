@@ -1286,6 +1286,7 @@ impl TeamExecutor {
                             isolate_worktrees: is_isolated,
                             policy: Some(agent_policy.clone()),
                             deliverables: agent_deliverables,
+                            catalog: kit.catalog.clone(),
                         },
                         abort_rx_clone,
                     )
@@ -1690,6 +1691,7 @@ impl TeamExecutor {
                         isolate_worktrees: is_isolated,
                         policy: Some(agent_policy.clone()),
                         deliverables: agent.deliverables.clone(),
+                        catalog: self.kit.catalog.clone(),
                     },
                     abort_rx.clone(),
                 )
@@ -2204,6 +2206,7 @@ impl TeamExecutor {
                                     isolate_worktrees: is_isolated,
                                     policy: Some(agent_policy),
                                     deliverables: agent_deliverables,
+                                    catalog: kit.catalog.clone(),
                                 },
                                 agent_abort_rx,
                             )
@@ -3082,6 +3085,7 @@ impl TeamExecutor {
                     version,
                     versioned_path,
                     pointer_path,
+                    content_hash,
                 }) => {
                     agent.metadata.insert(
                         "saved_artifact".to_string(),
@@ -3098,14 +3102,12 @@ impl TeamExecutor {
                         .metadata
                         .insert("deliverable_version".to_string(), version.to_string());
 
-                    let content_hash =
-                        crate::engine::catalog::IndexEntry::compute_sha256(content.as_bytes());
                     let entry = crate::engine::catalog::IndexEntry {
                         urn: urn.clone(),
                         category: crate::engine::catalog::IndexCategory::Artifact,
                         name: format!("{} artifact", agent.id),
                         relative_path: vrel,
-                        content_hash,
+                        content_hash: content_hash.clone(),
                         size_bytes: bytes_len as u64,
                         created_at: chrono::Utc::now(),
                         updated_at: chrono::Utc::now(),
@@ -3123,6 +3125,7 @@ impl TeamExecutor {
                             "pointer_path": prel.to_string_lossy(),
                             "dependencies": agent.dependencies.clone(),
                             "version": version,
+                            "content_sha256": content_hash,
                         }),
                     };
 
@@ -3151,6 +3154,7 @@ impl TeamExecutor {
                     version,
                     versioned_path,
                     pointer_path,
+                    ..
                 }) => {
                     agent.metadata.insert(
                         "saved_artifact".to_string(),
