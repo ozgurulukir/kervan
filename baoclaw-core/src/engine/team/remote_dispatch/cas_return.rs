@@ -105,7 +105,7 @@ async fn verify_file_sha256(path: &Path, expected: &str) -> Result<(), String> {
 /// Registers one landed deliverable in the node-local catalog (ADR #180
 /// Phase 1): sha-anchored (the VERIFIED manifest sha), origin-stamped with
 /// the peer URN, manifest-declared only. Cache/CAS blobs are never
-/// registered — cache is not catalog material (Bazel precedent).
+/// registered — the transfer cache is scaffolding, not deliverable material.
 async fn register_cas_landing(
     catalog: &CatalogStore,
     peer: &RemoteNodeCapability,
@@ -293,7 +293,8 @@ pub(super) async fn run_cas_return_leg(
                 // 6. Register the landed deliverable in the node-local catalog
                 //    (ADR #180 Phase 1) — a NON-FATAL side effect: the bytes
                 //    are already in the workspace, so a registration failure
-                //    only logs and the transfer stays a success.
+                //    stays loud (stderr + feed event) while the transfer
+                //    keeps its success.
                 if let Some(catalog) = catalog {
                     if let Err(e) =
                         register_cas_landing(catalog, peer, agent_id, team_id, &d, &dest).await
@@ -301,6 +302,13 @@ pub(super) async fn run_cas_return_leg(
                         eprintln!(
                             "[cas-return] catalog registration failed for {}: {e} — transfer unaffected",
                             d.path
+                        );
+                        emit_cas_outcome(
+                            peer,
+                            agent_id,
+                            &d.path,
+                            "catalog_registration_failed",
+                            Some(&e),
                         );
                     }
                 }
