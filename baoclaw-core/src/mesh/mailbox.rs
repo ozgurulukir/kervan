@@ -397,6 +397,17 @@ impl ArtifactVersionResolver for CatalogArtifactResolver {
         let Some(mut entry) = self.catalog.get(artifact_urn).await else {
             return false;
         };
+        // Monotone: never loosen an existing stamp. An entry already gated
+        // at (or above) the incoming tier — including one hidden by a
+        // malformed stamp — keeps its current gate; a director-class
+        // exchange must not widen an admin-only artifact.
+        if let Ok(Some(existing)) =
+            crate::engine::catalog::federation::tier_gate::parse_min_viewer_tier(&entry.metadata)
+        {
+            if existing.rank() >= tier.rank() {
+                return true;
+            }
+        }
         crate::engine::catalog::federation::tier_gate::stamp_min_viewer_tier(
             &mut entry.metadata,
             tier,
@@ -1892,6 +1903,38 @@ mod tests {
                 .unwrap(),
             None,
             "non-sensitive classes must not stamp"
+        );
+
+        // Monotone: an existing HIGHER stamp survives a director-class
+        // exchange — the handoff may never widen an admin-only artifact.
+        let strict_urn = "urn:baoclaw:artifact:proj-x:strict-doc";
+        std::fs::write(dir.path().join("strict.md"), b"strict").unwrap();
+        catalog
+            .insert(IndexEntry {
+                urn: strict_urn.to_string(),
+                category: IndexCategory::Artifact,
+                name: "strict.md".to_string(),
+                relative_path: std::path::PathBuf::from("strict.md"),
+                content_hash: IndexEntry::compute_sha256(b"strict"),
+                size_bytes: 6,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                provenance: Provenance::default(),
+                metadata: serde_json::json!({"min_viewer_tier": "admin"}),
+            })
+            .await
+            .unwrap();
+        let handoff2 = envelope(&sender, &receiver, MailboxMessageType::ContextHandoff)
+            .with_artifact_ref(strict_urn, "hash-v2")
+            .signed(&sender)
+            .unwrap();
+        assert!(mailbox.accept_inbound(&director, &handoff2).await.accepted);
+        let strict = catalog.get(strict_urn).await.expect("artifact present");
+        assert_eq!(
+            crate::engine::catalog::federation::tier_gate::parse_min_viewer_tier(&strict.metadata)
+                .unwrap(),
+            Some(TrustTier::Admin),
+            "a director-class exchange must never loosen an admin stamp"
         );
     }
 
