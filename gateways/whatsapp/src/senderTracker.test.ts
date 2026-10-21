@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { SenderTracker, PermissionRequest } from "./senderTracker.js";
+import { SenderTracker } from "./senderTracker.js";
+import type { PermissionRequest } from "./senderTracker.js";
 
 describe("SenderTracker", () => {
   it("registers new senders with default initial state", () => {
