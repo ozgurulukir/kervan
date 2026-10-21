@@ -4,8 +4,10 @@
 //! enabling cross-project deliverable resolution, lineage traversal, and fleet health gates.
 
 pub mod cross_lineage;
+pub mod fleet_fold;
 pub mod fleet_query;
 pub mod resolver;
+pub mod tier_gate;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -270,9 +272,10 @@ impl FederatedCatalog {
 
     /// Fan a catalog query over every registered project's store, tagging each
     /// entry with the serving project's slug. Projects without a catalog store
-    /// are skipped. Stores are queried without a limit so the requested limit
-    /// binds exactly once, after the global newest-first merge; duplicate URNs
-    /// keep their newest occurrence.
+    /// are skipped, as are `local-only` workspaces (#208 W7) — their entries
+    /// never leak into fleet queries. Stores are queried without a limit so
+    /// the requested limit binds exactly once, after the global newest-first
+    /// merge; duplicate URNs keep their newest occurrence.
     pub async fn query_all(&self, query: &CatalogQuery) -> Vec<(String, IndexEntry)> {
         let store_query = CatalogQuery {
             limit: None,
@@ -285,6 +288,9 @@ impl FederatedCatalog {
                 Ok(s) => s,
                 Err(_) => continue,
             };
+            if store.fleet_visibility() == super::store::FleetVisibility::LocalOnly {
+                continue;
+            }
             let slug = slug_for_cwd(&proj.cwd, &proj.id);
             for entry in store.query(&store_query).await {
                 out.push((slug.clone(), entry));

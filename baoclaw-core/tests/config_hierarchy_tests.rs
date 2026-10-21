@@ -460,7 +460,39 @@ fn test_project_overridable_keys_constant_contents() {
             "teams.isolate_worktrees",
             "teams.git_merge_strategy",
             "teams.merge_strategy",
+            // #208 W7: fleet-visibility opt-out (local-only only).
+            "catalog.fleet_visibility",
         ]
+    );
+}
+
+/// #208 W7: the project-local fleet-visibility override is OPT-OUT ONLY —
+/// `"local-only"` applies, while `"origin-tagged"` (or anything else) is
+/// refused, so an untrusted repo config can never widen fleet exposure.
+#[test]
+fn test_project_fleet_visibility_override_is_opt_out_only() {
+    let mut cfg = BaoclawConfig::default();
+    assert_eq!(
+        cfg.catalog.fleet_visibility,
+        baoclaw_core::engine::catalog::store::FleetVisibility::OriginTagged
+    );
+
+    cfg.merge_project_override(&json!({
+        "catalog": { "fleet_visibility": "origin-tagged" }
+    }));
+    assert_eq!(
+        cfg.catalog.fleet_visibility,
+        baoclaw_core::engine::catalog::store::FleetVisibility::OriginTagged,
+        "repo-local config must not be able to widen exposure"
+    );
+
+    cfg.merge_project_override(&json!({
+        "catalog": { "fleet_visibility": "local-only" }
+    }));
+    assert_eq!(
+        cfg.catalog.fleet_visibility,
+        baoclaw_core::engine::catalog::store::FleetVisibility::LocalOnly,
+        "a workspace may hide itself from the fleet"
     );
 }
 

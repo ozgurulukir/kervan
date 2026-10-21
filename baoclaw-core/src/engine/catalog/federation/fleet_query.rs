@@ -88,6 +88,7 @@ impl FleetStatusReport {
 use std::path::PathBuf;
 
 use crate::engine::catalog::policy::FreshnessStatus;
+use crate::engine::catalog::store::FleetVisibility;
 use crate::engine::catalog::CatalogError;
 
 use super::FederatedCatalog;
@@ -122,6 +123,22 @@ pub async fn aggregate_fleet_status(
 
         match store_res {
             Ok(store) => {
+                // #208 W7: a local-only workspace never leaks entries into
+                // fleet aggregates — it reports as fleet-absent.
+                if store.fleet_visibility() == FleetVisibility::LocalOnly {
+                    statuses.push(ProjectFleetStatus {
+                        project_slug: slug,
+                        project_id: proj.id,
+                        cwd: proj.cwd,
+                        description: proj.description,
+                        artifact_count: 0,
+                        fresh_count: 0,
+                        stale_count: 0,
+                        stale_reasons: vec!["Fleet visibility: local-only".to_string()],
+                        last_updated: None,
+                    });
+                    continue;
+                }
                 let entries = store.list_all().await;
                 let artifact_count = entries.len();
                 let mut fresh_count = 0;

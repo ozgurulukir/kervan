@@ -1241,13 +1241,7 @@ fn emit_escalation(envelope: &MailboxEnvelope, reason: &str) {
 }
 
 fn tier_rank(tier: TrustTier) -> u8 {
-    match tier {
-        TrustTier::Untrusted => 0,
-        TrustTier::Observer => 1,
-        TrustTier::Worker => 2,
-        TrustTier::Director => 3,
-        TrustTier::Admin => 4,
-    }
+    tier.rank()
 }
 
 fn payload_len(envelope: &MailboxEnvelope) -> Result<usize, MailboxError> {
