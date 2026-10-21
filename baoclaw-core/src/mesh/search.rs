@@ -266,19 +266,19 @@ impl FederatedSearchHandler {
             }
 
             // 2b. Fleet tier gate (#208 W6): sensitive-stamped items stay
-            // absent from lower-tier viewers' results. The stamp resolves
-            // through the same TrustTier ranking the mailbox gate enforces;
-            // a malformed stamp hides the item (fail closed).
-            if let Some(ref stamp) = item.min_viewer_tier {
-                let gate_metadata = serde_json::json!({
-                    crate::engine::catalog::federation::tier_gate::MIN_VIEWER_TIER_KEY: stamp,
-                });
-                if !crate::engine::catalog::federation::tier_gate::visible_to(
-                    &gate_metadata,
-                    peer.trust_tier,
-                ) {
-                    continue;
-                }
+            // absent from lower-tier viewers' results; malformed stamps
+            // hide the item (fail closed); and the quarantined Untrusted
+            // tier sees nothing, stamp or not — defense in depth under the
+            // transport gate that already refuses them. The stamp resolves
+            // through the same TrustTier ranking the mailbox gate enforces.
+            let gate_metadata = serde_json::json!({
+                crate::engine::catalog::federation::tier_gate::MIN_VIEWER_TIER_KEY: item.min_viewer_tier,
+            });
+            if !crate::engine::catalog::federation::tier_gate::visible_to(
+                &gate_metadata,
+                peer.trust_tier,
+            ) {
+                continue;
             }
 
             // Scrub secret tokens from title and summary

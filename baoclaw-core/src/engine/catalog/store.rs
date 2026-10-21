@@ -620,11 +620,21 @@ impl CatalogStore {
             .and_then(|v| v.as_str())
             .map(str::to_string);
         let reg_attested = entry.metadata.get("attested").and_then(|v| v.as_bool());
-        let reg_min_tier = entry
+        // Present-but-non-string stamps are stringified (not dropped) so
+        // every downstream gate parses them and fails closed — a numeric
+        // or structural stamp must never widen an entry to unstamped.
+        let reg_min_tier = match entry
             .metadata
             .get(super::federation::tier_gate::MIN_VIEWER_TIER_KEY)
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
+        {
+            None => None,
+            Some(v) if v.is_null() => None,
+            Some(v) => Some(
+                v.as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| v.to_string()),
+            ),
+        };
         let reg_agent = entry.provenance.agent_id.clone();
         let reg_team = entry.provenance.team_id.clone();
 
@@ -1843,6 +1853,58 @@ mod tests {
             as_json.get("perspective").is_none(),
             "unset perspective must not serialize: {as_json}"
         );
+    }
+
+    /// Review regression (#214): a present-but-non-string `min_viewer_tier`
+    /// stamp must reach the registration event stringified (not dropped),
+    /// so every downstream gate parses it and fails closed.
+    #[tokio::test]
+    async fn test_non_string_stamp_forwards_stringified() {
+        let bus = Arc::new(crate::engine::catalog::event_bus::FleetEventBus::new(16));
+        let store = CatalogStore::new_in_memory();
+        store.set_fleet_bus("proj", bus.clone()).await;
+        let mut rx = bus.subscribe();
+
+        store
+            .insert(IndexEntry {
+                urn: "urn:baoclaw:artifact:proj:gated".to_string(),
+                category: IndexCategory::Artifact,
+                name: "gated".to_string(),
+                relative_path: PathBuf::from("gated.md"),
+                content_hash: "h".to_string(),
+                size_bytes: 1,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                provenance: Provenance::default(),
+                metadata: serde_json::json!({"min_viewer_tier": 42}),
+            })
+            .await
+            .unwrap();
+
+        let envelope = rx.try_recv().expect("registration must reach the bus");
+        match envelope.event {
+            CatalogEvent::EntryRegistered {
+                ref min_viewer_tier,
+                ..
+            } => {
+                assert_eq!(
+                    min_viewer_tier.as_deref(),
+                    Some("42"),
+                    "non-string stamps must be stringified, never widened to unstamped"
+                );
+                let meta = serde_json::json!({
+                    crate::engine::catalog::federation::tier_gate::MIN_VIEWER_TIER_KEY: min_viewer_tier
+                });
+                assert!(
+                    !crate::engine::catalog::federation::tier_gate::visible_to(
+                        &meta,
+                        crate::mesh::peers::TrustTier::Admin
+                    ),
+                    "the stringified stamp must fail closed at the shared gate"
+                );
+            }
+            other => panic!("expected EntryRegistered, got {:?}", other),
+        }
     }
 
     /// #208 W7: a LocalOnly workspace never publishes catalog events onto

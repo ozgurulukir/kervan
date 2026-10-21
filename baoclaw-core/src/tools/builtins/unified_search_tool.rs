@@ -73,10 +73,18 @@ impl UnifiedSearchTool {
             Vec::new()
         };
         if deliverable_wanted {
-            hits.extend(
-                self.search_deliverable_layer(&request.query, true, request.top_k, &local_project)
-                    .await,
-            );
+            let mut deliverable_hits = self
+                .search_deliverable_layer(&request.query, true, request.top_k, &local_project)
+                .await;
+            // #208 W7: a local-only workspace never serves its own entries
+            // to remote peers. Foreign local-only workspaces are already
+            // skipped inside the cross-project scan.
+            if self.catalog_store.as_ref().is_some_and(|c| {
+                c.fleet_visibility() == crate::engine::catalog::store::FleetVisibility::LocalOnly
+            }) {
+                deliverable_hits.retain(|h| h.project != local_project);
+            }
+            hits.extend(deliverable_hits);
         }
         hits.sort_by(|a, b| {
             b.score
@@ -233,6 +241,15 @@ impl UnifiedSearchTool {
                     }
 
                     if let Some(db_path) = locate_catalog_db(&foreign_cwd) {
+                        // #208 W7: a foreign workspace's project-local
+                        // opt-out hides it from fleet surfaces — omni-search
+                        // cross-project federation included. Opt-out only:
+                        // the override can never widen exposure.
+                        if crate::config::workspace_fleet_visibility_override(&foreign_cwd)
+                            == Some(crate::engine::catalog::store::FleetVisibility::LocalOnly)
+                        {
+                            continue;
+                        }
                         if let Ok(foreign_store) = CatalogStore::open_read_only(&db_path).await {
                             let guard = foreign_store.state().read().await;
                             for entry in guard.entries.values() {
