@@ -400,13 +400,14 @@ impl ArtifactVersionResolver for CatalogArtifactResolver {
         // Monotone: never loosen an existing stamp. An entry already gated
         // at (or above) the incoming tier — including one hidden by a
         // malformed stamp — keeps its current gate; a director-class
-        // exchange must not widen an admin-only artifact.
-        if let Ok(Some(existing)) =
-            crate::engine::catalog::federation::tier_gate::parse_min_viewer_tier(&entry.metadata)
+        // exchange must not widen an admin-only or kill-switched artifact.
+        match crate::engine::catalog::federation::tier_gate::parse_min_viewer_tier(&entry.metadata)
         {
-            if existing.rank() >= tier.rank() {
-                return true;
-            }
+            Ok(Some(existing)) if existing.rank() >= tier.rank() => return true,
+            // A malformed stamp hides from everyone — re-stamping it with a
+            // valid, looser tier would un-hide the artifact.
+            Err(_) => return true,
+            _ => {}
         }
         crate::engine::catalog::federation::tier_gate::stamp_min_viewer_tier(
             &mut entry.metadata,
@@ -1935,6 +1936,39 @@ mod tests {
                 .unwrap(),
             Some(TrustTier::Admin),
             "a director-class exchange must never loosen an admin stamp"
+        );
+
+        // A malformed (kill-switch) stamp also survives — it hides from
+        // everyone and a valid incoming tier must not un-hide it.
+        let killswitch_urn = "urn:baoclaw:artifact:proj-x:killswitch-doc";
+        std::fs::write(dir.path().join("killswitch.md"), b"ks").unwrap();
+        catalog
+            .insert(IndexEntry {
+                urn: killswitch_urn.to_string(),
+                category: IndexCategory::Artifact,
+                name: "killswitch.md".to_string(),
+                relative_path: std::path::PathBuf::from("killswitch.md"),
+                content_hash: IndexEntry::compute_sha256(b"ks"),
+                size_bytes: 2,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                provenance: Provenance::default(),
+                metadata: serde_json::json!({"min_viewer_tier": "not-a-tier"}),
+            })
+            .await
+            .unwrap();
+        let handoff3 = envelope(&sender, &receiver, MailboxMessageType::ContextHandoff)
+            .with_artifact_ref(killswitch_urn, "hash-v3")
+            .signed(&sender)
+            .unwrap();
+        assert!(mailbox.accept_inbound(&director, &handoff3).await.accepted);
+        let killswitch = catalog.get(killswitch_urn).await.expect("artifact present");
+        assert!(
+            crate::engine::catalog::federation::tier_gate::parse_min_viewer_tier(
+                &killswitch.metadata
+            )
+            .is_err(),
+            "a malformed kill-switch stamp must survive a director-class exchange"
         );
     }
 
