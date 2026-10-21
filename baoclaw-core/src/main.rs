@@ -1362,6 +1362,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     catalog_store
         .set_fleet_bus(&project_slug, Arc::clone(&fleet_event_bus))
         .await;
+    // #208 W7: a "local-only" workspace never leaks catalog entries onto
+    // the fleet bus (hence the mesh bridge) or into federation fan-out.
+    catalog_store.set_fleet_visibility(baoclaw_config.catalog.fleet_visibility);
     let federated_catalog = Arc::new(
         engine::catalog::FederatedCatalog::new(project_registry.clone())
             .with_local_store(project_slug.clone(), (*catalog_store).clone())
@@ -1679,6 +1682,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Ok(cas_store) = baoclaw_core::mesh::cas::CasStore::new(cas_cache_dir) {
                         let cas_store = Arc::new(cas_store);
                         mesh_worker.set_cas_store(cas_store.clone());
+                        // Origin-side provenance (#208 W5): manifest-declared
+                        // publications register a publisher-viewpoint entry in
+                        // this node's own catalog.
+                        if let Some(ref catalog) = headless_kit.catalog {
+                            mesh_worker.set_catalog_store((**catalog).clone());
+                        }
                         let cas_serve =
                             baoclaw_core::mesh::cas::CasServeHandler::from_store(cas_store.clone());
                         router

@@ -183,6 +183,10 @@ async fn register_cas_landing(
             "content_sha256": deliverable.sha256,
             "origin_node": peer.node_urn,
             "source": "cas_return",
+            "perspective": crate::engine::catalog::store::PERSPECTIVE_LANDING,
+            // The dispatch verified the response attestation before this leg
+            // ran, so the landed bytes trace to a signature-verified peer.
+            "attested": true,
         }),
     };
 

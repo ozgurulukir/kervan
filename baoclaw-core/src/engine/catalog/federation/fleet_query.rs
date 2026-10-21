@@ -25,6 +25,12 @@ pub struct FleetStatusReport {
     pub total_artifacts: usize,
     pub total_fresh: usize,
     pub total_stale: usize,
+    /// Distinct logical artifacts in the fleet fold (#208 W5) — the
+    /// sha-deduped count across publisher/landing viewpoints, so the same
+    /// artifact transferred between nodes counts once. `serde(default)`
+    /// keeps older daemon responses deserializable.
+    #[serde(default)]
+    pub total_logical_artifacts: usize,
     pub generated_at: String,
 }
 
@@ -42,6 +48,7 @@ impl FleetStatusReport {
             total_artifacts,
             total_fresh,
             total_stale,
+            total_logical_artifacts: 0,
             generated_at,
         }
     }
@@ -51,8 +58,12 @@ impl FleetStatusReport {
         let mut out = String::new();
         out.push_str("=== BaoClaw Fleet Catalog Status ===\n");
         out.push_str(&format!(
-            "Projects: {} | Total Deliverables: {} | Fresh: {} | Stale: {}\n\n",
-            self.total_projects, self.total_artifacts, self.total_fresh, self.total_stale
+            "Projects: {} | Total Deliverables: {} | Fresh: {} | Stale: {} | Logical Artifacts (fleet fold): {}\n\n",
+            self.total_projects,
+            self.total_artifacts,
+            self.total_fresh,
+            self.total_stale,
+            self.total_logical_artifacts
         ));
 
         if self.projects.is_empty() {
@@ -88,6 +99,7 @@ impl FleetStatusReport {
 use std::path::PathBuf;
 
 use crate::engine::catalog::policy::FreshnessStatus;
+use crate::engine::catalog::store::FleetVisibility;
 use crate::engine::catalog::CatalogError;
 
 use super::FederatedCatalog;
@@ -122,6 +134,22 @@ pub async fn aggregate_fleet_status(
 
         match store_res {
             Ok(store) => {
+                // #208 W7: a local-only workspace never leaks entries into
+                // fleet aggregates — it reports as fleet-absent.
+                if store.fleet_visibility() == FleetVisibility::LocalOnly {
+                    statuses.push(ProjectFleetStatus {
+                        project_slug: slug,
+                        project_id: proj.id,
+                        cwd: proj.cwd,
+                        description: proj.description,
+                        artifact_count: 0,
+                        fresh_count: 0,
+                        stale_count: 0,
+                        stale_reasons: vec!["Fleet visibility: local-only".to_string()],
+                        last_updated: None,
+                    });
+                    continue;
+                }
                 let entries = store.list_all().await;
                 let artifact_count = entries.len();
                 let mut fresh_count = 0;
@@ -198,5 +226,10 @@ pub async fn aggregate_fleet_status(
         }
     }
 
-    Ok(FleetStatusReport::new(statuses))
+    let mut report = FleetStatusReport::new(statuses);
+    // #208 W5: the fleet fold's sha-deduped artifact count rides the
+    // report so operators see the fleet-wide logical total, not just the
+    // per-workspace sums (which double-count transferred artifacts).
+    report.total_logical_artifacts = coordinator.fleet_fold_len();
+    Ok(report)
 }

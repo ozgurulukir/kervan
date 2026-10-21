@@ -75,6 +75,12 @@ Search across both cognitive memory (facts, preferences, architectural ADR decis
 - Mesh federation filters (`mesh_scope`): `"local"` (local daemon only), `"mesh"` (remote fleet mesh nodes only), or `"all"` (local + federated mesh).
 - Results are tagged with badges: `[DECISION]`, `[INCIDENT]`, `[DELIVERABLE]`, `[FACT]`, `[PREFERENCE]`, and `[REMOTE: <node_alias>]`.
 
+### 6. Provenance Federation, Tier Gate & Fleet Visibility (#208)
+
+- **Two-sided registration**: every CAS transfer registers on BOTH nodes — the publisher stamps `perspective: "publisher"` (locally computed sha, own URN as origin), the landing node stamps `perspective: "landing"`; both carry `attested` state. The fleet fold dedupes registration events by `content_sha256` into one logical artifact per sha (both viewpoints, node+perspective idempotent), so `bao-team catalog fleet` / `catalogFleetStatus` reports a `total_logical_artifacts` total that does not double-count transferred artifacts.
+- **Tier gate**: entries whose metadata carries `min_viewer_tier` (a mesh `TrustTier` name, e.g. `"director"`) never surface in a lower-tier peer's federated search results. Malformed or non-string stamps hide the entry (fail closed); the quarantined `Untrusted` tier sees nothing at all. Accepting a `context_handoff` / `decision_request` mailbox message that references a local artifact auto-stamps it at the message's delivery tier — artifacts that rode a director-class exchange stay director-visible.
+- **Fleet visibility**: a workspace with `catalog.fleet_visibility: "local-only"` (in its own `<project>/.baoclaw/config.json` — opt-out only, never a widening lever) is invisible to fleet queries, aggregates, and omni-search cross-project federation, and publishes nothing onto the fleet bus. When reasoning about missing cross-project hits, check whether the workspace opted out before assuming staleness.
+
 ---
 
 ## 2. Architectural Deliverable Standard (ADR/RFC Format)

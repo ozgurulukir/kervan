@@ -34,6 +34,9 @@ pub struct MeshWorker {
     /// publication entirely. Set once at startup and cloned out per dispatch
     /// (sync lock, never held across an await).
     cas: Arc<std::sync::RwLock<Option<Arc<CasStore>>>>,
+    /// Publishing node's own catalog for origin-side registration (#208 W5);
+    /// `None` (unbound) publishes bytes without registering provenance.
+    catalog: Arc<std::sync::RwLock<Option<crate::engine::catalog::CatalogStore>>>,
 }
 
 impl MeshWorker {
@@ -45,6 +48,7 @@ impl MeshWorker {
             worktree_base,
             extraction_guard: ExtractionGuard::new(),
             cas: Arc::new(std::sync::RwLock::new(None)),
+            catalog: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
@@ -61,6 +65,13 @@ impl MeshWorker {
     /// (the default), no manifest is ever produced.
     pub fn set_cas_store(&self, store: Arc<CasStore>) {
         *self.cas.write().expect("cas store lock") = Some(store);
+    }
+
+    /// Binds the node's own catalog so manifest-declared publications also
+    /// register an origin-side entry (publisher viewpoint, #208 W5). Unbound
+    /// (the default), publications stay registration-free.
+    pub fn set_catalog_store(&self, catalog: crate::engine::catalog::CatalogStore) {
+        *self.catalog.write().expect("worker catalog lock") = Some(catalog);
     }
 
     /// Sandbox root handed to inbound executions as their cwd (None = the
@@ -155,7 +166,9 @@ impl MeshWorker {
 
     /// Publishes the request's declared deliverables into the CAS store and
     /// injects the manifest into the tool result. No-ops when the store is
-    /// unbound or the request lists no deliverables.
+    /// unbound or the request lists no deliverables. When the node catalog is
+    /// bound, every manifest-declared publication also registers an
+    /// origin-side catalog entry (#208 W5) — the registration is non-fatal.
     async fn publish_cas_manifest(&self, request: &MetaToolRpcRequest, result: &mut ToolResult) {
         // Publication rides the subagent_task contract only: its tenant gate
         // (project_slug → artifact URN) and sandbox semantics are defined for
@@ -167,12 +180,18 @@ impl MeshWorker {
         let Some(store) = store else {
             return;
         };
+        let catalog = self.catalog.read().expect("worker catalog lock").clone();
+        let origin = catalog.as_ref().map(|catalog| cas_publish::PublishOrigin {
+            catalog,
+            node_urn: self.identity.node_urn.as_str(),
+        });
         cas_publish::publish_request_deliverables(
             &store,
             &request.input,
             &mut result.data,
             &request.call_id,
             self.worktree_base.as_deref(),
+            origin.as_ref(),
         )
         .await;
     }
