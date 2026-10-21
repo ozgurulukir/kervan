@@ -35,6 +35,22 @@ pub enum CatalogEvent {
         agent_id: Option<String>,
         #[serde(default)]
         team_id: Option<String>,
+        /// Which side of a CAS transfer registered the entry (#208 W5):
+        /// [`PERSPECTIVE_PUBLISHER`] on the publishing node,`
+        /// [`PERSPECTIVE_LANDING`] on the landing node. Absent on legacy
+        /// events and non-CAS producers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        perspective: Option<String>,
+        /// Whether the registering path vouches that the bytes trace to a
+        /// signature-verified peer (CAS publish/land legs; #208 W6 tags
+        /// fleet results with origin + attestation state).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attested: Option<bool>,
+        /// Minimum viewer trust tier for fleet visibility (#208 W6): a
+        /// TrustTier name stamp mirroring entry metadata. Absent =
+        /// visible-with-origin to every paired peer (Phase-1 default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_viewer_tier: Option<String>,
     },
     EntryUpdated {
         urn: String,
@@ -48,6 +64,27 @@ pub enum CatalogEvent {
         urn: String,
         reason: String,
     },
+}
+
+/// Origin-side viewpoint of a CAS publication (#208 W5): the node whose
+/// agent produced the bytes stamps its registration `publisher`.
+pub const PERSPECTIVE_PUBLISHER: &str = "publisher";
+/// Receiving-side viewpoint of a CAS transfer: the node where the verified
+/// bytes landed stamps its registration `landing`.
+pub const PERSPECTIVE_LANDING: &str = "landing";
+
+/// Per-workspace fleet exposure of catalog entries (#208 W7).
+///
+/// `OriginTagged` (the default) is the ADR #180 Phase-1 behavior: entries
+/// are visible to paired peers with origin/attestation attribution.
+/// `LocalOnly` never leaks entries into fleet queries/aggregates or onto the
+/// fleet event bus — entries stay node-local.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FleetVisibility {
+    #[default]
+    OriginTagged,
+    LocalOnly,
 }
 
 /// Query parameters for filtering catalog entries.
@@ -87,6 +124,9 @@ pub struct CatalogStore {
     read_only: bool,
     fleet_bus: Arc<StdRwLock<Option<Arc<super::event_bus::FleetEventBus>>>>,
     project_slug: Arc<StdRwLock<Option<String>>>,
+    /// Fleet exposure of this workspace's entries (#208 W7): `LocalOnly`
+    /// suppresses fleet-bus publication and federation fan-out.
+    fleet_visibility: Arc<StdRwLock<FleetVisibility>>,
     memory_store: Arc<StdRwLock<Option<Arc<crate::engine::memory::MemoryStore>>>>,
     incident_synthesizer: Arc<crate::engine::memory::IncidentSynthesizer>,
     search_engine: Arc<StdRwLock<Option<Arc<super::search::CatalogSearchEngine>>>>,
@@ -171,6 +211,7 @@ impl CatalogStore {
             federation: Arc::new(StdRwLock::new(None)),
             read_only: false,
             fleet_bus: Arc::new(StdRwLock::new(None)),
+            fleet_visibility: Arc::new(StdRwLock::new(FleetVisibility::default())),
             project_slug: Arc::new(StdRwLock::new(None)),
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
@@ -230,6 +271,7 @@ impl CatalogStore {
             federation: Arc::new(StdRwLock::new(None)),
             read_only: true,
             fleet_bus: Arc::new(StdRwLock::new(None)),
+            fleet_visibility: Arc::new(StdRwLock::new(FleetVisibility::default())),
             project_slug: Arc::new(StdRwLock::new(None)),
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
@@ -261,6 +303,7 @@ impl CatalogStore {
             federation: Arc::new(StdRwLock::new(None)),
             read_only: false,
             fleet_bus: Arc::new(StdRwLock::new(None)),
+            fleet_visibility: Arc::new(StdRwLock::new(FleetVisibility::default())),
             project_slug: Arc::new(StdRwLock::new(None)),
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
@@ -344,6 +387,19 @@ impl CatalogStore {
         *self.project_slug.write().unwrap() = Some(project_slug.into());
     }
 
+    /// Set this workspace's fleet exposure (#208 W7). `LocalOnly` stops the
+    /// store from publishing entries onto the fleet event bus (hence onto
+    /// the mesh bridge) and excludes its entries from federation fan-out;
+    /// local broadcast subscribers are unaffected.
+    pub fn set_fleet_visibility(&self, visibility: FleetVisibility) {
+        *self.fleet_visibility.write().unwrap() = visibility;
+    }
+
+    /// Current fleet exposure of this workspace's entries.
+    pub fn fleet_visibility(&self) -> FleetVisibility {
+        *self.fleet_visibility.read().unwrap()
+    }
+
     /// Access the attached fleet event bus, if any.
     pub async fn fleet_bus(&self) -> Option<Arc<super::event_bus::FleetEventBus>> {
         self.fleet_bus.read().unwrap().clone()
@@ -421,8 +477,14 @@ impl CatalogStore {
     }
 
     /// Internal helper to emit a catalog event to both local subscribers and the fleet event bus.
+    /// A `LocalOnly` workspace (#208 W7) never publishes onto the fleet bus:
+    /// the event stays on the local broadcast channel, so it can neither
+    /// reach the mesh bridge nor any fleet-level aggregation.
     pub async fn emit_catalog_event(&self, event: CatalogEvent) {
         let _ = self.event_tx.send(event.clone());
+        if self.fleet_visibility() == FleetVisibility::LocalOnly {
+            return;
+        }
         let bus_opt = self.fleet_bus.read().unwrap().clone();
         if let Some(bus) = bus_opt {
             let slug = self
@@ -541,6 +603,7 @@ impl CatalogStore {
         // Provenance rides the broadcast event when the registering path
         // asserted it (ADR #180 Phase 1): the sha marker and origin node are
         // stamped into entry metadata, agent/team come from the provenance.
+        // Phase 2 (#208 W5) adds the transfer viewpoint the same way.
         let reg_sha = entry
             .metadata
             .get("content_sha256")
@@ -551,6 +614,27 @@ impl CatalogStore {
             .get("origin_node")
             .and_then(|v| v.as_str())
             .map(str::to_string);
+        let reg_perspective = entry
+            .metadata
+            .get("perspective")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let reg_attested = entry.metadata.get("attested").and_then(|v| v.as_bool());
+        // Present-but-non-string stamps are stringified (not dropped) so
+        // every downstream gate parses them and fails closed — a numeric
+        // or structural stamp must never widen an entry to unstamped.
+        let reg_min_tier = match entry
+            .metadata
+            .get(super::federation::tier_gate::MIN_VIEWER_TIER_KEY)
+        {
+            None => None,
+            Some(v) if v.is_null() => None,
+            Some(v) => Some(
+                v.as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| v.to_string()),
+            ),
+        };
         let reg_agent = entry.provenance.agent_id.clone();
         let reg_team = entry.provenance.team_id.clone();
 
@@ -600,6 +684,9 @@ impl CatalogStore {
                 origin_node: reg_origin,
                 agent_id: reg_agent,
                 team_id: reg_team,
+                perspective: reg_perspective,
+                attested: reg_attested,
+                min_viewer_tier: reg_min_tier,
             }
         };
         self.emit_catalog_event(broadcast_event).await;
@@ -1733,10 +1820,150 @@ mod tests {
             origin_node: Some("urn:baoclaw:node:peer-1".to_string()),
             agent_id: Some("a1".to_string()),
             team_id: Some("t1".to_string()),
+            perspective: Some(PERSPECTIVE_PUBLISHER.to_string()),
+            attested: Some(true),
+            min_viewer_tier: Some("director".to_string()),
         };
         let json = serde_json::to_string(&modern).unwrap();
         let back: CatalogEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(back, modern, "new fields must round-trip");
+    }
+
+    /// #208 W5: the perspective viewpoint is serde-default — a pre-Phase-2
+    /// event carrying every Phase-1 field but no `perspective` deserializes
+    /// with `perspective: None`, and serialized events omit the field when
+    /// unset (wire shape stays Phase-1 identical).
+    #[test]
+    fn test_entry_registered_perspective_default_omitted() {
+        let phase1_json = r#"{"type":"entry_registered","urn":"urn:baoclaw:artifact:p:p1","category":"artifact","path":"docs/p1.md","size_bytes":7,"content_sha256":"aa","origin_node":"urn:baoclaw:node:peer-2","agent_id":"a","team_id":"t"}"#;
+        let event: CatalogEvent = serde_json::from_str(phase1_json).unwrap();
+        match event {
+            CatalogEvent::EntryRegistered {
+                ref perspective, ..
+            } => {
+                assert!(
+                    perspective.is_none(),
+                    "Phase-1 events must replay with no viewpoint"
+                );
+            }
+            other => panic!("expected EntryRegistered, got {:?}", other),
+        }
+        let as_json = serde_json::to_value(&event).unwrap();
+        assert!(
+            as_json.get("perspective").is_none(),
+            "unset perspective must not serialize: {as_json}"
+        );
+    }
+
+    /// Review regression (#214): a present-but-non-string `min_viewer_tier`
+    /// stamp must reach the registration event stringified (not dropped),
+    /// so every downstream gate parses it and fails closed.
+    #[tokio::test]
+    async fn test_non_string_stamp_forwards_stringified() {
+        let bus = Arc::new(crate::engine::catalog::event_bus::FleetEventBus::new(16));
+        let store = CatalogStore::new_in_memory();
+        store.set_fleet_bus("proj", bus.clone()).await;
+        let mut rx = bus.subscribe();
+
+        store
+            .insert(IndexEntry {
+                urn: "urn:baoclaw:artifact:proj:gated".to_string(),
+                category: IndexCategory::Artifact,
+                name: "gated".to_string(),
+                relative_path: PathBuf::from("gated.md"),
+                content_hash: "h".to_string(),
+                size_bytes: 1,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                provenance: Provenance::default(),
+                metadata: serde_json::json!({"min_viewer_tier": 42}),
+            })
+            .await
+            .unwrap();
+
+        let envelope = rx.try_recv().expect("registration must reach the bus");
+        match envelope.event {
+            CatalogEvent::EntryRegistered {
+                ref min_viewer_tier,
+                ..
+            } => {
+                assert_eq!(
+                    min_viewer_tier.as_deref(),
+                    Some("42"),
+                    "non-string stamps must be stringified, never widened to unstamped"
+                );
+                let meta = serde_json::json!({
+                    crate::engine::catalog::federation::tier_gate::MIN_VIEWER_TIER_KEY: min_viewer_tier
+                });
+                assert!(
+                    !crate::engine::catalog::federation::tier_gate::visible_to(
+                        &meta,
+                        crate::mesh::peers::TrustTier::Admin
+                    ),
+                    "the stringified stamp must fail closed at the shared gate"
+                );
+            }
+            other => panic!("expected EntryRegistered, got {:?}", other),
+        }
+    }
+
+    /// #208 W7: a LocalOnly workspace never publishes catalog events onto
+    /// the fleet bus while local broadcast subscribers still see them.
+    #[tokio::test]
+    async fn test_local_only_visibility_suppresses_fleet_bus() {
+        let bus = Arc::new(crate::engine::catalog::event_bus::FleetEventBus::new(16));
+        let store = CatalogStore::new_in_memory();
+        store.set_fleet_bus("proj", bus.clone()).await;
+        let mut local_rx = store.subscribe();
+        let mut fleet_rx = bus.subscribe();
+
+        store.set_fleet_visibility(FleetVisibility::LocalOnly);
+        store
+            .insert(IndexEntry {
+                urn: "urn:baoclaw:artifact:proj:secret".to_string(),
+                category: IndexCategory::Artifact,
+                name: "secret".to_string(),
+                relative_path: PathBuf::from("secret.md"),
+                content_hash: "h".to_string(),
+                size_bytes: 1,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                provenance: Provenance::default(),
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            local_rx.try_recv().is_ok(),
+            "local subscribers must still see the event"
+        );
+        assert!(
+            fleet_rx.try_recv().is_err(),
+            "LocalOnly entries must never reach the fleet bus"
+        );
+
+        // Default visibility publishes as before.
+        store.set_fleet_visibility(FleetVisibility::OriginTagged);
+        store
+            .insert(IndexEntry {
+                urn: "urn:baoclaw:artifact:proj:public".to_string(),
+                category: IndexCategory::Artifact,
+                name: "public".to_string(),
+                relative_path: PathBuf::from("public.md"),
+                content_hash: "h2".to_string(),
+                size_bytes: 1,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                provenance: Provenance::default(),
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        assert!(
+            fleet_rx.try_recv().is_ok(),
+            "OriginTagged entries must publish onto the fleet bus"
+        );
     }
 
     /// W1+W3: a sha-stamped registration survives disk reopen (event replay

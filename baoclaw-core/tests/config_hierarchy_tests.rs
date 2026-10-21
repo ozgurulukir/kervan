@@ -460,8 +460,104 @@ fn test_project_overridable_keys_constant_contents() {
             "teams.isolate_worktrees",
             "teams.git_merge_strategy",
             "teams.merge_strategy",
+            // #208 W7: fleet-visibility opt-out (local-only only).
+            "catalog.fleet_visibility",
         ]
     );
+}
+
+/// #208 W7: the project-local fleet-visibility override is OPT-OUT ONLY —
+/// `"local-only"` applies, while `"origin-tagged"` (or anything else) is
+/// refused, so an untrusted repo config can never widen fleet exposure.
+#[test]
+fn test_project_fleet_visibility_override_is_opt_out_only() {
+    let mut cfg = BaoclawConfig::default();
+    assert_eq!(
+        cfg.catalog.fleet_visibility,
+        baoclaw_core::engine::catalog::store::FleetVisibility::OriginTagged
+    );
+
+    cfg.merge_project_override(&json!({
+        "catalog": { "fleet_visibility": "origin-tagged" }
+    }));
+    assert_eq!(
+        cfg.catalog.fleet_visibility,
+        baoclaw_core::engine::catalog::store::FleetVisibility::OriginTagged,
+        "repo-local config must not be able to widen exposure"
+    );
+
+    cfg.merge_project_override(&json!({
+        "catalog": { "fleet_visibility": "local-only" }
+    }));
+    assert_eq!(
+        cfg.catalog.fleet_visibility,
+        baoclaw_core::engine::catalog::store::FleetVisibility::LocalOnly,
+        "a workspace may hide itself from the fleet"
+    );
+}
+
+/// #208 W7 review follow-up: `workspace_fleet_visibility_override` — the
+/// read-side resolver for FOREIGN workspaces — accepts only the opt-out
+/// value in both the section and flat forms, and never reads (hence never
+/// depends on) the global config.
+#[test]
+fn test_workspace_fleet_visibility_override_forms_and_refusals() {
+    use baoclaw_core::config::workspace_fleet_visibility_override;
+    use baoclaw_core::engine::catalog::store::FleetVisibility;
+
+    let temp = TempDir::new().unwrap();
+    let ws = temp.path().join("repo");
+    let baoclaw = ws.join(".baoclaw");
+    std::fs::create_dir_all(&baoclaw).unwrap();
+
+    // No config: no override.
+    assert_eq!(workspace_fleet_visibility_override(&ws), None);
+
+    // Section form hides.
+    std::fs::write(
+        baoclaw.join("config.json"),
+        json!({"catalog": {"fleet_visibility": "local-only"}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        workspace_fleet_visibility_override(&ws),
+        Some(FleetVisibility::LocalOnly)
+    );
+
+    // Flat form hides too.
+    std::fs::write(
+        baoclaw.join("config.json"),
+        json!({"catalog.fleet_visibility": "local-only"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        workspace_fleet_visibility_override(&ws),
+        Some(FleetVisibility::LocalOnly)
+    );
+
+    // A widening attempt is refused (opt-out only).
+    std::fs::write(
+        baoclaw.join("config.json"),
+        json!({"catalog": {"fleet_visibility": "origin-tagged"}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        workspace_fleet_visibility_override(&ws),
+        None,
+        "a repo config can never widen fleet exposure"
+    );
+
+    // Null counts as absent (Option-shaped producers).
+    std::fs::write(
+        baoclaw.join("config.json"),
+        json!({"catalog": {"fleet_visibility": null}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(workspace_fleet_visibility_override(&ws), None);
+
+    // Malformed JSON: no override, no panic.
+    std::fs::write(baoclaw.join("config.json"), "{not json").unwrap();
+    assert_eq!(workspace_fleet_visibility_override(&ws), None);
 }
 
 #[test]

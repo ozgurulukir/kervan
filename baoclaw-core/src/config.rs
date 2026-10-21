@@ -512,6 +512,13 @@ pub struct CatalogConfig {
     /// Hybrid semantic search settings for deliverables (Plan 21).
     #[serde(default)]
     pub search: CatalogSearchConfig,
+    /// Fleet exposure of this workspace's catalog entries (#208 W7):
+    /// `"origin-tagged"` (default, visible-with-origin to paired peers) or
+    /// `"local-only"` (entries never leave this node). The per-workspace
+    /// override may only OPT OUT (`local-only`) — an untrusted repo-local
+    /// config can hide a workspace, never expose one.
+    #[serde(default)]
+    pub fleet_visibility: crate::engine::catalog::store::FleetVisibility,
 }
 
 pub fn default_catalog_reactive() -> bool {
@@ -526,6 +533,7 @@ impl Default for CatalogConfig {
             debounce_ms: default_catalog_debounce_ms(),
             max_lag: default_catalog_max_lag(),
             search: CatalogSearchConfig::default(),
+            fleet_visibility: crate::engine::catalog::store::FleetVisibility::default(),
         }
     }
 }
@@ -1366,6 +1374,10 @@ pub const PROJECT_OVERRIDABLE_KEYS: &[&str] = &[
     "teams.isolate_worktrees",
     "teams.git_merge_strategy",
     "teams.merge_strategy",
+    // #208 W7: a workspace may only hide ITSELF from the fleet — the
+    // override arm below refuses anything but "local-only" so an
+    // untrusted repo-local config can never widen fleet exposure.
+    "catalog.fleet_visibility",
 ];
 
 impl BaoclawConfig {
@@ -1400,12 +1412,14 @@ impl BaoclawConfig {
             if k == "primary_profile" {
                 continue;
             }
-            if k == "teams" {
-                if let Some(teams_obj) = v.as_object() {
-                    for (tk, tv) in teams_obj {
-                        let qualified = format!("teams.{}", tk);
+            if k == "teams" || k == "catalog" {
+                // Section objects resolve their subkeys against the
+                // allowlist in qualified form (`teams.x` / `catalog.x`).
+                if let Some(section_obj) = v.as_object() {
+                    for (sk, sv) in section_obj {
+                        let qualified = format!("{k}.{sk}");
                         if PROJECT_OVERRIDABLE_KEYS.contains(&qualified.as_str()) {
-                            apply_project_key(self, &qualified, tv);
+                            apply_project_key(self, &qualified, sv);
                         } else {
                             eprintln!(
                                 "[config] Warning: project config key '{}' is not permitted and was ignored",
@@ -1415,10 +1429,10 @@ impl BaoclawConfig {
                     }
                 } else {
                     eprintln!(
-                        "[config] Warning: project config key 'teams' is not permitted and was ignored"
+                        "[config] Warning: project config key '{k}' is not permitted and was ignored"
                     );
                 }
-            } else if k.starts_with("teams.") {
+            } else if k.starts_with("teams.") || k.starts_with("catalog.") {
                 if PROJECT_OVERRIDABLE_KEYS.contains(&k.as_str()) {
                     apply_project_key(self, k, v);
                 } else {
@@ -1525,6 +1539,20 @@ fn apply_project_key(cfg: &mut BaoclawConfig, key: &str, val: &serde_json::Value
                 }
             }
         }
+        // #208 W7: the project-local override is OPT-OUT ONLY — only
+        // "local-only" is accepted so a repo-local config can hide its own
+        // workspace from the fleet but never widen exposure beyond what the
+        // global config allows.
+        "catalog.fleet_visibility" => {
+            if val.as_str() == Some("local-only") {
+                cfg.catalog.fleet_visibility =
+                    crate::engine::catalog::store::FleetVisibility::LocalOnly;
+            } else {
+                eprintln!(
+                    "[config] Warning: project config key 'catalog.fleet_visibility' only accepts 'local-only' and was ignored"
+                );
+            }
+        }
         _ => {}
     }
 }
@@ -1534,6 +1562,45 @@ fn apply_project_key(cfg: &mut BaoclawConfig, key: &str, val: &serde_json::Value
 pub struct ConfigCliOverrides {
     pub model: Option<String>,
     pub profile: Option<String>,
+}
+
+/// Resolve a workspace cwd's project-local fleet-visibility override
+/// (#208 W7). Opt-out only: returns `Some(LocalOnly)` when the workspace's
+/// own `<cwd>/.baoclaw/config.json` asks to hide from the fleet; any other
+/// value (or no config) leaves visibility at the caller's default. The
+/// global config — the sole widening authority — is deliberately never
+/// read here, so an untrusted repo config can only hide its own workspace.
+pub fn workspace_fleet_visibility_override(
+    cwd: &std::path::Path,
+) -> Option<crate::engine::catalog::store::FleetVisibility> {
+    let path = cwd.join(".baoclaw").join("config.json");
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return None;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) else {
+        eprintln!(
+            "[config] Warning: invalid JSON in workspace config at {}, ignoring fleet visibility override",
+            path.display()
+        );
+        return None;
+    };
+    // Both the section form (`{"catalog":{"fleet_visibility":…}}`) and the
+    // flat form (`"catalog.fleet_visibility":…`) resolve like
+    // `merge_project_override` does for the active workspace.
+    let raw = val
+        .get("catalog")
+        .and_then(|c| c.get("fleet_visibility"))
+        .or_else(|| val.get("catalog.fleet_visibility"))
+        .filter(|v| !v.is_null())?;
+    if raw.as_str() == Some("local-only") {
+        Some(crate::engine::catalog::store::FleetVisibility::LocalOnly)
+    } else {
+        eprintln!(
+            "[config] Warning: workspace {} fleet_visibility override only accepts 'local-only' and was ignored",
+            cwd.display()
+        );
+        None
+    }
 }
 
 /// Apply environment variable overrides to the config.

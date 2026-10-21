@@ -22,6 +22,8 @@
 // - Every failure is loud (stderr + `dispatch.remote` feed event) and never
 //   fails the agent run: publication degrades, the execution outcome stands.
 
+use crate::engine::catalog::entry::{IndexEntry, Provenance};
+use crate::engine::catalog::store::{CatalogStore, PERSPECTIVE_PUBLISHER};
 use crate::fs_atomic::validate_in_tree_rel;
 use crate::mesh::cas::{sha256_file_streaming, CasStore, CAS_MAX_TRANSFER_BYTES};
 use crate::mesh::events_feed::{emit_global, EventKind, FeedEvent};
@@ -202,6 +204,86 @@ pub async fn publish_deliverables(
     manifest
 }
 
+/// Origin-side catalog registration context (#208 W5): the publishing node's
+/// own catalog and sovereign node URN. Both are node-local facts — no peer
+/// input flows into the registration.
+pub struct PublishOrigin<'a> {
+    pub catalog: &'a CatalogStore,
+    pub node_urn: &'a str,
+}
+
+/// Registers one published deliverable in the PUBLISHING node's catalog
+/// (#208 W5, origin viewpoint). The sha is the locally computed digest the
+/// publish loop just verified against the written bytes; the URN is minted
+/// locally from the project slug — nothing here trusts peer-supplied
+/// identity (#210 discipline). Manifest-declared entries only (the caller
+/// passes exactly the manifest), so cache-only writes never register.
+/// Failures are non-fatal: logged loudly, the publication stands.
+async fn register_cas_publication(
+    origin: &PublishOrigin<'_>,
+    agent_id: Option<&str>,
+    team_id: Option<&str>,
+    published: &PublishedDeliverable,
+    execution_dir: &Path,
+    call_id: &str,
+) {
+    let (category, slug, _) = match IndexEntry::parse_urn(&published.urn) {
+        Ok(parts) => parts,
+        Err(e) => {
+            skip_loudly(
+                call_id,
+                &published.path,
+                "catalog_registration_failed",
+                &format!(
+                    "locally minted URN '{}' failed to parse: {e}",
+                    published.urn
+                ),
+            );
+            return;
+        }
+    };
+    let file = execution_dir.join(&published.path);
+    let size_bytes = tokio::fs::metadata(&file)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let name = Path::new(&published.path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| published.path.clone());
+    let entry = IndexEntry {
+        urn: published.urn.clone(),
+        category,
+        name,
+        relative_path: PathBuf::from(&published.path),
+        content_hash: published.sha256.clone(),
+        size_bytes,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        provenance: Provenance {
+            project_slug: slug,
+            agent_id: agent_id.map(str::to_string),
+            team_id: team_id.map(str::to_string),
+            ..Default::default()
+        },
+        metadata: serde_json::json!({
+            "content_sha256": published.sha256,
+            "origin_node": origin.node_urn,
+            "source": "cas_publish",
+            "perspective": PERSPECTIVE_PUBLISHER,
+            "attested": true,
+        }),
+    };
+    if let Err(e) = origin.catalog.insert(entry).await {
+        skip_loudly(
+            call_id,
+            &published.path,
+            "catalog_registration_failed",
+            &format!("catalog insert: {e}"),
+        );
+    }
+}
+
 /// Request-shaped publication for one inbound execution: reads the requested
 /// paths and project slug from the request input, the execution dir from the
 /// tool result, publishes into `store`, and overwrites
@@ -210,12 +292,16 @@ pub async fn publish_deliverables(
 /// `worktree_base` bounds the accepted execution dir: a dir outside it (or a
 /// missing base — fail closed) refuses publication loudly, so the tool
 /// result can never point publication at arbitrary node paths.
+/// With `origin` set (#208 W5), every manifest-declared publication also
+/// registers an origin-side catalog entry on the PUBLISHING node —
+/// non-fatal, log-and-continue on failure.
 pub async fn publish_request_deliverables(
     store: &CasStore,
     request_input: &serde_json::Value,
     result_data: &mut serde_json::Value,
     call_id: &str,
     worktree_base: Option<&Path>,
+    origin: Option<&PublishOrigin<'_>>,
 ) {
     let requested = requested_deliverables(request_input);
     if requested.is_empty() {
@@ -273,6 +359,22 @@ pub async fn publish_request_deliverables(
         call_id,
     )
     .await;
+    // Origin-side registration (#208 W5): the publisher vouches for the
+    // bytes it just wrote — sha computed locally, origin = this node.
+    if let Some(origin) = origin {
+        let agent_id = request_input
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let team_id = request_input
+            .get("team_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        for published in &manifest {
+            register_cas_publication(origin, agent_id, team_id, published, &exec_dir, call_id)
+                .await;
+        }
+    }
     result_data["deliverables"] = serde_json::json!(manifest);
 }
 
@@ -421,6 +523,7 @@ mod tests {
             &mut result_data,
             "call-5",
             Some(tmp.path()),
+            None,
         )
         .await;
 
@@ -445,6 +548,7 @@ mod tests {
             &mut result_data,
             "call-6",
             Some(tmp.path()),
+            None,
         )
         .await;
         assert!(result_data.get("deliverables").is_none());
@@ -455,6 +559,7 @@ mod tests {
             &mut result_data,
             "call-6",
             Some(tmp.path()),
+            None,
         )
         .await;
         let entries = result_data["deliverables"].as_array().unwrap();
@@ -555,14 +660,22 @@ mod tests {
             &mut result_data,
             "call-9",
             Some(&base),
+            None,
         )
         .await;
         assert!(result_data.get("deliverables").is_none());
         assert!(!store.contains(&sha_hex(b"body")));
 
         // Fail closed when no base exists at all.
-        publish_request_deliverables(&store, &request_input, &mut result_data, "call-10", None)
-            .await;
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "call-10",
+            None,
+            None,
+        )
+        .await;
         assert!(result_data.get("deliverables").is_none());
         assert!(!store.contains(&sha_hex(b"body")));
     }
@@ -588,11 +701,204 @@ mod tests {
             &mut result_data,
             "call-11",
             Some(&base),
+            None,
         )
         .await;
         let entries = result_data["deliverables"].as_array().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["path"], "x.txt");
         assert!(store.contains(&sha_hex(b"body")));
+    }
+
+    // ---- #208 W5: origin-side publish events (publisher viewpoint) ----
+
+    use crate::engine::catalog::store::CatalogEvent;
+
+    fn origin_ctx<'a>(
+        catalog: &'a crate::engine::catalog::CatalogStore,
+        node_urn: &'a str,
+    ) -> PublishOrigin<'a> {
+        PublishOrigin { catalog, node_urn }
+    }
+
+    fn w5_request(exec_dir: &Path) -> (serde_json::Value, serde_json::Value) {
+        (
+            serde_json::json!({
+                "project_slug": "proj-x",
+                "deliverables": ["out/a.md"],
+                "agent_id": "agent-7",
+                "team_id": "team-7",
+            }),
+            serde_json::json!({ "execution_dir": exec_dir }),
+        )
+    }
+
+    /// W5 happy path: a manifest-declared publication registers an
+    /// origin-side entry on the PUBLISHING node's catalog — sha locally
+    /// computed, origin = the publishing node, perspective = publisher —
+    /// and the broadcast `EntryRegistered` carries the same viewpoint.
+    #[tokio::test]
+    async fn t_w5_publish_registers_origin_viewpoint_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        write_exec_file(&exec_dir, "out/a.md", b"origin artifact");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let catalog = crate::engine::catalog::CatalogStore::new_in_memory();
+        let mut rx = catalog.subscribe();
+        let (request_input, mut result_data) = w5_request(&exec_dir);
+
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "w5-1",
+            Some(tmp.path()),
+            Some(&origin_ctx(&catalog, "urn:baoclaw:node:node-a")),
+        )
+        .await;
+
+        let sha = sha_hex(b"origin artifact");
+        let hits = catalog.find_by_sha(&sha).await;
+        assert_eq!(hits.len(), 1, "publisher entry must be findable by sha");
+        assert_eq!(hits[0].content_hash, sha);
+        assert_eq!(
+            hits[0].metadata.get("origin_node").and_then(|v| v.as_str()),
+            Some("urn:baoclaw:node:node-a"),
+            "origin must be the PUBLISHING node's own URN"
+        );
+        assert_eq!(
+            hits[0].metadata.get("perspective").and_then(|v| v.as_str()),
+            Some(PERSPECTIVE_PUBLISHER)
+        );
+        assert_eq!(hits[0].provenance.agent_id.as_deref(), Some("agent-7"));
+        assert_eq!(hits[0].provenance.team_id.as_deref(), Some("team-7"));
+        assert_eq!(hits[0].size_bytes, b"origin artifact".len() as u64);
+
+        let event = rx.try_recv().expect("EntryRegistered must broadcast");
+        match event {
+            CatalogEvent::EntryRegistered {
+                ref content_sha256,
+                ref origin_node,
+                ref agent_id,
+                ref team_id,
+                ref perspective,
+                ..
+            } => {
+                assert_eq!(content_sha256.as_deref(), Some(sha.as_str()));
+                assert_eq!(origin_node.as_deref(), Some("urn:baoclaw:node:node-a"));
+                assert_eq!(agent_id.as_deref(), Some("agent-7"));
+                assert_eq!(team_id.as_deref(), Some("team-7"));
+                assert_eq!(perspective.as_deref(), Some(PERSPECTIVE_PUBLISHER));
+            }
+            other => panic!("expected EntryRegistered broadcast, got {other:?}"),
+        }
+    }
+
+    /// W5: without an origin context (catalog unbound), publication works
+    /// exactly as before — bytes in the store, manifest in the result, and
+    /// nothing registered anywhere.
+    #[tokio::test]
+    async fn t_w5_without_origin_context_no_registration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        write_exec_file(&exec_dir, "out/a.md", b"unregistered");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let catalog = crate::engine::catalog::CatalogStore::new_in_memory();
+        let (request_input, mut result_data) = w5_request(&exec_dir);
+
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "w5-2",
+            Some(tmp.path()),
+            None,
+        )
+        .await;
+
+        assert_eq!(result_data["deliverables"].as_array().unwrap().len(), 1);
+        assert!(
+            catalog.list_all().await.is_empty(),
+            "no origin context means no registration"
+        );
+    }
+
+    /// W5: registration is manifest-declared only — a path that fails the
+    /// publish gates (symlinked final component, refused before any byte
+    /// is read) never enters the manifest and never registers, while its
+    /// regular sibling does.
+    #[tokio::test]
+    async fn t_w5_only_manifest_declared_paths_register() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        std::fs::create_dir_all(&exec_dir).unwrap();
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, b"escapee").unwrap();
+        std::os::unix::fs::symlink(&outside, exec_dir.join("link.md")).unwrap();
+        write_exec_file(&exec_dir, "ok.md", b"small");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let catalog = crate::engine::catalog::CatalogStore::new_in_memory();
+        let request_input = serde_json::json!({
+            "project_slug": "proj-x",
+            "deliverables": ["link.md", "ok.md"],
+        });
+        let mut result_data = serde_json::json!({ "execution_dir": exec_dir });
+
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "w5-3",
+            Some(tmp.path()),
+            Some(&origin_ctx(&catalog, "urn:baoclaw:node:node-a")),
+        )
+        .await;
+
+        let all = catalog.list_all().await;
+        assert_eq!(all.len(), 1, "only the manifest entry registers: {all:?}");
+        assert_eq!(all[0].content_hash, sha_hex(b"small"));
+        assert!(
+            !store.contains(&sha_hex(b"escapee")),
+            "refused path must not publish bytes"
+        );
+    }
+
+    /// W5: origin-side registration is non-fatal — a read-only catalog
+    /// (every insert fails) degrades loudly while the publication and
+    /// manifest stand.
+    #[tokio::test]
+    async fn t_w5_registration_failure_is_non_fatal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        write_exec_file(&exec_dir, "out/a.md", b"still publishes");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let db_path = tmp.path().join("cat.db");
+        drop(
+            crate::engine::catalog::CatalogStore::open(&db_path)
+                .await
+                .unwrap(),
+        );
+        let catalog = crate::engine::catalog::CatalogStore::open_read_only(&db_path)
+            .await
+            .unwrap();
+        let (request_input, mut result_data) = w5_request(&exec_dir);
+
+        publish_request_deliverables(
+            &store,
+            &request_input,
+            &mut result_data,
+            "w5-4",
+            Some(tmp.path()),
+            Some(&origin_ctx(&catalog, "urn:baoclaw:node:node-a")),
+        )
+        .await;
+
+        let entries = result_data["deliverables"].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "publication must stand");
+        assert!(store.contains(&sha_hex(b"still publishes")));
+        assert!(
+            catalog.list_all().await.is_empty(),
+            "read-only store must have stayed empty"
+        );
     }
 }

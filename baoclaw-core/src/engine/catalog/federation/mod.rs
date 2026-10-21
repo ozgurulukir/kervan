@@ -4,8 +4,10 @@
 //! enabling cross-project deliverable resolution, lineage traversal, and fleet health gates.
 
 pub mod cross_lineage;
+pub mod fleet_fold;
 pub mod fleet_query;
 pub mod resolver;
+pub mod tier_gate;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,7 @@ use crate::engine::catalog::CatalogError;
 use crate::engine::projects::ProjectRegistry;
 
 pub use cross_lineage::stitch_cross_project_why;
+pub use fleet_fold::{FleetArtifactFold, LogicalArtifact};
 pub use fleet_query::{FleetStatusReport, ProjectFleetStatus};
 pub use resolver::{
     extract_project_from_urn, find_project_by_slug, locate_catalog_db, resolve_project_and_id,
@@ -32,6 +35,10 @@ pub struct FederatedCatalog {
     local_slug: Option<String>,
     local_store: Option<CatalogStore>,
     fleet_bus: Option<Arc<super::event_bus::FleetEventBus>>,
+    /// Fleet-wide sha-dedupe fold (#208 W5), fed by the bus listener.
+    /// Sync lock: acquired only for short `apply`/snapshot calls, never
+    /// held across an await.
+    fleet_fold: Arc<std::sync::Mutex<FleetArtifactFold>>,
 }
 
 impl FederatedCatalog {
@@ -43,6 +50,7 @@ impl FederatedCatalog {
             local_slug: None,
             local_store: None,
             fleet_bus: None,
+            fleet_fold: Arc::new(std::sync::Mutex::new(FleetArtifactFold::new())),
         }
     }
 
@@ -109,7 +117,9 @@ impl FederatedCatalog {
         false
     }
 
-    /// Spawn a background task listening to FleetEventBus to invalidate cache and dependents.
+    /// Spawn a background task listening to FleetEventBus to invalidate
+    /// cache and dependents, and to fold sha-anchored registrations into
+    /// the fleet-wide logical-artifact view (#208 W5).
     pub fn spawn_bus_listener(self: Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
         let bus = self.fleet_bus.as_ref()?.clone();
         let mut rx = bus.subscribe();
@@ -117,6 +127,10 @@ impl FederatedCatalog {
             loop {
                 match rx.recv().await {
                     Ok(envelope) => {
+                        // Short sync critical section — no await inside.
+                        if let Ok(mut fold) = self.fleet_fold.lock() {
+                            fold.apply(&envelope);
+                        }
                         self.handle_fleet_event(&envelope).await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -127,6 +141,20 @@ impl FederatedCatalog {
             }
         });
         Some(handle)
+    }
+
+    /// Snapshot of the fleet fold's logical artifacts (#208 W5): one entry
+    /// per `content_sha256`, deduped across publisher/landing viewpoints.
+    pub fn fleet_logical_artifacts(&self) -> Vec<LogicalArtifact> {
+        match self.fleet_fold.lock() {
+            Ok(fold) => fold.artifacts().cloned().collect::<Vec<_>>(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Number of distinct logical artifacts the fold currently tracks.
+    pub fn fleet_fold_len(&self) -> usize {
+        self.fleet_fold.lock().map(|f| f.len()).unwrap_or(0)
     }
 
     /// Attach the active workspace's local store to serve local queries directly.
@@ -210,6 +238,14 @@ impl FederatedCatalog {
         })?;
 
         let store = CatalogStore::open_read_only(&db_path).await?;
+        // #208 W7: a foreign workspace may hide itself from fleet queries
+        // via its own allowlisted project-local override — opt-out only,
+        // it can never widen exposure beyond the global default.
+        if crate::config::workspace_fleet_visibility_override(&cwd_path)
+            == Some(super::store::FleetVisibility::LocalOnly)
+        {
+            store.set_fleet_visibility(super::store::FleetVisibility::LocalOnly);
+        }
 
         let mut cache = self.stores.write().await;
         cache.insert(project_slug.to_string(), store.clone());
@@ -270,9 +306,10 @@ impl FederatedCatalog {
 
     /// Fan a catalog query over every registered project's store, tagging each
     /// entry with the serving project's slug. Projects without a catalog store
-    /// are skipped. Stores are queried without a limit so the requested limit
-    /// binds exactly once, after the global newest-first merge; duplicate URNs
-    /// keep their newest occurrence.
+    /// are skipped, as are `local-only` workspaces (#208 W7) — their entries
+    /// never leak into fleet queries. Stores are queried without a limit so
+    /// the requested limit binds exactly once, after the global newest-first
+    /// merge; duplicate URNs keep their newest occurrence.
     pub async fn query_all(&self, query: &CatalogQuery) -> Vec<(String, IndexEntry)> {
         let store_query = CatalogQuery {
             limit: None,
@@ -285,6 +322,9 @@ impl FederatedCatalog {
                 Ok(s) => s,
                 Err(_) => continue,
             };
+            if store.fleet_visibility() == super::store::FleetVisibility::LocalOnly {
+                continue;
+            }
             let slug = slug_for_cwd(&proj.cwd, &proj.id);
             for entry in store.query(&store_query).await {
                 out.push((slug.clone(), entry));

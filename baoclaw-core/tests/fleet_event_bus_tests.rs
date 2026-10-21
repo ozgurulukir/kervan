@@ -40,6 +40,9 @@ async fn test_fleet_event_bus_multichannel_filtering() {
         origin_node: None,
         agent_id: None,
         team_id: None,
+        perspective: None,
+        attested: None,
+        min_viewer_tier: None,
     };
     bus.publish("shared-sdk", ev1);
 
@@ -53,6 +56,9 @@ async fn test_fleet_event_bus_multichannel_filtering() {
         origin_node: None,
         agent_id: None,
         team_id: None,
+        perspective: None,
+        attested: None,
+        min_viewer_tier: None,
     };
     bus.publish("web-client", ev2);
 

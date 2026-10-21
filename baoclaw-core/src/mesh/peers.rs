@@ -55,6 +55,22 @@ impl std::fmt::Display for TrustTier {
     }
 }
 
+impl TrustTier {
+    /// Total ordering used by every tier gate in the mesh: higher rank
+    /// outranks lower. The mailbox delivery gate and the catalog fleet
+    /// visibility gate (#208 W6) both compare through this single ranking so
+    /// no parallel ordering can drift.
+    pub fn rank(self) -> u8 {
+        match self {
+            TrustTier::Untrusted => 0,
+            TrustTier::Observer => 1,
+            TrustTier::Worker => 2,
+            TrustTier::Director => 3,
+            TrustTier::Admin => 4,
+        }
+    }
+}
+
 /// Metadata and cryptographic pinning record for a trusted mesh peer.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MeshPeer {

@@ -122,6 +122,8 @@ The Fleet Event Bus connects sovereign daemons across network boundaries:
 
 Distributed multi-agent team workflows allow agents on one machine to dispatch tasks, communicate with peers, and invoke tools across the fleet:
 
+0. **Federated Search Tier Gate (#208 W6)**: answers to federated search requests are tier-gated per item — an artifact stamped `min_viewer_tier` (a `TrustTier` name) is dropped unless the requesting peer's pinned tier outranks the stamp; malformed stamps fail closed and the quarantined `Untrusted` tier sees nothing, stamp or not. The stamp comes from entry metadata, and accepting a `context_handoff`/`decision_request` envelope referencing a local artifact stamps that artifact at the message's own delivery tier. Workspaces may opt out entirely (`catalog.fleet_visibility: "local-only"`): their entries never reach fleet queries or the fleet event bus.
+
 1. **Federated Meta-Tools & Cognitive Teachings (`RemoteToolProxy`)**:
    - Remote node capabilities are registered locally as first-class `Tool` instances.
    - The tool prompt (`fn prompt(&self)`) injects cognitive teachings into the LLM system prompt:
