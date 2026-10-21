@@ -496,6 +496,70 @@ fn test_project_fleet_visibility_override_is_opt_out_only() {
     );
 }
 
+/// #208 W7 review follow-up: `workspace_fleet_visibility_override` — the
+/// read-side resolver for FOREIGN workspaces — accepts only the opt-out
+/// value in both the section and flat forms, and never reads (hence never
+/// depends on) the global config.
+#[test]
+fn test_workspace_fleet_visibility_override_forms_and_refusals() {
+    use baoclaw_core::config::workspace_fleet_visibility_override;
+    use baoclaw_core::engine::catalog::store::FleetVisibility;
+
+    let temp = TempDir::new().unwrap();
+    let ws = temp.path().join("repo");
+    let baoclaw = ws.join(".baoclaw");
+    std::fs::create_dir_all(&baoclaw).unwrap();
+
+    // No config: no override.
+    assert_eq!(workspace_fleet_visibility_override(&ws), None);
+
+    // Section form hides.
+    std::fs::write(
+        baoclaw.join("config.json"),
+        json!({"catalog": {"fleet_visibility": "local-only"}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        workspace_fleet_visibility_override(&ws),
+        Some(FleetVisibility::LocalOnly)
+    );
+
+    // Flat form hides too.
+    std::fs::write(
+        baoclaw.join("config.json"),
+        json!({"catalog.fleet_visibility": "local-only"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        workspace_fleet_visibility_override(&ws),
+        Some(FleetVisibility::LocalOnly)
+    );
+
+    // A widening attempt is refused (opt-out only).
+    std::fs::write(
+        baoclaw.join("config.json"),
+        json!({"catalog": {"fleet_visibility": "origin-tagged"}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        workspace_fleet_visibility_override(&ws),
+        None,
+        "a repo config can never widen fleet exposure"
+    );
+
+    // Null counts as absent (Option-shaped producers).
+    std::fs::write(
+        baoclaw.join("config.json"),
+        json!({"catalog": {"fleet_visibility": null}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(workspace_fleet_visibility_override(&ws), None);
+
+    // Malformed JSON: no override, no panic.
+    std::fs::write(baoclaw.join("config.json"), "{not json").unwrap();
+    assert_eq!(workspace_fleet_visibility_override(&ws), None);
+}
+
 #[test]
 fn test_same_file_project_and_global_does_not_self_merge() {
     with_clean_env(|| {

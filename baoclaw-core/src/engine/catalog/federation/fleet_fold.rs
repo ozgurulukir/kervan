@@ -9,6 +9,12 @@
 //! every viewpoint observed. Sensitive stamps (`min_viewer_tier`) ride the
 //! registration events and gate visibility through the shared
 //! [`crate::engine::catalog::federation::tier_gate`].
+//!
+//! The fold is wired into the daemon's fleet bus listener
+//! ([`super::FederatedCatalog::spawn_bus_listener`]) and is bounded: at
+//! [`MAX_TRACKED_ARTIFACTS`] logical artifacts the stalest (least
+//! recently refreshed) one is evicted, so long-running daemons cannot
+//! accumulate unbounded fleet state.
 
 use std::collections::HashMap;
 
@@ -19,11 +25,16 @@ use crate::mesh::peers::TrustTier;
 
 use std::str::FromStr as _;
 
+/// Upper bound on tracked logical artifacts. Eviction keeps memory flat on
+/// long-running daemons; the value comfortably exceeds a fleet's live
+/// artifact churn between refreshes.
+pub const MAX_TRACKED_ARTIFACTS: usize = 4096;
+
 /// One node's registration of a content-addressed artifact: who registered
 /// (origin stamp + perspective) and where the event came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtifactViewpoint {
-    pub urn: String,
+    pub urn: Option<String>,
     /// Mesh node the bytes originated from (publisher or peer URN).
     pub origin_node: Option<String>,
     /// `"publisher"` on the producing node, `"landing"` on the receiving
@@ -48,6 +59,15 @@ pub struct LogicalArtifact {
 }
 
 impl LogicalArtifact {
+    /// Newest envelope timestamp across viewpoints (eviction key).
+    fn last_refresh(&self) -> u64 {
+        self.viewpoints
+            .iter()
+            .map(|v| v.timestamp)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// W6 gate: visible when the viewer's tier outranks the strictest
     /// stamp. Malformed stamps hide the artifact (fail closed, delegated
     /// to [`tier_gate`]).
@@ -56,6 +76,28 @@ impl LogicalArtifact {
             tier_gate::MIN_VIEWER_TIER_KEY: self.min_viewer_tier,
         });
         tier_gate::visible_to(&meta, viewer)
+    }
+}
+
+/// Strictest-stamp merge. Malformed stamps are treated as the strictest
+/// possible gate (an unreadable tier can never widen visibility), so a
+/// malformed value on either side wins; two parseable stamps keep the one
+/// with the higher tier rank.
+fn merge_stamp(current: Option<&str>, incoming: &str) -> String {
+    let Ok(incoming_tier) = TrustTier::from_str(incoming) else {
+        return incoming.to_string();
+    };
+    match current.map(|c| TrustTier::from_str(c).ok()) {
+        None => incoming.to_string(),
+        // Malformed current hides; a parseable incoming never loosens it.
+        Some(None) => current.unwrap_or(incoming).to_string(),
+        Some(Some(current_tier)) => {
+            if incoming_tier.rank() > current_tier.rank() {
+                incoming.to_string()
+            } else {
+                current.unwrap_or(incoming).to_string()
+            }
+        }
     }
 }
 
@@ -86,8 +128,13 @@ impl FleetArtifactFold {
             let Some(sha) = content_sha256 else {
                 return;
             };
+            if self.by_content_hash.len() >= MAX_TRACKED_ARTIFACTS
+                && !self.by_content_hash.contains_key(sha)
+            {
+                self.evict_stalest();
+            }
             let viewpoint = ArtifactViewpoint {
-                urn: envelope.urn.clone().unwrap_or_default(),
+                urn: envelope.urn.clone(),
                 origin_node: origin_node.clone().or_else(|| envelope.origin_node.clone()),
                 perspective: perspective.clone(),
                 attested: *attested,
@@ -108,29 +155,37 @@ impl FleetArtifactFold {
                 !(v.origin_node == viewpoint.origin_node && v.perspective == viewpoint.perspective)
             });
             artifact.viewpoints.push(viewpoint);
-            // Keep the strictest stamp across viewpoints.
+            // Keep the strictest stamp across viewpoints (fail closed on
+            // malformed values — see `merge_stamp`).
             if let Some(stamp) = min_viewer_tier {
-                let current = artifact.min_viewer_tier.clone();
-                let stricter = match (
-                    current.as_deref().and_then(|s| TrustTier::from_str(s).ok()),
-                    TrustTier::from_str(stamp).ok(),
-                ) {
-                    (Some(a), Some(b)) => Some(if b.rank() > a.rank() {
-                        stamp.clone()
-                    } else {
-                        current.clone().unwrap_or_else(|| stamp.clone())
-                    }),
-                    (None, Some(_)) => Some(stamp.clone()),
-                    _ => current,
-                };
-                artifact.min_viewer_tier = stricter;
+                artifact.min_viewer_tier =
+                    Some(merge_stamp(artifact.min_viewer_tier.as_deref(), stamp));
             }
+        }
+    }
+
+    /// Evicts the logical artifact least recently refreshed. Eviction is
+    /// O(n) but only runs at the tracking cap, which long-lived daemons
+    /// hit rarely relative to event rate.
+    fn evict_stalest(&mut self) {
+        if let Some(stalest) = self
+            .by_content_hash
+            .values()
+            .min_by_key(|a| a.last_refresh())
+            .map(|a| a.content_sha256.clone())
+        {
+            self.by_content_hash.remove(&stalest);
         }
     }
 
     /// The logical artifact for a sha, if the fold observed one.
     pub fn find_by_sha(&self, content_sha256: &str) -> Option<&LogicalArtifact> {
         self.by_content_hash.get(content_sha256)
+    }
+
+    /// Every tracked logical artifact (snapshot consumers iterate this).
+    pub fn artifacts(&self) -> impl Iterator<Item = &LogicalArtifact> {
+        self.by_content_hash.values()
     }
 
     /// Every logical artifact visible to `viewer` (W6 gate).
@@ -148,184 +203,5 @@ impl FleetArtifactFold {
 
     pub fn is_empty(&self) -> bool {
         self.by_content_hash.is_empty()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::catalog::entry::IndexCategory;
-    use crate::engine::catalog::store::{PERSPECTIVE_LANDING, PERSPECTIVE_PUBLISHER};
-
-    fn envelope(
-        seq: u64,
-        sha: &str,
-        origin: Option<&str>,
-        perspective: Option<&str>,
-        min_viewer_tier: Option<&str>,
-    ) -> CatalogEventEnvelope {
-        let urn = format!("urn:baoclaw:artifact:proj-x:{sha}");
-        CatalogEventEnvelope {
-            seq,
-            timestamp: 1000 + seq,
-            source_project: "proj-x".to_string(),
-            urn: Some(urn.clone()),
-            event: CatalogEvent::EntryRegistered {
-                urn,
-                category: IndexCategory::Artifact,
-                path: format!("out/{sha}.md"),
-                size_bytes: 1,
-                content_sha256: Some(sha.to_string()),
-                origin_node: origin.map(str::to_string),
-                agent_id: None,
-                team_id: None,
-                perspective: perspective.map(str::to_string),
-                attested: Some(true),
-                min_viewer_tier: min_viewer_tier.map(str::to_string),
-            },
-            origin_node: origin.map(str::to_string),
-            hop_count: 0,
-            correlation_id: None,
-        }
-    }
-
-    /// W5 core: publisher + landing events for the same sha fold into ONE
-    /// logical artifact carrying both viewpoints, tagged with origin and
-    /// attestation state.
-    #[test]
-    fn t_two_viewpoints_one_logical_artifact() {
-        let mut fold = FleetArtifactFold::new();
-        fold.apply(&envelope(
-            1,
-            "abc",
-            Some("urn:baoclaw:node:a"),
-            Some(PERSPECTIVE_PUBLISHER),
-            None,
-        ));
-        fold.apply(&envelope(
-            2,
-            "abc",
-            Some("urn:baoclaw:node:a"),
-            Some(PERSPECTIVE_LANDING),
-            None,
-        ));
-
-        assert_eq!(fold.len(), 1, "same sha = one logical artifact");
-        let art = fold.find_by_sha("abc").expect("sha must resolve");
-        assert_eq!(art.viewpoints.len(), 2);
-        assert!(art
-            .viewpoints
-            .iter()
-            .any(|v| v.perspective.as_deref() == Some(PERSPECTIVE_PUBLISHER)));
-        assert!(art
-            .viewpoints
-            .iter()
-            .any(|v| v.perspective.as_deref() == Some(PERSPECTIVE_LANDING)));
-        assert!(art.viewpoints.iter().all(|v| v.attested == Some(true)));
-        assert!(art
-            .viewpoints
-            .iter()
-            .all(|v| v.origin_node.as_deref() == Some("urn:baoclaw:node:a")));
-    }
-
-    /// Distinct shas stay distinct logical artifacts; legacy events
-    /// without a sha never enter the fold.
-    #[test]
-    fn t_distinct_shas_and_legacy_events() {
-        let mut fold = FleetArtifactFold::new();
-        fold.apply(&envelope(
-            1,
-            "aaa",
-            Some("urn:baoclaw:node:a"),
-            Some(PERSPECTIVE_PUBLISHER),
-            None,
-        ));
-        fold.apply(&envelope(
-            2,
-            "bbb",
-            Some("urn:baoclaw:node:b"),
-            Some(PERSPECTIVE_PUBLISHER),
-            None,
-        ));
-        let mut legacy = envelope(3, "ccc", None, None, None);
-        if let CatalogEvent::EntryRegistered {
-            ref mut content_sha256,
-            ..
-        } = legacy.event
-        {
-            *content_sha256 = None;
-        }
-        fold.apply(&legacy);
-
-        assert_eq!(fold.len(), 2, "two anchored shas, legacy ignored");
-        assert!(fold.find_by_sha("ccc").is_none());
-    }
-
-    /// Idempotent re-registration by the same node+perspective refreshes
-    /// instead of duplicating.
-    #[test]
-    fn t_same_node_republish_refreshes() {
-        let mut fold = FleetArtifactFold::new();
-        fold.apply(&envelope(
-            1,
-            "abc",
-            Some("urn:baoclaw:node:a"),
-            Some(PERSPECTIVE_PUBLISHER),
-            None,
-        ));
-        fold.apply(&envelope(
-            2,
-            "abc",
-            Some("urn:baoclaw:node:a"),
-            Some(PERSPECTIVE_PUBLISHER),
-            None,
-        ));
-        assert_eq!(fold.find_by_sha("abc").unwrap().viewpoints.len(), 1);
-    }
-
-    /// W6: a director-stamped artifact is absent for a worker viewer and
-    /// present for a director; unstamped artifacts are visible to both.
-    #[test]
-    fn t_sensitive_stamp_gates_visibility() {
-        let mut fold = FleetArtifactFold::new();
-        fold.apply(&envelope(
-            1,
-            "open",
-            Some("urn:baoclaw:node:a"),
-            Some(PERSPECTIVE_PUBLISHER),
-            None,
-        ));
-        fold.apply(&envelope(
-            2,
-            "secret",
-            Some("urn:baoclaw:node:a"),
-            Some(PERSPECTIVE_PUBLISHER),
-            Some("director"),
-        ));
-
-        let worker_view: Vec<&str> = {
-            let mut v: Vec<&str> = fold
-                .visible_to(TrustTier::Worker)
-                .iter()
-                .map(|a| a.content_sha256.as_str())
-                .collect();
-            v.sort_unstable();
-            v
-        };
-        assert_eq!(
-            worker_view,
-            vec!["open"],
-            "worker sees only the open artifact"
-        );
-
-        // The fold's `visible_to` follows HashMap iteration order; compare
-        // as a sorted set.
-        let mut director_view: Vec<&str> = fold
-            .visible_to(TrustTier::Director)
-            .iter()
-            .map(|a| a.content_sha256.as_str())
-            .collect();
-        director_view.sort_unstable();
-        assert_eq!(director_view, vec!["open", "secret"], "director sees both");
     }
 }

@@ -352,6 +352,14 @@ pub trait ArtifactVersionResolver: Send + Sync {
     /// Current content hash for `artifact_urn`, or `None` when the artifact is
     /// unknown locally (unknown is not proof of change; the envelope is kept).
     async fn current_hash(&self, artifact_urn: &str) -> Option<String>;
+
+    /// #208 W6 producer: stamp a minimum viewer tier onto a locally-held
+    /// artifact entangled with a sensitive-class exchange, so fleet viewers
+    /// below that tier never see it. Returns `true` when the stamp landed.
+    /// Default: unsupported (`false`) — non-catalog resolvers stay read-only.
+    async fn stamp_min_viewer_tier(&self, _artifact_urn: &str, _tier: TrustTier) -> bool {
+        false
+    }
 }
 
 /// Production resolver backed by the local asset catalog.
@@ -369,6 +377,31 @@ impl CatalogArtifactResolver {
 impl ArtifactVersionResolver for CatalogArtifactResolver {
     async fn current_hash(&self, artifact_urn: &str) -> Option<String> {
         self.catalog.get(artifact_urn).await.map(|e| e.content_hash)
+    }
+
+    async fn stamp_min_viewer_tier(&self, artifact_urn: &str, tier: TrustTier) -> bool {
+        // Only this workspace's own writable store may be stamped —
+        // foreign stores are strictly read-only in federation.
+        let Ok(project) =
+            crate::engine::catalog::federation::extract_project_from_urn(artifact_urn)
+        else {
+            return false;
+        };
+        let local = self.catalog.project_slug().await;
+        let is_local = local
+            .as_deref()
+            .is_some_and(|slug| slug.eq_ignore_ascii_case(&project));
+        if !is_local || self.catalog.is_read_only() {
+            return false;
+        }
+        let Some(mut entry) = self.catalog.get(artifact_urn).await else {
+            return false;
+        };
+        crate::engine::catalog::federation::tier_gate::stamp_min_viewer_tier(
+            &mut entry.metadata,
+            tier,
+        );
+        self.catalog.insert(entry).await.is_ok()
     }
 }
 
@@ -949,6 +982,26 @@ impl AgentMailbox {
             )
             .await;
             return reject("attestation verification failed");
+        }
+
+        // #208 W6 producer: a director-class exchange (context handoff /
+        // decision request) entangles the referenced artifact with the
+        // mailbox doctrine's sensitivity floor — stamp it so fleet viewers
+        // below the message's own delivery tier never see the artifact.
+        // Stamping only ever tightens visibility: a hostile high-tier peer
+        // can at worst hide local artifacts from fleet views, never read
+        // or widen anything.
+        if matches!(
+            envelope.message_type,
+            MailboxMessageType::ContextHandoff | MailboxMessageType::DecisionRequest
+        ) {
+            if let Some(ref urn) = envelope.ref_artifact_urn {
+                let resolver = self.artifact_versions.read().await.clone();
+                if let Some(resolver) = resolver {
+                    let tier = envelope.message_type.min_tier();
+                    resolver.stamp_min_viewer_tier(urn, tier).await;
+                }
+            }
         }
 
         self.enqueue_inbox(envelope).await;
@@ -1757,6 +1810,89 @@ mod tests {
             .await;
         assert!(mailbox.accept_inbound(&peer, &stale).await.accepted);
         assert_eq!(mailbox.stats().await.stale_dropped, 1);
+    }
+
+    /// #208 W6 producer: accepting a director-class exchange (context
+    /// handoff / decision request) that references a locally-held artifact
+    /// stamps the doctrine's minimum viewer tier onto the artifact's
+    /// catalog entry — fleet viewers below the message's own delivery tier
+    /// never see it. Ordinary classes never stamp.
+    #[tokio::test]
+    async fn test_director_class_exchange_stamps_min_viewer_tier() {
+        use crate::engine::catalog::entry::{IndexCategory, IndexEntry, Provenance};
+
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let mailbox = AgentMailbox::new(receiver.clone());
+        let director = peer_record(&sender, TrustTier::Director);
+        let handoff_urn = "urn:baoclaw:artifact:proj-x:handoff-doc";
+        let plain_urn = "urn:baoclaw:artifact:proj-x:plain-doc";
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let catalog = Arc::new(
+            crate::engine::catalog::CatalogStore::open(dir.path().join("catalog.jsonl"))
+                .await
+                .unwrap(),
+        );
+        catalog.set_project_slug("proj-x").await;
+        for (urn, rel) in [(handoff_urn, "handoff.md"), (plain_urn, "plain.md")] {
+            std::fs::write(dir.path().join(rel), b"body").unwrap();
+            catalog
+                .insert(IndexEntry {
+                    urn: urn.to_string(),
+                    category: IndexCategory::Artifact,
+                    name: rel.to_string(),
+                    relative_path: std::path::PathBuf::from(rel),
+                    content_hash: IndexEntry::compute_sha256(b"body"),
+                    size_bytes: 4,
+                    created_at: chrono::Utc::now(),
+                    updated_at: chrono::Utc::now(),
+                    provenance: Provenance::default(),
+                    metadata: serde_json::json!({}),
+                })
+                .await
+                .unwrap();
+        }
+        mailbox
+            .set_artifact_resolver(Arc::new(CatalogArtifactResolver::new(catalog.clone())))
+            .await;
+
+        let handoff = envelope(&sender, &receiver, MailboxMessageType::ContextHandoff)
+            .with_artifact_ref(handoff_urn, "hash-v1")
+            .signed(&sender)
+            .unwrap();
+        assert!(mailbox.accept_inbound(&director, &handoff).await.accepted);
+
+        let entry = catalog.get(handoff_urn).await.expect("artifact present");
+        assert_eq!(
+            crate::engine::catalog::federation::tier_gate::parse_min_viewer_tier(&entry.metadata)
+                .unwrap(),
+            Some(TrustTier::Director),
+            "the handoff must stamp the doctrine floor onto the artifact"
+        );
+        assert!(!crate::engine::catalog::federation::tier_gate::visible_to(
+            &entry.metadata,
+            TrustTier::Worker
+        ));
+        assert!(crate::engine::catalog::federation::tier_gate::visible_to(
+            &entry.metadata,
+            TrustTier::Director
+        ));
+
+        // Ordinary classes never stamp: a status ping referencing another
+        // local artifact leaves it fleet-visible.
+        let ping = envelope(&sender, &receiver, MailboxMessageType::StatusPing)
+            .with_artifact_ref(plain_urn, "hash-v1")
+            .signed(&sender)
+            .unwrap();
+        assert!(mailbox.accept_inbound(&director, &ping).await.accepted);
+        let plain = catalog.get(plain_urn).await.expect("artifact present");
+        assert_eq!(
+            crate::engine::catalog::federation::tier_gate::parse_min_viewer_tier(&plain.metadata)
+                .unwrap(),
+            None,
+            "non-sensitive classes must not stamp"
+        );
     }
 
     #[tokio::test]

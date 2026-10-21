@@ -92,7 +92,6 @@ struct FixtureNode {
 
 async fn start_node(
     identity: NodeIdentity,
-    alias: &str,
     pre_pin: impl FnOnce(&mut PeerRegistry),
     with_worker: bool,
 ) -> FixtureNode {
@@ -157,7 +156,6 @@ async fn start_node(
 
     let workspace = dir.path().join("ws");
     std::fs::create_dir_all(&workspace).unwrap();
-    let _ = alias;
     FixtureNode {
         _dir: dir,
         identity,
@@ -226,7 +224,6 @@ async fn two_node_publish_land_fleet_query_one_logical_artifact() {
     // CAS serve tenant gate can resolve the artifact URN's project.
     let executor = start_node(
         executor_id,
-        "publisher",
         |reg| pin_caller(reg, &caller_id, vec!["proj-x".to_string()]),
         true,
     )
@@ -236,7 +233,6 @@ async fn two_node_publish_land_fleet_query_one_logical_artifact() {
     // Caller (B): no worker; its router drives the outbound dispatch.
     let caller = start_node(
         caller_id,
-        "lander",
         |reg| {
             let record = MeshPeer {
                 node_id: executor.identity.node_id.clone(),
@@ -504,4 +500,348 @@ async fn local_only_workspace_absent_from_fleet_queries() {
         .find(|p| p.project_slug == "beta")
         .expect("beta reports");
     assert_eq!(beta_status.artifact_count, 1);
+}
+
+// ---------------------------------------------------------------------------
+// FleetArtifactFold unit coverage (moved from the module in #208 review):
+// viewpoint folding, idempotence, stamp semantics, eviction bound.
+// ---------------------------------------------------------------------------
+
+use baoclaw_core::engine::catalog::event_bus::CatalogEventEnvelope;
+use baoclaw_core::engine::catalog::federation::fleet_fold::MAX_TRACKED_ARTIFACTS;
+use baoclaw_core::engine::catalog::store::CatalogEvent;
+
+fn fold_envelope(
+    seq: u64,
+    sha: &str,
+    origin: Option<&str>,
+    perspective: Option<&str>,
+    min_viewer_tier: Option<&str>,
+) -> CatalogEventEnvelope {
+    let urn = format!("urn:baoclaw:artifact:proj-x:{sha}");
+    CatalogEventEnvelope {
+        seq,
+        timestamp: 1000 + seq,
+        source_project: "proj-x".to_string(),
+        urn: Some(urn.clone()),
+        event: CatalogEvent::EntryRegistered {
+            urn,
+            category: IndexCategory::Artifact,
+            path: format!("out/{sha}.md"),
+            size_bytes: 1,
+            content_sha256: Some(sha.to_string()),
+            origin_node: origin.map(str::to_string),
+            agent_id: None,
+            team_id: None,
+            perspective: perspective.map(str::to_string),
+            attested: Some(true),
+            min_viewer_tier: min_viewer_tier.map(str::to_string),
+        },
+        origin_node: origin.map(str::to_string),
+        hop_count: 0,
+        correlation_id: None,
+    }
+}
+
+/// W5 core: publisher + landing events for the same sha fold into ONE
+/// logical artifact carrying both viewpoints, tagged with origin and
+/// attestation state.
+#[test]
+fn fold_two_viewpoints_one_logical_artifact() {
+    let mut fold = FleetArtifactFold::new();
+    fold.apply(&fold_envelope(
+        1,
+        "abc",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        None,
+    ));
+    fold.apply(&fold_envelope(
+        2,
+        "abc",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_LANDING),
+        None,
+    ));
+
+    assert_eq!(fold.len(), 1, "same sha = one logical artifact");
+    let art = fold.find_by_sha("abc").expect("sha must resolve");
+    assert_eq!(art.viewpoints.len(), 2);
+    assert!(art
+        .viewpoints
+        .iter()
+        .any(|v| v.perspective.as_deref() == Some(PERSPECTIVE_PUBLISHER)));
+    assert!(art
+        .viewpoints
+        .iter()
+        .any(|v| v.perspective.as_deref() == Some(PERSPECTIVE_LANDING)));
+    assert!(art.viewpoints.iter().all(|v| v.attested == Some(true)));
+    assert!(art
+        .viewpoints
+        .iter()
+        .all(|v| v.origin_node.as_deref() == Some("urn:baoclaw:node:a")));
+}
+
+/// Distinct shas stay distinct logical artifacts; legacy events without a
+/// sha never enter the fold.
+#[test]
+fn fold_distinct_shas_and_legacy_events() {
+    let mut fold = FleetArtifactFold::new();
+    fold.apply(&fold_envelope(
+        1,
+        "aaa",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        None,
+    ));
+    fold.apply(&fold_envelope(
+        2,
+        "bbb",
+        Some("urn:baoclaw:node:b"),
+        Some(PERSPECTIVE_PUBLISHER),
+        None,
+    ));
+    let mut legacy = fold_envelope(3, "ccc", None, None, None);
+    if let CatalogEvent::EntryRegistered {
+        ref mut content_sha256,
+        ..
+    } = legacy.event
+    {
+        *content_sha256 = None;
+    }
+    fold.apply(&legacy);
+
+    assert_eq!(fold.len(), 2, "two anchored shas, legacy ignored");
+    assert!(fold.find_by_sha("ccc").is_none());
+}
+
+/// Idempotent re-registration by the same node+perspective refreshes
+/// instead of duplicating.
+#[test]
+fn fold_same_node_republish_refreshes() {
+    let mut fold = FleetArtifactFold::new();
+    fold.apply(&fold_envelope(
+        1,
+        "abc",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        None,
+    ));
+    fold.apply(&fold_envelope(
+        2,
+        "abc",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        None,
+    ));
+    assert_eq!(fold.find_by_sha("abc").unwrap().viewpoints.len(), 1);
+}
+
+/// W6: a director-stamped artifact is absent for a worker viewer and
+/// present for a director; unstamped artifacts are visible to both.
+#[test]
+fn fold_sensitive_stamp_gates_visibility() {
+    let mut fold = FleetArtifactFold::new();
+    fold.apply(&fold_envelope(
+        1,
+        "open",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        None,
+    ));
+    fold.apply(&fold_envelope(
+        2,
+        "secret",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        Some("director"),
+    ));
+
+    let mut worker_view: Vec<&str> = fold
+        .visible_to(TrustTier::Worker)
+        .iter()
+        .map(|a| a.content_sha256.as_str())
+        .collect();
+    worker_view.sort_unstable();
+    assert_eq!(
+        worker_view,
+        vec!["open"],
+        "worker sees only the open artifact"
+    );
+
+    let mut director_view: Vec<&str> = fold
+        .visible_to(TrustTier::Director)
+        .iter()
+        .map(|a| a.content_sha256.as_str())
+        .collect();
+    director_view.sort_unstable();
+    assert_eq!(director_view, vec!["open", "secret"], "director sees both");
+}
+
+/// Review regression: malformed stamps must FAIL CLOSED in the strictest
+/// merge. A malformed incoming stamp over an unstamped/valid artifact
+/// hides it, and a malformed current stamp is never loosened by a valid
+/// incoming one.
+#[test]
+fn fold_malformed_stamp_fails_closed() {
+    let mut fold = FleetArtifactFold::new();
+    // Malformed incoming over an unstamped artifact: must hide.
+    fold.apply(&fold_envelope(
+        1,
+        "hidden",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        Some("not-a-tier"),
+    ));
+    assert!(
+        !fold
+            .find_by_sha("hidden")
+            .unwrap()
+            .visible_to(TrustTier::Admin),
+        "malformed stamp must hide from every viewer"
+    );
+
+    // Malformed current must survive a valid (looser) incoming stamp.
+    fold.apply(&fold_envelope(
+        1,
+        "stays-hidden",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        Some("garbage"),
+    ));
+    fold.apply(&fold_envelope(
+        2,
+        "stays-hidden",
+        Some("urn:baoclaw:node:b"),
+        Some(PERSPECTIVE_PUBLISHER),
+        Some("observer"),
+    ));
+    assert!(
+        !fold
+            .find_by_sha("stays-hidden")
+            .unwrap()
+            .visible_to(TrustTier::Admin),
+        "a parseable stamp may never loosen a malformed (hide) stamp"
+    );
+
+    // Strictest valid stamp wins across viewpoints.
+    fold.apply(&fold_envelope(
+        1,
+        "tiered",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        Some("worker"),
+    ));
+    fold.apply(&fold_envelope(
+        2,
+        "tiered",
+        Some("urn:baoclaw:node:b"),
+        Some(PERSPECTIVE_PUBLISHER),
+        Some("director"),
+    ));
+    let tiered = fold.find_by_sha("tiered").unwrap();
+    assert_eq!(tiered.min_viewer_tier.as_deref(), Some("director"));
+    assert!(!tiered.visible_to(TrustTier::Worker));
+    assert!(tiered.visible_to(TrustTier::Director));
+}
+
+/// Review regression: the fold is bounded — at the tracking cap the
+/// stalest logical artifact is evicted, and the freshest sha survives.
+#[test]
+fn fold_eviction_bound_keeps_freshest() {
+    let mut fold = FleetArtifactFold::new();
+    for i in 0..MAX_TRACKED_ARTIFACTS {
+        let sha = format!("sha-{i:05}");
+        fold.apply(&fold_envelope(
+            i as u64,
+            &sha,
+            Some("urn:baoclaw:node:a"),
+            Some(PERSPECTIVE_PUBLISHER),
+            None,
+        ));
+    }
+    assert_eq!(fold.len(), MAX_TRACKED_ARTIFACTS);
+
+    // One more distinct sha evicts the stalest (sha-00000, oldest
+    // timestamp) while the newest arrivals stay.
+    fold.apply(&fold_envelope(
+        (MAX_TRACKED_ARTIFACTS + 10) as u64,
+        "sha-fresh",
+        Some("urn:baoclaw:node:a"),
+        Some(PERSPECTIVE_PUBLISHER),
+        None,
+    ));
+    assert_eq!(fold.len(), MAX_TRACKED_ARTIFACTS, "cap holds");
+    assert!(
+        fold.find_by_sha("sha-00000").is_none(),
+        "the stalest artifact must be evicted"
+    );
+    assert!(fold.find_by_sha("sha-fresh").is_some());
+}
+
+/// Review regression (W7 gap): a FOREIGN workspace's project-local
+/// `local-only` opt-out is honored when its store is opened read-only by
+/// the coordinator — its entries never surface in fleet queries.
+#[tokio::test]
+async fn foreign_workspace_local_only_opt_out_is_honored() {
+    let tmp = TempDir::new().unwrap();
+    let alpha = tmp.path().join("alpha"); // daemon-style local workspace
+    let beta = tmp.path().join("beta"); // foreign, opts out via its own config
+    std::fs::create_dir_all(alpha.join(".baoclaw")).unwrap();
+    std::fs::create_dir_all(beta.join(".baoclaw")).unwrap();
+    seed_workspace(
+        &alpha,
+        "urn:baoclaw:artifact:alpha:visible",
+        "visible.md",
+        b"alpha entry",
+    )
+    .await;
+    seed_workspace(
+        &beta,
+        "urn:baoclaw:artifact:beta:hidden",
+        "hidden.md",
+        b"beta entry",
+    )
+    .await;
+    std::fs::write(
+        beta.join(".baoclaw").join("config.json"),
+        serde_json::json!({"catalog": {"fleet_visibility": "local-only"}}).to_string(),
+    )
+    .unwrap();
+
+    let reg = Arc::new(ProjectRegistry::new_with_path(
+        tmp.path().join("projects.json"),
+    ));
+    reg.register(alpha.to_string_lossy().to_string(), "Alpha".to_string())
+        .await
+        .unwrap();
+    reg.register(beta.to_string_lossy().to_string(), "Beta".to_string())
+        .await
+        .unwrap();
+
+    let alpha_store = CatalogStore::open(alpha.join(".baoclaw").join("catalog.jsonl"))
+        .await
+        .unwrap();
+    let fed = Arc::new(
+        FederatedCatalog::new(Arc::clone(&reg)).with_local_store("alpha", alpha_store.clone()),
+    );
+
+    let tagged = fed.query_all(&CatalogQuery::default()).await;
+    assert_eq!(
+        tagged.len(),
+        1,
+        "the foreign local-only workspace must not surface"
+    );
+    assert_eq!(tagged[0].1.urn, "urn:baoclaw:artifact:alpha:visible");
+
+    let report = fed.fleet_status().await.unwrap();
+    let beta_status = report
+        .projects
+        .iter()
+        .find(|p| p.project_slug == "beta")
+        .expect("beta reports");
+    assert_eq!(
+        beta_status.artifact_count, 0,
+        "foreign local-only workspace reports as fleet-absent"
+    );
 }

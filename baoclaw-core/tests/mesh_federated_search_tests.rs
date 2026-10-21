@@ -734,3 +734,28 @@ fn test_w6_malformed_stamp_hides_item() {
         "malformed stamp must fail closed even for admin"
     );
 }
+
+/// Review regression (#214): the tier gate runs UNCONDITIONALLY — the
+/// quarantined Untrusted tier sees nothing, stamp or not. Before the fix
+/// unstamped items skipped the gate entirely, leaving the Untrusted
+/// defense-in-depth branch unreachable from this enforcement point.
+#[test]
+fn test_w6_untrusted_viewer_sees_nothing_even_unstamped() {
+    let handler = FederatedSearchHandler::new(NodeIdentity::generate(Some("serving".to_string())));
+    let peer = create_tiered_peer("quarantined", TrustTier::Untrusted);
+    let req =
+        FederatedSearchRequest::new("artifacts".to_string(), vec!["all".to_string()], 10, None);
+
+    let response = handler.answer_request(
+        &req,
+        &peer,
+        vec![
+            stamped_candidate("project-alpha", "open-artifact", None),
+            stamped_candidate("project-alpha", "board-minutes", Some("director")),
+        ],
+    );
+    assert!(
+        response.results.is_empty(),
+        "Untrusted must see no fleet results, stamp or not"
+    );
+}

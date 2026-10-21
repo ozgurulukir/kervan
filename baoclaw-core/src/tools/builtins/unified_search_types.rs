@@ -224,11 +224,21 @@ impl From<&UnifiedSearchHit> for crate::mesh::search::UnifiedSearchResultItem {
             project: hit.project.clone(),
             locality: hit.locality.clone(),
             owner_pubkey_fingerprint: hit.owner_pubkey_fingerprint.clone(),
-            min_viewer_tier: hit
+            // Present-but-non-string stamps are stringified so the
+            // federated gate parses and fails closed on them (never
+            // widened to unstamped).
+            min_viewer_tier: match hit
                 .metadata
                 .get(crate::engine::catalog::federation::tier_gate::MIN_VIEWER_TIER_KEY)
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
+            {
+                None => None,
+                Some(v) if v.is_null() => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string()),
+                ),
+            },
         }
     }
 }

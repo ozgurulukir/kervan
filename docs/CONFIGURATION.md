@@ -263,16 +263,20 @@ This is a Python web app using FastAPI + SQLAlchemy.
 
 Controls whether this workspace's catalog entries participate in fleet-wide discovery (#208 W7). Two values:
 
-- `"origin-tagged"` (**default**): entries are visible to paired/authorized mesh peers with origin + attestation attribution (the ADR #180 Phase-1 behavior). Sensitive artifacts stamped `min_viewer_tier` (a mesh trust-tier name, e.g. `"director"`) surface only for tier-authorized viewers — the same `TrustTier` model the agent mailbox gate enforces.
-- `"local-only"`: this workspace NEVER leaks catalog entries into fleet queries/aggregates (`aggregate_fleet_status`, `query_all` fan-out, omni-search federation) and publishes nothing onto the fleet event bus, so nothing propagates over the mesh bridge. Entries remain node-local.
+- `"origin-tagged"` (**default**): entries are visible to paired/authorized mesh peers with origin + attestation attribution (the ADR #180 Phase-1 behavior). Sensitive artifacts stamped `min_viewer_tier` (a mesh trust-tier name, e.g. `"director"`) surface only for tier-authorized viewers — the same `TrustTier` model the agent mailbox gate enforces. Stamps fail closed: malformed or non-string stamp values hide the entry, and the quarantined `Untrusted` tier sees nothing, stamp or not.
+- `"local-only"`: this workspace NEVER leaks catalog entries into fleet queries/aggregates (`aggregate_fleet_status`, `query_all` fan-out, omni-search federation including the cross-project deliverable scan that serves remote peers) and publishes nothing onto the fleet event bus, so nothing propagates over the mesh bridge. Entries remain node-local.
 
-Setting it globally (either value) in `~/.baoclaw/config.json`:
+Setting it globally (either value) in `~/.baoclaw/config.json` (governs the daemon's active workspace):
 
 ```json
 { "catalog": { "fleet_visibility": "local-only" } }
 ```
 
-Per-workspace override in `<project>/.baoclaw/config.json` accepts **only** `"local-only"` (hide yourself; you can never use a repo-local file to widen exposure). An absent knob means `"origin-tagged"` — zero behavior change for existing workspaces.
+Per-workspace override in `<project>/.baoclaw/config.json` accepts **only** `"local-only"` (hide yourself; you can never use a repo-local file to widen exposure). The override applies both to the daemon's active workspace and to every other registered workspace when its store is opened for a fleet query — a repo can always hide its own entries, wherever they are served from. An absent knob means `"origin-tagged"` — zero behavior change for existing workspaces.
+
+Fleet queries report the sha-deduped logical-artifact total (`total_logical_artifacts` in `catalogFleetStatus` / `bao-team catalog fleet`): the same artifact registered by its publisher and its landing node counts once. Registration events feed a bounded in-memory fleet fold (stalest entries evicted past 4096 artifacts).
+
+Sensitive stamps get a real producer through the mailbox doctrine: accepting a `context_handoff` or `decision_request` envelope that references a locally-held artifact stamps that artifact with the message class's own delivery tier (`director`) in the local catalog, so what rode a director-class exchange stays director-visible in fleet queries.
 
 ### Dynamic Configuration Hot-Reload & Runtime Mutation
 

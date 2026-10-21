@@ -1564,6 +1564,45 @@ pub struct ConfigCliOverrides {
     pub profile: Option<String>,
 }
 
+/// Resolve a workspace cwd's project-local fleet-visibility override
+/// (#208 W7). Opt-out only: returns `Some(LocalOnly)` when the workspace's
+/// own `<cwd>/.baoclaw/config.json` asks to hide from the fleet; any other
+/// value (or no config) leaves visibility at the caller's default. The
+/// global config — the sole widening authority — is deliberately never
+/// read here, so an untrusted repo config can only hide its own workspace.
+pub fn workspace_fleet_visibility_override(
+    cwd: &std::path::Path,
+) -> Option<crate::engine::catalog::store::FleetVisibility> {
+    let path = cwd.join(".baoclaw").join("config.json");
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return None;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) else {
+        eprintln!(
+            "[config] Warning: invalid JSON in workspace config at {}, ignoring fleet visibility override",
+            path.display()
+        );
+        return None;
+    };
+    // Both the section form (`{"catalog":{"fleet_visibility":…}}`) and the
+    // flat form (`"catalog.fleet_visibility":…`) resolve like
+    // `merge_project_override` does for the active workspace.
+    let raw = val
+        .get("catalog")
+        .and_then(|c| c.get("fleet_visibility"))
+        .or_else(|| val.get("catalog.fleet_visibility"))
+        .filter(|v| !v.is_null())?;
+    if raw.as_str() == Some("local-only") {
+        Some(crate::engine::catalog::store::FleetVisibility::LocalOnly)
+    } else {
+        eprintln!(
+            "[config] Warning: workspace {} fleet_visibility override only accepts 'local-only' and was ignored",
+            cwd.display()
+        );
+        None
+    }
+}
+
 /// Apply environment variable overrides to the config.
 /// Precedence:
 /// - BAOCLAW_MODEL (fallback: ANTHROPIC_MODEL) overrides active model name.
