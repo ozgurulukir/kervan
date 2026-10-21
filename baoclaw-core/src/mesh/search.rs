@@ -3,6 +3,9 @@
 // Invariants:
 // 1. Scatters queries across connected peers over authenticated transport.
 // 2. Peer records are strictly filtered against requesting peer's allowed_projects.
+// 2b. Sensitive-stamped catalog items (min_viewer_tier, #208 W6) surface
+//     only for tier-authorized viewers — the mesh TrustTier ranking, the
+//     same model the mailbox gate enforces. No parallel ACL.
 // 3. Outbound snippets and summaries pass through ExtractionGuard secret scrubbing.
 // 4. Heterogeneous search rankings are fused via Reciprocal Rank Fusion (RRF):
 //    RRF(d) = \sum \frac{1}{60 + rank(d)}.
@@ -70,6 +73,11 @@ pub struct UnifiedSearchResultItem {
     pub locality: ExecutionLocality,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_pubkey_fingerprint: Option<String>,
+    /// Minimum viewer trust tier (#208 W6): sensitive-stamped catalog hits
+    /// carry their gate so the serving node drops them from lower-tier
+    /// peers' fleet results. Absent = visible to every paired peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_viewer_tier: Option<String>,
 }
 
 /// Bundled response from a single node's local search execution.
@@ -255,6 +263,22 @@ impl FederatedSearchHandler {
         for mut item in raw_results {
             if !peer.allows_project(&item.project) {
                 continue;
+            }
+
+            // 2b. Fleet tier gate (#208 W6): sensitive-stamped items stay
+            // absent from lower-tier viewers' results. The stamp resolves
+            // through the same TrustTier ranking the mailbox gate enforces;
+            // a malformed stamp hides the item (fail closed).
+            if let Some(ref stamp) = item.min_viewer_tier {
+                let gate_metadata = serde_json::json!({
+                    crate::engine::catalog::federation::tier_gate::MIN_VIEWER_TIER_KEY: stamp,
+                });
+                if !crate::engine::catalog::federation::tier_gate::visible_to(
+                    &gate_metadata,
+                    peer.trust_tier,
+                ) {
+                    continue;
+                }
             }
 
             // Scrub secret tokens from title and summary

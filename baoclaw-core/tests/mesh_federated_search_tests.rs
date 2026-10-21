@@ -49,6 +49,7 @@ fn candidate(project: &str, title: &str, summary: &str, score: f64) -> UnifiedSe
         project: project.to_string(),
         locality: ExecutionLocality::Local,
         owner_pubkey_fingerprint: None,
+        min_viewer_tier: None,
     }
 }
 
@@ -71,6 +72,7 @@ fn test_federated_search_tenant_isolation_and_secret_scrubbing() {
             project: "project-alpha".to_string(),
             locality: ExecutionLocality::Local,
             owner_pubkey_fingerprint: None,
+            min_viewer_tier: None,
         },
         UnifiedSearchResultItem {
             urn: "urn:baoclaw:artifact:project-secret:private-keys".to_string(),
@@ -81,6 +83,7 @@ fn test_federated_search_tenant_isolation_and_secret_scrubbing() {
             project: "project-secret".to_string(),
             locality: ExecutionLocality::Local,
             owner_pubkey_fingerprint: None,
+            min_viewer_tier: None,
         },
     ];
 
@@ -168,6 +171,7 @@ fn test_reciprocal_rank_fusion_across_nodes() {
             project: "core".to_string(),
             locality: ExecutionLocality::Local,
             owner_pubkey_fingerprint: None,
+            min_viewer_tier: None,
         },
         UnifiedSearchResultItem {
             urn: "urn:baoclaw:artifact:core:shared-lib".to_string(),
@@ -178,6 +182,7 @@ fn test_reciprocal_rank_fusion_across_nodes() {
             project: "core".to_string(),
             locality: ExecutionLocality::Local,
             owner_pubkey_fingerprint: None,
+            min_viewer_tier: None,
         },
     ];
 
@@ -195,6 +200,7 @@ fn test_reciprocal_rank_fusion_across_nodes() {
                 owner_pubkey_hex: "bbb".to_string(),
             },
             owner_pubkey_fingerprint: Some("bbb".to_string()),
+            min_viewer_tier: None,
         },
         UnifiedSearchResultItem {
             urn: "urn:baoclaw:decision:gpu:cuda-alloc".to_string(),
@@ -209,6 +215,7 @@ fn test_reciprocal_rank_fusion_across_nodes() {
                 owner_pubkey_hex: "bbb".to_string(),
             },
             owner_pubkey_fingerprint: Some("bbb".to_string()),
+            min_viewer_tier: None,
         },
     ];
 
@@ -252,6 +259,7 @@ impl FederatedSearchDispatcher for MockSearchDispatcher {
                     owner_pubkey_hex: "gpu01pubkey".to_string(),
                 },
                 owner_pubkey_fingerprint: Some("gpu01pubkey".to_string()),
+                min_viewer_tier: None,
             }],
             execution_ms: 12,
         })
@@ -493,6 +501,7 @@ async fn test_federated_search_end_to_end_over_stream_0x08() {
                 project: "project-alpha".to_string(),
                 locality: ExecutionLocality::Local,
                 owner_pubkey_fingerprint: None,
+                min_viewer_tier: None,
             }]
         })
     });
@@ -621,4 +630,107 @@ async fn test_federated_search_end_to_end_over_stream_0x08() {
         .and_then(|s| s.as_str())
         .expect("mesh_status string");
     assert_eq!(mesh_status, "ok: 1 of 1 connected mesh peers responded");
+}
+
+// ---- #208 W6: fleet tier gate on the artifact-level search surface ----
+
+fn create_tiered_peer(alias: &str, tier: TrustTier) -> MeshPeer {
+    let mut peer = create_test_peer(alias, vec!["project-alpha"]);
+    peer.trust_tier = tier;
+    peer
+}
+
+fn stamped_candidate(
+    project: &str,
+    title: &str,
+    min_viewer_tier: Option<&str>,
+) -> UnifiedSearchResultItem {
+    UnifiedSearchResultItem {
+        urn: format!("urn:baoclaw:artifact:{project}:{}", title.to_lowercase()),
+        title: title.to_string(),
+        summary: "artifact summary".to_string(),
+        score: 0.9,
+        category: "artifact".to_string(),
+        project: project.to_string(),
+        locality: ExecutionLocality::Local,
+        owner_pubkey_fingerprint: None,
+        min_viewer_tier: min_viewer_tier.map(str::to_string),
+    }
+}
+
+/// W6: a director-stamped (sensitive-tier) artifact is absent from a
+/// lower-tier (worker) viewer's fleet search results, while the
+/// unstamped origin-tagged artifact stays visible to both.
+#[test]
+fn test_w6_sensitive_item_absent_for_lower_tier_viewer() {
+    let handler = FederatedSearchHandler::new(NodeIdentity::generate(Some("serving".to_string())));
+    let peer = create_tiered_peer("worker-viewer", TrustTier::Worker);
+    let req =
+        FederatedSearchRequest::new("artifacts".to_string(), vec!["all".to_string()], 10, None);
+
+    let response = handler.answer_request(
+        &req,
+        &peer,
+        vec![
+            stamped_candidate("project-alpha", "open-artifact", None),
+            stamped_candidate("project-alpha", "board-minutes", Some("director")),
+        ],
+    );
+
+    let titles: Vec<&str> = response.results.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec!["open-artifact"],
+        "lower-tier viewer must not see the sensitive artifact"
+    );
+}
+
+/// W6: a tier-authorized (director) viewer DOES see the sensitive
+/// artifact, still tagged with its origin stamp.
+#[test]
+fn test_w6_sensitive_item_present_for_tier_authorized_viewer() {
+    let handler = FederatedSearchHandler::new(NodeIdentity::generate(Some("serving".to_string())));
+    let peer = create_tiered_peer("director-viewer", TrustTier::Director);
+    let req =
+        FederatedSearchRequest::new("artifacts".to_string(), vec!["all".to_string()], 10, None);
+
+    let response = handler.answer_request(
+        &req,
+        &peer,
+        vec![
+            stamped_candidate("project-alpha", "open-artifact", None),
+            stamped_candidate("project-alpha", "board-minutes", Some("director")),
+        ],
+    );
+
+    let titles: Vec<&str> = response.results.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec!["open-artifact", "board-minutes"],
+        "tier-authorized viewer sees both artifacts"
+    );
+}
+
+/// W6: a malformed tier stamp fails closed — the artifact disappears for
+/// every tier rather than defaulting open.
+#[test]
+fn test_w6_malformed_stamp_hides_item() {
+    let handler = FederatedSearchHandler::new(NodeIdentity::generate(Some("serving".to_string())));
+    let peer = create_tiered_peer("admin-viewer", TrustTier::Admin);
+    let req =
+        FederatedSearchRequest::new("artifacts".to_string(), vec!["all".to_string()], 10, None);
+
+    let response = handler.answer_request(
+        &req,
+        &peer,
+        vec![stamped_candidate(
+            "project-alpha",
+            "broken-stamp",
+            Some("not-a-tier"),
+        )],
+    );
+    assert!(
+        response.results.is_empty(),
+        "malformed stamp must fail closed even for admin"
+    );
 }

@@ -137,6 +137,13 @@ pub fn match_deliverable_entry(
         metadata: json!({
             "category": entry.category.to_string(),
             "path": entry.relative_path.display().to_string(),
+            // #208 W6: sensitive-stamped entries carry their tier gate onto
+            // the mesh search item so the serving node can drop them for
+            // lower-tier peers.
+            "min_viewer_tier": entry
+                .metadata
+                .get(crate::engine::catalog::federation::tier_gate::MIN_VIEWER_TIER_KEY)
+                .cloned(),
         }),
     })
 }
@@ -217,6 +224,11 @@ impl From<&UnifiedSearchHit> for crate::mesh::search::UnifiedSearchResultItem {
             project: hit.project.clone(),
             locality: hit.locality.clone(),
             owner_pubkey_fingerprint: hit.owner_pubkey_fingerprint.clone(),
+            min_viewer_tier: hit
+                .metadata
+                .get(crate::engine::catalog::federation::tier_gate::MIN_VIEWER_TIER_KEY)
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         }
     }
 }
