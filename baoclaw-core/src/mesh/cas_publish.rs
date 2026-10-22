@@ -126,6 +126,15 @@ async fn resolve_contained_file(execution_dir: &Path, rel: &str) -> Result<PathB
 /// (stderr + feed event) and skipped; the run never fails here.
 /// `max_file_bytes` bounds a single publish (production passes
 /// [`CAS_MAX_TRANSFER_BYTES`], tests shrink it).
+///
+/// Resumable re-publish (#180 item 3): a deliverable whose identity
+/// metadata (project, canonical path, size, mtime) matches the store's hash
+/// memo AND whose blob still exists in the store reuses the memoized sha —
+/// no re-read, no re-hash, no re-verify. When every requested deliverable
+/// hits, the manifest is byte-identical to the previous publish and a
+/// `resumable: N/N cache-hit` line marks the short-circuit. The memo is
+/// local trusted state (ccache-class tradeoff — see `mesh::cas_memo`);
+/// [`CAS_FORCE_REHASH_ENV`] bypasses it.
 pub async fn publish_deliverables(
     store: &CasStore,
     execution_dir: &Path,
@@ -133,6 +142,37 @@ pub async fn publish_deliverables(
     requested: &[String],
     max_file_bytes: usize,
     call_id: &str,
+) -> Vec<PublishedDeliverable> {
+    publish_deliverables_inner(
+        store,
+        execution_dir,
+        project_slug,
+        requested,
+        max_file_bytes,
+        call_id,
+        cas_force_rehash_from_env(),
+    )
+    .await
+}
+
+/// Escape hatch for the publish-side hash memo (#180 item 3): when set to
+/// exactly `1`, every publish re-hashes from the bytes, ignoring memo
+/// entries — for distrust or forensic scenarios. The recomputed digests
+/// still refresh the memo, so unsetting the knob resumes normal hits.
+pub const CAS_FORCE_REHASH_ENV: &str = "BAOCLAW_CAS_FORCE_REHASH";
+
+fn cas_force_rehash_from_env() -> bool {
+    std::env::var(CAS_FORCE_REHASH_ENV).ok().as_deref() == Some("1")
+}
+
+async fn publish_deliverables_inner(
+    store: &CasStore,
+    execution_dir: &Path,
+    project_slug: &str,
+    requested: &[String],
+    max_file_bytes: usize,
+    call_id: &str,
+    force_rehash: bool,
 ) -> Vec<PublishedDeliverable> {
     if requested.len() > MAX_CAS_DELIVERABLES {
         let reason = format!(
@@ -144,6 +184,7 @@ pub async fn publish_deliverables(
         emit_cas_publish(call_id, "*", "manifest_truncated", &reason);
     }
     let mut manifest = Vec::new();
+    let mut memo_hits: usize = 0;
     for rel in requested.iter().take(MAX_CAS_DELIVERABLES) {
         let file = match resolve_contained_file(execution_dir, rel).await {
             Ok(f) => f,
@@ -152,10 +193,9 @@ pub async fn publish_deliverables(
                 continue;
             }
         };
-        let len = tokio::fs::metadata(&file)
-            .await
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let meta = tokio::fs::metadata(&file).await.ok();
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mtime = meta.as_ref().and_then(|m| m.modified().ok());
         if len as usize > max_file_bytes {
             skip_loudly(
                 call_id,
@@ -164,6 +204,27 @@ pub async fn publish_deliverables(
                 &format!("file size {len} exceeds the CAS cap {max_file_bytes}"),
             );
             continue;
+        }
+        // Memo key material: the canonical path (containment already
+        // verified the parent; the final component is a proven regular
+        // file) plus size + mtime. Without an mtime (exotic filesystems)
+        // the memo is skipped for this file — never a stale hit.
+        let canon_file = match mtime {
+            Some(_) => tokio::fs::canonicalize(&file).await.ok(),
+            None => None,
+        };
+        if !force_rehash {
+            if let (Some(canon), Some(mtime)) = (&canon_file, mtime) {
+                if let Some(sha256) = store.memo_lookup_sha(project_slug, canon, len, mtime) {
+                    memo_hits += 1;
+                    manifest.push(PublishedDeliverable {
+                        path: rel.clone(),
+                        urn: artifact_urn(project_slug, &sha256),
+                        sha256,
+                    });
+                    continue;
+                }
+            }
         }
         let sha256 = match sha256_file_streaming(&file).await {
             Ok(sha) => sha,
@@ -195,11 +256,25 @@ pub async fn publish_deliverables(
                 continue;
             }
         }
+        if let (Some(canon), Some(mtime)) = (&canon_file, mtime) {
+            store
+                .memo_record_sha(project_slug, canon, len, mtime, &sha256)
+                .await;
+        }
         manifest.push(PublishedDeliverable {
             path: rel.clone(),
             urn: artifact_urn(project_slug, &sha256),
             sha256,
         });
+    }
+    // Whole-manifest fast path (#180 item 3): every requested deliverable
+    // memo-hit with store presence — the manifest is unchanged and no
+    // per-file hashing or cache writing happened.
+    let taken = requested.len().min(MAX_CAS_DELIVERABLES);
+    if memo_hits > 0 && memo_hits == taken {
+        eprintln!(
+            "[cas-publish] resumable: {memo_hits}/{taken} cache-hit — manifest unchanged, no re-hash"
+        );
     }
     manifest
 }
@@ -708,6 +783,365 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["path"], "x.txt");
         assert!(store.contains(&sha_hex(b"body")));
+    }
+
+    // ---- #180 item 3: resumable re-publish (hash memo) ----
+
+    /// Rewrites `dir/<rel>` with `bytes` until the mtime actually moves.
+    /// Linux file timestamps come from a coarse clock, so a same-jiffy
+    /// rewrite can keep the OLD mtime — the loop makes the bump explicit
+    /// and deterministic for the memo tests below.
+    async fn rewrite_until_mtime_moves(dir: &Path, rel: &str, bytes: &[u8]) {
+        let file = dir.join(rel);
+        let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+        for _ in 0..100 {
+            std::fs::write(&file, bytes).unwrap();
+            let now = std::fs::metadata(&file).unwrap().modified().unwrap();
+            if now != before {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+        }
+        panic!("filesystem did not bump the mtime across 100 rewrites");
+    }
+
+    /// Counts content blobs in the store dir (digest-named files only —
+    /// `memo.json` and `.tmp-*` staging files are not blobs).
+    fn blob_count(cas_root: &Path) -> usize {
+        std::fs::read_dir(cas_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name != "memo.json" && !name.starts_with(".tmp-")
+            })
+            .count()
+    }
+
+    /// Memo hit: the second publish of an unchanged deliverable is a pure
+    /// cache hit — zero re-hash (memo stats prove the lookup path taken),
+    /// a byte-identical manifest, and the memo itself persists on disk
+    /// across a store reopen (daemon restart).
+    #[tokio::test]
+    async fn t_resumable_memo_hit_second_publish_zero_rehash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        let content = b"stable deliverable";
+        write_exec_file(&exec_dir, "out/a.md", content);
+        let cas_root = tmp.path().join("cas");
+        let store = CasStore::new(&cas_root).unwrap();
+
+        let first = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r1",
+        )
+        .await;
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(
+            store.memo_stats(),
+            (0, 1),
+            "first publish must be a memo miss (full hash)"
+        );
+        assert!(store.contains(&sha_hex(content)));
+
+        // Reopen the same store dir: the memo was persisted, so the second
+        // publish reuses the sha without touching the bytes.
+        let store = CasStore::new(&cas_root).unwrap();
+        let second = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r2",
+        )
+        .await;
+        assert_eq!(second, first, "manifest must be identical on the memo hit");
+        assert_eq!(
+            store.memo_stats(),
+            (1, 0),
+            "second publish must be a pure cache hit — zero re-hash"
+        );
+    }
+
+    /// Changed content with the SAME size and a bumped mtime is a memo
+    /// miss: the full hash runs and the NEW sha lands in the manifest and
+    /// the store (this is the mtime+size staleness tradeoff being exercised
+    /// the safe way — the mtime bump is what saves us).
+    #[tokio::test]
+    async fn t_resumable_same_size_changed_content_is_a_miss_new_sha_lands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        write_exec_file(&exec_dir, "out/a.md", b"AAAA");
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+
+        let first = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r1",
+        )
+        .await;
+        let sha_a = sha_hex(b"AAAA");
+        assert_eq!(first[0].sha256, sha_a);
+        assert_eq!(store.memo_stats(), (0, 1));
+
+        rewrite_until_mtime_moves(&exec_dir, "out/a.md", b"BBBB").await;
+        let second = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r2",
+        )
+        .await;
+        let sha_b = sha_hex(b"BBBB");
+        assert_eq!(second[0].sha256, sha_b, "the new content's sha must land");
+        assert_ne!(sha_a, sha_b);
+        assert_eq!(
+            store.memo_stats(),
+            (0, 2),
+            "bumped mtime must force a full re-hash (miss)"
+        );
+        assert!(store.contains(&sha_a) && store.contains(&sha_b));
+    }
+
+    /// Identical content with a bumped mtime re-hashes to the SAME sha: no
+    /// duplicate blob is created (content addressing dedupes), and the memo
+    /// refreshes under the new mtime key so the NEXT publish hits.
+    #[tokio::test]
+    async fn t_resumable_identical_content_bumped_mtime_rehashes_to_same_sha() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        let content = b"still the same bytes";
+        write_exec_file(&exec_dir, "out/a.md", content);
+        let cas_root = tmp.path().join("cas");
+        let store = CasStore::new(&cas_root).unwrap();
+        let sha = sha_hex(content);
+
+        let first = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r1",
+        )
+        .await;
+        assert_eq!(first[0].sha256, sha);
+        assert_eq!(store.memo_stats(), (0, 1));
+
+        rewrite_until_mtime_moves(&exec_dir, "out/a.md", content).await;
+        let second = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r2",
+        )
+        .await;
+        assert_eq!(
+            store.memo_stats(),
+            (0, 2),
+            "bumped mtime re-hashes — and finds the identical digest"
+        );
+        assert_eq!(second[0].sha256, sha);
+        assert_eq!(
+            blob_count(&cas_root),
+            1,
+            "same sha must not create a duplicate blob"
+        );
+
+        let third = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r3",
+        )
+        .await;
+        assert_eq!(
+            store.memo_stats(),
+            (1, 2),
+            "memo must have refreshed under the new mtime key"
+        );
+        assert_eq!(third, second);
+    }
+
+    /// Eviction correctness: a memo entry whose blob has been evicted from
+    /// the store must NOT satisfy a publish — the stat guard turns it into
+    /// a miss and the full hash + verified write restore the blob.
+    #[tokio::test]
+    async fn t_resumable_memo_hit_with_evicted_blob_falls_back_to_full_publish() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        let content = b"evict me later";
+        write_exec_file(&exec_dir, "out/a.md", content);
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let sha = sha_hex(content);
+
+        publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r1",
+        )
+        .await;
+        assert!(store.contains(&sha));
+
+        // Simulate eviction: the memo entry stays, the blob goes.
+        std::fs::remove_file(store.cache_path(&sha)).unwrap();
+        assert!(!store.contains(&sha));
+
+        let second = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r2",
+        )
+        .await;
+        assert_eq!(
+            store.memo_stats(),
+            (0, 2),
+            "the stat guard must convert the dead memo entry into a miss"
+        );
+        assert_eq!(
+            second[0].sha256, sha,
+            "full path re-derives the same digest"
+        );
+        assert!(store.contains(&sha), "full path must re-land the blob");
+    }
+
+    /// The force-rehash knob (`BAOCLAW_CAS_FORCE_REHASH=1`, injected here as
+    /// the inner flag — mutating a process-global env var would race the
+    /// parallel test suite): forced publishes never consult the memo, full
+    /// hashing occurs every time, and the recomputed digests keep the memo
+    /// warm so an unforced publish resumes hitting.
+    #[tokio::test]
+    async fn t_resumable_force_rehash_knob_bypasses_memo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        let content = b"knobbed publish";
+        write_exec_file(&exec_dir, "out/a.md", content);
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+
+        let first = publish_deliverables_inner(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r1",
+            true,
+        )
+        .await;
+        let second = publish_deliverables_inner(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r2",
+            true,
+        )
+        .await;
+        assert_eq!(
+            store.memo_stats(),
+            (0, 0),
+            "forced publishes must never touch the memo — full hashing both times"
+        );
+        assert_eq!(second, first);
+        assert_eq!(
+            second[0].sha256,
+            sha_hex(content),
+            "full hashing must still produce the correct digest"
+        );
+
+        let third = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r3",
+        )
+        .await;
+        assert_eq!(
+            store.memo_stats(),
+            (1, 0),
+            "forced publishes still refresh the memo — unforced publish hits"
+        );
+        assert_eq!(third, second);
+    }
+
+    /// Cross-project isolation: the project slug is part of the memo key
+    /// namespace — the same path+size+mtime published under a second
+    /// project is a MISS, and neither project's entry clobbers the other.
+    #[tokio::test]
+    async fn t_resumable_memo_entries_never_shared_across_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_dir = tmp.path().join("exec");
+        let content = b"same file, two projects";
+        write_exec_file(&exec_dir, "out/a.md", content);
+        let store = CasStore::new(tmp.path().join("cas")).unwrap();
+        let sha = sha_hex(content);
+
+        let x1 = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r1",
+        )
+        .await;
+        assert_eq!(store.memo_stats(), (0, 1));
+        assert_eq!(x1[0].urn, format!("urn:baoclaw:artifact:proj-x:{sha}"));
+
+        let y = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-y",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r2",
+        )
+        .await;
+        assert_eq!(
+            store.memo_stats(),
+            (0, 2),
+            "identical path+size+mtime under another project must NOT memo-hit"
+        );
+        assert_eq!(y[0].urn, format!("urn:baoclaw:artifact:proj-y:{sha}"));
+
+        let x2 = publish_deliverables(
+            &store,
+            &exec_dir,
+            "proj-x",
+            &["out/a.md".to_string()],
+            CAS_MAX_TRANSFER_BYTES,
+            "r3",
+        )
+        .await;
+        assert_eq!(
+            store.memo_stats(),
+            (1, 2),
+            "proj-x's entry must survive alongside proj-y's"
+        );
+        assert_eq!(x2, x1);
     }
 
     // ---- #208 W5: origin-side publish events (publisher viewpoint) ----
