@@ -322,24 +322,25 @@ async fn test_federated_catalog_cross_workspace_reactive_invalidation() {
         .await
         .unwrap();
 
-    // Wait briefly for in-memory broadcast
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    let elapsed = start.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "Event delivery took too long: {:?}",
-        elapsed
-    );
-
-    // Verify frontend's dependents were marked dirty in memory
-    let status = frontend_store
-        .check_freshness(downstream_urn, &frontend_dir, None)
-        .await;
-    assert!(
-        matches!(status, Some(FreshnessStatus::Dirty { .. })),
-        "Downstream deliverable in frontend must be marked Dirty after upstream invalidation. Got: {:?}",
-        status
-    );
+    // The reactive dirty-marking rides the spawned bus-listener task, so under
+    // full-suite parallel load it can lose the scheduler for longer than any
+    // fixed sleep — poll within the 500ms delivery budget instead of racing a
+    // one-shot check.
+    let deadline = start + Duration::from_millis(500);
+    loop {
+        let status = frontend_store
+            .check_freshness(downstream_urn, &frontend_dir, None)
+            .await;
+        if matches!(status, Some(FreshnessStatus::Dirty { .. })) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Downstream deliverable in frontend must be marked Dirty within 500ms of upstream invalidation. Got: {:?}",
+            status
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     // Zero-disk-mutation check: Ensure backend's database was not written by frontend
     let backend_db_path = backend_dir.join(".baoclaw").join("catalog-events.db");
