@@ -460,9 +460,21 @@ mod tests {
         spec: &McpServerInfo,
         startup_timeout: Duration,
     ) -> (McpClient, Vec<McpToolDef>) {
-        McpClient::connect(spec, startup_timeout)
-            .await
-            .expect("connect + handshake")
+        // The first spawn of a just-renamed fake-server script can still hit
+        // ETXTBSY ("Text file busy") under parallel-suite load — issue #185's
+        // write-tmp → rename mitigation narrowed but did not fully close the
+        // exec/write window on this filesystem stack. Retry the busy spawn
+        // once: a genuinely unspawnable server fails both attempts.
+        for attempt in 0..2 {
+            match McpClient::connect(spec, startup_timeout).await {
+                Ok(res) => return res,
+                Err(McpError::Spawn(msg)) if attempt == 0 && msg.contains("Text file busy") => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => panic!("connect + handshake: {e}"),
+            }
+        }
+        unreachable!("busy-spawn retry loop always returns or panics")
     }
 
     /// Happy-path server. After the initialize response it fires two
