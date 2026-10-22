@@ -13,6 +13,7 @@
 // tenant boundary (`MeshPeer::allows_project`) before streaming a single byte,
 // and a hard size cap bounds resource abuse.
 
+use super::cas_memo::CasHashMemo;
 use crate::mesh::peers::MeshPeer;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -21,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use tokio::io::AsyncReadExt;
 
 /// Chunk size for CAS streaming.
@@ -133,10 +136,16 @@ pub struct CasAck {
 }
 
 /// Content-addressed local cache. Verified artifacts live at `<root>/<sha256>`;
-/// in-flight staging files live at `<root>/.tmp-<id>`.
+/// in-flight staging files live at `<root>/.tmp-<id>`; the publish-side hash
+/// memo persists at `<root>/memo.json` (`mesh::cas_memo`).
 #[derive(Clone)]
 pub struct CasStore {
     root: PathBuf,
+    // Shared across clones: production hands clones of ONE store to the
+    // worker and the router, and they must observe the same memo (#180).
+    memo: Arc<Mutex<CasHashMemo>>,
+    memo_hits: Arc<AtomicU64>,
+    memo_misses: Arc<AtomicU64>,
 }
 
 impl CasStore {
@@ -144,7 +153,13 @@ impl CasStore {
     pub fn new(root: impl Into<PathBuf>) -> std::io::Result<Self> {
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        let memo = CasHashMemo::load(&root);
+        Ok(Self {
+            root,
+            memo: Arc::new(Mutex::new(memo)),
+            memo_hits: Arc::new(AtomicU64::new(0)),
+            memo_misses: Arc::new(AtomicU64::new(0)),
+        })
     }
 
     /// Absolute path to the verified cache entry for `sha256`.
@@ -246,6 +261,92 @@ impl CasStore {
             let _ = std::fs::remove_file(&tmp);
         }
         copied
+    }
+
+    // ---- #180 item 3: publish-side hash memo (resumable re-publish) ----
+
+    /// Memo lookup for the publish loop: returns the sha256 a file carried
+    /// at its last publish when its identity metadata (project, canonical
+    /// path, size, mtime) is unchanged AND the blob still exists in this
+    /// store — the stat guard turns an evicted blob into a miss so the
+    /// caller falls back to the full hash + verified write. A hit lets the
+    /// publish loop skip re-reading/re-hashing unchanged deliverables
+    /// entirely. Trust model and escape hatch: see `mesh::cas_memo`.
+    pub fn memo_lookup_sha(
+        &self,
+        project: &str,
+        canon_path: &Path,
+        size: u64,
+        mtime: SystemTime,
+    ) -> Option<String> {
+        let sha256 = {
+            let memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+            memo.lookup_for(project, canon_path, size, mtime)
+        };
+        match sha256 {
+            Some(sha256) if self.contains(&sha256) => {
+                self.memo_hits.fetch_add(1, Ordering::Relaxed);
+                Some(sha256)
+            }
+            Some(stale) => {
+                // Entry present, blob gone (eviction): dead entry — prune it
+                // and take the full path. The blob stat runs OUTSIDE the
+                // mutex (§3.D: no blocking file I/O under a lock); the prune
+                // re-locks and only removes the entry when it still carries
+                // the stale sha, so a concurrent record that refreshed the
+                // same key between the two locks survives.
+                let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+                if memo.lookup_for(project, canon_path, size, mtime).as_deref()
+                    == Some(stale.as_str())
+                {
+                    memo.remove_for(project, canon_path, size, mtime);
+                }
+                self.memo_misses.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+            None => {
+                self.memo_misses.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+        }
+    }
+
+    /// Records a freshly computed full hash and persists the memo snapshot
+    /// atomically (tmp + rename on the blocking pool — the mutex is never
+    /// held across the await). Persistence failure is non-fatal: the entry
+    /// stays live in memory and a lost file only costs a future re-hash.
+    pub async fn memo_record_sha(
+        &self,
+        project: &str,
+        canon_path: &Path,
+        size: u64,
+        mtime: SystemTime,
+        sha256: &str,
+    ) {
+        let snapshot = {
+            let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+            memo.record_for(project, canon_path, size, mtime, sha256);
+            memo.snapshot()
+        };
+        let root = self.root.clone();
+        let persisted =
+            tokio::task::spawn_blocking(move || super::cas_memo::persist(&root, &snapshot)).await;
+        if let Err(e) = persisted
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+        {
+            eprintln!("[cas-memo] persist failed (memo stays in memory): {e}");
+        }
+    }
+
+    /// Test-observable memo counters `(hits, misses)` for the publish path.
+    /// A hit is only ever recorded after the blob stat-verified present, so
+    /// `hits` counts publish loop iterations that skipped the full re-hash.
+    pub fn memo_stats(&self) -> (u64, u64) {
+        (
+            self.memo_hits.load(Ordering::Relaxed),
+            self.memo_misses.load(Ordering::Relaxed),
+        )
     }
 }
 

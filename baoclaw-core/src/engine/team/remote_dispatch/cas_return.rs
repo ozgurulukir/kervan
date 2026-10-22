@@ -1102,4 +1102,99 @@ mod tests {
         );
         assert_eq!(catalog.list_all().await.len(), 1);
     }
+
+    // ---- #180 item 3: fetcher-side cache hit (re-transfer elimination) ----
+
+    /// The fetcher half of resumable re-publish: a deliverable whose sha
+    /// already exists in the CALLER's local CAS store must not trigger a
+    /// Stream 0x06 remote fetch — `MeshStreamRouter::fetch_artifact`
+    /// short-circuits on `store.contains` before any dial. The proof is
+    /// empirical: the router has NO peer connection and none can be dialed
+    /// (the peer URN resolves to nothing), so a successful fetch, a landed
+    /// dest, and a catalog registration are all only possible through the
+    /// local cache path. Kill check: removing the short-circuit makes the
+    /// dial fail and this test fail with it.
+    #[tokio::test]
+    async fn t_cas_return_preseeded_local_sha_no_remote_fetch_lands_and_registers() {
+        use crate::mesh::cas::{CasServeHandler, CasStore, CAS_MAX_TRANSFER_BYTES};
+        use crate::mesh::identity::NodeIdentity;
+        use crate::mesh::peers::PeerRegistry;
+        use crate::mesh::router::{MeshStreamRouter, MeshToolDispatcher};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(CasStore::new(tmp.path().join("cas")).unwrap());
+        let content = b"previously landed artifact";
+        let sha = sha256_hex(content);
+        store.write_bytes(&sha, content).unwrap();
+
+        let identity = NodeIdentity::generate(Some("cas-hit-caller".to_string()));
+        let reg_dir =
+            std::env::temp_dir().join(format!("cas-return-router-{}", uuid::Uuid::new_v4()));
+        let registry = PeerRegistry::load_or_create(&reg_dir).expect("registry");
+        let router = MeshStreamRouter::new(
+            identity,
+            Arc::new(tokio::sync::RwLock::new(registry)),
+            None,
+            None,
+        );
+        router
+            .set_cas_leg(
+                store.clone(),
+                CasServeHandler::from_store(store.clone()),
+                CAS_MAX_TRANSFER_BYTES,
+            )
+            .await;
+
+        // Router-level proof: a fetch against a peer that does not exist
+        // succeeds ONLY through the local cache short-circuit.
+        let got = router
+            .fetch_artifact(
+                "urn:baoclaw:node:absent-peer",
+                "urn:baoclaw:artifact:proj-x:pre",
+                &sha,
+                store.clone(),
+            )
+            .await
+            .expect("a pre-seeded local sha must resolve without any dial");
+        assert_eq!(got, store.cache_path(&sha));
+
+        // Leg-level proof: the production dispatcher + leg land the dest
+        // from the local blob and registration still runs.
+        let dispatcher = MeshToolDispatcher::new(router.clone());
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let catalog = CatalogStore::new_in_memory();
+        let peer = test_cap();
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [
+                { "path": "out/deliver.md", "urn": "urn:baoclaw:artifact:proj-x:pre",
+                  "sha256": sha }
+            ]
+        });
+        run_cas_return_leg(
+            &dispatcher,
+            &peer,
+            "a1",
+            &data,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        let landed = tokio::fs::read(cwd.join("out/deliver.md"))
+            .await
+            .expect("local cache hit must land the dest");
+        assert_eq!(landed, content);
+        let hits = catalog.find_by_sha(&sha).await;
+        assert_eq!(
+            hits.len(),
+            1,
+            "registration must still run for the locally-landed dest"
+        );
+        assert_eq!(
+            hits[0].metadata.get("origin_node").and_then(|v| v.as_str()),
+            Some(peer.node_urn.as_str())
+        );
+    }
 }
