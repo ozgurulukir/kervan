@@ -279,16 +279,28 @@ impl CasStore {
         size: u64,
         mtime: SystemTime,
     ) -> Option<String> {
-        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
-        match memo.lookup_for(project, canon_path, size, mtime) {
+        let sha256 = {
+            let memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+            memo.lookup_for(project, canon_path, size, mtime)
+        };
+        match sha256 {
             Some(sha256) if self.contains(&sha256) => {
                 self.memo_hits.fetch_add(1, Ordering::Relaxed);
                 Some(sha256)
             }
-            Some(_) => {
+            Some(stale) => {
                 // Entry present, blob gone (eviction): dead entry — prune it
-                // and take the full path.
-                memo.remove_for(project, canon_path, size, mtime);
+                // and take the full path. The blob stat runs OUTSIDE the
+                // mutex (§3.D: no blocking file I/O under a lock); the prune
+                // re-locks and only removes the entry when it still carries
+                // the stale sha, so a concurrent record that refreshed the
+                // same key between the two locks survives.
+                let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
+                if memo.lookup_for(project, canon_path, size, mtime).as_deref()
+                    == Some(stale.as_str())
+                {
+                    memo.remove_for(project, canon_path, size, mtime);
+                }
                 self.memo_misses.fetch_add(1, Ordering::Relaxed);
                 None
             }
