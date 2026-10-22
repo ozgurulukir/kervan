@@ -570,6 +570,47 @@ fn make_test_api_client() -> Arc<baoclaw_core::api::unified::UnifiedClient> {
     ))
 }
 
+/// Pins `identity` as `alias` in a tempdir-backed peer registry whose single
+/// advertised endpoint is a bound loopback listener. The 24E E1 dispatch gate
+/// probe-checks the pinned registry's advertised endpoints before any remote
+/// dispatch, so executor fixtures riding an in-process `TestDispatcher` must
+/// still present probeable transport evidence (`.with_mesh_peers(...)`).
+/// The listener must stay bound for the executor's lifetime — the probe needs
+/// a live listener, never an accepted connection (same shape as the
+/// `t_probe_ok_dial` unit test in `remote_dispatch/transport.rs`).
+async fn pinned_peer_registry_with_endpoint(
+    temp_dir: &tempfile::TempDir,
+    identity: &NodeIdentity,
+    alias: &str,
+) -> (
+    tokio::net::TcpListener,
+    Arc<tokio::sync::RwLock<baoclaw_core::mesh::PeerRegistry>>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback probe endpoint");
+    let endpoint = listener.local_addr().expect("loopback addr").to_string();
+    let mut registry =
+        baoclaw_core::mesh::PeerRegistry::load_or_create(temp_dir.path().join("mesh_peers.json"))
+            .expect("create fixture registry");
+    registry
+        .pin_peer(baoclaw_core::mesh::MeshPeer {
+            node_id: identity.node_id.clone(),
+            node_urn: identity.node_urn.clone(),
+            alias: alias.to_string(),
+            public_key_base64: identity.public_key_base64.clone(),
+            trust_tier: baoclaw_core::mesh::TrustTier::Worker,
+            endpoints: vec![endpoint],
+            first_seen_at: 0,
+            last_seen_at: 0,
+            pinned_at: 0,
+            allowed_projects: vec![],
+            last_seen_seq: 0,
+        })
+        .expect("pin fixture peer");
+    (listener, Arc::new(tokio::sync::RwLock::new(registry)))
+}
+
 #[tokio::test]
 async fn test_team_executor_remote_node_selector_dispatch() {
     use baoclaw_core::engine::kit::HeadlessEngineKit;
@@ -593,6 +634,8 @@ async fn test_team_executor_remote_node_selector_dispatch() {
     .with_trust_tier(TrustTier::Worker);
 
     let temp_dir = tempfile::tempdir().unwrap();
+    let (_probe_listener, mesh_registry) =
+        pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
     let kit = HeadlessEngineKit::for_test();
     let executor = TeamExecutor::new(
         make_test_api_client(),
@@ -602,6 +645,7 @@ async fn test_team_executor_remote_node_selector_dispatch() {
         kit,
     )
     .with_remote_dispatcher(dispatcher)
+    .with_mesh_peers(mesh_registry)
     .with_node_capability_pool(vec![node_cap]);
 
     let mut team = AgentTeam::new("team-mesh", "Test mesh dispatch").with_mode(TeamMode::Parallel);
@@ -804,6 +848,11 @@ async fn test_team_executor_rejects_forged_attestation() {
     .with_trust_tier(TrustTier::Worker);
 
     let temp_dir = tempfile::tempdir().unwrap();
+    // Registry pins the FOREIGN identity (same as the pool) so the transport
+    // gate passes and key resolution resolves the foreign key — the envelope
+    // signed by the worker identity must then fail verification.
+    let (_probe_listener, mesh_registry) =
+        pinned_peer_registry_with_endpoint(&temp_dir, &foreign_identity, "laptop-wsl").await;
     let kit = HeadlessEngineKit::for_test();
     let executor = TeamExecutor::new(
         make_test_api_client(),
@@ -813,6 +862,7 @@ async fn test_team_executor_rejects_forged_attestation() {
         kit,
     )
     .with_remote_dispatcher(dispatcher)
+    .with_mesh_peers(mesh_registry)
     .with_node_capability_pool(vec![node_cap]);
 
     let mut team =
@@ -922,6 +972,8 @@ async fn test_team_executor_dag_mode_remote_dispatch() {
     .with_trust_tier(TrustTier::Worker);
 
     let temp_dir = tempfile::tempdir().unwrap();
+    let (_probe_listener, mesh_registry) =
+        pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
     let kit = HeadlessEngineKit::for_test();
     let executor = TeamExecutor::new(
         make_test_api_client(),
@@ -931,6 +983,7 @@ async fn test_team_executor_dag_mode_remote_dispatch() {
         kit,
     )
     .with_remote_dispatcher(dispatcher)
+    .with_mesh_peers(mesh_registry)
     .with_node_capability_pool(vec![node_cap]);
 
     let mut team = AgentTeam::new("team-dag", "DAG remote dispatch").with_mode(TeamMode::Dag);
@@ -988,6 +1041,8 @@ async fn test_team_executor_sequence_mode_remote_dispatch() {
     .with_trust_tier(TrustTier::Worker);
 
     let temp_dir = tempfile::tempdir().unwrap();
+    let (_probe_listener, mesh_registry) =
+        pinned_peer_registry_with_endpoint(&temp_dir, &worker_identity, "laptop-wsl").await;
     let kit = HeadlessEngineKit::for_test();
     let executor = TeamExecutor::new(
         make_test_api_client(),
@@ -997,6 +1052,7 @@ async fn test_team_executor_sequence_mode_remote_dispatch() {
         kit,
     )
     .with_remote_dispatcher(dispatcher)
+    .with_mesh_peers(mesh_registry)
     .with_node_capability_pool(vec![node_cap]);
 
     let mut team =
