@@ -177,6 +177,17 @@ bao-team run /path/to/dag.json
 bao-team run /path/to/dag.json --if-stale
 ```
 
+### DAG Spec File Contract (required fields)
+
+A spec file passed to `bao-team validate|dot|run` deserializes into the `AgentTeam` schema, then the DAG loader applies stricter rules. A spec that omits the fields below is rejected before any agent runs (each of these has cost a failed validate live):
+
+- `mode` MUST be `"dag"` — the DAG loader only accepts DAG mode; any other value (including the `TeamTool`-valid `"parallel"`/`"sequence"`) fails with `Expected mode 'dag'`.
+- `created_at` is REQUIRED — a plain ISO-8601 string with no default; a spec missing it fails at parse with a missing-field error naming `created_at`.
+- `status` defaults to `"pending"` — include it (`"pending"` before a run) for an explicit, diff-friendly spec.
+- `id` and `task` are required by the schema itself.
+
+Per-agent fleet fields (`node_affinity`, `required_capabilities`, `fallback_local`, `deliverables`) ride the same serde path — see `fleet-mesh` §7.7 for a live-pass template. Note the split: a spec FILE carries `agents[].deliverables` into CAS publication, while an interactive `TeamTool` call builds its agent list field-by-field and currently carries `output_file`/`node_affinity`/`required_capabilities`/`fallback_local` but not `deliverables` — declare per-agent deliverables in spec files and team objects, not inline `TeamTool` agent lists.
+
 ---
 
 ## 7. Related Modular Domain Skills
