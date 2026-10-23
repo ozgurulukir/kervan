@@ -128,6 +128,15 @@ fn history_payload(
     }
 }
 
+/// True when the input pins a content sha: such a query is an identity
+/// lookup and must stay off the fuzzy hybrid engine.
+fn sha_pinned_input(input: &Value) -> bool {
+    input
+        .get("content_sha256")
+        .and_then(|v| v.as_str())
+        .is_some()
+}
+
 /// Build a keyword/category/limit query from tool input. `default_limit`
 /// binds only when the caller omits `limit` entirely. A `content_sha256`
 /// input maps 1:1 onto the library's exact-match find-by-sha filter (the
@@ -311,11 +320,7 @@ async fn run_local_action(
             // A sha-pinned query must stay on the exact-match structured
             // path: the hybrid engine matches keywords fuzzily and would
             // silently widen the identity lookup.
-            let sha_pinned = input
-                .get("content_sha256")
-                .and_then(|v| v.as_str())
-                .is_some();
-            let use_hybrid = !sha_pinned
+            let use_hybrid = !sha_pinned_input(input)
                 && (input
                     .get("hybrid")
                     .and_then(|v| v.as_bool())
@@ -495,12 +500,8 @@ async fn run_cross_project_action(
             let limit = query.limit.unwrap_or(20);
             // Same exact-match guard as the local action: a sha-pinned
             // query never rides the fuzzy hybrid engine.
-            let sha_pinned = input
-                .get("content_sha256")
-                .and_then(|v| v.as_str())
-                .is_some();
             let use_hybrid = action == "search"
-                && !sha_pinned
+                && !sha_pinned_input(input)
                 && (input
                     .get("hybrid")
                     .and_then(|v| v.as_bool())
