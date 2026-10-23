@@ -666,7 +666,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      ### Best Practices for Teams & Deliverables:\n\
      - **Least Privilege:** Specify `allowed_tools` when appropriate (e.g. read-only tools for auditors, edit/bash tools for implementers).\n\
      - **Deliverables & Central Catalog:** Sub-agents can declare `output_file` (e.g. `docs/history/AUDIT_REPORT.html`). Clean deliverables are automatically persisted, indexed in the catalog, and maintained as `.latest` pointers.\n\
-     - **CAS Deliverables Manifest:** Declare `deliverables: [\"rel/path\"]` on team DAG-spec agents (the `bao-team` team spec / `team` object) to get CAS-verified publication + catalog registration: each listed file is published into the executing node's content-addressed store, sha-verified, and returned as a `{path, urn, sha256}` manifest. Registration is sha-anchored and fleet-discoverable via find-by-sha (the artifact URN embeds the sha256).\n\
+     - **CAS Deliverables Manifest:** Declare `deliverables: [\"rel/path\"]` on team agents — the `bao-team` team spec, the `teamSpawnAndRun` team object, or inline `TeamTool` agents entries — to get CAS-verified publication + catalog registration: each listed file is published into the executing node's content-addressed store, sha-verified, and returned as a `{path, urn, sha256}` manifest. Registration is sha-anchored and fleet-discoverable via find-by-sha (the artifact URN embeds the sha256).\n\
      - **Harvest Ownership:** NEVER self-author your assigned `output_file` path — the harvester writes it from your final message; self-authoring the path makes the harvest skip the write with an `ArtifactConflict` warning, so declare deliverables through the manifest instead of pre-writing the destination.\n\
      - **Sha-Anchored Catalog Queries:** `CatalogStore` find-by-sha: artifacts are queryable by content_sha256; sha-pinned entries never go stale-by-content — their staleness basis is the immutable bytes themselves (tamper detection, TTL, and upstream dirtiness still apply).\n\
      - **Freshness Gate & Token Conservation:** Before re-running costly multi-agent workflows, use `CatalogTool(action: \"status\", path: \"...\")` or pass `if_stale: true` to `TeamTool` to skip execution if deliverables are already fresh on disk.\n\
@@ -680,7 +680,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Background & Asynchronous Tasks:** When the user asks to run long-running builds, tests, or benchmarks in the background while continuing conversation, use `TaskTool(operation: \"start\", description: \"...\", prompt: \"...\")`. Inspect progress or fetch finished results with `TaskTool(operation: \"status\", task_id: \"...\")` or `TaskTool(operation: \"list\")`, and cancel tasks with `TaskTool(operation: \"stop\", task_id: \"...\")`.\n\
      - **Self-Improvement & Rules:** Use `Evolve(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `BAOCLAW.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
-     - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`), `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`), and — in the team DAG spec — `deliverables` (relative paths published into the executing node's CAS store and returned as a verified manifest) to route specialized tasks to connected mesh peers. A routed sub-agent executes in an ephemeral sandbox worktree on the peer host, and its results come back Ed25519-attestation verified and tagged `locality: \"remote\"`. Routing fails loudly when no connected peer matches (or the mesh transport is unavailable); set `fallback_local: true` to explicitly allow local execution when the peer cannot be resolved.\n\
+     - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`), `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`), and — in the team DAG spec or the inline `TeamTool` agents list — `deliverables` (relative paths published into the executing node's CAS store and returned as a verified manifest) to route specialized tasks to connected mesh peers. A routed sub-agent executes in an ephemeral sandbox worktree on the peer host, and its results come back Ed25519-attestation verified and tagged `locality: \"remote\"`. Routing fails loudly when no connected peer matches (or the mesh transport is unavailable); set `fallback_local: true` to explicitly allow local execution when the peer cannot be resolved.\n\
      - **Domain Skills & Modular Guidelines:** For detailed execution workflows, load the focused companion skills: `Skill(skill: \"team-orchestration\")` for multi-stage DAGs, `Skill(skill: \"team-worktrees\")` for git worktree isolation, `Skill(skill: \"catalog-lineage\")` for deliverable freshness and W3C PROV staleness diagnosis, or `Skill(skill: \"fleet-mesh\")` for distributed multi-host fleet operations."
         .to_string()
 }
@@ -2306,8 +2306,22 @@ mod team_guidance_prompt_tests {
         // Sha-anchored queries: immutable-bytes staleness exemption.
         assert!(prompt.contains("queryable by content_sha256"));
         assert!(prompt.contains("never go stale-by-content"));
-        // The fleet-routing bullet must keep listing the DAG-spec deliverables
-        // field alongside node_affinity / required_capabilities.
-        assert!(prompt.contains("and — in the team DAG spec — `deliverables`"));
+        // The fleet-routing bullet must keep listing the deliverables
+        // field alongside node_affinity / required_capabilities, and since
+        // #222 it must cover BOTH routes: the team DAG spec AND the inline
+        // TeamTool agents list.
+        assert!(prompt.contains(
+            "and — in the team DAG spec or the inline `TeamTool` agents list — `deliverables`"
+        ));
+        // The manifest bullet must advertise every route that threads the
+        // field (spec file, team object, inline TeamTool agents entries).
+        assert!(
+            prompt.contains("the `bao-team` team spec, the `teamSpawnAndRun` team object, or inline `TeamTool` agents entries"),
+            "the deliverables-manifest bullet must cover spec, team-object, and inline routes"
+        );
+        assert!(
+            !prompt.contains("on team DAG-spec agents ("),
+            "the spec-only restriction must stay lifted"
+        );
     }
 }

@@ -415,6 +415,11 @@ impl Tool for TeamTool {
                                 "type": "string",
                                 "description": "Optional relative destination path (e.g. 'docs/history/audit.md') where this sub-agent's deliverable will be saved, versioned, and cataloged. If the agent writes this path itself, the final-message harvest is skipped so agent-authored content is never overwritten (an ArtifactConflict warning is emitted)."
                             },
+                            "deliverables": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Optional RELATIVE paths (e.g. ['out/report.md']) this sub-agent declares it will produce. On fleet-mesh remote dispatch they are published into the executing node's CAS store, sha-verified, and returned as a {path, urn, sha256} manifest that the caller materializes and registers sha-anchored in its catalog. An absent or empty list means no publication. Local runs ignore the list."
+                            },
                             "node_affinity": {
                                 "type": "string",
                                 "description": "Optional target node affinity for fleet execution (node alias or URN). If the node is unavailable, execution fails loudly unless fallback_local: true."
@@ -903,6 +908,15 @@ impl Tool for TeamTool {
                 if let Some(out_file) = agent_val.get("output_file").and_then(|v| v.as_str()) {
                     sub_agent.output_file = Some(out_file.to_string());
                 }
+
+                // Issue #222: the inline agents[] list must carry `deliverables`
+                // into the same SubAgent field the spec routes deserialize, so an
+                // interactive dispatch gets the same CAS publication + sha-anchored
+                // registration on remote runs. Same parse semantics as the
+                // request-level list (strings only, blank entries dropped); absent
+                // or empty stays no publication. Local runs ignore the list.
+                sub_agent.deliverables =
+                    crate::mesh::cas_publish::requested_deliverables(agent_val);
 
                 team.add_agent(sub_agent);
             }
@@ -1960,6 +1974,53 @@ mod tests {
             .get("properties")
             .expect("agent properties present");
         assert!(item_props.get("output_file").is_some());
+    }
+
+    /// Post-#222 alignment (mirrors the #220 `schema_exposes_deliverables_contract`
+    /// pin on subagent_task): the interactive TeamTool agents[] schema must EXPOSE
+    /// the per-agent `deliverables` field now that the inline parser threads it
+    /// into the same SubAgent field the spec routes deserialize. Pinned both ways:
+    /// the field and its relative-path/CAS semantics are REQUIRED to appear, and
+    /// the absent/empty list must keep meaning no publication.
+    #[test]
+    fn teamtool_schema_exposes_agent_deliverables_contract() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+        let properties = tool.input_schema().properties.expect("properties present");
+        let item_props = properties
+            .get("agents")
+            .and_then(|a| a.get("items"))
+            .and_then(|i| i.get("properties"))
+            .expect("agent item properties present");
+        let deliverables = item_props
+            .get("deliverables")
+            .expect("TeamTool agents[] schema must expose 'deliverables'");
+        assert_eq!(
+            deliverables["type"], "array",
+            "deliverables is a list of relative paths"
+        );
+        assert_eq!(
+            deliverables["items"]["type"], "string",
+            "each entry is a relative path string"
+        );
+        let desc = deliverables["description"].as_str().unwrap_or_default();
+        assert!(
+            desc.contains("RELATIVE"),
+            "paths are workspace-relative: {desc}"
+        );
+        assert!(
+            desc.contains("CAS store"),
+            "the CAS publication contract stays documented: {desc}"
+        );
+        assert!(
+            desc.contains("{path, urn, sha256}"),
+            "the manifest shape the response returns must stay documented: {desc}"
+        );
+        assert!(
+            desc.contains("no publication"),
+            "absent/empty list must keep meaning no publication: {desc}"
+        );
     }
 
     #[test]
