@@ -81,6 +81,14 @@ Search across both cognitive memory (facts, preferences, architectural ADR decis
 - **Tier gate**: entries whose metadata carries `min_viewer_tier` (a mesh `TrustTier` name, e.g. `"director"`) never surface in a lower-tier peer's federated search results. Malformed or non-string stamps hide the entry (fail closed); the quarantined `Untrusted` tier sees nothing at all. Accepting a `context_handoff` / `decision_request` mailbox message that references a local artifact auto-stamps it at the message's delivery tier — artifacts that rode a director-class exchange stay director-visible.
 - **Fleet visibility**: a workspace with `catalog.fleet_visibility: "local-only"` (in its own `<project>/.baoclaw/config.json` — opt-out only, never a widening lever) is invisible to fleet queries, aggregates, and omni-search cross-project federation, and publishes nothing onto the fleet bus. When reasoning about missing cross-project hits, check whether the workspace opted out before assuming staleness.
 
+### 7. Sha-Anchored Registration, find-by-sha & Freshness Exemption (ADR #180)
+
+CAS-transfer artifacts are registered under their CONTENT identity, not just their path:
+
+- **Sha-aware events**: `CatalogEvent::EntryRegistered` carries serde-default provenance — `content_sha256`, `origin_node`, `agent_id`, `team_id`, plus `perspective` (`"publisher"` on the publishing node, `"landing"` on the receiving node; see §1.6) and `attested`. Pre-wave event JSON replays unchanged (missing fields deserialize as `None`).
+- **find-by-sha**: the catalog fold maintains a content-hash index answering `CatalogStore::find_by_sha(sha256_hex)` and the `CatalogQuery.content_sha256` filter; the fleet-level fold extends it across the bus. The artifact URN itself embeds the digest (`urn:baoclaw:artifact:<project>:<sha256>`), so a `get` by URN is already a sha-addressed lookup. Use sha lookup when several path aliases may point at the same immutable bytes — sha-pinned entries never go stale-by-content.
+- **Freshness exemption (W4)**: an entry whose metadata carries `content_sha256` is IMMUTABLE — freshness skips git-head/branch/working-tree and ambient-mtime staleness entirely (the staleness basis is the bytes themselves). Tamper detection (a hash mismatch still reports `Stale: ContentMismatch`), TTL, and explicit upstream dirtiness still apply, and mutable-alias entries without the sha marker keep the old behavior. Practical read: a sha-pinned artifact is never declared stale just because the repo moved on — but if its bytes on disk ever change, it goes `Stale: ContentMismatch` even when git says nothing relevant changed.
+
 ---
 
 ## 2. Architectural Deliverable Standard (ADR/RFC Format)

@@ -156,6 +156,36 @@ Distributed multi-agent team workflows allow agents on one machine to dispatch t
    - **Loud Error Policy**: If an affinity target is absent, disconnected, lacks required capabilities, or has an unauthorized/unknown trust tier, execution halts immediately with an actionable error. Silent fallback to local execution is strictly prohibited; local execution on affinity miss occurs only when `fallback_local: true` is explicitly opted in.
    - Remote tasks are dispatched over Stream `0x05` (`META_TOOL_STREAM_ID`) through the production `MeshToolDispatcher` (the daemon's stream router). The receiving node's router multiplexes Stream `0x05` into its `MeshWorker` sandbox, where the registered `subagent_task` tool runs the sub-agent in an ephemeral sandbox directory (`mesh.remote_worktree_base`) — the caller's absolute path is never reused remotely. Worktree-isolated teams get a git worktree of the executing node's local clone (matched by project slug). The executing node also verifies the caller's project tenant boundary (`allows_project`) before starting work, so untrusted or ungranted peers fail closed with a signed error envelope.
    - Results are verified against the executing node's sovereign Ed25519 key (`ToolAttestationEnvelope`, bound to the originating call id) and tagged with locality provenance (`[Locality: Remote @ <alias> (<urn>) | Attestation: pending|verified|unverified]`); `verified` is recorded only after an attested response was accepted. Caller-side aborts drop the in-flight dispatch and forward a cancellation frame to the executing peer over Stream `0x07`, so the remote agent stops burning tokens.
+7. **Live-Pass DAG Spec Pattern (bao-team)**: dispatching a team through the `bao-team` workbench (or the `teamSpawnAndRun` IPC `team` object) deserializes the spec with serde, so the full fleet contract rides the file. A live-pass template — `mode` MUST be `"dag"` (the DAG loader rejects every other mode), `created_at` is REQUIRED (missing field = spec rejected at parse; `status` defaults to `"pending"` but include it), and per-agent `node_affinity` + `fallback_local: false` + `deliverables`:
+
+   ```json
+   {
+     "id": "mesh-train-dag",
+     "name": "Fleet Training Run",
+     "mode": "dag",
+     "created_at": "2026-10-23T00:00:00Z",
+     "status": "pending",
+     "task": "Train and evaluate the model on the GPU box, summarize locally.",
+     "agents": [
+       {
+         "id": "trainer",
+         "role": "GPU Trainer",
+         "prompt": "Run the training loop and write eval.json plus the metrics report.",
+         "node_affinity": "gpu-server-01",
+         "fallback_local": false,
+         "deliverables": ["out/eval.json", "out/metrics.md"]
+       },
+       {
+         "id": "summarizer",
+         "role": "Local Synthesizer",
+         "dependencies": ["trainer"],
+         "prompt": "Summarize the upstream metrics for the operator."
+       }
+     ]
+   }
+   ```
+
+   `fallback_local: false` is the default and the recommended live-pass posture: an affinity miss fails loudly instead of silently running a GPU job on the wrong host. `deliverables` are published into the executing node's CAS store and returned as a verified `{path, urn, sha256}` manifest (see §10.6), so the trainer's outputs land on the caller even though the work ran remotely.
 
 ---
 
@@ -211,6 +241,9 @@ Cross-host agent messaging as **envelope transport**, not a chat session: addres
 6. **Read-Only Oversight (issue #136)**:
    - Every lifecycle transition (queued, drop-oldest evictions, delivered, expired, stale, acked, rejected) appends a full-envelope snapshot to a bounded drop-oldest journal (`MAILBOX_JOURNAL_CAPACITY = 1024`) — observability only, it never gates delivery.
    - Four strictly read-only IPC methods — `mailboxList`, `mailboxDetail`, `mailboxThread`, `mailboxHealth` (aliases `mailbox.*`) — expose live queues, journal history, correlation threads, and per-peer depth/capacity health; the web gateway renders them as a three-pane email-client panel with provenance attestation badges (`verified` / `invalid` / `missing` / `unknown_peer`). Zero mutation actions by construction.
+7. **Director-Class Artifact Stamps (#214 hardening)**: accepting a `context_handoff` / `decision_request` envelope that references a locally-held artifact (`ref_artifact_urn`) stamps that artifact `min_viewer_tier` at the message class's own delivery tier (`director`) — what rode a director-class exchange stays director-visible in fleet queries. Two guarantees closed the #214 verification round:
+   - **Monotone, never loosen**: the stamp producer keeps an EXISTING stamp whose tier outranks the incoming one (mirroring the fleet fold's `merge_stamp` monotonicity) — a director-class exchange can never widen an admin-stamped artifact, and stamping never loosens any prior restriction.
+   - **Kill-switch preservation**: a MALFORMED stamp (the fail-closed kill switch that hides an entry from every tier) survives a director-class exchange untouched — the producer refuses to overwrite it with a valid tier, so a hide-everything stamp cannot be accidentally cured by receiving mail that references the artifact.
 
 ## 10. In-Mesh CAS Deliverable Transfer (`STREAM 0x06`)
 
@@ -223,5 +256,6 @@ Cross-host deliverable fetch as **content-addressed transfer**, not a shared fil
 3. **Authorization**: the serving node checks the caller's tenant boundary (`MeshPeer::allows_project`, project parsed from `urn:baoclaw:<category>:<project>:<id>`) before streaming a single byte; unpinned or unauthorized peers fail closed with `CasAck { ok: false }`.
 4. **Bounds & Resume**: a hard `CAS_MAX_TRANSFER_BYTES` (256 MiB) cap bounds both sides, and `fetch_artifact_resume` continues an interrupted transfer from a partial staging file — including one that already holds the complete artifact.
 5. **Resumable re-publish (#180)**: unchanged content never costs a second hash or transfer. Publish side: a per-store hash memo (`<store>/memo.json`) maps (project slug, canonical path, size, mtime) → sha256; a deliverable whose identity metadata is unchanged AND whose blob still stat-verifies in the store reuses the memoized sha with no re-read/re-hash/re-verify, and an all-hits publish logs `resumable: N/N cache-hit`. Fetch side: a sha already in the CALLER's local store short-circuits `fetch_artifact` before any dial — no 0x06 traffic. The memo is local trusted state (ccache-class tradeoff: same size AND same mtime with different bytes yields a stale sha; entries come only from locally computed hashes, never peer input); `BAOCLAW_CAS_FORCE_REHASH=1` bypasses it.
+6. **Publish & return leg (the full round trip, #180/#210)**: the transfer above is the FETCH half; the PUBLISH half closes the loop. A team spec declares `deliverables: ["rel/path"]` per agent; on remote dispatch the executing node's `MeshWorker` runs the sub-agent and then publishes each declared file that exists in the execution dir into ITS OWN CAS store: every path re-passes worktree containment (`validate_in_tree_rel` — absolute and `..` rejected, symlinks refused), must be a regular file ≤ 256 MiB, and is hashed with a streaming SHA-256 before the blob is promoted. The worker injects the result manifest `deliverables: [{path, urn, sha256}]` (5-part URNs `urn:baoclaw:artifact:<project_slug>:<sha256>`) into the attested response BEFORE signing — an empty `project_slug` skips publication entirely. The caller's CAS return leg treats the manifest as untrusted peer input: every path passes containment validation BEFORE any fetch, cache bytes are re-verified STREAMING against the advertised sha (corrupt bytes never touch the workspace), and only then does the file land in the caller's workspace and register in the node-local catalog — sha-anchored with the VERIFIED digest, origin-stamped with the peer URN, `perspective: "landing"`. The publishing node registers the same artifact with `perspective: "publisher"` and its own URN as origin. Tenant gates apply on both legs (`allows_project`; malformed URNs and unlisted projects fail closed). Publication skips are LOUD (feed events), never silent, and never fail the agent run; the memo/manifest fast path of item 5 sits inside this loop.
 
 > **Wire-or-delete ledger (issue #78):** Stream `0x04` (agent mailbox, revived by issue #115) and Stream `0x06` (CAS deliverable transfer, revived by issue #114) both carry live traffic today; their earlier zero-traffic deletion stands in the record, and nothing stays reserved without a construct+match loop.
