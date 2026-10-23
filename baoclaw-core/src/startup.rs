@@ -668,7 +668,7 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Deliverables & Central Catalog:** Sub-agents can declare `output_file` (e.g. `docs/history/AUDIT_REPORT.html`). Clean deliverables are automatically persisted, indexed in the catalog, and maintained as `.latest` pointers.\n\
      - **CAS Deliverables Manifest:** Declare `deliverables: [\"rel/path\"]` on team agents — the `bao-team` team spec, the `teamSpawnAndRun` team object, or inline `TeamTool` agents entries — to get CAS-verified publication + catalog registration: each listed file is published into the executing node's content-addressed store, sha-verified, and returned as a `{path, urn, sha256}` manifest. Registration is sha-anchored and fleet-discoverable via find-by-sha (the artifact URN embeds the sha256).\n\
      - **Harvest Ownership:** NEVER self-author your assigned `output_file` path — the harvester writes it from your final message; self-authoring the path makes the harvest skip the write with an `ArtifactConflict` warning, so declare deliverables through the manifest instead of pre-writing the destination.\n\
-     - **Sha-Anchored Catalog Queries:** `CatalogStore` find-by-sha: artifacts are queryable by content_sha256; sha-pinned entries never go stale-by-content — their staleness basis is the immutable bytes themselves (tamper detection, TTL, and upstream dirtiness still apply).\n\
+     - **Sha-Anchored Catalog Queries:** `CatalogStore` find-by-sha: artifacts are queryable by content_sha256, and tool callers resolve them the same way via `CatalogTool(action: \"search\", content_sha256: \"<sha256-hex>\")`; sha-pinned entries never go stale-by-content — their staleness basis is the immutable bytes themselves (tamper detection, TTL, and upstream dirtiness still apply).\n\
      - **Freshness Gate & Token Conservation:** Before re-running costly multi-agent workflows, use `CatalogTool(action: \"status\", path: \"...\")` or pass `if_stale: true` to `TeamTool` to skip execution if deliverables are already fresh on disk.\n\
      - **Root-Cause Staleness & Lineage:** If an artifact is stale, use `CatalogTool(action: \"why\", path: \"...\")` to diagnose the exact root-cause git diff or upstream invalidation. Use `CatalogTool(action: \"history\", path: \"...\")` to inspect historical sequence timelines or pass `at: \"<seq>\"` for deterministic time-travel.\n\
      - **Unified Cognitive & Deliverable Discovery:** Use `UnifiedSearchTool(query: \"...\", scope: \"all\"|\"memory\"|\"deliverable\"|\"decision\"|\"incident\", mesh_scope: \"local\"|\"mesh\"|\"all\")` to search across cognitive memory (facts, preferences, decisions, incidents) and catalog deliverables with Reciprocal Rank Fusion (RRF) across local storage and paired mesh nodes.\n\
@@ -2306,6 +2306,12 @@ mod team_guidance_prompt_tests {
         // Sha-anchored queries: immutable-bytes staleness exemption.
         assert!(prompt.contains("queryable by content_sha256"));
         assert!(prompt.contains("never go stale-by-content"));
+        // Since #223 the sha lookup is also exposed on the CatalogTool
+        // surface: the bullet must keep advertising the exact tool-call form.
+        assert!(
+            prompt.contains("`CatalogTool(action: \"search\", content_sha256: \"<sha256-hex>\")`"),
+            "the sha-anchored bullet must keep its CatalogTool invocation shape"
+        );
         // The fleet-routing bullet must keep listing the deliverables
         // field alongside node_affinity / required_capabilities, and since
         // #222 it must cover BOTH routes: the team DAG spec AND the inline
