@@ -175,7 +175,91 @@ impl Tool for SubagentTaskTool {
     fn input_schema(&self) -> JsonSchema {
         JsonSchema {
             schema_type: "object".to_string(),
-            properties: None,
+            // Descriptive mirror of the wire contract the caller builds in
+            // `remote_dispatch::dispatch` (Stream 0x05). Schema only — the
+            // parser below stays tolerant: unknown/missing fields keep the
+            // pre-schema behavior (serde-default shape, empty `deliverables`
+            // = no publication).
+            properties: Some(serde_json::json!({
+                "agent_id": {
+                    "type": "string",
+                    "description": "Caller-side sub-agent identifier (used for sandbox dir naming, spend attribution, and feed events)."
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Human-readable agent name (informational)."
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "Verbatim instructions for the sub-agent; falls back to 'task'/'team_task' when absent."
+                },
+                "task": {
+                    "type": "string",
+                    "description": "Task headline fallback used as instructions when 'prompt' is absent."
+                },
+                "team_task": {
+                    "type": "string",
+                    "description": "Overall team mission, recorded as the team_task context for this agent."
+                },
+                "role": {
+                    "type": "string",
+                    "description": "Role or title of the executing sub-agent."
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "Caller session id threaded into the executing run."
+                },
+                "team_id": {
+                    "type": "string",
+                    "description": "Caller team id threaded into the executing run and catalog registration."
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Model the sub-agent must run on."
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Informational caller path only — never reused as the remote cwd (sandbox base rules)."
+                },
+                "project_slug": {
+                    "type": "string",
+                    "description": "Caller project slug; empty slug skips CAS deliverable publication (the tenant gate could never resolve a slugless URN)."
+                },
+                "isolate_worktrees": {
+                    "type": "boolean",
+                    "description": "When true, execution materializes a git worktree of this node's local clone of 'project_slug' instead of an ephemeral sandbox dir."
+                },
+                "max_turns": {
+                    "type": "integer",
+                    "description": "Turn cap for the executing run."
+                },
+                "max_cost_usd": {
+                    "type": "number",
+                    "description": "Cost cap in USD for the executing run."
+                },
+                "max_tokens": {
+                    "type": "integer",
+                    "description": "Token cap for the executing run."
+                },
+                "timeout_secs": {
+                    "type": "integer",
+                    "description": "Wall-clock timeout in seconds for the executing run."
+                },
+                "node_affinity": {
+                    "type": "string",
+                    "description": "Requested node (alias or URN) — informational on the executing side."
+                },
+                "required_capabilities": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Capability tags requested by the caller — informational on the executing side."
+                },
+                "deliverables": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Caller-declared deliverable paths RELATIVE to the execution dir. After the run, each existing file is published into this node's CAS store (worktree-contained, size-capped, sha-verified) and returned as a verified {path, urn, sha256} manifest riding the attested response. Missing or empty list = no publication."
+                }
+            })),
             required: None,
             description: Some(
                 "Executes a team sub-agent task on behalf of a remote Fleet Mesh peer. \
@@ -645,6 +729,40 @@ mod tests {
         assert!(err
             .to_string()
             .contains("missing 'prompt', 'task', and 'team_task'"));
+    }
+
+    /// Post-#219 alignment: the input schema must EXPOSE the deliverables
+    /// contract (schema is the discoverability surface; the parser already
+    /// carried the field). Pin both the field and its relative-path semantics.
+    #[test]
+    fn schema_exposes_deliverables_contract() {
+        let schema = SubagentTaskTool::with_runner(
+            Arc::new(StubRunner {
+                seen: StdMutex::new(None),
+                result: AgentResult::success("a", "x".to_string()),
+            }),
+            None,
+        )
+        .input_schema();
+        let props = schema.properties.expect("schema must declare properties");
+        let deliverables = props
+            .get("deliverables")
+            .expect("subagent_task schema must expose 'deliverables'");
+        assert_eq!(
+            deliverables["type"], "array",
+            "deliverables is a list of relative paths"
+        );
+        let desc = deliverables["description"].as_str().unwrap_or_default();
+        assert!(
+            desc.contains("RELATIVE"),
+            "paths are execution-dir relative"
+        );
+        assert!(
+            desc.contains("no publication"),
+            "empty/missing list must keep meaning no publication"
+        );
+        // The manifest shape the response returns must stay documented.
+        assert!(desc.contains("{path, urn, sha256}"));
     }
 
     /// Issue #160 item 5: the caller's explicitly declared `deliverables`

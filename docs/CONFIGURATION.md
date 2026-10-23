@@ -215,6 +215,7 @@ Environment variables:
 - `BAOCLAW_WAKE_WEBHOOK_TOKEN` — wake webhook listener bearer token (env only, never in config files); unset or empty = every request rejected
 - `BAOCLAW_CONFIG_PATH` — explicit config file path override (takes highest precedence across core, CLI/TUI, and gateways); the value is trimmed, blank = unset
 - `BAOCLAW_HOME` — directory containing `config.json` (`~/.baoclaw` override across core, CLI/TUI, and gateways); the value is trimmed everywhere (the shared `baoclawHome()` TS helper and the Rust `config_path`), blank = unset, so a whitespace-padded value cannot fork a second root
+- `BAOCLAW_CAS_FORCE_REHASH` — set to exactly `1` to bypass the CAS publish-side hash memo (see "CAS deliverables & catalog registration" below): every publish re-hashes from the bytes instead of reusing memoized digests. Default unset (memo hits allowed). A distrust/forensics escape hatch — recomputed digests still refresh the memo, so unsetting the knob resumes normal hits
 - `XDG_RUNTIME_DIR` — daemon socket location on Linux
 
 ### 5-Tier Configuration Hierarchy
@@ -276,7 +277,15 @@ Per-workspace override in `<project>/.baoclaw/config.json` accepts **only** `"lo
 
 Fleet queries report the sha-deduped logical-artifact total (`total_logical_artifacts` in `catalogFleetStatus` / `bao-team catalog fleet`): the same artifact registered by its publisher and its landing node counts once. Registration events feed a bounded in-memory fleet fold (stalest entries evicted past 4096 artifacts).
 
-Sensitive stamps get a real producer through the mailbox doctrine: accepting a `context_handoff` or `decision_request` envelope that references a locally-held artifact stamps that artifact with the message class's own delivery tier (`director`) in the local catalog, so what rode a director-class exchange stays director-visible in fleet queries.
+Sensitive stamps get a real producer through the mailbox doctrine: accepting a `context_handoff` or `decision_request` envelope that references a locally-held artifact stamps that artifact with the message class's own delivery tier (`director`) in the local catalog, so what rode a director-class exchange stays director-visible in fleet queries. The stamp is monotone — a director-class exchange never loosens an existing higher (or kill-switch malformed) stamp.
+
+### CAS Deliverables & Catalog Registration
+
+Remote sub-agent deliverables travel as **content-addressed CAS transfers**, not a shared filesystem (issues #180/#210, `mesh::cas_publish` + the CAS return leg):
+
+- **Manifest-declared only**: publication covers exactly the paths declared in the `deliverables` list (threaded from the team spec's `agents[].deliverables` or the `subagent_task` request input). An empty or missing list means no publication — nothing is scraped from the execution directory. Every path is re-validated against worktree containment (absolute paths and `..` rejected), size-capped (`CAS_MAX_TRANSFER_BYTES`, 256 MiB), and capped at 16 files per dispatch.
+- **Sha verified before landing**: each published file is hashed with a streaming SHA-256, and both transfer directions re-verify the digest — the worker before promoting bytes into its store, the caller before landing fetched bytes into the workspace. Catalog registration on both sides (publisher + landing perspectives) is sha-anchored with the VERIFIED digest; cache/CAS blobs are never registered.
+- **The hash memo is local trusted state**: resumable re-publish keeps a per-store memo at `<store>/memo.json` mapping (project slug, canonical path, size, mtime) → sha256, so unchanged deliverables skip the re-hash/re-write and all-hit publishes log `resumable: N/N cache-hit`; a fetch whose sha is already in the caller's local store short-circuits before any network dial. This is the ccache-class tradeoff: content changed at the exact same size AND mtime yields a stale sha. Entries are written only from locally computed hashes — never from peer/network input. When that tradeoff is unacceptable (distrust, forensics), set `BAOCLAW_CAS_FORCE_REHASH=1` (see environment variables above) to force full re-hashing while still refreshing the memo.
 
 ### Dynamic Configuration Hot-Reload & Runtime Mutation
 
