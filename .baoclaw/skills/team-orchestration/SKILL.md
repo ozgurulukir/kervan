@@ -186,7 +186,7 @@ A spec file passed to `bao-team validate|dot|run` deserializes into the `AgentTe
 - `status` defaults to `"pending"` — include it (`"pending"` before a run) for an explicit, diff-friendly spec.
 - `id` and `task` are required by the schema itself.
 
-Per-agent fleet fields (`node_affinity`, `required_capabilities`, `fallback_local`, `deliverables`) ride the same serde path — see `fleet-mesh` §7.7 for a live-pass template. Note the split: a spec FILE carries `agents[].deliverables` into CAS publication, while an interactive `TeamTool` call builds its agent list field-by-field and currently carries `output_file`/`node_affinity`/`required_capabilities`/`fallback_local` but not `deliverables` — declare per-agent deliverables in spec files and team objects, not inline `TeamTool` agent lists.
+Per-agent fleet fields (`node_affinity`, `required_capabilities`, `fallback_local`, `deliverables`) ride the same serde path — see `fleet-mesh` §7.7 for a live-pass template. Every route threads `deliverables` into CAS publication: spec FILES and `teamSpawnAndRun` team objects deserialize it directly, and the interactive `TeamTool` parser copies inline `agents[].deliverables` into the same `SubAgent` field (#222), so a remote dispatch publishes and registers the manifest identically on all three routes. Paths are caller-declared relative paths; an absent or empty list means no publication.
 
 ---
 
