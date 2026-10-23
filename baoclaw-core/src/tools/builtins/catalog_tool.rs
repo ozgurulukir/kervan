@@ -128,8 +128,19 @@ fn history_payload(
     }
 }
 
+/// True when the input pins a content sha: such a query is an identity
+/// lookup and must stay off the fuzzy hybrid engine.
+fn sha_pinned_input(input: &Value) -> bool {
+    input
+        .get("content_sha256")
+        .and_then(|v| v.as_str())
+        .is_some()
+}
+
 /// Build a keyword/category/limit query from tool input. `default_limit`
-/// binds only when the caller omits `limit` entirely.
+/// binds only when the caller omits `limit` entirely. A `content_sha256`
+/// input maps 1:1 onto the library's exact-match find-by-sha filter (the
+/// sha IS the identity — no prefix or fuzzy interpretation).
 fn build_catalog_query(input: &Value, default_limit: Option<usize>) -> CatalogQuery {
     CatalogQuery {
         category: input
@@ -138,6 +149,10 @@ fn build_catalog_query(input: &Value, default_limit: Option<usize>) -> CatalogQu
             .and_then(|s| s.parse::<IndexCategory>().ok()),
         keyword: input
             .get("query")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        content_sha256: input
+            .get("content_sha256")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
         limit: input
@@ -302,14 +317,18 @@ async fn run_local_action(
                 .and_then(|v| v.as_u64())
                 .map(|l| l as usize)
                 .unwrap_or(20);
-            let use_hybrid = input
-                .get("hybrid")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-                || catalog
-                    .search_engine()
-                    .map(|e| e.is_enabled())
-                    .unwrap_or(false);
+            // A sha-pinned query must stay on the exact-match structured
+            // path: the hybrid engine matches keywords fuzzily and would
+            // silently widen the identity lookup.
+            let use_hybrid = !sha_pinned_input(input)
+                && (input
+                    .get("hybrid")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || catalog
+                        .search_engine()
+                        .map(|e| e.is_enabled())
+                        .unwrap_or(false));
 
             if use_hybrid {
                 if let Some(engine) = catalog.search_engine() {
@@ -479,7 +498,10 @@ async fn run_cross_project_action(
             let query = build_catalog_query(input, default_limit);
 
             let limit = query.limit.unwrap_or(20);
+            // Same exact-match guard as the local action: a sha-pinned
+            // query never rides the fuzzy hybrid engine.
             let use_hybrid = action == "search"
+                && !sha_pinned_input(input)
                 && (input
                     .get("hybrid")
                     .and_then(|v| v.as_bool())
@@ -558,6 +580,10 @@ impl Tool for CatalogTool {
                     "type": "boolean",
                     "description": "When true, enables hybrid BM25 + dense vector semantic search with RRF ranking (Plan 21)"
                 },
+                "content_sha256": {
+                    "type": "string",
+                    "description": "Optional EXACT-MATCH content filter (for 'search'): returns only entries whose immutable bytes hash to this sha-256 hex digest — e.g. a sha256 taken from a CAS deliverables manifest. Identity lookup, never prefix or fuzzy"
+                },
                 "urn": {
                     "type": "string",
                     "description": "Specific URN to inspect (for 'get', 'status', 'freshness', 'history', or 'why')"
@@ -589,7 +615,10 @@ impl Tool for CatalogTool {
          'list' to view all registered items within a category, 'status' / 'freshness' to check real-time \
          freshness and staleness, 'history' to review historical lifecycle events, 'why' to analyze \
          the causal invalidation chain and root cause of stale deliverables, or 'fleet' to inspect \
-         deliverable health across all registered fleet workspaces. Specify 'cross_project: true' or 'project: <slug>' for multi-workspace queries."
+         deliverable health across all registered fleet workspaces. Holding a sha from a CAS \
+         deliverables manifest, pass `content_sha256` on action 'search' to resolve the artifact \
+         by its immutable-bytes digest (exact match: urn, path, origin, provenance). \
+         Specify 'cross_project: true' or 'project: <slug>' for multi-workspace queries."
             .to_string()
     }
 
@@ -1142,5 +1171,259 @@ mod tests {
             Some("urn:baoclaw:artifact:beta:doc")
         );
         assert_eq!(beta.file_name().and_then(|n| n.to_str()), Some("beta"));
+    }
+
+    /// Build a CAS-style entry the way the Phase-1 (#209) registration path
+    /// stamps it: the sha marker + origin ride `metadata`, agent/team ride
+    /// `provenance` (mirrors cas_return / cas_publish registration).
+    fn cas_sha_entry(urn: &str, name: &str, rel: &str, sha: &str, agent: &str) -> IndexEntry {
+        IndexEntry {
+            urn: urn.to_string(),
+            category: IndexCategory::Artifact,
+            name: name.to_string(),
+            relative_path: PathBuf::from(rel),
+            content_hash: sha.to_string(),
+            size_bytes: 64,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance {
+                project_slug: "proj".to_string(),
+                agent_id: Some(agent.to_string()),
+                team_id: Some("team-1".to_string()),
+                ..Default::default()
+            },
+            metadata: json!({
+                "content_sha256": sha,
+                "origin_node": "urn:baoclaw:node:peer-9",
+                "perspective": "landing",
+            }),
+        }
+    }
+
+    /// #223 acceptance 1: a CAS deliverable registered through the Phase-1
+    /// fixture is resolvable at the TOOL level by `content_sha256`, returning
+    /// the full identity: urn, path, origin node, agent, perspective.
+    #[tokio::test]
+    async fn catalogtool_content_sha256_query_returns_registered_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog_path = temp.path().join("catalog.jsonl");
+        let sha = IndexEntry::compute_sha256(b"content-addressed bytes");
+
+        let store = Arc::new(CatalogStore::open(&catalog_path).await.unwrap());
+        store
+            .insert(cas_sha_entry(
+                "urn:baoclaw:artifact:proj:sha-1",
+                "Pinned Report",
+                "out/pinned.md",
+                &sha,
+                "agent-7",
+            ))
+            .await
+            .unwrap();
+        store
+            .insert(cas_sha_entry(
+                "urn:baoclaw:artifact:proj:plain",
+                "Plain Report",
+                "out/plain.md",
+                &IndexEntry::compute_sha256(b"mutable bytes"),
+                "agent-8",
+            ))
+            .await
+            .unwrap();
+
+        let tool = CatalogTool::new(store);
+        let ctx = make_test_context();
+        let prog = NoopProgress;
+
+        let res = tool
+            .call(
+                json!({ "action": "search", "content_sha256": sha }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        let arr = res.data.as_array().expect("search returns an entry array");
+        assert_eq!(arr.len(), 1, "exactly the sha-pinned entry matches");
+        let hit = &arr[0];
+        assert_eq!(
+            hit.get("urn").and_then(|v| v.as_str()),
+            Some("urn:baoclaw:artifact:proj:sha-1")
+        );
+        assert_eq!(
+            hit.get("relative_path").and_then(|v| v.as_str()),
+            Some("out/pinned.md")
+        );
+        assert_eq!(
+            hit.pointer("/metadata/origin_node")
+                .and_then(|v| v.as_str()),
+            Some("urn:baoclaw:node:peer-9")
+        );
+        assert_eq!(
+            hit.pointer("/metadata/perspective")
+                .and_then(|v| v.as_str()),
+            Some("landing")
+        );
+        assert_eq!(
+            hit.pointer("/provenance/agent_id").and_then(|v| v.as_str()),
+            Some("agent-7")
+        );
+    }
+
+    /// #223 acceptance 2 (negative pin): with the parameter ABSENT the query
+    /// keeps today's semantics — no sha filtering is applied, keyword results
+    /// come back exactly as before.
+    #[tokio::test]
+    async fn catalogtool_without_sha_unchanged_results() {
+        let store = Arc::new(CatalogStore::new_in_memory());
+        let sha = IndexEntry::compute_sha256(b"content-addressed bytes");
+        store
+            .insert(cas_sha_entry(
+                "urn:baoclaw:artifact:proj:sha-1",
+                "Pinned Report",
+                "out/pinned.md",
+                &sha,
+                "agent-7",
+            ))
+            .await
+            .unwrap();
+        store
+            .insert(cas_sha_entry(
+                "urn:baoclaw:artifact:proj:plain",
+                "Plain Report",
+                "out/plain.md",
+                &IndexEntry::compute_sha256(b"mutable bytes"),
+                "agent-8",
+            ))
+            .await
+            .unwrap();
+
+        let tool = CatalogTool::new(store);
+        let ctx = make_test_context();
+        let prog = NoopProgress;
+
+        let res = tool
+            .call(
+                json!({ "action": "search", "query": "Report" }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        let arr = res.data.as_array().unwrap();
+        assert_eq!(
+            arr.len(),
+            2,
+            "without content_sha256 both entries match — no implicit sha filter"
+        );
+
+        // With the parameter present the filter applies (contrast pin).
+        let res = tool
+            .call(
+                json!({ "action": "search", "query": "Report", "content_sha256": sha }),
+                &ctx,
+                &prog,
+            )
+            .await
+            .unwrap();
+        let arr = res.data.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(
+            arr[0].get("urn").and_then(|v| v.as_str()),
+            Some("urn:baoclaw:artifact:proj:sha-1")
+        );
+    }
+
+    /// #223 acceptance 3 (mirrors the #220 `schema_exposes_deliverables_contract`
+    /// pin): the CatalogTool schema must EXPOSE `content_sha256` — required to
+    /// appear with its exact-match semantics, and required to stay OPTIONAL
+    /// (absent = current behavior).
+    #[tokio::test]
+    async fn catalogtool_schema_exposes_content_sha256_query() {
+        let schema = CatalogTool::new(Arc::new(CatalogStore::new_in_memory())).input_schema();
+        let props = schema.properties.expect("schema must declare properties");
+        let sha_prop = props
+            .get("content_sha256")
+            .expect("CatalogTool schema must expose 'content_sha256'");
+        assert_eq!(
+            sha_prop["type"], "string",
+            "the sha filter is a hex digest string"
+        );
+        let desc = sha_prop["description"].as_str().unwrap_or_default();
+        assert!(
+            desc.contains("EXACT-MATCH"),
+            "the identity-lookup semantics must stay documented: {desc}"
+        );
+        assert!(
+            desc.contains("CAS deliverables manifest"),
+            "the acquisition path (CAS manifest) must stay documented: {desc}"
+        );
+        // Locked the other way: the field is additive and optional — making
+        // it required would break every existing caller.
+        let required = schema.required.as_deref().unwrap_or(&[]);
+        assert!(
+            !required.iter().any(|r| r == "content_sha256"),
+            "content_sha256 must stay optional"
+        );
+    }
+
+    /// #223 acceptance 4: the tool-layer contract is the library's — an
+    /// exact match on the full digest. A one-byte-different sha and a bare
+    /// prefix both return nothing; fuzzy/prefix behavior is never invented.
+    #[tokio::test]
+    async fn catalogtool_sha_query_is_exact_match_no_fuzzy() {
+        let store = Arc::new(CatalogStore::new_in_memory());
+        let sha = IndexEntry::compute_sha256(b"content-addressed bytes");
+        store
+            .insert(cas_sha_entry(
+                "urn:baoclaw:artifact:proj:sha-1",
+                "Pinned Report",
+                "out/pinned.md",
+                &sha,
+                "agent-7",
+            ))
+            .await
+            .unwrap();
+
+        let tool = CatalogTool::new(store);
+        let ctx = make_test_context();
+        let prog = NoopProgress;
+
+        // Flip exactly one hex digit of the true digest.
+        let wrong_sha: String = sha
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i == 0 {
+                    if c == '0' {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                } else {
+                    c
+                }
+            })
+            .collect();
+        assert_ne!(wrong_sha, sha);
+
+        for bad in [wrong_sha, sha[..63].to_string()] {
+            let res = tool
+                .call(
+                    json!({ "action": "search", "content_sha256": bad }),
+                    &ctx,
+                    &prog,
+                )
+                .await
+                .unwrap();
+            assert!(!res.is_error);
+            let arr = res.data.as_array().unwrap();
+            assert!(
+                arr.is_empty(),
+                "sha {bad:?} must not match — no fuzzy or prefix behavior"
+            );
+        }
     }
 }
