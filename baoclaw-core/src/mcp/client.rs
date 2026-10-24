@@ -434,6 +434,12 @@ pub(crate) fn stdio_spec(name: &str, command: &str, env: HashMap<String, String>
 mod tests {
     use super::*;
     use std::path::Path;
+    use std::sync::atomic::AtomicU64;
+
+    /// Monotonic counter for fake-server staging names (see
+    /// [`write_fake_server`]): pid + counter keeps every staging inode
+    /// private to one invocation.
+    static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
     /// Write a POSIX-sh fake MCP server into a tempdir and return its spec
     /// for use with [`McpClient::connect`]. Scripts echo the request id back
@@ -446,9 +452,16 @@ mod tests {
     /// the finished file into place closes that window (the spawned path is
     /// never re-opened for write after it exists), which is the shared
     /// resource behind the handshake-test flakes tracked in issue #185.
+    ///
+    /// The staging name is unique per invocation (`<name>.tmp.<pid>.<n>`),
+    /// so every call writes its own inode and concurrent invocations — even
+    /// ones that someday share a directory — can never touch each other's
+    /// file. `std::fs::write` closes its fd before returning, so no write
+    /// handle outlives this helper.
     fn write_fake_server(dir: &Path, name: &str, script: &str) -> McpServerInfo {
         let path = dir.join(name);
-        let staging = dir.join(format!("{name}.staging"));
+        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging = dir.join(format!("{name}.tmp.{}.{}", std::process::id(), seq));
         std::fs::write(&staging, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -456,25 +469,38 @@ mod tests {
         stdio_spec("fake", path.to_str().unwrap(), HashMap::new())
     }
 
+    /// `McpClient::connect` with one bounded retry for the transient ETXTBSY
+    /// spawn window (see [`write_fake_server`]): a first `Spawn` failure
+    /// carrying "Text file busy" waits 50 ms and re-spawns once. Non-busy
+    /// errors and a second busy failure surface unchanged, so a genuinely
+    /// unspawnable server still fails both attempts and no verdict class
+    /// changes. Every fake-server test routes its connect through here —
+    /// issue #221: the two tests that classify a raw `connect` result (the
+    /// crash and boot-timeout tests) were the only ones a single transient
+    /// busy spawn could still fail, because the retry previously lived in
+    /// `connect_at` alone.
+    async fn connect_with_busy_retry(
+        spec: &McpServerInfo,
+        startup_timeout: Duration,
+    ) -> Result<(McpClient, Vec<McpToolDef>), McpError> {
+        match McpClient::connect(spec, startup_timeout).await {
+            Err(McpError::Spawn(msg)) if msg.contains("Text file busy") => {
+                // Error-path only: the window is transient (never observed
+                // to survive 50 ms under parallel-suite load).
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                McpClient::connect(spec, startup_timeout).await
+            }
+            other => other,
+        }
+    }
+
     async fn connect_at(
         spec: &McpServerInfo,
         startup_timeout: Duration,
     ) -> (McpClient, Vec<McpToolDef>) {
-        // The first spawn of a just-renamed fake-server script can still hit
-        // ETXTBSY ("Text file busy") under parallel-suite load — issue #185's
-        // write-tmp → rename mitigation narrowed but did not fully close the
-        // exec/write window on this filesystem stack. Retry the busy spawn
-        // once: a genuinely unspawnable server fails both attempts.
-        for attempt in 0..2 {
-            match McpClient::connect(spec, startup_timeout).await {
-                Ok(res) => return res,
-                Err(McpError::Spawn(msg)) if attempt == 0 && msg.contains("Text file busy") => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(e) => panic!("connect + handshake: {e}"),
-            }
-        }
-        unreachable!("busy-spawn retry loop always returns or panics")
+        connect_with_busy_retry(spec, startup_timeout)
+            .await
+            .unwrap_or_else(|e| panic!("connect + handshake: {e}"))
     }
 
     /// Happy-path server. After the initialize response it fires two
@@ -632,7 +658,7 @@ done
     async fn boot_timeout_on_slow_server() {
         let dir = tempfile::TempDir::new().unwrap();
         let spec = write_fake_server(dir.path(), "slow.sh", "#!/bin/sh\nsleep 30\n");
-        let result = McpClient::connect(&spec, Duration::from_millis(300)).await;
+        let result = connect_with_busy_retry(&spec, Duration::from_millis(300)).await;
         match result {
             Err(McpError::Timeout(_)) => {}
             Err(other) => panic!("expected Timeout, got {other}"),
@@ -659,7 +685,11 @@ done
     async fn crash_during_handshake_maps_to_closed() {
         let dir = tempfile::tempdir().unwrap();
         let spec = write_fake_server(dir.path(), "crash.sh", CRASH_AFTER_INIT_SERVER);
-        let result = McpClient::connect(&spec, Duration::from_secs(30)).await;
+        // Raw-connect classification needs the unwrapped Result, so this
+        // test bypasses connect_at — but still gets the busy-spawn retry
+        // (#221: a single transient ETXTBSY here used to fail the whole
+        // test; a second busy failure still surfaces as Spawn below).
+        let result = connect_with_busy_retry(&spec, Duration::from_secs(30)).await;
         match result {
             // The verdict for a server that died mid-handshake is "fails,
             // never hangs": Closed (the reader classified the EOF first),
