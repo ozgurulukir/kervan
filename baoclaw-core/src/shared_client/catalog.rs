@@ -69,6 +69,7 @@ pub(super) async fn scm_catalog_get(
         }
     };
 
+    // brand-literal (Phase B): raw namespace prefix dispatch.
     let entry = if urn_or_path.starts_with("urn:baoclaw:") {
         catalog.get(&urn_or_path).await
     } else {
@@ -164,6 +165,7 @@ pub(super) async fn scm_catalog_freshness(
 
     let target_cwd = cwd_opt.as_ref().map(Path::new).unwrap_or(fallback_cwd);
 
+    // brand-literal (Phase B): raw namespace prefix dispatch.
     let status = if urn_or_path.starts_with("urn:baoclaw:") {
         catalog
             .check_freshness(&urn_or_path, target_cwd, None)
@@ -358,6 +360,7 @@ pub(super) async fn scm_catalog_history(
         }
     };
 
+    // brand-literal (Phase B): raw namespace prefix dispatch.
     let target_urn = if urn_or_path.starts_with("urn:baoclaw:") {
         urn_or_path.clone()
     } else {
@@ -440,6 +443,7 @@ pub(super) async fn scm_catalog_why(
         }
     };
 
+    // brand-literal (Phase B): raw namespace prefix dispatch.
     let target_urn = if urn_or_path.starts_with("urn:baoclaw:") {
         urn_or_path.clone()
     } else {

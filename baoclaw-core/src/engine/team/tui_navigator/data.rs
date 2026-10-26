@@ -51,6 +51,7 @@ impl NavigatorData {
         target_input: &str,
         head_seq: i64,
     ) -> Result<String, String> {
+        // brand-literal (Phase B): raw namespace prefix dispatch.
         if target_input.starts_with("urn:baoclaw:") {
             return Ok(target_input.to_string());
         }

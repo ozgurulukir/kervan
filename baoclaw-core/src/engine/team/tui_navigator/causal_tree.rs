@@ -51,6 +51,7 @@ pub fn build_tree_items(explanation: &WhyExplanation) -> Vec<TreeItem> {
             .map(|s| format!("[seq {:>3}] ", s))
             .unwrap_or_default();
 
+        // brand-literal (Phase B): raw namespace prefix dispatch.
         let node_urn = if step.node.starts_with("urn:baoclaw:") {
             Some(step.node.clone())
         } else {

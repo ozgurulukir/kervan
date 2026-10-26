@@ -13,6 +13,7 @@ use super::freshness::FreshnessEngine;
 use super::layers::{default_layers, IndexLayer, SyncReport};
 use super::projection::{EngineFreshnessChecker, FreshnessProjection, ProjectionMode};
 use super::CatalogError;
+use crate::brand;
 
 /// Real-time lifecycle events broadcast by the catalog.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1126,7 +1127,7 @@ impl CatalogStore {
                 for dep in deps {
                     if let Some(dep_urn) = dep.as_str() {
                         let trimmed = dep_urn.trim();
-                        if trimmed.starts_with("urn:baoclaw:") {
+                        if trimmed.starts_with(brand::URN_NAMESPACE) {
                             if let Some(upstream_status) =
                                 Box::pin(fed.check_freshness(trimmed)).await
                             {
