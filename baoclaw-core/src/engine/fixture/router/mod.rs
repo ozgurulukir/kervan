@@ -50,8 +50,9 @@ use crate::mesh::peers::PeerRegistry;
 use std::sync::Arc;
 
 /// Catalog artifact URN prefix. A run output referencing one of these carries
-/// an artifact reference and maps to `deliverable_ready`.
-pub(crate) const ARTIFACT_URN_PREFIX: &str = "urn:baoclaw:artifact:";
+/// an artifact reference and maps to `deliverable_ready` — single-sourced in
+/// the brand module.
+pub(crate) use crate::brand::ARTIFACT_URN_PREFIX;
 
 /// Payload key the router stamps with the producing run's governance chain
 /// id. At the drain site this is the fixture→fixture loop provenance: the

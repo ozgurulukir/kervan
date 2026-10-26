@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { brandHome } from "./brand.js";
 import { securePrivateFile } from "./security.js";
 import { createLogger } from "./logger.js";
 
@@ -296,14 +296,11 @@ export function createDefaultConfig(): BaoClawConfig {
  * BAOCLAW_HOME root, with the same resolution rules configPath() applies to
  * the env value: trimmed, falling back to the user's ~/.baoclaw. Surfaces
  * that read non-config files under the home (e.g. the fleet event feed)
- * share this helper so env handling never diverges.
+ * share this helper so env handling never diverges. Resolution is
+ * single-sourced in the brand module (rebrand Phase A).
  */
 export function baoclawHome(): string {
-  const envHome = process.env.BAOCLAW_HOME?.trim();
-  if (envHome) return envHome;
-  const home =
-    process.env.HOME || process.env.USERPROFILE || os.homedir() || ".";
-  return path.join(home, ".baoclaw");
+  return brandHome();
 }
 
 export function configPath(customPath?: string): string {

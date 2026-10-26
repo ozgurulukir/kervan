@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use baoclaw_core::brand;
 use baoclaw_core::engine::team::events::TeamEvent;
 use baoclaw_core::engine::team::scheduler::DagScheduler;
 use baoclaw_core::engine::team::types::{AgentTeam, TeamMode};
@@ -180,18 +181,20 @@ pub fn resolve_daemon_socket() -> Option<PathBuf> {
     {
         if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
             if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("baoclaw.sock"));
+                return Some(PathBuf::from(xdg).join(brand::SOCKET_NAME));
             }
         }
+        // brand-literal (Phase B): "baoclaw-sockets" legacy socket dir name.
         let legacy = std::env::temp_dir()
             .join("baoclaw-sockets")
-            .join("baoclaw.sock");
+            .join(brand::SOCKET_NAME);
         Some(legacy)
     }
     #[cfg(not(target_os = "linux"))]
     {
+        // brand-literal (Phase B): "baoclaw-sockets" legacy socket dir name.
         let dir = std::env::temp_dir().join("baoclaw-sockets");
-        Some(dir.join("baoclaw.sock"))
+        Some(dir.join(brand::SOCKET_NAME))
     }
 }
 
@@ -1772,6 +1775,7 @@ async fn cmd_catalog_inspect(args: &[String]) -> Result<(), String> {
         }
 
         let entry = if urn_or_path.starts_with("urn:baoclaw:") {
+            // brand-literal (Phase B): raw namespace prefix dispatch.
             res.state.entries.get(&urn_or_path).cloned()
         } else {
             let p = Path::new(&urn_or_path);
@@ -1824,6 +1828,7 @@ async fn cmd_catalog_inspect(args: &[String]) -> Result<(), String> {
                 if let Ok(store) = baoclaw_core::engine::catalog::CatalogStore::open(cat_file).await
                 {
                     let entry_opt = if urn_or_path.starts_with("urn:baoclaw:") {
+                        // brand-literal (Phase B): raw namespace prefix dispatch.
                         store.get(&urn_or_path).await
                     } else {
                         let p = Path::new(&urn_or_path);
@@ -2054,6 +2059,7 @@ async fn cmd_catalog_history(args: &[String]) -> Result<(), String> {
     };
 
     let resolved_urn = if target_urn.starts_with("urn:baoclaw:") {
+        // brand-literal (Phase B): raw namespace prefix dispatch.
         target_urn
     } else {
         let head_seq = log.last_seq().map_err(|e| e.to_string())?;
@@ -2152,6 +2158,7 @@ async fn cmd_catalog_why(args: &[String]) -> Result<(), String> {
     }
 
     let resolved_urn = if target_urn.starts_with("urn:baoclaw:") {
+        // brand-literal (Phase B): raw namespace prefix dispatch.
         target_urn
     } else {
         let p = Path::new(&target_urn);
@@ -2266,6 +2273,7 @@ async fn check_artifact_freshness(
                 .and_then(|p| p.parent())
                 .unwrap_or(&default_root);
             let status = if urn_or_path.starts_with("urn:baoclaw:") {
+                // brand-literal (Phase B): raw namespace prefix dispatch.
                 store.check_freshness(urn_or_path, root, None).await
             } else {
                 let p = Path::new(urn_or_path);
@@ -2599,6 +2607,7 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
 
     // Resolve file path and URN
     let (file_path, urn) = if target_spec.starts_with("urn:baoclaw:") {
+        // brand-literal (Phase B): raw namespace prefix dispatch.
         let db_path = Path::new(".baoclaw/catalog-events.db");
         if !db_path.exists() {
             return Err(format!(
@@ -2620,7 +2629,8 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
     } else {
         let p = PathBuf::from(&target_spec);
         let synthetic_urn = format!(
-            "urn:baoclaw:artifact:local:{}",
+            "{}local:{}",
+            brand::ARTIFACT_URN_PREFIX,
             p.file_name().and_then(|s| s.to_str()).unwrap_or("doc")
         );
         (p, synthetic_urn)

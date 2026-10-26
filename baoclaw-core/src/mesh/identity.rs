@@ -15,8 +15,8 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// URN prefix for all BaoClaw mesh nodes.
-pub const NODE_URN_PREFIX: &str = "urn:baoclaw:node:";
+/// URN prefix for all BaoClaw mesh nodes — single-sourced in the brand module.
+pub use crate::brand::NODE_URN_PREFIX;
 
 /// Sovereign node identity rooted in an Ed25519 keypair.
 #[derive(Clone, Serialize, Deserialize)]
@@ -257,6 +257,7 @@ impl NodeIdentity {
     /// Deterministically derives a 32-byte secret key for the Noise X25519 transport layer.
     pub fn derive_noise_static_secret(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
+        // brand-literal (Phase B): domain-separation string, flips with the brand.
         hasher.update(b"baoclaw:mesh:noise:static:v1:");
         hasher.update(&self.secret_key_bytes);
         let result = hasher.finalize();
@@ -299,6 +300,7 @@ fn default_alias() -> String {
             return hostname.trim().to_string();
         }
     }
+    // brand-literal (Phase B): default alias fallback.
     "baoclaw-node".to_string()
 }
 

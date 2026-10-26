@@ -1173,13 +1173,7 @@ pub fn config_path() -> PathBuf {
     if let Some(custom) = normalized_env_dir(std::env::var("BAOCLAW_CONFIG_PATH").ok()) {
         return PathBuf::from(custom);
     }
-    if let Some(baoclaw_home) = normalized_env_dir(std::env::var("BAOCLAW_HOME").ok()) {
-        return PathBuf::from(baoclaw_home).join("config.json");
-    }
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".baoclaw").join("config.json")
+    crate::brand::home().join("config.json")
 }
 
 /// Load configuration from ~/.baoclaw/config.json.

@@ -6,7 +6,7 @@
 // first-encounter peers at the Consent Gate.
 
 use super::beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel};
-use super::identity::NodeIdentity;
+use super::identity::{NodeIdentity, NODE_URN_PREFIX};
 use super::noise::HandshakeOutcome;
 use super::pairing::{
     detect_system_capabilities, DiscoveredPeer, PairingState, ReachabilityStatus,
@@ -22,8 +22,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, RwLock};
 
-/// RFC 6763 DNS-SD service type for BaoClaw distributed fleet mesh daemons.
-pub const MESH_SERVICE_TYPE: &str = "_baoclaw-mesh._tcp.local.";
+/// RFC 6763 DNS-SD service type for BaoClaw distributed fleet mesh daemons —
+/// single-sourced in the brand module.
+pub use crate::brand::MDNS_SERVICE_TYPE as MESH_SERVICE_TYPE;
 
 /// Resolves the port a discovery beacon should advertise: the transport
 /// server's actually bound port when a listener is up (a `listen_port: 0`
@@ -227,7 +228,7 @@ impl MeshDiscoveryManager {
             .to_string();
         let node_urn = info
             .get_property_val_str("node_urn")
-            .unwrap_or(&format!("urn:baoclaw:node:{node_id}"))
+            .unwrap_or(&format!("{NODE_URN_PREFIX}{node_id}"))
             .to_string();
         let port: u16 = match info
             .get_property_val_str("port")
