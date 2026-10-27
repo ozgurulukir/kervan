@@ -14,7 +14,7 @@ import sys
 import json
 from pathlib import Path
 
-REPO_ROOT = Path("/home/aristo/Projects/Kervan-personal")
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # The 82 raw GAP entries extracted from the initial naive audit
 RAW_GAPS = [
