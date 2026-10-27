@@ -312,7 +312,7 @@ export class GatewayCommandBridge {
       case "/status":
         return this.formatStatus();
       case "/start":
-        return "🐾 Welcome to Kervan!\n\nSend a message to chat with the AI, or use slash commands.\nType /help to see all available commands.";
+        return "⛵ Welcome to Kervan!\n\nSend a message to chat with the AI, or use slash commands.\nType /help to see all available commands.";
       default:
         return null;
     }
@@ -690,7 +690,7 @@ export class GatewayCommandBridge {
   ): string {
     const isConn = this.client.connected ?? true;
     const connected = isConn ? "🟢 Connected" : "🔴 Disconnected";
-    let out = `🐾 ${this.formatter.bold("Kervan Gateway Status")}\n\n`;
+    let out = `⛵ ${this.formatter.bold("Kervan Gateway Status")}\n\n`;
     out += `Daemon connection: ${connected}\n`;
     if (daemonInfo) {
       out += `Daemon PID: ${daemonInfo.pid}\n`;

@@ -1,4 +1,6 @@
-# 🐾 Kervan v3.0.0
+<p align="center"><img src="assets/logo.svg" width="120" alt="Kervan"></p>
+
+# ⛵ Kervan v3.0.0
 
 **An AI coding agent with persistent memory, multi-client access, and experimental self-improvement features.**
 
