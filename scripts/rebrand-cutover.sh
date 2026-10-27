@@ -207,6 +207,9 @@ State migration complete. Remaining MANUAL steps (run as the owner):
      binaries + renamed units) in the SAME session — see ADR #228 §5.
 
 Untouched by design: sessions/, evolution/, cron.json (frozen per ADR §4).
+Per-project <repo>/.baoclaw/ workspace dirs are NOT migrated — the daemon
+rebuilds <repo>/.kervan/ on its next run; pre-flip catalog URNs stop
+resolving, so find deliverables by content SHA or re-scan the project.
 Rollback: restore the *.pre-rebrand backups, mv ~/.kervan back, and re-run
 the pre-rebrand binaries.
 ═══════════════════════════════════════════════════════════════════
