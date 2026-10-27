@@ -1,0 +1,99 @@
+# Contributing to Kervan
+
+Thanks for your interest in Kervan! This document covers how to build, test,
+and submit changes. For architecture and deeper development conventions, see
+[`AGENTS.md`](AGENTS.md) and [`docs/INTERNALS.md`](docs/INTERNALS.md).
+
+## Repository Layout
+
+Kervan is a monorepo: the Rust daemon and binaries live in `kervan-core/`, the
+shared TypeScript IPC library + CLI + TUI live in `ts-ipc/`, and the chat
+surfaces live in `gateways/` (Telegram, Feishu, WhatsApp, Web). All TypeScript
+packages share one npm workspace root (single root lockfile).
+
+## Prerequisites
+
+- **Rust** stable (1.97 or newer) via [rustup](https://rustup.rs)
+- **Node.js** ≥ 22 (24 recommended) and **npm** ≥ 11
+- Linux or macOS (Windows works through WSL2)
+
+## Building
+
+The canonical install (builds the Rust core, installs workspace dependencies,
+pre-bundles the CLI, creates launchers in `~/.local/bin/`):
+
+```bash
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
+./install.sh
+```
+
+For development without the installer:
+
+```bash
+make install                                     # cargo fetch + npm install
+cargo build --manifest-path kervan-core/Cargo.toml --release
+npm run build:cli                                # bundle the TS CLI
+```
+
+## Running Tests
+
+```bash
+# Rust test suite (library + integration; CI uses --test-threads=2)
+cargo test --manifest-path kervan-core/Cargo.toml
+make test-fast                                   # unit tests only
+
+# TypeScript test suites across all workspaces
+npm test
+
+# Typecheck all workspaces
+npm run typecheck
+```
+
+## Quality Gates
+
+```bash
+npm run verify-all   # format + eslint/clippy + typecheck + cargo check
+cargo fmt --manifest-path kervan-core/Cargo.toml --all
+```
+
+A pre-commit hook (`husky` + `lint-staged`) runs Prettier, ESLint, `tsc`,
+`cargo clippy`, `cargo check`, and `rustfmt` on staged files automatically.
+
+What CI checks on every push/PR (`cargo check` + fmt + clippy, the Rust test
+suite, a Linux/macOS platform smoke, and TypeScript typecheck + ESLint + tests
+
+- a gitleaks secret scan) is defined in
+  [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Please make sure the
+  relevant gates pass locally before pushing.
+
+## Submitting Changes
+
+1. **Search first.** Check existing issues and pull requests before opening a
+   new one — your bug or idea may already be tracked.
+2. **Use conventional commit messages** (`feat:`, `fix:`, `docs:`, `chore:`,
+   optionally with a scope, e.g. `fix(mesh): ...`). Repo history follows this
+   style.
+3. **Keep tests green.** Add or adjust tests for behavior changes; suites
+   should pass locally (`cargo test`, `npm test`, `npm run typecheck`).
+4. **Docs parity.** Behavior changes ship their documentation updates in the
+   same change. The English doc set under `docs/` is authoritative.
+5. **Keep PRs scoped.** One logical change per pull request, with a short
+   description of what and why.
+
+## Development Conventions
+
+[`AGENTS.md`](AGENTS.md) is the canonical contributor guide. Highlights:
+
+- Tests are hermetic: injected tempdir seams only, never the real
+  `~/.kervan`; regression tests accompany bug fixes.
+- Wire-or-remove: no dead code kept around "for later".
+- Never commit real credentials — config lives in `~/.kervan/config.json`
+  and examples must use placeholders.
+- Attribution discipline: describe mechanisms, keep third-party project
+  credits in [`ATTRIBUTION.md`](ATTRIBUTION.md) only.
+
+## Reporting Vulnerabilities
+
+Please don't open public issues for security reports — see
+[`SECURITY.md`](SECURITY.md) for the private reporting channels.
