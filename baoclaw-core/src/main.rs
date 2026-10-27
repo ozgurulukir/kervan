@@ -17,7 +17,7 @@ const SERVICE_CHILD_POLL_MS: u64 = 500;
 use std::path::PathBuf;
 use tokio::sync::Mutex as TokioMutex;
 
-use baoclaw_core::{api, config, engine, ipc, models, permissions, state, tools};
+use baoclaw_core::{api, brand, config, engine, ipc, models, permissions, state, tools};
 
 mod shared_client;
 mod startup;
@@ -108,6 +108,7 @@ fn socket_dir() -> PathBuf {
     {
         if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
             if !xdg.is_empty() && std::path::Path::new(&xdg).exists() {
+                // brand-literal (Phase B): "baoclaw-sockets" socket dir name.
                 let dir = PathBuf::from(xdg).join("baoclaw-sockets");
                 let _ = std::fs::create_dir_all(&dir);
                 #[cfg(unix)]
@@ -119,6 +120,7 @@ fn socket_dir() -> PathBuf {
             }
         }
     }
+    // brand-literal (Phase B): "baoclaw-sockets" socket dir name.
     let dir = std::env::temp_dir().join("baoclaw-sockets");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!(
@@ -148,6 +150,7 @@ fn legacy_cwd_hash(cwd: &str) -> String {
 
 fn make_socket_path(cwd: &str) -> PathBuf {
     let hash = cwd_hash(cwd);
+    // brand-literal (Phase B): legacy cwd-hash socket file name.
     socket_dir().join(format!("baoclaw-cwd-{}.sock", hash))
 }
 
@@ -163,13 +166,14 @@ fn fixed_socket_path() -> Option<PathBuf> {
     {
         if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
             if !xdg.is_empty() && std::path::Path::new(&xdg).exists() {
-                return Some(PathBuf::from(xdg).join("baoclaw.sock"));
+                return Some(PathBuf::from(xdg).join(brand::SOCKET_NAME));
             }
         }
         None
     }
     #[cfg(target_os = "macos")]
     {
+        // brand-literal (Phase B): "baoclaw-sockets" legacy socket dir name.
         let dir = std::env::temp_dir().join("baoclaw-sockets");
         if let Err(e) = std::fs::create_dir_all(&dir) {
             eprintln!(
@@ -178,10 +182,11 @@ fn fixed_socket_path() -> Option<PathBuf> {
                 e
             );
         }
-        Some(dir.join("baoclaw.sock"))
+        Some(dir.join(brand::SOCKET_NAME))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
+        // brand-literal (Phase B): "baoclaw-sockets" legacy socket dir name.
         let dir = std::env::temp_dir().join("baoclaw-sockets");
         if let Err(e) = std::fs::create_dir_all(&dir) {
             eprintln!(
@@ -190,7 +195,7 @@ fn fixed_socket_path() -> Option<PathBuf> {
                 e
             );
         }
-        Some(dir.join("baoclaw.sock"))
+        Some(dir.join(brand::SOCKET_NAME))
     }
 }
 

@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::brand;
 use crate::engine::catalog::events::{
     validate_stream_id, CatalogEventLog, Compare, DeliverableVersionRecordedPayload, Precondition,
     UncommittedEvent,
@@ -156,7 +157,8 @@ pub fn record_deliverable(
     // Step 2: Conditional compare append
     let urn = params.urn.unwrap_or_else(|| {
         format!(
-            "urn:baoclaw:deliverable:{}:{}",
+            "{}deliverable:{}:{}",
+            brand::URN_NAMESPACE,
             params.project_slug,
             params.pointer_rel.to_string_lossy()
         )

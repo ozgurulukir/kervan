@@ -22,6 +22,7 @@
 // - Every failure is loud (stderr + `dispatch.remote` feed event) and never
 //   fails the agent run: publication degrades, the execution outcome stands.
 
+use crate::brand;
 use crate::engine::catalog::entry::{IndexEntry, Provenance};
 use crate::engine::catalog::store::{CatalogStore, PERSPECTIVE_PUBLISHER};
 use crate::fs_atomic::validate_in_tree_rel;
@@ -64,7 +65,7 @@ pub fn requested_deliverables(input: &serde_json::Value) -> Vec<String> {
 /// The content hash is the id: serving resolves by digest, and a slugless or
 /// 4-part URN would fail [`crate::mesh::cas::peer_allows_urn`] closed.
 pub fn artifact_urn(project_slug: &str, sha256: &str) -> String {
-    format!("urn:baoclaw:artifact:{project_slug}:{sha256}")
+    format!("{}{project_slug}:{sha256}", brand::ARTIFACT_URN_PREFIX)
 }
 
 /// Mirrors the CAS return leg's failure-visibility pattern: `ok` stays `true`

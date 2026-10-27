@@ -1,6 +1,7 @@
 // Library entry point for integration tests and external consumers
 
 pub mod api;
+pub mod brand;
 pub mod config;
 pub mod discovery;
 pub mod doc_upload;
