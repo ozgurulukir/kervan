@@ -1,6 +1,6 @@
-# BaoClaw Operations Runbook
+# Kervan Operations Runbook
 
-This guide is for developers and operators running BaoClaw from a clean
+This guide is for developers and operators running Kervan from a clean
 checkout. Commands target Linux and macOS; run the Linux commands inside WSL2
 on Windows.
 
@@ -11,10 +11,10 @@ Install the prerequisites: Git, Rust 1.96 or newer, Node.js 22 or newer, npm, an
 
 ```bash
 ./install.sh
-baoclaw --version
+kervan --version
 ```
 
-Expected output is `baoclaw 2.1.0`. Start a smoke session with `baoclaw`, then
+Expected output is `kervan 2.1.0`. Start a smoke session with `kervan`, then
 exit with `/exit`. No provider credential is required for the version check, but
 an API key is required to send a model request.
 
@@ -25,15 +25,15 @@ and reconnect from the same project directory:
 
 ```bash
 if [ "$(uname -s)" = "Darwin" ]; then
-  launchctl kickstart -k "gui/$(id -u)/com.baoclaw.daemon"
+  launchctl kickstart -k "gui/$(id -u)/com.kervan.daemon"
 else
-  systemctl --user restart baoclaw
-  systemctl --user is-active baoclaw
+  systemctl --user restart kervan
+  systemctl --user is-active kervan
 fi
 ```
 
 Expected Linux output is `active`. On macOS verify with
-`launchctl list | grep baoclaw`.
+`launchctl list | grep kervan`.
 
 ## Stale Socket Recovery
 
@@ -41,11 +41,11 @@ Do not delete a socket merely because it exists. First inspect the daemon:
 
 ```bash
 if [ "$(uname -s)" = "Darwin" ]; then
-  launchctl list | grep baoclaw
-  ls -la /tmp/baoclaw-sockets/baoclaw.sock
+  launchctl list | grep kervan
+  ls -la /tmp/kervan-sockets/kervan.sock
 else
-  systemctl --user status baoclaw
-  ls -la "$XDG_RUNTIME_DIR/baoclaw.sock"
+  systemctl --user status kervan
+  ls -la "$XDG_RUNTIME_DIR/kervan.sock"
 fi
 ```
 
@@ -54,16 +54,16 @@ the confirmed stale socket, and start it again:
 
 ```bash
 if [ "$(uname -s)" = "Darwin" ]; then
-  launchctl stop com.baoclaw.daemon
-  rm -f /tmp/baoclaw-sockets/baoclaw.sock
+  launchctl stop com.kervan.daemon
+  rm -f /tmp/kervan-sockets/kervan.sock
 else
-  systemctl --user stop baoclaw
-  rm -f "$XDG_RUNTIME_DIR/baoclaw.sock"
+  systemctl --user stop kervan
+  rm -f "$XDG_RUNTIME_DIR/kervan.sock"
 fi
 if [ "$(uname -s)" = "Darwin" ]; then
-  launchctl start com.baoclaw.daemon
+  launchctl start com.kervan.daemon
 else
-  systemctl --user start baoclaw
+  systemctl --user start kervan
 fi
 ```
 
@@ -79,15 +79,15 @@ configuration and verify an authorized test message succeeds while an
 unauthorized message receives no tool execution.
 
 Never put bot tokens or API keys in this document, shell history, issues, or
-test fixtures. Credentials are stored in `~/.baoclaw/config.json` and the local
+test fixtures. Credentials are stored in `~/.kervan/config.json` and the local
 WhatsApp auth directory; protect both with owner-only permissions.
 
 ## Cron Recovery
 
-Cron state is stored in `~/.baoclaw/cron.json`. Inspect it without editing:
+Cron state is stored in `~/.kervan/cron.json`. Inspect it without editing:
 
 ```bash
-jq . ~/.baoclaw/cron.json
+jq . ~/.kervan/cron.json
 ```
 
 If the file is malformed, preserve it for diagnosis, restore the last valid
@@ -101,15 +101,15 @@ restore the newest valid backup:
 
 ```bash
 if [ "$(uname -s)" = "Darwin" ]; then
-  launchctl stop com.baoclaw.daemon
+  launchctl stop com.kervan.daemon
 else
-  systemctl --user stop baoclaw
+  systemctl --user stop kervan
 fi
-mv ~/.baoclaw/cron.json ~/.baoclaw/cron.json.corrupt
+mv ~/.kervan/cron.json ~/.kervan/cron.json.corrupt
 if [ "$(uname -s)" = "Darwin" ]; then
-  launchctl start com.baoclaw.daemon
+  launchctl start com.kervan.daemon
 else
-  systemctl --user start baoclaw
+  systemctl --user start kervan
 fi
 ```
 
@@ -129,12 +129,12 @@ is not guaranteed after cancellation.
 Collect only redacted diagnostics:
 
 ```bash
-baoclaw --version
+kervan --version
 if [ "$(uname -s)" = "Darwin" ]; then
-  launchctl list | grep baoclaw
+  launchctl list | grep kervan
 else
-  systemctl --user status baoclaw
-  journalctl --user -u baoclaw --since "15 minutes ago" --no-pager
+  systemctl --user status kervan
+  journalctl --user -u kervan --since "15 minutes ago" --no-pager
 fi
 ```
 

@@ -2,7 +2,7 @@
 
 ## Version Policy
 
-BaoClaw uses one monorepo version. The root `package.json` is the source of
+Kervan uses one monorepo version. The root `package.json` is the source of
 truth, and every workspace package manifest uses the same version. The root
 `package-lock.json` is the only Node lockfile (single npm workspace root);
 per-package lockfiles no longer exist.
@@ -21,7 +21,7 @@ YYYY.MM.DD --no-git-tag-version --workspaces --include-workspace-root`.
    `package-lock.json` agrees.
 3. Run `npm run verify-all` and the gateway test commands.
 4. Commit the version and changelog changes.
-5. Create an annotated tag: `git tag -a vYYYY.MM.DD -m "BaoClaw vYYYY.MM.DD"`.
+5. Create an annotated tag: `git tag -a vYYYY.MM.DD -m "Kervan vYYYY.MM.DD"`.
 6. Push the commit and tag together: `git push origin HEAD vYYYY.MM.DD`.
 
 Do not create a tag before the release commit is reviewed. Existing release
@@ -33,13 +33,13 @@ tags are immutable; publish a new dated version when a release needs correction.
 - Windows installation scripts exist, but daemon IPC currently requires a Unix
   transport; Windows is not a supported daemon platform until named-pipe IPC is
   implemented.
-- Before upgrading, preserve `~/.baoclaw/config.json`, `cron.json`, session
+- Before upgrading, preserve `~/.kervan/config.json`, `cron.json`, session
   files, and the current commit hash. The daemon migrates compatible state on
   startup; malformed files are reported and are not overwritten automatically.
 - To roll back, stop the daemon, restore the previous binary and configuration
   backup, then restart. Keep the newer state backup until the old version has
   resumed successfully.
-- For support diagnostics, collect `baoclaw --version`, daemon status output,
+- For support diagnostics, collect `kervan --version`, daemon status output,
   the platform-context artifact, and redacted logs. Do not attach prompts,
   credentials, session files, or raw provider responses.
 

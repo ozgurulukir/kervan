@@ -1,4 +1,4 @@
-# BaoClaw Features & Reference
+# Kervan Features & Reference
 
 > Feature detail and command reference, extracted from the root README.
 > Overview: [README.md](../README.md)
@@ -8,7 +8,7 @@
 ### 🧠 Persistent Memory
 
 - **Project-level memory** — each project directory gets its own `memory.jsonl`
-- **Global memory** — cross-project facts, preferences, and decisions in `~/.baoclaw/`
+- **Global memory** — cross-project facts, preferences, and decisions in `~/.kervan/`
 - **Long-term recall** — memories are injected into the system prompt automatically
 - **Manual control** — `/memory add`, `/memory list`, `/memory delete`
 
@@ -30,7 +30,7 @@ A closed learning loop:
 - **Self-evaluation nudge** — every 15 tasks, the agent reflects on patterns and creates/improves skills
 - **User ratings** — `/rate good|bad|neutral` in the CLI and Telegram records a rating on the last trajectory for preference data (trajectories are written per query with tool actions and outcome)
 - **Training-data export** — export trajectories as JSONL in a format that can be adapted for DPO/RLHF fine-tuning
-- **Personal evolution** — skills and trajectories are cross-project (`~/.baoclaw/evolution/`)
+- **Personal evolution** — skills and trajectories are cross-project (`~/.kervan/evolution/`)
 - **Evolve tool** — agent can propose, improve, and promote skills; review generated skills before relying on them
 
 ### ⏰ Cron Scheduler
@@ -38,7 +38,7 @@ A closed learning loop:
 - **Periodic tasks** — schedule prompts to run automatically inside the daemon
 - **Flexible schedules** — `every 30m`, `every 2h`, `daily 09:00`, `weekly mon 09:00`
 - **Result broadcast** — cron results pushed to all connected clients (CLI + Telegram)
-- **Persistent** — jobs saved in `~/.baoclaw/cron.json`, survive daemon restarts
+- **Persistent** — jobs saved in `~/.kervan/cron.json`, survive daemon restarts
 - **Agent tool access** — each job runs with the tools permitted by the daemon configuration
 - **Autonomous `CronTool`** — agents can schedule recurring checks and reminders via `CronTool(operation: "add", schedule: "every 2h", prompt: "...")`, inspect with `operation: "list"`, or remove/toggle by job ID
 - **Autonomous `TaskTool`** — agents can launch long-running builds, tests, or benchmarks in the background via `TaskTool(operation: "start", description: "...", prompt: "...")`, inspect progress with `operation: "status"`, list tasks with `operation: "list"`, and cancel jobs with `operation: "stop"`
@@ -49,9 +49,9 @@ A closed learning loop:
 - **Event patterns** — exact kinds (`team.completed`), prefix wildcards (`task.*`), or `*`, comma-separated
 - **Payload-aware prompts** — the woken session receives the subscription prompt plus the event payload as context; results broadcast to all clients
 - **Completion hooks** — `TaskTool` starts and `TeamTool` dispatches accept `on_completion: "<subscription name or follow-up prompt>"` and react to the result the moment it lands — no poll-status loop
-- **Webhook trigger** — authenticated `POST /wake/<name>` endpoint (opt-in `wake.webhook_bind`, token from `BAOCLAW_WAKE_WEBHOOK_TOKEN` env only)
+- **Webhook trigger** — authenticated `POST /wake/<name>` endpoint (opt-in `wake.webhook_bind`, token from `KERVAN_WAKE_WEBHOOK_TOKEN` env only)
 - **Guardrails** — per-subscription rate limit and dedup window, quiet hours, daemon-wide concurrent-wake cap, per-wake turn/cost budget, capped wake history (`/wake history`)
-- **Persistent** — subscriptions saved in `~/.baoclaw/wake.json`, survive daemon restarts
+- **Persistent** — subscriptions saved in `~/.kervan/wake.json`, survive daemon restarts
 - **Autonomous `WakeTool`** — agents register subscriptions via `WakeTool(operation: "add", name: "...", event_pattern: "team.completed", prompt: "...")` and inspect recent wakes with `operation: "history"`
 - **Details** — see [Event-Driven Wake-Ups](EVENT-WAKEUPS.md)
 
@@ -68,11 +68,11 @@ A closed learning loop:
 - **`/projects` & `/project` command** — Workspace Fleet Manager: list registered projects with active background team badges (`🟢 Idle`, `⏳ Active Team`), switch (`focus <id|index>`), inspect (`status <id|index>`), and register (`new <path> [desc]`)
 - **Central Home Base Dispatch** — dispatch autonomous teams directly into any registered project repository via `TeamTool(project="...")` from Home HQ without leaving context
 - **Team tool permissions** — `teams.tool_permissions` (`read_only` default, `inherit`, `bypass`) controls whether team sub-agents may run mutating tools under the operator's allow rules; uncovered calls always fail closed (no prompt channel headless)
-- **Multi-Project Concurrency & Isolation** — concurrent teams run with independent working directories, git boundaries, and project-local memories (`.baoclaw/memory.jsonl`)
-- **Auto-scaffold** — `.baoclaw/` directory with config files created automatically
+- **Multi-Project Concurrency & Isolation** — concurrent teams run with independent working directories, git boundaries, and project-local memories (`.kervan/memory.jsonl`)
+- **Auto-scaffold** — `.kervan/` directory with config files created automatically
 - **Session per project** — each directory maps to its own persistent session file
 - **Auto-resume** — reconnecting to a project automatically restores conversation history
-- **Project instructions** — `BAOCLAW.md` loaded into system prompt per project
+- **Project instructions** — `KERVAN.md` loaded into system prompt per project
 - **Memory isolation** — each project has its own memory store
 
 ### 🛠️ Built-in Tools
@@ -118,7 +118,7 @@ A closed learning loop:
 
 ### 🚀 v2.0 — Intelligence Layer (NEW)
 
-Phase 2–4 additions that make BaoClaw smarter, safer, and faster.
+Phase 2–4 additions that make Kervan smarter, safer, and faster.
 Several modules below were implemented but never wired into the query
 loop — each carries an inline status note and a tracking issue.
 
@@ -130,14 +130,14 @@ loop — each carries an inline status note and a tracking issue.
 
 #### 👤 User Profile (#7)
 
-> **Status: wired (see #31, closed).** `~/.baoclaw/USER.md` is loaded
+> **Status: wired (see #31, closed).** `~/.kervan/USER.md` is loaded
 > at daemon startup and injected into the system prompt alongside skills
 > and long-term memory; session stats (turns, cost, tool usage, duration)
 > merge into the profile on session close. Profile _editing_ commands
 > (name/language/styles) are not exposed yet — the file is hand-edited
 > for now.
 
-- `~/.baoclaw/USER.md` — persistent user profile (name, language, coding style, tool preferences)
+- `~/.kervan/USER.md` — persistent user profile (name, language, coding style, tool preferences)
 - Auto-loaded into system prompt for personalized responses
 - Session stats merged automatically (total turns, cost, top tools)
 
@@ -182,7 +182,7 @@ loop — each carries an inline status note and a tracking issue.
 - **Visible on demand**: the `toolHealth` RPC returns a snapshot (per-tool
   status, counts, last failure reasons, thresholds), surfaced as
   `/health [all]` in Telegram/WhatsApp/Feishu/the web UI/the TUI and as the
-  one-shot `baoclaw health [all] [--json]` CLI subcommand (exit code 1 when
+  one-shot `kervan health [all] [--json]` CLI subcommand (exit code 1 when
   any tool is Disabled)
 
 #### 🎯 Intent Prediction (#11)
@@ -274,7 +274,7 @@ loop — each carries an inline status note and a tracking issue.
   - Syntax-highlighted code blocks
   - Keyboard shortcuts overlay (`Ctrl+H`)
 - **Unix socket IPC**: JSON-RPC 2.0 over Unix domain sockets with NDJSON streaming
-- Auto-discovers the fixed daemon socket first (`$XDG_RUNTIME_DIR/baoclaw.sock` on Linux, `/tmp/baoclaw-sockets/baoclaw.sock` on macOS), then falls back to the cwd-hash socket
+- Auto-discovers the fixed daemon socket first (`$XDG_RUNTIME_DIR/kervan.sock` on Linux, `/tmp/kervan-sockets/kervan.sock` on macOS), then falls back to the cwd-hash socket
 
 ## Command Reference
 
@@ -341,7 +341,7 @@ The following CLI commands are also available in Telegram:
 ### Telegram Setup
 
 1. Create a bot via [@BotFather](https://t.me/BotFather)
-2. Add token to `~/.baoclaw/config.json`
+2. Add token to `~/.kervan/config.json`
 3. Start from CLI: `/telegram start`
 
 Upload documents and images directly in Telegram chat — the bot extracts text and sends it to the AI.
@@ -409,12 +409,12 @@ Collect trajectories ──→ Filter & score ──→ Identify failure pattern
 #### Training Data Export
 
 ```bash
-# Inside BaoClaw, ask the agent:
+# Inside Kervan, ask the agent:
 > Export training data for fine-tuning
 
 # Or use the Evolve tool directly:
 # The agent calls Evolve(operation: "export_training")
-# Output: ~/.baoclaw/evolution/training_export.jsonl
+# Output: ~/.kervan/evolution/training_export.jsonl
 ```
 
 Each trajectory contains: prompt, tool actions, outcome, user rating (good/bad/neutral). Rated trajectories can be used as inputs when preparing preference pairs for DPO training.

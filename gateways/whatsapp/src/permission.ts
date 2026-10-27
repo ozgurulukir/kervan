@@ -12,14 +12,14 @@
  */
 
 import { SenderTracker, type PermissionRequest } from "./senderTracker.js";
-import { type IpcClient } from "baoclaw-ipc";
+import { type IpcClient } from "kervan-ipc";
 import {
   BasePermissionManager,
   PERMISSION_TIMEOUT_MS,
   LATE_REPLY_GRACE_MS,
   LATE_PERMISSION_ACK,
   type PermissionDecision,
-} from "baoclaw-ipc/gateway";
+} from "kervan-ipc/gateway";
 
 export {
   PERMISSION_TIMEOUT_MS,

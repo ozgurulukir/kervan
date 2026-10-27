@@ -1,0 +1,254 @@
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+use crate::infra::file_cache::FileCache;
+use crate::infra::tool_result_store::ToolResultStore;
+
+/// Tool execution result
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub data: Value,
+    pub is_error: bool,
+}
+
+/// Input validation result
+#[derive(Clone, Debug)]
+pub enum ValidationResult {
+    Ok,
+    Invalid {
+        message: String,
+        code: Option<String>,
+    },
+}
+
+/// Permission check result from a tool's perspective
+#[derive(Clone, Debug)]
+pub enum ToolPermissionCheckResult {
+    Allow {
+        updated_input: Value,
+    },
+    Ask {
+        message: String,
+        updated_input: Value,
+    },
+    Deny {
+        message: String,
+    },
+}
+
+/// Progress sender trait for tools to report progress
+#[async_trait]
+pub trait ProgressSender: Send + Sync {
+    async fn send_progress(&self, tool_use_id: &str, data: Value);
+}
+
+/// JSON Schema representation for tool input
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JsonSchema {
+    #[serde(rename = "type")]
+    pub schema_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The core Tool trait that all tools must implement
+#[async_trait]
+pub trait Tool: Send + Sync {
+    /// The unique name of this tool
+    fn name(&self) -> &str;
+
+    /// Alternative names for this tool
+    fn aliases(&self) -> Vec<&str> {
+        vec![]
+    }
+
+    /// JSON Schema for the tool's input
+    fn input_schema(&self) -> JsonSchema;
+
+    /// Whether this tool only reads data (doesn't modify filesystem)
+    fn is_read_only(&self, _input: &Value) -> bool {
+        false
+    }
+
+    /// Whether this tool is destructive (e.g., deletes files)
+    fn is_destructive(&self, _input: &Value) -> bool {
+        false
+    }
+
+    /// Whether this tool can be safely executed concurrently with other tools
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        false
+    }
+
+    /// Whether this tool is currently enabled
+    fn is_enabled(&self) -> bool {
+        true
+    }
+
+    /// Maximum result size in characters before persisting to disk
+    fn max_result_size_chars(&self) -> usize {
+        200_000
+    }
+
+    /// Execute the tool with the given input
+    async fn call(
+        &self,
+        input: Value,
+        context: &ToolContext,
+        progress: &dyn ProgressSender,
+    ) -> Result<ToolResult, ToolError>;
+
+    /// Validate the input before execution
+    async fn validate_input(&self, _input: &Value, _context: &ToolContext) -> ValidationResult {
+        ValidationResult::Ok
+    }
+
+    /// Tool-specific permission check
+    async fn check_permissions(
+        &self,
+        _input: &Value,
+        _context: &ToolContext,
+    ) -> ToolPermissionCheckResult {
+        ToolPermissionCheckResult::Ask {
+            message: format!("Tool '{}' requires permission", self.name()),
+            updated_input: Value::Null,
+        }
+    }
+
+    /// Get the system prompt contribution for this tool
+    fn prompt(&self) -> String;
+
+    /// User-facing display name
+    fn user_facing_name(&self, _input: Option<&Value>) -> String {
+        self.name().to_string()
+    }
+
+    /// Whether this tool is advertised as a deferred stub: requests carry
+    /// only `{name, short description, minimal placeholder schema}` until the
+    /// model invokes the tool or surfaces it via tool search, after which the
+    /// full schema rides every request for the rest of the query. No wire
+    /// `defer_loading` field is sent (third-party gateways reject unknown
+    /// fields); deferral is purely this client's serialization choice, which
+    /// keeps the cached prefix small and stable across MCP catalog changes.
+    fn is_deferred(&self) -> bool {
+        false
+    }
+
+    /// Whether `call` observes the context abort signal itself, cancels its
+    /// remote work (e.g. `notifications/cancelled` for an MCP tool), and
+    /// returns `ToolError::Aborted`. The executor then skips its own select
+    /// so the call future is never dropped with server-side work still
+    /// running. Default: false (the executor cancels by dropping).
+    fn aborts_internally(&self) -> bool {
+        false
+    }
+
+    /// Short one-line description for deferred tool stubs.
+    /// Defaults to the first line of `prompt()`.
+    fn short_description(&self) -> String {
+        let prompt = self.prompt();
+        prompt.lines().next().unwrap_or("").to_string()
+    }
+}
+
+/// Execution locality indicating where a tool or sub-agent executes (Plan 23D).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ExecutionLocality {
+    #[default]
+    Local,
+    Remote {
+        node_urn: String,         // e.g., "urn:kervan:node:8f2a..."
+        node_alias: String,       // e.g., "gpu-server-01"
+        owner_pubkey_hex: String, // Public key fingerprint for provenance
+    },
+}
+
+/// Context available to tools during execution
+#[derive(Clone)]
+pub struct ToolContext {
+    pub cwd: PathBuf,
+    pub model: String,
+    pub abort_signal: Arc<tokio::sync::watch::Receiver<bool>>,
+    /// Shared file cache for reducing redundant file reads.
+    pub file_cache: Option<Arc<Mutex<FileCache>>>,
+    /// Tool result store for persisting large outputs to disk.
+    pub tool_result_store: Option<Arc<ToolResultStore>>,
+    /// Model context window (tokens) — propagated from engine config.
+    pub context_window: u64,
+    /// Auto-compact threshold ratio — propagated from engine config.
+    pub auto_compact_threshold_ratio: f64,
+    /// Execution locality (Local vs Remote node with owner provenance)
+    pub locality: ExecutionLocality,
+    /// Originating node URN of the caller, if dispatched across the mesh
+    pub caller_node_urn: Option<String>,
+}
+
+impl Default for ToolContext {
+    fn default() -> Self {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        Self {
+            cwd: PathBuf::new(),
+            model: String::new(),
+            abort_signal: Arc::new(rx),
+            file_cache: None,
+            tool_result_store: None,
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.8,
+            locality: ExecutionLocality::Local,
+            caller_node_urn: None,
+        }
+    }
+}
+
+impl ToolContext {
+    pub fn new(
+        cwd: PathBuf,
+        model: String,
+        abort_signal: Arc<tokio::sync::watch::Receiver<bool>>,
+    ) -> Self {
+        Self {
+            cwd,
+            model,
+            abort_signal,
+            file_cache: None,
+            tool_result_store: None,
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.8,
+            locality: ExecutionLocality::Local,
+            caller_node_urn: None,
+        }
+    }
+
+    pub fn with_locality(mut self, locality: ExecutionLocality) -> Self {
+        self.locality = locality;
+        self
+    }
+
+    pub fn with_caller(mut self, caller_node_urn: Option<String>) -> Self {
+        self.caller_node_urn = caller_node_urn;
+        self
+    }
+}
+
+/// Tool execution errors
+#[derive(Debug, thiserror::Error)]
+pub enum ToolError {
+    #[error("Tool execution failed: {0}")]
+    ExecutionFailed(String),
+    #[error("Tool timed out after {0}ms")]
+    Timeout(u64),
+    #[error("Tool was aborted")]
+    Aborted,
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+}

@@ -18,8 +18,8 @@ import {
   type McpServerList,
   type SearchResult,
   type ToolHealthData,
-} from "baoclaw-ipc";
-import { createLogger } from "baoclaw-ipc/logger";
+} from "kervan-ipc";
+import { createLogger } from "kervan-ipc/logger";
 import {
   SessionState,
   COMMAND_REGISTRY,
@@ -47,7 +47,7 @@ import {
   defaultExportFilename,
   markdownToPdf,
 } from "./export.js";
-import { loadConfig as loadSharedConfig } from "baoclaw-ipc/config";
+import { loadConfig as loadSharedConfig } from "kervan-ipc/config";
 
 const logger = createLogger("telegram");
 
@@ -90,7 +90,7 @@ export function createCommandHandlers(
   // ── Command state ──
   let thinkingEnabled = false;
   let thinkingBudget: number | undefined;
-  // Read model config from ~/.baoclaw/config.json
+  // Read model config from ~/.kervan/config.json
   let currentModel = "unknown";
   let fallbackModels: string[] = [];
   try {

@@ -37,7 +37,7 @@ describe("Web Gateway Slash Commands", () => {
           return {
             enabled: true,
             node_id: "node_1",
-            node_urn: "urn:baoclaw:node:1",
+            node_urn: "urn:kervan:node:1",
             alias: "web-node",
             bind_addr: "127.0.0.1",
             listen_port: 7100,
@@ -131,7 +131,7 @@ describe("Web Gateway Slash Commands", () => {
                 category: "decision",
                 created_at: "2026-10-10T12:00:00Z",
                 importance: 0.95,
-                source: "urn:baoclaw:artifact:adr-002",
+                source: "urn:kervan:artifact:adr-002",
               },
             ],
           };

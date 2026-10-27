@@ -1,5 +1,5 @@
 /**
- * Command module for BaoClaw Telegram Gateway.
+ * Command module for Kervan Telegram Gateway.
  * Contains RPC response types, command registry, and parsing utilities.
  * Format functions and handlers are added in later tasks.
  */
@@ -7,7 +7,7 @@
 import {
   formatSearchResults as formatSearchResultsShared,
   type SearchResult,
-} from "baoclaw-ipc";
+} from "kervan-ipc";
 
 // ═══════════════════════════════════════════════════════════════
 // RPC Response Type Interfaces
@@ -460,7 +460,7 @@ export function formatStatus(
     ? `🔄 Resumed session (${sessionState.messageCount} messages)`
     : "🆕 New session";
   return (
-    `🐾 BaoClaw Status\n\n` +
+    `🐾 Kervan Status\n\n` +
     `Daemon   pid=${daemonInfo.pid}\n` +
     `Session  ${daemonInfo.session_id}\n` +
     `CWD      ${daemonInfo.cwd}\n` +
@@ -480,11 +480,11 @@ export function formatStart(
   sessionState: SessionState,
 ): string {
   let msg =
-    `🐾 BaoClaw Telegram Gateway\n\n` +
+    `🐾 Kervan Telegram Gateway\n\n` +
     `Connected to daemon pid=${daemonInfo.pid}\n` +
     `Session: ${daemonInfo.session_id}\n` +
     `Your chat ID: ${chatId}\n\n` +
-    `Send me any message to chat with BaoClaw.`;
+    `Send me any message to chat with Kervan.`;
   if (sessionState.resumed) {
     msg += `\n\n🔄 Resumed previous conversation (${sessionState.messageCount} messages)`;
   }

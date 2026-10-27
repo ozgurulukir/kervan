@@ -12,7 +12,7 @@ import {
   parseCommand,
   markdownFormatter,
   type IpcTarget,
-} from "baoclaw-ipc/gateway";
+} from "kervan-ipc/gateway";
 import type { WebSocket } from "ws";
 
 export interface SlashCommandContext {

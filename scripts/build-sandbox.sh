@@ -1,10 +1,10 @@
 #!/bin/bash
-# build-sandbox.sh — 一键构建 baoclaw-sandbox:latest
+# build-sandbox.sh — 一键构建 kervan-sandbox:latest
 # 在宿主机终端执行: bash <repo>/scripts/build-sandbox.sh
 set -e
 
 echo "========================================="
-echo "  构建 baoclaw-sandbox:latest"
+echo "  构建 kervan-sandbox:latest"
 echo "========================================="
 
 # 1. Docker daemon
@@ -26,41 +26,41 @@ echo "✅ debian:bookworm-slim 就绪"
 # 3. Layer 1: 系统工具 + Python3
 echo ""
 echo "[3/5] Layer 1: 系统工具 + Python3 + xz..."
-docker rm -f baoclaw-builder 2>/dev/null || true
-docker run --name baoclaw-builder debian:bookworm-slim /bin/sh -c \
+docker rm -f kervan-builder 2>/dev/null || true
+docker run --name kervan-builder debian:bookworm-slim /bin/sh -c \
     'apt-get update && apt-get install -y --no-install-recommends \
      ca-certificates curl git wget xz-utils jq gawk sed findutils procps python3 && \
      rm -rf /var/lib/apt/lists/* && echo L1_OK'
-docker commit baoclaw-builder baoclaw-sandbox:step1
-docker rm baoclaw-builder
+docker commit kervan-builder kervan-sandbox:step1
+docker rm kervan-builder
 echo "✅ Layer 1 完成"
 
 # 4. Layer 2: Node.js 24 LTS
 echo ""
 echo "[4/5] Layer 2: Node.js 24 LTS..."
-docker run --name baoclaw-builder baoclaw-sandbox:step1 /bin/sh -c \
+docker run --name kervan-builder kervan-sandbox:step1 /bin/sh -c \
     'curl -fsSL https://nodejs.org/dist/v24.20.0/node-v24.20.0-linux-x64.tar.xz \
      | tar -xJ -C /usr/local --strip-components=1 && \
      node --version && npm --version && echo L2_OK'
-docker commit baoclaw-builder baoclaw-sandbox:latest
-docker rm baoclaw-builder
-docker rmi baoclaw-sandbox:step1 2>/dev/null || true
+docker commit kervan-builder kervan-sandbox:latest
+docker rm kervan-builder
+docker rmi kervan-sandbox:step1 2>/dev/null || true
 echo "✅ Layer 2 完成"
 
 # 5. 验证
 echo ""
 echo "[5/5] 验证..."
 echo "--- node ---"
-docker run --rm baoclaw-sandbox:latest node --version
+docker run --rm kervan-sandbox:latest node --version
 echo "--- npm ---"
-docker run --rm baoclaw-sandbox:latest npm --version
+docker run --rm kervan-sandbox:latest npm --version
 echo "--- python3 ---"
-docker run --rm baoclaw-sandbox:latest python3 --version
+docker run --rm kervan-sandbox:latest python3 --version
 echo "--- git ---"
-docker run --rm baoclaw-sandbox:latest git --version
+docker run --rm kervan-sandbox:latest git --version
 
 echo ""
 echo "========================================="
-echo "  ✅ baoclaw-sandbox:latest 构建完成！"
+echo "  ✅ kervan-sandbox:latest 构建完成！"
 echo "========================================="
-docker images | grep baoclaw-sandbox
+docker images | grep kervan-sandbox

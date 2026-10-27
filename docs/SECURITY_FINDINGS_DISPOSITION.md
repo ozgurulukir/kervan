@@ -15,7 +15,7 @@ post-fix scan is `scan-2026-10-10T19-48-19.135Z-da9c86501265` (52 findings).
 `task_tool_tests.rs:22`, `team_tool.rs:1332`): every site is inside a
 `#[cfg(test)]` module or a whole test file and uses an obviously fake literal
 (`"test-key"`, `"sk-ant-test"`, masking-test values). Real credentials are read
-from `~/.baoclaw/config.json` and never appear in source. The scanner defines a
+from `~/.kervan/config.json` and never appear in source. The scanner defines a
 `shadow` state for test/non-effective paths but did not apply it.
 
 **4 × sql-injection** (`ts-ipc/cli.ts:2240,2278,2396,2399`): the TypeScript
@@ -23,18 +23,18 @@ surfaces contain no SQL driver, no SQL strings, and no query-style sinks; the
 only SQL is Rust-side rusqlite, fully parameterized (`prepare_cached` +
 `params![]`). The labeled sink does not exist.
 
-**1 × path chain** (`baoclaw-core/src/config.rs:964`): the reported taint chain
+**1 × path chain** (`kervan-core/src/config.rs:964`): the reported taint chain
 terminates inside a test body.
 
 Disposition: **false positive**. Evidence: file/line inspection as listed;
 declaratively reflected in `.mimosa/security-policy.json` (test-path
-exclusions, `baoclaw-core/target/**` scope exclusion).
+exclusions, `kervan-core/target/**` scope exclusion).
 
 ## Group B — Real findings, fixed (13 findings)
 
 **images.ts mediaType traversal** (`ts-ipc/images.ts:20` HIGH): the saved-image
 extension was derived from model/API-supplied `mediaType`, so a crafted value
-could escape `/tmp/baoclaw-images`. **Fixed** in `9ccb7a2`: `imageFileExt`
+could escape `/tmp/kervan-images`. **Fixed** in `9ccb7a2`: `imageFileExt`
 whitelist + fail-closed `resolve(root, name)` / `startsWith(root + path.sep)`
 gate; `displayIterm2Image` now requires an image extension. Regression tests in
 `ts-ipc/images.test.ts`. The scanner dropped this finding entirely after the
@@ -67,7 +67,7 @@ accepted for this single-operator desktop deployment:
 
 - **Spawn/program selection** (`cli.ts:4363,4470×2,4636`): `execFileSync`/
   `spawn` with argument arrays (no shell); the executable and model paths come
-  from operator environment variables (`BAOCLAW_WHISPER_BIN`, whisper model,
+  from operator environment variables (`KERVAN_WHISPER_BIN`, whisper model,
   tsx/gateway candidates) — configuration, not attack surface.
 - **Connect/SSRF labels** (`cli.ts:1073,1494,1506,1514,1522`): the daemon
   Unix-socket IPC client and operator-configured MCP stdio servers; there is no
@@ -88,7 +88,7 @@ path write roots).
 
 ## Group D — Scan-scope leak (1 finding)
 
-`baoclaw-core/target/doc/static.files/*.js` MEDIUM: rustdoc build output inside
+`kervan-core/target/doc/static.files/*.js` MEDIUM: rustdoc build output inside
 the gitignored `target/` tree. Excluded via the policy file; the analyzer
 should skip `target/` wholesale.
 

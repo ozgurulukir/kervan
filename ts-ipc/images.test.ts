@@ -31,7 +31,7 @@ describe("images.ts - image saving and directory management", () => {
   });
 
   it("saveBase64Image decodes base64 string data and writes binary content to file", () => {
-    const rawContent = "Hello, Baoclaw image test!";
+    const rawContent = "Hello, Kervan image test!";
     const base64Data = Buffer.from(rawContent, "utf-8").toString("base64");
     const mediaType = "image/png";
 
@@ -85,7 +85,7 @@ describe("images.ts - image saving and directory management", () => {
     // survive into the generated filename and escape the IMAGE_DIR join.
     const savedPath = saveBase64Image(
       Buffer.from("payload").toString("base64"),
-      "image/../../baoclaw-evil",
+      "image/../../kervan-evil",
     );
     testFilesToClean.push(savedPath);
 

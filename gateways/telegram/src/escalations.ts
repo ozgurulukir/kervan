@@ -1,6 +1,6 @@
 /**
  * Mailbox escalation push (issue #159): tails the daemon's fleet event feed
- * (`<BAOCLAW_HOME>/events/live.jsonl`, the only `mailbox.escalation`
+ * (`<KERVAN_HOME>/events/live.jsonl`, the only `mailbox.escalation`
  * transport) and pushes each one to the operator chat; failures only log.
  */
 import * as fs from "fs";
@@ -253,7 +253,7 @@ export type EscalationPushHandle = { stop(): void };
 
 /** Wire the pump to the daemon's events dir; every failure degrades to a log. */
 export function startEscalationPush(deps: {
-  baoclawHome: string;
+  kervanHome: string;
   chatId: number;
   sendMessage: (chatId: number, text: string) => Promise<unknown>;
   log?: (line: string) => void;
@@ -263,7 +263,7 @@ export function startEscalationPush(deps: {
   const log = deps.log ?? (() => {});
   const debounceMs = deps.debounceMs ?? ESCALATION_POLL_DEBOUNCE_MS;
   const retryMs = deps.retryMs ?? ESCALATION_WATCH_RETRY_MS;
-  const feedPath = path.join(deps.baoclawHome, "events", FEED_FILE_NAME);
+  const feedPath = path.join(deps.kervanHome, "events", FEED_FILE_NAME);
   const pump = createEscalationPump({
     feedPath,
     reader: makeFeedTailReader(),

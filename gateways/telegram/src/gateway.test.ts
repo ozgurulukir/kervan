@@ -116,7 +116,7 @@ describe("createThinkingPreviewFlusher", () => {
 });
 
 describe("resolveThinkingPreviewMode", () => {
-  test("BAOCLAW_TG_THINKING maps onto the preview policy", () => {
+  test("KERVAN_TG_THINKING maps onto the preview policy", () => {
     assert.equal(resolveThinkingPreviewMode(undefined), "capped");
     assert.equal(resolveThinkingPreviewMode("off"), "off");
     assert.equal(resolveThinkingPreviewMode("all"), "all");
@@ -188,8 +188,8 @@ describe("escalation push wiring (static)", () => {
     );
     assert.match(
       GATEWAY_SRC,
-      /startEscalationPush\(\{\s*baoclawHome:/,
-      "the push must be armed with an explicit BAOCLAW_HOME",
+      /startEscalationPush\(\{\s*kervanHome:/,
+      "the push must be armed with an explicit KERVAN_HOME",
     );
     assert.match(GATEWAY_SRC, /resolveEscalationChat\(config\)/);
   });

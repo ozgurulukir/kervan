@@ -14,7 +14,7 @@ import sys
 import json
 from pathlib import Path
 
-REPO_ROOT = Path("/home/aristo/Projects/BaoClaw-personal")
+REPO_ROOT = Path("/home/aristo/Projects/Kervan-personal")
 
 # The 82 raw GAP entries extracted from the initial naive audit
 RAW_GAPS = [
@@ -22,9 +22,9 @@ RAW_GAPS = [
         "id": 1,
         "plan": "07a-team-tool-core-contract",
         "plan_title": "Plan 07A: TeamTool Core Engine & Model Contract (Drop Legacy AgentTool)",
-        "item": "File: baoclaw-core/src/tools/builtins/agent_tool.rs",
+        "item": "File: kervan-core/src/tools/builtins/agent_tool.rs",
         "type": "file",
-        "target": "baoclaw-core/src/tools/builtins/agent_tool.rs"
+        "target": "kervan-core/src/tools/builtins/agent_tool.rs"
     },
     {
         "id": 2,
@@ -54,9 +54,9 @@ RAW_GAPS = [
         "id": 5,
         "plan": "2026-05-08-agent-loop-visibility",
         "plan_title": "Agent Loop Visibility Implementation Plan",
-        "item": "File: baoclaw-core/src/tools/builtins/agent_tool.rs",
+        "item": "File: kervan-core/src/tools/builtins/agent_tool.rs",
         "type": "file",
-        "target": "baoclaw-core/src/tools/builtins/agent_tool.rs"
+        "target": "kervan-core/src/tools/builtins/agent_tool.rs"
     },
     {
         "id": 6,
@@ -197,34 +197,34 @@ RAW_GAPS = [
     {
         "id": 23,
         "plan": "2026-10-05-team-orchestration-14-tui-time-travel-and-why-navigator",
-        "plan_title": "Plan 14: bao-team Terminal Cockpit Interactive Time-Travel & Why Navigator",
+        "plan_title": "Plan 14: kervan-team Terminal Cockpit Interactive Time-Travel & Why Navigator",
         "item": "Symbol: `SIGWINCH`",
         "type": "symbol",
         "target": "SIGWINCH"
     },
     {
         "id": 24,
-        "plan": "2026-10-07-bugfix-bao-team-path-and-installation-coherence",
-        "plan_title": "Bugfix Plan: bao-team Binary, Fixtures Resolution & Installation Coherence",
+        "plan": "2026-10-07-bugfix-kervan-team-path-and-installation-coherence",
+        "plan_title": "Bugfix Plan: kervan-team Binary, Fixtures Resolution & Installation Coherence",
         "item": "File: team-orchestration/SKILL.md",
         "type": "file",
         "target": "team-orchestration/SKILL.md"
     },
     {
         "id": 25,
-        "plan": "2026-10-07-bugfix-bao-team-path-and-installation-coherence",
-        "plan_title": "Bugfix Plan: bao-team Binary, Fixtures Resolution & Installation Coherence",
-        "item": "File: .baoclaw/dags/registry.json",
+        "plan": "2026-10-07-bugfix-kervan-team-path-and-installation-coherence",
+        "plan_title": "Bugfix Plan: kervan-team Binary, Fixtures Resolution & Installation Coherence",
+        "item": "File: .kervan/dags/registry.json",
         "type": "file",
-        "target": ".baoclaw/dags/registry.json"
+        "target": ".kervan/dags/registry.json"
     },
     {
         "id": 26,
-        "plan": "2026-10-07-bugfix-bao-team-path-and-installation-coherence",
-        "plan_title": "Bugfix Plan: bao-team Binary, Fixtures Resolution & Installation Coherence",
-        "item": "Symbol: `BAOCLAW_TEAM_BIN`",
+        "plan": "2026-10-07-bugfix-kervan-team-path-and-installation-coherence",
+        "plan_title": "Bugfix Plan: kervan-team Binary, Fixtures Resolution & Installation Coherence",
+        "item": "Symbol: `KERVAN_TEAM_BIN`",
         "type": "symbol",
-        "target": "BAOCLAW_TEAM_BIN"
+        "target": "KERVAN_TEAM_BIN"
     },
     {
         "id": 27,
@@ -318,9 +318,9 @@ RAW_GAPS = [
         "id": 38,
         "plan": "2026-10-07-config-evolution-20e-hierarchical-scoping-and-cli-flags",
         "plan_title": "Plan 20E: Hierarchical Config Scoping & Launch Flags",
-        "item": "File: .baoclaw/config.json",
+        "item": "File: .kervan/config.json",
         "type": "file",
-        "target": ".baoclaw/config.json"
+        "target": ".kervan/config.json"
     },
     {
         "id": 39,
@@ -366,9 +366,9 @@ RAW_GAPS = [
         "id": 44,
         "plan": "2026-10-12-fleet-mesh-23a-identity-and-transport",
         "plan_title": "Plan 23A: Cryptographic Node Identity, Trust Handshake & Secure Mesh Transport",
-        "item": "File: .baoclaw/config.json",
+        "item": "File: .kervan/config.json",
         "type": "file",
-        "target": ".baoclaw/config.json"
+        "target": ".kervan/config.json"
     },
     {
         "id": 45,
@@ -430,17 +430,17 @@ RAW_GAPS = [
         "id": 52,
         "plan": "2026-10-12-fleet-mesh-23e-cas-deliverable-sync-and-federated-search",
         "plan_title": "Plan 23E: Content-Addressed Deliverable Transfer & Federated Omni-Search",
-        "item": "File: baoclaw-core/src/mesh/cas.rs",
+        "item": "File: kervan-core/src/mesh/cas.rs",
         "type": "file",
-        "target": "baoclaw-core/src/mesh/cas.rs"
+        "target": "kervan-core/src/mesh/cas.rs"
     },
     {
         "id": 53,
         "plan": "2026-10-12-fleet-mesh-23e-cas-deliverable-sync-and-federated-search",
         "plan_title": "Plan 23E: Content-Addressed Deliverable Transfer & Federated Omni-Search",
-        "item": "File: baoclaw-core/tests/mesh_cas_and_search_tests.rs",
+        "item": "File: kervan-core/tests/mesh_cas_and_search_tests.rs",
         "type": "file",
-        "target": "baoclaw-core/tests/mesh_cas_and_search_tests.rs"
+        "target": "kervan-core/tests/mesh_cas_and_search_tests.rs"
     },
     {
         "id": 54,
@@ -526,17 +526,17 @@ RAW_GAPS = [
         "id": 64,
         "plan": "arch-2026-08-2026-08-26-ipc-client-consolidation",
         "plan_title": "IPC Client Consolidation Plan",
-        "item": "File: baoclaw-feishu/src/ipcClient.ts",
+        "item": "File: kervan-feishu/src/ipcClient.ts",
         "type": "file",
-        "target": "baoclaw-feishu/src/ipcClient.ts"
+        "target": "kervan-feishu/src/ipcClient.ts"
     },
     {
         "id": 65,
         "plan": "arch-2026-08-2026-08-26-ipc-client-consolidation",
         "plan_title": "IPC Client Consolidation Plan",
-        "item": "File: baoclaw-whatsapp/src/ipcClient.ts",
+        "item": "File: kervan-whatsapp/src/ipcClient.ts",
         "type": "file",
-        "target": "baoclaw-whatsapp/src/ipcClient.ts"
+        "target": "kervan-whatsapp/src/ipcClient.ts"
     },
     {
         "id": 66,
@@ -566,9 +566,9 @@ RAW_GAPS = [
         "id": 69,
         "plan": "arch-2026-08-2026-08-28-07-cross-platform-distribution-and-packaging",
         "plan_title": "Cross-Platform Distribution & Packaging Plan",
-        "item": "File: baoclaw-core/src/cli.rs",
+        "item": "File: kervan-core/src/cli.rs",
         "type": "file",
-        "target": "baoclaw-core/src/cli.rs"
+        "target": "kervan-core/src/cli.rs"
     },
     {
         "id": 70,
@@ -622,9 +622,9 @@ RAW_GAPS = [
         "id": 76,
         "plan": "arch-2026-09-2026-09-11-03-ipc-contract-schema-and-type-safety",
         "plan_title": "IPC Contract Schema & Type Safety Plan",
-        "item": "File: baoclaw-core/src/shared_client.rs",
+        "item": "File: kervan-core/src/shared_client.rs",
         "type": "file",
-        "target": "baoclaw-core/src/shared_client.rs"
+        "target": "kervan-core/src/shared_client.rs"
     },
     {
         "id": 77,
@@ -646,9 +646,9 @@ RAW_GAPS = [
         "id": 79,
         "plan": "arch-2026-09-2026-09-11-04-rust-core-god-files-decomposition",
         "plan_title": "Rust Core God-Files Decomposition Plan",
-        "item": "File: baoclaw-core/src/shared_client.rs",
+        "item": "File: kervan-core/src/shared_client.rs",
         "type": "file",
-        "target": "baoclaw-core/src/shared_client.rs"
+        "target": "kervan-core/src/shared_client.rs"
     },
     {
         "id": 80,
@@ -681,17 +681,17 @@ CLASSIFICATIONS = {
     1: {
         "verdict": "ARTIFACT",
         "reason": "Success counted as gap: Plan 07A title is 'Drop Legacy AgentTool'; deliverable 2.4 explicitly called for deleting agent_tool.rs",
-        "evidence": "baoclaw-core/src/tools/builtins/agent_tool.rs absent; deletion verified in git log / 07a-team-tool-core-contract.md:88"
+        "evidence": "kervan-core/src/tools/builtins/agent_tool.rs absent; deletion verified in git log / 07a-team-tool-core-contract.md:88"
     },
     2: {
         "verdict": "ARTIFACT",
         "reason": "Audit tool parsed narrative text example '/session list' as planned slash command; underlying session listing is implemented",
-        "evidence": "baoclaw-core/src/engine/session_persistence.rs:160 list_sessions() filters TeamAgent sessions as required"
+        "evidence": "kervan-core/src/engine/session_persistence.rs:160 list_sessions() filters TeamAgent sessions as required"
     },
     3: {
         "verdict": "SUPERSEDED",
         "reason": "Planned typed struct TeamToolInput superseded by dynamic serde_json::Value validation in call()",
-        "evidence": "baoclaw-core/src/tools/builtins/team_tool.rs:685-715 direct input extraction"
+        "evidence": "kervan-core/src/tools/builtins/team_tool.rs:685-715 direct input extraction"
     },
     4: {
         "verdict": "RENAMED",
@@ -701,7 +701,7 @@ CLASSIFICATIONS = {
     5: {
         "verdict": "SUPERSEDED",
         "reason": "agent_tool.rs dropped in Plan 07A; sub-agent turn tracking implemented in TeamExecutor & query_loop",
-        "evidence": "baoclaw-core/src/engine/query_loop.rs:206-213 TurnStart/TurnEnd events"
+        "evidence": "kervan-core/src/engine/query_loop.rs:206-213 TurnStart/TurnEnd events"
     },
     6: {
         "verdict": "RENAMED",
@@ -756,7 +756,7 @@ CLASSIFICATIONS = {
     16: {
         "verdict": "RENAMED",
         "reason": "CrossProjectLineage draft implemented as cross_lineage module & FederatedCatalog",
-        "evidence": "baoclaw-core/src/engine/catalog/federation/cross_lineage.rs:1 & mod.rs:29"
+        "evidence": "kervan-core/src/engine/catalog/federation/cross_lineage.rs:1 & mod.rs:29"
     },
     17: {
         "verdict": "RENAMED",
@@ -766,22 +766,22 @@ CLASSIFICATIONS = {
     18: {
         "verdict": "SUPERSEDED",
         "reason": "Split tool design (ProjectGetTool) unified into single ProjectTool",
-        "evidence": "baoclaw-core/src/tools/builtins/project_tool.rs:20 ProjectTool"
+        "evidence": "kervan-core/src/tools/builtins/project_tool.rs:20 ProjectTool"
     },
     19: {
         "verdict": "SUPERSEDED",
         "reason": "Split tool design (ProjectRegisterTool) unified into single ProjectTool",
-        "evidence": "baoclaw-core/src/tools/builtins/project_tool.rs:20 ProjectTool"
+        "evidence": "kervan-core/src/tools/builtins/project_tool.rs:20 ProjectTool"
     },
     20: {
         "verdict": "SUPERSEDED",
         "reason": "CronListTool unified into single CronTool",
-        "evidence": "baoclaw-core/src/tools/builtins/cron_tool.rs:22 CronTool"
+        "evidence": "kervan-core/src/tools/builtins/cron_tool.rs:22 CronTool"
     },
     21: {
         "verdict": "SUPERSEDED",
         "reason": "ReminderTool unified into single CronTool",
-        "evidence": "baoclaw-core/src/tools/builtins/cron_tool.rs:22 CronTool"
+        "evidence": "kervan-core/src/tools/builtins/cron_tool.rs:22 CronTool"
     },
     22: {
         "verdict": "RENAMED",
@@ -795,68 +795,68 @@ CLASSIFICATIONS = {
     },
     24: {
         "verdict": "RENAMED",
-        "reason": "Path shorthand: file exists at .baoclaw/skills/team-orchestration/SKILL.md",
-        "evidence": ".baoclaw/skills/team-orchestration/SKILL.md exists"
+        "reason": "Path shorthand: file exists at .kervan/skills/team-orchestration/SKILL.md",
+        "evidence": ".kervan/skills/team-orchestration/SKILL.md exists"
     },
     25: {
         "verdict": "ARTIFACT",
         "reason": "Runtime data store path created on demand, not tracked in repository",
-        "evidence": "Dynamic registry file path under .baoclaw/dags/"
+        "evidence": "Dynamic registry file path under .kervan/dags/"
     },
     26: {
         "verdict": "SUPERSEDED",
-        "reason": "Hardcoded env var BAOCLAW_TEAM_BIN superseded by dynamic PATH / bin lookup",
-        "evidence": "bao-team resolved via standard PATH or ~/.baoclaw/bin/bao-team"
+        "reason": "Hardcoded env var KERVAN_TEAM_BIN superseded by dynamic PATH / bin lookup",
+        "evidence": "kervan-team resolved via standard PATH or ~/.kervan/bin/kervan-team"
     },
     27: {
         "verdict": "RENAMED",
         "reason": "Planned bus_listener.rs implemented in catalog/event_bus.rs",
-        "evidence": "baoclaw-core/src/engine/catalog/event_bus.rs exists"
+        "evidence": "kervan-core/src/engine/catalog/event_bus.rs exists"
     },
     28: {
         "verdict": "RENAMED",
         "reason": "HybridSearchEngine implemented as CatalogSearchEngine",
-        "evidence": "baoclaw-core/src/engine/catalog/search/mod.rs:29 CatalogSearchEngine"
+        "evidence": "kervan-core/src/engine/catalog/search/mod.rs:29 CatalogSearchEngine"
     },
     29: {
         "verdict": "RENAMED",
         "reason": "FleetSearchCoordinator implemented as fleet_search & FederatedCatalog",
-        "evidence": "baoclaw-core/src/engine/catalog/search/fleet_search.rs:16"
+        "evidence": "kervan-core/src/engine/catalog/search/fleet_search.rs:16"
     },
     30: {
         "verdict": "ARTIFACT",
         "reason": "Example architectural path in heuristic tests, not intended repo file",
-        "evidence": "baoclaw-core/src/engine/memory/extractor.rs:531-543 unit test cases"
+        "evidence": "kervan-core/src/engine/memory/extractor.rs:531-543 unit test cases"
     },
     31: {
         "verdict": "ARTIFACT",
         "reason": "Example architectural path in heuristic tests, not intended repo file",
-        "evidence": "baoclaw-core/src/engine/memory/extractor.rs:531-543 unit test cases"
+        "evidence": "kervan-core/src/engine/memory/extractor.rs:531-543 unit test cases"
     },
     32: {
         "verdict": "ARTIFACT",
         "reason": "Example architectural path in heuristic tests, not intended repo file",
-        "evidence": "baoclaw-core/src/engine/memory/extractor.rs:531-543 unit test cases"
+        "evidence": "kervan-core/src/engine/memory/extractor.rs:531-543 unit test cases"
     },
     33: {
         "verdict": "SUPERSEDED",
         "reason": "Implemented as zero-config stateless DecisionExtractor",
-        "evidence": "baoclaw-core/src/engine/memory/extractor.rs:79 DecisionExtractor"
+        "evidence": "kervan-core/src/engine/memory/extractor.rs:79 DecisionExtractor"
     },
     34: {
         "verdict": "RENAMED",
         "reason": "Planned history/causality.rs implemented as history/graph.rs",
-        "evidence": "baoclaw-core/src/engine/catalog/history/graph.rs exists"
+        "evidence": "kervan-core/src/engine/catalog/history/graph.rs exists"
     },
     35: {
         "verdict": "RENAMED",
         "reason": "Planned federation/fleet_bus.rs implemented as catalog/event_bus.rs",
-        "evidence": "baoclaw-core/src/engine/catalog/event_bus.rs exists"
+        "evidence": "kervan-core/src/engine/catalog/event_bus.rs exists"
     },
     36: {
         "verdict": "RENAMED",
         "reason": "BuildFailureIncident draft implemented as EpisodicIncident",
-        "evidence": "baoclaw-core/src/engine/memory/incidents.rs:34 EpisodicIncident"
+        "evidence": "kervan-core/src/engine/memory/incidents.rs:34 EpisodicIncident"
     },
     37: {
         "verdict": "RENAMED",
@@ -865,13 +865,13 @@ CLASSIFICATIONS = {
     },
     38: {
         "verdict": "ARTIFACT",
-        "reason": "User runtime configuration path ~/.baoclaw/config.json, not a repo file",
+        "reason": "User runtime configuration path ~/.kervan/config.json, not a repo file",
         "evidence": "Config resolved from global home dir (see docs/CONFIGURATION.md)"
     },
     39: {
         "verdict": "ARTIFACT",
         "reason": "Temporary test fixture path in unit tests, not a repo file",
-        "evidence": "baoclaw-core/tests/ config tests use tempdir fixtures"
+        "evidence": "kervan-core/tests/ config tests use tempdir fixtures"
     },
     40: {
         "verdict": "MISSING",
@@ -881,37 +881,37 @@ CLASSIFICATIONS = {
     41: {
         "verdict": "RENAMED",
         "reason": "PolicyAllow draft implemented as ConsentDecision::Allow in distributed gate",
-        "evidence": "baoclaw-core/src/permissions/distributed_gate.rs:38 ConsentDecision::Allow"
+        "evidence": "kervan-core/src/permissions/distributed_gate.rs:38 ConsentDecision::Allow"
     },
     42: {
         "verdict": "RENAMED",
         "reason": "ConsentDenied draft implemented as ConsentDecision::Deny in distributed gate",
-        "evidence": "baoclaw-core/src/permissions/distributed_gate.rs:38 ConsentDecision::Deny"
+        "evidence": "kervan-core/src/permissions/distributed_gate.rs:38 ConsentDecision::Deny"
     },
     43: {
         "verdict": "RENAMED",
         "reason": "SearchResultHit draft implemented as UnifiedSearchHit / UnifiedSearchResultItem",
-        "evidence": "baoclaw-core/src/tools/builtins/unified_search_types.rs:180 & mesh/search.rs:63"
+        "evidence": "kervan-core/src/tools/builtins/unified_search_types.rs:180 & mesh/search.rs:63"
     },
     44: {
         "verdict": "ARTIFACT",
-        "reason": "User runtime configuration path ~/.baoclaw/config.json, not a repo file",
+        "reason": "User runtime configuration path ~/.kervan/config.json, not a repo file",
         "evidence": "docs/CONFIGURATION.md"
     },
     45: {
         "verdict": "RENAMED",
         "reason": "PublicKeyTamperedAlert draft implemented as PeerTrustStatus::KeyMismatch / NoiseHandshakeError::KeyMismatch",
-        "evidence": "baoclaw-core/src/mesh/peers.rs:97 & noise.rs:28"
+        "evidence": "kervan-core/src/mesh/peers.rs:97 & noise.rs:28"
     },
     46: {
         "verdict": "RENAMED",
         "reason": "ReactiveFreshnessProjection draft implemented as FreshnessProjection",
-        "evidence": "baoclaw-core/src/engine/catalog/projection/mod.rs:36 FreshnessProjection"
+        "evidence": "kervan-core/src/engine/catalog/projection/mod.rs:36 FreshnessProjection"
     },
     47: {
         "verdict": "MISSING",
         "reason": "DELETED in PR84 (216fdc1); cross-host agent mailbox file deleted",
-        "evidence": "baoclaw-core/src/mesh/mailbox.rs absent in master (PR #84)"
+        "evidence": "kervan-core/src/mesh/mailbox.rs absent in master (PR #84)"
     },
     48: {
         "verdict": "MISSING",
@@ -921,57 +921,57 @@ CLASSIFICATIONS = {
     49: {
         "verdict": "SUPERSEDED",
         "reason": "Context handoff via AgentMailbox superseded by execute_remote_subagent RPC",
-        "evidence": "baoclaw-core/src/engine/team/remote_dispatch.rs:25"
+        "evidence": "kervan-core/src/engine/team/remote_dispatch.rs:25"
     },
     50: {
         "verdict": "SUPERSEDED",
         "reason": "AgentMessage framing superseded by MeshFrameType::ToolPayload on stream 0x05",
-        "evidence": "baoclaw-core/src/mesh/framing.rs:16"
+        "evidence": "kervan-core/src/mesh/framing.rs:16"
     },
     51: {
         "verdict": "SUPERSEDED",
-        "reason": "Re-implemented in issue #114: baoclaw-core/src/mesh/cas.rs now exists (CasStore, CasStagingReceiver, FetchArtifactRequest, ArtifactChunkFrame, CasAck); deliverable transfer over Stream 0x06.",
-        "evidence": "baoclaw-core/src/mesh/cas.rs present; router.rs set_cas_leg + handle_cas_fetch/handle_cas_chunk/resolve_cas_ack"
+        "reason": "Re-implemented in issue #114: kervan-core/src/mesh/cas.rs now exists (CasStore, CasStagingReceiver, FetchArtifactRequest, ArtifactChunkFrame, CasAck); deliverable transfer over Stream 0x06.",
+        "evidence": "kervan-core/src/mesh/cas.rs present; router.rs set_cas_leg + handle_cas_fetch/handle_cas_chunk/resolve_cas_ack"
     },
     52: {
         "verdict": "SUPERSEDED",
-        "reason": "Re-implemented in issue #114: baoclaw-core/src/mesh/cas.rs now exists (CasStore, CasStagingReceiver, FetchArtifactRequest, ArtifactChunkFrame, CasAck); deliverable transfer over Stream 0x06.",
-        "evidence": "baoclaw-core/src/mesh/cas.rs present; router.rs set_cas_leg + handle_cas_fetch/handle_cas_chunk/resolve_cas_ack"
+        "reason": "Re-implemented in issue #114: kervan-core/src/mesh/cas.rs now exists (CasStore, CasStagingReceiver, FetchArtifactRequest, ArtifactChunkFrame, CasAck); deliverable transfer over Stream 0x06.",
+        "evidence": "kervan-core/src/mesh/cas.rs present; router.rs set_cas_leg + handle_cas_fetch/handle_cas_chunk/resolve_cas_ack"
     },
     53: {
         "verdict": "SUPERSEDED",
-        "reason": "Re-created in issue #114 as baoclaw-core/tests/mesh_cas_and_search_tests.rs (CAS deliverable transfer + federated-search integration tests over Stream 0x06).",
-        "evidence": "baoclaw-core/tests/mesh_cas_and_search_tests.rs present; 5 CAS E2E tests pass"
+        "reason": "Re-created in issue #114 as kervan-core/tests/mesh_cas_and_search_tests.rs (CAS deliverable transfer + federated-search integration tests over Stream 0x06).",
+        "evidence": "kervan-core/tests/mesh_cas_and_search_tests.rs present; 5 CAS E2E tests pass"
     },
     54: {
         "verdict": "SUPERSEDED",
-        "reason": "Re-implemented in issue #114: FetchArtifactRequest defined in baoclaw-core/src/mesh/cas.rs and used by router Stream 0x06 fetch path.",
-        "evidence": "baoclaw-core/src/mesh/cas.rs::FetchArtifactRequest; router.rs handle_cas_fetch"
+        "reason": "Re-implemented in issue #114: FetchArtifactRequest defined in kervan-core/src/mesh/cas.rs and used by router Stream 0x06 fetch path.",
+        "evidence": "kervan-core/src/mesh/cas.rs::FetchArtifactRequest; router.rs handle_cas_fetch"
     },
     55: {
         "verdict": "SUPERSEDED",
-        "reason": "Re-implemented in issue #114: ArtifactChunkFrame defined in baoclaw-core/src/mesh/cas.rs and streamed by router Stream 0x06.",
-        "evidence": "baoclaw-core/src/mesh/cas.rs::ArtifactChunkFrame; router.rs handle_cas_chunk"
+        "reason": "Re-implemented in issue #114: ArtifactChunkFrame defined in kervan-core/src/mesh/cas.rs and streamed by router Stream 0x06.",
+        "evidence": "kervan-core/src/mesh/cas.rs::ArtifactChunkFrame; router.rs handle_cas_chunk"
     },
     56: {
         "verdict": "SUPERSEDED",
-        "reason": "Re-implemented in issue #114: CasStore defined in baoclaw-core/src/mesh/cas.rs; content-addressed cache active and wired into daemon startup.",
-        "evidence": "baoclaw-core/src/mesh/cas.rs::CasStore; main.rs set_cas_leg"
+        "reason": "Re-implemented in issue #114: CasStore defined in kervan-core/src/mesh/cas.rs; content-addressed cache active and wired into daemon startup.",
+        "evidence": "kervan-core/src/mesh/cas.rs::CasStore; main.rs set_cas_leg"
     },
     57: {
         "verdict": "ARTIFACT",
-        "reason": "Layer confusion: implemented as subcommand '/mesh status' in Gateway SDK and 'baoclaw mesh status' in CLI",
-        "evidence": "ts-ipc/gateway/commandBridge.ts:899-927 & baoclaw-core/src/main.rs:2087"
+        "reason": "Layer confusion: implemented as subcommand '/mesh status' in Gateway SDK and 'kervan mesh status' in CLI",
+        "evidence": "ts-ipc/gateway/commandBridge.ts:899-927 & kervan-core/src/main.rs:2087"
     },
     58: {
         "verdict": "ARTIFACT",
-        "reason": "Layer confusion: implemented as subcommand '/mesh peers' in Gateway SDK and 'baoclaw mesh peers' in CLI",
-        "evidence": "ts-ipc/gateway/commandBridge.ts:930-949 & baoclaw-core/src/main.rs:2087"
+        "reason": "Layer confusion: implemented as subcommand '/mesh peers' in Gateway SDK and 'kervan mesh peers' in CLI",
+        "evidence": "ts-ipc/gateway/commandBridge.ts:930-949 & kervan-core/src/main.rs:2087"
     },
     59: {
         "verdict": "ARTIFACT",
-        "reason": "Layer confusion: implemented as subcommand '/mesh scan' in Gateway SDK and 'baoclaw mesh scan' in CLI",
-        "evidence": "ts-ipc/gateway/commandBridge.ts:951-968 & baoclaw-core/src/main.rs:2087"
+        "reason": "Layer confusion: implemented as subcommand '/mesh scan' in Gateway SDK and 'kervan mesh scan' in CLI",
+        "evidence": "ts-ipc/gateway/commandBridge.ts:951-968 & kervan-core/src/main.rs:2087"
     },
     60: {
         "verdict": "SUPERSEDED",
@@ -981,7 +981,7 @@ CLASSIFICATIONS = {
     61: {
         "verdict": "SUPERSEDED",
         "reason": "Inversion of control implemented via HeadlessEngineKit",
-        "evidence": "baoclaw-core/src/engine/kit.rs:18 HeadlessEngineKit"
+        "evidence": "kervan-core/src/engine/kit.rs:18 HeadlessEngineKit"
     },
     62: {
         "verdict": "RENAMED",
@@ -995,12 +995,12 @@ CLASSIFICATIONS = {
     },
     64: {
         "verdict": "SUPERSEDED",
-        "reason": "Duplicated gateway IPC clients consolidated into shared baoclaw-ipc package",
+        "reason": "Duplicated gateway IPC clients consolidated into shared kervan-ipc package",
         "evidence": "ts-ipc/client.ts SSOT consumed by gateways/feishu/"
     },
     65: {
         "verdict": "SUPERSEDED",
-        "reason": "Duplicated gateway IPC clients consolidated into shared baoclaw-ipc package",
+        "reason": "Duplicated gateway IPC clients consolidated into shared kervan-ipc package",
         "evidence": "ts-ipc/client.ts SSOT consumed by gateways/whatsapp/"
     },
     66: {
@@ -1016,47 +1016,47 @@ CLASSIFICATIONS = {
     68: {
         "verdict": "SUPERSEDED",
         "reason": "JSON-RPC handlers decomposed into scm_* handlers in src/shared_client/",
-        "evidence": "baoclaw-core/src/shared_client/mod.rs:370-870"
+        "evidence": "kervan-core/src/shared_client/mod.rs:370-870"
     },
     69: {
         "verdict": "SUPERSEDED",
         "reason": "CLI entrypoints consolidated into src/main.rs and ts-ipc/cli.ts",
-        "evidence": "baoclaw-core/src/main.rs & ts-ipc/cli.ts"
+        "evidence": "kervan-core/src/main.rs & ts-ipc/cli.ts"
     },
     70: {
         "verdict": "RENAMED",
         "reason": "SessionKey draft implemented as string session_id & RegistryEntry",
-        "evidence": "baoclaw-core/src/engine/session_persistence.rs:140 RegistryEntry"
+        "evidence": "kervan-core/src/engine/session_persistence.rs:140 RegistryEntry"
     },
     71: {
         "verdict": "MISSING",
         "reason": "OAuth token flow for MCP servers was deferred in Plan 01",
-        "evidence": "baoclaw-core/src/mcp/http.rs supports static bearer tokens only"
+        "evidence": "kervan-core/src/mcp/http.rs supports static bearer tokens only"
     },
     72: {
         "verdict": "SUPERSEDED",
         "reason": "Fake permission grant CLI command removed; live permission gate wired in core",
-        "evidence": "baoclaw-core/src/permissions/manager.rs"
+        "evidence": "kervan-core/src/permissions/manager.rs"
     },
     73: {
         "verdict": "SUPERSEDED",
         "reason": "Fake /permissions CLI command removed; replaced by live tool permission checks",
-        "evidence": "baoclaw-core/src/permissions/gate.rs"
+        "evidence": "kervan-core/src/permissions/gate.rs"
     },
     74: {
         "verdict": "RENAMED",
         "reason": "PermissionError draft implemented as DistributedConsentError / ToolError::PermissionDenied",
-        "evidence": "baoclaw-core/src/permissions/distributed_gate.rs:59 & tools/trait_def.rs:77"
+        "evidence": "kervan-core/src/permissions/distributed_gate.rs:59 & tools/trait_def.rs:77"
     },
     75: {
         "verdict": "SUPERSEDED",
         "reason": "Fake /permissions CLI command removed in consolidation",
-        "evidence": "baoclaw-core/src/permissions/manager.rs"
+        "evidence": "kervan-core/src/permissions/manager.rs"
     },
     76: {
         "verdict": "ARTIFACT",
-        "reason": "Directory vs file confusion: baoclaw-core/src/shared_client/ is a module directory",
-        "evidence": "baoclaw-core/src/shared_client/mod.rs exists as module directory"
+        "reason": "Directory vs file confusion: kervan-core/src/shared_client/ is a module directory",
+        "evidence": "kervan-core/src/shared_client/mod.rs exists as module directory"
     },
     77: {
         "verdict": "SUPERSEDED",
@@ -1066,22 +1066,22 @@ CLASSIFICATIONS = {
     78: {
         "verdict": "RENAMED",
         "reason": "IpcContract draft implemented as ALL_IPC_METHODS and ClientMethod enum",
-        "evidence": "ts-ipc/protocol.ts:98 & baoclaw-core/src/ipc/router.rs:70"
+        "evidence": "ts-ipc/protocol.ts:98 & kervan-core/src/ipc/router.rs:70"
     },
     79: {
         "verdict": "ARTIFACT",
-        "reason": "Directory vs file confusion: baoclaw-core/src/shared_client/ is a module directory",
-        "evidence": "baoclaw-core/src/shared_client/mod.rs exists as module directory"
+        "reason": "Directory vs file confusion: kervan-core/src/shared_client/ is a module directory",
+        "evidence": "kervan-core/src/shared_client/mod.rs exists as module directory"
     },
     80: {
         "verdict": "SUPERSEDED",
         "reason": "JSON-RPC request handlers modularized into shared_client/ modules",
-        "evidence": "baoclaw-core/src/shared_client/mod.rs"
+        "evidence": "kervan-core/src/shared_client/mod.rs"
     },
     81: {
         "verdict": "RENAMED",
         "reason": "SessionPersistence draft implemented as SessionRegistryIndex & PersistedSession",
-        "evidence": "baoclaw-core/src/engine/session_persistence.rs:153,187"
+        "evidence": "kervan-core/src/engine/session_persistence.rs:153,187"
     },
     82: {
         "verdict": "ARTIFACT",
@@ -1281,7 +1281,7 @@ def update_master_report(classified, counts):
         "",
         f"- **RENAMED ({counts['RENAMED']} adet):** Planlardaki sembol/yol adlarının kod tabanında başka isimlerle implemente edildiği tespit edilmiştir (ör. `TelegramBot` -> `TelegramGateway`, `HybridSearchEngine` -> `CatalogSearchEngine`).",
         f"- **SUPERSEDED ({counts['SUPERSEDED']} adet):** Bilinçli mimari konsolidasyon ve kaldırmalar (ör. Plan 01 sahte izin komutlarının temizlenmesi, `SubAgentFactory` yerine `HeadlessEngineKit`).",
-        f"- **ARTIFACT ({counts['ARTIFACT']} adet):** Taramadaki yanlış pozitifler (ör. `baoclaw-core/src/shared_client.rs` bir modül dizinidir; `NORMAL`, `SIGWINCH`, `EXDEV` üçüncü parti veya libc sabitleridir; `agent_tool.rs`'nin silinmesi zaten Plan 07A'nın amacıdır).",
+        f"- **ARTIFACT ({counts['ARTIFACT']} adet):** Taramadaki yanlış pozitifler (ör. `kervan-core/src/shared_client.rs` bir modül dizinidir; `NORMAL`, `SIGWINCH`, `EXDEV` üçüncü parti veya libc sabitleridir; `agent_tool.rs`'nin silinmesi zaten Plan 07A'nın amacıdır).",
         f"- **MISSING ({counts['MISSING']} adet):** Kod tabanındaki gerçek açıklar (TUI v2 eksik bileşenleri, silinen Mesh Mailbox ve CAS Sync yetenekleri, MCP OAuth ertelemesi)."
     ])
 

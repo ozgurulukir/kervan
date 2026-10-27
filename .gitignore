@@ -1,13 +1,13 @@
 # Rust
 /target/
 claude-core/target/
-baoclaw-core/target/
+kervan-core/target/
 **/*.rs.bk
 
 # Node
 node_modules
 ts-ipc/dist/
-baoclaw-web/dist/
+kervan-web/dist/
 
 # OS
 .DS_Store
@@ -19,7 +19,7 @@ Thumbs.db
 *.swp
 *.swo
 
-# Original Claude Code source (reference only, not part of BaoClaw)
+# Original Claude Code source (reference only, not part of Kervan)
 /src/
 
 # Kiro specs (local dev artifacts)
@@ -29,14 +29,14 @@ Thumbs.db
 .env
 .env.local
 
-# BaoClaw local config
-.baoclaw/mcp.local.json
+# Kervan local config
+.kervan/mcp.local.json
 
 # Book (source tracked, PDF generated locally)
 book
 book2
-.baoclaw/backups/
-BAOCLAW.md
+.kervan/backups/
+KERVAN.md
 .pdf
 history_part2.txt
 session_history_turns34-99.txt
@@ -47,10 +47,10 @@ docs/plans/
 .code-tandem/
 .nova/
 .rubik/
-.baoclaw/todo.json
-.baoclaw/catalog-events.db*
-.baoclaw/catalog.jsonl
-.baoclaw/worktrees/
+.kervan/todo.json
+.kervan/catalog-events.db*
+.kervan/catalog.jsonl
+.kervan/worktrees/
 pr_review_*_result.md
 
 # Throwaway smoke-test scripts

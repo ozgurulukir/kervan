@@ -1,5 +1,5 @@
 /**
- * Strongly-typed payload and parameter schemas for BaoClaw daemon RPCs.
+ * Strongly-typed payload and parameter schemas for Kervan daemon RPCs.
  */
 
 // ── Common IPC Payloads ──

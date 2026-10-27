@@ -105,7 +105,7 @@ const MessageView: React.FC<{ message: Message }> = ({ message }) => {
   const roleColor =
     message.role === "user" ? colors.role.user : colors.role.assistant;
 
-  const roleLabel = message.role === "user" ? "You" : "BaoClaw";
+  const roleLabel = message.role === "user" ? "You" : "Kervan";
 
   return (
     <Box flexDirection="column" marginY={1}>
@@ -134,9 +134,7 @@ export const MessageList: React.FC<MessageListProps> = ({ messages }) => {
   if (messages.length === 0) {
     return (
       <Box flexGrow={1} justifyContent="center" alignItems="center">
-        <Text color={colors.text.dim}>
-          Start a conversation with BaoClaw...
-        </Text>
+        <Text color={colors.text.dim}>Start a conversation with Kervan...</Text>
       </Box>
     );
   }

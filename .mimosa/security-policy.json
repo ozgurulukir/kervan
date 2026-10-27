@@ -3,9 +3,9 @@
   "threatModel": {
     "inherit": true,
     "assets": [
-      "~/.baoclaw/config.json (plaintext api_key, telegram.token)",
-      "~/.baoclaw/memory.jsonl (long-term memory)",
-      "~/.baoclaw/cross_session.db and session transcripts"
+      "~/.kervan/config.json (plaintext api_key, telegram.token)",
+      "~/.kervan/memory.jsonl (long-term memory)",
+      "~/.kervan/cross_session.db and session transcripts"
     ],
     "attackerControlledInputs": [
       "gateway message content (telegram/feishu/whatsapp/web chat text)",
@@ -13,18 +13,18 @@
       "model/LLM output: tool arguments, deliverable content and declared output paths"
     ],
     "trustBoundaries": [
-      "Single-operator desktop deployment: local CLI stdin/argv, environment variables (BAOCLAW_*, XDG_*) and the daemon Unix socket are operator-controlled, not attacker-controlled.",
+      "Single-operator desktop deployment: local CLI stdin/argv, environment variables (KERVAN_*, XDG_*) and the daemon Unix socket are operator-controlled, not attacker-controlled.",
       "Gateway chat content is attacker-controlled; telegram/feishu surfaces gate actions through chat allowlists.",
       "Model output is untrusted: catalog deliverable rel paths are re-validated at record_deliverable (fs_atomic::validate_in_tree_rel) and image mediaType extensions are whitelisted (imageFileExt)."
     ],
     "securityInvariants": [
       "catalog deliverable pointer/versioned paths stay inside the project cwd",
-      "saved images stay under /tmp/baoclaw-images",
+      "saved images stay under /tmp/kervan-images",
       "credentials from config are never logged or echoed"
     ],
     "exclusions": [
-      "baoclaw-core/target/**",
-      "baoclaw-core/src/tools/builtins/task_tool_tests.rs"
+      "kervan-core/target/**",
+      "kervan-core/src/tools/builtins/task_tool_tests.rs"
     ]
   },
   "network": {
@@ -45,7 +45,7 @@
     ]
   },
   "path": {
-    "allowedWriteRoots": ["~/.baoclaw", "/tmp/baoclaw-images"],
+    "allowedWriteRoots": ["~/.kervan", "/tmp/kervan-images"],
     "requireBasename": true
   },
   "data": {

@@ -1,5 +1,5 @@
 /**
- * Unified Gateway SDK for BaoClaw multi-channel messaging gateways.
+ * Unified Gateway SDK for Kervan multi-channel messaging gateways.
  */
 
 export * from "./types.js";

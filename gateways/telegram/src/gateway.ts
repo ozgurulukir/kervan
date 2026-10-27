@@ -1,5 +1,5 @@
 /**
- * BaoClaw Telegram Gateway — connects to the daemon as a second client via UDS.
+ * Kervan Telegram Gateway — connects to the daemon as a second client via UDS.
  * Each connection gets its own QueryEngine with independent conversation history.
  * The gateway is a SEPARATE process from the daemon and CLI.
  */
@@ -12,9 +12,9 @@ import {
   type ControlChannel,
   type DaemonConnector,
   type DaemonInfo,
-} from "baoclaw-ipc";
-import { createLogger } from "baoclaw-ipc/logger";
-import { isOwnStreamEvent } from "baoclaw-ipc/gateway";
+} from "kervan-ipc";
+import { createLogger } from "kervan-ipc/logger";
+import { isOwnStreamEvent } from "kervan-ipc/gateway";
 import { Bot, InputFile, type Context, type User } from "node-telegram-bot-api";
 import { fromPath, run } from "node-telegram-bot-api/node";
 import {
@@ -39,7 +39,7 @@ import {
   parsePermissionReply,
   type PermissionDecision,
 } from "./permission.js";
-import { loadConfig, baoclawHome } from "./config.js";
+import { loadConfig, kervanHome } from "./config.js";
 import {
   resolveEscalationChat,
   startEscalationPush,
@@ -64,7 +64,7 @@ process.on("unhandledRejection", (err) => {
   process.exit(1);
 });
 
-const PID_FILE = path.join(os.homedir(), ".baoclaw", "telegram-gateway.pid");
+const PID_FILE = path.join(os.homedir(), ".kervan", "telegram-gateway.pid");
 const MAX_TG_MSG = 4096;
 /** Characters of thinking text / tool input shown as a preview. */
 const PREVIEW_CHARS = 200;
@@ -79,7 +79,7 @@ const TOOL_OUTPUT_PREVIEW_CHARS = 500;
 export type ThinkingPreviewMode = "off" | "capped" | "all";
 
 /**
- * Map the BAOCLAW_TG_THINKING env value onto a preview policy:
+ * Map the KERVAN_TG_THINKING env value onto a preview policy:
  * "off" → never send; "all" → old behavior (every transition);
  * anything else (unset, "first", garbage) → capped at one per turn.
  */
@@ -93,7 +93,7 @@ export function resolveThinkingPreviewMode(
 
 /** Read once at gateway startup — per-process policy, not per-turn. */
 const THINKING_PREVIEW_MODE = resolveThinkingPreviewMode(
-  process.env.BAOCLAW_TG_THINKING,
+  process.env.KERVAN_TG_THINKING,
 );
 
 /**
@@ -103,7 +103,7 @@ const THINKING_PREVIEW_MODE = resolveThinkingPreviewMode(
  * decision logic is unit-testable without a live Telegram connection:
  * the per-turn cap (one preview per telegram turn), the resolver guard
  * (defense in depth against foreign events accepted by the legacy-daemon
- * fallback), and the BAOCLAW_TG_THINKING knob. The accumulator is always
+ * fallback), and the KERVAN_TG_THINKING knob. The accumulator is always
  * dropped on flush, even when nothing is sent.
  */
 export function createThinkingPreviewFlusher(deps: {
@@ -180,7 +180,7 @@ async function main() {
   if (!config.token) {
     logger.error("Error: Telegram bot token not set.");
     logger.error(
-      "Set telegram.token in ~/.baoclaw/config.json or TELEGRAM_BOT_TOKEN env var.",
+      "Set telegram.token in ~/.kervan/config.json or TELEGRAM_BOT_TOKEN env var.",
     );
     process.exit(1);
   }
@@ -191,7 +191,7 @@ async function main() {
     process.exit(1);
   }
 
-  logger.info("BaoClaw Telegram Gateway starting (daemon mode)...");
+  logger.info("Kervan Telegram Gateway starting (daemon mode)...");
 
   // ── Egress proxy (fail fast, before any connection is made) ──
   // Both the Bot transport and the raw file downloads route through this one
@@ -208,7 +208,7 @@ async function main() {
   logger.info(`Telegram egress: ${egressMode}`);
 
   // ── Discover and connect to daemon ──
-  logger.info("Discovering BaoClaw daemon...");
+  logger.info("Discovering Kervan daemon...");
   let ipcClient: IpcClient;
   let daemonInfo: DaemonInfo;
   let sessionState: SessionState;
@@ -305,7 +305,7 @@ async function main() {
     try {
       await bot.api.setMyDescription({
         description:
-          "BaoClaw — AI coding assistant with persistent memory. Talk to your project from anywhere.",
+          "Kervan — AI coding assistant with persistent memory. Talk to your project from anywhere.",
       });
     } catch (err: any) {
       logger.warn(`Failed to update bot description: ${err.message}`);
@@ -334,7 +334,7 @@ async function main() {
     );
   } else {
     escalationPush = startEscalationPush({
-      baoclawHome: baoclawHome(),
+      kervanHome: kervanHome(),
       chatId: escalationChatId,
       sendMessage,
       log: (line) => logger.warn(line),
@@ -426,7 +426,7 @@ async function main() {
     // Ownership gate (audit F2): a shared-session daemon fans every run's
     // stream to ALL connected IPC clients. Keep only events produced by this
     // connection's own run — foreign and untagged events are dropped (see
-    // baoclaw-ipc/gateway streamOwnership for the legacy-daemon fallback).
+    // kervan-ipc/gateway streamOwnership for the legacy-daemon fallback).
     if (!isOwnStreamEvent(params, ownClientId)) return;
     const event = params as Record<string, unknown>;
     const chatId = activeChatId;
@@ -591,7 +591,7 @@ async function main() {
             const ext = img.mediaType === "jpeg" ? "jpg" : img.mediaType;
             const tmpFile = path.join(
               os.tmpdir(),
-              `baoclaw-img-${Date.now()}-${index}.${ext}`,
+              `kervan-img-${Date.now()}-${index}.${ext}`,
             );
             fs.writeFileSync(tmpFile, img.buffer);
             const cap =
@@ -672,7 +672,7 @@ async function main() {
               try {
                 const tmpFile = path.join(
                   os.tmpdir(),
-                  `baoclaw-img-${Date.now()}.png`,
+                  `kervan-img-${Date.now()}.png`,
                 );
                 fs.writeFileSync(tmpFile, Buffer.from(b64Match[1], "base64"));
                 await sendPhoto(chatId, tmpFile, {
@@ -757,7 +757,7 @@ async function main() {
             try {
               const tmpFile = path.join(
                 os.tmpdir(),
-                `baoclaw-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
+                `kervan-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
               );
               fs.writeFileSync(tmpFile, img.buffer);
               await sendPhoto(chatId, tmpFile, {

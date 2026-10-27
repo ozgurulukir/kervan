@@ -6,7 +6,7 @@
  * configured proxy cannot be silently bypassed by a stray call site.
  *
  * Proxy URL resolution order (first match wins):
- *   1. `telegram.proxy` from ~/.baoclaw/config.json — explicit operator
+ *   1. `telegram.proxy` from ~/.kervan/config.json — explicit operator
  *      intent; wins over everything and is NOT subject to NO_PROXY;
  *   2. `HTTPS_PROXY` / `https_proxy` from the environment (uppercase first),
  *      unless `NO_PROXY` / `no_proxy` exempts the Telegram API host;
@@ -42,7 +42,7 @@ export class ProxyConfigError extends Error {
     super(
       `Invalid Telegram proxy URL: ${reason}. Supported proxy schemes: ` +
         `${SUPPORTED_SCHEMES_HINT}. Set telegram.proxy in ` +
-        `~/.baoclaw/config.json or the HTTPS_PROXY environment variable.`,
+        `~/.kervan/config.json or the HTTPS_PROXY environment variable.`,
     );
     this.name = "ProxyConfigError";
   }

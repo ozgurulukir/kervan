@@ -236,7 +236,7 @@ test("teleRow keeps dispatch.remote rows with node badge and failure state", asy
   const failed = ui.teleRow({
     kind: "dispatch.remote",
     ts: "2026-10-16T00:00:00Z",
-    node: "urn:baoclaw:node:9f8e7d6c",
+    node: "urn:kervan:node:9f8e7d6c",
     agent: "laptop",
     ok: false,
     reason: "node_unreachable",
@@ -248,7 +248,7 @@ test("teleRow keeps dispatch.remote rows with node badge and failure state", asy
   assert.equal(failed.isRollup, false);
   // The badge is node IDENTITY: the URN prefix is stripped before the
   // 8-char slice (the activity feed badge renders the same helper), so a
-  // URN-shaped node never shows the constant "urn:baoc".
+  // URN-shaped node never shows the constant "urn:kerv".
   assert.equal(failed.node, "9f8e7d6c");
   // No node on the event → empty badge, never "undefined".
   const noNode = ui.teleRow({
@@ -273,12 +273,12 @@ test("teleRow keeps dispatch.remote rows with node badge and failure state", asy
 
 test("nodeBadge strips the node URN prefix and slices identity", async () => {
   const ui = loadSmartUi();
-  assert.equal(ui.nodeBadge("urn:baoclaw:node:9f8e7d6cabbab00ba"), "9f8e7d6c");
+  assert.equal(ui.nodeBadge("urn:kervan:node:9f8e7d6cabbab00ba"), "9f8e7d6c");
   assert.equal(ui.nodeBadge("9f8e7d6cabbab00ba"), "9f8e7d6c");
   assert.equal(ui.nodeBadge(""), "");
   assert.equal(ui.nodeBadge(undefined), "");
   // Other URN namespaces are not node URNs — left alone (sliced only).
-  assert.equal(ui.nodeBadge("urn:baoclaw:artifact:p:d.html"), "urn:baoc");
+  assert.equal(ui.nodeBadge("urn:kervan:artifact:p:d.html"), "urn:kerv");
 });
 
 test("teleRow sums dispatch.remote burn extras only when present", async () => {
@@ -288,7 +288,7 @@ test("teleRow sums dispatch.remote burn extras only when present", async () => {
   const full = ui.teleRow({
     kind: "dispatch.remote",
     ts: "2026-10-16T00:00:00Z",
-    node: "urn:baoclaw:node:9f8e7d6c",
+    node: "urn:kervan:node:9f8e7d6c",
     alias: "laptop",
     ok: true,
     tokens_in: 60,
@@ -309,7 +309,7 @@ test("teleRow sums dispatch.remote burn extras only when present", async () => {
   const bare = ui.teleRow({
     kind: "dispatch.remote",
     ts: "2026-10-16T00:00:00Z",
-    node: "urn:baoclaw:node:9f8e7d6c",
+    node: "urn:kervan:node:9f8e7d6c",
     alias: "laptop",
     ok: true,
     cost_usd: 0.02,

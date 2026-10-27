@@ -130,7 +130,7 @@ export interface MemoryDecayConfig {
   prompt_char_budget: number;
 }
 
-export interface BaoClawConfig {
+export interface KervanConfig {
   model: string;
   api_type: string;
   api_key?: string | null;
@@ -242,7 +242,7 @@ export const DEFAULT_MEMORY_CONFIG: MemoryDecayConfig = {
   prompt_char_budget: 6000,
 };
 
-export function createDefaultConfig(): BaoClawConfig {
+export function createDefaultConfig(): KervanConfig {
   return {
     model: "claude-sonnet-4-20250514",
     api_type: "anthropic",
@@ -293,13 +293,13 @@ export function createDefaultConfig(): BaoClawConfig {
 }
 
 /**
- * BAOCLAW_HOME root, with the same resolution rules configPath() applies to
- * the env value: trimmed, falling back to the user's ~/.baoclaw. Surfaces
+ * KERVAN_HOME root, with the same resolution rules configPath() applies to
+ * the env value: trimmed, falling back to the user's ~/.kervan. Surfaces
  * that read non-config files under the home (e.g. the fleet event feed)
  * share this helper so env handling never diverges. Resolution is
  * single-sourced in the brand module (rebrand Phase A).
  */
-export function baoclawHome(): string {
+export function kervanHome(): string {
   return brandHome();
 }
 
@@ -308,15 +308,15 @@ export function configPath(customPath?: string): string {
     return customPath;
   }
   if (
-    process.env.BAOCLAW_CONFIG_PATH &&
-    process.env.BAOCLAW_CONFIG_PATH.trim() !== ""
+    process.env.KERVAN_CONFIG_PATH &&
+    process.env.KERVAN_CONFIG_PATH.trim() !== ""
   ) {
-    return process.env.BAOCLAW_CONFIG_PATH;
+    return process.env.KERVAN_CONFIG_PATH;
   }
-  return path.join(baoclawHome(), "config.json");
+  return path.join(kervanHome(), "config.json");
 }
 
-export function normalizeProfiles(cfg: BaoClawConfig): void {
+export function normalizeProfiles(cfg: KervanConfig): void {
   if (cfg.model_profiles && Object.keys(cfg.model_profiles).length > 0) {
     return;
   }
@@ -355,7 +355,7 @@ export function normalizeProfiles(cfg: BaoClawConfig): void {
   }
 }
 
-export function syncProfilesToLegacy(cfg: BaoClawConfig): void {
+export function syncProfilesToLegacy(cfg: KervanConfig): void {
   if (!cfg.model_profiles || Object.keys(cfg.model_profiles).length === 0) {
     return;
   }
@@ -395,7 +395,7 @@ function safeEscalationChatId(raw: unknown): number | null {
   return null;
 }
 
-export function loadConfig(customPath?: string): BaoClawConfig {
+export function loadConfig(customPath?: string): KervanConfig {
   const filePath = configPath(customPath);
   securePrivateFile(filePath);
 
@@ -409,7 +409,7 @@ export function loadConfig(customPath?: string): BaoClawConfig {
   }
 
   const base = createDefaultConfig();
-  const cfg: BaoClawConfig = {
+  const cfg: KervanConfig = {
     ...base,
     ...raw,
     teams: { ...base.teams, ...(raw.teams ?? {}) },
@@ -516,11 +516,11 @@ export function loadConfig(customPath?: string): BaoClawConfig {
     token:
       typeof web.token === "string"
         ? web.token
-        : (process.env.BAOCLAW_WEB_TOKEN ?? ""),
+        : (process.env.KERVAN_WEB_TOKEN ?? ""),
     host:
       typeof web.host === "string"
         ? web.host
-        : (process.env.BAOCLAW_WEB_HOST ?? "127.0.0.1"),
+        : (process.env.KERVAN_WEB_HOST ?? "127.0.0.1"),
     port: typeof web.port === "number" ? web.port : 8080,
   };
 
@@ -537,7 +537,7 @@ export function loadConfig(customPath?: string): BaoClawConfig {
   return cfg;
 }
 
-export function saveConfig(config: BaoClawConfig, customPath?: string): void {
+export function saveConfig(config: KervanConfig, customPath?: string): void {
   const filePath = configPath(customPath);
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -560,7 +560,7 @@ export function saveConfig(config: BaoClawConfig, customPath?: string): void {
 }
 
 export function resolveApiKey(
-  config: BaoClawConfig,
+  config: KervanConfig,
   profileName?: string,
 ): string | null {
   const targetProfile =

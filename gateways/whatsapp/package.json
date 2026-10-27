@@ -1,6 +1,6 @@
 {
-  "name": "baoclaw-whatsapp",
-  "version": "2.1.0",
+  "name": "kervan-whatsapp",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.0-rc14",
     "aes-js": "^3.1.2",
-    "baoclaw-ipc": "*",
+    "kervan-ipc": "*",
     "qrcode-terminal": "^0.12.0",
     "socks-proxy-agent": "^10.0.0"
   },

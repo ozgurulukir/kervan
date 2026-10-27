@@ -1,4 +1,4 @@
-# 🐾 BaoClaw v2.1.0
+# 🐾 Kervan v3.0.0
 
 **An AI coding agent with persistent memory, multi-client access, and experimental self-improvement features.**
 
@@ -8,7 +8,7 @@
 
 ## Documentation
 
-**Using BaoClaw**
+**Using Kervan**
 
 - [Usage guide](docs/USAGE.md) — install, first run, daily workflow
 - [Features & command reference](docs/FEATURES.md) — feature walkthrough, CLI/Telegram commands, cron examples
@@ -39,27 +39,27 @@ Chinese translation may lag behind it.
 
 <a name="english"></a>
 
-## What is BaoClaw?
+## What is Kervan?
 
-BaoClaw is an open-source AI coding agent with a Rust core engine, persistent memory, local multi-client session sharing, multi-project fleet management, a cron scheduler, and experimental self-improvement features. It runs as a single global daemon on your machine, managing multiple project sessions simultaneously. Your terminal, Telegram, WhatsApp, and Feishu can connect to this daemon — each routed to a project session or central Home HQ, orchestrating background teams and natural language dispatch across repositories.
+Kervan is an open-source AI coding agent with a Rust core engine, persistent memory, local multi-client session sharing, multi-project fleet management, a cron scheduler, and experimental self-improvement features. It runs as a single global daemon on your machine, managing multiple project sessions simultaneously. Your terminal, Telegram, WhatsApp, and Feishu can connect to this daemon — each routed to a project session or central Home HQ, orchestrating background teams and natural language dispatch across repositories.
 
-BaoClaw can retain selected knowledge about you and your projects over time. Self-improvement features are heuristic and should be reviewed by the user.
+Kervan can retain selected knowledge about you and your projects over time. Self-improvement features are heuristic and should be reviewed by the user.
 
 Detailed feature walkthrough and command reference: [docs/FEATURES.md](docs/FEATURES.md).
 
 ## Monorepo Layout & Workspace Map
 
-BaoClaw is structured as a monorepo combining a Rust daemon with a single-root Node.js/TypeScript workspace:
+Kervan is structured as a monorepo combining a Rust daemon with a single-root Node.js/TypeScript workspace:
 
 ```text
 .
-├── baoclaw-core/          # Rust daemon & CLI binaries (baoclaw-core, bao-team)
-├── ts-ipc/                # Shared IPC client library (baoclaw-ipc), CLI, and Ink TUI
+├── kervan-core/          # Rust daemon & CLI binaries (kervan-core, kervan-team)
+├── ts-ipc/                # Shared IPC client library (kervan-ipc), CLI, and Ink TUI
 ├── gateways/              # Surface-specific chat gateways
-│   ├── telegram/          # Telegram bot gateway (baoclaw-telegram)
-│   ├── feishu/            # Feishu/Lark bot gateway (baoclaw-feishu)
-│   ├── whatsapp/          # WhatsApp gateway (baoclaw-whatsapp)
-│   └── web/               # Web chat frontend & server (baoclaw-web)
+│   ├── telegram/          # Telegram bot gateway (kervan-telegram)
+│   ├── feishu/            # Feishu/Lark bot gateway (kervan-feishu)
+│   ├── whatsapp/          # WhatsApp gateway (kervan-whatsapp)
+│   └── web/               # Web chat frontend & server (kervan-web)
 ├── docs/                  # Technical documentation & operational runbooks
 ├── Makefile               # Shortcuts for setup, testing, formatting, and running
 └── install.sh             # Canonical installer script
@@ -93,7 +93,7 @@ real credentials in examples or test fixtures.
                 │  Unix Socket (IPC)       │
                 │  JSON-RPC 2.0 / NDJSON   │
        ┌────────┴──────────────────────────┐
-       │    Global BaoClaw Daemon (Rust)   │
+       │    Global Kervan Daemon (Rust)   │
        │    One daemon, multiple sessions  │
        │                                   │
        │  ┌────────────┐ ┌────────────┐   │
@@ -135,24 +135,24 @@ system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
 ### Quick Start (Linux / macOS)
 
 ```bash
-git clone https://github.com/baohx/BaoClaw.git
-cd BaoClaw
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
 ./install.sh
 ```
 
-The installer builds the Rust core, installs Node.js dependencies at the npm workspace root, pre-bundles the CLI (`npm run build:cli`), and creates launchers (`baoclaw`, `baoclaw-tui`, `baoclaw-web`, etc.) in `~/.local/bin/`.
+The installer builds the Rust core, installs Node.js dependencies at the npm workspace root, pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in `~/.local/bin/`.
 
 ### Windows (WSL2)
 
-BaoClaw requires a Unix environment. On Windows, use WSL2:
+Kervan requires a Unix environment. On Windows, use WSL2:
 
 ```powershell
 # Install WSL2 if not already installed
 wsl --install
 
 # Inside WSL2
-git clone https://github.com/baohx/BaoClaw.git
-cd BaoClaw
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
 ./install.sh
 ```
 
@@ -164,11 +164,11 @@ To set up the repository for development without running `install.sh`:
 # 1. Install all dependencies (Rust dependencies + hoisted npm workspaces)
 make install
 # Or manually:
-cd baoclaw-core && cargo fetch && cd ..
+cd kervan-core && cargo fetch && cd ..
 npm install
 
 # 2. Build Rust binaries & TS CLI bundle
-cargo build --manifest-path baoclaw-core/Cargo.toml --release
+cargo build --manifest-path kervan-core/Cargo.toml --release
 npm run build:cli
 
 # 3. Set your API key
@@ -178,7 +178,7 @@ export ANTHROPIC_API_KEY=your-key
 export ANTHROPIC_BASE_URL=https://your-provider.com/v1
 
 # 4. Start the daemon and CLI
-make run      # Terminal 1: starts baoclaw-core daemon
+make run      # Terminal 1: starts kervan-core daemon
 make cli      # Terminal 2: runs interactive CLI connected to the daemon
 ```
 
@@ -191,7 +191,7 @@ To verify your environment and run tests across workspaces:
 npm run verify-all
 
 # Run Rust test suite
-cargo test --manifest-path baoclaw-core/Cargo.toml
+cargo test --manifest-path kervan-core/Cargo.toml
 
 # Run TypeScript test suites across all workspaces
 npm test

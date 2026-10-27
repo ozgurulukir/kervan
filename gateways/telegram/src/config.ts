@@ -1,16 +1,16 @@
 /**
  * Telegram gateway configuration — reads token, chat allowlist and egress
- * proxy from ~/.baoclaw/config.json with env-var fallback for the token.
+ * proxy from ~/.kervan/config.json with env-var fallback for the token.
  */
 import {
-  baoclawHome,
+  kervanHome,
   configPath,
   loadConfig as loadSharedConfig,
   type TelegramConfig,
-} from "baoclaw-ipc/config";
+} from "kervan-ipc/config";
 
 export const CONFIG_PATH = configPath();
-export { baoclawHome };
+export { kervanHome };
 export type { TelegramConfig };
 
 export function loadConfig(customPath?: string): TelegramConfig {

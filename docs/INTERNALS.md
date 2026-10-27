@@ -1,30 +1,30 @@
-# BaoClaw Internals: How the Engine Works
+# Kervan Internals: How the Engine Works
 
 > Extracted from the root README — see [README.md](../README.md) for the project overview.
 
-This section describes the five core mechanisms that make BaoClaw tick: **Memory**, **Context**, **Evolution**, **System Prompt**, and **Model Fallback**. All are implemented in the Rust core engine (`baoclaw-core/src/engine/`).
+This section describes the five core mechanisms that make Kervan tick: **Memory**, **Context**, **Evolution**, **System Prompt**, and **Model Fallback**. All are implemented in the Rust core engine (`kervan-core/src/engine/`).
 
 ---
 
 ### 1. 🧠 Memory Mechanism
 
-BaoClaw has two complementary memory layers: **Long-Term Memory** (cross-session facts/preferences) and **Session Memory** (rolling summary within a conversation).
+Kervan has two complementary memory layers: **Long-Term Memory** (cross-session facts/preferences) and **Session Memory** (rolling summary within a conversation).
 
 #### Long-Term Memory (`memory.jsonl`)
 
-| Aspect         | Detail                                                                                         |
-| -------------- | ---------------------------------------------------------------------------------------------- |
-| **Scope**      | Two levels: global (`~/.baoclaw/memory.jsonl`) and project (`<project>/.baoclaw/memory.jsonl`) |
-| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)              |
-| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                     |
-| **Injection**  | Loaded at daemon startup → `build_prompt_fragment()` → appended to system prompt               |
-| **Recall**     | `MemorySearch` tool — keyword search over the store; hits get a decay recall boost             |
-| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                               |
+| Aspect         | Detail                                                                                       |
+| -------------- | -------------------------------------------------------------------------------------------- |
+| **Scope**      | Two levels: global (`~/.kervan/memory.jsonl`) and project (`<project>/.kervan/memory.jsonl`) |
+| **Categories** | `fact` (user told me X), `preference` (user prefers Y), `decision` (we decided Z)            |
+| **Storage**    | Append-only JSONL, one JSON object per line, owner-only permissions (0600)                   |
+| **Injection**  | Loaded at daemon startup → `build_prompt_fragment()` → appended to system prompt             |
+| **Recall**     | `MemorySearch` tool — keyword search over the store; hits get a decay recall boost           |
+| **Management** | `/memory add`, `/memory list`, `/memory delete`, `/memory clear`                             |
 
 When the daemon starts, `MemoryStore::load()` reads the global
-`~/.baoclaw/memory.jsonl`, and `build_prompt_fragment()` generates a formatted
+`~/.kervan/memory.jsonl`, and `build_prompt_fragment()` generates a formatted
 block that becomes part of the `append_system_prompt` injected into every
-conversation turn. Project-level `<project>/.baoclaw/memory.jsonl` is supported
+conversation turn. Project-level `<project>/.kervan/memory.jsonl` is supported
 by the store API but is not currently loaded into the prompt.
 
 **Bounded prompt fragment:** the fragment does NOT dump the whole store.
@@ -55,7 +55,7 @@ ranks entries in the fragment and slows their decay.
 
 #### Auto-Decision Extraction from Deliverables (`extractor.rs`)
 
-To prevent loss of architectural context between sub-agent sessions, BaoClaw automatically extracts decisions from team deliverables (ADRs, RFCs, technical blueprints) into long-term memory:
+To prevent loss of architectural context between sub-agent sessions, Kervan automatically extracts decisions from team deliverables (ADRs, RFCs, technical blueprints) into long-term memory:
 
 1. **Detection Heuristics:**
    - **Path Patterns:** Matches `docs/adr/`, `docs/rfcs/`, `docs/architecture/`, `rfc-*.md`, `adr-*.md`, or `*architecture*.md`.
@@ -72,13 +72,13 @@ To prevent loss of architectural context between sub-agent sessions, BaoClaw aut
    - **Sub-Agents:** Query decisions specifically using `MemorySearchTool` with optional `"category": "decision"`, receiving full source provenance in returned results.
    - **Operators:** Inspect project decisions via CLI:
      ```bash
-     bao-team decisions list [--project <slug>] [--category <cat>] [--json]
-     bao-team catalog extract-decisions <urn_or_path> [--project <slug>] [--dry-run]
+     kervan-team decisions list [--project <slug>] [--category <cat>] [--json]
+     kervan-team catalog extract-decisions <urn_or_path> [--project <slug>] [--dry-run]
      ```
 
 #### Episodic Staleness & Incident Memory Cases (`incidents.rs`)
 
-When upstream deliverables change, the reactive freshness projection and catalog event bus propagate staleness (`Status: Red`). To preserve historical incident context and prevent repetitive breakage patterns across agent sessions, BaoClaw synthesizes structured episodic incident memories:
+When upstream deliverables change, the reactive freshness projection and catalog event bus propagate staleness (`Status: Red`). To preserve historical incident context and prevent repetitive breakage patterns across agent sessions, Kervan synthesizes structured episodic incident memories:
 
 1. **Incident Case Synthesis (`IncidentSynthesizer`):**
    - **Upstream Invalidation:** Triggered when `CatalogStore::invalidate_recursive` or `FederatedCatalog` invalidates downstream dependents. Formatted as `[STALENESS-CASE] Upstream '{trigger_urn}' invalidated downstream '{affected_urn}'.`
@@ -98,7 +98,7 @@ A per-session rolling summary that persists across the lifetime of a session —
 
 | Aspect               | Detail                                                                                                                |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| **Storage**          | `~/.baoclaw/sessions/{session_id}.memory.md`                                                                          |
+| **Storage**          | `~/.kervan/sessions/{session_id}.memory.md`                                                                           |
 | **First update**     | Triggers at **6 messages** (if summary is empty)                                                                      |
 | **Refresh interval** | Every **10 messages** after the last update                                                                           |
 | **Stall protection** | The interval baseline re-anchors when history shrinks (compaction used to freeze updates for the rest of the session) |
@@ -132,7 +132,7 @@ compaction.
 
 ### 2. 📐 Context Mechanism
 
-BaoClaw targets a 200K-token context window with a multi-layer compaction strategy and calibrated token counting.
+Kervan targets a 200K-token context window with a multi-layer compaction strategy and calibrated token counting.
 
 #### Token Counting (`token_counter.rs`)
 
@@ -142,7 +142,7 @@ BaoClaw targets a 200K-token context window with a multi-layer compaction strate
 | **Auto-compact threshold** | 70% = **140,000 tokens**                                                               |
 | **Tokenizer**              | `cl100k_base` (GPT-4 tokenizer, ~5-10% over-count for Claude)                          |
 | **Counting strategy**      | Calibrated from API response `usage.input_tokens` → anchored baseline + tiktoken delta |
-| **Baseline persistence**   | `~/.baoclaw/sessions/{id}.baseline.json` — restores calibration after restart          |
+| **Baseline persistence**   | `~/.kervan/sessions/{id}.baseline.json` — restores calibration after restart           |
 
 **Budget levels (for 200K window):**
 
@@ -199,8 +199,8 @@ The system prompt is split into **static** (cached) and **dynamic** (per-turn) p
 
 1. Core system prompt (or custom override)
 2. Working directory + "show full content" instruction
-3. Project instructions from `BAOCLAW.md`
-4. Project rules from `.baoclaw/rules/*.md` (path-filtered against recent files)
+3. Project instructions from `KERVAN.md`
+4. Project rules from `.kervan/rules/*.md` (path-filtered against recent files)
 5. Append system prompt = **skills** + **long-term memory** + **evolution prompt**
 
 **Dynamic part** (`build_dynamic_reminder()`) — injected into the **last user message** as `<system-reminder>`:
@@ -214,7 +214,7 @@ This split ensures the cached system prompt prefix stays stable across turns —
 
 ```
 1. find_latest_session_for_cwd(cwd, session_id)
-     → FNV-1a hash of cwd → scan ~/.baoclaw/sessions/ for matching .jsonl,
+     → FNV-1a hash of cwd → scan ~/.kervan/sessions/ for matching .jsonl,
        restricted to the caller's own surface (exact id first, then the
        same `{cwd_hash}-{surface}` suffix) — cross-surface resumes never happen
 2. TranscriptWriter::load_async(session_id) → read all entries asynchronously
@@ -239,16 +239,16 @@ implementation reused the newest transcript for the cwd, letting a busy
 gateway surface hijack the main session's snapshot and memory). Legacy
 8-char-hash `-main` sessions are migrated forward on boot.
 
-**Home HQ session & Multi-Project Routing:** when the daemon boots or a client connects without an explicit project working directory, it adopts `home` (`session: home`). Rather than executing inside raw `$HOME`, Home Base is isolated to a dedicated scratchpad workspace (`~/.baoclaw/workspace/`, initialized with a `*\n!.gitignore` ignore file). In Home Base, the engine operates as a unique, non-evictable **Root Anchor Context (Motherboard)** with a **Dual-Persona** operational doctrine:
+**Home HQ session & Multi-Project Routing:** when the daemon boots or a client connects without an explicit project working directory, it adopts `home` (`session: home`). Rather than executing inside raw `$HOME`, Home Base is isolated to a dedicated scratchpad workspace (`~/.kervan/workspace/`, initialized with a `*\n!.gitignore` ignore file). In Home Base, the engine operates as a unique, non-evictable **Root Anchor Context (Motherboard)** with a **Dual-Persona** operational doctrine:
 
 - **Root Anchor Context vs. Cartridge Sessions:** Project sessions (`{cwd_hash}-main`) and sub-agent workers (`team-{team_id}-{agent_id}`) are modular, evictable _Cartridge Sessions_. The Home Base context is the non-evictable root console. Raw compiler outputs, stack traces, and massive diffs are barred from Home Base (Anti-Poisoning Invariant); Home Context only receives synthesized executive deliverables.
 - **Dual-Persona Operational Doctrine:**
-  - _Role 1 (Trusted Personal Assistant):_ Directly handles general knowledge Q&A, brainstorming, web research (`WebSearchTool`/`WebFetchTool`), personal memory (`MemoryTool`/`USER.md`), alarms/schedules (`CronTool`/`TaskTool`/`WakeTool`), and scratchpad drafts (`~/.baoclaw/workspace/`). Never attempts to discover projects or dispatch teams for non-engineering requests.
+  - _Role 1 (Trusted Personal Assistant):_ Directly handles general knowledge Q&A, brainstorming, web research (`WebSearchTool`/`WebFetchTool`), personal memory (`MemoryTool`/`USER.md`), alarms/schedules (`CronTool`/`TaskTool`/`WakeTool`), and scratchpad drafts (`~/.kervan/workspace/`). Never attempts to discover projects or dispatch teams for non-engineering requests.
   - _Role 2 (Engineering Director):_ For codebase tasks (features, bug fixes, refactoring, code reviews, builds), enforces strict delegation: discover target repository via `ProjectTool`, dispatch teams via `TeamTool(project: "...")`, and synthesize findings back for the user. Direct code modification in Home Base is prohibited.
-- **Role-Based Tool Scoping:** Raw file modification tools (`FileEditTool`, `NotebookEditTool`) are excluded via snapshot filtering, and mutating writes (`FileWriteTool`) are strictly jailed within `~/.baoclaw/workspace/` and `~/.baoclaw`.
+- **Role-Based Tool Scoping:** Raw file modification tools (`FileEditTool`, `NotebookEditTool`) are excluded via snapshot filtering, and mutating writes (`FileWriteTool`) are strictly jailed within `~/.kervan/workspace/` and `~/.kervan`.
 - **Fail-Fast Project Targeting:** Invoking `TeamTool` without a `project` parameter in Home Base auto-targets if exactly 1 project is registered; if multiple projects or none are registered, it fails fast with an actionable error directing the model to inspect `ProjectTool`.
-- **Custom Assistant Persona:** Users can place an optional `~/.baoclaw/ASSISTANT.md` to customize the assistant's name, persona traits, and communication style, which is automatically appended to the Home Base prompt.
-- **Runtime Switching:** Clients can switch contexts across registered projects at runtime via `projectsSwitch` (`switch_shared_client`), dynamically swapping the active directory, transcript snapshot, and project-isolated memory without dropping the IPC connection. Registered projects are tracked in `~/.baoclaw/projects.json` via `ProjectRegistry`.
+- **Custom Assistant Persona:** Users can place an optional `~/.kervan/ASSISTANT.md` to customize the assistant's name, persona traits, and communication style, which is automatically appended to the Home Base prompt.
+- **Runtime Switching:** Clients can switch contexts across registered projects at runtime via `projectsSwitch` (`switch_shared_client`), dynamically swapping the active directory, transcript snapshot, and project-isolated memory without dropping the IPC connection. Registered projects are tracked in `~/.kervan/projects.json` via `ProjectRegistry`.
 
 **Background summary generation** ensures Tier 1 is always available:
 
@@ -265,7 +265,7 @@ The experimental self-evolution engine records interaction data and can create o
 #### File Layout
 
 ```
-~/.baoclaw/evolution/
+~/.kervan/evolution/
 ├── trajectories.jsonl          # Every interaction record (append-only)
 ├── session_summaries.jsonl     # Structured summary per session close
 ├── skill_stats.json            # Per-skill usage tracking
@@ -324,7 +324,7 @@ Start of new session
 **Skill promotion** (`promote_skill`):
 
 ```
-Candidate approved → Move from candidates/ to ~/.baoclaw/skills/{name}.md
+Candidate approved → Move from candidates/ to ~/.kervan/skills/{name}.md
                      Remove candidate file
                      Skill loaded in all future sessions
 ```
@@ -334,14 +334,14 @@ Candidate approved → Move from candidates/ to ~/.baoclaw/skills/{name}.md
 ```
 Read all trajectories → Create preference pairs
     Each pair: { prompt, response, rating: chosen/rejected/neutral }
-    Output: ~/.baoclaw/evolution/training_export.jsonl
+    Output: ~/.kervan/evolution/training_export.jsonl
     Can be adapted for DPO/RLHF fine-tuning
 ```
 
 #### Full Evolution Loop
 
 ```
- Use BaoClaw ────→ Trajectories recorded (every interaction)
+ Use Kervan ────→ Trajectories recorded (every interaction)
       │                     │
       │                     ▼
       │            Complex task succeeds? (≥3 tools)
@@ -393,12 +393,12 @@ The system prompt is assembled in 5 ordered layers. The order matters for API pr
 │   • Instructs agent to output full file content          │
 ├──────────────────────────────────────────────────────────┤
 │ Layer 3: Project Instructions                            │
-│   • From BAOCLAW.md (project root or .baoclaw/)          │
+│   • From KERVAN.md (project root or .kervan/)          │
 │   • Loaded once, cached across turns                     │
-│   • Also loads .baoclaw/rules/*.md (path-filtered)       │
+│   • Also loads .kervan/rules/*.md (path-filtered)       │
 ├──────────────────────────────────────────────────────────┤
 │ Layer 4: Append System Prompt                            │
-│   • Skills (personal ~/.baoclaw/skills/ + project)       │
+│   • Skills (personal ~/.kervan/skills/ + project)       │
 │   • Long-term memory (facts, preferences, decisions)     │
 │   • Evolution prompt (pending reviews, skill candidates) │
 ├──────────────────────────────────────────────────────────┤
@@ -413,7 +413,7 @@ The system prompt is assembled in 5 ordered layers. The order matters for API pr
 
 **How skills & memory are loaded:**
 
-1. At daemon startup: `load_skills_for_prompt(cwd)` → discovers all skill `.md` files; `MemoryStore::load()` → reads global `~/.baoclaw/memory.jsonl`
+1. At daemon startup: `load_skills_for_prompt(cwd)` → discovers all skill `.md` files; `MemoryStore::load()` → reads global `~/.kervan/memory.jsonl`
 2. Skills are frozen into the append prompt at startup (they don't change mid-session)
 3. Long-term memory and evolution nudges are the exception: the engine re-renders that fragment **once per query** (`query_engine.rs`), so mid-session `MemoryTool` saves and pending reviews reach the model without a restart — but they change rarely enough that the prefix cache stays warm between changes
 
@@ -421,7 +421,7 @@ The system prompt is assembled in 5 ordered layers. The order matters for API pr
 
 ### 5. 🔁 Model Fallback Mechanism
 
-When the primary model is unavailable or rate-limited, BaoClaw automatically falls back through a configurable chain of models.
+When the primary model is unavailable or rate-limited, Kervan automatically falls back through a configurable chain of models.
 
 #### Fallback Chain
 
@@ -615,7 +615,7 @@ intact.
 
 ### 7. ⚡ Tool Execution Pipeline & Resolution Performance
 
-The tool execution engine (`baoclaw-core/src/tools/executor.rs`) routes and runs tool invocations across turns:
+The tool execution engine (`kervan-core/src/tools/executor.rs`) routes and runs tool invocations across turns:
 
 | Mechanism                  | Implementation                                                          | Benefit                                                                                    |
 | :------------------------- | :---------------------------------------------------------------------- | :----------------------------------------------------------------------------------------- |
@@ -676,14 +676,14 @@ This guarantees that headless sub-agents never require broad mutating permission
 
 ### 9. 🗂️ Unified Catalog & Provenance Indexer
 
-BaoClaw provides a centralized, cross-project indexing and cataloging engine (`baoclaw-core/src/engine/catalog/`). It acts as a single source of truth for tracking assets across five extensible categories: `artifact`, `skill`, `prompt`, `plugin`, and `memory`.
+Kervan provides a centralized, cross-project indexing and cataloging engine (`kervan-core/src/engine/catalog/`). It acts as a single source of truth for tracking assets across five extensible categories: `artifact`, `skill`, `prompt`, `plugin`, and `memory`.
 
 #### Unified Resource Names (URNs)
 
 Every catalog entry is globally addressable via a deterministic URN:
 
 ```text
-urn:baoclaw:<category>:<project>:<resource_id>
+urn:kervan:<category>:<project>:<resource_id>
 ```
 
 - `category`: The subsystem category (`artifact`, `skill`, `prompt`, `plugin`, `memory`).
@@ -700,7 +700,7 @@ When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned 
 
 #### Catalog Storage, Optimistic Concurrency & Crash Recovery
 
-- **Event Sourcing**: The single source of truth is an append-only SQLite WAL event log at `.baoclaw/catalog-events.db` (`synchronous=FULL`, `busy_timeout=5000`). Events (`EntryRecorded`, `EntryRemoved`, `EntryInvalidated`, `EntryRevalidated`, `DeliverableVersionRecorded`) are recorded with monotonic `seq` positions and per-stream versioning.
+- **Event Sourcing**: The single source of truth is an append-only SQLite WAL event log at `.kervan/catalog-events.db` (`synchronous=FULL`, `busy_timeout=5000`). Events (`EntryRecorded`, `EntryRemoved`, `EntryInvalidated`, `EntryRevalidated`, `DeliverableVersionRecorded`) are recorded with monotonic `seq` positions and per-stream versioning.
 - **Deliverable Stream Identity**: Deliverables use stable stream keys formatted as `deliverable/<project_slug>/<pointer_rel_path>`.
 - **Rel-Path Boundary**: `record_deliverable` validates `pointer_rel`/`versioned_rel` with `fs_atomic::validate_in_tree_rel` before joining them under the project `cwd`; absolute fragments (which would replace the join base) and `..` components are rejected with `CatalogError::InvalidPath`.
 - **Optimistic Concurrency (`append_if`)**: Writes enforce `Compare` precondition checks asserting that the stream is at the expected `base_version` captured when agent execution begins. Multi-stream comparisons run atomically inside a single `BEGIN IMMEDIATE` transaction.
@@ -709,10 +709,10 @@ When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned 
   - `reject`: Removes conflicting files from disk.
   - `supersede`: Unconditionally force-appends the deliverable version and advances the pointer.
 - **Crash Recovery & Orphan GC (`reconcile_pointers`)**: On daemon startup, `reconcile_pointers` reconciles all pointers against committed SQLite events, repairing missing or stale pointers and garbage-collecting uncommitted orphan versioned files from crashes.
-- **Derived JSONL Snapshot**: `.baoclaw/catalog.jsonl` is maintained as a derived, debounced export written atomically via `atomic-write-file` with full directory fsync.
+- **Derived JSONL Snapshot**: `.kervan/catalog.jsonl` is maintained as a derived, debounced export written atomically via `atomic-write-file` with full directory fsync.
 - **Pure Replay & Projection**: On open, `CatalogStore` replays event records through a pure fold to reconstruct in-memory indices (`O(1)` URN, category, path lookups, and an inverted upstream-to-dependents dependency graph).
 - **Sha-Aware Registration (ADR Phase 1)**: `CatalogEvent::EntryRegistered` carries serde-default provenance fields (`content_sha256`, `origin_node`, `agent_id`, `team_id`); pre-change event JSON replays unchanged. The fold maintains a content-hash index (`by_content_hash`) answering `CatalogStore::find_by_sha` and the `CatalogQuery.content_sha256` filter. Registrations that vouch for content addressing stamp `metadata.content_sha256` (harvest backfill via `DeliverableOutcome::content_hash`; CAS land-time registration stamps it plus `metadata.origin_node`). Entries carrying the sha marker are immutable: freshness skips git-head/branch/working-tree and ambient-mtime staleness (tamper detection, TTL, and upstream dirtiness still apply) — mutable-alias staleness is unaffected.
-- **Provenance Federation (ADR Phase 2, #208)**: Both sides of a CAS transfer now register. The publishing node's worker (`mesh::cas_publish` + `MeshWorker::set_catalog_store`) emits an origin-side `EntryRegistered` for every manifest-declared publication — sha computed locally from the just-written bytes, `origin_node` = the publisher's own URN, `perspective: "publisher"`; cache-only writes never register and emission is non-fatal. The landing node's Phase-1 entry stamps `perspective: "landing"`; both carry `attested` state (the manifest rides the Ed25519-signed response). The new fields (`perspective`, `attested`, `min_viewer_tier`) are serde-default, so Phase-1 events replay unchanged. The fleet-level `FleetArtifactFold` (federation/fleet_fold.rs) extends `by_content_hash` to the bus: it collapses registration envelopes into ONE logical artifact per `content_sha256` carrying both viewpoints, deduped by node+perspective. The fold is wired into the daemon's `FederatedCatalog::spawn_bus_listener` (every registration event folds live), bounded at 4096 logical artifacts with stalest-first eviction, and surfaces its sha-deduped total as `FleetStatusReport.total_logical_artifacts` (`catalogFleetStatus` / `bao-team catalog fleet`).
+- **Provenance Federation (ADR Phase 2, #208)**: Both sides of a CAS transfer now register. The publishing node's worker (`mesh::cas_publish` + `MeshWorker::set_catalog_store`) emits an origin-side `EntryRegistered` for every manifest-declared publication — sha computed locally from the just-written bytes, `origin_node` = the publisher's own URN, `perspective: "publisher"`; cache-only writes never register and emission is non-fatal. The landing node's Phase-1 entry stamps `perspective: "landing"`; both carry `attested` state (the manifest rides the Ed25519-signed response). The new fields (`perspective`, `attested`, `min_viewer_tier`) are serde-default, so Phase-1 events replay unchanged. The fleet-level `FleetArtifactFold` (federation/fleet_fold.rs) extends `by_content_hash` to the bus: it collapses registration envelopes into ONE logical artifact per `content_sha256` carrying both viewpoints, deduped by node+perspective. The fold is wired into the daemon's `FederatedCatalog::spawn_bus_listener` (every registration event folds live), bounded at 4096 logical artifacts with stalest-first eviction, and surfaces its sha-deduped total as `FleetStatusReport.total_logical_artifacts` (`catalogFleetStatus` / `kervan-team catalog fleet`).
 - **Exact Lineage Matching**: Dependencies are tracked via exact `InputRef{urn, version, content_hash}` indices rather than substring matching, eliminating false-positive invalidations.
 - **Resumable Event Watch & Cursors (`EventWatcher`)**: Provides gap-free, ordered event streaming with seamless historical-to-live handoff. Watchers subscribe to the live notification bus before querying SQLite WAL, replay historical events up to the log head, and drain buffered events deduplicated by `seq`. If channel lag occurs (`RecvError::Lagged`), the cursor automatically falls back to SQLite range queries at the last delivered sequence number; slow consumers exceeding `max_lag` are disconnected cleanly.
 - **Cross-Process Tailing (`data_version` Poller)**: Background poller checks `PRAGMA data_version` and head sequence (~250ms interval), waking up local watchers when external CLI processes commit writes to SQLite WAL.
@@ -724,16 +724,16 @@ When sub-agents produce deliverables, `NamingTemplateEngine` resolves versioned 
 - **`CatalogTool`**: Built-in discovery tool for sub-agents with `is_read_only = true` and `is_concurrency_safe = true`. Supports `search`, `get`, `list`, `status`/`freshness`, `history` (event evolution), and `why` (causal staleness root cause diagnosis) actions. `project: "<slug>"` routes the whole query to that registered project's store; `cross_project: true` fans the query out over every registered project's store and labels each result with its serving project. On `search`, an optional `content_sha256` (hex digest from a CAS deliverables manifest) narrows results to entries whose `content_hash` equals it — the same exact-match find-by-sha contract as the library; a wrong digest or bare prefix returns nothing. A sha-pinned query never rides the hybrid engine (on either the local or the `cross_project` path): the identity lookup must not widen into a fuzzy keyword best-effort.
 - **`UnifiedSearchTool`**: Built-in omni-discovery tool with `is_read_only = true` and `is_concurrency_safe = true` (aliases: `unified_search`, `omni_search`). Bridges long-term memory (facts, preferences, architectural ADR decisions, and episodic incidents) and fleet catalog deliverables into a single unified search surface. Executes parallel retrieval (`tokio::join!`), merges and ranks hits by importance/BM25/vector scores, supports faceted filtering (`all`, `memory`, `deliverable`, `decision`, `incident`), records decay recall boosts on local memory hits, and supports cross-project fleet discovery via `ProjectRegistry` without mutating foreign stores. Wired through `unifiedSearch` IPC RPC method, interactive CLI `/find`, and Gateway SDK `/find` command across Telegram, Feishu, WhatsApp, and Web gateways.
 - **`ProjectTool`**: Built-in multi-workspace discovery tool with `is_read_only = true` and `is_concurrency_safe = true` for `list` and `get` operations (aliases: `projects`, `workspace`, `ProjectListTool`). Exposes `ProjectRegistry` to autonomous agents so they can discover registered repositories, inspect workspace paths, register new projects, and resolve target project IDs before dispatching cross-project teams via `TeamTool`.
-- **`CronTool`**: Built-in periodic scheduling and reminder tool with `is_read_only = true` and `is_concurrency_safe = true` for `list` operations (aliases: `cron`, `schedule`, `reminder`, `ScheduleTool`). Exposes `CronManager` (`~/.baoclaw/cron.json`) to autonomous agents so they can schedule recurring periodic checks, background maintenance, and future reminders via `list`, `add`, `remove`, and `toggle` operations.
+- **`CronTool`**: Built-in periodic scheduling and reminder tool with `is_read_only = true` and `is_concurrency_safe = true` for `list` operations (aliases: `cron`, `schedule`, `reminder`, `ScheduleTool`). Exposes `CronManager` (`~/.kervan/cron.json`) to autonomous agents so they can schedule recurring periodic checks, background maintenance, and future reminders via `list`, `add`, `remove`, and `toggle` operations.
 - **`TaskTool`**: Built-in background task management tool with `is_read_only = true` and `is_concurrency_safe = true` for `list` and `status` operations (aliases: `task`, `bg_task`, `background_task`, `BackgroundTaskTool`). Exposes `TaskManager` to autonomous agents so they can launch independent QueryEngines in the background, query state/results, or cooperatively abort tasks, protected by anti-forkbomb guarantees (`resolve_without(&["TaskTool"])`). An optional `on_completion` hook triggers a wake subscription or runs an inline follow-up prompt when the task reaches terminal status.
-- **`WakeTool`**: Built-in event-driven wake subscription tool with `is_read_only = true` and `is_concurrency_safe = true` for `list`, `get`, and `history` operations (aliases: `wake`, `wakeup`, `event_subscription`, `WakeSubscriptionTool`). Exposes `WakeManager` (`~/.baoclaw/wake.json`) so agents can register "when event X fires, run this prompt in a fresh session" subscriptions over team/task completions, catalog artifacts, cron finishes, and webhooks; a guardrail stack (per-subscription rate limit, dedup window, quiet hours, daemon-wide concurrency cap, per-wake budget) bounds wake storms, and every fire or skip lands in a capped history surfaced by the `history` operation alongside lifetime fired/skipped totals (see [EVENT-WAKEUPS.md](EVENT-WAKEUPS.md)). Completion hooks (`on_completion` on `TaskTool` starts and `TeamTool` dispatches, stashed as the `wake_completion_hook` metadata key) resolve through `wake::dispatch_completion_hook`: an exact subscription name triggers only that subscription, any other text runs as an inline follow-up session seeded with the task output / team outcome.
-- **IPC JSON-RPC**: `catalogList`, `catalogGet`, `catalogQuery`, `catalogFreshness`, `catalogWatch`, `catalogCheckpoint`, `catalogHistory`, `catalogWhy`, and `unifiedSearch` endpoints wired into `baoclaw-core` daemon; `catalog/event` notification streams committed events.
+- **`WakeTool`**: Built-in event-driven wake subscription tool with `is_read_only = true` and `is_concurrency_safe = true` for `list`, `get`, and `history` operations (aliases: `wake`, `wakeup`, `event_subscription`, `WakeSubscriptionTool`). Exposes `WakeManager` (`~/.kervan/wake.json`) so agents can register "when event X fires, run this prompt in a fresh session" subscriptions over team/task completions, catalog artifacts, cron finishes, and webhooks; a guardrail stack (per-subscription rate limit, dedup window, quiet hours, daemon-wide concurrency cap, per-wake budget) bounds wake storms, and every fire or skip lands in a capped history surfaced by the `history` operation alongside lifetime fired/skipped totals (see [EVENT-WAKEUPS.md](EVENT-WAKEUPS.md)). Completion hooks (`on_completion` on `TaskTool` starts and `TeamTool` dispatches, stashed as the `wake_completion_hook` metadata key) resolve through `wake::dispatch_completion_hook`: an exact subscription name triggers only that subscription, any other text runs as an inline follow-up session seeded with the task output / team outcome.
+- **IPC JSON-RPC**: `catalogList`, `catalogGet`, `catalogQuery`, `catalogFreshness`, `catalogWatch`, `catalogCheckpoint`, `catalogHistory`, `catalogWhy`, and `unifiedSearch` endpoints wired into `kervan-core` daemon; `catalog/event` notification streams committed events.
 - **Gateway SDK & Slash Commands**: TypeScript cursor helper (`ts-ipc/gateway/catalogWatch.ts`) and cross-platform `/catalog [list|status|inspect|search|history|why|decisions]` slash commands with formatted cards and causal badges across Telegram, Feishu, WhatsApp, and Web gateways.
-- **CLI Commands**: `bao-team catalog list`, `bao-team catalog inspect <urn|path>`, `bao-team catalog status <urn|path>`, `bao-team catalog history <urn|path>`, `bao-team catalog why <urn|path>`, and `bao-team catalog tail [--from N] [--follow] [--limit L]` with live daemon streaming and offline SQLite WAL fallback.
+- **CLI Commands**: `kervan-team catalog list`, `kervan-team catalog inspect <urn|path>`, `kervan-team catalog status <urn|path>`, `kervan-team catalog history <urn|path>`, `kervan-team catalog why <urn|path>`, and `kervan-team catalog tail [--from N] [--follow] [--limit L]` with live daemon streaming and offline SQLite WAL fallback.
 
 #### Freshness Engine & Staleness Detection
 
-The `FreshnessEngine` (`baoclaw-core/src/engine/catalog/freshness.rs`) provides multi-axis staleness evaluation:
+The `FreshnessEngine` (`kervan-core/src/engine/catalog/freshness.rs`) provides multi-axis staleness evaluation:
 
 1. **Multi-Axis Staleness Rules**:
    - **Git Commit Delta**: Compares generation commit SHA with current `HEAD`. If files matching `scope_paths` glob patterns changed, returns `Stale(CommitDelta)`. Uses an in-memory memoized `diff_cache` to avoid repeated `git diff` process invocations.
@@ -744,11 +744,11 @@ The `FreshnessEngine` (`baoclaw-core/src/engine/catalog/freshness.rs`) provides 
 2. **Cascading DAG Invalidation**:
    - Upstream asset changes trigger `CatalogStore::invalidate_recursive`, walking dependent entries, marking metadata `is_dirty = true`, and broadcasting `CatalogEvent::EntryInvalidated`.
 3. **Smart Rebuild Execution Gate (`--if-stale`)**:
-   - `bao-team run <workflow.json> --if-stale` inspects target leaf deliverables before spawning agent waves. If all deliverables are `Fresh`, the run is skipped immediately without consuming tokens or spawning LLM turns.
+   - `kervan-team run <workflow.json> --if-stale` inspects target leaf deliverables before spawning agent waves. If all deliverables are `Fresh`, the run is skipped immediately without consuming tokens or spawning LLM turns.
 
 #### Reactive Freshness Projection (Red-Green & Salsa Early Cutoff)
 
-The `FreshnessProjection` (`baoclaw-core/src/engine/catalog/projection/`) provides sub-millisecond, zero-I/O freshness gating for the daemon and multi-agent teams:
+The `FreshnessProjection` (`kervan-core/src/engine/catalog/projection/`) provides sub-millisecond, zero-I/O freshness gating for the daemon and multi-agent teams:
 
 1. **Red-Green Algorithm**:
    - Every catalog entry has an in-memory `VerdictKind`:
@@ -774,13 +774,13 @@ The `FreshnessProjection` (`baoclaw-core/src/engine/catalog/projection/`) provid
    - `TtlManager` using `tokio_util::time::DelayQueue` invalidates entries when their TTL expires.
    - Background reconciliation sweeper periodically validates a sample of entries and heals any detected drift.
 8. **Configuration & Operational Modes**:
-   - Enabled in `~/.baoclaw/config.json` via `catalog.reactive = true` (default).
+   - Enabled in `~/.kervan/config.json` via `catalog.reactive = true` (default).
    - In daemon mode: operates reactively with filesystem watcher and in-memory projection.
    - In CLI mode: operates in `OnDemand` mode, computing verdicts on demand with parity to reactive results.
 
 #### Ecosystem Layers & Lifecycle Tooling
 
-The catalog provides pluggable ecosystem adapters via the `IndexLayer` trait (`baoclaw-core/src/engine/catalog/layers/`):
+The catalog provides pluggable ecosystem adapters via the `IndexLayer` trait (`kervan-core/src/engine/catalog/layers/`):
 
 - **`ArtifactLayer`**: Manages team deliverables, audit reports, generated plans, and `.latest` pointer resolution. Provides retention pruning (`prune_directory`) keeping the last $N$ historical runs.
 - **`SkillLayer`**: Bridges `discovery::skills`, indexing `SKILL.md` definitions across workspace and user locations with SHA-256 hashes and tool declarations.
@@ -790,16 +790,16 @@ The catalog provides pluggable ecosystem adapters via the `IndexLayer` trait (`b
 
 Management operations:
 
-- **`CatalogStore::sync_all`**: Scans all registered ecosystem layers in parallel and synchronizes `.baoclaw/catalog.jsonl`.
+- **`CatalogStore::sync_all`**: Scans all registered ecosystem layers in parallel and synchronizes `.kervan/catalog.jsonl`.
 - **CLI Commands**:
-  - `bao-team catalog list [--category <cat>] [--stale-only]` with real-time status badges (🟢 Fresh, 🟡 Expired, 🔴 Stale, ⚪ Missing).
-  - `bao-team catalog sync [--category <cat>]` for full or category-scoped discovery.
-  - `bao-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]` for deliverable retention pruning and catalog compaction.
+  - `kervan-team catalog list [--category <cat>] [--stale-only]` with real-time status badges (🟢 Fresh, 🟡 Expired, 🔴 Stale, ⚪ Missing).
+  - `kervan-team catalog sync [--category <cat>]` for full or category-scoped discovery.
+  - `kervan-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]` for deliverable retention pruning and catalog compaction.
 - **Gateway Slash Command**: `/catalog [list|status|inspect|search|decisions]` across Telegram, Feishu, WhatsApp, Web, and CLI.
 
 #### Causality Graph & Time-Travel Replay (W3C PROV & Deterministic Folds)
 
-The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) models provenance, root-cause lineage, and deterministic state evolution:
+The catalog history subsystem (`kervan-core/src/engine/catalog/history/`) models provenance, root-cause lineage, and deterministic state evolution:
 
 1. **W3C PROV Causality Graph (`CausalityGraph`)**:
    - Entities (`ProvNode::Entity { urn }`) and Activities (`ProvNode::Activity { id }`) structured over [`petgraph::stable_graph::StableDiGraph`].
@@ -812,12 +812,12 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
    - Reconstructs exact past catalog states at any sequence number or RFC 3339 timestamp by replaying pure `fold::apply` transitions up to the target slice.
    - Boundaries handled cleanly: targets before the first event produce an empty state with an informative notice; targets exceeding head clamp to head with an explanatory notice.
 4. **Zero-Mutation Read-Only SQLite Storage**:
-   - Replay and causality queries open `.baoclaw/catalog-events.db` via `CatalogEventLog::open_read_only` (`SQLITE_OPEN_READ_ONLY`).
+   - Replay and causality queries open `.kervan/catalog-events.db` via `CatalogEventLog::open_read_only` (`SQLITE_OPEN_READ_ONLY`).
    - Guarantees zero write operations (`PRAGMA data_version` remains strictly unchanged); write attempts fail closed.
 5. **CLI Tooling & Interactive TUI Navigator**:
-   - `bao-team catalog history <urn> [--at <seq|timestamp>] [--json]`: Lists event evolution for an entry with sequence, timestamp, and causation details.
-   - `bao-team catalog why <urn> [--at <seq|timestamp>] [--json]`: Explains why an entry became stale by printing the causal chain back to the root cause.
-   - `bao-team explore <urn|path>` / `bao-team catalog explore <urn|path>`: Full-terminal interactive TUI cockpit (`crossterm`) for scrubbed time-travel navigation (`←`/`→`/`h`/`l`), causal why tree traversal (`↑`/`↓`/`k`/`j`), focus switching (`Tab`), and upstream dependency drill-down (`Enter`/`Backspace`). Memoizes replay snapshots in memory for 60 FPS sub-millisecond scrubbing, operates in dual online IPC / offline SQLite WAL modes, and cleans up alternate screen/raw mode via RAII `TerminalGuard`.
+   - `kervan-team catalog history <urn> [--at <seq|timestamp>] [--json]`: Lists event evolution for an entry with sequence, timestamp, and causation details.
+   - `kervan-team catalog why <urn> [--at <seq|timestamp>] [--json]`: Explains why an entry became stale by printing the causal chain back to the root cause.
+   - `kervan-team explore <urn|path>` / `kervan-team catalog explore <urn|path>`: Full-terminal interactive TUI cockpit (`crossterm`) for scrubbed time-travel navigation (`←`/`→`/`h`/`l`), causal why tree traversal (`↑`/`↓`/`k`/`j`), focus switching (`Tab`), and upstream dependency drill-down (`Enter`/`Backspace`). Memoizes replay snapshots in memory for 60 FPS sub-millisecond scrubbing, operates in dual online IPC / offline SQLite WAL modes, and cleans up alternate screen/raw mode via RAII `TerminalGuard`.
    - Time-travel `--at <seq|timestamp>` flag supported across `catalog list`, `catalog inspect`/`get`, `catalog history`, and `catalog why`.
 6. **Remote Interfaces & Agent Tooling**:
    - Daemon JSON-RPC methods `catalogHistory` and `catalogWhy` accept optional `--at <spec>` time-travel targets.
@@ -830,20 +830,20 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
    - **Live Multi-Agent Streaming**: Subscribes to `team/*` IPC notification broadcasts (`team/started`, `team/wave_started`, `team/agent_progress`, `team/agent_completed`, `team/completed`) to animate node execution states (`Pending`, `Running`, `Completed`, `Failed`, `Skipped`) dynamically in real time.
    - **Zero-Dependency Pan/Zoom & Node Inspector**: Smooth mouse-drag panning, mouse-wheel zooming, reset on double-click, and click-to-inspect drawers displaying artifact URNs, content hashes, git provenance, and execution metadata. One-click SVG export and Mermaid markdown copying.
 8. **Federated Multi-Project Asset & Dependency Tracking (`FederatedCatalog`)**:
-   - **Cross-Project URN Scheme**: Canonical addressing via `urn:baoclaw:<category>:<project>:<id>` (e.g., `urn:baoclaw:artifact:shared-lib:api-spec.json`).
-   - **Federated Coordinator (`FederatedCatalog`)**: Resolves workspace projects registered in `~/.baoclaw/projects.json` by slug, ID, or directory basename. Maintains a cache of per-workspace `CatalogStore` instances and auto-refreshes state from disk.
+   - **Cross-Project URN Scheme**: Canonical addressing via `urn:kervan:<category>:<project>:<id>` (e.g., `urn:kervan:artifact:shared-lib:api-spec.json`).
+   - **Federated Coordinator (`FederatedCatalog`)**: Resolves workspace projects registered in `~/.kervan/projects.json` by slug, ID, or directory basename. Maintains a cache of per-workspace `CatalogStore` instances and auto-refreshes state from disk.
    - **Zero-Mutation Read-Only Isolation (`CatalogStore::open_read_only`)**: External workspace catalogs are accessed exclusively via `SQLITE_OPEN_READ_ONLY`, preventing unintended schema mutations, WAL write-locks, or file system modifications in foreign repositories. All mutator APIs (`insert`, `remove`, `invalidate`) guard with actionable fail-fast errors, while `compact` and `invalidate_recursive` safely no-op.
-   - **Uninitialized Workspace Detection**: Workspaces lacking `.baoclaw/catalog-events.db` and `catalog.jsonl` are detected early with actionable `CatalogError::NotFound` guidance and reported gracefully as uninitialized in `fleet_status` without low-level SQLite failures.
+   - **Uninitialized Workspace Detection**: Workspaces lacking `.kervan/catalog-events.db` and `catalog.jsonl` are detected early with actionable `CatalogError::NotFound` guidance and reported gracefully as uninitialized in `fleet_status` without low-level SQLite failures.
    - **Cross-Project Causality Stitching (`stitch_cross_project_why`)**: Diagnostic `why` queries detect cross-project dependencies (`dependencies` metadata and `WasDerivedFrom` edges), query the upstream project catalog, and stitch upstream causal steps and root causes into the downstream explanation.
    - **Upstream Freshness & Content Hash Verification**: Downstream deliverable freshness verification (`check_freshness`) validates upstream deliverable status and compares recorded input hashes (`input_hashes`), reporting `Stale(UpstreamModified)` upon upstream modifications.
    - **Pre-Flight Deliverable Gates (`TeamTool`)**: Supports `required_deliverables: ["urn:..."]` on team and sub-agent task definitions, validating prerequisite deliverables for presence and freshness before execution and failing fast with actionable errors.
    - **Federated Query Fan-Out (`query_all` / `find_by_path_across`)**: `CatalogTool(cross_project: true)` enumerates every registered project's store (skipping workspaces without a catalog) without per-store limits, merges the entries in a single newest-first pass (duplicate URNs keep their newest occurrence), applies the requested limit after the merge, and labels each result with its serving project slug. `project: "<slug>"` takes precedence over `cross_project` when both are given. Path-based `get`/`status`/`history`/`why` resolve the owning store and evaluate freshness against the owning project's workspace root.
-   - **Target-Rooted Dispatch Catalogs**: A team dispatched via `TeamTool(project: "<slug>")` runs with a writable `CatalogStore` rooted at `<target>/.baoclaw/` (opened on demand, joined to the fleet bus and federation), so deliverables are cataloged in the project they belong to instead of the dispatching workspace's store. The dispatch store is stamped with the target's registry slug and deliverable URNs are minted from that stamped slug, so cross-project URN lookups resolve back to the target store. Same-workspace dispatches keep the daemon's own store; the `required_deliverables` and `if_stale` gates consult the same target-rooted store the executor writes to.
-   - **Fleet Status Matrix & CLI Tooling (`bao-team catalog fleet`)**: CLI command `bao-team catalog fleet [--json]` and daemon IPC method `catalogFleetStatus` aggregate total deliverables, fresh counts, and stale counts across all fleet workspaces, plus the sha-deduped `total_logical_artifacts` fleet-fold total.
+   - **Target-Rooted Dispatch Catalogs**: A team dispatched via `TeamTool(project: "<slug>")` runs with a writable `CatalogStore` rooted at `<target>/.kervan/` (opened on demand, joined to the fleet bus and federation), so deliverables are cataloged in the project they belong to instead of the dispatching workspace's store. The dispatch store is stamped with the target's registry slug and deliverable URNs are minted from that stamped slug, so cross-project URN lookups resolve back to the target store. Same-workspace dispatches keep the daemon's own store; the `required_deliverables` and `if_stale` gates consult the same target-rooted store the executor writes to.
+   - **Fleet Status Matrix & CLI Tooling (`kervan-team catalog fleet`)**: CLI command `kervan-team catalog fleet [--json]` and daemon IPC method `catalogFleetStatus` aggregate total deliverables, fresh counts, and stale counts across all fleet workspaces, plus the sha-deduped `total_logical_artifacts` fleet-fold total.
    - **Fleet Tier Gate (#208 W6)**: Artifact-level fleet exposure consumes the mesh trust-tier model — no parallel ACL. Entries stamped `metadata.min_viewer_tier` (a `TrustTier` name, e.g. `"director"`) stay absent from lower-tier viewers' fleet results: the stamp rides the registration event (`min_viewer_tier` field) and the catalog search item (`UnifiedSearchResultItem.min_viewer_tier`), and `FederatedSearchHandler::answer_request` runs the gate UNCONDITIONALLY on every item — stamped items whose gate outranks the requesting peer's pinned `trust_tier` are dropped, compared through the same `TrustTier::rank` ordering the mailbox delivery gate enforces, the quarantined `Untrusted` tier sees nothing stamp-or-not, and malformed stamps (including present-but-non-string values, which are stringified rather than dropped at extraction) fail closed. Unstamped entries remain visible-with-origin to every paired peer (Phase-1 default). The stamp has a doctrine-aligned producer: accepting a `context_handoff` or `decision_request` mailbox envelope referencing a locally-held artifact (`ref_artifact_urn`) stamps that artifact with the message class's own delivery tier via the catalog-backed `ArtifactVersionResolver` — stamping is hide-only (it can never widen exposure) and skips read-only/foreign stores.
    - **Fleet Visibility Opt-Out (#208 W7)**: `catalog.fleet_visibility = "origin-tagged" (default) | "local-only"` (documented in [CONFIGURATION.md](CONFIGURATION.md)). A `local-only` workspace never publishes entries onto the `FleetEventBus` (hence never onto the mesh bridge), is skipped by `query_all` fan-out and `aggregate_fleet_status`, and is skipped by omni-search cross-project federation — including the deliverable scan that serves remote peers (`UnifiedSearchTool::local_federated_results` drops the local workspace's hits when its store is local-only). Its entries remain node-local. The project-local override accepts only `"local-only"` — an untrusted repo config can hide a workspace, never widen exposure — and is resolved for EVERY workspace: the daemon's active workspace at startup, and each foreign workspace when its store is opened read-only (`config::workspace_fleet_visibility_override`), so a repo's opt-out follows its entries wherever they would be served from.
 9. **Single-Daemon Cross-Workspace Event Bus & IPC Streaming (`FleetEventBus`)**:
-   - **Single-Daemon Invariant**: Exactly one `baoclaw-core` daemon process binds and owns `$XDG_RUNTIME_DIR/baoclaw.sock`. In-memory pub/sub (`tokio::sync::broadcast`) distributes deliverable mutations across sessions (Home Base orchestrator and project cartridges) with zero socket mesh overhead and zero disk mutations to foreign workspaces.
+   - **Single-Daemon Invariant**: Exactly one `kervan-core` daemon process binds and owns `$XDG_RUNTIME_DIR/kervan.sock`. In-memory pub/sub (`tokio::sync::broadcast`) distributes deliverable mutations across sessions (Home Base orchestrator and project cartridges) with zero socket mesh overhead and zero disk mutations to foreign workspaces.
    - **Event Hub (`FleetEventBus`)**: High-throughput in-memory hub routing `CatalogEventEnvelope`s with monotonic sequence numbers (`AtomicU64`), microsecond timestamps, source project attribution, and payload variants (`EntryRegistered`, `EntryUpdated`, `EntryRemoved`, `EntryInvalidated`).
    - **Cross-Workspace Reactive Invalidation**: `FederatedCatalog::spawn_bus_listener` tailing `FleetEventBus` evicts foreign cached stores upon upstream mutations and marks local dependent deliverables dirty in memory, completing cross-project invalidations in sub-millisecond time.
    - **Multi-Channel IPC Streaming (`catalogSubscribe` / `catalogUnsubscribe`)**: IPC clients and gateway surfaces subscribe to filtered catalog events using `FleetEventFilter` (`project`, `urn_prefix`, `category`). Stream events are pushed as `catalog/fleetEvent` JSON-RPC notifications. Background subscription tasks are tracked in `SharedClientSession` and cleanly aborted upon explicit unsubscription or client disconnect.
@@ -857,7 +857,7 @@ The catalog history subsystem (`baoclaw-core/src/engine/catalog/history/`) model
 
 #### Multi-Agent DAG Scheduler (`petgraph::StableDiGraph`)
 
-The team orchestration engine (`baoclaw-core/src/engine/team/scheduler.rs`) executes complex multi-agent workflows using a dependency DAG backed by `petgraph::stable_graph::StableDiGraph`:
+The team orchestration engine (`kervan-core/src/engine/team/scheduler.rs`) executes complex multi-agent workflows using a dependency DAG backed by `petgraph::stable_graph::StableDiGraph`:
 
 1. **Graph Model & Stable Node Indices**:
    - Nodes represent sub-agents (`DagNode`), tracking prompt, priority, concurrency limits, and execution state (`Pending`, `Ready`, `Running`, `Completed`, `Failed`, `Skipped`).
@@ -872,22 +872,22 @@ The team orchestration engine (`baoclaw-core/src/engine/team/scheduler.rs`) exec
 5. **Transitive Subgraph Extraction**:
    - `DagScheduler::subgraph(&target_ids)` traverses incoming dependencies to extract the minimal transitive dependency closure required to execute a subset of nodes.
 6. **Graphviz DOT Visualization**:
-   - Native `to_dot()` export renders formatted Graphviz digraphs with node execution statuses, color coding, and dependency arrows for `bao-team dot`.
+   - Native `to_dot()` export renders formatted Graphviz digraphs with node execution statuses, color coding, and dependency arrows for `kervan-team dot`.
 
 #### Ephemeral Git Worktree Team Workspaces (Physical Cartridge Isolation & Atomic Merges)
 
-To enforce physical **Cartridge Session Isolation** and eliminate concurrency hazards when executing parallel multi-agent waves, `WorktreeManager` (`baoclaw-core/src/engine/team/worktree.rs`) provides temporary Git worktree sandboxing:
+To enforce physical **Cartridge Session Isolation** and eliminate concurrency hazards when executing parallel multi-agent waves, `WorktreeManager` (`kervan-core/src/engine/team/worktree.rs`) provides temporary Git worktree sandboxing:
 
 1. **Physical Filesystem Sandboxing**:
    - When a team is configured with `isolate_worktrees: true` (or via `teams.isolate_worktrees: true` in config), concurrent sub-agents in parallel waves do not share the host repository's working tree.
-   - For each sub-agent, `WorktreeManager::create_worktree` provisions an isolated Git worktree under `.baoclaw/worktrees/<team_id>-<agent_id>/` attached to an ephemeral branch `baoclaw/worktree/<team_id>-<agent_id>` checked out at `HEAD`.
+   - For each sub-agent, `WorktreeManager::create_worktree` provisions an isolated Git worktree under `.kervan/worktrees/<team_id>-<agent_id>/` attached to an ephemeral branch `kervan/worktree/<team_id>-<agent_id>` checked out at `HEAD`.
    - The sub-agent's execution context (`cwd`) and filesystem tools (`bash`, `file_edit`, `write_to_file`) are locked strictly to this worktree directory. Compiles (`cargo build`, `npm run build`), unit test runs, and temporary file generations run isolated without colliding with sibling agents.
 
 2. **Author Identity Resolution (Inherit User Config by Default)**:
    - When creating task commits in worktrees or merge commits in the target branch, `WorktreeManager::resolve_git_author` resolves author identity with the following hierarchy:
      1. Custom author override if configured in `teams.git_author` (`{ name: "...", email: "..." }`) or in `TeamTool`.
      2. **User's real Git identity (Default)**: Automatically queries and inherits from `git config user.name` and `git config user.email` (local repository or global config), guaranteeing that subsequent `git push` commands attribute commits directly to the user's authentic account without polluting history with unwanted bot addresses.
-     3. Hermetic fallback (`"BaoClaw SubAgent" <subagent@baoclaw.local>`): Employed solely if neither custom config nor git identity is configured (e.g. unconfigured CI environments or isolated test sandboxes).
+     3. Hermetic fallback (`"Kervan SubAgent" <subagent@kervan.local>`): Employed solely if neither custom config nor git identity is configured (e.g. unconfigured CI environments or isolated test sandboxes).
    - If the task generated no file modifications, the worktree is cleanly pruned without creating empty commits.
 
 3. **Atomic Wave Barrier Merges with Pre-Flight Conflict Protection & Merge Strategies**:
@@ -900,38 +900,38 @@ To enforce physical **Cartridge Session Isolation** and eliminate concurrency ha
 
 4. **Lifecycle Teardown & Startup Orphan GC**:
    - Successfully merged worktrees and ephemeral branches are immediately pruned (`git worktree remove --force` and `git branch -D`).
-   - On daemon startup, `WorktreeManager::cleanup_orphans(cwd)` scans `.baoclaw/worktrees/` and removes any stale worktrees or dangling `baoclaw/worktree/*` branch references left behind by crashed processes or unclean system reboots.
+   - On daemon startup, `WorktreeManager::cleanup_orphans(cwd)` scans `.kervan/worktrees/` and removes any stale worktrees or dangling `kervan/worktree/*` branch references left behind by crashed processes or unclean system reboots.
 
 ---
 
 ### 10. 🔄 Dynamic Configuration Hot-Reload & Runtime Mutation Engine
 
-BaoClaw allows updating models, operational knobs, tool caps, and permissions without restarting the daemon process or disconnecting gateways (`telegram`, `feishu`, `whatsapp`, `web`):
+Kervan allows updating models, operational knobs, tool caps, and permissions without restarting the daemon process or disconnecting gateways (`telegram`, `feishu`, `whatsapp`, `web`):
 
 1. **Thread-Safe Live Atomics (`config.rs`)**:
    - `TOOL_OUTPUT_THRESHOLD`, `BASH_MAX_TIMEOUT_MS`, and `MAX_PARALLEL_TOOLS` are backed by process-global `AtomicUsize` and `AtomicU64` atomics.
    - Mutated values update atomically and are immediately observed across in-flight and future tool calls via `set_tool_output_threshold()`, `set_bash_max_timeout_ms()`, and `set_max_parallel_tools()`.
 
-2. **Non-Blocking Reader-Writer Lock (`SharedState.baoclaw_config`)**:
-   - `SharedState.baoclaw_config` is wrapped in `Arc<std::sync::RwLock<BaoclawConfig>>`.
-   - Access is mediated through `shared.config()`, which acquires a short-lived read lock, clones the configuration struct, and immediately drops the lock. No lock guard is ever held across async `.await` points or file I/O operations, strictly enforcing BaoClaw's concurrency invariants.
+2. **Non-Blocking Reader-Writer Lock (`SharedState.kervan_config`)**:
+   - `SharedState.kervan_config` is wrapped in `Arc<std::sync::RwLock<KervanConfig>>`.
+   - Access is mediated through `shared.config()`, which acquires a short-lived read lock, clones the configuration struct, and immediately drops the lock. No lock guard is ever held across async `.await` points or file I/O operations, strictly enforcing Kervan's concurrency invariants.
    - Dynamic reload syncs the shared `PermissionManager` in-place (`pm.set_context(perms)`) and updates `MemoryStore` decay parameters without replacing the shared `Arc` pointers held by active team engines or sub-agents.
 
 3. **JSON-RPC IPC Mutation & Hot-Reload (`config.reload` / `config.set`)**:
-   - `config.reload`: Re-reads `~/.baoclaw/config.json` (or path via `BAOCLAW_CONFIG_PATH`), validates JSON syntax, updates atomics and in-memory caches, and broadcasts a `config/reloaded` notification. Non-reloadable fields (e.g. `wake.webhook_bind`, `openai_base_url`) are ignored and reported in `non_reloadable_ignored`.
+   - `config.reload`: Re-reads `~/.kervan/config.json` (or path via `KERVAN_CONFIG_PATH`), validates JSON syntax, updates atomics and in-memory caches, and broadcasts a `config/reloaded` notification. Non-reloadable fields (e.g. `wake.webhook_bind`, `openai_base_url`) are ignored and reported in `non_reloadable_ignored`.
    - `config.set`: Atomically modifies a configuration key via dotted-path notation (`apply_json_path`), persists to disk via atomic temp file swap (`.json.tmp` rename with `0600` permissions), and updates in-memory atomics.
    - **Security Guarantees**: Secret keys (`api_key`, `token`, `secret`, `password`) are strictly forbidden from modification over IPC (`ConfigMutationError::SecretNotAllowed`). Privileged configuration keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) fail closed unless an explicit `confirm: true` (or `--confirm`) flag is passed. All response envelopes mask secret values.
 
 ---
 
-### 11. 📦 TypeScript Unified Config SDK & Gateway Consolidation (`baoclaw-ipc/config`)
+### 11. 📦 TypeScript Unified Config SDK & Gateway Consolidation (`kervan-ipc/config`)
 
 To eliminate duplicated configuration loaders across TypeScript client surfaces, `ts-ipc/config.ts` establishes a Single Source of Truth (SSOT):
 
 1. **Schema & Model Parity**:
-   - Mirrors `baoclaw_core::config::BaoclawConfig` models into strongly-typed TypeScript interfaces (`BaoClawConfig`, `ModelProfile`, `TelegramConfig`, `FeishuConfig`, `WhatsAppConfig`, `WebConfig`, `WakeConfig`, `TeamsConfig`, `CatalogConfig`, `MemoryDecayConfig`, `NetworkConfig`).
+   - Mirrors `kervan_core::config::KervanConfig` models into strongly-typed TypeScript interfaces (`KervanConfig`, `ModelProfile`, `TelegramConfig`, `FeishuConfig`, `WhatsAppConfig`, `WebConfig`, `WakeConfig`, `TeamsConfig`, `CatalogConfig`, `MemoryDecayConfig`, `NetworkConfig`).
 2. **Standard Path Resolution**:
-   - Unifies path precedence across Rust and TypeScript: `customPath` > `BAOCLAW_CONFIG_PATH` > `BAOCLAW_HOME/config.json` > `~/.baoclaw/config.json`. The env handling never diverges (issue #181): every surface reads the home through the shared `baoclawHome()` helper (trimmed, blank = unset), the web data channel and the CLI's telegram gateway launcher included, and the Rust `config_path` applies the same trim to both `BAOCLAW_HOME` and `BAOCLAW_CONFIG_PATH` — a whitespace-padded value resolves to the same root everywhere instead of forking a second one.
+   - Unifies path precedence across Rust and TypeScript: `customPath` > `KERVAN_CONFIG_PATH` > `KERVAN_HOME/config.json` > `~/.kervan/config.json`. The env handling never diverges (issue #181): every surface reads the home through the shared `kervanHome()` helper (trimmed, blank = unset), the web data channel and the CLI's telegram gateway launcher included, and the Rust `config_path` applies the same trim to both `KERVAN_HOME` and `KERVAN_CONFIG_PATH` — a whitespace-padded value resolves to the same root everywhere instead of forking a second one.
 3. **Atomic Persistence & File Security**:
    - `saveConfig()` writes via a PID-and-timestamp-tagged `.tmp` file and performs an atomic rename, strictly enforcing `0600` file permissions on POSIX platforms.
 4. **Credential Resolution & Secret Masking**:
@@ -944,24 +944,24 @@ To eliminate duplicated configuration loaders across TypeScript client surfaces,
 
 ### 12. 🌐 Hierarchical Configuration Scoping & Launch Flags
 
-To support flexible deployments, per-repository workspace configurations, and isolated automated testing, `baoclaw-core` implements a deterministic 5-tier configuration hierarchy:
+To support flexible deployments, per-repository workspace configurations, and isolated automated testing, `kervan-core` implements a deterministic 5-tier configuration hierarchy:
 
 $$\text{Defaults} \prec \text{Global Config} \prec \text{Project Config} \prec \text{Environment Variables} \prec \text{CLI Flags}$$
 
 1. **Resolution Pipeline (`load_hierarchical_config`)**:
-   - **Tier 1 (Defaults)**: Baseline built-in settings (`BaoclawConfig::default()`).
-   - **Tier 2 (Global User Config)**: `~/.baoclaw/config.json` (or custom path via `--config <path>` or `BAOCLAW_CONFIG_PATH`).
-   - **Tier 3 (Project-Local Config)**: `<cwd>/.baoclaw/config.json` merged via `merge_project_override`. If canonical path matches Tier 2, self-merge is deduplicated.
-   - **Tier 4 (Environment Variables)**: `BAOCLAW_PROFILE`, `BAOCLAW_MODEL` (fallback `ANTHROPIC_MODEL`), `BAOCLAW_API_TYPE`, `BAOCLAW_MAX_TURNS`, `BAOCLAW_MAX_BUDGET_USD` applied via `apply_env_override`.
+   - **Tier 1 (Defaults)**: Baseline built-in settings (`KervanConfig::default()`).
+   - **Tier 2 (Global User Config)**: `~/.kervan/config.json` (or custom path via `--config <path>` or `KERVAN_CONFIG_PATH`).
+   - **Tier 3 (Project-Local Config)**: `<cwd>/.kervan/config.json` merged via `merge_project_override`. If canonical path matches Tier 2, self-merge is deduplicated.
+   - **Tier 4 (Environment Variables)**: `KERVAN_PROFILE`, `KERVAN_MODEL` (fallback `ANTHROPIC_MODEL`), `KERVAN_API_TYPE`, `KERVAN_MAX_TURNS`, `KERVAN_MAX_BUDGET_USD` applied via `apply_env_override`.
    - **Tier 5 (CLI Launch Flags)**: `--model <name>` and `--profile <name>` applied with highest priority.
 
 2. **Security & Untrusted Repository Trust Model (`PROJECT_OVERRIDABLE_KEYS`)**:
-   - Because `<cwd>/.baoclaw/config.json` is repository-controlled and untrusted, a blind deep-merge is forbidden to prevent credential exfiltration or permission boundary bypass.
+   - Because `<cwd>/.kervan/config.json` is repository-controlled and untrusted, a blind deep-merge is forbidden to prevent credential exfiltration or permission boundary bypass.
    - Merging is strictly restricted to an allowlist SSOT: `model`, `primary_profile` (must reference an existing global profile name), `max_turns`, `max_budget_usd`, `teams.default_turn_limit`, `teams.max_subagents_per_team`, `teams.max_total_budget_usd`, `teams.max_cost_per_agent`, `teams.isolate_worktrees`, `teams.git_merge_strategy`.
    - All denied keys (`api_key`, `base_url`, `openai_base_url`, `model_profiles`, `network`, `wake`, `permissions`, `teams.tool_permissions`, `teams.git_author`, MCP, gateways) are rejected with a warning naming only the key, never the value.
 
 3. **Daemon CLI Launch Flags (`startup.rs`)**:
-   - `--config <path>`: Directs the daemon to load from a custom file path rather than `~/.baoclaw/config.json`.
+   - `--config <path>`: Directs the daemon to load from a custom file path rather than `~/.kervan/config.json`.
    - `--model <name>`: Overrides the active model across all tiers and syncs the model inside the active profile.
    - `--profile <name>`: Switches the active model profile at startup.
    - Supports both space-separated syntax (`--flag value`) and equals syntax (`--flag=value`).
@@ -973,8 +973,8 @@ $$\text{Defaults} \prec \text{Global Config} \prec \text{Project Config} \prec \
 To enable multi-host distributed fleet communications across physical machines and virtual hosts without compromising zero-trust local execution boundaries:
 
 1. **Sovereign Cryptographic Identity (`identity.rs`, `state.rs`)**:
-   - Every daemon owns an Ed25519 signing keypair persisted in `~/.baoclaw/mesh_identity.json` (or the directory configured via `mesh.state_dir`) with strict `0600` file permissions. State directory resolution is strictly global (`~/.baoclaw/` or `BAOCLAW_HOME`), never cwd-relative. Legacy state migrates automatically from exactly one source, the daemon-owned `<state_dir>/workspace/.baoclaw/`, and only when the canonical directory has no identity. Source files must be regular (non-symlink), owned by the daemon's effective uid, not group/world-writable, and must parse as the identity / peer-registry schema; peers are imported only from the same directory as a validated identity. `<cwd>/.baoclaw/mesh_identity.json` is never imported (the cwd may be a cloned repository); the daemon logs a warning naming the path, and the operator can inspect the file, copy it into the state directory, and restart.
-   - Nodes are addressed by canonical URNs: `urn:baoclaw:node:<hex_pubkey>`.
+   - Every daemon owns an Ed25519 signing keypair persisted in `~/.kervan/mesh_identity.json` (or the directory configured via `mesh.state_dir`) with strict `0600` file permissions. State directory resolution is strictly global (`~/.kervan/` or `KERVAN_HOME`), never cwd-relative. Legacy state migrates automatically from exactly one source, the daemon-owned `<state_dir>/workspace/.kervan/`, and only when the canonical directory has no identity. Source files must be regular (non-symlink), owned by the daemon's effective uid, not group/world-writable, and must parse as the identity / peer-registry schema; peers are imported only from the same directory as a validated identity. `<cwd>/.kervan/mesh_identity.json` is never imported (the cwd may be a cloned repository); the daemon logs a warning naming the path, and the operator can inspect the file, copy it into the state directory, and restart.
+   - Nodes are addressed by canonical URNs: `urn:kervan:node:<hex_pubkey>`.
    - Private key seclusion invariant: secret keys are tagged with `#[serde(skip_serializing)]`, masked in `Debug`, and strictly forbidden from entering LLM prompts, context windows, tool schemas, or telemetry logs.
    - X25519 static Noise encryption keys are deterministically derived from the seed via clamped Montgomery point conversion (`derive_noise_static_keypair`).
 
@@ -985,7 +985,7 @@ To enable multi-host distributed fleet communications across physical machines a
    - `HandshakeHello` exchanges the node's Ed25519 public identity, human-readable alias, and a signature attesting the Noise ephemeral/static key binding.
 
 3. **First-Encounter Consent Gate & Peer Registry (`peers.rs`, `state.rs`)**:
-   - Peers are cataloged in `~/.baoclaw/mesh_peers.json` (or `mesh.state_dir`) under discrete `TrustTier` levels (`Admin`, `Director`, `Worker`, `Observer`, `Untrusted`).
+   - Peers are cataloged in `~/.kervan/mesh_peers.json` (or `mesh.state_dir`) under discrete `TrustTier` levels (`Admin`, `Director`, `Worker`, `Observer`, `Untrusted`).
    - Unrecognized incoming connections are placed in an isolated `PendingConsent` quarantine state.
    - A Short Authentication String (SAS PIN) is derived from the handshake transcript for out-of-band verification.
    - When the operator approves the pairing (via CLI `/mesh approve <pin>` or IPC `meshApproveConsent`), the remote public key and trust tier are atomically persisted.
@@ -996,26 +996,26 @@ To enable multi-host distributed fleet communications across physical machines a
    - The `WireScrubber` scans outgoing payloads using multi-pattern Aho-Corasick matching to redact API keys, tokens, and credentials before wire transmission.
 
 5. **Peer Lifecycle Management, Blocking & Session Severance (`transport.rs`, `peers.rs`)**:
-   - Quarantined requests at the Consent Gate can be inspected via `baoclaw mesh pending` or `meshPending` IPC.
+   - Quarantined requests at the Consent Gate can be inspected via `kervan mesh pending` or `meshPending` IPC.
    - Operators can approve or reject candidates flexibly by SAS PIN or node identifier.
-   - Peer listings support granular status filtering via `baoclaw mesh peers [--approved|--blocked|--tier <tier>]`.
-   - **Immediate Revocation & Connection Severance**: When an operator blocks a peer (`baoclaw mesh block <id>`), the daemon updates its tier to `TrustTier::Untrusted`, immediately terminates and drops the in-flight TCP session, and rejects future handshake attempts fail-closed (`NoiseError::BlockedPeer`).
-   - Peers can be unblocked (`baoclaw mesh unblock <id> [--tier <tier>]`), removed (`baoclaw mesh remove <id>`), or have their authorization boundary altered (`baoclaw mesh set-tier <id> <tier>`).
-   - **CLI & IPC Interoperability & Hot-Reload**: All `baoclaw mesh` CLI commands connect to the active daemon via IPC to modify live in-memory state and sessions, while automatically falling back to direct atomic file manipulation (`mesh_peers.json`) when the daemon is offline. The running daemon watches the on-disk registry via periodic mtime polling (2s interval) and immediate checks on IPC access (`reload_if_modified`), automatically synchronizing external registry mutations (manual edits, CLI pins/unpins, tier alterations) and triggering zero-touch auto-connect re-evaluation for newly pinned discovered peers without daemon restarts.
+   - Peer listings support granular status filtering via `kervan mesh peers [--approved|--blocked|--tier <tier>]`.
+   - **Immediate Revocation & Connection Severance**: When an operator blocks a peer (`kervan mesh block <id>`), the daemon updates its tier to `TrustTier::Untrusted`, immediately terminates and drops the in-flight TCP session, and rejects future handshake attempts fail-closed (`NoiseError::BlockedPeer`).
+   - Peers can be unblocked (`kervan mesh unblock <id> [--tier <tier>]`), removed (`kervan mesh remove <id>`), or have their authorization boundary altered (`kervan mesh set-tier <id> <tier>`).
+   - **CLI & IPC Interoperability & Hot-Reload**: All `kervan mesh` CLI commands connect to the active daemon via IPC to modify live in-memory state and sessions, while automatically falling back to direct atomic file manipulation (`mesh_peers.json`) when the daemon is offline. The running daemon watches the on-disk registry via periodic mtime polling (2s interval) and immediate checks on IPC access (`reload_if_modified`), automatically synchronizing external registry mutations (manual edits, CLI pins/unpins, tier alterations) and triggering zero-touch auto-connect re-evaluation for newly pinned discovered peers without daemon restarts.
 
 6. **Zero-Configuration LAN Peer Discovery & Pairing Protocol (`beacon.rs`, `pairing.rs`, `discovery.rs`)**:
-   - **DNS-SD Service Registration & Continuous Browsing (`mdns-sd`)**: Pure-Rust multicast DNS daemon registers `_baoclaw-mesh._tcp.local.` services with automatic interface IP binding (`enable_addr_auto()`). TXT records broadcast `node_id`, `node_urn`, `alias`, `port`, `caps` (hardware/toolchain capabilities), `ts`, and an Ed25519 signature `sig`.
+   - **DNS-SD Service Registration & Continuous Browsing (`mdns-sd`)**: Pure-Rust multicast DNS daemon registers `_kervan-mesh._tcp.local.` services with automatic interface IP binding (`enable_addr_auto()`). TXT records broadcast `node_id`, `node_urn`, `alias`, `port`, `caps` (hardware/toolchain capabilities), `ts`, and an Ed25519 signature `sig`.
    - **Signed UDP Multicast Fallback (`239.255.42.99:53535`)**: When mDNS is filtered on subnets or container bridges, nodes broadcast signed `DiscoveryBeaconPayload` datagrams using `socket2` with `SO_REUSEADDR`/`SO_REUSEPORT` bindings.
    - **Replay Protection & Anti-Spoofing**: Beacons enforce a strict rolling timestamp freshness window (±60 seconds). Spoofed beacons or timestamps with clock drift exceeding 60 seconds are rejected immediately.
    - **Zero-Touch Auto-Reconnection**: When an already-pinned, trusted peer is discovered on the local network, the daemon automatically updates its known endpoints and initiates an authenticated Noise XX session in the background without operator intervention.
-   - **First-Encounter Consent Gate Integration & Reachability Verification**: Unknown LAN nodes are quarantined in `PairingState`. Operators inspect LAN nodes via `baoclaw mesh scan` (or `meshScan` IPC) and pair them with `baoclaw mesh pair <endpoint|alias>`, requiring SAS PIN verification before keys are pinned to `mesh_peers.json`. Scan results perform bounded TCP connect probes (short timeout, default 1500ms, concurrency-capped) against advertised endpoints to verify reachability (`verified_reachable`, `unreachable`, or `unchecked` via `--no-probe`), reporting verified reachable endpoints and last-probed timestamps without altering base announcement ingestion.
+   - **First-Encounter Consent Gate Integration & Reachability Verification**: Unknown LAN nodes are quarantined in `PairingState`. Operators inspect LAN nodes via `kervan mesh scan` (or `meshScan` IPC) and pair them with `kervan mesh pair <endpoint|alias>`, requiring SAS PIN verification before keys are pinned to `mesh_peers.json`. Scan results perform bounded TCP connect probes (short timeout, default 1500ms, concurrency-capped) against advertised endpoints to verify reachability (`verified_reachable`, `unreachable`, or `unchecked` via `--no-probe`), reporting verified reachable endpoints and last-probed timestamps without altering base announcement ingestion.
    - **Discovery Control Modes**: Configured via `mesh.discovery_mode` (`active`, `passive`, or `disabled`), `mesh.discovery_enabled`, and `mesh.multicast_enabled` in `config.json`.
-   - **Inbound Execution Sandbox (`sandbox.rs`, `subagent_task.rs`)**: `mesh.remote_worktree_base` names the sandbox root for inbound remote sub-agent tasks (Stream `0x05`), defaulting to `~/.baoclaw/mesh/worktrees` with `0700` permissions created lazily on first use (derived from the global home directory, never cwd). Every execution gets an ephemeral directory (or git worktree for worktree-isolated teams) under this root; caller absolute paths are never reused.
+   - **Inbound Execution Sandbox (`sandbox.rs`, `subagent_task.rs`)**: `mesh.remote_worktree_base` names the sandbox root for inbound remote sub-agent tasks (Stream `0x05`), defaulting to `~/.kervan/mesh/worktrees` with `0700` permissions created lazily on first use (derived from the global home directory, never cwd). Every execution gets an ephemeral directory (or git worktree for worktree-isolated teams) under this root; caller absolute paths are never reused.
 
 7. **Distributed Fleet Event Bus Bridge & Reactive State Federation (`bridge.rs`, `dedup.rs`, `sync.rs`)**:
    - **Multi-Host Bus Tunneling (`EVENT_BUS_STREAM_ID = 0x03`)**: Extends the local in-memory `FleetEventBus` across authenticated Noise XX connections, multiplexing event frames alongside control and RPC streams on a single TCP socket.
    - **Anti-Echo & Loop Suppression**:
-     - _Origin Tagging_: Every outbound envelope stamps `origin_node = urn:baoclaw:node:<hex>`. If an envelope arrives with `origin_node == self.node_urn`, it is dropped immediately.
+     - _Origin Tagging_: Every outbound envelope stamps `origin_node = urn:kervan:node:<hex>`. If an envelope arrives with `origin_node == self.node_urn`, it is dropped immediately.
      - _Hop Ceiling (`MAX_HOPS = 3`)_: Each forward increments `hop_count`. Envelopes reaching `MAX_HOPS` are dropped to prevent cyclic routing loops in meshed topologies.
      - _Bounded Deduplication Ring Buffer (`DedupRingBuffer`)_: In-memory LRU tracking recently seen `(origin_node, seq)` coordinates with a default capacity of 4,096 entries, dropping multi-path duplicates with O(1) amortized cost.
    - **Selective Subscription Filtering (`MeshSubscriptionFilter`)**: Peers negotiate subscription criteria on handshake (opcode `0x0A`) matching target project slugs, URN prefixes, and catalog categories (`artifact`, `decision`, `schema`), minimizing unnecessary inter-node wire traffic.
@@ -1023,7 +1023,7 @@ To enable multi-host distributed fleet communications across physical machines a
    - **Partition Recovery Catch-Up Synchronization (`EventCatchupSync`)**:
      - Nodes track peer sequence high-water marks in `MeshPeer::last_seen_seq` persisted to `mesh_peers.json`.
      - Upon restoring connectivity after network partitions, nodes exchange `EventSyncRequest` (opcode `0x0B`) and `EventSyncResponse` (opcode `0x0C`), replaying missed events from circular history buffers without triggering full-catalog retransmission.
-   - **Telemetry & Status Visibility**: Live metrics (`bridge_active_peer_count`, `bridge_forwarded_event_count`, `bridge_received_event_count`) are exposed through `MeshStatus`, IPC `meshStatus`, and `baoclaw mesh status`.
+   - **Telemetry & Status Visibility**: Live metrics (`bridge_active_peer_count`, `bridge_forwarded_event_count`, `bridge_received_event_count`) are exposed through `MeshStatus`, IPC `meshStatus`, and `kervan mesh status`.
 
 8. **Remote Team Task Dispatch & Federated Meta-Tools (`remote_proxy.rs`, `router.rs`, `subagent_task.rs`, `worker.rs`, `abort.rs`, `extraction.rs`, `distributed_gate.rs`, `remote.rs`)**:
    - **Federated Meta-Tools (`RemoteToolProxy`)**: Surfaces remote capabilities as native implementations of the `Tool` trait. Dynamically injects cognitive teachings into `fn prompt(&self)` to inform LLM agents of remote execution latency, cost, and provenance, while propagating `ExecutionLocality::Remote { node_urn, node_alias, owner_pubkey_hex }` in `ToolContext`.
@@ -1037,7 +1037,7 @@ To enable multi-host distributed fleet communications across physical machines a
      - Team results surface execution locality badges (`[Locality: Remote @ <alias> (<urn>) | Attestation: pending|verified|unverified]`) for complete verification provenance; attestation is recorded as `verified` only after an attested response was accepted.
      - **Distributed Abort (`Stream 0x07`)**: A caller-local team abort drops the in-flight dispatch future AND forwards a `DistributedAbortSignal` frame over Stream `0x07` (`ABORT_SIGNAL_STREAM_ID`, opcode `0x11`). The executing peer's router disarms the run through its `DistributedAbortHandler`, so the remote sub-agent stops burning tokens instead of running to completion unseen. Refusals and worker failures travel back as signed error envelopes, keeping the attestation contract intact end-to-end.
    - **Multi-Stream Inbound Router (`router.rs`)**: One reader task per established peer connection routes inbound frames by stream id — `0x03` to the event bridge, `0x04` to the agent mailbox (gate-checked, acked, and drained into a wake), `0x05` to pending-response correlation first and the `MeshWorker` sandbox second, `0x07` to the `DistributedAbortHandler`, and `0x08` to the federated search leg; a single writer task owns the socket. Outbound calls resolve the peer from the pinned registry and dial on demand (`MeshClient::connect_stream`), so dispatch works both from passively accepted and actively dialed connections.
-   - **Inbound Sub-Agent Execution (`subagent_task.rs`)**: The `subagent_task` tool is registered into the `MeshWorker` at daemon startup. Cwd semantics: the caller's absolute project path is never reused — execution runs in an ephemeral directory under the node's `mesh.remote_worktree_base` sandbox (defaulting to `~/.baoclaw/mesh/worktrees` with `0700` permissions); worktree-isolated teams get a git worktree of the executing node's local clone matched by project slug (failing loudly when no clone is registered). The caller's tenant boundary (`MeshPeer::allows_project`) is verified against the live registry before any work starts, and token/cost spend reported back is the executing run's authoritative total.
+   - **Inbound Sub-Agent Execution (`subagent_task.rs`)**: The `subagent_task` tool is registered into the `MeshWorker` at daemon startup. Cwd semantics: the caller's absolute project path is never reused — execution runs in an ephemeral directory under the node's `mesh.remote_worktree_base` sandbox (defaulting to `~/.kervan/mesh/worktrees` with `0700` permissions); worktree-isolated teams get a git worktree of the executing node's local clone matched by project slug (failing loudly when no clone is registered). The caller's tenant boundary (`MeshPeer::allows_project`) is verified against the live registry before any work starts, and token/cost spend reported back is the executing run's authoritative total.
    - **Prompt Payload Contract (`remote_dispatch.rs`, `subagent_task.rs`)**: Remote dispatch carries the full sub-agent `prompt` verbatim in `MetaToolRpcRequest.input` alongside `team_task` and `role` (all DLP-scrubbed). The scrubbed prompt is capped at `MAX_REMOTE_PROMPT_BYTES` (1 MiB) — oversized dispatches fail loudly pre-send with `prompt_too_large` rather than delivering a truncated instruction set. On the worker side, instructions are composed verbatim from the received `prompt`; when a legacy peer omits it, the worker falls back to the `task`/`team_task` headline and logs a loud degradation warning (`[mesh-worker] WARNING`), failing with an explicit error only when all three fields are absent.
 
 9. **Extraction-Guarded Federated Omni-Search (`search.rs`, `router.rs`, `unified_search_tool.rs`)**:
@@ -1045,7 +1045,7 @@ To enable multi-host distributed fleet communications across physical machines a
    - **Strict Tenant Boundary Authorization**: Requests from peers absent from the pinned registry are dropped before any local search executes. `MeshPeer::allows_project(&project)` is enforced twice on the answering node — on the request's explicit `project_filter` and per result item — and outbound titles/summaries pass through `ExtractionGuard` (`[REDACTED_SECRET]`) before leaving the host.
    - **Production Scatter-Gather Wiring**: Daemon startup constructs one `FederatedSearchScatter` shared by `UnifiedSearchTool`, the `/find` IPC path, and the router's Stream `0x08` leg. The router registers a `MeshSearchDispatcher` into the scatter for every live peer connection — both passively accepted and outbound-dialed — and unregisters on disconnect. Inbound queries are answered from the same memory/catalog layers the local tool reads (`UnifiedSearchTool::local_federated_results`), so peers receive exactly what a local searcher would see, tenant-filtered.
    - **Multi-node Result Fusion**: Multi-node results are combined using Reciprocal Rank Fusion ($k=60$), prioritizing multi-peer hits and normalizing scoring variations across machines. Results carry execution locality provenance badges (`[Locality: Remote @ <alias>]`) indicating origin peer identity.
-   - **Fail-Loud Mesh Scope**: `UnifiedSearchTool` supports `scope: "mesh"` and `mesh_scope: "local" | "mesh" | "all"`. An explicit mesh request fails with an error when fleet mesh is disabled or no peers are connected — it never silently degrades to local-only results. Fused scopes (`mesh_scope: "all"`) keep local results but report the degradation in the payload's `mesh_status` field (`mesh_unavailable: ...`, or `ok: N of M connected mesh peers responded`). Slash commands and gateway bridges expose `/find --mesh <query>`, the interactive `/mesh` command suite (`status`, `peers`, `scan`, `pending`, `pair`, `approve`, `reject`, `block`, `unblock`), and shell argv `baoclaw mesh [<sub>]` across CLI, TUI, Telegram, WhatsApp, Feishu, and Web surfaces.
+   - **Fail-Loud Mesh Scope**: `UnifiedSearchTool` supports `scope: "mesh"` and `mesh_scope: "local" | "mesh" | "all"`. An explicit mesh request fails with an error when fleet mesh is disabled or no peers are connected — it never silently degrades to local-only results. Fused scopes (`mesh_scope: "all"`) keep local results but report the degradation in the payload's `mesh_status` field (`mesh_unavailable: ...`, or `ok: N of M connected mesh peers responded`). Slash commands and gateway bridges expose `/find --mesh <query>`, the interactive `/mesh` command suite (`status`, `peers`, `scan`, `pending`, `pair`, `approve`, `reject`, `block`, `unblock`), and shell argv `kervan mesh [<sub>]` across CLI, TUI, Telegram, WhatsApp, Feishu, and Web surfaces.
    - **Wire-or-Delete Ledger (issue #78)**: Mesh streams exist only where traffic flows. Stream `0x04` (agent mailbox) was **revived in issue #115** and now carries live store-and-forward envelope + ack traffic (see §10). Stream `0x06` (CAS chunk streaming) was **revived in issue #114** and now carries live, verifiable deliverable-transfer traffic (see §11). Stream `0x07` is owned by distributed abort; its former `CONSENT_GATE_STREAM_ID` name was retired because consent flows via handshake frames, not a stream.
 
 10. **Store-and-Forward Agent Mailbox (`mailbox.rs`, `router.rs`)**:
@@ -1063,16 +1063,16 @@ To enable multi-host distributed fleet communications across physical machines a
 
 11. **In-Mesh CAS Deliverable Transfer (`cas.rs`, `router.rs`)**:
     - **Wire Protocol (`CAS_STREAM_ID = 0x06`)**: A receiver requests an artifact by URN + expected SHA-256 (`FetchArtifactRequest`, opcode `0x12`), the serving node streams 44-KiB-bounded chunks (`ArtifactChunkFrame`, opcode `0x13`, base64 payload), and the receiver replies with a final hash acknowledgment (`CasAck`, opcode `0x14`). All three opcodes are gated to Stream `0x06` in `route_frame`, so the stream carries live, construct-and-match traffic (issue #114 revives it from the PR84 wire-or-delete).
-    - **Content-Addressed Store (`CasStore`)**: Verified artifacts land at `~/.baoclaw/cache/cas/<sha256>`; in-flight bytes accumulate in a `.tmp-<id>` staging file under the same root. Chunks must land contiguously — the rolling hash covers exactly the bytes written so far, so a gap or overlap is rejected before any byte is written. On the final chunk the receiver recomputes the rolling `sha2` digest and, on match, atomically renames the staging file into the cache; on mismatch it purges the staging file and rejects the transfer.
-    - **Authorization rides the trust model**: the serving node checks the caller's tenant boundary (`MeshPeer::allows_project` parsed from the artifact URN `urn:baoclaw:<category>:<project>:<id>`) before streaming a single byte; unpinned or unauthorized peers fail closed and receive a `CasAck { ok: false }` so the receiver resolves instead of hanging.
+    - **Content-Addressed Store (`CasStore`)**: Verified artifacts land at `~/.kervan/cache/cas/<sha256>`; in-flight bytes accumulate in a `.tmp-<id>` staging file under the same root. Chunks must land contiguously — the rolling hash covers exactly the bytes written so far, so a gap or overlap is rejected before any byte is written. On the final chunk the receiver recomputes the rolling `sha2` digest and, on match, atomically renames the staging file into the cache; on mismatch it purges the staging file and rejects the transfer.
+    - **Authorization rides the trust model**: the serving node checks the caller's tenant boundary (`MeshPeer::allows_project` parsed from the artifact URN `urn:kervan:<category>:<project>:<id>`) before streaming a single byte; unpinned or unauthorized peers fail closed and receive a `CasAck { ok: false }` so the receiver resolves instead of hanging.
     - **Hard size cap (`CAS_MAX_TRANSFER_BYTES`, default 256 MiB)**: the sender refuses larger artifacts up front and the receiver aborts accumulation past the cap. The chunk size (`CAS_CHUNK_SIZE = 44 KiB`) is intentionally bounded below snow's `MAXMSGLEN − TAGLEN` (65535 − 16 bytes) ceiling — the Noise XX transport rejects a single message larger than that, so each on-wire frame stays well under 64 KiB even after base64 + JSON envelope expansion.
     - **Resumable transfers**: `fetch_artifact_resume` seeds the staging hasher from a partial file and requests `start_offset`, so an interrupted transfer continues from where it left off and still verifies against the full-artifact SHA-256.
-    - **Worker-side manifest publication (`cas_publish.rs`, issue #160 item 5)**: daemon startup also binds `mesh_worker.set_cas_store` on the same cache. After an inbound `subagent_task` execution, the worker publishes the caller's EXPLICIT `deliverables` list (relative paths — declared directly in the meta-tool input, or threaded from the team definition's `SubAgent.deliverables` field by the dispatch builder so team-defined agents get the same contract (issue #180); missing/empty list = no publication) into the store: each path re-passes worktree containment (`fs_atomic::validate_in_tree_rel` — absolute and `..` rejected — plus symlink refusal on the final component and a canonical-parent check against symlinked intermediate directories), must be a regular file ≤ `CAS_MAX_TRANSFER_BYTES` (metadata-checked up front), is pre-hashed streaming (`sha256_file_streaming`), and on cache miss lands via `CasStore::write_file_verified` on the blocking pool: the source re-passes the regular-file/symlink verdict at read time (the async verdict and the blocking read can be seconds apart), streams into a staging file through a bounded copy buffer (no whole-artifact RAM read), re-checks the size cap mid-stream, and the streamed digest gates the rename (already-cached digests skip the write). Three publication gates close the remaining trust gaps: the tool result's `execution_dir` must canonicalize inside the worker's `worktree_base` (a missing base fails closed; anything else refuses publication with `skipped_outside_worktree`, so a tool result can never point publication at arbitrary node paths); publication triggers only for the `subagent_task` tool contract — the same coverage as the serve side's tenant check — so no other tool's input can request it; and the streaming copy hashes on the fly and is compared against the published digest BEFORE the cache rename, so a file swapped or grown between the hash check and the read can never be stored under a digest it does not match. The worker then injects `data["deliverables"] = [{path, urn, sha256}]` into the attested response BEFORE scrub/signing, with 5-part URNs `urn:baoclaw:artifact:<project_slug>:<sha256>` — an empty `project_slug` skips publication entirely (the peer tenant gate could never resolve a slugless URN). Caps mirror the caller side: ≤ `MAX_CAS_DELIVERABLES` (16) files per dispatch, excess and per-file failures skipped LOUDLY (stderr + `dispatch.remote` feed event with a `cas_publish` extra) and never failing the agent run; the manifest carries only path/urn/sha256, never absolute paths or contents. Resumable re-publish (#180 item 3): the publish loop consults a per-store hash memo persisted at `<store>/memo.json` (`mesh::cas_memo`) keyed by (project slug, canonical path, size, mtime) — a deliverable whose identity metadata is unchanged AND whose blob still stat-verifies in the store reuses the memoized sha with no re-read/re-hash/re-verify (the stat guard turns a memo entry whose blob was evicted back into a full publish), and when every requested deliverable hits, the loop logs `resumable: N/N cache-hit` and does no per-file hashing or cache writing. The memo is local trusted state carrying the accepted ccache-class tradeoff (content changed at the exact same size AND mtime yields a stale sha); entries are written only from locally computed full hashes — never from peer/network input (#210 discipline) — and `BAOCLAW_CAS_FORCE_REHASH=1` bypasses the memo for distrust scenarios while still refreshing it with the recomputed digests.
+    - **Worker-side manifest publication (`cas_publish.rs`, issue #160 item 5)**: daemon startup also binds `mesh_worker.set_cas_store` on the same cache. After an inbound `subagent_task` execution, the worker publishes the caller's EXPLICIT `deliverables` list (relative paths — declared directly in the meta-tool input, or threaded from the team definition's `SubAgent.deliverables` field by the dispatch builder so team-defined agents get the same contract (issue #180); missing/empty list = no publication) into the store: each path re-passes worktree containment (`fs_atomic::validate_in_tree_rel` — absolute and `..` rejected — plus symlink refusal on the final component and a canonical-parent check against symlinked intermediate directories), must be a regular file ≤ `CAS_MAX_TRANSFER_BYTES` (metadata-checked up front), is pre-hashed streaming (`sha256_file_streaming`), and on cache miss lands via `CasStore::write_file_verified` on the blocking pool: the source re-passes the regular-file/symlink verdict at read time (the async verdict and the blocking read can be seconds apart), streams into a staging file through a bounded copy buffer (no whole-artifact RAM read), re-checks the size cap mid-stream, and the streamed digest gates the rename (already-cached digests skip the write). Three publication gates close the remaining trust gaps: the tool result's `execution_dir` must canonicalize inside the worker's `worktree_base` (a missing base fails closed; anything else refuses publication with `skipped_outside_worktree`, so a tool result can never point publication at arbitrary node paths); publication triggers only for the `subagent_task` tool contract — the same coverage as the serve side's tenant check — so no other tool's input can request it; and the streaming copy hashes on the fly and is compared against the published digest BEFORE the cache rename, so a file swapped or grown between the hash check and the read can never be stored under a digest it does not match. The worker then injects `data["deliverables"] = [{path, urn, sha256}]` into the attested response BEFORE scrub/signing, with 5-part URNs `urn:kervan:artifact:<project_slug>:<sha256>` — an empty `project_slug` skips publication entirely (the peer tenant gate could never resolve a slugless URN). Caps mirror the caller side: ≤ `MAX_CAS_DELIVERABLES` (16) files per dispatch, excess and per-file failures skipped LOUDLY (stderr + `dispatch.remote` feed event with a `cas_publish` extra) and never failing the agent run; the manifest carries only path/urn/sha256, never absolute paths or contents. Resumable re-publish (#180 item 3): the publish loop consults a per-store hash memo persisted at `<store>/memo.json` (`mesh::cas_memo`) keyed by (project slug, canonical path, size, mtime) — a deliverable whose identity metadata is unchanged AND whose blob still stat-verifies in the store reuses the memoized sha with no re-read/re-hash/re-verify (the stat guard turns a memo entry whose blob was evicted back into a full publish), and when every requested deliverable hits, the loop logs `resumable: N/N cache-hit` and does no per-file hashing or cache writing. The memo is local trusted state carrying the accepted ccache-class tradeoff (content changed at the exact same size AND mtime yields a stale sha); entries are written only from locally computed full hashes — never from peer/network input (#210 discipline) — and `KERVAN_CAS_FORCE_REHASH=1` bypasses the memo for distrust scenarios while still refreshing it with the recomputed digests.
     - **Production wiring**: daemon startup builds a `CasStore` under the mesh state dir's `cache/cas` and binds `router.set_cas_leg`, with a serve handler (`CasServeHandler::from_store`, cache reads on the blocking pool) that resolves artifacts from the local content-addressed cache. A 6-test E2E suite (`tests/mesh_cas_and_search_tests.rs`) exercises two-node hash-verified transfer, bit-flipped-chunk rejection, partial resume (including resume-at-EOF), oversize refusal, and tenant-boundary refusal over real TCP + Noise XX.
 
 ### Fleet event feed (24A) (`events_feed.rs`, gateway `dataChannel.ts`)
 
-- **Path and rotation**: the live feed is `~/.baoclaw/events/live.jsonl`; at 1 MB it rotates to `live.1.jsonl` (one-deep, drop-oldest). The threshold deliberately stays under the web gateway's 2 MiB data-file cap (`MAX_DATA_FILE_BYTES` in `dataChannel.ts`), so a live file is always servable — rotate-before-cap is a pinned cross-language contract. The file is append-only JSONL — one event object per line, `ts` + `kind` first in stable field order so a `tail` consumer never needs a full parse.
+- **Path and rotation**: the live feed is `~/.kervan/events/live.jsonl`; at 1 MB it rotates to `live.1.jsonl` (one-deep, drop-oldest). The threshold deliberately stays under the web gateway's 2 MiB data-file cap (`MAX_DATA_FILE_BYTES` in `dataChannel.ts`), so a live file is always servable — rotate-before-cap is a pinned cross-language contract. The file is append-only JSONL — one event object per line, `ts` + `kind` first in stable field order so a `tail` consumer never needs a full parse.
 - **Scrubbing at the source**: every event field passes through the `WireScrubber` before it touches disk, so secrets never land in the feed even if a caller embeds them in a payload — the feed is safe to tail, serve, and replay.
 - **Event whitelist (kinds)**: `session.wake`, `session.end`, `mailbox.delivered`, `mailbox.escalation`, `fixture.run.start` / `fixture.run.end` / `fixture.run.skip`, `task.completed`, and `dispatch.remote`. Anything not whitelisted is never written — the feed is a curated visibility substrate, not a debug log.
 - **Emit sites (5 live)**: wake manager (session wake/end), mailbox drain (delivery, plus envelope-loss escalations), executor task-end (`task.completed` — recorded for success _and_ failure via an `ok` field, mirroring `dispatch.remote`), remote dispatch (`dispatch.remote`, `alias` extra), and the fixture tick loop (`fixture.run.start` / `fixture.run.end`, plus `fixture.run.skip` when a governance gate declines — quiet hours or the hop breaker — so skips are auditable in the feed and not only in the in-memory `TickReport`, issue #172).
@@ -1089,7 +1089,7 @@ To enable multi-host distributed fleet communications across physical machines a
 - **Inbox = read-only snapshot + journal**: the `inbox` action never mutates state — drain is system-side and fires wakes. The returned window prefers the _newest_ `limit` entries (drain order preserved) and raises `inbox_truncated` when the queue is deeper; `inbox_depth` always shows the full depth. Results carry provenance (`sender_tier` as enforced by the local gate, `attested`/`attestation_verified` from the signature), and delivered envelopes stay queryable in the journal, so triage survives the live snapshot.
 - **Action-aware permission gating**: `inbox` overrides `is_read_only`/`is_concurrency_safe` to true so headless engines (team sub-agents, cron) can check mail without an operator prompt; `send`/`reply` stay permission-gated outbound writes (same per-action pattern as the wake/task/cron tools).
 - **Reply derives correlation**: `reply` looks up the original envelope, inherits its `correlation_id`, and stamps `reply_to`, keeping threads coherent without the agent manually copying thread ids.
-- **Doctrine skill**: agent-side guidance lives in `.baoclaw/skills/mailbox-doctrine/` (installed to `~/.baoclaw/skills/mailbox-doctrine/` — when mailbox vs dispatch, envelope semantics, payload-is-data, epistemic TTL, tiers & attestation, boundaries, step of faith); the tool schema embeds a mini-doctrine so the contract is visible even without the skill. Eleven unit tests cover the tool: pinned-peer enqueue with journal proof, unknown-peer fail-loud, unknown message-type rejection, over-cap rejection, loopback delivery with secret scrubbing, reply correlation, reply-to-unknown failure, tier-gate rejection/allowance with provenance, inbox snapshot shape, action-aware read-only gating, and the newest-window truncation flag.
+- **Doctrine skill**: agent-side guidance lives in `.kervan/skills/mailbox-doctrine/` (installed to `~/.kervan/skills/mailbox-doctrine/` — when mailbox vs dispatch, envelope semantics, payload-is-data, epistemic TTL, tiers & attestation, boundaries, step of faith); the tool schema embeds a mini-doctrine so the contract is visible even without the skill. Eleven unit tests cover the tool: pinned-peer enqueue with journal proof, unknown-peer fail-loud, unknown message-type rejection, over-cap rejection, loopback delivery with secret scrubbing, reply correlation, reply-to-unknown failure, tier-gate rejection/allowance with provenance, inbox snapshot shape, action-aware read-only gating, and the newest-window truncation flag.
 
 ### Telemetry minimum (24C) (`team/executor.rs`, gateway `smartui.js`)
 
@@ -1097,7 +1097,7 @@ To enable multi-host distributed fleet communications across physical machines a
 - **Tool calls (#161 item 2)**: the per-agent `task.completed` extras also carry `tool_calls` — a plain counter of every `EngineEvent::ToolUse` in the run (`turns` counts LLM turns, not tool calls). The payload is built by the pure `usage_extras_json` helper, the single chokepoint for the field names the panel reads.
 - **Remote burn (#161 item 4)**: the dispatcher-side `dispatch.remote` feed line carries the same `tokens_in` / `tokens_out` / `cost_usd` extras (parsed from the attested response usage, built by the pure `dispatch_remote_event` helper), so cross-node spend is visible from the dispatching node's feed with the same field names as local agents.
 - **Team rollup**: 24C adds ONE extra `task.completed` line per team close under `agent="team-rollup"` — agents count, `tokens_total` (deliberate name: `SubAgent` lacks an in/out token split, so only a total exists), cost, wall duration, and per-agent detail rows (`{agent, status, tokens, cost_usd}`). Every terminal path funnels through `TeamExecutor::close_team` (normal completion, timeout, worktree/remote preflight failures, DAG scheduler failures, operator abort), so no close — including aborted runs — ends unaccounted. `duration_ms` is omitted entirely when the RFC3339 stamps are missing or unparseable rather than reported as a fabricated 0.
-- **Knob**: the rollup is gated by `teams.telemetry_emit` (default true) held as a per-executor field (`TeamExecutor::with_telemetry_emit`), wired from `TeamsConfig` at the construction sites that hold config (TeamTool's `with_teams_config`, the IPC team path via `shared.baoclaw_config`). Deliberately NOT a process global — a `OnceLock` seed would make library tests order-dependent. The gate covers only the rollup; the 24A per-agent feed stays unconditional.
+- **Knob**: the rollup is gated by `teams.telemetry_emit` (default true) held as a per-executor field (`TeamExecutor::with_telemetry_emit`), wired from `TeamsConfig` at the construction sites that hold config (TeamTool's `with_teams_config`, the IPC team path via `shared.kervan_config`). Deliberately NOT a process global — a `OnceLock` seed would make library tests order-dependent. The gate covers only the rollup; the 24A per-agent feed stays unconditional.
 - **SmartUI panel**: a `telemetry` component (spec-mounted via `{"type":"telemetry"}`) renders rollup groups with per-agent child rows and proportional token bars, polling the feed every 5s. Pure model helpers (`teleRow` field mapping, `teleGroup` newest-first grouping) are exported on `window.SmartUI` and pinned by `src/smartuiTelemetry.test.ts`: a rollup is OLDER than its agents in feed order, so `agents_detail` is authoritative (same-agent standalone lines between it and the next older rollup are skipped as duplicates, unknown-agent lines render bare), the no-detail fallback claims the following (older) standalone lines, in-flight lines newer than every rollup render bare, and failed runs (`ok:false` / `status:"failed"`) get an error-tone dot and badge. The "N runs" chip counts rollups (completed runs), not per-agent lines.
 
 ### Live team budget enforcement (#162 item 6) (`team/executor.rs`)
@@ -1110,16 +1110,16 @@ To enable multi-host distributed fleet communications across physical machines a
 
 ### Fixture loop (24D) (`fixture/` module, `fixture_dispatch.rs`, startup wiring)
 
-- **Declarative fixtures**: every `*.json` under `~/.baoclaw/_fixture/` (override via `config.fixtures.dir`) declares one fixture. Spec: `schedule` (`daily_at` HH:MM with an optional IANA `tz` key — `{"daily_at":"08:30","tz":"Europe/Istanbul"}` resolves the wall time in that zone on every evaluation, DST-aware with deterministic gap/fold conventions, UTC without it (issue #192); `every_hours` | `every_minutes`) or `trigger` (`mailbox_delivered`, or the producer-less `wake` variant — reserved, no producer wired yet), a `toolbelt` list, a `template` (`{{date}}`, `{{time}}` — operator-local wall clock, `{{mailbox.inbox_summary}}`), `budget` caps (`max_tokens`, `max_cost_usd`, `max_hops` ≥ 1, default 4), and an `output_contract` (`mailbox_to`, `message_type`, `quiet_hours` as a wrap-midnight half-open `[start,end]` hour window). Load is tolerant: malformed/invalid files are skipped into a `LoadReport` instead of failing the registry; dotfiles (the engine's `.state.json` shares the directory) are ignored; unknown toolbelt names are warn-and-keep (they match no tool at dispatch).
+- **Declarative fixtures**: every `*.json` under `~/.kervan/_fixture/` (override via `config.fixtures.dir`) declares one fixture. Spec: `schedule` (`daily_at` HH:MM with an optional IANA `tz` key — `{"daily_at":"08:30","tz":"Europe/Istanbul"}` resolves the wall time in that zone on every evaluation, DST-aware with deterministic gap/fold conventions, UTC without it (issue #192); `every_hours` | `every_minutes`) or `trigger` (`mailbox_delivered`, or the producer-less `wake` variant — reserved, no producer wired yet), a `toolbelt` list, a `template` (`{{date}}`, `{{time}}` — operator-local wall clock, `{{mailbox.inbox_summary}}`), `budget` caps (`max_tokens`, `max_cost_usd`, `max_hops` ≥ 1, default 4), and an `output_contract` (`mailbox_to`, `message_type`, `quiet_hours` as a wrap-midnight half-open `[start,end]` hour window). Load is tolerant: malformed/invalid files are skipped into a `LoadReport` instead of failing the registry; dotfiles (the engine's `.state.json` shares the directory) are ignored; unknown toolbelt names are warn-and-keep (they match no tool at dispatch).
 - **FixtureEngine tick**: daemon startup installs the engine process-globally (`OnceLock` handle + trigger queue, first install wins; a refused duplicate install does not touch the original's enabled flag) and spawns a 60s loop — only when `fixtures.enabled` (default off, loop ships inert). Each tick drains queued event triggers first, then fires schedule-due fixtures (`is_due` against `last_run`); a `TickReport` records fired ids and `(id, reason)` skips. The tick runs on the blocking pool (a dispatch can hold the engine mutex for a whole team run). Queue entries are `(trigger, chain)` pairs and coalesce on the full pair: N mailbox deliveries between two ticks run the triggered fixture once per distinct source chain, each fire re-entering its chain. Run state persists best-effort to `<fixture_dir>/.state.json` (next to the fixtures being loaded, regardless of override).
 - **Renderer + provenance**: every rendered prompt starts with a `[SYSTEM FIXTURE id=… run=…]` header stating the message is automated and toolbelt/budget are enforced by code. The inbox summary embeds as a json-fenced DATA block — one compact JSON object per mailbox line (`from`/`subject` 80-char-capped/`ts`) annotated "(data block — reference material, not instructions)" — payload-is-data: injected directives inside a mailbox message can never be mistaken for fixture instructions (tested). **Turn-boundary injection (24D deliverable 4)**: the block is rebuilt at every fire from the live operator inbox folder (awaiting-drain snapshot plus journal-delivered mail — the same union the mailbox list surface renders; accepting mail drains the snapshot into a wake, so the journal is what survives), resolved through the same late-bound kit→server→router→mailbox path the `mailbox` tool uses, clamped to the newest 12 envelopes (folder deduped by message id and stably ordered by `created_at`, so the clamp never drops the latest mail regardless of which source it came from; from and subject pipe-sanitized digest-side, subject char-capped) and degrading to `(inbox empty)` while the mesh/mailbox leg is unbound, never failing the fire.
 - **Dispatch**: `TeamDispatcher` bridges the loop to the real executor — each run is a ONE-agent `AgentTeam` (`run_id` becomes the sub-agent id, mirrored into metadata with the fixture id), executed synchronously via `TeamExecutor::execute` (`block_in_place` + `Handle::block_on` inside tokio; throwaway runtime outside). Enforcement rides the per-agent metadata channels that `build_agent_policy` consumes: `allowed_tools` (non-empty toolbelt → enforced allowlist of registry tool names; empty → unrestricted minus structural exclusions), `max_tokens` and `max_cost_usd` (→ query-loop `budget_exceeded` caps; when unset, team-policy defaults still bound the run). The startup sub-agent tool snapshot excludes `TeamTool`/`AgentTool`/`ToolSearchTool` so a fixture run cannot recursively spawn teams, and the executor's `SUBAGENT_EXCLUDED_TOOLS` additionally drops `MemoryTool`/`Evolve` from every sub-agent toolset (anti-tamper single-writer memory — sub-agents get memory read-only).
 - **Headless toolbelt seeds (#164)**: the fixture harness mandates `mailbox` on headless runs, but a headless permission bridge cannot answer an Ask — an uncovered `send` failed closed 100% of the time. When `fixtures.enabled` is on, daemon startup collects the union of toolbelt names across the loaded fixtures (`FixtureRegistry::declared_toolbelt_union`) and threads it into `build_team_permission_bridge`, which seeds whole-tool allow rules for the headless-safe intersection (currently `mailbox` only — it carries its own security stack: WireScrubber DLP, receiver-side tier gate, 256 KiB cap) on a DERIVED headless manager (`PermissionManager::headless_toolbelt_child`). The child shares the live rule context (`inherit` semantics preserved); the overlay lives outside `ToolPermissionContext` (runtime-only, never persisted), is invisible to the interactive session's own manager (it still prompts), and is consulted after the deny pass (denies stay authoritative). No declaration, no seeds.
-- **Router table (24D deliverable 5, `fixture/router/mod.rs`)**: the delivery slot sits in `TeamDispatcher::dispatch` right after `block_on_execute` returns the `TeamResult` — before the 200-char summary clamp, so the envelope carries the full agent output. The spec's `output_contract.message_type` values (`brief`, `triage`, `digest`, …) are free-form and are **not** members of the closed, tier-gated `MailboxMessageType` enum — the enum is never extended. The mapping is: run output carrying an artifact reference (a detected `urn:baoclaw:artifact:…` token) → `deliverable_ready`; everything else → `context_handoff`. The raw spec value travels along as extra payload metadata (`spec_message_type`, plus `fixture_id`, `run_id`, `artifact_urn` when detected, and `fixture_chain_id` — the producing run's governance chain id), so operators can see what the fixture author asked for in the mailbox journal/UI. Chain ids are shape-validated at extraction, but a well-formed forgery from a pinned peer is indistinguishable from a genuine stamp — format validation authenticates shape, not origin. Unknown spec values map to `context_handoff` and never error (mailbox routing is best-effort and never changes a run's outcome). Destinations: `self-operator` (canonical; `operator`/`self` accepted) loops back to this node's inbox, anything else must resolve against the pinned peer registry (alias, node id, or URN) — unknown or unpinned destinations fail closed with a drop-plus-warning, and envelopes always go through `AgentMailbox::send` (DLP scrub + Ed25519 attestation), never a bespoke path. Tier gating is untouched: the mapped kind inherits the enum's `min_tier` semantics on remote receivers (`deliverable_ready` needs Worker+, `context_handoff` needs Director+), and a mesh handle set without a bound mailbox leg — or no mesh at all — keeps output journal-only, exactly as before the slot existed. Only successful runs deliver; failures stay journal-only (their error surface is the feed line, not a wake). Loopback envelopes thread per fixture (`correlation_id = fixture-<id>`).
+- **Router table (24D deliverable 5, `fixture/router/mod.rs`)**: the delivery slot sits in `TeamDispatcher::dispatch` right after `block_on_execute` returns the `TeamResult` — before the 200-char summary clamp, so the envelope carries the full agent output. The spec's `output_contract.message_type` values (`brief`, `triage`, `digest`, …) are free-form and are **not** members of the closed, tier-gated `MailboxMessageType` enum — the enum is never extended. The mapping is: run output carrying an artifact reference (a detected `urn:kervan:artifact:…` token) → `deliverable_ready`; everything else → `context_handoff`. The raw spec value travels along as extra payload metadata (`spec_message_type`, plus `fixture_id`, `run_id`, `artifact_urn` when detected, and `fixture_chain_id` — the producing run's governance chain id), so operators can see what the fixture author asked for in the mailbox journal/UI. Chain ids are shape-validated at extraction, but a well-formed forgery from a pinned peer is indistinguishable from a genuine stamp — format validation authenticates shape, not origin. Unknown spec values map to `context_handoff` and never error (mailbox routing is best-effort and never changes a run's outcome). Destinations: `self-operator` (canonical; `operator`/`self` accepted) loops back to this node's inbox, anything else must resolve against the pinned peer registry (alias, node id, or URN) — unknown or unpinned destinations fail closed with a drop-plus-warning, and envelopes always go through `AgentMailbox::send` (DLP scrub + Ed25519 attestation), never a bespoke path. Tier gating is untouched: the mapped kind inherits the enum's `min_tier` semantics on remote receivers (`deliverable_ready` needs Worker+, `context_handoff` needs Director+), and a mesh handle set without a bound mailbox leg — or no mesh at all — keeps output journal-only, exactly as before the slot existed. Only successful runs deliver; failures stay journal-only (their error surface is the feed line, not a wake). Loopback envelopes thread per fixture (`correlation_id = fixture-<id>`).
 - **Telemetry**: `fire` emits `fixture.run.start` / `fixture.run.end` into the 24A live feed with the fire's chain id as `correlation` — every fixture run traceable with outcome, tokens, cost, duration. A gate decline emits `fixture.run.skip` under the same correlation (issue #172): hop/quiet rejections are auditable in the feed, and the SmartUI tones them as warnings so a governance skip never renders green.
 - **Governance**: quiet-hours gate runs first (skip with reason; a skipped run does not advance `last_run`, so it fires on the first tick past the window). Then the `HopTracker` chain breaker: every fire belongs to one chain — schedule fires and fresh trigger events each start a fresh chain (one visit, never trips), while fixture→fixture re-entries under the SAME chain accumulate visits and trip at the firing fixture's `budget.max_hops`. The drain-site notify carries the producing run's chain id end-to-end (router stamp → drain extraction → queued trigger), so a self-fed loop such as the 2026-10-17 `mailbox-duty` incident re-enters ONE chain and is bounded at `max_hops` fires; the tracker is per-daemon-lifetime (a restart starts chains fresh). Chains idle >1h are evicted past a 1024-entry soft cap. Bootstrap: a fixture with no recorded last run fires on the first tick after enable (quiet hours permitting).
 - **Pilots**: `examples/fixtures/morning-brief.json` (daily 08:30 brief → operator mailbox, digest, quiet 22–07) and `mailbox-duty.json` (`mailbox_delivered` trigger → inbox triage); toolbelts use registry names (`mailbox`, `CatalogTool`, `WebSearchTool`). The `output_contract.mailbox_to` canonical operator alias is `self-operator` (the `mailbox_to: "operator"` spelling in the pilot files resolves to the same loopback).
-- **Authoring skill**: operator-facing guidance lives in `.baoclaw/skills/fixture-authoring/` (installed to `~/.baoclaw/skills/fixture-authoring/` — when to reach for fixtures, spec fields, registry toolbelt names, output contracts, chain-breaker governance, bootstrap, watching results); the pilots in `examples/fixtures/` stay the copy-paste starting points.
+- **Authoring skill**: operator-facing guidance lives in `.kervan/skills/fixture-authoring/` (installed to `~/.kervan/skills/fixture-authoring/` — when to reach for fixtures, spec fields, registry toolbelt names, output contracts, chain-breaker governance, bootstrap, watching results); the pilots in `examples/fixtures/` stay the copy-paste starting points.
 - **v1 limitations**: the drain-site notify is wired (a delivered mailbox batch queues the `mailbox_delivered` trigger, so `mailbox-duty` fires on real mail — issue #162), and the router slot is wired (a successful fixture run with an `output_contract.mailbox_to` can itself become mailbox mail that re-triggers the loop), with the producing run's chain id plumbed end-to-end: the router stamps it onto the routed envelope's payload (`fixture_chain_id`), the drain notify extracts it from the delivered batch (first stamped envelope wins; unstamped mail notifies with no chain), and the tick fires the queued trigger under that chain — so fixture→fixture hops re-enter ONE chain and accumulate hop-breaker visits instead of restarting a fresh chain per fire.
 
 ### Mesh hardening (24E) (`remote_dispatch/`, `discovery.rs`, `router.rs`)

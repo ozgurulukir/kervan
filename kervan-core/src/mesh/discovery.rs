@@ -1,0 +1,663 @@
+// Zero-Configuration LAN Peer Discovery Engine (Plan 23B)
+//
+// Invariant: Native DNS-SD service registration and continuous browsing via mdns-sd
+// with signed UDP multicast fallback. Zero external daemon dependencies.
+// Verifies Ed25519 beacon signatures, auto-connects to pinned peers, and quarantines
+// first-encounter peers at the Consent Gate.
+
+use super::beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel};
+use super::identity::{NodeIdentity, NODE_URN_PREFIX};
+use super::noise::HandshakeOutcome;
+use super::pairing::{
+    detect_system_capabilities, DiscoveredPeer, PairingState, ReachabilityStatus,
+};
+use super::peers::PeerRegistry;
+use super::transport::{MeshClient, MeshTransportServer};
+use crate::config::MeshConfig;
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use std::collections::HashMap;
+use std::io;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{Notify, RwLock};
+
+/// RFC 6763 DNS-SD service type for Kervan distributed fleet mesh daemons —
+/// single-sourced in the brand module.
+pub use crate::brand::MDNS_SERVICE_TYPE as MESH_SERVICE_TYPE;
+
+/// Resolves the port a discovery beacon should advertise: the transport
+/// server's actually bound port when a listener is up (a `listen_port: 0`
+/// config gets an OS-assigned ephemeral port that peers must learn), else the
+/// configured `listen_port` (passive/disabled modes where no transport server
+/// was created).
+///
+/// The result is computed once at manager construction — the transport server
+/// never rebinds at runtime today. If a runtime rebind path is ever added,
+/// the beacon registration and its 30s refresh task below must be re-armed
+/// with the new port in the same change.
+pub(crate) fn beacon_port(config_port: u16, actual_bound: Option<u16>) -> u16 {
+    actual_bound.unwrap_or(config_port)
+}
+
+/// Manages LAN service registration, browsing, and discovery events.
+pub struct MeshDiscoveryManager {
+    identity: NodeIdentity,
+    config: MeshConfig,
+    registry: Arc<RwLock<PeerRegistry>>,
+    pairing_state: Arc<PairingState>,
+    transport_server: Option<Arc<MeshTransportServer>>,
+    mdns_daemon: Option<ServiceDaemon>,
+    shutdown_notify: Arc<Notify>,
+}
+
+impl MeshDiscoveryManager {
+    /// Starts the LAN discovery manager (mDNS daemon + UDP multicast fallback).
+    pub async fn start(
+        identity: NodeIdentity,
+        config: MeshConfig,
+        registry: Arc<RwLock<PeerRegistry>>,
+        transport_server: Option<Arc<MeshTransportServer>>,
+    ) -> Result<Arc<Self>, io::Error> {
+        let pairing_state = Arc::new(PairingState::new());
+        let shutdown_notify = Arc::new(Notify::new());
+
+        if !config.discovery_enabled || config.discovery_mode == "disabled" {
+            return Ok(Arc::new(Self {
+                identity,
+                config,
+                registry,
+                pairing_state,
+                transport_server,
+                mdns_daemon: None,
+                shutdown_notify,
+            }));
+        }
+
+        let daemon = ServiceDaemon::new().map_err(io::Error::other)?;
+        let local_caps = detect_system_capabilities(&config.capabilities);
+
+        // 24E E2: advertise the transport server's actual bound port — config
+        // `listen_port: 0` means "pick an ephemeral port", and beacons must
+        // announce the real one or peers dial a dead endpoint.
+        let actual_port = transport_server.as_ref().map(|s| s.local_addr.port());
+        let effective_port = beacon_port(config.listen_port, actual_port);
+        if effective_port != config.listen_port {
+            eprintln!(
+                "[mesh] beacon announcing actual bound port {} (config said {})",
+                effective_port, config.listen_port
+            );
+        }
+
+        // 1. Service Registration (unless passive mode)
+        if config.discovery_mode != "passive" {
+            let beacon = DiscoveryBeaconPayload::create(&identity, effective_port, &local_caps)?;
+            let instance_name = format!("{}_{}", identity.alias, &identity.node_id[..8]);
+            let host_name = format!("{}.local.", identity.alias);
+
+            let mut properties = HashMap::new();
+            properties.insert("node_id".to_string(), beacon.node_id);
+            properties.insert("node_urn".to_string(), beacon.node_urn);
+            properties.insert("alias".to_string(), beacon.alias);
+            properties.insert("port".to_string(), beacon.port.to_string());
+            properties.insert("caps".to_string(), beacon.caps.join(","));
+            properties.insert("sig".to_string(), beacon.sig);
+            properties.insert("ts".to_string(), beacon.ts.to_string());
+
+            let service_info = ServiceInfo::new(
+                MESH_SERVICE_TYPE,
+                &instance_name,
+                &host_name,
+                "",
+                effective_port,
+                properties,
+            )
+            .map_err(io::Error::other)?
+            .enable_addr_auto();
+
+            daemon.register(service_info).map_err(io::Error::other)?;
+            eprintln!(
+                "[mesh-discovery] Registered mDNS service '{}' on port {}",
+                instance_name, effective_port
+            );
+
+            // Periodic mDNS announcement refresh task (every 30 seconds)
+            let r_daemon = daemon.clone();
+            let r_identity = identity.clone();
+            let r_port = effective_port;
+            let r_caps = local_caps.clone();
+            let r_notify = shutdown_notify.clone();
+
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_secs(30));
+                interval.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = r_notify.notified() => break,
+                        _ = interval.tick() => {
+                            if let Ok(fresh_beacon) =
+                                DiscoveryBeaconPayload::create(&r_identity, r_port, &r_caps)
+                            {
+                                let inst =
+                                    format!("{}_{}", r_identity.alias, &r_identity.node_id[..8]);
+                                let host = format!("{}.local.", r_identity.alias);
+                                let mut props = HashMap::new();
+                                props.insert("node_id".to_string(), fresh_beacon.node_id);
+                                props.insert("node_urn".to_string(), fresh_beacon.node_urn);
+                                props.insert("alias".to_string(), fresh_beacon.alias);
+                                props.insert("port".to_string(), fresh_beacon.port.to_string());
+                                props.insert("caps".to_string(), fresh_beacon.caps.join(","));
+                                props.insert("sig".to_string(), fresh_beacon.sig);
+                                props.insert("ts".to_string(), fresh_beacon.ts.to_string());
+
+                                if let Ok(s_info) = ServiceInfo::new(
+                                    MESH_SERVICE_TYPE,
+                                    &inst,
+                                    &host,
+                                    "",
+                                    r_port,
+                                    props,
+                                ) {
+                                    let _ = r_daemon.register(s_info.enable_addr_auto());
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // 2. Service Browser Task
+        let receiver = daemon.browse(MESH_SERVICE_TYPE).map_err(io::Error::other)?;
+        let mgr = Arc::new(Self {
+            identity: identity.clone(),
+            config: config.clone(),
+            registry: registry.clone(),
+            pairing_state: pairing_state.clone(),
+            transport_server: transport_server.clone(),
+            mdns_daemon: Some(daemon),
+            shutdown_notify: shutdown_notify.clone(),
+        });
+
+        let b_mgr = mgr.clone();
+        tokio::spawn(async move {
+            let s_notify = b_mgr.shutdown_notify.clone();
+            loop {
+                tokio::select! {
+                    _ = s_notify.notified() => break,
+                    event_res = receiver.recv_async() => {
+                        match event_res {
+                            Ok(ServiceEvent::ServiceResolved(info)) => {
+                                b_mgr.handle_resolved_service(&info).await;
+                            }
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+        });
+
+        // 3. UDP Multicast Fallback (if enabled)
+        if config.multicast_enabled {
+            let m_addr = config.multicast_addr.clone();
+            let m_mgr = mgr.clone();
+            tokio::spawn(async move {
+                m_mgr.run_multicast_loop(&m_addr).await;
+            });
+        }
+
+        Ok(mgr)
+    }
+
+    /// Processes an mDNS resolved service announcement.
+    async fn handle_resolved_service(&self, info: &ServiceInfo) {
+        let node_id = match info.get_property_val_str("node_id") {
+            Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+            _ => return,
+        };
+
+        // Ignore self announcement
+        if node_id == self.identity.node_id {
+            return;
+        }
+
+        let alias = info
+            .get_property_val_str("alias")
+            .unwrap_or("unknown-node")
+            .to_string();
+        let node_urn = info
+            .get_property_val_str("node_urn")
+            .unwrap_or(&format!("{NODE_URN_PREFIX}{node_id}"))
+            .to_string();
+        let port: u16 = match info
+            .get_property_val_str("port")
+            .and_then(|p| p.parse().ok())
+        {
+            Some(p) => p,
+            None => info.get_port(),
+        };
+        let caps: Vec<String> = info
+            .get_property_val_str("caps")
+            .map(|s| {
+                s.split(',')
+                    .filter(|c| !c.is_empty())
+                    .map(|c| c.to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sig = match info.get_property_val_str("sig") {
+            Some(s) => s.to_string(),
+            None => return,
+        };
+        let ts: u64 = match info.get_property_val_str("ts").and_then(|t| t.parse().ok()) {
+            Some(t) => t,
+            None => return,
+        };
+
+        let beacon = DiscoveryBeaconPayload {
+            v: 1,
+            node_id: node_id.clone(),
+            node_urn: node_urn.clone(),
+            alias: alias.clone(),
+            port,
+            caps: caps.clone(),
+            ts,
+            sig,
+        };
+
+        // Cryptographically verify beacon payload (allow 120s for DNS-SD caching TTL)
+        if beacon.verify(Some(120)).is_err() {
+            eprintln!("[mesh-discovery] Warning: rejected invalid beacon signature from {alias}");
+            return;
+        }
+
+        // Collect resolved IP addresses
+        let mut endpoints = Vec::new();
+        for addr in info.get_addresses() {
+            match addr {
+                IpAddr::V4(v4) => {
+                    if !v4.is_loopback() && !v4.is_unspecified() {
+                        endpoints.push(format!("{v4}:{port}"));
+                    }
+                }
+                IpAddr::V6(v6) => {
+                    if !v6.is_loopback() && !v6.is_unspecified() {
+                        endpoints.push(format!("[{v6}]:{port}"));
+                    }
+                }
+            }
+        }
+
+        // If no non-loopback addresses were found, fall back to loopback if available
+        if endpoints.is_empty() {
+            for addr in info.get_addresses() {
+                if !addr.is_unspecified() {
+                    endpoints.push(match addr {
+                        IpAddr::V4(v4) => format!("{v4}:{port}"),
+                        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+                    });
+                }
+            }
+        }
+
+        if endpoints.is_empty() {
+            endpoints.push(format!("{}:{}", info.get_hostname(), port));
+        }
+
+        self.process_discovered_peer(node_id, node_urn, alias, endpoints, caps)
+            .await;
+    }
+
+    /// Core processing pipeline for discovered peers (shared by mDNS and UDP multicast).
+    pub async fn process_discovered_peer(
+        &self,
+        node_id: String,
+        node_urn: String,
+        alias: String,
+        endpoints: Vec<String>,
+        capabilities: Vec<String>,
+    ) {
+        let now = now_secs();
+        let (is_pinned, is_blocked) = {
+            let reg = self.registry.read().await;
+            (reg.get_peer(&node_id).is_some(), reg.is_blocked(&node_id))
+        };
+
+        let peer = DiscoveredPeer {
+            node_id: node_id.clone(),
+            node_urn: node_urn.clone(),
+            alias: alias.clone(),
+            endpoints: endpoints.clone(),
+            capabilities,
+            last_seen_at: now,
+            is_pinned,
+            is_blocked,
+            reachability: ReachabilityStatus::Unchecked,
+            last_verified_at: None,
+            reachable_endpoint: None,
+        };
+
+        self.pairing_state.record_peer(peer).await;
+
+        if is_blocked {
+            return;
+        }
+
+        if is_pinned {
+            // Update known endpoints in registry
+            {
+                let mut reg = self.registry.write().await;
+                if let Some(primary_ep) = endpoints.first() {
+                    let _ = reg.record_heartbeat(&node_id, Some(primary_ep));
+                }
+            }
+
+            // Zero-touch background auto-connect if no session is active
+            if let Some(ref srv) = self.transport_server {
+                let is_already_active = srv
+                    .state
+                    .active_sessions
+                    .read()
+                    .await
+                    .contains_key(&node_id);
+
+                if !is_already_active {
+                    if let Some(endpoint) = endpoints.first() {
+                        let ep = endpoint.clone();
+                        let id = self.identity.clone();
+                        let reg = self.registry.clone();
+                        let srv_clone = srv.clone();
+                        let n_id = node_id.clone();
+                        let a_name = alias.clone();
+
+                        tokio::spawn(async move {
+                            // Deterministic tie-breaking: higher node_id yields 150ms to let lower node_id dial
+                            if id.node_id > n_id {
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                                if srv_clone
+                                    .state
+                                    .active_sessions
+                                    .read()
+                                    .await
+                                    .contains_key(&n_id)
+                                {
+                                    return;
+                                }
+                            }
+
+                            match MeshClient::connect_stream(&ep, &id, reg).await {
+                                Ok((HandshakeOutcome::Established(session), stream_opt)) => {
+                                    let session_arc = Arc::new(session);
+                                    srv_clone
+                                        .state
+                                        .active_sessions
+                                        .write()
+                                        .await
+                                        .insert(n_id.clone(), session_arc.clone());
+                                    if let Some(stream) = stream_opt {
+                                        let router_opt =
+                                            srv_clone.state.stream_router.read().await.clone();
+                                        if let Some(router) = router_opt {
+                                            router
+                                                .attach(
+                                                    n_id,
+                                                    session_arc,
+                                                    stream,
+                                                    super::bridge::MeshSubscriptionFilter::all(),
+                                                )
+                                                .await;
+                                        }
+                                    }
+                                    eprintln!(
+                                        "[mesh-discovery] Zero-touch auto-connected to trusted LAN peer '{}' at {}",
+                                        a_name, ep
+                                    );
+                                }
+                                Ok((HandshakeOutcome::Quarantined { .. }, _)) => {}
+                                Err(e) => {
+                                    eprintln!(
+                                        "[mesh-discovery] Auto-connect attempt to '{}' at {} failed: {}",
+                                        a_name, ep, e
+                                    );
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        } else {
+            eprintln!(
+                "[mesh-discovery] Discovered new Kervan peer on LAN: '{}' ({}) at {:?}",
+                alias, node_urn, endpoints
+            );
+        }
+    }
+
+    /// Background UDP multicast fallback loop.
+    async fn run_multicast_loop(&self, multicast_addr: &str) {
+        let channel = match MulticastBeaconChannel::bind(multicast_addr).await {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                eprintln!("[mesh-discovery] UDP multicast fallback disabled: {e}");
+                return;
+            }
+        };
+
+        let s_notify = self.shutdown_notify.clone();
+
+        // 1. Broadcaster task
+        let b_channel = channel.clone();
+        let b_identity = self.identity.clone();
+        let b_port = self.config.listen_port;
+        let b_caps = detect_system_capabilities(&self.config.capabilities);
+        let b_notify = s_notify.clone();
+
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                tokio::select! {
+                    _ = b_notify.notified() => break,
+                    _ = interval.tick() => {
+                        if let Ok(beacon) = DiscoveryBeaconPayload::create(&b_identity, b_port, &b_caps) {
+                            let _ = b_channel.send_beacon(&beacon).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        // 2. Receiver task
+        let r_channel = channel;
+        loop {
+            tokio::select! {
+                _ = s_notify.notified() => break,
+                recv_res = r_channel.recv_beacon() => {
+                    match recv_res {
+                        Ok((beacon, remote_addr)) => {
+                            if beacon.node_id == self.identity.node_id {
+                                continue;
+                            }
+                            if beacon.verify(None).is_err() {
+                                continue;
+                            }
+                            let endpoint = match remote_addr.ip() {
+                                IpAddr::V4(v4) => format!("{v4}:{}", beacon.port),
+                                IpAddr::V6(v6) => format!("[{v6}]:{}", beacon.port),
+                            };
+                            self.process_discovered_peer(
+                                beacon.node_id,
+                                beacon.node_urn,
+                                beacon.alias,
+                                vec![endpoint],
+                                beacon.caps,
+                            ).await;
+                        }
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns list of all currently discovered peers on LAN.
+    pub async fn list_discovered(&self) -> Vec<DiscoveredPeer> {
+        self.pairing_state.list_discovered().await
+    }
+
+    /// Re-evaluates all previously discovered peers against the live registry.
+    /// Triggered on registry hot-reload so newly pinned peers immediately activate
+    /// zero-touch background connections without waiting for the next mDNS announcement.
+    pub async fn reevaluate_discovered(&self) {
+        let peers = self.pairing_state.list_discovered().await;
+        for peer in peers {
+            if !peer.is_pinned {
+                let is_pinned = self.registry.read().await.get_peer(&peer.node_id).is_some();
+                if is_pinned {
+                    self.process_discovered_peer(
+                        peer.node_id,
+                        peer.node_urn,
+                        peer.alias,
+                        peer.endpoints,
+                        peer.capabilities,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    /// Returns list of discovered peers, performing bounded TCP connect probes
+    /// against advertised endpoints when `probe` is true.
+    pub async fn scan_with_probe(
+        &self,
+        probe: bool,
+        timeout_ms: Option<u64>,
+    ) -> Vec<DiscoveredPeer> {
+        let peers = self.pairing_state.list_discovered().await;
+        if !probe || peers.is_empty() {
+            return peers;
+        }
+
+        let timeout_duration = Duration::from_millis(
+            timeout_ms
+                .unwrap_or(DEFAULT_PROBE_TIMEOUT_MS)
+                .clamp(MIN_PROBE_TIMEOUT_MS, MAX_PROBE_TIMEOUT_MS),
+        );
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
+
+        let mut tasks = Vec::with_capacity(peers.len());
+        for mut peer in peers {
+            let sem = Arc::clone(&semaphore);
+            tasks.push(tokio::spawn(async move {
+                let now = now_secs();
+                let mut reachable_ep = None;
+                for ep in &peer.endpoints {
+                    let _permit = sem.acquire().await.ok();
+                    if probe_endpoint(ep, timeout_duration).await {
+                        reachable_ep = Some(ep.clone());
+                        break;
+                    }
+                }
+
+                if let Some(ep) = reachable_ep {
+                    peer.reachability = ReachabilityStatus::VerifiedReachable;
+                    peer.reachable_endpoint = Some(ep);
+                    peer.last_verified_at = Some(now);
+                } else if peer.endpoints.is_empty() {
+                    // Nothing was probed — report unchecked, not unreachable.
+                    peer.reachability = ReachabilityStatus::Unchecked;
+                    peer.reachable_endpoint = None;
+                    peer.last_verified_at = None;
+                } else {
+                    peer.reachability = ReachabilityStatus::Unreachable;
+                    peer.reachable_endpoint = None;
+                    peer.last_verified_at = Some(now);
+                }
+                peer
+            }));
+        }
+
+        let mut results = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            if let Ok(probed_peer) = task.await {
+                self.pairing_state
+                    .update_reachability(
+                        &probed_peer.node_id,
+                        probed_peer.reachability,
+                        probed_peer.reachable_endpoint.clone(),
+                        probed_peer.last_verified_at.unwrap_or_else(now_secs),
+                    )
+                    .await;
+                results.push(probed_peer);
+            }
+        }
+
+        results
+    }
+
+    /// Resolves a discovered peer by alias, URN, node_id, or prefix.
+    pub async fn find_discovered(&self, query: &str) -> Option<DiscoveredPeer> {
+        self.pairing_state.find_discovered(query).await
+    }
+
+    /// Shuts down the discovery manager and mDNS daemon.
+    pub fn shutdown(&self) {
+        self.shutdown_notify.notify_waiters();
+        if let Some(ref daemon) = self.mdns_daemon {
+            let _ = daemon.shutdown();
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Default connect probe timeout in milliseconds per endpoint.
+pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 1500;
+/// Lower clamp for caller-supplied probe timeouts in milliseconds.
+pub const MIN_PROBE_TIMEOUT_MS: u64 = 100;
+/// Upper clamp for caller-supplied probe timeouts in milliseconds.
+pub const MAX_PROBE_TIMEOUT_MS: u64 = 10_000;
+/// Maximum number of concurrent outbound TCP probes.
+pub const MAX_CONCURRENT_PROBES: usize = 16;
+
+/// Bounded TCP connect probe against an endpoint.
+/// Connect-only check; succeeds if TCP handshake completes within the timeout.
+pub async fn probe_endpoint(endpoint: &str, timeout_duration: Duration) -> bool {
+    tokio::time::timeout(timeout_duration, tokio::net::TcpStream::connect(endpoint))
+        .await
+        .map(|res| res.is_ok())
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beacon_port;
+
+    /// 24E E2: no transport server bound (passive/disabled mode) → the beacon
+    /// announces the configured port.
+    #[test]
+    fn t_beacon_port_falls_back_to_config() {
+        assert_eq!(beacon_port(8443, None), 8443);
+    }
+
+    /// 24E E2: an actually bound transport port wins over the config value.
+    #[test]
+    fn t_beacon_port_prefers_actual_bound() {
+        assert_eq!(beacon_port(8443, Some(9999)), 9999);
+    }
+
+    /// 24E E2: `listen_port: 0` (ephemeral) + a bound port → the actual port
+    /// is announced; port 0 must never reach the wire.
+    #[test]
+    fn t_beacon_port_ephemeral_config_announces_actual() {
+        assert_eq!(beacon_port(0, Some(41234)), 41234);
+    }
+}

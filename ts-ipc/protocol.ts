@@ -1,6 +1,6 @@
 /**
- * BaoClaw IPC Protocol: Strongly-typed JSON-RPC 2.0 Contract
- * Single Source of Truth (SSOT) between Rust baoclaw-core and TypeScript clients.
+ * Kervan IPC Protocol: Strongly-typed JSON-RPC 2.0 Contract
+ * Single Source of Truth (SSOT) between Rust kervan-core and TypeScript clients.
  */
 
 import type { IpcMethodMap, IpcMethodName } from "./protocol/methods.js";
@@ -10,7 +10,7 @@ export * from "./protocol/methods.js";
 
 /**
  * Complete runtime array of all daemon RPC methods.
- * Used for parity verification against baoclaw-core ClientMethod enum.
+ * Used for parity verification against kervan-core ClientMethod enum.
  */
 export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   // Session & Core Lifecycle
@@ -182,7 +182,7 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
 const METHOD_SET: ReadonlySet<string> = new Set(ALL_IPC_METHODS);
 
 /**
- * Type guard to check if a given string is a valid BaoClaw IPC method name.
+ * Type guard to check if a given string is a valid Kervan IPC method name.
  */
 export function isIpcMethod(name: string): name is IpcMethodName {
   return METHOD_SET.has(name);

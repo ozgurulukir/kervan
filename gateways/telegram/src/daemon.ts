@@ -10,8 +10,8 @@ import {
   resolveFixedSocket,
   selectNewestDaemon,
   type DaemonInfo,
-} from "baoclaw-ipc";
-import { createLogger } from "baoclaw-ipc/logger";
+} from "kervan-ipc";
+import { createLogger } from "kervan-ipc/logger";
 import { SessionState, InitializeResult } from "./commands.js";
 
 const logger = createLogger("telegram");
@@ -19,7 +19,7 @@ const logger = createLogger("telegram");
 /**
  * Connect to daemon with retry. Waits up to maxWaitMs for a daemon to appear.
  * Kept local because Telegram overrides the initialize cwd via
- * BAOCLAW_TELEGRAM_CWD and derives a richer SessionState from the response.
+ * KERVAN_TELEGRAM_CWD and derives a richer SessionState from the response.
  */
 export async function connectToDaemon(
   maxWaitMs = 60_000,
@@ -39,7 +39,7 @@ export async function connectToDaemon(
   while (Date.now() < deadline) {
     const fixedSocket = resolveFixedSocket();
     if (fixedSocket && fs.existsSync(fixedSocket)) {
-      const telegramSession = process.env.BAOCLAW_TELEGRAM_SESSION || "home";
+      const telegramSession = process.env.KERVAN_TELEGRAM_SESSION || "home";
       const fixedInfo: DaemonInfo = {
         pid: 0,
         cwd: process.cwd(),
@@ -50,7 +50,7 @@ export async function connectToDaemon(
       try {
         const client = new IpcClient({ requestTimeoutMs: 0 });
         await client.connect(fixedSocket);
-        const telegramCwd = process.env.BAOCLAW_TELEGRAM_CWD || process.cwd();
+        const telegramCwd = process.env.KERVAN_TELEGRAM_CWD || process.cwd();
         const initParams = {
           cwd: telegramCwd,
           settings: {},
@@ -89,8 +89,8 @@ export async function connectToDaemon(
         const client = new IpcClient({ requestTimeoutMs: 0 });
         await client.connect(best.socket);
         // Use CLI's cwd if available (from /telegram start), else daemon's cwd
-        const telegramCwd = process.env.BAOCLAW_TELEGRAM_CWD || best.cwd;
-        const telegramSession = process.env.BAOCLAW_TELEGRAM_SESSION || "home";
+        const telegramCwd = process.env.KERVAN_TELEGRAM_CWD || best.cwd;
+        const telegramSession = process.env.KERVAN_TELEGRAM_SESSION || "home";
         const initParams = {
           cwd: telegramCwd,
           settings: {},
@@ -147,6 +147,6 @@ export async function connectToDaemon(
   }
   const detail = lastError ? ` Last error: ${lastError.message}` : "";
   throw new Error(
-    `No BaoClaw daemon found after ${maxWaitMs / 1000}s. Start one with: baoclaw.${detail}`,
+    `No Kervan daemon found after ${maxWaitMs / 1000}s. Start one with: kervan.${detail}`,
   );
 }

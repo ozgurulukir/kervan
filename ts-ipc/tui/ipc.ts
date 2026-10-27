@@ -1,4 +1,4 @@
-// IPC Integration for BaoClaw TUI
+// IPC Integration for Kervan TUI
 import { IpcClient } from "../client.js";
 import {
   attachControlChannel,

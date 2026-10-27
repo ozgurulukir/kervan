@@ -6,12 +6,12 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { createLogger } from "baoclaw-ipc/logger";
+import { createLogger } from "kervan-ipc/logger";
 
 const logger = createLogger("whatsapp");
 import * as os from "os";
 import * as crypto from "crypto";
-import { IpcClient } from "baoclaw-ipc";
+import { IpcClient } from "kervan-ipc";
 
 export interface MediaFile {
   path: string;
@@ -20,7 +20,7 @@ export interface MediaFile {
   size: number;
 }
 
-const MEDIA_TMP_DIR = path.join(os.tmpdir(), "baoclaw-whatsapp");
+const MEDIA_TMP_DIR = path.join(os.tmpdir(), "kervan-whatsapp");
 const MAX_MEDIA_SIZE = 50 * 1024 * 1024; // 50MB
 const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
 
@@ -80,7 +80,7 @@ export class MediaHandler {
       fileName = "sticker";
     }
 
-    // 6. 写入临时文件 /tmp/baoclaw-whatsapp/{uuid}.{ext}
+    // 6. 写入临时文件 /tmp/kervan-whatsapp/{uuid}.{ext}
     const uuid = crypto.randomUUID();
     const ext = fileName.includes(".")
       ? path.extname(fileName)

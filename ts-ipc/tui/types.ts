@@ -1,4 +1,4 @@
-// TUI Types for BaoClaw
+// TUI Types for Kervan
 
 export type ContentBlockType =
   "text" | "thinking" | "tool_use" | "tool_result" | "code";

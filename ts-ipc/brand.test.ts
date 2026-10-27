@@ -11,39 +11,39 @@ import {
   SOCKET_NAME,
 } from "./brand.js";
 
-// Rebrand Phase A pin: the brand module carries the OLD ("baoclaw") values.
+// Rebrand Phase A pin: the brand module carries the OLD ("kervan") values.
 // Phase B flips them HERE and these assertions move with them.
 test("brand module pins the old-value brand strings", () => {
-  assert.equal(BRAND_NAME, "baoclaw");
-  assert.equal(HOME_DIR_NAME, ".baoclaw");
-  assert.equal(ENV_PREFIX, "BAOCLAW_");
-  assert.equal(SOCKET_NAME, "baoclaw.sock");
+  assert.equal(BRAND_NAME, "kervan");
+  assert.equal(HOME_DIR_NAME, ".kervan");
+  assert.equal(ENV_PREFIX, "KERVAN_");
+  assert.equal(SOCKET_NAME, "kervan.sock");
 });
 
 test("brandEnv resolves the old env prefix", () => {
-  assert.equal(brandEnv("HOME"), "BAOCLAW_HOME");
-  assert.equal(brandEnv("CONFIG_PATH"), "BAOCLAW_CONFIG_PATH");
+  assert.equal(brandEnv("HOME"), "KERVAN_HOME");
+  assert.equal(brandEnv("CONFIG_PATH"), "KERVAN_CONFIG_PATH");
 });
 
 test("brandHome default falls back to HOME_DIR_NAME under the user home", () => {
-  const savedHome = process.env.BAOCLAW_HOME;
-  delete process.env.BAOCLAW_HOME;
+  const savedHome = process.env.KERVAN_HOME;
+  delete process.env.KERVAN_HOME;
   try {
     const expectedFallback =
       process.env.HOME || process.env.USERPROFILE || os.homedir() || ".";
-    assert.equal(brandHome(), path.join(expectedFallback, ".baoclaw"));
+    assert.equal(brandHome(), path.join(expectedFallback, ".kervan"));
   } finally {
-    if (savedHome !== undefined) process.env.BAOCLAW_HOME = savedHome;
+    if (savedHome !== undefined) process.env.KERVAN_HOME = savedHome;
   }
 });
 
-test("brandHome honors a trimmed BAOCLAW_HOME override", () => {
-  const savedHome = process.env.BAOCLAW_HOME;
-  process.env.BAOCLAW_HOME = "  /tmp/brand-home-test  ";
+test("brandHome honors a trimmed KERVAN_HOME override", () => {
+  const savedHome = process.env.KERVAN_HOME;
+  process.env.KERVAN_HOME = "  /tmp/brand-home-test  ";
   try {
     assert.equal(brandHome(), "/tmp/brand-home-test");
   } finally {
-    if (savedHome !== undefined) process.env.BAOCLAW_HOME = savedHome;
-    else delete process.env.BAOCLAW_HOME;
+    if (savedHome !== undefined) process.env.KERVAN_HOME = savedHome;
+    else delete process.env.KERVAN_HOME;
   }
 });

@@ -96,7 +96,7 @@ export const mcpCommand: CliCommand = {
       if (result.count === 0) {
         console.log(`\n${DIM}No MCP servers configured.${RESET}`);
         console.log(
-          `${DIM}Add servers to .baoclaw/mcp.json or ~/.baoclaw/mcp.json${RESET}\n`,
+          `${DIM}Add servers to .kervan/mcp.json or ~/.kervan/mcp.json${RESET}\n`,
         );
       } else {
         console.log(
@@ -164,7 +164,7 @@ export const skillsCommand: CliCommand = {
       if (result.count === 0) {
         console.log(`\n${DIM}No skills found.${RESET}`);
         console.log(
-          `${DIM}Add skills to .baoclaw/skills/ or ~/.baoclaw/skills/${RESET}\n`,
+          `${DIM}Add skills to .kervan/skills/ or ~/.kervan/skills/${RESET}\n`,
         );
       } else {
         console.log(
@@ -197,7 +197,7 @@ export const pluginsCommand: CliCommand = {
       if (result.count === 0) {
         console.log(`\n${DIM}No plugins found.${RESET}`);
         console.log(
-          `${DIM}Add plugins to .baoclaw/plugins/ or ~/.baoclaw/plugins/${RESET}\n`,
+          `${DIM}Add plugins to .kervan/plugins/ or ~/.kervan/plugins/${RESET}\n`,
         );
       } else {
         console.log(

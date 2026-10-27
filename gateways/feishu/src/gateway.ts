@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * BaoClaw Feishu Gateway — bridges Feishu IM and BaoClaw daemon.
+ * Kervan Feishu Gateway — bridges Feishu IM and Kervan daemon.
  *
  * Features:
  *   - Slash commands (/help, /status, /git, /tools, etc.)
@@ -29,8 +29,8 @@ import {
   attachControlChannel,
   buildDaemonInitParams,
   type ControlChannel,
-} from "baoclaw-ipc";
-import { loadConfig } from "baoclaw-ipc/config";
+} from "kervan-ipc";
+import { loadConfig } from "kervan-ipc/config";
 import { isAllowedChat } from "./authorization.js";
 import { logger, setLogLevel, setLogFile } from "./log.js";
 import {
@@ -84,15 +84,15 @@ interface StreamEvent {
 // This deployment's bot identity, used to ignore message echoes. Override via
 // env when pointing the gateway at a different Feishu app.
 const BOT_OPEN_ID =
-  process.env.BAOCLAW_FEISHU_BOT_OPEN_ID ??
+  process.env.KERVAN_FEISHU_BOT_OPEN_ID ??
   "ou_0c3d070e43739551854de5a3b546e821";
 const MAX_MSG_LEN = 15000;
 /** Characters of auxiliary text (stderr, JSON payload) kept in messages. */
 const PREVIEW_CHARS = 200;
 /** Characters of tool output kept in error notifications. */
 const TOOL_OUTPUT_PREVIEW_CHARS = 500;
-const PID_FILE = path.join(process.env.HOME || "/tmp", ".baoclaw-feishu.pid");
-const LOG_DIR = path.join(process.env.HOME || "/tmp", ".baoclaw", "logs");
+const PID_FILE = path.join(process.env.HOME || "/tmp", ".kervan-feishu.pid");
+const LOG_DIR = path.join(process.env.HOME || "/tmp", ".kervan", "logs");
 
 function loadAllowedChatIds(): string[] {
   try {
@@ -315,7 +315,7 @@ class DaemonBridge {
     setGatewayInfo({
       pid: process.pid,
       startTime: Date.now(),
-      logFile: path.join(LOG_DIR, "baoclaw-feishu.log"),
+      logFile: path.join(LOG_DIR, "kervan-feishu.log"),
       name: "Feishu",
     });
     logger.info(
@@ -674,11 +674,11 @@ async function main() {
   if (FLAGS.debug) setLogLevel("DEBUG");
   try {
     fs.mkdirSync(LOG_DIR, { recursive: true });
-    setLogFile(path.join(LOG_DIR, "baoclaw-feishu.log"));
+    setLogFile(path.join(LOG_DIR, "kervan-feishu.log"));
   } catch {}
 
   logger.info("═══════════════════════════════════════");
-  logger.info("BaoClaw Feishu Gateway starting...");
+  logger.info("Kervan Feishu Gateway starting...");
   logger.info(`PID: ${process.pid}`);
   logger.info(`Log level: ${FLAGS.debug ? "DEBUG" : "INFO"}`);
 

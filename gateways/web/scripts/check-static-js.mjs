@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Static JS syntax checker for baoclaw-web.
+ * Static JS syntax checker for kervan-web.
  *
  * The web server serves hand-written, non-TypeScript static files from
  * `public/` (app.js, themes.js, ...). `tsc` cannot type-check these, and a

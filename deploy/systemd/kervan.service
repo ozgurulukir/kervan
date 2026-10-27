@@ -1,0 +1,24 @@
+[Unit]
+Description=Kervan AI Coding Assistant Daemon
+Documentation=https://github.com/ozgurulukir/kervan
+After=network.target
+
+[Service]
+Type=simple
+# daemon 二进制路径（install.sh 安装到 ~/.kervan/bin/）
+ExecStart=%h/.kervan/bin/kervan-core --daemon
+# 或从源码编译：ExecStart=%h/Kervan/target/release/kervan-core --daemon
+# 或 cargo 安装：ExecStart=%h/.cargo/bin/kervan-core --daemon
+WorkingDirectory=%h/.kervan/workspace
+Environment=RUST_LOG=info
+Environment=KERVAN_DAEMON_MODE=1
+Environment=PATH=%h/.kervan/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# 重启策略
+Restart=on-failure
+RestartSec=5
+# 资源限制
+LimitNOFILE=4096
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target
