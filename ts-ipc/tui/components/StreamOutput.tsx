@@ -62,7 +62,7 @@ export const StreamOutput: React.FC<StreamOutputProps> = ({
       {/* Streamed content */}
       {content && content.trim() && (
         <Box flexDirection="column">
-          <Text color={colors.role.assistant}>BaoClaw {zen.separator}</Text>
+          <Text color={colors.role.assistant}>Kervan {zen.separator}</Text>
           <Box paddingX={1}>
             <Text color={colors.text.primary}>{content}</Text>
           </Box>

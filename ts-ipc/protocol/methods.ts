@@ -1,5 +1,5 @@
 /**
- * Strongly-typed IPC method mapping for BaoClaw JSON-RPC 2.0 daemon.
+ * Strongly-typed IPC method mapping for Kervan JSON-RPC 2.0 daemon.
  * Maps every RPC method name to its exact request params and response result.
  */
 

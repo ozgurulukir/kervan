@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# BaoClaw Skills Catalog Synchronizer
-# Idempotently injects or updates the Domain Skills & Capability Guide in BAOCLAW.md
-# between <!-- BAOCLAW:SKILLS_REGISTRY_START --> and <!-- BAOCLAW:SKILLS_REGISTRY_END -->.
+# Kervan Skills Catalog Synchronizer
+# Idempotently injects or updates the Domain Skills & Capability Guide in KERVAN.md
+# between <!-- KERVAN:SKILLS_REGISTRY_START --> and <!-- KERVAN:SKILLS_REGISTRY_END -->.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEFAULT_TARGET="${BAOCLAW_HOME:-$HOME/.baoclaw}/workspace/BAOCLAW.md"
+DEFAULT_TARGET="${KERVAN_HOME:-$HOME/.kervan}/workspace/KERVAN.md"
 TARGET_FILE="${1:-$DEFAULT_TARGET}"
 DRY_RUN=0
 
@@ -14,18 +14,18 @@ if [ "${TARGET_FILE}" = "--dry-run" ]; then
   TARGET_FILE="${2:-$DEFAULT_TARGET}"
 fi
 
-START_MARKER="<!-- BAOCLAW:SKILLS_REGISTRY_START -->"
-END_MARKER="<!-- BAOCLAW:SKILLS_REGISTRY_END -->"
+START_MARKER="<!-- KERVAN:SKILLS_REGISTRY_START -->"
+END_MARKER="<!-- KERVAN:SKILLS_REGISTRY_END -->"
 
 generate_catalog_block() {
   cat << 'EOF'
-<!-- BAOCLAW:SKILLS_REGISTRY_START -->
+<!-- KERVAN:SKILLS_REGISTRY_START -->
 ## Domain Skills & Capability Guide
 
 Use `Skill(skill: "<name>")` to load full instructions for specific workflows before execution:
 
 ### 1. Teams & Workflow Orchestration
-- **`team-orchestration`**: Architect, validate, and execute multi-agent DAG teams, parallel analysis waves, and sequential pipelines using `TeamTool` and the `bao-team` CLI.
+- **`team-orchestration`**: Architect, validate, and execute multi-agent DAG teams, parallel analysis waves, and sequential pipelines using `TeamTool` and the `kervan-team` CLI.
   - *When to use*: Coordinating 2 or more specialized sub-agents with dependencies or executing pre-configured templates (`software_audit`, `refactor_analysis`, `test_coverage`).
 - **`team-worktrees`**: Ephemeral Git worktree isolation (`isolate_worktrees: true`) for parallel sub-agents with physical filesystem sandboxing and in-memory `git merge-tree` conflict pre-flight checks.
   - *When to use*: Parallel agents modifying code, refactoring submodules, or running concurrent builds/tests in the same repository.
@@ -33,7 +33,7 @@ Use `Skill(skill: "<name>")` to load full instructions for specific workflows be
   - *When to use*: Verifying deliverable freshness, diagnosing why an artifact is stale, or inspecting historical sequence timelines.
 
 ### 2. Distributed Fleet Mesh & Hardware Affinity
-- **`fleet-mesh`**: BaoClaw Distributed Fleet Mesh, sovereign Ed25519 identity, P2P encrypted transport, remote meta-tools, remote node affinity (`node_affinity`, `required_capabilities`), Operator Consent Gate, CAS deliverable transfer, and federated omni-search.
+- **`fleet-mesh`**: Kervan Distributed Fleet Mesh, sovereign Ed25519 identity, P2P encrypted transport, remote meta-tools, remote node affinity (`node_affinity`, `required_capabilities`), Operator Consent Gate, CAS deliverable transfer, and federated omni-search.
   - *When to use*: Routing tasks to remote hosts (GPU servers, build nodes) or querying peers across the local mesh.
 
 ### 3. Reasoning & Visual Media
@@ -41,7 +41,7 @@ Use `Skill(skill: "<name>")` to load full instructions for specific workflows be
   - *When to use*: Complex architectural decisions, security vulnerability audits, performance optimization, or whenever maximum analytical rigor is needed.
 - **`image-generation`**: Image generation and editing via CogView-4.
   - *When to use*: Generating illustrations, diagrams, or visual assets (prefers native `ImageGenTool` in running daemon).
-<!-- BAOCLAW:SKILLS_REGISTRY_END -->
+<!-- KERVAN:SKILLS_REGISTRY_END -->
 EOF
 }
 

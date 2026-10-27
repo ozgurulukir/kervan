@@ -27,7 +27,7 @@ import {
   LATE_REPLY_GRACE_MS,
   LATE_PERMISSION_ACK,
   type PermissionDecision,
-} from "baoclaw-ipc/gateway";
+} from "kervan-ipc/gateway";
 
 export {
   parsePermissionReply,

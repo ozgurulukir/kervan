@@ -1,6 +1,6 @@
-# BaoClaw Documentation Index
+# Kervan Documentation Index
 
-This directory contains the user manuals, architectural references, and operational guides for BaoClaw.
+This directory contains the user manuals, architectural references, and operational guides for Kervan.
 
 ## Guides & Reference
 

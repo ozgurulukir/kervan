@@ -1,4 +1,4 @@
-/** BaoClaw SmartUI — rich in-chat UI renderer (vanilla, no-build)
+/** Kervan SmartUI — rich in-chat UI renderer (vanilla, no-build)
  *  Protocol: ```smartui fenced JSON (nested tree; a flat {root,elements}
  *  spec is converted automatically)
  *  Level 2: form component → structured action payload round-trip
@@ -644,7 +644,7 @@
   // gateway watcher (push on change); the 5s poll stays as a change-gated
   // fallback — the timeline rebuilds only when the newest row changed, so
   // idle polls cost one snapshot reply and a chip age refresh. New
-  // mailbox.delivered correlation ids dispatch "baoclaw:mailbox-delivered"
+  // mailbox.delivered correlation ids dispatch "kervan:mailbox-delivered"
   // so app.js can drive the mailbox panel's existing refresh path.
   const FEED_PATH = "events/live.jsonl";
   const FEED_POLL_MS = 5000;
@@ -678,10 +678,10 @@
    *  shapes — the full URN (`dispatch.remote` emits the peer's node URN)
    *  and the bare hex id (`mailbox.*` emitters strip the prefix) — so the
    *  URN prefix is stripped before slicing, otherwise every badge would
-   *  show the constant "urn:baoc" instead of node identity. */
+   *  show the constant "urn:kerv" instead of node identity. */
   function nodeBadge(node) {
     return String(node ?? "")
-      .replace(/^urn:baoclaw:node:/, "")
+      .replace(/^urn:kervan:node:/, "")
       .slice(0, 8);
   }
 
@@ -816,7 +816,7 @@
         if (fresh.length) {
           try {
             document.dispatchEvent(
-              new CustomEvent("baoclaw:mailbox-delivered", {
+              new CustomEvent("kervan:mailbox-delivered", {
                 detail: { ids: fresh },
               }),
             );

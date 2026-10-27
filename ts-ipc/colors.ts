@@ -1,5 +1,5 @@
 /**
- * ANSI Color and styling helpers for BaoClaw CLI
+ * ANSI Color and styling helpers for Kervan CLI
  */
 export const noColor = Boolean(
   process.env.NO_COLOR || process.env.TERM === "dumb",
@@ -12,7 +12,7 @@ export const ITALIC = noColor ? "" : `${ESC}3m`;
 export const UNDERLINE = noColor ? "" : `${ESC}4m`;
 
 // Colors (optimized for dark terminal backgrounds)
-export const FG_ORANGE = noColor ? "" : `${ESC}38;2;217;119;40m`; // BaoClaw orange
+export const FG_ORANGE = noColor ? "" : `${ESC}38;2;217;119;40m`; // Kervan orange
 export const FG_CYAN = noColor ? "" : `${ESC}96m`; // bright cyan
 export const FG_GREEN = noColor ? "" : `${ESC}92m`; // bright green
 export const FG_YELLOW = noColor ? "" : `${ESC}93m`; // bright yellow

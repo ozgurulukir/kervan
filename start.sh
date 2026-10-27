@@ -1,5 +1,5 @@
 #!/bin/bash
-# BaoClaw — Launch Script
+# Kervan — Launch Script
 # Usage: ANTHROPIC_API_KEY=sk-ant-... ./start.sh
 #        OPENAI_API_KEY=sk-... ./start.sh
 #
@@ -16,7 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Read api_type from config to decide which key to check
 read_api_type() {
-  local config="$HOME/.baoclaw/config.json"
+  local config="$HOME/.kervan/config.json"
   if [ -f "$config" ]; then
     # Use sed to extract api_type value: "api_type": "openai"
     local val=$(sed -n 's/.*"api_type"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$config" | head -1)
@@ -58,7 +58,7 @@ else
     echo "║                                              ║"
     echo "║  To use OpenAI instead:                      ║"
     echo "║    Set \"api_type\": \"openai\" in               ║"
-    echo "║    ~/.baoclaw/config.json                    ║"
+    echo "║    ~/.kervan/config.json                    ║"
     echo "║    Then: export OPENAI_API_KEY=sk-...        ║"
     echo "╚══════════════════════════════════════════════╝"
     exit 1
@@ -66,10 +66,10 @@ else
 fi
 
 # Build Rust core if needed
-BINARY="$SCRIPT_DIR/baoclaw-core/target/release/baoclaw-core"
+BINARY="$SCRIPT_DIR/kervan-core/target/release/kervan-core"
 if [ ! -f "$BINARY" ]; then
   echo "🔨 Building Rust core (first time, may take a minute)..."
-  cd "$SCRIPT_DIR/baoclaw-core"
+  cd "$SCRIPT_DIR/kervan-core"
   cargo build --release 2>&1 | tail -3
   cd "$SCRIPT_DIR"
   echo "✓ Build complete"
@@ -83,10 +83,10 @@ if [ ! -d "$SCRIPT_DIR/node_modules" ]; then
 fi
 
 # Launch
-export BAOCLAW_CORE_BIN="$BINARY"
+export KERVAN_CORE_BIN="$BINARY"
 cd "$SCRIPT_DIR"
-if [ -f "$SCRIPT_DIR/ts-ipc/dist/baoclaw.mjs" ]; then
-  exec node "$SCRIPT_DIR/ts-ipc/dist/baoclaw.mjs" "$@"
+if [ -f "$SCRIPT_DIR/ts-ipc/dist/kervan.mjs" ]; then
+  exec node "$SCRIPT_DIR/ts-ipc/dist/kervan.mjs" "$@"
 else
   exec npx tsx "$SCRIPT_DIR/ts-ipc/cli.ts" "$@"
 fi

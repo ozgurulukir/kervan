@@ -21,7 +21,7 @@ const fullMessage = {
   reply_to: null,
   created_at: 1700000000,
   expires_at: 1700003600,
-  ref_artifact_urn: "urn:baoclaw:artifact:proj:x",
+  ref_artifact_urn: "urn:kervan:artifact:proj:x",
   ref_artifact_hash: "hash-v1",
   sender_tier: "peer",
   provenance: {
@@ -105,7 +105,7 @@ describe("normalizeMailboxMessage", () => {
     assert.equal(m.correlationId, "c-1");
     assert.equal(m.createdAt, 1700000000);
     assert.equal(m.expiresAt, 1700003600);
-    assert.equal(m.refArtifactUrn, "urn:baoclaw:artifact:proj:x");
+    assert.equal(m.refArtifactUrn, "urn:kervan:artifact:proj:x");
     assert.equal(m.refArtifactHash, "hash-v1");
     assert.equal(m.senderTier, "peer");
     assert.deepEqual(m.provenance, {

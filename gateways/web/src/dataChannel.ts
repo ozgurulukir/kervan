@@ -1,7 +1,7 @@
 /**
  * SmartUI live data channel — read/watch whitelisted local files so bound
  * panels can re-render on change. Pure gateway feature: the daemon is not
- * involved. Spec-declared paths must resolve inside the BAOCLAW_HOME root,
+ * involved. Spec-declared paths must resolve inside the KERVAN_HOME root,
  * both lexically and (once the file exists) physically. The whitelist is
  * root-scoped, so the fleet event feed (events/live.jsonl and its rotated
  * sibling events/live.1.jsonl) is already in scope; the optional tail
@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { baoclawHome } from "baoclaw-ipc/config";
+import { kervanHome } from "kervan-ipc/config";
 
 /** Updates are pushed over the WS in one message — refuse to buffer more. */
 export const MAX_DATA_FILE_BYTES = 2 * 1024 * 1024;
@@ -47,10 +47,10 @@ interface WatchEntry {
 const watchers = new WeakMap<object, Map<string, WatchEntry>>();
 
 export function resolveDataRoot(): string {
-  // Shared helper (#181): the trimmed BAOCLAW_HOME resolution the CLI and
+  // Shared helper (#181): the trimmed KERVAN_HOME resolution the CLI and
   // ts-ipc use, so a whitespace-padded env value cannot fork a second
   // data root away from where the daemon writes the feed.
-  return path.resolve(baoclawHome());
+  return path.resolve(kervanHome());
 }
 
 /**
@@ -124,7 +124,7 @@ export async function handleDataAction(
   };
   const resolved = safeDataPath(root, msg.path);
   if (!resolved) {
-    reply({ op: "error", message: "Path outside allowed root (~/.baoclaw)" });
+    reply({ op: "error", message: "Path outside allowed root (~/.kervan)" });
     return;
   }
   if (msg.op === "unwatch") {

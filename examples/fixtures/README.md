@@ -1,6 +1,6 @@
 # Example fixtures
 
-Enable in config: `fixtures.enabled: true` (optional `fixtures.dir` to override the default `~/.baoclaw/_fixture/`). Copy these JSONs there to activate.
+Enable in config: `fixtures.enabled: true` (optional `fixtures.dir` to override the default `~/.kervan/_fixture/`). Copy these JSONs there to activate.
 
 ## Enforcement semantics
 

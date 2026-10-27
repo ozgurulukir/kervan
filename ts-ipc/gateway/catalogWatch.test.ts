@@ -30,7 +30,7 @@ describe("Gateway CatalogWatch Cursor", () => {
     const delivered: CatalogEventNotification[] = [];
     const watcher = new CatalogWatch({
       client: mockClient,
-      streamPrefix: "urn:baoclaw:doc:",
+      streamPrefix: "urn:kervan:doc:",
       onEvent: (event) => {
         delivered.push(event);
       },
@@ -41,7 +41,7 @@ describe("Gateway CatalogWatch Cursor", () => {
     assert.deepStrictEqual(watchCallParams, {
       from_seq: undefined,
       filter: {
-        stream_prefix: "urn:baoclaw:doc:",
+        stream_prefix: "urn:kervan:doc:",
         event_types: undefined,
       },
     });
@@ -49,7 +49,7 @@ describe("Gateway CatalogWatch Cursor", () => {
     // Simulate arriving notifications
     const event1: CatalogEventNotification = {
       seq: 1,
-      stream_id: "urn:baoclaw:doc:1",
+      stream_id: "urn:kervan:doc:1",
       version: 1,
       event_type: "catalog.entry_created",
       schema_ver: 1,
@@ -58,7 +58,7 @@ describe("Gateway CatalogWatch Cursor", () => {
     };
     const event2: CatalogEventNotification = {
       seq: 2,
-      stream_id: "urn:baoclaw:doc:2",
+      stream_id: "urn:kervan:doc:2",
       version: 1,
       event_type: "catalog.entry_created",
       schema_ver: 1,

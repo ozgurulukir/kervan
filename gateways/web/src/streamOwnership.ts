@@ -1,7 +1,7 @@
 /**
  * Web-gateway stream guards on top of the shared ownership gate.
  *
- * `isOwnStreamEvent` lives in the shared Gateway SDK (baoclaw-ipc/gateway)
+ * `isOwnStreamEvent` lives in the shared Gateway SDK (kervan-ipc/gateway)
  * so telegram and web use one implementation; it filters foreign/untagged
  * `stream/event` notifications for both. This module keeps the
  * web-specific response guard and its in-flight turn counter.
@@ -20,7 +20,7 @@
  * DAEMON INVARIANT this guard relies on (do not reorder in the daemon):
  * The daemon writes the terminal stream event to the submitting connection
  * BEFORE the submitMessage/compact RPC response on the same ordered socket
- * (baoclaw-core/src/shared_client/session.rs: terminal direct-write :125
+ * (kervan-core/src/shared_client/session.rs: terminal direct-write :125
  * precedes send_response :173/:184). Therefore the pending-turn count is
  * still positive when our own terminal arrives; RPC responses cannot be
  * wedged by notification drops (id-keyed pendingRequests, ts-ipc/client.ts).

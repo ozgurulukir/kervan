@@ -1,5 +1,5 @@
 #!/bin/bash
-# BaoClaw Feishu Gateway — startup script
+# Kervan Feishu Gateway — startup script
 # Usage:
 #   ./start.sh              foreground (Ctrl+C to stop)
 #   ./start.sh --daemon     background daemon
@@ -10,8 +10,8 @@
 set -e
 cd "$(dirname "$0")"
 
-PID_FILE="$HOME/.baoclaw-feishu.pid"
-LOG_FILE="$HOME/.baoclaw/logs/baoclaw-feishu.log"
+PID_FILE="$HOME/.kervan-feishu.pid"
+LOG_FILE="$HOME/.kervan/logs/kervan-feishu.log"
 
 # ── Commands ──
 
@@ -71,23 +71,23 @@ if ! command -v lark-cli >/dev/null 2>&1; then
   echo "[feishu] ❌ lark-cli not found on PATH"
   echo "[feishu]    Install the official Lark CLI (larksuite/cli):"
   echo "[feishu]    https://github.com/larksuite/cli/releases  (known-good: v1.0.93)"
-  echo "[feishu]    Then configure a profile named 'baoclaw' with your Feishu app:"
-  echo "[feishu]    lark-cli profile add baoclaw   # app id/secret of your bot"
+  echo "[feishu]    Then configure a profile named 'kervan' with your Feishu app:"
+  echo "[feishu]    lark-cli profile add kervan   # app id/secret of your bot"
   exit 1
 fi
 
 # Check daemon socket
-RUNTIME_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/baoclaw.sock"
-if [ ! -S "$RUNTIME_SOCKET" ] && [ ! -S "/tmp/baoclaw-sockets/baoclaw.sock" ] && [ ! -S "/tmp/baoclaw.sock" ]; then
-  echo "[feishu] ❌ No BaoClaw daemon found"
-  echo "[feishu]    Start one with: baoclaw"
-  echo "[feishu]    Or: cd baoclaw-core && cargo run -- --daemon"
+RUNTIME_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/kervan.sock"
+if [ ! -S "$RUNTIME_SOCKET" ] && [ ! -S "/tmp/kervan-sockets/kervan.sock" ] && [ ! -S "/tmp/kervan.sock" ]; then
+  echo "[feishu] ❌ No Kervan daemon found"
+  echo "[feishu]    Start one with: kervan"
+  echo "[feishu]    Or: cd kervan-core && cargo run -- --daemon"
   exit 1
 fi
 
 # Switch lark-cli profile
-echo "[feishu] Switching to baoclaw profile..."
-lark-cli profile use baoclaw >/dev/null 2>&1
+echo "[feishu] Switching to kervan profile..."
+lark-cli profile use kervan >/dev/null 2>&1
 
 # Restore profile on exit
 ORIGINAL_PROFILE=$(lark-cli profile list --json 2>/dev/null | python3 -c "import sys,json; ps=[p for p in json.load(sys.stdin) if p.get('active')]; print(ps[0]['name'] if ps else 'cli_aa93ecb8aab9dbc1')" 2>/dev/null || echo "cli_aa93ecb8aab9dbc1")

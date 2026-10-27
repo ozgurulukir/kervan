@@ -1,5 +1,5 @@
 /**
- * Visualizer module for BaoClaw Web Gateway.
+ * Visualizer module for Kervan Web Gateway.
  * Generates Mermaid syntax for W3C PROV Causality Graphs and Multi-Agent Task DAGs.
  */
 

@@ -97,7 +97,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       {/* Model name */}
       <Box marginRight={1}>
         <Text color={colors.status.info} bold>
-          {session?.model || "BaoClaw"}
+          {session?.model || "Kervan"}
         </Text>
       </Box>
 

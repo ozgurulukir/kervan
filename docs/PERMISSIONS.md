@@ -1,6 +1,6 @@
-# BaoClaw Permission System
+# Kervan Permission System
 
-This document describes BaoClaw's tool execution permission control mechanism, including architecture, data structures, checking flow, and configuration.
+This document describes Kervan's tool execution permission control mechanism, including architecture, data structures, checking flow, and configuration.
 
 ## Table of Contents
 
@@ -18,7 +18,7 @@ This document describes BaoClaw's tool execution permission control mechanism, i
 
 ## 1. Architecture Overview
 
-The BaoClaw permission system consists of the following components (layered design):
+The Kervan permission system consists of the following components (layered design):
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
@@ -62,13 +62,13 @@ The BaoClaw permission system consists of the following components (layered desi
 
 ### File Inventory
 
-| File                                              | Responsibility                                                                     |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `baoclaw-core/src/permissions/manager.rs`         | `PermissionManager` + `PermissionMode` + `PermissionRule` + glob matching          |
-| `baoclaw-core/src/permissions/gate.rs`            | `PermissionGate` (pending request queue + oneshot channel) + `PermissionDecision`  |
-| `baoclaw-core/src/tools/executor.rs`              | `ToolExecutor` — tool execution pipeline, calls PermissionManager + PermissionGate |
-| `baoclaw-core/src/engine/permission_gate/gate.rs` | `RuleBasedPermissionGate` — engine-level rule policy + cache                       |
-| `baoclaw-core/src/engine/security.rs`             | Dangerous command blocking, SSRF protection, content validation                    |
+| File                                             | Responsibility                                                                     |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `kervan-core/src/permissions/manager.rs`         | `PermissionManager` + `PermissionMode` + `PermissionRule` + glob matching          |
+| `kervan-core/src/permissions/gate.rs`            | `PermissionGate` (pending request queue + oneshot channel) + `PermissionDecision`  |
+| `kervan-core/src/tools/executor.rs`              | `ToolExecutor` — tool execution pipeline, calls PermissionManager + PermissionGate |
+| `kervan-core/src/engine/permission_gate/gate.rs` | `RuleBasedPermissionGate` — engine-level rule policy + cache                       |
+| `kervan-core/src/engine/security.rs`             | Dangerous command blocking, SSRF protection, content validation                    |
 
 ---
 
@@ -132,7 +132,7 @@ pub enum PermissionResult {
 
 ## 3. PermissionManager — Rule Matching Engine
 
-**File**: `baoclaw-core/src/permissions/manager.rs`
+**File**: `kervan-core/src/permissions/manager.rs`
 
 ### check_permission() evaluation order
 
@@ -209,7 +209,7 @@ Two details the snippet simplifies:
 
 ## 4. PermissionGate — Async Decision Channel
 
-**File**: `baoclaw-core/src/permissions/gate.rs`
+**File**: `kervan-core/src/permissions/gate.rs`
 
 `PermissionGate` is the async communication bridge between CLI ↔ Daemon, used to handle permission requests that require user confirmation.
 
@@ -271,7 +271,7 @@ let decision = match tokio::time::timeout(ask_timeout, rx).await {
 
 ## 5. ToolExecutor — Execution Pipeline
 
-**File**: `baoclaw-core/src/tools/executor.rs`
+**File**: `kervan-core/src/tools/executor.rs`
 
 ### execute_tool_with_permission()
 
@@ -325,7 +325,7 @@ search/write directories) run exactly as interactively.
 
 ## 6. RuleBasedPermissionGate — Engine-Level Rule Cache
 
-**File**: `baoclaw-core/src/engine/permission_gate/gate.rs`
+**File**: `kervan-core/src/engine/permission_gate/gate.rs`
 
 This is a standalone permission policy engine used for rule management and session caching at the QueryEngine layer.
 
@@ -367,7 +367,7 @@ pub enum DecisionType {
 
 ## 7. Security Module — Dangerous Command Blocking
 
-**File**: `baoclaw-core/src/engine/security.rs`
+**File**: `kervan-core/src/engine/security.rs`
 
 The Security module provides three additional layers of protection (independent of PermissionManager):
 
@@ -459,7 +459,7 @@ User sends message → LLM returns tool_use
 
 The Glob and Grep tools can only read inside the project cwd **plus** the
 directories in `permissions.additional_search_dirs` (and the default
-`~/.baoclaw`, mirroring the file tools). A search targeting any other
+`~/.kervan`, mirroring the file tools). A search targeting any other
 directory triggers an interactive permission prompt showing the requested
 path; the user can **allow** it for that single call, or **always allow**,
 which adds the directory to `additional_search_dirs` (live immediately, and
@@ -472,7 +472,7 @@ cwd + config dirs only, and anything else fails closed as before.
 
 The write twin of the search flow above. The file-write tools can only write
 inside the project cwd **plus** `permissions.additional_write_dirs` (and the
-default `~/.baoclaw`). A write to any other path used to be a trap: the
+default `~/.kervan`). A write to any other path used to be a trap: the
 permission layer asked, the user allowed, and the tool's path validator then
 rejected the path anyway. Now a write whose target falls outside the boundary
 triggers a prompt that carries the resolved target path (the `target_path`
@@ -501,7 +501,7 @@ field on the `permission_request` event; every gateway renders it, e.g.
   still fail silently there (pre-existing; by design of Plan-mode
   read-only auto-allow).
 
-### The permissions field in ~/.baoclaw/config.json
+### The permissions field in ~/.kervan/config.json
 
 ```json
 {
@@ -538,7 +538,7 @@ block to be silently ignored at daemon startup.
 
 ### Team sub-agents (`teams.tool_permissions`)
 
-Team sub-agents (bao-team workers) run headless: nothing can answer a
+Team sub-agents (kervan-team workers) run headless: nothing can answer a
 prompt for them. Under the default `read_only` policy they do not consult
 the permission state at all, so every mutating tool is denied even when an
 allow rule covers it. Setting the knob changes how sub-agent tool calls
@@ -552,7 +552,7 @@ resolve:
   300-second stall.
 
   **Headless toolbelt seeds (#164):** a headless engine cannot answer an
-  Ask, so a tool its harness *mandates* was denied 100% of the time when no
+  Ask, so a tool its harness _mandates_ was denied 100% of the time when no
   interactive grant had ever covered it (the tool shipped after daemon
   startup; `inherit` mirrors recorded rules only). When the fixture loop is
   enabled (`fixtures.enabled`), the toolbelt names declared by the loaded
@@ -571,8 +571,9 @@ resolve:
   seed is scoped to the headless surface, not to individual runs: while a
   fixture declares `mailbox`, a sub-agent run whose allowlist excludes the
   tool still gains nothing (the tool is filtered out of its snapshot), but
-  an *unrestricted* headless run (no `allowed_tools`) can reach the seeded
+  an _unrestricted_ headless run (no `allowed_tools`) can reach the seeded
   tool ungated.
+
 - `"bypass"` — everything not matched by a deny rule is allowed;
   `always_ask` rules are skipped. The snapshot is taken at daemon startup
   and never flips the interactive session's own mode. Being a copy, it does
@@ -613,7 +614,7 @@ Via IPC methods or slash commands:
 ### Backward compatibility
 
 - When the `permissions` field is absent from `config.json`, defaults are used (mode=Default, empty rules)
-- `BaoclawConfig` preserves unknown fields via `#[serde(flatten)] extra`, ensuring forward compatibility
+- `KervanConfig` preserves unknown fields via `#[serde(flatten)] extra`, ensuring forward compatibility
 
 ## Gateway prompt behavior
 

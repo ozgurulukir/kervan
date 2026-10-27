@@ -7,7 +7,7 @@ import test from "node:test";
 import { DaemonConnector, type DaemonInfo } from "./daemon.js";
 
 test("DaemonConnector uses its configured session tag by default", async () => {
-  const tempDir = mkdtempSync(path.join(os.tmpdir(), "baoclaw-daemon-test-"));
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-daemon-test-"));
   const socketPath = path.join(tempDir, "daemon.sock");
   let initializeParams: Record<string, unknown> | undefined;
   const server = net.createServer((socket) => {
@@ -50,7 +50,7 @@ test("DaemonConnector uses its configured session tag by default", async () => {
 });
 
 test("DaemonConnector defaults to home session tag when omitted", async () => {
-  const tempDir = mkdtempSync(path.join(os.tmpdir(), "baoclaw-daemon-test-"));
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-daemon-test-"));
   const socketPath = path.join(tempDir, "daemon.sock");
   let initializeParams: Record<string, unknown> | undefined;
   const server = net.createServer((socket) => {

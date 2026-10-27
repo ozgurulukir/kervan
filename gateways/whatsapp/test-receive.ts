@@ -15,7 +15,7 @@ import * as path from "path";
 import * as os from "os";
 import * as fs from "fs";
 
-const AUTH_DIR = path.join(os.homedir(), ".baoclaw", "whatsapp-auth");
+const AUTH_DIR = path.join(os.homedir(), ".kervan", "whatsapp-auth");
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
 const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);

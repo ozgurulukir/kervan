@@ -1,6 +1,6 @@
 {
-  "name": "baoclaw-web",
-  "version": "2.1.0",
+  "name": "kervan-web",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "main": "./src/server.ts",
@@ -17,7 +17,7 @@
     "check": "npm run typecheck && npm run check:js"
   },
   "dependencies": {
-    "baoclaw-ipc": "*",
+    "kervan-ipc": "*",
     "pdfkit": "^0.20.2",
     "ws": "^8.18.0"
   },

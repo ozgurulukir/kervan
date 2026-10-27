@@ -112,8 +112,8 @@ describe("Gateway Formatters", () => {
     assert.equal(plainFormatter.italic("world"), "world");
     assert.equal(plainFormatter.code("foo()"), "foo()");
     assert.equal(
-      plainFormatter.link("BaoClaw", "https://example.com"),
-      "BaoClaw (https://example.com)",
+      plainFormatter.link("Kervan", "https://example.com"),
+      "Kervan (https://example.com)",
     );
     assert.equal(plainFormatter.header("Title"), "=== Title ===");
     assert.equal(plainFormatter.bullet("Item"), "• Item");
@@ -128,8 +128,8 @@ describe("Gateway Formatters", () => {
       "```js\nlet x = 1;\n```",
     );
     assert.equal(
-      markdownFormatter.link("BaoClaw", "https://example.com"),
-      "[BaoClaw](https://example.com)",
+      markdownFormatter.link("Kervan", "https://example.com"),
+      "[Kervan](https://example.com)",
     );
     assert.equal(markdownFormatter.header("Title", 2), "## Title");
   });

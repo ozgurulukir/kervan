@@ -1,10 +1,10 @@
 /**
- * Daemon discovery over the well-known BaoClaw socket locations.
+ * Daemon discovery over the well-known Kervan socket locations.
  *
- * Socket conventions (kept in sync with baoclaw-core/src/main.rs):
- *   Linux:   $XDG_RUNTIME_DIR/baoclaw.sock (typically /run/user/<UID>/)
- *   macOS:   /tmp/baoclaw-sockets/baoclaw.sock
- *   Windows: %TEMP%/baoclaw-sockets/baoclaw.sock
+ * Socket conventions (kept in sync with kervan-core/src/main.rs):
+ *   Linux:   $XDG_RUNTIME_DIR/kervan.sock (typically /run/user/<UID>/)
+ *   macOS:   /tmp/kervan-sockets/kervan.sock
+ *   Windows: %TEMP%/kervan-sockets/kervan.sock
  */
 import * as fs from "fs";
 import * as os from "os";
@@ -32,8 +32,7 @@ export interface DaemonConnectorOptions {
 }
 
 export function getSocketDir(): string {
-  // brand-literal (Phase B): "baoclaw-sockets" legacy socket dir name.
-  return path.join(os.tmpdir(), "baoclaw-sockets");
+  return path.join(os.tmpdir(), "kervan-sockets");
 }
 
 /**
@@ -127,7 +126,7 @@ export class DaemonConnector {
   }
 
   /**
-   * Discover running BaoClaw daemon instances by scanning metadata files.
+   * Discover running Kervan daemon instances by scanning metadata files.
    */
   discover(): DaemonInfo[] {
     return discoverDaemons();
@@ -207,7 +206,7 @@ export class DaemonConnector {
 
     const tail = lastError ? ` Last error: ${lastError.message}` : "";
     throw new Error(
-      `No BaoClaw daemon found after ${maxWaitMs / 1000}s. Start one with: baoclaw.${tail}`,
+      `No Kervan daemon found after ${maxWaitMs / 1000}s. Start one with: kervan.${tail}`,
     );
   }
 }

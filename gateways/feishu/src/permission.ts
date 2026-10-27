@@ -22,7 +22,7 @@ import {
   LATE_PERMISSION_ACK,
   type PermissionDecision,
   type PendingPermissionRequest,
-} from "baoclaw-ipc/gateway";
+} from "kervan-ipc/gateway";
 
 export {
   parsePermissionReply,

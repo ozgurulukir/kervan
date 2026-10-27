@@ -1,4 +1,4 @@
-export { createLogger, setLogLevel, setLogFile } from "baoclaw-ipc/logger";
-import { createLogger } from "baoclaw-ipc/logger";
+export { createLogger, setLogLevel, setLogFile } from "kervan-ipc/logger";
+import { createLogger } from "kervan-ipc/logger";
 
 export const logger = createLogger("feishu");
