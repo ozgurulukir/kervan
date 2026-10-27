@@ -301,7 +301,11 @@ async function main() {
       return;
     }
 
-    console.log(`HTTP upgrade request (authenticated): ${req.url}`);
+    const redactedUrl = (req.url || "").replace(
+      /([?&])token=[^&]*/g,
+      "$1token=[REDACTED]",
+    );
+    console.log(`HTTP upgrade request (authenticated): ${redactedUrl}`);
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req);
     });
