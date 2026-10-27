@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 292 96" role="img" aria-label="Kervan">
+  <style>
+    .k-brand { color: #0f172a; }
+    @media (prefers-color-scheme: dark) {
+      .k-brand { color: #e2e8f0; }
+    }
+  </style>
+  <g class="k-brand" fill="currentColor">
+    <rect x="46" y="14" width="4" height="50" rx="2" />
+    <path d="M54 18 L54 60 L82 60 Z" />
+    <path d="M42 24 L42 60 L18 60 Z" />
+    <path d="M14 66 L82 66 L70 82 L26 82 Z" />
+    <text
+      x="100"
+      y="63"
+      font-family="'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif"
+      font-size="46"
+      font-weight="600"
+    >
+      Kervan
+    </text>
+  </g>
+</svg>

@@ -660,7 +660,7 @@ async function main() {
 
   server.listen(port, host, () => {
     const displayUrl = `http://${host === "0.0.0.0" ? "localhost" : host}:${port}/?token=${expectedToken}`;
-    console.log(`\n🐾 Kervan Web running at ${displayUrl}`);
+    console.log(`\n⛵ Kervan Web running at ${displayUrl}`);
     console.log(
       `   Host: ${host} (localhost-only default; use --host 0.0.0.0 for LAN access)`,
     );

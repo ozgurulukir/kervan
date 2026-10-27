@@ -88,7 +88,7 @@ async function handleGateway(ctx: CommandContext): Promise<string> {
       if (!_gatewayInfo) return "⚠️ Gateway info not initialized";
       const uptime = Math.floor((Date.now() - _gatewayInfo.startTime) / 1000);
       const mem = process.memoryUsage();
-      let out = `🐾 ${_gatewayInfo.name} Gateway\n\n`;
+      let out = `⛵ ${_gatewayInfo.name} Gateway\n\n`;
       out += `PID: ${_gatewayInfo.pid}\n`;
       out += `Uptime: ${Math.floor(uptime / 3600)}h ${Math.floor((uptime % 3600) / 60)}m ${uptime % 60}s\n`;
       out += `Memory RSS: ${(mem.rss / 1024 / 1024).toFixed(1)} MB\n`;
@@ -126,7 +126,7 @@ async function handleStatus(ctx: CommandContext): Promise<string> {
   const connected = ctx.ipcClient.connected
     ? "🟢 Connected"
     : "🔴 Disconnected";
-  let out = `🐾 Kervan Feishu Gateway\n\nDaemon: ${connected}\n`;
+  let out = `⛵ Kervan Feishu Gateway\n\nDaemon: ${connected}\n`;
   if (_daemonInfo) {
     out += `Daemon PID: ${_daemonInfo.pid}\nSession: ${_daemonInfo.session_id}\nCWD: ${_daemonInfo.cwd}\n`;
   }
@@ -308,7 +308,7 @@ export const COMMAND_REGISTRY: Record<string, CommandDef> = {
     name: "/start",
     description: "Welcome message",
     handler: async () =>
-      "🐾 Kervan Feishu Gateway\n\nWelcome to Kervan!\n\nSend a message to chat with the AI, or use / commands.\nType /help to see all available commands.",
+      "⛵ Kervan Feishu Gateway\n\nWelcome to Kervan!\n\nSend a message to chat with the AI, or use / commands.\nType /help to see all available commands.",
   },
   "/gateway": {
     name: "/gateway",
