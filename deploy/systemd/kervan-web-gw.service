@@ -1,5 +1,6 @@
 [Unit]
 Description=Kervan Web gateway
+Documentation=https://github.com/ozgurulukir/kervan
 After=kervan.service
 
 [Service]
