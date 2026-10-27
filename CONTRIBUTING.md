@@ -62,10 +62,9 @@ A pre-commit hook (`husky` + `lint-staged`) runs Prettier, ESLint, `tsc`,
 
 What CI checks on every push/PR (`cargo check` + fmt + clippy, the Rust test
 suite, a Linux/macOS platform smoke, and TypeScript typecheck + ESLint + tests
-
-- a gitleaks secret scan) is defined in
-  [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Please make sure the
-  relevant gates pass locally before pushing.
+plus a gitleaks secret scan) is defined in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml). Please make sure the
+relevant gates pass locally before pushing.
 
 ## Submitting Changes
 
