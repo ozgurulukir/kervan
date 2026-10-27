@@ -460,7 +460,7 @@ export function formatStatus(
     ? `🔄 Resumed session (${sessionState.messageCount} messages)`
     : "🆕 New session";
   return (
-    `🐾 Kervan Status\n\n` +
+    `⛵ Kervan Status\n\n` +
     `Daemon   pid=${daemonInfo.pid}\n` +
     `Session  ${daemonInfo.session_id}\n` +
     `CWD      ${daemonInfo.cwd}\n` +
@@ -480,7 +480,7 @@ export function formatStart(
   sessionState: SessionState,
 ): string {
   let msg =
-    `🐾 Kervan Telegram Gateway\n\n` +
+    `⛵ Kervan Telegram Gateway\n\n` +
     `Connected to daemon pid=${daemonInfo.pid}\n` +
     `Session: ${daemonInfo.session_id}\n` +
     `Your chat ID: ${chatId}\n\n` +
