@@ -1,6 +1,6 @@
-# BaoClaw Usage Guide
+# Kervan Usage Guide
 
-BaoClaw is an AI coding assistant built on a daemon architecture. A single resident daemon process serves all frontends (CLI / TUI / Web / Telegram / Feishu / WhatsApp), sharing configuration, the session pool, and memory.
+Kervan is an AI coding assistant built on a daemon architecture. A single resident daemon process serves all frontends (CLI / TUI / Web / Telegram / Feishu / WhatsApp), sharing configuration, the session pool, and memory.
 
 ---
 
@@ -9,22 +9,22 @@ BaoClaw is an AI coding assistant built on a daemon architecture. A single resid
 ### Linux / macOS
 
 ```bash
-git clone https://github.com/baohx/BaoClaw.git
-cd BaoClaw
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
 ./install.sh
 ```
 
-- Install directory: `~/.baoclaw/`
+- Install directory: `~/.kervan/`
 - Launcher directory: `~/.local/bin/` (make sure it is in your `$PATH`)
 - Automatically builds the Rust core + installs all TS gateway dependencies
-- Automatically generates 6 launchers: `baoclaw`, `baoclaw-tui`, `baoclaw-web`, `baoclaw-telegram`, `baoclaw-feishu`, `baoclaw-whatsapp`
+- Automatically generates 6 launchers: `kervan`, `kervan-tui`, `kervan-web`, `kervan-telegram`, `kervan-feishu`, `kervan-whatsapp`
 
 ### Windows
 
 ```powershell
-git clone https://github.com/baohx/BaoClaw.git
-cd BaoClaw
-cd baoclaw-core
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
+cd kervan-core
 cargo build --release
 cd ..\deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
@@ -32,9 +32,9 @@ PowerShell -ExecutionPolicy Bypass -File install.ps1
 
 ---
 
-## 2. Configuring Models (~/.baoclaw/config.json)
+## 2. Configuring Models (~/.kervan/config.json)
 
-Edit `~/.baoclaw/config.json` using the `model_profiles` table (primary/fallback models can mix `api_type`):
+Edit `~/.kervan/config.json` using the `model_profiles` table (primary/fallback models can mix `api_type`):
 
 ```json
 {
@@ -69,7 +69,7 @@ API key precedence: `model_profiles.*.api_key` > environment variables (`ANTHROP
 Configuration can be dynamically reloaded or modified at runtime without restarting the daemon:
 
 - `/config` — View current running configuration (credentials automatically masked).
-- `/config reload` — Re-read `~/.baoclaw/config.json` from disk, syncing models, concurrency limits, and operational knobs without gateway disconnects.
+- `/config reload` — Re-read `~/.kervan/config.json` from disk, syncing models, concurrency limits, and operational knobs without gateway disconnects.
 - `/config set <key> <value> [--confirm]` — Atomically mutate a configuration key on disk and in memory (e.g. `/config set max_parallel_tools 12`). Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `--confirm`. **CLI-only** — gateway chat surfaces (Telegram/WhatsApp/Feishu/Web) expose `/config` `reload`/`show` only, never mutation.
 
 ---
@@ -82,9 +82,9 @@ Configuration can be dynamically reloaded or modified at runtime without restart
 
 Socket paths:
 
-- Linux: `$XDG_RUNTIME_DIR/baoclaw.sock` (usually `/run/user/<UID>/baoclaw.sock`)
-- macOS: `/tmp/baoclaw-sockets/baoclaw.sock`
-- Windows: `%TEMP%\baoclaw-sockets\baoclaw.sock`
+- Linux: `$XDG_RUNTIME_DIR/kervan.sock` (usually `/run/user/<UID>/kervan.sock`)
+- macOS: `/tmp/kervan-sockets/kervan.sock`
+- Windows: `%TEMP%\kervan-sockets\kervan.sock`
 
 ### Option B: Register as a system service (recommended for production)
 
@@ -94,30 +94,30 @@ More robust: starts at boot and restarts automatically on crash.
 
 ```bash
 mkdir -p ~/.config/systemd/user/
-cp deploy/systemd/baoclaw.service ~/.config/systemd/user/
+cp deploy/systemd/kervan.service ~/.config/systemd/user/
 # Edit the service file if you need to change the ExecStart path
 systemctl --user daemon-reload
-systemctl --user enable --now baoclaw        # start at boot + start now
+systemctl --user enable --now kervan        # start at boot + start now
 
 # Management commands
-systemctl --user status baoclaw
-systemctl --user restart baoclaw
-systemctl --user stop baoclaw
-journalctl --user -u baoclaw -f              # view logs
+systemctl --user status kervan
+systemctl --user restart kervan
+systemctl --user stop kervan
+journalctl --user -u kervan -f              # view logs
 ```
 
 #### macOS (launchd)
 
 ```bash
-cp deploy/launchd/com.baoclaw.daemon.plist ~/Library/LaunchAgents/
-sed -i '' "s/YOUR_USERNAME/$(whoami)/g" ~/Library/LaunchAgents/com.baoclaw.daemon.plist
-launchctl load ~/Library/LaunchAgents/com.baoclaw.daemon.plist
-launchctl start com.baoclaw.daemon
+cp deploy/launchd/com.kervan.daemon.plist ~/Library/LaunchAgents/
+sed -i '' "s/YOUR_USERNAME/$(whoami)/g" ~/Library/LaunchAgents/com.kervan.daemon.plist
+launchctl load ~/Library/LaunchAgents/com.kervan.daemon.plist
+launchctl start com.kervan.daemon
 
 # Management
-launchctl list | grep baoclaw
-launchctl stop com.baoclaw.daemon
-launchctl unload ~/Library/LaunchAgents/com.baoclaw.daemon.plist  # uninstall
+launchctl list | grep kervan
+launchctl stop com.kervan.daemon
+launchctl unload ~/Library/LaunchAgents/com.kervan.daemon.plist  # uninstall
 ```
 
 #### Windows (Service)
@@ -127,10 +127,10 @@ cd deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
 
 # Management
-Get-Service BaoClawDaemon
-Start-Service BaoClawDaemon
-Stop-Service BaoClawDaemon
-Restart-Service BaoClawDaemon
+Get-Service KervanDaemon
+Start-Service KervanDaemon
+Stop-Service KervanDaemon
+Restart-Service KervanDaemon
 
 # Uninstall
 PowerShell -ExecutionPolicy Bypass -File uninstall.ps1
@@ -138,15 +138,15 @@ PowerShell -ExecutionPolicy Bypass -File uninstall.ps1
 
 ### Daemon Launch CLI Flags
 
-The resident daemon binary (`baoclaw-core`) supports launching with explicit configuration and runtime overrides:
+The resident daemon binary (`kervan-core`) supports launching with explicit configuration and runtime overrides:
 
 ```bash
-baoclaw-core [flags]
+kervan-core [flags]
 ```
 
 | Flag        | Argument                                | Description                                                                                                     |
 | ----------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `--config`  | `<path>`                                | Custom configuration file path (bypasses default `~/.baoclaw/config.json`)                                      |
+| `--config`  | `<path>`                                | Custom configuration file path (bypasses default `~/.kervan/config.json`)                                       |
 | `--model`   | `<name>`                                | Override primary model name at launch (highest precedence, overrides project config and env vars)               |
 | `--profile` | `<name>`                                | Select active model profile at launch (must exist in global `model_profiles`)                                   |
 | `--cwd`     | `<path>`                                | Working directory for project-local scoping (defaults to current directory)                                     |
@@ -161,7 +161,7 @@ Both space syntax (`--model claude-3-opus`) and equals syntax (`--model=claude-3
 
 When the daemon receives a shutdown signal (SIGTERM/SIGINT or Windows SCM Stop):
 
-1. It triggers `persist_all()` — writing all active sessions to `~/.baoclaw/sessions/`
+1. It triggers `persist_all()` — writing all active sessions to `~/.kervan/sessions/`
 2. It exits safely
 
 **Sessions are not lost**: after the daemon restarts, sessions are automatically restored from disk (message history + memory summaries).
@@ -175,11 +175,11 @@ When the daemon receives a shutdown signal (SIGTERM/SIGINT or Windows SCM Stop):
 ### 1. CLI (terminal chat, most common)
 
 ```bash
-baoclaw                  # connects to the daemon by default (auto-forks if not running)
-baoclaw --sandbox docker # Docker sandbox mode
-baoclaw --think          # enable extended thinking
-baoclaw --vim            # Vim mode
-baoclaw --debug          # debug mode
+kervan                  # connects to the daemon by default (auto-forks if not running)
+kervan --sandbox docker # Docker sandbox mode
+kervan --think          # enable extended thinking
+kervan --vim            # Vim mode
+kervan --debug          # debug mode
 ```
 
 **Exit**: type `/exit` or press `Ctrl+C`
@@ -187,7 +187,7 @@ baoclaw --debug          # debug mode
 ### 2. TUI (rich terminal UI built with React + ink)
 
 ```bash
-baoclaw-tui              # requires the daemon to already be running (systemd, or run baoclaw once first)
+kervan-tui              # requires the daemon to already be running (systemd, or run kervan once first)
 ```
 
 **Exit**: press `Ctrl+C`
@@ -195,8 +195,8 @@ baoclaw-tui              # requires the daemon to already be running (systemd, o
 ### 3. Web (browser chat)
 
 ```bash
-baoclaw-web              # defaults to http://localhost:8080
-baoclaw-web --port 9090  # custom port
+kervan-web              # defaults to http://localhost:8080
+kervan-web --port 9090  # custom port
 ```
 
 Open `http://localhost:8080` in your browser. **Exit**: `Ctrl+C`
@@ -204,11 +204,11 @@ Open `http://localhost:8080` in your browser. **Exit**: `Ctrl+C`
 ### 4. Telegram Bot
 
 ```bash
-baoclaw-telegram         # long-running process that listens for Telegram updates
+kervan-telegram         # long-running process that listens for Telegram updates
 ```
 
-**Prerequisite**: `telegram.token` is configured in `~/.baoclaw/config.json`.
-**Optional egress proxy**: set `telegram.proxy` in `~/.baoclaw/config.json` to route
+**Prerequisite**: `telegram.token` is configured in `~/.kervan/config.json`.
+**Optional egress proxy**: set `telegram.proxy` in `~/.kervan/config.json` to route
 ALL Telegram traffic (Bot API and file downloads) through a proxy. Supported proxy
 URLs: `http://`, `https://`, `socks5://`, `socks5h://` (credentials may be embedded).
 Without the knob the standard `HTTPS_PROXY`/`https_proxy` environment variables apply
@@ -219,7 +219,7 @@ directly. A malformed proxy URL stops the gateway at startup with an actionable 
 ### 5. Feishu Bot
 
 ```bash
-baoclaw-feishu           # long-running process that listens for Feishu events
+kervan-feishu           # long-running process that listens for Feishu events
 ```
 
 **Prerequisite**: Feishu app credentials are configured.
@@ -228,10 +228,10 @@ baoclaw-feishu           # long-running process that listens for Feishu events
 ### 6. WhatsApp
 
 ```bash
-baoclaw-whatsapp         # long-running process
+kervan-whatsapp         # long-running process
 ```
 
-**Prerequisite**: `whatsapp.phoneNumber` is configured in `~/.baoclaw/config.json`.
+**Prerequisite**: `whatsapp.phoneNumber` is configured in `~/.kervan/config.json`.
 **Exit**: `Ctrl+C`
 
 ---
@@ -262,8 +262,8 @@ baoclaw-whatsapp         # long-running process
 The daemon's tool health is also queryable without the REPL:
 
 ```bash
-baoclaw health            # one-shot tool health summary (exit 1 if a tool is Disabled)
-baoclaw health all --json # full per-tool table as raw JSON
+kervan health            # one-shot tool health summary (exit 1 if a tool is Disabled)
+kervan health all --json # full per-tool table as raw JSON
 ```
 
 ---
@@ -273,22 +273,22 @@ baoclaw health all --json # full per-tool table as raw JSON
 ### Linux
 
 ```bash
-ls -la $XDG_RUNTIME_DIR/baoclaw.sock
-systemctl --user status baoclaw
+ls -la $XDG_RUNTIME_DIR/kervan.sock
+systemctl --user status kervan
 ```
 
 ### macOS
 
 ```bash
-ls -la /tmp/baoclaw-sockets/baoclaw.sock
-launchctl list | grep baoclaw
+ls -la /tmp/kervan-sockets/kervan.sock
+launchctl list | grep kervan
 ```
 
 ### Windows
 
 ```powershell
-Get-Service BaoClawDaemon
-ls $env:TEMP\baoclaw-sockets\baoclaw.sock
+Get-Service KervanDaemon
+ls $env:TEMP\kervan-sockets\kervan.sock
 ```
 
 ---
@@ -296,10 +296,10 @@ ls $env:TEMP\baoclaw-sockets\baoclaw.sock
 ## 7. Directory Layout
 
 ```
-~/.baoclaw/
+~/.kervan/
 ├── bin/
-│   ├── baoclaw-core              # Rust daemon binary
-│   └── bao-team                  # Multi-agent team workbench & live cockpit
+│   ├── kervan-core              # Rust daemon binary
+│   └── kervan-team                  # Multi-agent team workbench & live cockpit
 ├── package.json                  # mini npm workspace root
 ├── package-lock.json
 ├── tsconfig.base.json
@@ -323,7 +323,7 @@ ls $env:TEMP\baoclaw-sockets\baoclaw.sock
 
 ## 8. Workspace Fleet Management & Polyrepo Dispatch
 
-When operating in multi-repository codebases or central orchestrator workflows, BaoClaw provides first-class fleet tracking and natural language dispatch across projects.
+When operating in multi-repository codebases or central orchestrator workflows, Kervan provides first-class fleet tracking and natural language dispatch across projects.
 
 ### Fleet Oversight with `/project`
 
@@ -365,18 +365,18 @@ From any session (including Home HQ), prompt the model to dispatch a team into a
 
 > "Dispatch a parallel team to audit dependencies in the backend project."
 
-The model invokes `TeamTool(task="Audit dependencies", project="backend", mode="parallel")`. The team executes directly inside `/home/user/code/backend` with isolated working directory, git state, and project-local memory (`backend/.baoclaw/memory.jsonl`).
+The model invokes `TeamTool(task="Audit dependencies", project="backend", mode="parallel")`. The team executes directly inside `/home/user/code/backend` with isolated working directory, git state, and project-local memory (`backend/.kervan/memory.jsonl`).
 
 ### Home Base HQ & Dual-Persona Assistant
 
-When launching `baoclaw` without targeting a specific repository or connecting through chat gateways (Telegram, WhatsApp, Feishu, Web), you are placed in **Home Base** (`~/.baoclaw/workspace/`).
+When launching `kervan` without targeting a specific repository or connecting through chat gateways (Telegram, WhatsApp, Feishu, Web), you are placed in **Home Base** (`~/.kervan/workspace/`).
 
 Home Base operates with a **Dual-Persona**:
 
 1. **Personal Assistant:** Directly answers general questions, brainstorming, web research, personal reminders (`/cron`), and scratchpad drafting without delegating to sub-agents.
 2. **Engineering Director:** Dispatches multi-agent teams or sub-agents into registered repositories via `/project` and `TeamTool`. Direct code modification in Home Base is restricted to keep your home environment clean.
 
-> **Tip:** You can place a custom `~/.baoclaw/ASSISTANT.md` to define a personal name, tone of voice, or special instructions for your Home Base assistant.
+> **Tip:** You can place a custom `~/.kervan/ASSISTANT.md` to define a personal name, tone of voice, or special instructions for your Home Base assistant.
 
 ---
 
@@ -386,47 +386,47 @@ Home Base operates with a **Dual-Persona**:
 
 ```bash
 # Check whether the socket file is occupied (stale socket)
-ls -la /run/user/$(id -u)/baoclaw.sock
+ls -la /run/user/$(id -u)/kervan.sock
 
 # If it is a stale socket (daemon dead but the file remains), delete it
-rm /run/user/$(id -u)/baoclaw.sock
+rm /run/user/$(id -u)/kervan.sock
 
 # Start again
-systemctl --user restart baoclaw      # Linux
-launchctl start com.baoclaw.daemon    # macOS
-Start-Service BaoClawDaemon           # Windows
+systemctl --user restart kervan      # Linux
+launchctl start com.kervan.daemon    # macOS
+Start-Service KervanDaemon           # Windows
 ```
 
 ### Client cannot connect to the daemon
 
 ```bash
 # 1. Confirm the daemon is running
-systemctl --user status baoclaw
+systemctl --user status kervan
 
 # 2. Confirm the socket file exists
-ls -la /run/user/$(id -u)/baoclaw.sock
+ls -la /run/user/$(id -u)/kervan.sock
 
 # 3. Check the logs
-journalctl --user -u baoclaw -f      # Linux
-tail -f /tmp/baoclaw-daemon.stderr.log  # macOS
-Get-EventLog -LogName Application -Source BaoClawDaemon  # Windows
+journalctl --user -u kervan -f      # Linux
+tail -f /tmp/kervan-daemon.stderr.log  # macOS
+Get-EventLog -LogName Application -Source KervanDaemon  # Windows
 ```
 
 ### Lost sessions
 
 ```bash
 # Check the persistence files
-ls ~/.baoclaw/sessions/
+ls ~/.kervan/sessions/
 
 # Check the index
-cat ~/.baoclaw/sessions/registry.json | python3 -m json.tool
+cat ~/.kervan/sessions/registry.json | python3 -m json.tool
 
 # The daemon automatically runs load_from_disk() at startup; manual recovery is usually unnecessary
 ```
 
 ### API key not taking effect
 
-1. Check `model_profiles.*.api_key` in `~/.baoclaw/config.json`
+1. Check `model_profiles.*.api_key` in `~/.kervan/config.json`
 2. If using environment variables, check `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`
 3. Precedence: `api_key` in `config.json` > environment variables
 
@@ -437,22 +437,22 @@ cat ~/.baoclaw/sessions/registry.json | python3 -m json.tool
 ### Remove clients only (keep the daemon and configuration)
 
 ```bash
-rm ~/.local/bin/baoclaw* ~/.local/bin/bao-team
-rm -rf ~/.baoclaw/ts-ipc ~/.baoclaw/gateways
+rm ~/.local/bin/kervan* ~/.local/bin/kervan-team
+rm -rf ~/.kervan/ts-ipc ~/.kervan/gateways
 ```
 
 ### Full uninstall
 
 ```bash
 # 1. Stop and remove the service
-systemctl --user stop baoclaw
-systemctl --user disable baoclaw
-rm ~/.config/systemd/user/baoclaw.service
+systemctl --user stop kervan
+systemctl --user disable kervan
+rm ~/.config/systemd/user/kervan.service
 systemctl --user daemon-reload
 
 # 2. Delete the install directory and configuration
-rm -rf ~/.baoclaw/
-rm ~/.local/bin/baoclaw*
+rm -rf ~/.kervan/
+rm ~/.local/bin/kervan*
 ```
 
 ---
@@ -466,7 +466,7 @@ rm ~/.local/bin/baoclaw*
 
 ---
 
-**Version**: v2.1.0  
+**Version**: v3.0.0  
 **Last updated**: 2026-06-19
 
 ## See also

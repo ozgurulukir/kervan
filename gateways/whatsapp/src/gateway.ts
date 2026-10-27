@@ -32,13 +32,13 @@ import {
 } from "./formatter.js";
 import { MessageQueue } from "./messageQueue.js";
 import { createDaemonConnector, type DaemonInfo } from "./daemon.js";
-import { IpcClient } from "baoclaw-ipc/client";
+import { IpcClient } from "kervan-ipc/client";
 import {
   attachControlChannel,
   buildDaemonInitParams,
   type ControlChannel,
-} from "baoclaw-ipc";
-import { createLogger } from "baoclaw-ipc/logger";
+} from "kervan-ipc";
+import { createLogger } from "kervan-ipc/logger";
 import { SessionManager } from "./session.js";
 // New modules
 import { SenderTracker } from "./senderTracker.js";
@@ -94,7 +94,7 @@ export class WhatsAppGateway {
     this.configPath = options?.configPath ?? defaultConfigPath();
     this.pidFile =
       options?.pidFile ??
-      path.join(os.homedir(), ".baoclaw", "whatsapp-gateway.pid");
+      path.join(os.homedir(), ".kervan", "whatsapp-gateway.pid");
     this.session = new SessionManager(undefined, undefined); // phone set after config load
     this.daemonConnector = createDaemonConnector();
     this.rateLimiter = new RateLimiter();
@@ -158,7 +158,7 @@ export class WhatsAppGateway {
     const sock = await this.session.initialize();
 
     // Discover and connect to daemon (with sharedSessionId)
-    logger.info("Discovering BaoClaw daemon...");
+    logger.info("Discovering Kervan daemon...");
     const { client, info } = await this.daemonConnector.discoverAndConnect(
       60_000,
       5_000,
@@ -193,9 +193,9 @@ export class WhatsAppGateway {
       startTime: Date.now(),
       logFile: path.join(
         os.homedir(),
-        ".baoclaw",
+        ".kervan",
         "logs",
-        "baoclaw-whatsapp.log",
+        "kervan-whatsapp.log",
       ),
       name: "WhatsApp",
     });
@@ -807,7 +807,7 @@ export class WhatsAppGateway {
   }
 
   /**
-   * 4.5 — Write PID file ~/.baoclaw/whatsapp-gateway.pid
+   * 4.5 — Write PID file ~/.kervan/whatsapp-gateway.pid
    */
   private writePidFile(): void {
     const pidData = {

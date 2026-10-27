@@ -1,7 +1,7 @@
 /**
- * BaoClaw conversation export module — formats transcript entries returned by
+ * Kervan conversation export module — formats transcript entries returned by
  * the talkTail RPC into Markdown and PDF.
- * Kept consistent with baoclaw-core/src/engine/export.rs.
+ * Kept consistent with kervan-core/src/engine/export.rs.
  */
 
 import fs from "fs";
@@ -39,7 +39,7 @@ export function formatTranscriptToMarkdown(
   let md = "";
 
   // Header
-  md += "# BaoClaw Conversation Export\n";
+  md += "# Kervan Conversation Export\n";
   md += `**Session**: ${sessionId}\n`;
   md += `**Time**: ${exportTime}\n`;
   md += `**Messages**: ${entries.length}\n`;
@@ -83,7 +83,7 @@ export function defaultExportFilename(
   const pad = (n: number) => n.toString().padStart(2, "0");
   const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const ext = format === "pdf" ? "pdf" : "md";
-  return `baoclaw-export-${date}.${ext}`;
+  return `kervan-export-${date}.${ext}`;
 }
 
 function cleanMarkdownFormatting(text: string): string {
@@ -127,7 +127,7 @@ function tryApplyFont(doc: InstanceType<typeof PDFDocument>): boolean {
   }
 
   console.warn(
-    "[baoclaw-export] Warning: No CJK or Unicode fallback font found on system; PDF text rendering may omit non-Latin characters.",
+    "[kervan-export] Warning: No CJK or Unicode fallback font found on system; PDF text rendering may omit non-Latin characters.",
   );
   return false;
 }
@@ -141,8 +141,8 @@ export async function markdownToPdf(markdown: string): Promise<Buffer> {
       margin: 50,
       size: "A4",
       info: {
-        Title: "BaoClaw Export",
-        Creator: "BaoClaw",
+        Title: "Kervan Export",
+        Creator: "Kervan",
       },
     });
 

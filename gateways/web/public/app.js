@@ -1,4 +1,4 @@
-/** BaoClaw Web Frontend — with tab support */
+/** Kervan Web Frontend — with tab support */
 const $ = (id) => document.getElementById(id);
 const messagesEl = $("messages"),
   inputEl = $("input"),
@@ -60,7 +60,7 @@ marked.use({ renderer: { code: renderCodeBlock } });
 // ── Mermaid 初始化 ──
 // Mermaid theme is managed by themes.js (re-initialized on theme change).
 // Guarded init here only if themes.js failed to load.
-if (typeof mermaid !== "undefined" && !window.BaoClawThemes) {
+if (typeof mermaid !== "undefined" && !window.KervanThemes) {
   mermaid.initialize({
     startOnLoad: false,
     theme: "default",
@@ -314,7 +314,7 @@ function activateTab(cwd) {
   // Update session info
   updateSessionInfo(tab, cwd);
   document.title =
-    "BaoClaw - " + (isHome ? "Home HQ" : cwd.split("/").pop() || cwd);
+    "Kervan - " + (isHome ? "Home HQ" : cwd.split("/").pop() || cwd);
   setStatus(
     tab.ws?.readyState === 1 ? "Connected" : "Connecting…",
     tab.ws?.readyState === 1 ? "connected" : "",
@@ -339,7 +339,7 @@ function activateTab(cwd) {
     }));
     try {
       localStorage.setItem(
-        "baoclaw-tabs",
+        "kervan-tabs",
         JSON.stringify({ tabs: openTabs, active: activeTab }),
       );
     } catch {}
@@ -444,7 +444,7 @@ function ensureAssistantMessage() {
     const el = document.createElement("div");
     el.className = "msg assistant";
     el.innerHTML =
-      '<div class="msg-header">BaoClaw</div><div class="msg-content"></div>';
+      '<div class="msg-header">Kervan</div><div class="msg-content"></div>';
     getActiveMsgEl().appendChild(el);
     s.currentAssistantEl = el;
     s._currentTextEl = null; // current text segment being streamed into
@@ -1065,12 +1065,12 @@ function connectTab(cwd) {
   let token = urlParams.get("token") || "";
   if (!token) {
     try {
-      token = sessionStorage.getItem("baoclaw_web_token") || "";
+      token = sessionStorage.getItem("kervan_web_token") || "";
     } catch {}
   }
   if (!token) {
     const prompted = window.prompt(
-      "Enter BaoClaw Web authentication token (from server startup terminal log):",
+      "Enter Kervan Web authentication token (from server startup terminal log):",
     );
     if (prompted && prompted.trim()) {
       token = prompted.trim();
@@ -1078,7 +1078,7 @@ function connectTab(cwd) {
   }
   if (token) {
     try {
-      sessionStorage.setItem("baoclaw_web_token", token);
+      sessionStorage.setItem("kervan_web_token", token);
     } catch {}
   }
 
@@ -1178,7 +1178,7 @@ searchInput.addEventListener("input", () => {
       if (idx >= 0)
         hits.push({
           el,
-          role: el.classList.contains("user") ? "You" : "BaoClaw",
+          role: el.classList.contains("user") ? "You" : "Kervan",
           snippet: t.slice(Math.max(0, idx - 30), idx + q.length + 50),
           query: q,
         });
@@ -1623,7 +1623,7 @@ $("btn-clear").onclick = () => {
 };
 
 $("btn-download-md").onclick = () => {
-  let md = "# BaoClaw Conversation\n\n";
+  let md = "# Kervan Conversation\n\n";
   getActiveMsgEl()
     .querySelectorAll(".msg")
     .forEach((el) => {
@@ -1631,12 +1631,12 @@ $("btn-download-md").onclick = () => {
         md += "## You\n\n" + el.textContent + "\n\n";
       else if (el.classList.contains("assistant")) {
         const b = el.querySelector(".msg-body");
-        md += "## BaoClaw\n\n" + (b?.textContent || "") + "\n\n";
+        md += "## Kervan\n\n" + (b?.textContent || "") + "\n\n";
       }
     });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
-  a.download = "baoclaw-" + new Date().toISOString().slice(0, 10) + ".md";
+  a.download = "kervan-" + new Date().toISOString().slice(0, 10) + ".md";
   a.click();
 };
 
@@ -1647,7 +1647,7 @@ $("btn-download-pdf").onclick = () => {
   html2pdf()
     .set({
       margin: 10,
-      filename: "baoclaw-" + new Date().toISOString().slice(0, 10) + ".pdf",
+      filename: "kervan-" + new Date().toISOString().slice(0, 10) + ".pdf",
       html2canvas: { scale: 2, backgroundColor: "#1a1a2e" },
       jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
     })
@@ -2048,7 +2048,7 @@ function saveTabState() {
   }));
   try {
     localStorage.setItem(
-      "baoclaw-tabs",
+      "kervan-tabs",
       JSON.stringify({ tabs: openTabs, active: activeTab }),
     );
   } catch {}
@@ -2706,7 +2706,7 @@ handleTabMessage = function (tab, msg) {
         const ts = m.timestamp
           ? m.timestamp.slice(0, 19).replace("T", " ")
           : "";
-        const role = m.role === "user" ? "You" : "BaoClaw";
+        const role = m.role === "user" ? "You" : "Kervan";
         const roleColor =
           m.role === "user" ? "var(--text-bright)" : "var(--accent)";
         const txt = (m.text || "").trim();
@@ -4225,7 +4225,7 @@ inputEl.focus();
   // new mailbox.delivered correlation ids appear in the fleet event feed —
   // drive the panel's existing refresh path. The panel's own poll timer
   // fallback above is untouched (event fires only while panel is open).
-  document.addEventListener("baoclaw:mailbox-delivered", function (ev) {
+  document.addEventListener("kervan:mailbox-delivered", function (ev) {
     if (
       !panel.classList.contains("hidden") &&
       ev &&

@@ -1,14 +1,14 @@
-# 🐾 BaoClaw（中文文档）
+# 🐾 Kervan（中文文档）
 
 [English](../README.md)
 
 > 中文文档由英文文档翻译而来，可能落后于最新版本；以英文文档为准。
 
-## 🐾 BaoClaw — 带持久记忆和多客户端访问的 AI 编程助手
+## 🐾 Kervan — 带持久记忆和多客户端访问的 AI 编程助手
 
-BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持久记忆、本地多客户端会话共享、定时任务和实验性自我改进功能。它以守护进程方式运行，同时连接终端、Telegram 和 WhatsApp。
+Kervan 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持久记忆、本地多客户端会话共享、定时任务和实验性自我改进功能。它以守护进程方式运行，同时连接终端、Telegram 和 WhatsApp。
 
-和那些关掉窗口就失忆的 Agent 不同，BaoClaw 会随着使用不断积累对你和你项目的了解。用得越多，越好用。
+和那些关掉窗口就失忆的 Agent 不同，Kervan 会随着使用不断积累对你和你项目的了解。用得越多，越好用。
 
 ## 核心特性
 
@@ -37,7 +37,7 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 自我评估 — 每 15 个任务触发反思，创建或改进 skill
 - 用户评价 — 对交互评分（good/bad），构建偏好数据
 - 训练数据导出 — 导出可进一步整理为 DPO/RLHF 数据集的轨迹 JSONL
-- 个人级进化 — skill 和轨迹跨项目积累（`~/.baoclaw/evolution/`）
+- 个人级进化 — skill 和轨迹跨项目积累（`~/.kervan/evolution/`）
 - Evolve 工具 — Agent 可自主创建、改进和提升 skill
 
 ### ⏰ 定时任务
@@ -45,7 +45,7 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 - 周期执行 — 在守护进程内自动运行预设的提示词
 - 灵活调度 — `every 30m`、`every 2h`、`daily 09:00`、`weekly mon 09:00`
 - 结果推送 — 定时任务结果推送到所有连接的客户端（终端 + Telegram）
-- 持久化 — 任务保存在 `~/.baoclaw/cron.json`，守护进程重启后自动恢复
+- 持久化 — 任务保存在 `~/.kervan/cron.json`，守护进程重启后自动恢复
 - 完整能力 — 每个任务都拥有完整的 Agent 工具访问权限
 
 ### 📄 文档问答
@@ -59,35 +59,35 @@ BaoClaw 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持�
 ### 🗂️ 项目级隔离
 
 - `/cd` 命令 — 运行时切换工作目录，相当于切换项目
-- 自动初始化 — 新目录自动创建 `.baoclaw/` 配置骨架
+- 自动初始化 — 新目录自动创建 `.kervan/` 配置骨架
 - 项目绑定会话 — 每个目录对应独立的持久化会话文件
 - 自动恢复 — 重连时自动恢复项目的对话历史
-- 项目指令 — `BAOCLAW.md` 按项目加载到系统提示词
+- 项目指令 — `KERVAN.md` 按项目加载到系统提示词
 - 记忆隔离 — 每个项目有独立的记忆存储
 
 ### 🗂️ 事件溯源资产目录（Event-Sourced Catalog）
 
-- 事件溯源存储 — 以 SQLite WAL 事件日志（`.baoclaw/catalog-events.db`）为单一可信源，具备完整的 ACID 保证和崩溃恢复能力。
-- 派生导出 — 保持原子写入派生的 `.baoclaw/catalog.jsonl`，兼顾可读性与外部工具兼容。
+- 事件溯源存储 — 以 SQLite WAL 事件日志（`.kervan/catalog-events.db`）为单一可信源，具备完整的 ACID 保证和崩溃恢复能力。
+- 派生导出 — 保持原子写入派生的 `.kervan/catalog.jsonl`，兼顾可读性与外部工具兼容。
 - 乐观并发与原子交付物 — 基于 `append_if` 与 `Compare` 前置条件控制交付物流（`deliverable/<project>/<pointer>`），严格执行 4 步原子顺序（原子写入、条件追加、符号链接原子替换、冲突策略处理），彻底消除丢失更新与中间态空指针。
 - 冲突策略与崩溃恢复 — 支持 `keep_both`（默认保留双方产物）、`reject` 与 `supersede` 冲突策略；守护进程启动时自动执行 `reconcile_pointers` 修复指针并清理未提交孤儿文件。
 - 级联依赖与精准失效 — 通过 `InputRef` 索引实现下游依赖的精准级联失效，杜绝字符串模糊匹配导致的误失效。
 - 可恢复事件监听与游标（Resumable Watch）— 提供无间隙、保序的事件流游标（`EventWatcher`），连接时先缓冲实时广播并回放历史日志，频道滞后（`Lagged`）自动回退至 SQLite 范围读取；结合 `PRAGMA data_version` 轮询实现跨进程实时通知，并通过 `consumer_checkpoints` 持久化表保障重启后无损续订。
 - 响应式新鲜度投影（Reactive Freshness Projection）— 采用 Salsa 风格红绿判定（Red-Green）与早期截止（Early Cutoff）算法；内存中维护 `petgraph` 有向依赖图，上游变更若内容哈希未变则自动终止向下级联失效；内置文件监视器（`notify` 静态前缀监听 + 300 ms 防抖 + `.gitignore` 过滤 + `.git` 元数据感知）、单飞（Single-Flight）并发合并、代际计数器（Generation Counter）、时间轮 TTL 与定期对账扫描，常驻暖态查询实现 $\mathcal{O}(1)$ 零 I/O 亚毫秒级判定（p99 < 1 ms）。
-- 因果图谱与根因分析（Causality Graph & Root-Cause Why）— 基于 W3C PROV 与 OpenLineage 语义构建有向无环因果图谱（`CausalityGraph`），严格通过 `has_path_connecting` 防御环路；支持 `bao-team catalog why <urn> [--at <spec>] [--json]` 沿失效链反向深度遍历，精准定位陈旧资产的原始根因。
+- 因果图谱与根因分析（Causality Graph & Root-Cause Why）— 基于 W3C PROV 与 OpenLineage 语义构建有向无环因果图谱（`CausalityGraph`），严格通过 `has_path_connecting` 防御环路；支持 `kervan-team catalog why <urn> [--at <spec>] [--json]` 沿失效链反向深度遍历，精准定位陈旧资产的原始根因。
 - 确定性时间旅行（Deterministic Time-Travel Replay）— 纯函数复用 `fold::apply` 事件折叠状态转移，精准重建任意历史序列号或 RFC 3339 时间戳的目录状态（`state_at`）；配合 `open_read_only` 只读连接保证时间旅行查询对数据库零修改（`PRAGMA data_version` 恒定）；支持在 `list`、`inspect`、`history` 和 `why` 命令中使用 `--at <spec>`。
-- 交互式终端时间旅行与因果导航器（TUI Time-Travel & Why Navigator）— `bao-team explore <urn|path>` 与 `bao-team catalog explore <urn|path>`：基于 `crossterm` 构建响应式三栏终端驾驶舱（左侧事件时间线、中间因果依赖树、右侧实体/来源检视器），支持键盘方向键（`←`/`→`/`h`/`l`）亚毫秒级快照记忆时间旅行洗刷、`↑`/`↓` 光标移动、`Tab` 切换焦点、`Enter` 下钻上游依赖、`Backspace` 返回历史，具备守护进程在线与 SQLite 只读离线双模韧性，以及 RAII `TerminalGuard` 异常与退出恢复保障。
+- 交互式终端时间旅行与因果导航器（TUI Time-Travel & Why Navigator）— `kervan-team explore <urn|path>` 与 `kervan-team catalog explore <urn|path>`：基于 `crossterm` 构建响应式三栏终端驾驶舱（左侧事件时间线、中间因果依赖树、右侧实体/来源检视器），支持键盘方向键（`←`/`→`/`h`/`l`）亚毫秒级快照记忆时间旅行洗刷、`↑`/`↓` 光标移动、`Tab` 切换焦点、`Enter` 下钻上游依赖、`Backspace` 返回历史，具备守护进程在线与 SQLite 只读离线双模韧性，以及 RAII `TerminalGuard` 异常与退出恢复保障。
 - 完整 IPC 与远程界面支持 — 提供 `catalogWatch`、`catalogCheckpoint`、`catalogHistory` 与 `catalogWhy` IPC 接口、Gateway SDK `/catalog [history|why]` 斜杠命令与只读卡片展示，以及子 Agent 自主诊断工具 `CatalogTool`。
 - Web 界面交互式因果图谱与任务 DAG 可视化（Web Visualizer）— `gateways/web` 提供停靠式“📊 Graph & DAG”交互面板与顶栏/侧边栏切换；基于 Mermaid 10 客户端引擎将 `catalogWhy`/`catalogHistory` 渲染为 W3C PROV 因果图谱，支持时间旅行洗刷滑块（`1..head`）与 150 ms 防抖回放；订阅 `team/*` 事件实时动画更新多 Agent DAG 节点执行波次与状态；集成零依赖 SVG 平移缩放、节点详情抽屉检视、一键 SVG 导出与 Mermaid Markdown 复制。
-- 跨项目资产与依赖联邦追踪（FederatedCatalog）— 规范跨项目全局 URN（`urn:baoclaw:<category>:<project>:<id>`）；基于 `~/.baoclaw/projects.json` 提供多工作区联邦协调器（`FederatedCatalog`）；跨项目只读隔离保障（`CatalogStore::open_read_only` / `SQLITE_OPEN_READ_ONLY`）杜绝异地修改风险；支持跨项目因果图谱缝合（`stitch_cross_project_why`）追踪上游依赖与失效根因；支持跨项目新鲜度校验与输入内容哈希比对（`check_freshness`）；团队与子 Agent 预检门禁（`TeamTool` 支持 `required_deliverables: ["urn:..."]`）在依赖缺失或陈旧时快速失败；提供 CLI `bao-team catalog fleet [--json]` 与守护进程 IPC 接口 `catalogFleetStatus` 汇总全舰队工作区交付物新鲜度大盘。
+- 跨项目资产与依赖联邦追踪（FederatedCatalog）— 规范跨项目全局 URN（`urn:kervan:<category>:<project>:<id>`）；基于 `~/.kervan/projects.json` 提供多工作区联邦协调器（`FederatedCatalog`）；跨项目只读隔离保障（`CatalogStore::open_read_only` / `SQLITE_OPEN_READ_ONLY`）杜绝异地修改风险；支持跨项目因果图谱缝合（`stitch_cross_project_why`）追踪上游依赖与失效根因；支持跨项目新鲜度校验与输入内容哈希比对（`check_freshness`）；团队与子 Agent 预检门禁（`TeamTool` 支持 `required_deliverables: ["urn:..."]`）在依赖缺失或陈旧时快速失败；提供 CLI `kervan-team catalog fleet [--json]` 与守护进程 IPC 接口 `catalogFleetStatus` 汇总全舰队工作区交付物新鲜度大盘。
 - 来源联邦与舰队分级门禁（Provenance Federation, #208）— CAS 传输双侧登记：发布节点 worker 为清单声明的发布登记 `perspective: "publisher"` 源侧条目（sha 本地计算、origin 为自身 URN），落地节点条目带 `perspective: "landing"`，双方携带 `attested` 状态；`FleetArtifactFold` 按消费 FleetEventBus 上的登记事件、按 `content_sha256` 去重折叠为单一逻辑资产（双视角、节点+视角幂等去重、上限 4096 逐出最陈旧者），折算总数经 `catalogFleetStatus` 的 `total_logical_artifacts` 上报。舰队分级门禁复用 mesh `TrustTier`（无平行 ACL）：条目元数据 `min_viewer_tier` 戳（如 `"director"`）使低级别查看者的联邦检索不可见；`FederatedSearchHandler::answer_request` 对每个条目无条件过闸 —— 格式错误（含非字符串值，提取时字符串化而非丢弃）一律闭门（fail closed），隔离 `Untrusted` 级别无差别不可见；`context_handoff` / `decision_request` 邮件引用本地资产被接收时自动按消息类别投递级别（director）打戳（仅收紧可见性，只读/异地存储跳过）。可见性开关 `catalog.fleet_visibility`（默认 `origin-tagged`）：`local-only` 工作区不向 FleetEventBus 发布、被舰队查询/聚合计数/omni-search 跨项目联邦（含服务远程对端交付物扫描）跳过；项目本地覆盖仅接受 `local-only`（不可放宽），并对守护进程活动工作区与所有外来工作区（只读打开时解析 `config::workspace_fleet_visibility_override`）一律生效。
 - 全舰队混合语义交付物检索（Hybrid Semantic Deliverable Search）— 结合 Okapi BM25 词法倒排索引（`bm25.rs`，支持 camelCase/snake_case/kebab-case 切分与词干归一化）与稠密向量语义检索（`vector.rs`，128维零网络确定性局部启发式特征哈希），通过互易排名融合（RRF，$k=60$）合并排序结果；应用 15% 新鲜度乘子加权（`🟢 Fresh` vs `🔴 Stale` 标识）；严格通过 `fs_atomic::validate_in_tree_rel` 防范路径穿越并限制 64KB 内容摘要；无缝接入 `CatalogTool`（`hybrid: true` 或 `catalog.search.enabled`），在禁用或未配置时自动平滑回退至关键词子串检索；携带 `content_sha256` 的查询（CAS 交付物清单中的 sha）始终走精确匹配的 find-by-sha 路径，不经混合引擎加宽。
 - 统一认知与交付物检索工具（Unified Cognitive & Deliverable Search Tool）— 内置 `UnifiedSearchTool`（别名：`unified_search`、`omni_search`），将长期记忆（事实、偏好、ADR 架构决策、历史偶发事故）与资产目录交付物（代码资产、API 规范、RFC）桥接为统一检索界面；基于 `tokio::join!` 并行检索与分数融合，支持多维度过滤（`all`、`memory`、`deliverable`、`decision`、`incident`）；匹配的本地记忆自动记录回想衰减提升（`record_recall`），异地项目记忆保持严格只读；支持跨项目工作区发现；通过守护进程 `unifiedSearch` IPC RPC 接口与终端/网关 `/find` 斜杠命令向所有表面开放。
 - 多 Agent DAG 调度引擎（petgraph 调度重构）— 团队编排调度器（`DagScheduler`）底层迁移至 `petgraph::stable_graph::StableDiGraph`；通过 `petgraph::algo::is_cyclic_directed` 与 `has_path_connecting` 实现严格环路拦截，通过 `BinaryHeap` 实现优先级确定性 Kahn 拓扑排序（$\mathcal{O}((V + E) \log V)$），通过增量入度分层队列生成并行执行波次（$\mathcal{O}(V + E)$，千节点 < 1 ms），支持传递依赖子图提取（`subgraph`）与标准 Graphviz DOT 导出。
 - 多工作区与项目自主发现（ProjectTool）— 内置 `ProjectTool`（别名：`projects`、`workspace`、`ProjectListTool`），支持 `list`、`get`、`register`、`update` 操作，为 Agent 提供跨项目工作区发现能力；在派发跨项目团队（`TeamTool(project: ...)`）前自主检索注册的工作区与路径，`list` 和 `get` 均为只读并发安全（`is_read_only = true`），避免后台与无头会话触发交互式权限阻塞。
-- 定时任务与提醒工具（CronTool）— 内置 `CronTool`（别名：`cron`、`schedule`、`reminder`、`ScheduleTool`），向 Agent 开放守护进程持久化调度器（`~/.baoclaw/cron.json`）；支持自主安排周期检查、定时维护和未来提醒（`every <周期>`、`daily <HH:MM>`、`weekly <day> <HH:MM>`），`list` 操作具备只读并发安全（`is_read_only = true`），支持 `list`、`add`、`remove`、`toggle` 操作。
+- 定时任务与提醒工具（CronTool）— 内置 `CronTool`（别名：`cron`、`schedule`、`reminder`、`ScheduleTool`），向 Agent 开放守护进程持久化调度器（`~/.kervan/cron.json`）；支持自主安排周期检查、定时维护和未来提醒（`every <周期>`、`daily <HH:MM>`、`weekly <day> <HH:MM>`），`list` 操作具备只读并发安全（`is_read_only = true`），支持 `list`、`add`、`remove`、`toggle` 操作。
 - 后台任务管理工具（TaskTool）— 内置 `TaskTool`（别名：`task`、`bg_task`、`background_task`、`BackgroundTaskTool`），向 Agent 开放守护进程异步任务管理器（`TaskManager`）；支持自主在后台启动耗时编译、测试或基准评测（`operation: "start"`），查询进度与输出结果（`operation: "status"`），列出所有任务（`operation: "list"`）以及中止任务（`operation: "stop"`）。`list` 与 `status` 具备只读并发安全（`is_read_only = true`），并通过防 Fork 炸弹保障（`resolve_without(&["TaskTool"])`）防止子引擎递归调用。
-- 分布式安全网格传输、全舰队事件总线桥接与跨主机协同（Mesh Transport, Event Bus Bridge & Remote Team Dispatch）— 基于 Ed25519 主权节点身份与 Noise XX 相互认证加密通道（具备 10s 单步与 30s 全局握手超时及生命周期追踪，杜绝半开僵尸连接），实现跨物理主机的零信任安全互联；内置零配置局域网发现（mDNS 与 UDP 组播回退）与首次交互审批门禁（SAS PIN）；在 Stream 0x03 复用全舰队事件总线桥接（FleetEventBus Bridge），具备 Origin 标记、防回环跳数限制（MAX_HOPS=3）与 4096 槽 LRU 去重环形缓冲；支持断网分区恢复高水位线回放（EventCatchupSync）与远端事件零磁盘写入隔离（Zero-Disk-Write）；在 Stream 0x05 开放原生联邦元工具（RemoteToolProxy），向模型注入认知教学并在 ToolContext 传递执行位置与调用方 URN，通过 Ed25519 ToolAttestationEnvelope 实现调用防伪签章与私钥物理隔离；在 Stream 0x05 支持远端团队子任务派发的完整收发链路（多路复用路由器 + MeshWorker 沙箱中的 subagent_task 工具：远端执行永不复用调用方路径，默认隔离于全局 `~/.baoclaw/mesh/worktrees` 目录且具备 0700 权限，隔离团队在执行节点以 git worktree 物化，租户边界先验校验），并经 Stream 0x07 传播跨节点任务中止（DistributedAbortHandler），经 Stream 0x08 打通联邦全域检索（FederatedSearchScatter 收发链路：显式 mesh 作用域在网格停用或无对端时响亮报错，绝不静默降级为仅本地结果）；在 Stream 0x04 提供跨主机存发式代理邮箱（AgentMailbox，信封传输而非聊天会话：对端离线期间信封有界暂存、重连即冲刷投递并以签收帧去重退休，TTL 与认知 TTL（制品哈希变更即弃投）双重保鲜，投递落地触发 `mailbox.message_received` 唤醒会话且载荷显式标注为不可信数据，信封携带 Ed25519 送达签收并对钉扎公钥验签，双向经 ExtractionGuard 凭据擦除，仅接收寻址至本节点的信封以防开放中继；另有只读邮箱监管面（issue #136）：每次生命周期变迁（入队、丢弃、投递、过期、陈旧、签收、拒收）均向有界生命周期日志（`MAILBOX_JOURNAL_CAPACITY=1024`，仅观测、绝不参与投递决策）追加完整信封快照，四个严格只读的 IPC 方法（`mailboxList` / `mailboxDetail` / `mailboxThread` / `mailboxHealth`，别名 `mailbox.*`）暴露实时队列、日志历史、按 `correlation_id` 双向还原的对话线索与逐对端深度/容量健康视图，由 Web 网关在严格方法白名单与逐键参数净化后渲染为三栏邮件客户端式监管面板（收件箱/发件箱/队列/过期四个文件夹与健康页签），每条消息按置顶注册表核验出处并给出 verified / invalid / missing / unknown_peer 签章徽章（本节点自寄的回环邮件显示为 self 出处，且仅当信封签名对本节点自身公钥验证通过时才标记 self 签章，未签名记 missing、伪造记 invalid），全程零变更操作）在 Stream 0x06 提供网格内 CAS 交付物传输（内容寻址缓存 + 分块流式拉取：按 URN 与预期 SHA-256 请求制品，逐块滚动哈希校验且要求分块连续落盘，任何篡改即清除暂存并拒绝传输，校验通过才原子晋升至 `~/.baoclaw/cache/cas/<sha256>`；服务端先验校验 `MeshPeer::allows_project` 租户边界，未获授权或未钉扎的对端失败关闭，256 MiB 硬顶与续传（`fetch_artifact_resume`）齐备，分块 44 KiB 以适配 Noise XX 单消息 ~64 KiB 上限；可恢复重发布零浪费（issue #180：发布端以 `<store>/memo.json` 哈希备忘录按项目 slug+规范路径+大小+mtime 记忆 sha，命中且 blob 仍在库即免重哈希/重写，全部命中时记录 `resumable: N/N cache-hit`，`BAOCLAW_CAS_FORCE_REHASH=1` 可强制全量重哈希，备忘录仅记录本地计算的哈希、绝不采信对端输入；拉取端 sha 已在本地缓存时于拨号前短路，不再触发 0x06 远端传输））；结合分布式审批门禁（DistributedConsentGate，120s 超时与会话白名单缓存）、防外泄沙箱（ExtractionGuard 凭据擦除与工作区路径隔离）以及团队 DAG 硬件亲和性调度（RemoteNodeSelector），实现全舰队安全无缝的分布式多 Agent 协作。旧版网格状态仅从守护进程自有的 `<state_dir>/workspace/.baoclaw/` 自动迁移（要求普通文件、非符号链接、属主为守护进程用户、非组/其他可写且通过模式校验）；`<cwd>/.baoclaw/mesh_identity.json` 绝不导入，仅输出警告，需检查后手动复制到状态目录并重启。
+- 分布式安全网格传输、全舰队事件总线桥接与跨主机协同（Mesh Transport, Event Bus Bridge & Remote Team Dispatch）— 基于 Ed25519 主权节点身份与 Noise XX 相互认证加密通道（具备 10s 单步与 30s 全局握手超时及生命周期追踪，杜绝半开僵尸连接），实现跨物理主机的零信任安全互联；内置零配置局域网发现（mDNS 与 UDP 组播回退）与首次交互审批门禁（SAS PIN）；在 Stream 0x03 复用全舰队事件总线桥接（FleetEventBus Bridge），具备 Origin 标记、防回环跳数限制（MAX_HOPS=3）与 4096 槽 LRU 去重环形缓冲；支持断网分区恢复高水位线回放（EventCatchupSync）与远端事件零磁盘写入隔离（Zero-Disk-Write）；在 Stream 0x05 开放原生联邦元工具（RemoteToolProxy），向模型注入认知教学并在 ToolContext 传递执行位置与调用方 URN，通过 Ed25519 ToolAttestationEnvelope 实现调用防伪签章与私钥物理隔离；在 Stream 0x05 支持远端团队子任务派发的完整收发链路（多路复用路由器 + MeshWorker 沙箱中的 subagent_task 工具：远端执行永不复用调用方路径，默认隔离于全局 `~/.kervan/mesh/worktrees` 目录且具备 0700 权限，隔离团队在执行节点以 git worktree 物化，租户边界先验校验），并经 Stream 0x07 传播跨节点任务中止（DistributedAbortHandler），经 Stream 0x08 打通联邦全域检索（FederatedSearchScatter 收发链路：显式 mesh 作用域在网格停用或无对端时响亮报错，绝不静默降级为仅本地结果）；在 Stream 0x04 提供跨主机存发式代理邮箱（AgentMailbox，信封传输而非聊天会话：对端离线期间信封有界暂存、重连即冲刷投递并以签收帧去重退休，TTL 与认知 TTL（制品哈希变更即弃投）双重保鲜，投递落地触发 `mailbox.message_received` 唤醒会话且载荷显式标注为不可信数据，信封携带 Ed25519 送达签收并对钉扎公钥验签，双向经 ExtractionGuard 凭据擦除，仅接收寻址至本节点的信封以防开放中继；另有只读邮箱监管面（issue #136）：每次生命周期变迁（入队、丢弃、投递、过期、陈旧、签收、拒收）均向有界生命周期日志（`MAILBOX_JOURNAL_CAPACITY=1024`，仅观测、绝不参与投递决策）追加完整信封快照，四个严格只读的 IPC 方法（`mailboxList` / `mailboxDetail` / `mailboxThread` / `mailboxHealth`，别名 `mailbox.*`）暴露实时队列、日志历史、按 `correlation_id` 双向还原的对话线索与逐对端深度/容量健康视图，由 Web 网关在严格方法白名单与逐键参数净化后渲染为三栏邮件客户端式监管面板（收件箱/发件箱/队列/过期四个文件夹与健康页签），每条消息按置顶注册表核验出处并给出 verified / invalid / missing / unknown_peer 签章徽章（本节点自寄的回环邮件显示为 self 出处，且仅当信封签名对本节点自身公钥验证通过时才标记 self 签章，未签名记 missing、伪造记 invalid），全程零变更操作）在 Stream 0x06 提供网格内 CAS 交付物传输（内容寻址缓存 + 分块流式拉取：按 URN 与预期 SHA-256 请求制品，逐块滚动哈希校验且要求分块连续落盘，任何篡改即清除暂存并拒绝传输，校验通过才原子晋升至 `~/.kervan/cache/cas/<sha256>`；服务端先验校验 `MeshPeer::allows_project` 租户边界，未获授权或未钉扎的对端失败关闭，256 MiB 硬顶与续传（`fetch_artifact_resume`）齐备，分块 44 KiB 以适配 Noise XX 单消息 ~64 KiB 上限；可恢复重发布零浪费（issue #180：发布端以 `<store>/memo.json` 哈希备忘录按项目 slug+规范路径+大小+mtime 记忆 sha，命中且 blob 仍在库即免重哈希/重写，全部命中时记录 `resumable: N/N cache-hit`，`KERVAN_CAS_FORCE_REHASH=1` 可强制全量重哈希，备忘录仅记录本地计算的哈希、绝不采信对端输入；拉取端 sha 已在本地缓存时于拨号前短路，不再触发 0x06 远端传输））；结合分布式审批门禁（DistributedConsentGate，120s 超时与会话白名单缓存）、防外泄沙箱（ExtractionGuard 凭据擦除与工作区路径隔离）以及团队 DAG 硬件亲和性调度（RemoteNodeSelector），实现全舰队安全无缝的分布式多 Agent 协作。旧版网格状态仅从守护进程自有的 `<state_dir>/workspace/.kervan/` 自动迁移（要求普通文件、非符号链接、属主为守护进程用户、非组/其他可写且通过模式校验）；`<cwd>/.kervan/mesh_identity.json` 绝不导入，仅输出警告，需检查后手动复制到状态目录并重启。
 
 ### 🛠️ 内置工具
 
@@ -115,7 +115,7 @@ Bash、文件读写编辑、Grep、Glob、Web 搜索、Web 抓取、记忆管理
 
 ### 🚀 v2.0 — 智能引擎层（全新）
 
-Phase 2–4 新增特性，让 BaoClaw 更聪明、更安全、更快速：
+Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 
 #### 🔍 跨会话搜索（#5）
 
@@ -131,7 +131,7 @@ Phase 2–4 新增特性，让 BaoClaw 更聪明、更安全、更快速：
 
 #### 👤 用户画像（#7）
 
-- `~/.baoclaw/USER.md` — 持久化用户画像（姓名、语言、编码风格、工具偏好）
+- `~/.kervan/USER.md` — 持久化用户画像（姓名、语言、编码风格、工具偏好）
 - 自动注入系统提示词，实现个性化回复
 - 会话统计自动合并（总轮次、费用、常用工具）
 
@@ -248,30 +248,30 @@ Phase 2–4 新增特性，让 BaoClaw 更聪明、更安全、更快速：
   - 语法高亮代码块
   - 快捷键帮助面板（`Ctrl+H`）
 - **Unix socket IPC**：基于 Unix 域套接字的 JSON-RPC 2.0 + NDJSON 流
-- 自动发现 daemon socket：优先使用固定 socket（Linux 为 `$XDG_RUNTIME_DIR/baoclaw.sock`，macOS 为 `/tmp/baoclaw-sockets/baoclaw.sock`），再回退到 cwd-hash socket
+- 自动发现 daemon socket：优先使用固定 socket（Linux 为 `$XDG_RUNTIME_DIR/kervan.sock`，macOS 为 `/tmp/kervan-sockets/kervan.sock`），再回退到 cwd-hash socket
 
 ## 内部机制：引擎工作原理
 
-本节描述 BaoClaw 的五个核心机制：**记忆**、**上下文**、**进化**、**系统提示词**和**模型退回**。全部在 Rust 核心引擎（`baoclaw-core/src/engine/`）中实现。
+本节描述 Kervan 的五个核心机制：**记忆**、**上下文**、**进化**、**系统提示词**和**模型退回**。全部在 Rust 核心引擎（`kervan-core/src/engine/`）中实现。
 
 ---
 
 ### 1. 🧠 记忆机制
 
-BaoClaw 有两个互补的记忆层：**长期记忆**（跨会话的事实/偏好）和**会话记忆**（对话内的滚动摘要）。
+Kervan 有两个互补的记忆层：**长期记忆**（跨会话的事实/偏好）和**会话记忆**（对话内的滚动摘要）。
 
 #### 长期记忆 (`memory.jsonl`)
 
-| 方面         | 细节                                                                              |
-| ------------ | --------------------------------------------------------------------------------- |
-| **作用域**   | 两级：全局（`~/.baoclaw/memory.jsonl`）和项目级（`<项目>/.baoclaw/memory.jsonl`） |
-| **分类**     | `fact`（用户告知的事实）、`preference`（用户偏好）、`decision`（决策记录）        |
-| **存储**     | 追加写入 JSONL，每行一个 JSON 对象，文件权限收紧为仅属主（0600）                  |
-| **注入方式** | 守护进程启动时加载 → `build_prompt_fragment()` → 追加到系统提示词                 |
-| **召回**     | `MemorySearch` 工具 — 对记忆库的关键词搜索，命中的条目获得召回加权                |
-| **管理命令** | `/memory add`、`/memory list`、`/memory delete`、`/memory clear`                  |
+| 方面         | 细节                                                                            |
+| ------------ | ------------------------------------------------------------------------------- |
+| **作用域**   | 两级：全局（`~/.kervan/memory.jsonl`）和项目级（`<项目>/.kervan/memory.jsonl`） |
+| **分类**     | `fact`（用户告知的事实）、`preference`（用户偏好）、`decision`（决策记录）      |
+| **存储**     | 追加写入 JSONL，每行一个 JSON 对象，文件权限收紧为仅属主（0600）                |
+| **注入方式** | 守护进程启动时加载 → `build_prompt_fragment()` → 追加到系统提示词               |
+| **召回**     | `MemorySearch` 工具 — 对记忆库的关键词搜索，命中的条目获得召回加权              |
+| **管理命令** | `/memory add`、`/memory list`、`/memory delete`、`/memory clear`                |
 
-守护进程启动时，`MemoryStore::load()` 读取全局 `~/.baoclaw/memory.jsonl`，`build_prompt_fragment()` 生成格式化文本块，成为每次对话（per query）都重新渲染并注入的 `append_system_prompt` 的一部分 —— 因此会话中途的 `MemoryTool` 保存无需重启即可生效。
+守护进程启动时，`MemoryStore::load()` 读取全局 `~/.kervan/memory.jsonl`，`build_prompt_fragment()` 生成格式化文本块，成为每次对话（per query）都重新渲染并注入的 `append_system_prompt` 的一部分 —— 因此会话中途的 `MemoryTool` 保存无需重启即可生效。
 
 **有界的提示词片段：** 片段不再全量倾倒记忆库 —— 条目按衰减后的重要度排序（`importance × decay_rate^天数`），在字符预算（`memory.prompt_char_budget`，默认 6000）内渲染；表头带有用量仪表（`[3/21 memories · 480/6000 chars]`），装不下的条目通过尾注指向 `MemorySearch` 工具。加载时会丢弃内容完全重复的条目。
 
@@ -287,7 +287,7 @@ BaoClaw 有两个互补的记忆层：**长期记忆**（跨会话的事实/偏�
 
 | 方面         | 细节                                                                           |
 | ------------ | ------------------------------------------------------------------------------ |
-| **存储位置** | `~/.baoclaw/sessions/{session_id}.memory.md`                                   |
+| **存储位置** | `~/.kervan/sessions/{session_id}.memory.md`                                    |
 | **首次更新** | **6 条消息**时触发（如果摘要是空的）                                           |
 | **刷新间隔** | 每隔 **10 条消息**更新一次                                                     |
 | **停滞保护** | 历史长度缩短时（压缩后）重新锚定间隔基线 —— 否则摘要会在会话剩余时间内永久停更 |
@@ -312,7 +312,7 @@ BaoClaw 有两个互补的记忆层：**长期记忆**（跨会话的事实/偏�
 
 ### 2. 📐 上下文机制
 
-BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校准后的 token 计数。
+Kervan 以 200K token 上下文窗口为目标，采用多层压缩策略和校准后的 token 计数。
 
 #### Token 计数 (`token_counter.rs`)
 
@@ -322,7 +322,7 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 | **自动压缩阈值** | 70% = **140,000 tokens**                                           |
 | **分词器**       | `cl100k_base`（GPT-4 分词器，对 Claude 约多算 5-10%）              |
 | **计数策略**     | 从 API 响应的 `usage.input_tokens` 校准 → 锚定基线 + tiktoken 增量 |
-| **基线持久化**   | `~/.baoclaw/sessions/{id}.baseline.json` — 重启后恢复校准值        |
+| **基线持久化**   | `~/.kervan/sessions/{id}.baseline.json` — 重启后恢复校准值         |
 
 **预算等级（200K 窗口）：**
 
@@ -373,7 +373,7 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 
 ```
 1. find_latest_session_for_cwd(cwd, session_id)
-     → 对 cwd 做 FNV-1a 哈希 → 扫描 ~/.baoclaw/sessions/ 匹配的 .jsonl，
+     → 对 cwd 做 FNV-1a 哈希 → 扫描 ~/.kervan/sessions/ 匹配的 .jsonl，
        仅限调用者自己的表面（先精确 id，其次同表面最新）
 2. TranscriptWriter::load(session_id) → 读取所有条目
 3. SessionMemory::load(session_id) → 检查 .memory.md 是否有预写摘要
@@ -401,7 +401,7 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 #### 文件布局
 
 ```
-~/.baoclaw/evolution/
+~/.kervan/evolution/
 ├── trajectories.jsonl          # 每次交互记录（追加写入）
 ├── session_summaries.jsonl     # 每次会话关闭的结构化摘要
 ├── skill_stats.json            # 每个技能的使用追踪
@@ -460,7 +460,7 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 **技能提升** (`promote_skill`)：
 
 ```
-候选被批准 → 从 candidates/ 移到 ~/.baoclaw/skills/{name}.md
+候选被批准 → 从 candidates/ 移到 ~/.kervan/skills/{name}.md
               删除候选文件
               技能在所有后续会话中加载
 ```
@@ -470,7 +470,7 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 ```
 读取所有轨迹 → 创建偏好对
     每对: { prompt, response, rating: chosen/rejected/neutral }
-    输出: ~/.baoclaw/evolution/training_export.jsonl
+    输出: ~/.kervan/evolution/training_export.jsonl
     适用于 DPO/RLHF 微调
 ```
 
@@ -493,12 +493,12 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 │   • 指示 Agent 输出完整文件内容                            │
 ├──────────────────────────────────────────────────────────┤
 │ 第 3 层: 项目指令                                         │
-│   • 来自 BAOCLAW.md（项目根目录或 .baoclaw/）              │
+│   • 来自 KERVAN.md（项目根目录或 .kervan/）              │
 │   • 加载一次，跨轮次缓存                                   │
-│   • 同时加载 .baoclaw/rules/*.md（按路径过滤）             │
+│   • 同时加载 .kervan/rules/*.md（按路径过滤）             │
 ├──────────────────────────────────────────────────────────┤
 │ 第 4 层: 追加系统提示词                                    │
-│   • 技能（个人级 ~/.baoclaw/skills/ + 项目级）             │
+│   • 技能（个人级 ~/.kervan/skills/ + 项目级）             │
 │   • 长期记忆（事实、偏好、决策）                            │
 │   • 进化提示词（待处理审查、技能候选）                       │
 ├──────────────────────────────────────────────────────────┤
@@ -514,7 +514,7 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 **技能和记忆的加载流程：**
 
 1. 守护进程启动时: `load_skills_for_prompt(cwd)` → 发现所有技能 `.md` 文件
-2. 守护进程启动时: `MemoryStore::load()` → 读取全局 `~/.baoclaw/memory.jsonl`（项目级存储 API 存在，但目前不加载进提示词）
+2. 守护进程启动时: `MemoryStore::load()` → 读取全局 `~/.kervan/memory.jsonl`（项目级存储 API 存在，但目前不加载进提示词）
 3. 通过 `build_append_prompt()` 合并 → 成为第 4 层
 4. 进化引擎的 `build_prompt_fragment()` 添加待处理审查和技能候选
 5. 所有这些在启动时计算一次，跨轮次复用
@@ -525,7 +525,7 @@ BaoClaw 以 200K token 上下文窗口为目标，采用多层压缩策略和校
 
 ### 5. 🔁 模型退回机制
 
-当主要模型不可用或被限流时，BaoClaw 自动退回到可配置的模型链中的下一个模型。
+当主要模型不可用或被限流时，Kervan 自动退回到可配置的模型链中的下一个模型。
 
 #### 退回链
 
@@ -651,8 +651,8 @@ QueryEngine.submit_message_with_attachments()
 ### Linux / macOS
 
 ```bash
-git clone https://github.com/baohx/BaoClaw.git
-cd BaoClaw
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
 ./install.sh
 ```
 
@@ -661,8 +661,8 @@ cd BaoClaw
 ```powershell
 wsl --install
 # 在 WSL2 中
-git clone https://github.com/baohx/BaoClaw.git
-cd BaoClaw
+git clone https://github.com/ozgurulukir/kervan.git
+cd kervan
 ./install.sh
 ```
 
@@ -670,7 +670,7 @@ cd BaoClaw
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
-baoclaw
+kervan
 ```
 
 OpenAI 兼容模式：
@@ -678,7 +678,7 @@ OpenAI 兼容模式：
 ```bash
 export ANTHROPIC_API_KEY=your-key
 export ANTHROPIC_BASE_URL=https://your-provider.com/v1
-baoclaw
+kervan
 ```
 
 ## 配置文件参考
@@ -687,67 +687,67 @@ baoclaw
 
 简要概览：
 
-| 文件             | 位置               | 说明                                                              |
-| ---------------- | ------------------ | ----------------------------------------------------------------- |
-| `config.json`    | `~/.baoclaw/`      | 主配置（模型、API、Telegram token）                               |
-| `config.json`    | `<项目>/.baoclaw/` | 项目局部配置覆盖（白名单安全隔离：模型、profile、预算与轮数上限） |
-| `BAOCLAW.md`     | `<项目>/.baoclaw/` | 项目指令，注入系统提示词                                          |
-| `mcp.json`       | 两级都有           | MCP 服务器配置                                                    |
-| `mcp.local.json` | `<项目>/.baoclaw/` | 本地 MCP 覆盖（gitignore）                                        |
-| `memory.jsonl`   | 两级都有           | 记忆存储                                                          |
-| `cron.json`      | `~/.baoclaw/`      | 定时任务                                                          |
-| `skills/*.md`    | 两级都有           | 技能文件                                                          |
-| `todo.json`      | `<项目>/.baoclaw/` | 项目待办                                                          |
-| `evolution/`     | `~/.baoclaw/`      | 进化数据（轨迹、候选 skill）                                      |
-| `sessions/`      | `~/.baoclaw/`      | 会话记录（按项目）                                                |
+| 文件             | 位置              | 说明                                                              |
+| ---------------- | ----------------- | ----------------------------------------------------------------- |
+| `config.json`    | `~/.kervan/`      | 主配置（模型、API、Telegram token）                               |
+| `config.json`    | `<项目>/.kervan/` | 项目局部配置覆盖（白名单安全隔离：模型、profile、预算与轮数上限） |
+| `KERVAN.md`      | `<项目>/.kervan/` | 项目指令，注入系统提示词                                          |
+| `mcp.json`       | 两级都有          | MCP 服务器配置                                                    |
+| `mcp.local.json` | `<项目>/.kervan/` | 本地 MCP 覆盖（gitignore）                                        |
+| `memory.jsonl`   | 两级都有          | 记忆存储                                                          |
+| `cron.json`      | `~/.kervan/`      | 定时任务                                                          |
+| `skills/*.md`    | 两级都有          | 技能文件                                                          |
+| `todo.json`      | `<项目>/.kervan/` | 项目待办                                                          |
+| `evolution/`     | `~/.kervan/`      | 进化数据（轨迹、候选 skill）                                      |
+| `sessions/`      | `~/.kervan/`      | 会话记录（按项目）                                                |
 
 环境变量：
 
-- `BAOCLAW_MODEL` — 覆盖活动模型名称（回退至 `ANTHROPIC_MODEL`）
-- `BAOCLAW_API_TYPE` — 覆盖主要 API 协议类型（`anthropic`、`openai`、`gemini`）
-- `BAOCLAW_MAX_TURNS` — 每轮查询的硬性对话轮数上限
-- `BAOCLAW_MAX_BUDGET_USD` — 单次查询的成本上限（美元）
-- `BAOCLAW_PROFILE` — 指定生效的主模型 Profile 名称
+- `KERVAN_MODEL` — 覆盖活动模型名称（回退至 `ANTHROPIC_MODEL`）
+- `KERVAN_API_TYPE` — 覆盖主要 API 协议类型（`anthropic`、`openai`、`gemini`）
+- `KERVAN_MAX_TURNS` — 每轮查询的硬性对话轮数上限
+- `KERVAN_MAX_BUDGET_USD` — 单次查询的成本上限（美元）
+- `KERVAN_PROFILE` — 指定生效的主模型 Profile 名称
 - `ANTHROPIC_API_KEY` — API 密钥
-- `ANTHROPIC_MODEL` — 覆盖配置中的模型（当 `BAOCLAW_MODEL` 未设置时回退）
+- `ANTHROPIC_MODEL` — 覆盖配置中的模型（当 `KERVAN_MODEL` 未设置时回退）
 - `ANTHROPIC_BASE_URL` — OpenAI 兼容 API 地址
 - `BRAVE_SEARCH_API_KEY` — Web 搜索 API 密钥
 
 ## 完整命令列表
 
-| 命令                      | 说明                                                                                                                 |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `/projects`               | 项目管理：list, <id>, new <路径> [描述], desc                                                                        |
-| `/tools`                  | 列出已注册的工具                                                                                                     |
-| `/mcp [refresh [服务器]]` | 列出 MCP 服务器（实时状态）· 刷新/重连                                                                               |
-| `/skills`                 | 列出已加载的技能                                                                                                     |
-| `/plugins`                | 列出已安装的插件                                                                                                     |
-| `/model [名称]`           | 查看或切换模型                                                                                                       |
-| `/think`                  | 切换扩展思考模式                                                                                                     |
-| `/compact`                | 压缩对话上下文                                                                                                       |
-| `/memory`                 | 长期记忆：list, add, delete, clear                                                                                   |
-| `/cron`                   | 定时任务：add, list, remove, toggle                                                                                  |
-| `/catalog`                | 集中目录：list, status, inspect, history, why, search, decisions                                                     |
-| `/find <查询>`            | 全局检索：记忆决策与交付物，支持 `--mesh` 跨节点检索                                                                 |
-| `/mesh`                   | 分布式网格：status, peers, scan, pending, pair, approve, reject, block, unblock（支持 shell `baoclaw mesh [<sub>]`） |
-| `/diff`                   | 查看 git diff                                                                                                        |
-| `/commit <消息>`          | 暂存并提交                                                                                                           |
-| `/git`                    | 查看 git 状态                                                                                                        |
-| `/task`                   | 后台任务：run, list, status, stop                                                                                    |
-| `/tasks`                  | `/task` 的完整别名                                                                                                   |
-| `/spec`                   | 规格工作流：list、new、show、status、run                                                                             |
-| `/search`                 | 搜索对话历史：/search <查询>                                                                                         |
-| `/export`                 | 导出会话记录为 Markdown                                                                                              |
-| `/status`                 | 守护进程连接与会话概览                                                                                               |
-| `/voice`                  | 语音输入（需要 whisper.cpp）                                                                                         |
-| `/telegram`               | 管理 Telegram 网关                                                                                                   |
-| `/telemetry`              | 遥测：status、on/off、stats、trends、export                                                                          |
-| `@file.pdf`               | 附加文件进行问答                                                                                                     |
-| `/abort`                  | 取消当前请求（或按 Ctrl+C）                                                                                          |
-| `/clear`                  | 清屏                                                                                                                 |
-| `/help`                   | 显示所有命令                                                                                                         |
-| `/quit`                   | 断开连接（守护进程保持运行）                                                                                         |
-| `/shutdown`               | 停止守护进程                                                                                                         |
+| 命令                      | 说明                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `/projects`               | 项目管理：list, <id>, new <路径> [描述], desc                                                                       |
+| `/tools`                  | 列出已注册的工具                                                                                                    |
+| `/mcp [refresh [服务器]]` | 列出 MCP 服务器（实时状态）· 刷新/重连                                                                              |
+| `/skills`                 | 列出已加载的技能                                                                                                    |
+| `/plugins`                | 列出已安装的插件                                                                                                    |
+| `/model [名称]`           | 查看或切换模型                                                                                                      |
+| `/think`                  | 切换扩展思考模式                                                                                                    |
+| `/compact`                | 压缩对话上下文                                                                                                      |
+| `/memory`                 | 长期记忆：list, add, delete, clear                                                                                  |
+| `/cron`                   | 定时任务：add, list, remove, toggle                                                                                 |
+| `/catalog`                | 集中目录：list, status, inspect, history, why, search, decisions                                                    |
+| `/find <查询>`            | 全局检索：记忆决策与交付物，支持 `--mesh` 跨节点检索                                                                |
+| `/mesh`                   | 分布式网格：status, peers, scan, pending, pair, approve, reject, block, unblock（支持 shell `kervan mesh [<sub>]`） |
+| `/diff`                   | 查看 git diff                                                                                                       |
+| `/commit <消息>`          | 暂存并提交                                                                                                          |
+| `/git`                    | 查看 git 状态                                                                                                       |
+| `/task`                   | 后台任务：run, list, status, stop                                                                                   |
+| `/tasks`                  | `/task` 的完整别名                                                                                                  |
+| `/spec`                   | 规格工作流：list、new、show、status、run                                                                            |
+| `/search`                 | 搜索对话历史：/search <查询>                                                                                        |
+| `/export`                 | 导出会话记录为 Markdown                                                                                             |
+| `/status`                 | 守护进程连接与会话概览                                                                                              |
+| `/voice`                  | 语音输入（需要 whisper.cpp）                                                                                        |
+| `/telegram`               | 管理 Telegram 网关                                                                                                  |
+| `/telemetry`              | 遥测：status、on/off、stats、trends、export                                                                         |
+| `@file.pdf`               | 附加文件进行问答                                                                                                    |
+| `/abort`                  | 取消当前请求（或按 Ctrl+C）                                                                                         |
+| `/clear`                  | 清屏                                                                                                                |
+| `/help`                   | 显示所有命令                                                                                                        |
+| `/quit`                   | 断开连接（守护进程保持运行）                                                                                        |
+| `/shutdown`               | 停止守护进程                                                                                                        |
 
 ## 定时任务示例
 
@@ -763,7 +763,7 @@ baoclaw
 ## 自我进化：工作原理
 
 ```
-使用 BaoClaw ──→ 记录交互轨迹
+使用 Kervan ──→ 记录交互轨迹
                       │
                       ▼
               复杂任务成功完成？

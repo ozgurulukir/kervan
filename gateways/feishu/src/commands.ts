@@ -1,5 +1,5 @@
 /**
- * Command system for BaoClaw Feishu Gateway.
+ * Command system for Kervan Feishu Gateway.
  * Delegates core RPC command handlers to the shared Gateway SDK (`GatewayCommandBridge`)
  * while providing Feishu-specific CommandContext and gateway telemetry (/gateway, /status).
  */
@@ -10,8 +10,8 @@ import {
   markdownFormatter,
   parseCommand as sharedParseCommand,
   isRegisteredCommand as sharedIsRegisteredCommand,
-} from "baoclaw-ipc/gateway";
-import { type IpcClient, type ControlChannel } from "baoclaw-ipc";
+} from "kervan-ipc/gateway";
+import { type IpcClient, type ControlChannel } from "kervan-ipc";
 import { logger } from "./log.js";
 
 const LOG_TAIL_CHARS = 3000;
@@ -126,7 +126,7 @@ async function handleStatus(ctx: CommandContext): Promise<string> {
   const connected = ctx.ipcClient.connected
     ? "🟢 Connected"
     : "🔴 Disconnected";
-  let out = `🐾 BaoClaw Feishu Gateway\n\nDaemon: ${connected}\n`;
+  let out = `🐾 Kervan Feishu Gateway\n\nDaemon: ${connected}\n`;
   if (_daemonInfo) {
     out += `Daemon PID: ${_daemonInfo.pid}\nSession: ${_daemonInfo.session_id}\nCWD: ${_daemonInfo.cwd}\n`;
   }
@@ -160,7 +160,7 @@ export function formatHelp(): string {
     ["🔌 Session", ["/help", "/status", "/start"]],
   ];
 
-  let out = "📖 BaoClaw Commands\n\n";
+  let out = "📖 Kervan Commands\n\n";
   for (const [group, cmds] of groups) {
     out += `${group}\n`;
     for (const c of cmds) {
@@ -308,7 +308,7 @@ export const COMMAND_REGISTRY: Record<string, CommandDef> = {
     name: "/start",
     description: "Welcome message",
     handler: async () =>
-      "🐾 BaoClaw Feishu Gateway\n\nWelcome to BaoClaw!\n\nSend a message to chat with the AI, or use / commands.\nType /help to see all available commands.",
+      "🐾 Kervan Feishu Gateway\n\nWelcome to Kervan!\n\nSend a message to chat with the AI, or use / commands.\nType /help to see all available commands.",
   },
   "/gateway": {
     name: "/gateway",

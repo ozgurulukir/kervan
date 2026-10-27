@@ -8,10 +8,10 @@ import type { CliContext } from "./cli/types.js";
 
 describe("shutdownCommand unit test", () => {
   test("finds daemon pid asynchronously and shuts down safely", async () => {
-    const socketDir = path.join(os.tmpdir(), "baoclaw-sockets");
+    const socketDir = path.join(os.tmpdir(), "kervan-sockets");
     await fs.promises.mkdir(socketDir, { recursive: true });
 
-    const targetSocket = "/tmp/test-baoclaw-shutdown.sock";
+    const targetSocket = "/tmp/test-kervan-shutdown.sock";
     const testMetaFile = path.join(socketDir, "test-shutdown-target.json");
     const dummyMetaFile = path.join(socketDir, "test-shutdown-other.json");
 

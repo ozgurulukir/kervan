@@ -29,7 +29,7 @@ function format(level: Level, component: string, msg: string): string {
     component,
     msg,
   };
-  if (process.env.BAOCLAW_LOG_FORMAT === "json") return JSON.stringify(entry);
+  if (process.env.KERVAN_LOG_FORMAT === "json") return JSON.stringify(entry);
   return `[${entry.ts.replace("T", " ").slice(0, 23)}] [${level.padEnd(5)}] [${component}] ${msg}`;
 }
 

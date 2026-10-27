@@ -1,0 +1,30 @@
+//! Memory management module.
+//!
+//! This module provides long-term memory storage and retrieval for Kervan.
+//! It includes:
+//! - `MemoryStore`: Persistent storage for facts, preferences, and decisions
+//! - `DecayConfig`: Configuration for memory importance decay
+//! - `DecisionExtractionConfig`: Configuration for auto-decision extraction
+//! - `MemoryArchive`: Storage for archived low-importance memories
+//! - `decay`: Automatic importance scoring and archival functions
+//! - `archive`: Archive management for low-importance memories
+//! - `cleanup`: Periodic cleanup scheduler for memory maintenance
+
+pub mod archive;
+pub mod cleanup;
+pub mod decay;
+pub mod extractor;
+pub mod incidents;
+pub mod search;
+pub mod store;
+
+// Re-export commonly used types for convenience
+pub use archive::MemoryArchive;
+pub use cleanup::MemoryCleanupScheduler;
+pub use decay::{apply_decay, DecayConfig, DecisionExtractionConfig};
+pub use extractor::{
+    process_and_upsert_deliverable_decisions, DecisionExtractor, ExtractedDecision,
+};
+pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, IncidentSynthesizer};
+pub use search::{entry_score, query_terms, score_entries};
+pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};

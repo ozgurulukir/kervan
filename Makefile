@@ -8,49 +8,49 @@ help: ## Show this help
 
 install: ## Install all dependencies (Rust + Node.js)
 	@echo "==> Installing Rust dependencies..."
-	cd baoclaw-core && cargo fetch
+	cd kervan-core && cargo fetch
 	@echo "==> Installing Node.js workspace dependencies..."
 	npm install
 	@echo "==> Done. Run 'make run' to start."
 
-build: ## Build release binaries (baoclaw-core & bao-team)
-	cd baoclaw-core && cargo build --release
-	@echo "Binaries: baoclaw-core/target/release/{baoclaw-core, bao-team}"
+build: ## Build release binaries (kervan-core & kervan-team)
+	cd kervan-core && cargo build --release
+	@echo "Binaries: kervan-core/target/release/{kervan-core, kervan-team}"
 
 # ======== Quality ========
 
 test: ## Run all Rust tests
-	cd baoclaw-core && cargo test -- --test-threads=2
+	cd kervan-core && cargo test -- --test-threads=2
 
 test-fast: ## Run unit tests only (skip slow integration tests)
-	cd baoclaw-core && cargo test --lib -- --test-threads=4
+	cd kervan-core && cargo test --lib -- --test-threads=4
 
 check: ## Cargo check (fast compile verification)
-	cd baoclaw-core && cargo check
+	cd kervan-core && cargo check
 
 clippy: ## Run clippy lints
-	cd baoclaw-core && cargo clippy -- -D warnings
+	cd kervan-core && cargo clippy -- -D warnings
 
 fmt: ## Run rustfmt check
-	cd baoclaw-core && cargo fmt -- --check
+	cd kervan-core && cargo fmt -- --check
 
 fmt-fix: ## Auto-fix formatting
-	cd baoclaw-core && cargo fmt
+	cd kervan-core && cargo fmt
 
-check-js: ## Type-check + syntax-check all baoclaw-web sources
+check-js: ## Type-check + syntax-check all kervan-web sources
 	cd gateways/web && npm run check
 
-check-web: check-js ## Alias for baoclaw-web checks
+check-web: check-js ## Alias for kervan-web checks
 
 check-all: check clippy fmt check-web ## All quality checks (no tests)
 
 # ======== Run ========
 
-run: ## Start the BaoClaw daemon
-	cd baoclaw-core && cargo run -- --daemon --cwd $(shell pwd)
+run: ## Start the Kervan daemon
+	cd kervan-core && cargo run -- --daemon --cwd $(shell pwd)
 
 tui: ## Start the TUI (requires daemon running)
-	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "baoclaw*.sock" 2>/dev/null; find /tmp -name "baoclaw*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \
+	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "kervan*.sock" 2>/dev/null; find /tmp -name "kervan*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \
 	if [ -z "$$SOCK" ]; then \
 		echo "ERROR: No daemon socket found. Start daemon first: make run"; \
 		exit 1; \
@@ -59,7 +59,7 @@ tui: ## Start the TUI (requires daemon running)
 	cd ts-ipc && npm run tui -- $$SOCK
 
 cli: ## Run CLI (one-shot command, requires daemon)
-	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "baoclaw*.sock" 2>/dev/null; find /tmp -name "baoclaw*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \
+	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "kervan*.sock" 2>/dev/null; find /tmp -name "kervan*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \
 	if [ -z "$$SOCK" ]; then \
 		echo "ERROR: No daemon socket found. Start daemon first: make run"; \
 		exit 1; \
@@ -69,21 +69,21 @@ cli: ## Run CLI (one-shot command, requires daemon)
 # ======== Cleanup ========
 
 clean: ## Clean build artifacts
-	cd baoclaw-core && cargo clean
+	cd kervan-core && cargo clean
 	rm -rf node_modules
 	@echo "Cleaned. Run 'make install' to restore."
 
 # ======== Team ========
 
-team-build: ## Build bao-team CLI
-	cd baoclaw-core && cargo build --release --bin bao-team
-	@echo "Built: baoclaw-core/target/release/bao-team"
+team-build: ## Build kervan-team CLI
+	cd kervan-core && cargo build --release --bin kervan-team
+	@echo "Built: kervan-core/target/release/kervan-team"
 
 team-validate: ## Validate a DAG JSON file (usage: make team-validate DAG=my_workflow.json)
-	cd baoclaw-core && cargo run --bin bao-team -- validate $(DAG)
+	cd kervan-core && cargo run --bin kervan-team -- validate $(DAG)
 
 team-dot: ## Generate DOT graph from DAG (usage: make team-dot DAG=my_workflow.json)
-	cd baoclaw-core && cargo run --bin bao-team -- dot $(DAG)
+	cd kervan-core && cargo run --bin kervan-team -- dot $(DAG)
 
 team-run: ## Execute a DAG workflow (usage: make team-run DAG=my_workflow.json)
-	cd baoclaw-core && cargo run --bin bao-team -- run $(DAG)
+	cd kervan-core && cargo run --bin kervan-team -- run $(DAG)

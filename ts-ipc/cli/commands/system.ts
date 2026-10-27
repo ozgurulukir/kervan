@@ -36,7 +36,7 @@ export const shutdownCommand: CliCommand = {
     console.log(`\n${DIM}Shutting down daemon...${RESET}`);
     let daemonPid: number | null = null;
     try {
-      const socketDir = path.join(os.tmpdir(), "baoclaw-sockets");
+      const socketDir = path.join(os.tmpdir(), "kervan-sockets");
       const files = await fs.promises.readdir(socketDir);
       const jsonFiles = files.filter((f) => f.endsWith(".json"));
 
@@ -104,18 +104,18 @@ export const verboseCommand: CliCommand = {
     type LogLevel = "quiet" | "normal" | "verbose";
     const levels: LogLevel[] = ["quiet", "normal", "verbose"];
     const currentLevel = (): LogLevel =>
-      (globalThis as any).__baoclaw_log_level ?? "verbose";
+      (globalThis as any).__kervan_log_level ?? "verbose";
     if (arg === "" || arg === "status") {
       console.log(`${DIM}Log level: ${currentLevel()}${RESET}`);
       console.log(`${DIM}Usage: /verbose <on|off|status>${RESET}`);
     } else if (arg === "on") {
-      (globalThis as any).__baoclaw_log_level = "verbose";
+      (globalThis as any).__kervan_log_level = "verbose";
       console.log(`${FG_GREEN}✓ Log level: verbose${RESET}`);
     } else if (arg === "off") {
-      (globalThis as any).__baoclaw_log_level = "quiet";
+      (globalThis as any).__kervan_log_level = "quiet";
       console.log(`${FG_GREEN}✓ Log level: quiet${RESET}`);
     } else if (levels.includes(arg as LogLevel)) {
-      (globalThis as any).__baoclaw_log_level = arg;
+      (globalThis as any).__kervan_log_level = arg;
       console.log(`${FG_GREEN}✓ Log level: ${arg}${RESET}`);
     } else {
       console.log(`${FG_RED}Unknown level: ${arg}${RESET}`);

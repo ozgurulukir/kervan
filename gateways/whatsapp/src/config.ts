@@ -1,6 +1,6 @@
 /**
  * Config loader for WhatsApp Gateway.
- * Reads the `whatsapp` section from ~/.baoclaw/config.json.
+ * Reads the `whatsapp` section from ~/.kervan/config.json.
  */
 import * as fs from "fs";
 import {
@@ -8,7 +8,7 @@ import {
   loadConfig as loadSharedConfig,
   DEFAULT_WHATSAPP_CONFIG,
   type WhatsAppConfig,
-} from "baoclaw-ipc/config";
+} from "kervan-ipc/config";
 import { validateE164 } from "./allowlist.js";
 
 export type { WhatsAppConfig };

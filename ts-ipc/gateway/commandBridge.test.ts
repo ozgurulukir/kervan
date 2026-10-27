@@ -428,7 +428,7 @@ describe("Gateway CommandBridge", () => {
         if (method === "catalogList") {
           return [
             {
-              urn: "urn:baoclaw:artifact:baoclaw:audit",
+              urn: "urn:kervan:artifact:kervan:audit",
               name: "Audit Report",
               category: "artifact",
               relative_path: "docs/audit.md",
@@ -438,25 +438,25 @@ describe("Gateway CommandBridge", () => {
         }
         if (method === "catalogFreshness") {
           return {
-            urn: "urn:baoclaw:artifact:baoclaw:audit",
+            urn: "urn:kervan:artifact:kervan:audit",
             status: "fresh",
             checked_at: "2026-09-12T12:00:00Z",
           };
         }
         if (method === "catalogGet") {
           return {
-            urn: "urn:baoclaw:artifact:baoclaw:audit",
+            urn: "urn:kervan:artifact:kervan:audit",
             name: "Audit Report",
             category: "artifact",
             relative_path: "docs/audit.md",
             size_bytes: 1200,
-            provenance: { project_slug: "baoclaw" },
+            provenance: { project_slug: "kervan" },
           };
         }
         if (method === "catalogQuery") {
           return [
             {
-              urn: "urn:baoclaw:prompt:baoclaw:audit_flow",
+              urn: "urn:kervan:prompt:kervan:audit_flow",
               name: "Audit Flow DAG",
               category: "prompt",
               relative_path: "dags/audit.json",
@@ -494,13 +494,13 @@ describe("Gateway CommandBridge", () => {
           return {
             target_urn: calledParams.urn_or_path,
             is_stale: true,
-            root_cause: "urn:baoclaw:artifact:test:spec (Spec modified)",
+            root_cause: "urn:kervan:artifact:test:spec (Spec modified)",
             root_seq: 1,
             root_causation_id: "run-spec-1",
             chain: [
               {
                 seq: 2,
-                node: "urn:baoclaw:artifact:test:spec",
+                node: "urn:kervan:artifact:test:spec",
                 relation: "wasInvalidatedBy",
                 description: "Upstream spec changed",
                 causation_id: "run-spec-1",
@@ -531,13 +531,10 @@ describe("Gateway CommandBridge", () => {
     // Test inspect
     const inspectRes = await bridge.dispatch(
       "/catalog",
-      "inspect urn:baoclaw:artifact:baoclaw:audit",
+      "inspect urn:kervan:artifact:kervan:audit",
     );
     assert.equal(calledMethod, "catalogGet");
-    assert.equal(
-      calledParams.urn_or_path,
-      "urn:baoclaw:artifact:baoclaw:audit",
-    );
+    assert.equal(calledParams.urn_or_path, "urn:kervan:artifact:kervan:audit");
     assert.match(inspectRes!, /Catalog Entry/);
     assert.match(inspectRes!, /Audit Report/);
 
@@ -551,13 +548,10 @@ describe("Gateway CommandBridge", () => {
     // Test history
     const histRes = await bridge.dispatch(
       "/catalog",
-      "history urn:baoclaw:artifact:baoclaw:audit --at 2",
+      "history urn:kervan:artifact:kervan:audit --at 2",
     );
     assert.equal(calledMethod, "catalogHistory");
-    assert.equal(
-      calledParams.urn_or_path,
-      "urn:baoclaw:artifact:baoclaw:audit",
-    );
+    assert.equal(calledParams.urn_or_path, "urn:kervan:artifact:kervan:audit");
     assert.equal(calledParams.at, "2");
     assert.match(histRes!, /Catalog History/);
     assert.match(histRes!, /\[seq 1\]/);
@@ -566,22 +560,19 @@ describe("Gateway CommandBridge", () => {
     // Test why
     const whyRes = await bridge.dispatch(
       "/catalog",
-      "why urn:baoclaw:artifact:baoclaw:audit --at 2",
+      "why urn:kervan:artifact:kervan:audit --at 2",
     );
     assert.equal(calledMethod, "catalogWhy");
-    assert.equal(
-      calledParams.urn_or_path,
-      "urn:baoclaw:artifact:baoclaw:audit",
-    );
+    assert.equal(calledParams.urn_or_path, "urn:kervan:artifact:kervan:audit");
     assert.equal(calledParams.at, "2");
     assert.match(whyRes!, /Causality & Staleness Explanation/);
     assert.match(whyRes!, /STALE/);
-    assert.match(whyRes!, /Root Cause: urn:baoclaw:artifact:test:spec/);
+    assert.match(whyRes!, /Root Cause: urn:kervan:artifact:test:spec/);
     assert.match(whyRes!, /wasInvalidatedBy/);
 
     // Test sync
     const syncRes = await bridge.dispatch("/catalog", "sync");
-    assert.match(syncRes!, /bao-team catalog sync/);
+    assert.match(syncRes!, /kervan-team catalog sync/);
   });
 
   it("dispatches /catalog decisions and filters decision memories", async () => {
@@ -599,7 +590,7 @@ describe("Gateway CommandBridge", () => {
                 category: "decision",
                 created_at: "2026-10-07T10:00:00Z",
                 importance: 0.9,
-                source: "urn:baoclaw:artifact:baoclaw:adr-001",
+                source: "urn:kervan:artifact:kervan:adr-001",
               },
               {
                 id: "mem-fact-1",
@@ -620,7 +611,7 @@ describe("Gateway CommandBridge", () => {
     assert.equal(calledMethod, "memoryList");
     assert.match(res!, /Architectural Decisions/);
     assert.match(res!, /Adopt SQLite for the event log/);
-    assert.match(res!, /urn:baoclaw:artifact:baoclaw:adr-001/);
+    assert.match(res!, /urn:kervan:artifact:kervan:adr-001/);
     assert.doesNotMatch(res!, /Unix socket/);
   });
 
@@ -646,7 +637,7 @@ describe("Gateway CommandBridge", () => {
         return {
           enabled: true,
           node_id: "node_1",
-          node_urn: "urn:baoclaw:node:1",
+          node_urn: "urn:kervan:node:1",
           alias: "alpha-node",
           bind_addr: "0.0.0.0",
           listen_port: 7100,
@@ -660,7 +651,7 @@ describe("Gateway CommandBridge", () => {
     const res = await bridge.dispatch("/mesh", "status");
     assert.match(res!, /Fleet Mesh Topology Status/);
     assert.match(res!, /alpha-node/);
-    assert.match(res!, /urn:baoclaw:node:1/);
+    assert.match(res!, /urn:kervan:node:1/);
     assert.match(res!, /0\.0\.0\.0:7100/);
     assert.match(res!, /2 connected/);
     assert.match(res!, /1 pending approval/);
@@ -676,7 +667,7 @@ describe("Gateway CommandBridge", () => {
           status: "established",
           peer: {
             alias: "remote-peer",
-            node_urn: "urn:baoclaw:node:remote",
+            node_urn: "urn:kervan:node:remote",
             node_id: "remote_id",
             trust_tier: "worker",
           },
@@ -699,7 +690,7 @@ describe("Gateway CommandBridge", () => {
           status: "pending_consent",
           candidate_peer: {
             alias: "new-peer",
-            node_urn: "urn:baoclaw:node:new",
+            node_urn: "urn:kervan:node:new",
             node_id: "new_id",
           },
           sas_code: "543210",
@@ -724,7 +715,7 @@ describe("Gateway CommandBridge", () => {
               {
                 alias: "peer-beta",
                 node_id: "beta_id",
-                node_urn: "urn:baoclaw:node:beta",
+                node_urn: "urn:kervan:node:beta",
                 endpoint: "192.168.1.99:7100",
               },
             ],
@@ -736,7 +727,7 @@ describe("Gateway CommandBridge", () => {
             status: "established",
             peer: {
               alias: "peer-beta",
-              node_urn: "urn:baoclaw:node:beta",
+              node_urn: "urn:kervan:node:beta",
               node_id: "beta_id",
               trust_tier: "worker",
             },

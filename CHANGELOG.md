@@ -1,10 +1,25 @@
 # Changelog
 
-All notable changes to BaoClaw are documented here.
+All notable changes to Kervan are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions followed Semantic Versioning through 2.1.0; releases now use
 calendar versioning (`YYYY.MM.DD`).
+
+## [3.0.0] — Rebrand
+
+### Changed
+
+- **BREAKING — rebranded to kervan: clean break, see ADR #228.** The brand
+  single-source-of-truth module (Rust `brand.rs` + TS `brand.ts`) flips every
+  identity constant: binaries `kervan-core`/`kervan-team`, home `~/.kervan`,
+  socket `kervan.sock`, env prefix `KERVAN_`, URN namespace `urn:kervan:`,
+  mDNS `_kervan-mesh._tcp.local.`. Living docs, manifests, deploy units, CI
+  paths, and pin tests swept in lockstep; `docs/history/**` and `_plan/**`
+  are frozen as the dated record. Operator cutover requires the one-time
+  state migration script (`scripts/rebrand-cutover.sh`) run with the daemon
+  stopped — see the PR runbook. Version 2.1.0 → 3.0.0: the brand break IS
+  the breaking change.
 
 ## [Unreleased]
 

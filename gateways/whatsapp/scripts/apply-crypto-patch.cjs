@@ -8,19 +8,19 @@ function nativeAesWorks() {
     const key = Buffer.alloc(32, 1);
     const iv = Buffer.alloc(16, 2);
     const cipher = createCipheriv("aes-256-cbc", key, iv);
-    const encrypted = Buffer.concat([cipher.update("baoclaw"), cipher.final()]);
+    const encrypted = Buffer.concat([cipher.update("kervan"), cipher.final()]);
     const decipher = createDecipheriv("aes-256-cbc", key, iv);
     const decrypted = Buffer.concat([
       decipher.update(encrypted),
       decipher.final(),
     ]);
-    return decrypted.toString() === "baoclaw";
+    return decrypted.toString() === "kervan";
   } catch {
     return false;
   }
 }
 
-if (nativeAesWorks() && process.env.BAOCLAW_FORCE_PATCH !== "1") {
+if (nativeAesWorks() && process.env.KERVAN_FORCE_PATCH !== "1") {
   console.log(
     "[crypto-patch] Native AES is working; skipping Baileys/libsignal patches.",
   );
@@ -31,7 +31,7 @@ if (nativeAesWorks() && process.env.BAOCLAW_FORCE_PATCH !== "1") {
 // looks for node_modules there. Under npm workspaces the patched deps
 // (baileys, libsignal) are hoisted to the workspace root, so we must run
 // with cwd = workspace root and a patch dir relative to that root.
-// Set BAOCLAW_FORCE_PATCH=1 to exercise this path on healthy hardware.
+// Set KERVAN_FORCE_PATCH=1 to exercise this path on healthy hardware.
 let workspaceRoot = path.resolve(__dirname, "..");
 while (workspaceRoot !== path.dirname(workspaceRoot)) {
   const rootPkg = path.join(workspaceRoot, "package.json");

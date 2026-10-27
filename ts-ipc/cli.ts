@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * BaoClaw CLI — Rich terminal interface powered by Rust core engine.
- * Visual style inspired by BaoClaw TUI.
+ * Kervan CLI — Rich terminal interface powered by Rust core engine.
+ * Visual style inspired by Kervan TUI.
  */
 import * as readline from "readline";
 import * as path from "path";
@@ -32,7 +32,7 @@ import {
   resolveApiKey,
   configPath,
   maskSecretValues,
-  baoclawHome,
+  kervanHome,
 } from "./config.js";
 // @ts-ignore — pdf-parse and mammoth loaded dynamically for CJS compat
 let pdf: any;
@@ -197,7 +197,7 @@ function stopSpinner() {
 // ASCII Art Logo
 // ═══════════════════════════════════════════════════════════════
 function printLogo() {
-  // White Bichon Frise dog — BaoClaw mascot (4 legs + tail)
+  // White Bichon Frise dog — Kervan mascot (4 legs + tail)
   const W = `${ESC}38;2;255;255;255m`; // white fur
   const B = `${ESC}38;2;40;40;40m`; // black (eyes/nose)
   const P = `${ESC}38;2;255;182;193m`; // pink (tongue)
@@ -232,7 +232,7 @@ function printWelcome(sessionId: string, model: string, cwd: string) {
   const line = "─".repeat(Math.min(cols - 2, 70));
 
   console.log(
-    `${FG_ORANGE}${BOLD}  Welcome to BaoClaw ${RESET}${DIM}v2.1.0${RESET}`,
+    `${FG_ORANGE}${BOLD}  Welcome to Kervan ${RESET}${DIM}v3.0.0${RESET}`,
   );
   console.log(`${FG_GRAY}${line}${RESET}`);
   console.log(`  ${DIM}Session${RESET}  ${sessionId}`);
@@ -600,7 +600,7 @@ function formatResultText(
 /**
  * Check if an API key is available:
  * 1. Environment variables (ANTHROPIC_API_KEY / OPENAI_API_KEY)
- * 2. Profile key or legacy config key in ~/.baoclaw/config.json
+ * 2. Profile key or legacy config key in ~/.kervan/config.json
  * Delegates to canonical resolveApiKey in shared config SDK.
  */
 function hasApiKey(): boolean {
@@ -616,7 +616,7 @@ function cwdHashSocketPath(cwd: string): string {
     .update(cwd)
     .digest("hex")
     .slice(0, 16);
-  return path.join(getSocketDir(), `baoclaw-cwd-${hash}.sock`);
+  return path.join(getSocketDir(), `kervan-cwd-${hash}.sock`);
 }
 
 /**
@@ -634,7 +634,7 @@ function resolveDaemonSocket(cwd: string): string {
 /** Prompt user to select a daemon or start new */
 async function selectDaemon(daemons: DaemonInfo[]): Promise<DaemonInfo | null> {
   return new Promise((resolve) => {
-    console.log(`\n${FG_ORANGE}${BOLD}Running BaoClaw instances:${RESET}\n`);
+    console.log(`\n${FG_ORANGE}${BOLD}Running Kervan instances:${RESET}\n`);
     console.log(
       `  ${FG_WHITE}${BOLD}0${RESET}  ${FG_GREEN}Start new instance${RESET}`,
     );
@@ -793,7 +793,7 @@ async function startNewDaemon(
   binaryPath: string,
   sandboxMode?: string,
 ): Promise<string> {
-  startSpinner("Starting BaoClaw engine...");
+  startSpinner("Starting Kervan engine...");
 
   // Build daemon args: always include --daemon and --cwd; forward --sandbox if set
   const daemonArgs: string[] = ["--daemon", "--cwd", process.cwd()];
@@ -958,11 +958,11 @@ function completer(line: string): [string[], string] {
 // ═══════════════════════════════════════════════════════════════
 function printHelp(): void {
   console.log(
-    `${FG_ORANGE}${BOLD}BaoClaw v2.1.0${RESET} — AI coding assistant powered by Rust\n`,
+    `${FG_ORANGE}${BOLD}Kervan v3.0.0${RESET} — AI coding assistant powered by Rust\n`,
   );
   console.log(`${BOLD}USAGE:${RESET}`);
-  console.log(`  baoclaw [OPTIONS] [PROMPT]`);
-  console.log(`  <command> | baoclaw [OPTIONS] [PROMPT]\n`);
+  console.log(`  kervan [OPTIONS] [PROMPT]`);
+  console.log(`  <command> | kervan [OPTIONS] [PROMPT]\n`);
   console.log(`${BOLD}COMMANDS:${RESET}`);
   console.log(`  doctor              Run system diagnostics & health checks`);
   console.log(
@@ -990,34 +990,34 @@ function printHelp(): void {
   console.log(`  -v, --version       Show version`);
   console.log(`  -h, --help          Show this help message\n`);
   console.log(`${BOLD}EXAMPLES:${RESET}`);
-  console.log(`  baoclaw                              # Interactive chat REPL`);
+  console.log(`  kervan                              # Interactive chat REPL`);
   console.log(
-    `  baoclaw "Explain this project"       # One-shot command execution`,
+    `  kervan "Explain this project"       # One-shot command execution`,
   );
-  console.log(`  git diff | baoclaw "Write a commit"  # Piped stdin execution`);
-  console.log(`  baoclaw "List functions" --json      # JSON output`);
+  console.log(`  git diff | kervan "Write a commit"  # Piped stdin execution`);
+  console.log(`  kervan "List functions" --json      # JSON output`);
   console.log(
-    `  baoclaw doctor                       # Diagnose system health\n`,
+    `  kervan doctor                       # Diagnose system health\n`,
   );
 }
 
 function printVersion(): void {
-  console.log("baoclaw 2.1.0");
+  console.log("kervan 2.1.0");
 }
 
 function resolveCoreBinary(): string {
   const candidates = [
-    process.env.BAOCLAW_CORE_BIN,
+    process.env.KERVAN_CORE_BIN,
     path.resolve(
       process.cwd(),
-      "baoclaw-core",
+      "kervan-core",
       "target",
       "release",
-      "baoclaw-core",
+      "kervan-core",
     ),
-    path.resolve(process.cwd(), "target", "release", "baoclaw-core"),
-    path.resolve(os.homedir(), ".baoclaw", "bin", "baoclaw-core"),
-    path.resolve(os.homedir(), ".local", "bin", "baoclaw-core"),
+    path.resolve(process.cwd(), "target", "release", "kervan-core"),
+    path.resolve(os.homedir(), ".kervan", "bin", "kervan-core"),
+    path.resolve(os.homedir(), ".local", "bin", "kervan-core"),
   ].filter(Boolean) as string[];
 
   try {
@@ -1026,14 +1026,14 @@ function resolveCoreBinary(): string {
       path.resolve(
         scriptDir,
         "..",
-        "baoclaw-core",
+        "kervan-core",
         "target",
         "release",
-        "baoclaw-core",
+        "kervan-core",
       ),
     );
-    candidates.push(path.resolve(scriptDir, "..", "bin", "baoclaw-core"));
-    candidates.push(path.resolve(scriptDir, "baoclaw-core"));
+    candidates.push(path.resolve(scriptDir, "..", "bin", "kervan-core"));
+    candidates.push(path.resolve(scriptDir, "kervan-core"));
   } catch {}
 
   for (const c of candidates) {
@@ -1041,11 +1041,11 @@ function resolveCoreBinary(): string {
       return c;
     }
   }
-  return candidates[0] || "baoclaw-core";
+  return candidates[0] || "kervan-core";
 }
 
 /**
- * One-shot `baoclaw health`: query the running daemon's tool health and
+ * One-shot `kervan health`: query the running daemon's tool health and
  * print it. Read-only — unlike the prompt path this never spawns a daemon.
  * Exit code 1 when the query fails or any tool is Disabled.
  */
@@ -1054,7 +1054,7 @@ async function runHealthCommand(args: string[]): Promise<number> {
   const asJson = args.includes("--json");
   const socketPath = resolveDaemonSocket(process.cwd());
   if (!fs.existsSync(socketPath)) {
-    console.error("❌ No running daemon found. Start one with: baoclaw");
+    console.error("❌ No running daemon found. Start one with: kervan");
     return 1;
   }
   const client = new IpcClient({ requestTimeoutMs: 10_000 });
@@ -1080,16 +1080,16 @@ async function runHealthCommand(args: string[]): Promise<number> {
 }
 
 /**
- * One-shot `baoclaw mesh [<sub>]`: query or manage fleet mesh operations
+ * One-shot `kervan mesh [<sub>]`: query or manage fleet mesh operations
  * through the control channel without submitting a chat message or participating
  * in message-session busy arbitration.
  */
 async function runMeshCommand(args: string[]): Promise<number> {
   if (args.includes("-h") || args.includes("--help") || args[0] === "help") {
     console.log(
-      `\n${FG_ORANGE}${BOLD}BaoClaw Fleet Mesh CLI${RESET}\n\n` +
+      `\n${FG_ORANGE}${BOLD}Kervan Fleet Mesh CLI${RESET}\n\n` +
         `${BOLD}USAGE:${RESET}\n` +
-        `  baoclaw mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id> [tier]|reject <id>|block <id>|unblock <id>]\n\n` +
+        `  kervan mesh [status|peers|scan|pending|pair <endpoint|alias>|approve <id> [tier]|reject <id>|block <id>|unblock <id>]\n\n` +
         `${BOLD}SUBCOMMANDS:${RESET}\n` +
         `  status                 Show fleet mesh topology and local node status\n` +
         `  peers                  List connected and pinned mesh peers\n` +
@@ -1106,7 +1106,7 @@ async function runMeshCommand(args: string[]): Promise<number> {
 
   const socketPath = resolveDaemonSocket(process.cwd());
   if (!fs.existsSync(socketPath)) {
-    console.error("❌ No running daemon found. Start one with: baoclaw");
+    console.error("❌ No running daemon found. Start one with: kervan");
     return 1;
   }
   const client = new IpcClient({ requestTimeoutMs: 15_000 });
@@ -1145,7 +1145,7 @@ async function runMeshCommand(args: string[]): Promise<number> {
 
 async function runDoctor(): Promise<void> {
   console.log(
-    `\n${FG_ORANGE}${BOLD}BaoClaw System Diagnostics (doctor)${RESET}\n`,
+    `\n${FG_ORANGE}${BOLD}Kervan System Diagnostics (doctor)${RESET}\n`,
   );
 
   let allGood = true;
@@ -1158,7 +1158,7 @@ async function runDoctor(): Promise<void> {
     );
   } else {
     console.log(
-      `  ${FG_RED}✗${RESET} Rust Core Binary: ${FG_RED}Not found at ${bin} (run \`cargo build --release\` in baoclaw-core)${RESET}`,
+      `  ${FG_RED}✗${RESET} Rust Core Binary: ${FG_RED}Not found at ${bin} (run \`cargo build --release\` in kervan-core)${RESET}`,
     );
     allGood = false;
   }
@@ -1193,7 +1193,7 @@ async function runDoctor(): Promise<void> {
     );
   } else {
     console.log(
-      `  ${FG_RED}✗${RESET} API Credentials: ${FG_RED}Missing (set ANTHROPIC_API_KEY / OPENAI_API_KEY or ~/.baoclaw/config.json)${RESET}`,
+      `  ${FG_RED}✗${RESET} API Credentials: ${FG_RED}Missing (set ANTHROPIC_API_KEY / OPENAI_API_KEY or ~/.kervan/config.json)${RESET}`,
     );
     allGood = false;
   }
@@ -1243,7 +1243,7 @@ async function runDoctor(): Promise<void> {
   console.log();
   if (allGood) {
     console.log(
-      `  ${FG_GREEN}${BOLD}Status: All essential checks passed! BaoClaw is ready.${RESET}\n`,
+      `  ${FG_GREEN}${BOLD}Status: All essential checks passed! Kervan is ready.${RESET}\n`,
     );
   } else {
     console.log(
@@ -1407,15 +1407,15 @@ async function main() {
 
   if (args[0]?.startsWith("/")) {
     console.error(
-      `${FG_YELLOW}Unknown command '${args[0]}'. Slash commands are interactive commands meant to be run inside the BaoClaw chat client.${RESET}\n` +
-        `Use 'baoclaw' without arguments to enter the chat client, or 'baoclaw --help' for CLI options.`,
+      `${FG_YELLOW}Unknown command '${args[0]}'. Slash commands are interactive commands meant to be run inside the Kervan chat client.${RESET}\n` +
+        `Use 'kervan' without arguments to enter the chat client, or 'kervan --help' for CLI options.`,
     );
     process.exit(1);
   }
 
   let thinkingEnabled = false;
   let thinkingBudget = 10240;
-  const vimMode = args.includes("--vim") || process.env.BAOCLAW_VIM === "1";
+  const vimMode = args.includes("--vim") || process.env.KERVAN_VIM === "1";
   const jsonMode = args.includes("--json");
   const cliDebugMode = args.includes("--debug");
   let explicitPrompt: string | undefined;
@@ -1470,15 +1470,15 @@ async function main() {
   }
 
   if (sandboxMode === "auto") {
-    sandboxMode = undefined; // let baoclaw-core auto-detect (no value = just --sandbox)
+    sandboxMode = undefined; // let kervan-core auto-detect (no value = just --sandbox)
   }
 
-  // Check positional prompt (e.g. `baoclaw "Explain this"`)
+  // Check positional prompt (e.g. `kervan "Explain this"`)
   if (!explicitPrompt && positionalArgs.length > 0) {
     explicitPrompt = positionalArgs.join(" ");
   }
 
-  // Check if stdin is piped (e.g. `git diff | baoclaw "write commit"`)
+  // Check if stdin is piped (e.g. `git diff | kervan "write commit"`)
   const isInputPiped = !process.stdin.isTTY;
   let pipedStdinContent = "";
   if (isInputPiped) {
@@ -1497,7 +1497,7 @@ async function main() {
       `${DIM}Option 1 — env:${RESET} export ANTHROPIC_API_KEY=sk-ant-...`,
     );
     console.error(
-      `${DIM}Option 2 — config:${RESET} set \`api_key\` in ~/.baoclaw/config.json →`,
+      `${DIM}Option 2 — config:${RESET} set \`api_key\` in ~/.kervan/config.json →`,
     );
     console.error(
       `${DIM}  { "model_profiles": { "primary": { "api_key": "...", ... } },`,
@@ -1839,7 +1839,7 @@ async function main() {
           // Flush accumulated text before showing tool use
           if (currentText.trim()) {
             process.stdout.write(
-              `\n${turnPrefix()}${FG_ORANGE}${BOLD}BaoClaw${RESET}\n`,
+              `\n${turnPrefix()}${FG_ORANGE}${BOLD}Kervan${RESET}\n`,
             );
             const renderedLines = renderMarkdown(currentText).split("\n");
             process.stdout.write(
@@ -1893,7 +1893,7 @@ async function main() {
         pendingTools.delete(tr.tool_use_id);
         // Extract & save any image content blocks from tool output
         extractAndSaveImages(tr.output);
-        const logLevel = (globalThis as any).__baoclaw_log_level ?? "verbose";
+        const logLevel = (globalThis as any).__kervan_log_level ?? "verbose";
         // quiet: skip all tool results; normal: skip success results
         if (logLevel === "quiet") break;
         if (logLevel === "normal" && !tr.is_error) break;
@@ -2001,7 +2001,7 @@ async function main() {
         stopSpinner();
         if (isStreaming) {
           // Render accumulated assistant text through Markdown renderer
-          process.stdout.write(`\n${FG_ORANGE}${BOLD}BaoClaw${RESET}\n`);
+          process.stdout.write(`\n${FG_ORANGE}${BOLD}Kervan${RESET}\n`);
           process.stdout.write(renderMarkdown(currentText));
           process.stdout.write("\n");
           isStreaming = false;
@@ -2533,7 +2533,7 @@ async function main() {
       // Get daemon PID from the .json metadata next to the socket
       let daemonPid: number | null = null;
       try {
-        const socketDir = path.join(os.tmpdir(), "baoclaw-sockets");
+        const socketDir = path.join(os.tmpdir(), "kervan-sockets");
         const files = await fs.promises.readdir(socketDir);
         const jsonFiles = files.filter((f) => f.endsWith(".json"));
 
@@ -2601,18 +2601,18 @@ async function main() {
       type LogLevel = "quiet" | "normal" | "verbose";
       const levels: LogLevel[] = ["quiet", "normal", "verbose"];
       const currentLevel = (): LogLevel =>
-        (globalThis as any).__baoclaw_log_level ?? "verbose";
+        (globalThis as any).__kervan_log_level ?? "verbose";
       if (arg === "" || arg === "status") {
         console.log(`${DIM}Log level: ${currentLevel()}${RESET}`);
         console.log(`${DIM}Usage: /verbose <on|off|status>${RESET}`);
       } else if (arg === "on") {
-        (globalThis as any).__baoclaw_log_level = "verbose";
+        (globalThis as any).__kervan_log_level = "verbose";
         console.log(`${FG_GREEN}✓ Log level: verbose${RESET}`);
       } else if (arg === "off") {
-        (globalThis as any).__baoclaw_log_level = "quiet";
+        (globalThis as any).__kervan_log_level = "quiet";
         console.log(`${FG_GREEN}✓ Log level: quiet${RESET}`);
       } else if (levels.includes(arg as LogLevel)) {
-        (globalThis as any).__baoclaw_log_level = arg;
+        (globalThis as any).__kervan_log_level = arg;
         console.log(`${FG_GREEN}✓ Log level: ${arg}${RESET}`);
       } else {
         console.log(`${FG_RED}Unknown level: ${arg}${RESET}`);
@@ -2709,7 +2709,7 @@ async function main() {
         if (result.count === 0) {
           console.log(`\n${DIM}No MCP servers configured.${RESET}`);
           console.log(
-            `${DIM}Add servers to .baoclaw/mcp.json or ~/.baoclaw/mcp.json${RESET}\n`,
+            `${DIM}Add servers to .kervan/mcp.json or ~/.kervan/mcp.json${RESET}\n`,
           );
         } else {
           console.log(
@@ -2783,7 +2783,7 @@ async function main() {
         if (result.count === 0) {
           console.log(`\n${DIM}No skills found.${RESET}`);
           console.log(
-            `${DIM}Add skills to .baoclaw/skills/ or ~/.baoclaw/skills/${RESET}\n`,
+            `${DIM}Add skills to .kervan/skills/ or ~/.kervan/skills/${RESET}\n`,
           );
         } else {
           console.log(
@@ -2824,7 +2824,7 @@ async function main() {
         if (result.count === 0) {
           console.log(`\n${DIM}No plugins found.${RESET}`);
           console.log(
-            `${DIM}Add plugins to .baoclaw/plugins/ or ~/.baoclaw/plugins/${RESET}\n`,
+            `${DIM}Add plugins to .kervan/plugins/ or ~/.kervan/plugins/${RESET}\n`,
           );
         } else {
           console.log(
@@ -2922,7 +2922,7 @@ async function main() {
           });
         } else {
           console.log(
-            `\n  ${DIM}No fallback models. Edit ~/.baoclaw/config.json${RESET}`,
+            `\n  ${DIM}No fallback models. Edit ~/.kervan/config.json${RESET}`,
           );
         }
 
@@ -3877,7 +3877,7 @@ async function main() {
         }
       } else {
         // P2-2: Static memory system description
-        console.log(`\n${FG_ORANGE}${BOLD}📖 BaoClaw Memory System${RESET}`);
+        console.log(`\n${FG_ORANGE}${BOLD}📖 Kervan Memory System${RESET}`);
         console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
         console.log(
           `  ${FG_WHITE}[Working Memory]${RESET}${DIM}(Context Window)${RESET}`,
@@ -3893,7 +3893,7 @@ async function main() {
         console.log(
           `  ${FG_WHITE}[Long-term Memory]${RESET}${DIM}(Long-term Memory)${RESET}`,
         );
-        console.log(`  ${DIM}  Location: ~/.baoclaw/memory.jsonl${RESET}`);
+        console.log(`  ${DIM}  Location: ~/.kervan/memory.jsonl${RESET}`);
         console.log(`  ${DIM}  Format: JSONL (one memory per line)${RESET}`);
         console.log(
           `  ${DIM}  Categories: fact / preference / decision${RESET}`,
@@ -3905,9 +3905,7 @@ async function main() {
         console.log(
           `  ${FG_WHITE}[Session Memory]${RESET}${DIM}(Session Memory)${RESET}`,
         );
-        console.log(
-          `  ${DIM}  Location: ~/.baoclaw/sessions/<id>.json${RESET}`,
-        );
+        console.log(`  ${DIM}  Location: ~/.kervan/sessions/<id>.json${RESET}`);
         console.log(
           `  ${DIM}  Persisted: automatically after each turn${RESET}`,
         );
@@ -4416,7 +4414,7 @@ async function main() {
       const whisperBin = process.env.WHISPER_CLI || "whisper-cli";
       const whisperModel =
         process.env.WHISPER_MODEL ||
-        path.join(os.homedir(), ".baoclaw", "models", "ggml-base.bin");
+        path.join(os.homedir(), ".kervan", "models", "ggml-base.bin");
 
       // Check if whisper-cli is available
       try {
@@ -4443,9 +4441,9 @@ async function main() {
           `\n${FG_YELLOW}Whisper model not found at: ${whisperModel}${RESET}`,
         );
         console.log(`${DIM}Download a model:${RESET}`);
-        console.log(`${DIM}  mkdir -p ~/.baoclaw/models${RESET}`);
+        console.log(`${DIM}  mkdir -p ~/.kervan/models${RESET}`);
         console.log(
-          `${DIM}  curl -L -o ~/.baoclaw/models/ggml-base.bin \\${RESET}`,
+          `${DIM}  curl -L -o ~/.kervan/models/ggml-base.bin \\${RESET}`,
         );
         console.log(
           `${DIM}    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin${RESET}`,
@@ -4457,7 +4455,7 @@ async function main() {
         return;
       }
 
-      const tmpWav = path.join(os.tmpdir(), `baoclaw-voice-${Date.now()}.wav`);
+      const tmpWav = path.join(os.tmpdir(), `kervan-voice-${Date.now()}.wav`);
 
       console.log(
         `\n${FG_ORANGE}${BOLD}🎤 Recording...${RESET} ${DIM}Press Enter to stop.${RESET}`,
@@ -4599,18 +4597,18 @@ async function main() {
     const cmd_telegram = async (args: string): Promise<void> => {
       const telegramArgs = args.trim();
       const subCmd = telegramArgs.split(/\s+/)[0] || "";
-      // Shared helper (#181): the trimmed BAOCLAW_HOME resolution every
+      // Shared helper (#181): the trimmed KERVAN_HOME resolution every
       // surface uses, so the CLI never forks a second root from a
       // whitespace-padded env value.
-      const homeDir = baoclawHome();
+      const homeDir = kervanHome();
       const tgPidFile = path.join(
         os.homedir(),
-        ".baoclaw",
+        ".kervan",
         "telegram-gateway.pid",
       );
       const tgLogFile = path.join(
         os.homedir(),
-        ".baoclaw",
+        ".kervan",
         "telegram-gateway.log",
       );
       let scriptDir = "";
@@ -4633,7 +4631,7 @@ async function main() {
             ]
           : []),
         path.join(process.cwd(), "gateways", "telegram", "src", "gateway.ts"),
-        path.join(homeDir, "baoclaw-telegram", "src", "gateway.ts"),
+        path.join(homeDir, "kervan-telegram", "src", "gateway.ts"),
       ];
       const gatewayScript =
         gatewayCandidates.find((p) => fs.existsSync(p)) || gatewayCandidates[0];
@@ -4680,7 +4678,7 @@ async function main() {
             ".bin",
             "tsx",
           ),
-          path.join(homeDir, "baoclaw-telegram", "node_modules", ".bin", "tsx"),
+          path.join(homeDir, "kervan-telegram", "node_modules", ".bin", "tsx"),
         ];
         const tsxPath =
           tsxCandidates.find((p) => fs.existsSync(p)) ||
@@ -4692,7 +4690,7 @@ async function main() {
           const child = spawn(process.execPath, [tsxPath, gatewayScript], {
             cwd: homeDir,
             stdio: ["ignore", logFd, logFd],
-            env: { ...process.env, BAOCLAW_TELEGRAM_CWD: process.cwd() },
+            env: { ...process.env, KERVAN_TELEGRAM_CWD: process.cwd() },
             detached: true,
           });
           child.on("error", (err) => {
@@ -4789,7 +4787,7 @@ async function main() {
           `  ${FG_WHITE}/telegram status${RESET}  ${DIM}Check gateway status${RESET}`,
         );
         console.log();
-        console.log(`  ${DIM}Config in ~/.baoclaw/config.json:${RESET}`);
+        console.log(`  ${DIM}Config in ~/.kervan/config.json:${RESET}`);
         console.log(`  ${DIM}{${RESET}`);
         console.log(`  ${DIM}  "telegram": {${RESET}`);
         console.log(`  ${DIM}    "token": "123456:ABC-DEF...",${RESET}`);
@@ -5166,7 +5164,7 @@ async function main() {
             enabled: boolean;
           }>("telemetry.setEnabled", { enabled });
           console.log(
-            `\n${result.enabled ? FG_GREEN + BOLD : FG_YELLOW + BOLD}Telemetry ${result.enabled ? "enabled" : "disabled"}${RESET} ${DIM}(events ${result.enabled ? "recorded to" : "not recorded to"} ~/.baoclaw/telemetry.db)${RESET}\n`,
+            `\n${result.enabled ? FG_GREEN + BOLD : FG_YELLOW + BOLD}Telemetry ${result.enabled ? "enabled" : "disabled"}${RESET} ${DIM}(events ${result.enabled ? "recorded to" : "not recorded to"} ~/.kervan/telemetry.db)${RESET}\n`,
           );
         } catch (err) {
           console.error(`${FG_RED}Failed to set telemetry: ${err}${RESET}`);
@@ -5180,7 +5178,7 @@ async function main() {
         console.log(
           `\n${FG_ORANGE}${BOLD}Telemetry${RESET} ${DIM}recording: ${result.enabled ? "on" : "off"}${RESET}`,
         );
-        console.log(`${DIM}  Storage: ~/.baoclaw/telemetry.db${RESET}`);
+        console.log(`${DIM}  Storage: ~/.kervan/telemetry.db${RESET}`);
         console.log(
           `${DIM}  Usage: /telemetry <on|off|stats|trends|export>${RESET}\n`,
         );

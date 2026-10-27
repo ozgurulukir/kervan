@@ -16,7 +16,7 @@ Plan 23E split into two halves:
 
 With the in-mesh path absent, PR #128 scoped cross-node deliverable distribution to **interim
 channels** operating _outside_ the mesh transport. Issue #114 revives the in-mesh CAS path
-(`baoclaw-core/src/mesh/cas.rs`, opcodes `0x12`/`0x13`/`0x14` on Stream `0x06`), making the
+(`kervan-core/src/mesh/cas.rs`, opcodes `0x12`/`0x13`/`0x14` on Stream `0x06`), making the
 interim channels secondary.
 
 ## The interim channels (PR #128)

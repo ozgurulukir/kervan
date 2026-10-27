@@ -2,13 +2,13 @@
 
 Guidance for coding agents working in this repository.
 
-BaoClaw is a personal-fork coding-agent monorepo: a Rust daemon and CLI (`baoclaw-core`, `bao-team`) plus TypeScript surfaces sharing one npm workspace root (`ts-ipc` = CLI/TUI + shared IPC library; `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`). Forked from [baohx/BaoClaw](https://github.com/baohx/BaoClaw) (MIT — see root `LICENSE` and `ATTRIBUTION.md`).
+Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`, `kervan-team`) plus TypeScript surfaces sharing one npm workspace root (`ts-ipc` = CLI/TUI + shared IPC library; `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`). Upstream lineage and MIT attribution are recorded in the root `LICENSE` and `ATTRIBUTION.md`.
 
 ---
 
 ## 1. Monorepo Structure
 
-- `baoclaw-core/` — Core Rust daemon and binaries:
+- `kervan-core/` — Core Rust daemon and binaries:
   - `src/engine/` — Agent query loop (`query_loop.rs`), team DAG orchestration (`team/`), asset catalog (`catalog/`), cognitive memory store (`memory/`).
   - `src/mesh/` — Distributed Fleet Mesh: sovereign Ed25519 identity, Noise XX transport (`snow`), length-delimited framing, LAN discovery (`mdns-sd`/UDP multicast), event bus bridge, multi-stream router (meta-tool dispatch, distributed abort, federated search), remote proxy tools.
   - `src/permissions/` — Tool permission gates, auto-allow rules, operator Consent Gate (`distributed_gate.rs`).
@@ -16,10 +16,10 @@ BaoClaw is a personal-fork coding-agent monorepo: a Rust daemon and CLI (`baocla
   - `src/ipc/` — Unix domain socket JSON-RPC router (`router.rs`), event broadcasting (`events.rs`).
   - `src/config/` — Strongly typed configuration schema (`schema.rs`), 5-tier hierarchical scoping (`hierarchy.rs`).
   - `src/startup.rs` & `src/shared_client/` — Bin-crate items for daemon initialization, launch flags, and shared client helpers.
-- `ts-ipc/` — TypeScript shared IPC client library (`baoclaw-ipc`), CLI (`cli.ts`), TUI, and Gateway SDK (`gateway/commandBridge.ts`).
-- `gateways/` — Chat surface gateways (`telegram/`, `feishu/`, `whatsapp/`, `web/`) connecting to the daemon over `$XDG_RUNTIME_DIR/baoclaw.sock`.
+- `ts-ipc/` — TypeScript shared IPC client library (`kervan-ipc`), CLI (`cli.ts`), TUI, and Gateway SDK (`gateway/commandBridge.ts`).
+- `gateways/` — Chat surface gateways (`telegram/`, `feishu/`, `whatsapp/`, `web/`) connecting to the daemon over `$XDG_RUNTIME_DIR/kervan.sock`.
 - `docs/` — Canonical technical documentation (`INTERNALS.md`, `CONFIGURATION.md`, `TEAMS.md`, etc.; `README.zh-CN.md` mirrors).
-- `.baoclaw/skills/` — Domain skills loaded by the agent (e.g. `fleet-mesh`).
+- `.kervan/skills/` — Domain skills loaded by the agent (e.g. `fleet-mesh`).
 
 ---
 
@@ -28,13 +28,13 @@ BaoClaw is a personal-fork coding-agent monorepo: a Rust daemon and CLI (`baocla
 Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
 
 - **Rust format, lint & check**:
-  - `cargo fmt --check` (inside `baoclaw-core/`)
-  - `cargo clippy --all-targets --all-features -- -D warnings` (inside `baoclaw-core/`)
-  - `cargo check --all-targets --all-features` (inside `baoclaw-core/`)
+  - `cargo fmt --check` (inside `kervan-core/`)
+  - `cargo clippy --all-targets --all-features -- -D warnings` (inside `kervan-core/`)
+  - `cargo check --all-targets --all-features` (inside `kervan-core/`)
 - **Rust tests**:
-  - Library tests: `cargo test --lib` (inside `baoclaw-core/`)
-  - Bin crate tests: `cargo test --bin baoclaw-core` (inside `baoclaw-core/`)
-  - Integration tests: `cargo test --test <test_name>` (inside `baoclaw-core/`, e.g. `mesh_federated_search_tests`)
+  - Library tests: `cargo test --lib` (inside `kervan-core/`)
+  - Bin crate tests: `cargo test --bin kervan-core` (inside `kervan-core/`)
+  - Integration tests: `cargo test --test <test_name>` (inside `kervan-core/`, e.g. `mesh_federated_search_tests`)
 - **TypeScript checks & tests**:
   - Typecheck: `npm run typecheck` (from repo root)
   - Tests: `npm run test` (from repo root, runs Node/tsx test suites across all workspaces)
@@ -42,8 +42,8 @@ Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
 - **Pre-commit gate**:
   - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, and `rustfmt` on staged files.
 - **Deploy to live daemon**:
-  - `cargo build --release` (inside `baoclaw-core/`)
-  - `cp target/release/baoclaw-core target/release/bao-team ~/.baoclaw/bin/`
+  - `cargo build --release` (inside `kervan-core/`)
+  - `cp target/release/kervan-core target/release/kervan-team ~/.kervan/bin/`
   - Restart daemon **and gateways** (gateways exit when the daemon socket drops).
 
 ---
@@ -52,12 +52,12 @@ Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
 
 ### A. IPC Protocol Parity (Strict)
 
-Every RPC method added to `baoclaw-core/src/ipc/router.rs` (`ClientMethod` enum) MUST be registered across TypeScript:
+Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) MUST be registered across TypeScript:
 
 1. `ts-ipc/protocol.ts` — in `ALL_IPC_METHODS` array.
 2. `ts-ipc/protocol/methods.ts` — in `IpcMethodMap` with typed params and return schemas.
 3. `ts-ipc/protocol/payloads.ts` — exported TypeScript interfaces.
-4. `ts-ipc/protocol.test.ts` — asserts bidirectional set parity against the `#[serde(rename)]` methods parsed from `router.rs`, with parser-sanity lower bounds instead of absolute count pins (mirrors `baoclaw-core/tests/ipc_schema_parity.rs`).
+4. `ts-ipc/protocol.test.ts` — asserts bidirectional set parity against the `#[serde(rename)]` methods parsed from `router.rs`, with parser-sanity lower bounds instead of absolute count pins (mirrors `kervan-core/tests/ipc_schema_parity.rs`).
 
 ### B. Tool Development Contract
 
@@ -77,7 +77,7 @@ Every RPC method added to `baoclaw-core/src/ipc/router.rs` (`ClientMethod` enum)
 - **Wire & Search DLP**: Outbound content sent over the wire or returned in search snippets must pass through `ExtractionGuard` / `WireScrubber` (`[REDACTED_SECRET]`).
 - **Tenant Boundaries**: Remote peer requests for deliverables or search records must strictly verify `peer.allows_project(&project)`. Untrusted peers or unlisted projects fail closed.
 - **Worktree Containment**: Remote task execution is strictly confined to designated git worktrees via `assert_worktree_containment`. Directory traversal (`../`) is blocked.
-- **Config Isolation**: Workspace configs (`<cwd>/.baoclaw/config.json`) cannot alter credentials, permissions, or mesh trust tiers. Global `~/.baoclaw/config.json` is the sole authority.
+- **Config Isolation**: Workspace configs (`<cwd>/.kervan/config.json`) cannot alter credentials, permissions, or mesh trust tiers. Global `~/.kervan/config.json` is the sole authority.
 
 ### D. Concurrency & Async I/O
 
@@ -93,9 +93,9 @@ Every RPC method added to `baoclaw-core/src/ipc/router.rs` (`ClientMethod` enum)
 ## 4. Conventions & Testing
 
 - **Wire-or-remove**: Connect dead-but-useful code, delete the rest. No compensating hacks, no `#[allow(dead_code)]`.
-- **Documentation Parity**: Behavior changes must ship with documentation updates (`docs/INTERNALS.md`, `docs/README.zh-CN.md`, and relevant `.baoclaw/skills/`) in the same commit.
+- **Documentation Parity**: Behavior changes must ship with documentation updates (`docs/INTERNALS.md`, `docs/README.zh-CN.md`, and relevant `.kervan/skills/`) in the same commit.
 - **Attribution Discipline**: Repo artifacts (docs, code comments, commit messages) must not name third-party projects as inspiration sources — describe the mechanism. Credits live only in `ATTRIBUTION.md`.
-- **Hermetic Tests**: Tests must use `_in` / `with_`-injected path seams (tempdirs) and never touch real `~/.baoclaw`. Test modules go at the END of the file. Regression tests accompany every bug fix.
+- **Hermetic Tests**: Tests must use `_in` / `with_`-injected path seams (tempdirs) and never touch real `~/.kervan`. Test modules go at the END of the file. Regression tests accompany every bug fix.
 - **Bin vs Lib Seam**: `startup.rs` and `shared_client/` are part of the **bin** crate: library items they require must be `pub` (not `pub(crate)`).
 - **File Length Target**: Target `<= 200` lines; maximum `300` lines with architectural justification. Split files when approaching the limit.
 
@@ -107,5 +107,5 @@ Every RPC method added to `baoclaw-core/src/ipc/router.rs` (`ClientMethod` enum)
 - One-shot CLI auto-allows permission asks; the user's live daemon may have Bash wildcard rules — isolate with a temp `XDG_RUNTIME_DIR` + `HOME`.
 - Piped stdin to `ts-ipc/cli.ts` is a one-shot prompt, not a REPL (use `script -qec` for PTY tests).
 - npm 11 blocks lifecycle scripts: `allowScripts` in the root `package.json` is hand-written (the CLI cannot approve workspaces); `patch-package` needs `cwd=workspaceRoot` + relative `--patch-dir`.
-- Never log or print `~/.baoclaw/config.json` contents (plaintext `api_key`, `telegram.token`). Memory content passes `validate_memory_content` at the store write path — keep it that way.
+- Never log or print `~/.kervan/config.json` contents (plaintext `api_key`, `telegram.token`). Memory content passes `validate_memory_content` at the store write path — keep it that way.
 - Long-term memory (`memory.jsonl`) is single-writer: the daemon's shared `MemoryStore` serves prompt fragments, `MemoryTool`, `MemorySearch`, and IPC. Hand-editing while the daemon runs requires a restart.

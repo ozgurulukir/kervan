@@ -1,5 +1,5 @@
 /**
- * Message formatter for BaoClaw Feishu Gateway.
+ * Message formatter for Kervan Feishu Gateway.
  *
  * Handles two input formats from the LLM:
  *   1. Pure Markdown (with code blocks, headings, lists, etc.)

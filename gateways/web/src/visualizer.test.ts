@@ -20,8 +20,8 @@ describe("visualizer module", () => {
 
     test("replaces colons, hyphens, and slashes with underscores", () => {
       assert.equal(
-        escapeMermaidId("urn:baoclaw:artifact:proj:report"),
-        "urn_baoclaw_artifact_proj_report",
+        escapeMermaidId("urn:kervan:artifact:proj:report"),
+        "urn_kervan_artifact_proj_report",
       );
       assert.equal(escapeMermaidId("task-run/01"), "task_run_01");
     });
@@ -67,27 +67,27 @@ describe("visualizer module", () => {
 
     test("creates fresh single-node graph for fresh URN", () => {
       const why: WhyExplanationInput = {
-        target_urn: "urn:baoclaw:artifact:proj:spec",
+        target_urn: "urn:kervan:artifact:proj:spec",
         is_stale: false,
         notes: ["Entry is fresh; no staleness detected."],
       };
       const res = normalizeWhyToGraph(why);
       assert.equal(res.nodes.length, 1);
-      assert.equal(res.nodes[0].id, "urn:baoclaw:artifact:proj:spec");
+      assert.equal(res.nodes[0].id, "urn:kervan:artifact:proj:spec");
       assert.equal(res.nodes[0].is_stale, false);
       assert.equal(res.edges.length, 0);
     });
 
     test("creates causal chain and connects root cause", () => {
       const why: WhyExplanationInput = {
-        target_urn: "urn:baoclaw:artifact:proj:binary",
+        target_urn: "urn:kervan:artifact:proj:binary",
         is_stale: true,
-        root_cause: "urn:baoclaw:artifact:proj:spec",
+        root_cause: "urn:kervan:artifact:proj:spec",
         root_seq: 14,
         chain: [
           {
             seq: 18,
-            node: "urn:baoclaw:artifact:proj:impl",
+            node: "urn:kervan:artifact:proj:impl",
             relation: "WasInvalidatedBy",
             description: "Upstream impl changed",
           },
@@ -104,14 +104,14 @@ describe("visualizer module", () => {
   describe("generateCausalMermaid", () => {
     test("generates valid Mermaid flowchart for fresh artifact", () => {
       const mermaid = generateCausalMermaid({
-        target_urn: "urn:baoclaw:artifact:proj:readme",
+        target_urn: "urn:kervan:artifact:proj:readme",
         is_stale: false,
       });
 
       assert.match(mermaid, /^graph TD/);
       assert.match(
         mermaid,
-        /urn_baoclaw_artifact_proj_readme\["📄 readme"\]:::freshNode/,
+        /urn_kervan_artifact_proj_readme\["📄 readme"\]:::freshNode/,
       );
       assert.match(mermaid, /classDef freshNode/);
       assert.match(mermaid, /classDef staleNode/);
@@ -121,7 +121,7 @@ describe("visualizer module", () => {
       const input: CausalGraphData = {
         nodes: [
           {
-            id: "urn:baoclaw:artifact:doc",
+            id: "urn:kervan:artifact:doc",
             label: "doc",
             kind: "Entity",
             is_stale: false,
@@ -129,7 +129,7 @@ describe("visualizer module", () => {
           { id: "act:build:1", label: "Build Step", kind: "Activity" },
           { id: "agent:coder:1", label: "Coder Agent", kind: "Agent" },
           {
-            id: "urn:baoclaw:artifact:stale",
+            id: "urn:kervan:artifact:stale",
             label: "stale_doc",
             kind: "Entity",
             is_stale: true,
@@ -137,13 +137,13 @@ describe("visualizer module", () => {
         ],
         edges: [
           {
-            from: "urn:baoclaw:artifact:doc",
+            from: "urn:kervan:artifact:doc",
             to: "act:build:1",
             kind: "WasGeneratedBy",
           },
           { from: "act:build:1", to: "agent:coder:1", kind: "WasDerivedFrom" },
           {
-            from: "urn:baoclaw:artifact:stale",
+            from: "urn:kervan:artifact:stale",
             to: "act:build:1",
             kind: "WasInvalidatedBy",
           },
@@ -151,7 +151,7 @@ describe("visualizer module", () => {
       };
 
       const mermaid = generateCausalMermaid(input);
-      assert.match(mermaid, /urn_baoclaw_artifact_doc\["📄 doc"\]:::freshNode/);
+      assert.match(mermaid, /urn_kervan_artifact_doc\["📄 doc"\]:::freshNode/);
       assert.match(
         mermaid,
         /act_build_1\{\{"⚡ Build Step"\}\}:::activityNode/,
@@ -162,7 +162,7 @@ describe("visualizer module", () => {
       );
       assert.match(
         mermaid,
-        /urn_baoclaw_artifact_stale\["📄 stale_doc"\]:::staleNode/,
+        /urn_kervan_artifact_stale\["📄 stale_doc"\]:::staleNode/,
       );
 
       // Edge assertions

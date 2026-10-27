@@ -1,5 +1,5 @@
 /**
- * Unified exports for BaoClaw IPC Protocol types.
+ * Unified exports for Kervan IPC Protocol types.
  */
 
 export * from "./base.js";

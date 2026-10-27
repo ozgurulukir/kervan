@@ -1,20 +1,20 @@
-// BaoClaw Web theme system
+// Kervan Web theme system
 // - Applies a theme by setting <html data-theme="...">
 // - "auto" (default) removes the attribute and follows prefers-color-scheme:
 //   the dark :root palette applies as-is, and a prefers-color-scheme: light
 //   media block in style.css overrides it for light OS settings.
-// - Choice persists in localStorage ("baoclaw-theme").
+// - Choice persists in localStorage ("kervan-theme").
 // - Mermaid re-initializes per theme so diagrams match (dark vs light base).
 
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "baoclaw-theme";
+  const STORAGE_KEY = "kervan-theme";
 
   // id → label. Order = picker order. Grouped visually with optgroups below.
   const THEMES = [
     { id: "auto", label: "Auto (system)", group: "General", mermaid: null },
-    { id: "", label: "BaoClaw Classic", group: "General", mermaid: "dark" },
+    { id: "", label: "Kervan Classic", group: "General", mermaid: "dark" },
     {
       id: "catppuccin-latte",
       label: "Catppuccin Latte",
@@ -176,5 +176,5 @@
     init();
   }
 
-  window.BaoClawThemes = { apply, load, THEMES };
+  window.KervanThemes = { apply, load, THEMES };
 })();

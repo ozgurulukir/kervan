@@ -1,6 +1,6 @@
-# BaoClaw Feishu Gateway
+# Kervan Feishu Gateway
 
-Feishu (Lark) bridge for the BaoClaw daemon: allowlisted chats can chat with
+Feishu (Lark) bridge for the Kervan daemon: allowlisted chats can chat with
 the project session bound to the gateway's working directory, run slash
 commands, and answer interactive **tool-permission prompts**.
 
@@ -9,7 +9,7 @@ commands, and answer interactive **tool-permission prompts**.
 ```
 Feishu event ──▶ lark-cli event consume im.message.receive_v1 ──▶ gateway.ts
 gateway.ts   ──▶ lark-cli im +messages-send ──────────────────▶ Feishu chat
-gateway.ts   ──▶ Unix socket ──▶ BaoClaw daemon (shared session, tag "feishu")
+gateway.ts   ──▶ Unix socket ──▶ Kervan daemon (shared session, tag "feishu")
 ```
 
 All Feishu I/O goes through the external **`lark-cli`** subprocess — there is
@@ -27,15 +27,15 @@ no Feishu SDK dependency in this package.
    install -m 0755 lark-cli ~/.local/bin/lark-cli
    ```
 
-2. **A lark-cli profile named `baoclaw`** holding your Feishu app credentials
+2. **A lark-cli profile named `kervan`** holding your Feishu app credentials
    (app id + secret of the bot). `start.sh` switches to it on launch and
    restores your previous profile on exit:
 
    ```bash
-   lark-cli profile add baoclaw   # follow the prompts with your app id/secret
+   lark-cli profile add kervan   # follow the prompts with your app id/secret
    ```
 
-3. **An allowlist** — `feishu.allowedChatIds` in `~/.baoclaw/config.json`
+3. **An allowlist** — `feishu.allowedChatIds` in `~/.kervan/config.json`
    (array of chat `oc_…` IDs). Empty or missing means the gateway refuses to
    start.
 

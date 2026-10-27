@@ -1,6 +1,6 @@
 {
-  "name": "baoclaw-monorepo",
-  "version": "2.1.0",
+  "name": "kervan-monorepo",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -11,20 +11,20 @@
     "node": ">=22"
   },
   "allowScripts": {
-    "baoclaw-whatsapp": true
+    "kervan-whatsapp": true
   },
   "overrides": {
     "libsignal": "6.0.0"
   },
   "scripts": {
     "prepare": "husky || exit 0",
-    "format": "prettier --write . && cargo fmt --manifest-path baoclaw-core/Cargo.toml --all",
-    "lint": "eslint . --ext .ts,.tsx && cargo clippy --manifest-path baoclaw-core/Cargo.toml --all-targets --all-features -- -D warnings",
+    "format": "prettier --write . && cargo fmt --manifest-path kervan-core/Cargo.toml --all",
+    "lint": "eslint . --ext .ts,.tsx && cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features -- -D warnings",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "build:cli": "npm run build -w baoclaw-ipc",
-    "check:web": "npm run check -w baoclaw-web",
-    "check": "cargo check --manifest-path baoclaw-core/Cargo.toml --all-targets --all-features",
+    "build:cli": "npm run build -w kervan-ipc",
+    "check:web": "npm run check -w kervan-web",
+    "check": "cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
     "verify-all": "npm run format && npm run lint && npm run typecheck && npm run check"
   },
   "devDependencies": {

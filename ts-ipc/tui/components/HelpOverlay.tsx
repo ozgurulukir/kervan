@@ -22,7 +22,7 @@ const shortcuts = [
     key: "Ctrl+P / p",
     action: "Toggle auto-allow of tool permissions (persisted)",
   },
-  { key: "Ctrl+C", action: "Exit BaoClaw TUI" },
+  { key: "Ctrl+C", action: "Exit Kervan TUI" },
 ];
 
 export const HelpOverlay: React.FC<HelpOverlayProps> = ({

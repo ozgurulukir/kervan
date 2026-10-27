@@ -5,7 +5,7 @@
 ### Directory Structure
 
 ```
-~/.baoclaw/                          # User-level (global, cross-project)
+~/.kervan/                          # User-level (global, cross-project)
 ├── config.json                      # Main configuration
 ├── memory.jsonl                     # Global long-term memory
 ├── USER.md                         # Persistent user profile (injected into the system prompt)
@@ -30,9 +30,9 @@
 ├── telegram-gateway.pid             # Telegram gateway PID file
 └── telegram-gateway.log             # Telegram gateway log
 
-<project>/.baoclaw/                  # Project-level
+<project>/.kervan/                  # Project-level
 ├── config.json                      # Project-local config overrides (allowlist only: model, profile, turns, budgets)
-├── BAOCLAW.md                       # Project instructions → system prompt
+├── KERVAN.md                       # Project instructions → system prompt
 ├── mcp.json                         # Project MCP servers
 ├── mcp.local.json                   # Local MCP overrides (gitignored)
 ├── memory.jsonl                     # Project-level memories
@@ -42,7 +42,7 @@
 └── todo.json                        # Project todo list
 ```
 
-### `~/.baoclaw/config.json` — Main Configuration
+### `~/.kervan/config.json` — Main Configuration
 
 The recommended format uses **named model profiles** — each profile carries its
 own API key, base URL, and context window:
@@ -102,7 +102,7 @@ own API key, base URL, and context window:
 | `mcp_deferred_tools`                                                      | boolean       | `true`   | Register MCP tools as deferred stubs (placeholder schema) that expand to the full schema for the rest of a query once the model calls the tool or finds it via tool search                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `permissions`                                                             | object        | —        | Tool permission rules and knobs (`always_allow_rules`, `always_deny_rules`, `always_ask_rules`, `additional_search_dirs`, `additional_write_dirs`) — see [PERMISSIONS.md](PERMISSIONS.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `teams.*`                                                                 | object        | —        | Team orchestration: `enabled`, `max_subagents_per_team` (`8`), `max_total_budget_usd` (`10.0`, live team-spend cap enforced at pre-spawn and turn boundaries; teams without an explicit budget inherit it), `default_turn_limit` (`50`), `max_tokens_per_agent` (unset = no token cap), `max_cost_per_agent` (`1.0`), `agent_timeout_secs` (`900`), `max_team_duration_secs` (`1800`), `tool_permissions`, `lean_subagent_context` (`true`, names-only skills + no team guidance for sub-agents), `telemetry_emit` (`true`, gates the one `team-rollup` `task.completed` telemetry line per team close; the per-agent feed events stay on) — see [TEAMS.md](TEAMS.md) |
-| `fixtures.*`                                                              | object        | —        | Fixture loop (24D): `enabled` (`false` — the tick loop ships inert until switched on) and `dir` (default `<baoclaw_home>/_fixture/`; every `*.json` there declares one fixture). Global config only — `fixtures.*` is deliberately NOT project-overridable. See INTERNALS.md "Fixture loop (24D)" for the spec format and governance gates                                                                                                                                                                                                                                                                                                                            |
+| `fixtures.*`                                                              | object        | —        | Fixture loop (24D): `enabled` (`false` — the tick loop ships inert until switched on) and `dir` (default `<kervan_home>/_fixture/`; every `*.json` there declares one fixture). Global config only — `fixtures.*` is deliberately NOT project-overridable. See INTERNALS.md "Fixture loop (24D)" for the spec format and governance gates                                                                                                                                                                                                                                                                                                                             |
 | `catalog.*`                                                               | object        | —        | Central catalog knobs: `reactive` (`false`), `debounce_ms` (`300`), `max_lag` (`10000`), `conflict_policy`, `search` (`enabled`: false, `provider`: null, `max_doc_bytes`: 65536), and `fleet_visibility` (`"origin-tagged"`)                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `wake.*`                                                                  | object        | —        | Event-driven wake-ups: `enabled` (`true`), `max_turns` (`30`), `max_cost_usd` (`1.0`), `max_concurrent` (`2`), `default_min_interval_secs` (`60`), `max_payload_chars` (`4000`), `history_limit` (`50`), `webhook_bind` (unset = no listener) — see [EVENT-WAKEUPS.md](EVENT-WAKEUPS.md)                                                                                                                                                                                                                                                                                                                                                                              |
 | `network.*`                                                               | object        | —        | Daemon network settings: `proxy` (optional HTTP/S proxy URL), `http1_only` (`false`), `api_timeout_secs` (`300` - hard wall-clock timeout for LLM API calls)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -121,7 +121,7 @@ own API key, base URL, and context window:
 | `whatsapp.maxQueueSize`                                                   | number        | —        | Per-chat message queue bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `whatsapp.mediaEnabled` / `whatsapp.mediaMaxSizeMb`                       | bool / number | —        | Inbound media handling                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `whatsapp.reconnectMaxMs` / `whatsapp.proxy` / `whatsapp.sharedSessionId` | —             | —        | Reconnect backoff cap, proxy URL, daemon session tag                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `web.token`                                                               | string        | random   | Web UI auth token (`BAOCLAW_WEB_TOKEN` env overrides)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `web.token`                                                               | string        | random   | Web UI auth token (`KERVAN_WEB_TOKEN` env overrides)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `memory.*`                                                                | object        | —        | Long-term memory decay: `decay_rate`, `recall_boost`, `confirm_boost`, `reject_penalty`, `archive_threshold`, `max_entries`, `cleanup_interval_hours`, `prompt_char_budget` (chars allowed in the always-on memory prompt fragment, default 6000); `decision_extraction.enabled` (auto-extract decisions from architectural deliverables, default true) and `decision_extraction.min_importance` (importance assigned to persisted decisions, default 0.85, clamped to 0.0–1.0)                                                                                                                                                                                       |
 
 The legacy **flat format** still works and is auto-migrated to a `"primary"`
@@ -142,15 +142,15 @@ per-profile `max_retries_per_model` is synced into the top-level field the
 fallback chain reads; the top-level `tool_output_threshold_chars` caps every
 tool result unless a tool declares a tighter limit.
 
-`~/.baoclaw/warmup.json` (auto-created) stores context-warmup tuning.
+`~/.kervan/warmup.json` (auto-created) stores context-warmup tuning.
 
-WhatsApp session credentials are stored under `~/.baoclaw/whatsapp-auth/`
+WhatsApp session credentials are stored under `~/.kervan/whatsapp-auth/`
 (the directory restricted to the owner `0700`, credential files `0600`).
 
 ### `mcp.json` — MCP servers
 
-MCP servers are configured in `~/.baoclaw/mcp.json` (user scope),
-`<cwd>/.baoclaw/mcp.json` (project), `<cwd>/.baoclaw/mcp.local.json`
+MCP servers are configured in `~/.kervan/mcp.json` (user scope),
+`<cwd>/.kervan/mcp.json` (project), `<cwd>/.kervan/mcp.local.json`
 (gitignored overrides), and `plugins/*/mcp.json` in either scope. The first
 definition of a name wins. At boot the daemon connects every enabled server —
 spawning `stdio` processes and reaching `http` (Streamable HTTP) / `sse`
@@ -193,46 +193,46 @@ their full schema for the rest of a query once used or surfaced by tool
 search. See also the `mcp_*` knobs in the main table above.
 Environment variables:
 
-- `BAOCLAW_MODEL` — overrides the active model name (fallback: `ANTHROPIC_MODEL`)
-- `BAOCLAW_API_TYPE` — overrides the primary API protocol (`anthropic`, `openai`, `gemini`)
-- `BAOCLAW_MAX_TURNS` — hard ceiling on turns per query
-- `BAOCLAW_MAX_BUDGET_USD` — per-query cost ceiling in USD
-- `BAOCLAW_PROFILE` — selects primary model profile by name (must exist in `model_profiles`)
+- `KERVAN_MODEL` — overrides the active model name (fallback: `ANTHROPIC_MODEL`)
+- `KERVAN_API_TYPE` — overrides the primary API protocol (`anthropic`, `openai`, `gemini`)
+- `KERVAN_MAX_TURNS` — hard ceiling on turns per query
+- `KERVAN_MAX_BUDGET_USD` — per-query cost ceiling in USD
+- `KERVAN_PROFILE` — selects primary model profile by name (must exist in `model_profiles`)
 - `ANTHROPIC_API_KEY` — API key, used when the active profile has no `api_key`
-- `ANTHROPIC_MODEL` — overrides the active model name (fallback if `BAOCLAW_MODEL` unset)
+- `ANTHROPIC_MODEL` — overrides the active model name (fallback if `KERVAN_MODEL` unset)
 - `ANTHROPIC_BASE_URL` — used as the base URL when `base_url` / `openai_base_url` is not set in config
 - `ANTHROPIC_API_PATH` — overrides the Anthropic messages path
 - `OPENAI_API_KEY` / `OPENAI_BASE_URL` — credentials for `api_type: "openai"` profiles without a profile key
 - `BRAVE_SEARCH_API_KEY` — for WebSearch tool
 - `IMAGE_GEN_MODEL` — image generation model override
-- `BAOCLAW_SANDBOX_IMAGE` — Docker image for `--sandbox docker`
-- `BAOCLAW_HTTP1_ONLY` — force HTTP/1.1 for the Anthropic endpoint
-- `BAOCLAW_FEISHU_BOT_OPEN_ID` — Feishu gateway: bot identity used to ignore message echoes (per-deployment override)
+- `KERVAN_SANDBOX_IMAGE` — Docker image for `--sandbox docker`
+- `KERVAN_HTTP1_ONLY` — force HTTP/1.1 for the Anthropic endpoint
+- `KERVAN_FEISHU_BOT_OPEN_ID` — Feishu gateway: bot identity used to ignore message echoes (per-deployment override)
 - `TELEGRAM_BOT_TOKEN` — fallback for `telegram.token`
-- `BAOCLAW_TELEGRAM_CWD` — Telegram gateway: project directory override
-- `BAOCLAW_TG_THINKING` — Telegram gateway: Thought (💭) preview policy; `off` = never send, `all` = one preview per thinking→assistant transition (legacy), unset or any other value = capped at one preview per turn (default)
-- `BAOCLAW_WEB_TOKEN` / `BAOCLAW_WEB_HOST` — Web gateway auth token and bind host (port comes from the `--port` flag)
-- `BAOCLAW_WAKE_WEBHOOK_TOKEN` — wake webhook listener bearer token (env only, never in config files); unset or empty = every request rejected
-- `BAOCLAW_CONFIG_PATH` — explicit config file path override (takes highest precedence across core, CLI/TUI, and gateways); the value is trimmed, blank = unset
-- `BAOCLAW_HOME` — directory containing `config.json` (`~/.baoclaw` override across core, CLI/TUI, and gateways); the value is trimmed everywhere (the shared `baoclawHome()` TS helper and the Rust `config_path`), blank = unset, so a whitespace-padded value cannot fork a second root
-- `BAOCLAW_CAS_FORCE_REHASH` — set to exactly `1` to bypass the CAS publish-side hash memo (see "CAS deliverables & catalog registration" below): every publish re-hashes from the bytes instead of reusing memoized digests. Default unset (memo hits allowed). A distrust/forensics escape hatch — recomputed digests still refresh the memo, so unsetting the knob resumes normal hits
+- `KERVAN_TELEGRAM_CWD` — Telegram gateway: project directory override
+- `KERVAN_TG_THINKING` — Telegram gateway: Thought (💭) preview policy; `off` = never send, `all` = one preview per thinking→assistant transition (legacy), unset or any other value = capped at one preview per turn (default)
+- `KERVAN_WEB_TOKEN` / `KERVAN_WEB_HOST` — Web gateway auth token and bind host (port comes from the `--port` flag)
+- `KERVAN_WAKE_WEBHOOK_TOKEN` — wake webhook listener bearer token (env only, never in config files); unset or empty = every request rejected
+- `KERVAN_CONFIG_PATH` — explicit config file path override (takes highest precedence across core, CLI/TUI, and gateways); the value is trimmed, blank = unset
+- `KERVAN_HOME` — directory containing `config.json` (`~/.kervan` override across core, CLI/TUI, and gateways); the value is trimmed everywhere (the shared `kervanHome()` TS helper and the Rust `config_path`), blank = unset, so a whitespace-padded value cannot fork a second root
+- `KERVAN_CAS_FORCE_REHASH` — set to exactly `1` to bypass the CAS publish-side hash memo (see "CAS deliverables & catalog registration" below): every publish re-hashes from the bytes instead of reusing memoized digests. Default unset (memo hits allowed). A distrust/forensics escape hatch — recomputed digests still refresh the memo, so unsetting the knob resumes normal hits
 - `XDG_RUNTIME_DIR` — daemon socket location on Linux
 
 ### 5-Tier Configuration Hierarchy
 
-BaoClaw resolves its runtime configuration via a deterministic 5-tier precedence order:
+Kervan resolves its runtime configuration via a deterministic 5-tier precedence order:
 
 $$\text{Defaults} \prec \text{Global Config} \prec \text{Project Config} \prec \text{Environment Variables} \prec \text{CLI Flags}$$
 
-1. **Tier 1 (Builtin Defaults)**: Compiled fallback values in `BaoclawConfig::default()`.
-2. **Tier 2 (Global User Config)**: `~/.baoclaw/config.json` (or custom path via `--config <path>` or `BAOCLAW_CONFIG_PATH`).
-3. **Tier 3 (Project-Local Config)**: `<cwd>/.baoclaw/config.json` (strict allowlist only).
-4. **Tier 4 (Environment Variables)**: `BAOCLAW_MODEL`, `BAOCLAW_API_TYPE`, `BAOCLAW_MAX_TURNS`, `BAOCLAW_MAX_BUDGET_USD`, `BAOCLAW_PROFILE` (and `ANTHROPIC_MODEL`).
+1. **Tier 1 (Builtin Defaults)**: Compiled fallback values in `KervanConfig::default()`.
+2. **Tier 2 (Global User Config)**: `~/.kervan/config.json` (or custom path via `--config <path>` or `KERVAN_CONFIG_PATH`).
+3. **Tier 3 (Project-Local Config)**: `<cwd>/.kervan/config.json` (strict allowlist only).
+4. **Tier 4 (Environment Variables)**: `KERVAN_MODEL`, `KERVAN_API_TYPE`, `KERVAN_MAX_TURNS`, `KERVAN_MAX_BUDGET_USD`, `KERVAN_PROFILE` (and `ANTHROPIC_MODEL`).
 5. **Tier 5 (CLI Launch Flags)**: `--model <name>`, `--profile <name>` (highest priority).
 
-### `<project>/.baoclaw/config.json` — Project-Local Configuration Overrides
+### `<project>/.kervan/config.json` — Project-Local Configuration Overrides
 
-Repositories can supply workspace-specific settings in `<cwd>/.baoclaw/config.json`. Because repo-controlled files are untrusted, BaoClaw enforces a strict Single Source of Truth (SSOT) allowlist (`PROJECT_OVERRIDABLE_KEYS`):
+Repositories can supply workspace-specific settings in `<cwd>/.kervan/config.json`. Because repo-controlled files are untrusted, Kervan enforces a strict Single Source of Truth (SSOT) allowlist (`PROJECT_OVERRIDABLE_KEYS`):
 
 - **Permitted Keys**:
   - `model` (model name string)
@@ -250,7 +250,7 @@ Repositories can supply workspace-specific settings in `<cwd>/.baoclaw/config.js
   All security-critical, network, wake, credential, permission, and MCP settings are strictly ignored with a warning naming the key (never the value):
   `api_key`, `base_url`, `openai_base_url`, `model_profiles`, `network`, `wake`, `permissions`, `teams.tool_permissions`, `teams.git_author`, `mcp_servers`, `telegram`, `feishu`, `whatsapp`, `web`.
 
-### `<project>/.baoclaw/BAOCLAW.md` — Project Instructions
+### `<project>/.kervan/KERVAN.md` — Project Instructions
 
 Injected into the system prompt for every conversation in this project. Write anything the agent should know about your project.
 
@@ -267,15 +267,15 @@ Controls whether this workspace's catalog entries participate in fleet-wide disc
 - `"origin-tagged"` (**default**): entries are visible to paired/authorized mesh peers with origin + attestation attribution (the ADR #180 Phase-1 behavior). Sensitive artifacts stamped `min_viewer_tier` (a mesh trust-tier name, e.g. `"director"`) surface only for tier-authorized viewers — the same `TrustTier` model the agent mailbox gate enforces. Stamps fail closed: malformed or non-string stamp values hide the entry, and the quarantined `Untrusted` tier sees nothing, stamp or not.
 - `"local-only"`: this workspace NEVER leaks catalog entries into fleet queries/aggregates (`aggregate_fleet_status`, `query_all` fan-out, omni-search federation including the cross-project deliverable scan that serves remote peers) and publishes nothing onto the fleet event bus, so nothing propagates over the mesh bridge. Entries remain node-local.
 
-Setting it globally (either value) in `~/.baoclaw/config.json` (governs the daemon's active workspace):
+Setting it globally (either value) in `~/.kervan/config.json` (governs the daemon's active workspace):
 
 ```json
 { "catalog": { "fleet_visibility": "local-only" } }
 ```
 
-Per-workspace override in `<project>/.baoclaw/config.json` accepts **only** `"local-only"` (hide yourself; you can never use a repo-local file to widen exposure). The override applies both to the daemon's active workspace and to every other registered workspace when its store is opened for a fleet query — a repo can always hide its own entries, wherever they are served from. An absent knob means `"origin-tagged"` — zero behavior change for existing workspaces.
+Per-workspace override in `<project>/.kervan/config.json` accepts **only** `"local-only"` (hide yourself; you can never use a repo-local file to widen exposure). The override applies both to the daemon's active workspace and to every other registered workspace when its store is opened for a fleet query — a repo can always hide its own entries, wherever they are served from. An absent knob means `"origin-tagged"` — zero behavior change for existing workspaces.
 
-Fleet queries report the sha-deduped logical-artifact total (`total_logical_artifacts` in `catalogFleetStatus` / `bao-team catalog fleet`): the same artifact registered by its publisher and its landing node counts once. Registration events feed a bounded in-memory fleet fold (stalest entries evicted past 4096 artifacts).
+Fleet queries report the sha-deduped logical-artifact total (`total_logical_artifacts` in `catalogFleetStatus` / `kervan-team catalog fleet`): the same artifact registered by its publisher and its landing node counts once. Registration events feed a bounded in-memory fleet fold (stalest entries evicted past 4096 artifacts).
 
 Sensitive stamps get a real producer through the mailbox doctrine: accepting a `context_handoff` or `decision_request` envelope that references a locally-held artifact stamps that artifact with the message class's own delivery tier (`director`) in the local catalog, so what rode a director-class exchange stays director-visible in fleet queries. The stamp is monotone — a director-class exchange never loosens an existing higher (or kill-switch malformed) stamp.
 
@@ -285,17 +285,17 @@ Remote sub-agent deliverables travel as **content-addressed CAS transfers**, not
 
 - **Manifest-declared only**: publication covers exactly the paths declared in the `deliverables` list (threaded from the team spec's / team object's `agents[].deliverables`, the inline `TeamTool` agents list (#222), or the `subagent_task` request input). An empty or missing list means no publication — nothing is scraped from the execution directory. Every path is re-validated against worktree containment (absolute paths and `..` rejected), size-capped (`CAS_MAX_TRANSFER_BYTES`, 256 MiB), and capped at 16 files per dispatch.
 - **Sha verified before landing**: each published file is hashed with a streaming SHA-256, and both transfer directions re-verify the digest — the worker before promoting bytes into its store, the caller before landing fetched bytes into the workspace. Catalog registration on both sides (publisher + landing perspectives) is sha-anchored with the VERIFIED digest; cache/CAS blobs are never registered.
-- **The hash memo is local trusted state**: resumable re-publish keeps a per-store memo at `<store>/memo.json` mapping (project slug, canonical path, size, mtime) → sha256, so unchanged deliverables skip the re-hash/re-write and all-hit publishes log `resumable: N/N cache-hit`; a fetch whose sha is already in the caller's local store short-circuits before any network dial. This is the ccache-class tradeoff: content changed at the exact same size AND mtime yields a stale sha. Entries are written only from locally computed hashes — never from peer/network input. When that tradeoff is unacceptable (distrust, forensics), set `BAOCLAW_CAS_FORCE_REHASH=1` (see environment variables above) to force full re-hashing while still refreshing the memo.
+- **The hash memo is local trusted state**: resumable re-publish keeps a per-store memo at `<store>/memo.json` mapping (project slug, canonical path, size, mtime) → sha256, so unchanged deliverables skip the re-hash/re-write and all-hit publishes log `resumable: N/N cache-hit`; a fetch whose sha is already in the caller's local store short-circuits before any network dial. This is the ccache-class tradeoff: content changed at the exact same size AND mtime yields a stale sha. Entries are written only from locally computed hashes — never from peer/network input. When that tradeoff is unacceptable (distrust, forensics), set `KERVAN_CAS_FORCE_REHASH=1` (see environment variables above) to force full re-hashing while still refreshing the memo.
 
 ### Dynamic Configuration Hot-Reload & Runtime Mutation
 
-BaoClaw allows updating models, operational knobs, tool caps, and permissions without restarting the daemon or disconnecting gateways.
+Kervan allows updating models, operational knobs, tool caps, and permissions without restarting the daemon or disconnecting gateways.
 
 #### Interactive Commands (CLI / TUI)
 
 - `/config` (or `/config show`): Print full configuration with secret credentials (`api_key`, `token`, `password`) masked.
-- `/config reload`: Hot-reload `~/.baoclaw/config.json` from disk. Applies changes to all models, timeouts, concurrency limits, and in-memory caches immediately.
-- `/config set <key> <value> [--confirm]`: Atomically modify a configuration key and write it to `~/.baoclaw/config.json`. Dotted paths (`catalog.debounce_ms`, `network.api_timeout_secs`) are supported.
+- `/config reload`: Hot-reload `~/.kervan/config.json` from disk. Applies changes to all models, timeouts, concurrency limits, and in-memory caches immediately.
+- `/config set <key> <value> [--confirm]`: Atomically modify a configuration key and write it to `~/.kervan/config.json`. Dotted paths (`catalog.debounce_ms`, `network.api_timeout_secs`) are supported.
 
 #### JSON-RPC Methods
 
@@ -310,13 +310,13 @@ The following caps update immediately at runtime across all in-flight and future
 - `bash_max_timeout_ms` (`config::bash_max_timeout_ms()`)
 - `tool_output_threshold_chars` (`config::tool_output_threshold()`)
 
-### TypeScript Unified Config SDK (`baoclaw-ipc/config`)
+### TypeScript Unified Config SDK (`kervan-ipc/config`)
 
-All TypeScript surfaces (`ts-ipc`, `tui`, `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`) share a single canonical configuration module exported from `baoclaw-ipc/config` (`ts-ipc/config.ts`).
+All TypeScript surfaces (`ts-ipc`, `tui`, `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, `gateways/web`) share a single canonical configuration module exported from `kervan-ipc/config` (`ts-ipc/config.ts`).
 
-- **Typed Models**: Full parity with Rust `BaoclawConfig` and gateway sub-sections (`BaoClawConfig`, `ModelProfile`, `TelegramConfig`, `FeishuConfig`, `WhatsAppConfig`, `WebConfig`, `WakeConfig`, etc.).
+- **Typed Models**: Full parity with Rust `KervanConfig` and gateway sub-sections (`KervanConfig`, `ModelProfile`, `TelegramConfig`, `FeishuConfig`, `WhatsAppConfig`, `WebConfig`, `WakeConfig`, etc.).
 - **Operations**:
-  - `configPath(customPath?)`: Standardized resolution (`customPath` > `BAOCLAW_CONFIG_PATH` > `BAOCLAW_HOME/config.json` > `~/.baoclaw/config.json`).
+  - `configPath(customPath?)`: Standardized resolution (`customPath` > `KERVAN_CONFIG_PATH` > `KERVAN_HOME/config.json` > `~/.kervan/config.json`).
   - `loadConfig(customPath?)`: Safe deserialization, automatic profile normalization, and gateway configuration mapping.
   - `saveConfig(config, customPath?)`: Atomic `.tmp` file write with strict `0600` permissions on Unix.
   - `resolveApiKey(config, profileName?)`: Credential resolution matching Rust core precedence (profile key > legacy key > provider environment variables).

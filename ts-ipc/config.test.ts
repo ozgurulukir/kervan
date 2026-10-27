@@ -12,50 +12,50 @@ import {
   normalizeProfiles,
   syncProfilesToLegacy,
   createDefaultConfig,
-  type BaoClawConfig,
+  type KervanConfig,
 } from "./config.js";
 
-test("configPath respects precedence: customPath > BAOCLAW_CONFIG_PATH > BAOCLAW_HOME > default", () => {
-  const origConfigPath = process.env.BAOCLAW_CONFIG_PATH;
-  const origHome = process.env.BAOCLAW_HOME;
+test("configPath respects precedence: customPath > KERVAN_CONFIG_PATH > KERVAN_HOME > default", () => {
+  const origConfigPath = process.env.KERVAN_CONFIG_PATH;
+  const origHome = process.env.KERVAN_HOME;
 
   try {
     // 1. Custom path wins over everything
-    process.env.BAOCLAW_CONFIG_PATH = "/env/config.json";
-    process.env.BAOCLAW_HOME = "/env/home";
+    process.env.KERVAN_CONFIG_PATH = "/env/config.json";
+    process.env.KERVAN_HOME = "/env/home";
     assert.strictEqual(
       configPath("/custom/my-config.json"),
       "/custom/my-config.json",
     );
 
-    // 2. BAOCLAW_CONFIG_PATH wins over BAOCLAW_HOME
-    delete process.env.BAOCLAW_HOME;
+    // 2. KERVAN_CONFIG_PATH wins over KERVAN_HOME
+    delete process.env.KERVAN_HOME;
     assert.strictEqual(configPath(), "/env/config.json");
 
-    // 3. BAOCLAW_HOME used when BAOCLAW_CONFIG_PATH is not set
-    delete process.env.BAOCLAW_CONFIG_PATH;
-    process.env.BAOCLAW_HOME = "/env/home";
+    // 3. KERVAN_HOME used when KERVAN_CONFIG_PATH is not set
+    delete process.env.KERVAN_CONFIG_PATH;
+    process.env.KERVAN_HOME = "/env/home";
     assert.strictEqual(configPath(), path.join("/env/home", "config.json"));
 
-    // 4. Default ~/.baoclaw/config.json
-    delete process.env.BAOCLAW_HOME;
+    // 4. Default ~/.kervan/config.json
+    delete process.env.KERVAN_HOME;
     const defaultPath = path.join(
       process.env.HOME || process.env.USERPROFILE || os.homedir() || ".",
-      ".baoclaw",
+      ".kervan",
       "config.json",
     );
     assert.strictEqual(configPath(), defaultPath);
   } finally {
     if (origConfigPath !== undefined)
-      process.env.BAOCLAW_CONFIG_PATH = origConfigPath;
-    else delete process.env.BAOCLAW_CONFIG_PATH;
-    if (origHome !== undefined) process.env.BAOCLAW_HOME = origHome;
-    else delete process.env.BAOCLAW_HOME;
+      process.env.KERVAN_CONFIG_PATH = origConfigPath;
+    else delete process.env.KERVAN_CONFIG_PATH;
+    if (origHome !== undefined) process.env.KERVAN_HOME = origHome;
+    else delete process.env.KERVAN_HOME;
   }
 });
 
 test("loadConfig returns default configuration when file does not exist or is corrupt", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-cfg-test-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-test-"));
   try {
     const missingFile = path.join(tmpDir, "missing.json");
     const cfg = loadConfig(missingFile);
@@ -106,7 +106,7 @@ test("normalizeProfiles and syncProfilesToLegacy auto-migrate legacy model and f
 });
 
 test("loadConfig maps flat and nested gateway configurations consistently", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-cfg-gw-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-gw-"));
   try {
     const testFile = path.join(tmpDir, "config.json");
     const raw = {
@@ -255,7 +255,7 @@ test("maskSecretValues recursively redacts tokens, secrets, and passwords withou
 });
 
 test("saveConfig atomically writes file with 0600 permissions on Unix", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-cfg-save-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-save-"));
   try {
     const filePath = path.join(tmpDir, "config.json");
     const cfg = createDefaultConfig();
@@ -280,7 +280,7 @@ test("saveConfig atomically writes file with 0600 permissions on Unix", () => {
 });
 
 test("loadConfig maps telegram.escalationChatId with safe-integer validation", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-cfg-esc-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-esc-"));
   try {
     const filePath = path.join(tmpDir, "config.json");
 

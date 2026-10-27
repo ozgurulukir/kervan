@@ -13,7 +13,7 @@ describe("export module", () => {
       const entries: TranscriptEntry[] = [
         {
           role: "user",
-          text: "Hello BaoClaw",
+          text: "Hello Kervan",
           timestamp: "2025-01-01 10:00:00",
         },
         {
@@ -31,11 +31,11 @@ describe("export module", () => {
         sessionId: "session-123",
       });
 
-      assert.match(markdown, /# BaoClaw Conversation Export/);
+      assert.match(markdown, /# Kervan Conversation Export/);
       assert.match(markdown, /\*\*Session\*\*: session-123/);
       assert.match(markdown, /\*\*Messages\*\*: 2/);
       assert.match(markdown, /## User \(2025-01-01 10:00:00\)/);
-      assert.match(markdown, /Hello BaoClaw/);
+      assert.match(markdown, /Hello Kervan/);
       assert.match(markdown, /## Assistant \(2025-01-01 10:00:05\)/);
       assert.match(markdown, /Hello! How can I help\?/);
       assert.match(markdown, /### Tool Call/);
@@ -68,18 +68,18 @@ describe("export module", () => {
   });
 
   describe("defaultExportFilename", () => {
-    test("returns filename matching baoclaw-export pattern with default or specified format", () => {
+    test("returns filename matching kervan-export pattern with default or specified format", () => {
       const filename = defaultExportFilename();
-      assert.match(filename, /^baoclaw-export-\d{8}-\d{6}\.md$/);
+      assert.match(filename, /^kervan-export-\d{8}-\d{6}\.md$/);
 
       const pdfFilename = defaultExportFilename("pdf");
-      assert.match(pdfFilename, /^baoclaw-export-\d{8}-\d{6}\.pdf$/);
+      assert.match(pdfFilename, /^kervan-export-\d{8}-\d{6}\.pdf$/);
     });
   });
 
   describe("markdownToPdf", () => {
     test("converts Markdown content to a valid PDF buffer", async () => {
-      const sampleMd = `# BaoClaw Conversation Export
+      const sampleMd = `# Kervan Conversation Export
 **Session**: test-session
 **Time**: 2026-03-03 12:00:00
 **Messages**: 2

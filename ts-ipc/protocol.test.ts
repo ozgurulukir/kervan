@@ -45,7 +45,7 @@ describe("IPC Protocol Contract & Schema Parity", () => {
   it("Parity with Rust: ALL_IPC_METHODS matches router.rs ClientMethod definitions", () => {
     const routerPath = path.resolve(
       path.dirname(new URL(import.meta.url).pathname),
-      "../baoclaw-core/src/ipc/router.rs",
+      "../kervan-core/src/ipc/router.rs",
     );
     assert.ok(
       fs.existsSync(routerPath),

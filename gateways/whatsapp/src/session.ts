@@ -6,7 +6,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import * as readline from "readline";
-import { createLogger } from "baoclaw-ipc/logger";
+import { createLogger } from "kervan-ipc/logger";
 
 const runtimeLogger = createLogger("whatsapp");
 const log = (level: "info" | "warn" | "error", args: unknown[]) =>
@@ -58,7 +58,7 @@ const logger = {
 } as any;
 
 export function getAuthDir(): string {
-  return path.join(os.homedir(), ".baoclaw", AUTH_DIR_NAME);
+  return path.join(os.homedir(), ".kervan", AUTH_DIR_NAME);
 }
 
 function secureAuthDirectory(authDir: string): void {
@@ -264,7 +264,7 @@ export class SessionManager {
         const generation = ++this.connectionGeneration;
         const browserConfig = Browsers
           ? Browsers.ubuntu("Chrome")
-          : ["BaoClaw", "Chrome", "22.04"];
+          : ["Kervan", "Chrome", "22.04"];
 
         const sock = makeWASocket({
           auth: state,

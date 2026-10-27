@@ -20,7 +20,7 @@ results.
 4. The session's final text is broadcast to all clients as a `wake_result`
    notification and recorded in the wake history.
 
-Subscriptions persist in `~/.baoclaw/wake.json` and survive daemon
+Subscriptions persist in `~/.kervan/wake.json` and survive daemon
 restarts.
 
 ## Event kinds
@@ -88,7 +88,7 @@ parameter, replacing the poll-status loop:
 ## Webhook trigger (opt-in)
 
 ```jsonc
-// ~/.baoclaw/config.json
+// ~/.kervan/config.json
 {
   "wake": {
     "webhook_bind": "127.0.0.1:8199",
@@ -98,22 +98,22 @@ parameter, replacing the poll-status loop:
 
 ```console
 # token comes from the environment only — never from config files
-export BAOCLAW_WAKE_WEBHOOK_TOKEN="$(openssl rand -hex 32)"
+export KERVAN_WAKE_WEBHOOK_TOKEN="$(openssl rand -hex 32)"
 ```
 
 ```console
 curl -s -X POST "http://127.0.0.1:8199/wake/pr-review" \
-  -H "Authorization: Bearer $BAOCLAW_WAKE_WEBHOOK_TOKEN" \
+  -H "Authorization: Bearer $KERVAN_WAKE_WEBHOOK_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"action":"opened","number":7}'
 ```
 
 - `202` — subscription triggered; `404` — unknown subscription; `401` — bad
-  token; `403` — listener up but `BAOCLAW_WAKE_WEBHOOK_TOKEN` not set; `429`
+  token; `403` — listener up but `KERVAN_WAKE_WEBHOOK_TOKEN` not set; `429`
   — rate limited; `409` — skipped by another guardrail.
-- The token is read from `BAOCLAW_WAKE_WEBHOOK_TOKEN` at startup and must be
+- The token is read from `KERVAN_WAKE_WEBHOOK_TOKEN` at startup and must be
   presented in the `Authorization: Bearer` header or the
-  `X-Baoclaw-Token` header — query strings are not a token transport. A
+  `X-Kervan-Token` header — query strings are not a token transport. A
   set-but-empty variable counts as unset. Without a token the listener
   rejects every request (fail closed).
 - Bind to loopback unless a gateway fronts the port.
