@@ -61,4 +61,5 @@ export {
 } from "./protocol.js";
 
 export * from "./gateway/index.js";
+export * from "./brand.js";
 export * from "./config.js";

@@ -9,6 +9,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { SOCKET_NAME } from "./brand.js";
 import { IpcClient } from "./client.js";
 import { createLogger } from "./logger.js";
 
@@ -31,6 +32,7 @@ export interface DaemonConnectorOptions {
 }
 
 export function getSocketDir(): string {
+  // brand-literal (Phase B): "baoclaw-sockets" legacy socket dir name.
   return path.join(os.tmpdir(), "baoclaw-sockets");
 }
 
@@ -54,10 +56,10 @@ export function resolveFixedSocket(): string | null {
   if (process.platform === "linux") {
     const runtimeDir = process.env.XDG_RUNTIME_DIR;
     return runtimeDir && fs.existsSync(runtimeDir)
-      ? path.join(runtimeDir, "baoclaw.sock")
+      ? path.join(runtimeDir, SOCKET_NAME)
       : null;
   }
-  return path.join(getSocketDir(), "baoclaw.sock");
+  return path.join(getSocketDir(), SOCKET_NAME);
 }
 
 /**

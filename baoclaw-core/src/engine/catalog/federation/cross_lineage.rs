@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use crate::brand;
 use crate::engine::catalog::entry::IndexEntry;
 use crate::engine::catalog::history::{CausalStep, WhyExplanation};
 use crate::engine::catalog::CatalogError;
@@ -30,7 +31,7 @@ pub async fn stitch_cross_project_why(
 
     if let Some(ref root) = explanation.root_cause {
         let clean_root = root.split(' ').next().unwrap_or(root);
-        if clean_root.starts_with("urn:baoclaw:") && !visited.contains(clean_root) {
+        if clean_root.starts_with(brand::URN_NAMESPACE) && !visited.contains(clean_root) {
             if let Ok((_, p, _)) = IndexEntry::parse_urn(clean_root) {
                 if p != downstream_project {
                     external_candidates.push(clean_root.to_string());
@@ -41,7 +42,7 @@ pub async fn stitch_cross_project_why(
 
     for step in &explanation.chain {
         let node_urn = step.node.split(' ').next().unwrap_or(&step.node);
-        if node_urn.starts_with("urn:baoclaw:") && !visited.contains(node_urn) {
+        if node_urn.starts_with(brand::URN_NAMESPACE) && !visited.contains(node_urn) {
             if let Ok((_, p, _)) = IndexEntry::parse_urn(node_urn) {
                 if p != downstream_project && !external_candidates.contains(&node_urn.to_string()) {
                     external_candidates.push(node_urn.to_string());
@@ -60,7 +61,7 @@ pub async fn stitch_cross_project_why(
             for dep in deps {
                 if let Some(dep_str) = dep.as_str() {
                     let trimmed = dep_str.trim();
-                    if trimmed.starts_with("urn:baoclaw:") && !visited.contains(trimmed) {
+                    if trimmed.starts_with(brand::URN_NAMESPACE) && !visited.contains(trimmed) {
                         if let Ok((_, p, _)) = IndexEntry::parse_urn(trimmed) {
                             if p != downstream_project
                                 && !external_candidates.contains(&trimmed.to_string())

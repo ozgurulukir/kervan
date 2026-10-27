@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use super::CatalogError;
+use crate::brand;
 
 /// Categories of items registered in the BaoClaw central catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -104,15 +105,22 @@ impl IndexEntry {
     pub fn build_urn(category: IndexCategory, project: &str, resource_id: &str) -> String {
         let clean_project = sanitize_urn_part(project);
         let clean_id = sanitize_urn_part(resource_id);
-        format!("urn:baoclaw:{}:{}:{}", category, clean_project, clean_id)
+        format!(
+            "{}{}:{}:{}",
+            brand::URN_NAMESPACE,
+            category,
+            clean_project,
+            clean_id
+        )
     }
 
     /// Parse a canonical URN into its constituent components: (Category, ProjectSlug, ResourceId).
     pub fn parse_urn(urn: &str) -> Result<(IndexCategory, String, String), CatalogError> {
         let parts: Vec<&str> = urn.split(':').collect();
-        if parts.len() < 5 || parts[0] != "urn" || parts[1] != "baoclaw" {
+        if parts.len() < 5 || parts[0] != "urn" || parts[1] != brand::BRAND_NAME {
             return Err(CatalogError::InvalidUrn(format!(
-                "Expected 'urn:baoclaw:<category>:<project>:<id>', got '{}'",
+                "Expected '{}<category>:<project>:<id>', got '{}'",
+                brand::URN_NAMESPACE,
                 urn
             )));
         }
