@@ -1,5 +1,5 @@
 /**
- * CatalogWatch: Resumable, ordered event watch cursor for BaoClaw Gateway SDK.
+ * CatalogWatch: Resumable, ordered event watch cursor for Kervan Gateway SDK.
  *
  * Implements gap-free, at-least-once event delivery with automatic resumption
  * from persistent consumer checkpoints.

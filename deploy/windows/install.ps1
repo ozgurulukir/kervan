@@ -1,4 +1,4 @@
-# BaoClaw Windows Service - Installation Script
+# Kervan Windows Service - Installation Script
 # Run as Administrator
 #
 # Usage: PowerShell -ExecutionPolicy Bypass -File install.ps1
@@ -6,19 +6,19 @@
 #Requires -RunAsAdministrator
 
 $ErrorActionPreference = "Stop"
-$serviceName = "BaoClawDaemon"
+$serviceName = "KervanDaemon"
 
 Write-Host "════════════════════════════════════════════════════════════"
-Write-Host "  BaoClaw Windows Service - Installation" -ForegroundColor Cyan
+Write-Host "  Kervan Windows Service - Installation" -ForegroundColor Cyan
 Write-Host "════════════════════════════════════════════════════════════"
 
 # 1. Find executable
-$exePath = Join-Path $PSScriptRoot "..\..\baoclaw-core\target\release\baoclaw-core.exe"
+$exePath = Join-Path $PSScriptRoot "..\..\kervan-core\target\release\kervan-core.exe"
 $exePath = [System.IO.Path]::GetFullPath($exePath)
 
 if (-not (Test-Path $exePath)) {
     Write-Host "[X] Daemon executable not found at: $exePath" -ForegroundColor Red
-    Write-Host "  Please build first: cd baoclaw-core && cargo build --release" -ForegroundColor Yellow
+    Write-Host "  Please build first: cd kervan-core && cargo build --release" -ForegroundColor Yellow
     exit 1
 }
 
@@ -66,7 +66,7 @@ Write-Host ""
 Write-Host "Service name:   $serviceName"
 Write-Host "Display name:   $($svc.DisplayName)"
 Write-Host "Auto-start:     Yes (on boot)"
-Write-Host "Socket path:    $env:TEMP\baoclaw-sockets\baoclaw.sock"
+Write-Host "Socket path:    $env:TEMP\kervan-sockets\kervan.sock"
 Write-Host ""
 Write-Host "Manage with:"
 Write-Host "  Start:   Start-Service $serviceName"

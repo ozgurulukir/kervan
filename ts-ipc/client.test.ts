@@ -10,7 +10,7 @@ async function withServer(
   handler: (socket: net.Socket, request: Record<string, unknown>) => void,
   run: (socketPath: string, server: net.Server) => Promise<void>,
 ): Promise<void> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "baoclaw-ipc-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "kervan-ipc-"));
   const socketPath = path.join(directory, "ipc.sock");
   const server = net.createServer((socket) => {
     let buffer = "";

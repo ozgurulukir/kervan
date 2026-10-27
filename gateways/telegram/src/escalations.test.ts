@@ -319,7 +319,7 @@ describe("createEscalationPump", () => {
 
 describe("makeFeedTailReader", () => {
   test("reads appended bytes from a real tempdir file and reports size", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-esc-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-tg-esc-"));
     try {
       const feedPath = path.join(dir, "live.jsonl");
       const firstLine = '{"kind":"session.wake"}\n';
@@ -346,7 +346,7 @@ describe("makeFeedTailReader", () => {
 
 describe("startEscalationPush wiring", () => {
   test("tails the events dir: pre-existing rows stay history, appends push", async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-push-"));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-tg-push-"));
     let handle: EscalationPushHandle | null = null;
     try {
       const eventsDir = path.join(home, "events");
@@ -356,7 +356,7 @@ describe("startEscalationPush wiring", () => {
 
       const pushed: { chatId: number; text: string }[] = [];
       handle = startEscalationPush({
-        baoclawHome: home,
+        kervanHome: home,
         chatId: 555,
         sendMessage: async (chatId: number, text: string) => {
           pushed.push({ chatId, text });
@@ -395,11 +395,11 @@ describe("startEscalationPush wiring", () => {
   });
 
   test("armWatch survives a missing events dir (retry path does not throw)", () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-none-"));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-tg-none-"));
     let handle: EscalationPushHandle | null = null;
     try {
       handle = startEscalationPush({
-        baoclawHome: home,
+        kervanHome: home,
         chatId: 1,
         sendMessage: async () => {},
         log: () => {},
@@ -448,7 +448,7 @@ describe("feed generation recovery (#181)", () => {
   });
 
   test("recreate-after-delete: a fresh feed at size ≥ the stale offset re-syncs", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-recreate-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-tg-recreate-"));
     try {
       const feedPath = path.join(dir, "live.jsonl");
       const first =
@@ -491,7 +491,7 @@ describe("feed generation recovery (#181)", () => {
   });
 
   test("rotation-reset with the real reader: decoder state drops with the dead generation", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-tg-rot-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-tg-rot-"));
     try {
       const feedPath = path.join(dir, "live.jsonl");
       // Generation 1 ends mid-UTF-8-sequence: the trailing 0xC3 byte leaves

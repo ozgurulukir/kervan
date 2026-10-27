@@ -29,18 +29,18 @@ jobs:
           path: |
             ~/.cargo/registry/
             ~/.cargo/git/
-            baoclaw-core/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('baoclaw-core/Cargo.lock') }}
+            kervan-core/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('kervan-core/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Cargo check
-        run: cargo check --manifest-path baoclaw-core/Cargo.toml
+        run: cargo check --manifest-path kervan-core/Cargo.toml
 
       - name: Cargo fmt
-        run: cargo fmt --manifest-path baoclaw-core/Cargo.toml -- --check
+        run: cargo fmt --manifest-path kervan-core/Cargo.toml -- --check
 
       - name: Cargo clippy
-        run: cargo clippy --manifest-path baoclaw-core/Cargo.toml -- -D warnings
+        run: cargo clippy --manifest-path kervan-core/Cargo.toml -- -D warnings
 
   test:
     name: "Test"
@@ -58,12 +58,12 @@ jobs:
           path: |
             ~/.cargo/registry/
             ~/.cargo/git/
-            baoclaw-core/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('baoclaw-core/Cargo.lock') }}
+            kervan-core/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('kervan-core/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Cargo test
-        run: cargo test --manifest-path baoclaw-core/Cargo.toml -- --test-threads=2
+        run: cargo test --manifest-path kervan-core/Cargo.toml -- --test-threads=2
 
   platform-smoke:
     name: "Platform smoke (${{ matrix.os }})"
@@ -90,10 +90,10 @@ jobs:
           } > artifacts/platform-context.txt
 
       - name: Cargo check
-        run: cargo check --manifest-path baoclaw-core/Cargo.toml
+        run: cargo check --manifest-path kervan-core/Cargo.toml
 
       - name: Platform-safe tests
-        run: cargo test --manifest-path baoclaw-core/Cargo.toml --lib -- --test-threads=2
+        run: cargo test --manifest-path kervan-core/Cargo.toml --lib -- --test-threads=2
 
       - name: Upload platform context
         if: always()
@@ -123,14 +123,14 @@ jobs:
       - name: Verify release version
         shell: bash
         run: |
-          cargo_version=$(cargo metadata --manifest-path baoclaw-core/Cargo.toml --no-deps --format-version 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).packages[0].version))')
+          cargo_version=$(cargo metadata --manifest-path kervan-core/Cargo.toml --no-deps --format-version 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).packages[0].version))')
           package_version=$(node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version')
           tag_version="${GITHUB_REF_NAME#v}"
           test "$cargo_version" = "$package_version"
           test "$cargo_version" = "$tag_version"
 
       - name: Build release binary
-        run: cargo build --manifest-path baoclaw-core/Cargo.toml --release --locked
+        run: cargo build --manifest-path kervan-core/Cargo.toml --release --locked
 
       - name: Write artifact metadata
         shell: bash
@@ -147,9 +147,9 @@ jobs:
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: baoclaw-core-${{ github.ref_name }}-${{ github.sha }}
+          name: kervan-core-${{ github.ref_name }}-${{ github.sha }}
           path: |
-            baoclaw-core/target/release/baoclaw-core
+            kervan-core/target/release/kervan-core
             artifacts/release-metadata.txt
 
   ts-check:

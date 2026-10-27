@@ -1,5 +1,5 @@
 /**
- * Common RPC types and definitions shared across all BaoClaw gateways
+ * Common RPC types and definitions shared across all Kervan gateways
  * (Telegram, WhatsApp, Feishu, Web, CLI).
  */
 

@@ -1,6 +1,6 @@
 {
-  "name": "baoclaw-ipc",
-  "version": "2.1.0",
+  "name": "kervan-ipc",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -16,9 +16,9 @@
     "start": "tsx cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test '*.test.ts' 'gateway/*.test.ts' 'tui/*.test.ts'",
-    "build": "esbuild cli.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/baoclaw.mjs --external:mammoth --external:pdf-parse",
+    "build": "esbuild cli.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/kervan.mjs --external:mammoth --external:pdf-parse",
     "tui": "tsx tui/index.tsx",
-    "build:rust": "cd ../baoclaw-core && cargo build --release"
+    "build:rust": "cd ../kervan-core && cargo build --release"
   },
   "dependencies": {
     "ink": "^5.0.1",

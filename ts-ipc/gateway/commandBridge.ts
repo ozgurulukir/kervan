@@ -312,7 +312,7 @@ export class GatewayCommandBridge {
       case "/status":
         return this.formatStatus();
       case "/start":
-        return "🐾 Welcome to BaoClaw!\n\nSend a message to chat with the AI, or use slash commands.\nType /help to see all available commands.";
+        return "🐾 Welcome to Kervan!\n\nSend a message to chat with the AI, or use slash commands.\nType /help to see all available commands.";
       default:
         return null;
     }
@@ -690,7 +690,7 @@ export class GatewayCommandBridge {
   ): string {
     const isConn = this.client.connected ?? true;
     const connected = isConn ? "🟢 Connected" : "🔴 Disconnected";
-    let out = `🐾 ${this.formatter.bold("BaoClaw Gateway Status")}\n\n`;
+    let out = `🐾 ${this.formatter.bold("Kervan Gateway Status")}\n\n`;
     out += `Daemon connection: ${connected}\n`;
     if (daemonInfo) {
       out += `Daemon PID: ${daemonInfo.pid}\n`;
@@ -1881,7 +1881,7 @@ export class GatewayCommandBridge {
         }
         default:
           return (
-            `👥 ${this.formatter.bold("BaoClaw Multi-Agent Teams")}\n\n` +
+            `👥 ${this.formatter.bold("Kervan Multi-Agent Teams")}\n\n` +
             `Usage:\n` +
             `• ${this.formatter.code("/team list")} — List recent and active teams\n` +
             `• ${this.formatter.code("/team run <task>")} — Spawn and execute a team\n` +
@@ -2198,7 +2198,7 @@ export class GatewayCommandBridge {
     }
 
     if (subcmd === "sync") {
-      return "🔄 To synchronize ecosystem catalog layers, run `bao-team catalog sync` from the terminal.";
+      return "🔄 To synchronize ecosystem catalog layers, run `kervan-team catalog sync` from the terminal.";
     }
 
     if (subcmd === "search" || subcmd === "query") {
@@ -2217,7 +2217,7 @@ export class GatewayCommandBridge {
         if (list.length === 0) {
           return `📋 No catalog entries matched '${queryStr}'.`;
         }
-        let out = `📋 ${this.formatter.bold("BaoClaw Catalog Search")} for '${queryStr}' (${list.length} items)\n\n`;
+        let out = `📋 ${this.formatter.bold("Kervan Catalog Search")} for '${queryStr}' (${list.length} items)\n\n`;
         for (const e of list) {
           out += `• [${e.category}] ${this.formatter.bold(e.name)} — ${this.formatter.code(e.relative_path || e.urn)}\n`;
         }
@@ -2239,7 +2239,7 @@ export class GatewayCommandBridge {
           (m) => String(m?.category ?? "").toLowerCase() === "decision",
         );
         if (decisions.length === 0) {
-          return "🧠 No architectural decisions in memory. Backfill with `bao-team catalog extract-decisions <urn>`.";
+          return "🧠 No architectural decisions in memory. Backfill with `kervan-team catalog extract-decisions <urn>`.";
         }
         let out = `🧠 ${this.formatter.bold("Architectural Decisions")} (${decisions.length})\n\n`;
         for (const d of decisions) {
@@ -2275,7 +2275,7 @@ export class GatewayCommandBridge {
       if (list.length === 0) {
         return "📋 No catalog entries found.";
       }
-      let out = `📋 ${this.formatter.bold("BaoClaw Central Catalog")} (${list.length} items)\n\n`;
+      let out = `📋 ${this.formatter.bold("Kervan Central Catalog")} (${list.length} items)\n\n`;
       for (const e of list) {
         out += `• [${e.category}] ${this.formatter.bold(e.name)} — ${this.formatter.code(e.relative_path || e.urn)}\n`;
       }

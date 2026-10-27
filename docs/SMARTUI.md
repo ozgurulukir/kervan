@@ -65,7 +65,7 @@ A spec can declare data sources:
 
 ```json
 {
-  "data": { "live": { "path": "~/.baoclaw/memory.jsonl" } },
+  "data": { "live": { "path": "~/.kervan/memory.jsonl" } },
   "children": [
     {
       "type": "metrics",
@@ -75,8 +75,8 @@ A spec can declare data sources:
 }
 ```
 
-- Paths must resolve inside the gateway's data root (`BAOCLAW_HOME`,
-  default `~/.baoclaw`) — traversal and symlink escapes are rejected.
+- Paths must resolve inside the gateway's data root (`KERVAN_HOME`,
+  default `~/.kervan`) — traversal and symlink escapes are rejected.
 - `.json` parses as JSON, `.jsonl` as a list of per-line JSON objects
   (unparseable lines become `{ "line": "…" }`), anything else as raw text.
 - The gateway reads the file, replies with a snapshot, and watches the

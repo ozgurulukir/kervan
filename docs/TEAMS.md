@@ -1,6 +1,6 @@
-# Multi-Agent Team Orchestration (bao-team)
+# Multi-Agent Team Orchestration (kervan-team)
 
-BaoClaw provides a hybrid multi-agent team orchestration system designed for high-concurrency,
+Kervan provides a hybrid multi-agent team orchestration system designed for high-concurrency,
 directed acyclic graph (DAG) workflows, and interactive human-in-the-loop oversight.
 Teams can execute complex, multi-stage engineering tasks across parallel waves, sequential steps,
 or dependency graphs.
@@ -9,7 +9,7 @@ or dependency graphs.
 
 ## 1. Overview
 
-A BaoClaw team coordinates multiple specialized sub-agents toward a shared objective.
+A Kervan team coordinates multiple specialized sub-agents toward a shared objective.
 Execution operates in one of three modes:
 
 - **Parallel**: Executes independent sub-agents concurrently.
@@ -58,14 +58,14 @@ flowchart TD
 
 ## 2. Team Architecture
 
-Teams run under the resident BaoClaw daemon (`baoclaw-core`) and stream live lifecycle events
-to connected clients (CLI, TUI, Gateways, and the `bao-team` Cockpit).
+Teams run under the resident Kervan daemon (`kervan-core`) and stream live lifecycle events
+to connected clients (CLI, TUI, Gateways, and the `kervan-team` Cockpit).
 
 ```mermaid
 flowchart LR
-    Client["bao-team CLI / Cockpit\nOR Chat Gateways"]
+    Client["kervan-team CLI / Cockpit\nOR Chat Gateways"]
     Socket["Unix Domain Socket\n(JSON-RPC 2.0 NDJSON)"]
-    Daemon["BaoClaw Daemon\n(TeamExecutor)"]
+    Daemon["Kervan Daemon\n(TeamExecutor)"]
     Gate["CheckpointGate\n(Human-in-the-Loop)"]
     Agents["Isolated Sub-Agents\n(Headless Engine Kit)"]
 
@@ -83,39 +83,39 @@ flowchart LR
 
 ---
 
-## 3. The `bao-team` Developer Workbench & Cockpit
+## 3. The `kervan-team` Developer Workbench & Cockpit
 
-`bao-team` operates in two modes:
+`kervan-team` operates in two modes:
 
 1. **Developer Workbench (Offline)**: Validates DAG definitions, matches natural-language intents, and renders DOT graphs without requiring the daemon.
-2. **Live Cockpit**: Connects to the running BaoClaw daemon over IPC, streams live progress, and provides interactive checkpoint review.
+2. **Live Cockpit**: Connects to the running Kervan daemon over IPC, streams live progress, and provides interactive checkpoint review.
 
 ### 3.1 Command Reference
 
-| Command                                                                       | Mode           | Description                                                                                                          |
-| ----------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `bao-team match "<query>"`                                                    | Offline        | Matches natural language queries to pre-registered DAG templates                                                     |
-| `bao-team repl`                                                               | Offline        | Launches an interactive natural language intent matching REPL                                                        |
-| `bao-team validate <dag.json>`                                                | Offline        | Verifies DAG cycles, prints topological order, waves, and critical path                                              |
-| `bao-team dot <dag.json>`                                                     | Offline        | Exports the DAG in Graphviz DOT format                                                                               |
-| `bao-team run <dag.json\|prompt> [--step] [-o\|--output <path>] [--if-stale]` | Live / Hybrid  | Spawns and executes a team on the daemon; with `--if-stale`, skips execution if deliverables are already fresh       |
-| `bao-team attach <team-id>`                                                   | Live           | Attaches the live cockpit to an actively running team on the daemon                                                  |
-| `bao-team catalog list [--category <cat>] [--stale-only] [--at <spec>]`       | Live / Hybrid  | Lists indexed artifacts, skills, prompts, plugins, and memories with status badges (🟢 Fresh, 🟡 Expired, 🔴 Stale)  |
-| `bao-team catalog inspect <urn\|path> [--at <spec>] [--json]`                 | Live / Hybrid  | Inspects full provenance, hashes, model, and metadata for a specific catalog entry (supports time-travel via `--at`) |
-| `bao-team catalog history <urn\|path> [--at <spec>] [--json]`                 | Offline / Live | Lists event evolution history for an entry with sequence numbers, timestamps, and causation IDs                      |
-| `bao-team catalog why <urn\|path> [--at <spec>] [--json]`                     | Offline / Live | Traces backward causal invalidation graph to explain why an entry is stale, isolating the root cause                 |
-| `bao-team catalog status <urn\|path>`                                         | Live / Hybrid  | Evaluates real-time staleness status (Git commit deltas, dirty files, TTL, hash integrity)                           |
-| `bao-team catalog sync [--category <cat>]`                                    | Live / Hybrid  | Runs incremental discovery and sync across ecosystem layers (Artifacts, Skills, Prompts, Plugins, Memory)            |
-| `bao-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]`   | Live / Hybrid  | Cleans up historical deliverables according to retention policy and compacts catalog index                           |
-| `bao-team decisions list [--project <slug>] [--category <cat>] [--json]`      | Offline / Live | Lists architectural decisions extracted from deliverables into project memory                                        |
-| `bao-team catalog extract-decisions <urn\|path> [--project <slug>]`           | Offline / Live | Parses and backfills architectural decisions from a deliverable into memory on demand                                |
+| Command                                                                          | Mode           | Description                                                                                                          |
+| -------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `kervan-team match "<query>"`                                                    | Offline        | Matches natural language queries to pre-registered DAG templates                                                     |
+| `kervan-team repl`                                                               | Offline        | Launches an interactive natural language intent matching REPL                                                        |
+| `kervan-team validate <dag.json>`                                                | Offline        | Verifies DAG cycles, prints topological order, waves, and critical path                                              |
+| `kervan-team dot <dag.json>`                                                     | Offline        | Exports the DAG in Graphviz DOT format                                                                               |
+| `kervan-team run <dag.json\|prompt> [--step] [-o\|--output <path>] [--if-stale]` | Live / Hybrid  | Spawns and executes a team on the daemon; with `--if-stale`, skips execution if deliverables are already fresh       |
+| `kervan-team attach <team-id>`                                                   | Live           | Attaches the live cockpit to an actively running team on the daemon                                                  |
+| `kervan-team catalog list [--category <cat>] [--stale-only] [--at <spec>]`       | Live / Hybrid  | Lists indexed artifacts, skills, prompts, plugins, and memories with status badges (🟢 Fresh, 🟡 Expired, 🔴 Stale)  |
+| `kervan-team catalog inspect <urn\|path> [--at <spec>] [--json]`                 | Live / Hybrid  | Inspects full provenance, hashes, model, and metadata for a specific catalog entry (supports time-travel via `--at`) |
+| `kervan-team catalog history <urn\|path> [--at <spec>] [--json]`                 | Offline / Live | Lists event evolution history for an entry with sequence numbers, timestamps, and causation IDs                      |
+| `kervan-team catalog why <urn\|path> [--at <spec>] [--json]`                     | Offline / Live | Traces backward causal invalidation graph to explain why an entry is stale, isolating the root cause                 |
+| `kervan-team catalog status <urn\|path>`                                         | Live / Hybrid  | Evaluates real-time staleness status (Git commit deltas, dirty files, TTL, hash integrity)                           |
+| `kervan-team catalog sync [--category <cat>]`                                    | Live / Hybrid  | Runs incremental discovery and sync across ecosystem layers (Artifacts, Skills, Prompts, Plugins, Memory)            |
+| `kervan-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]`   | Live / Hybrid  | Cleans up historical deliverables according to retention policy and compacts catalog index                           |
+| `kervan-team decisions list [--project <slug>] [--category <cat>] [--json]`      | Offline / Live | Lists architectural decisions extracted from deliverables into project memory                                        |
+| `kervan-team catalog extract-decisions <urn\|path> [--project <slug>]`           | Offline / Live | Parses and backfills architectural decisions from a deliverable into memory on demand                                |
 
 ### 3.2 Offline DAG Validation Example
 
-`bao-team` automatically resolves DAG filenames from `$BAOCLAW_HOME/fixtures/`, `~/.baoclaw/fixtures/`, or relative workspace paths:
+`kervan-team` automatically resolves DAG filenames from `$KERVAN_HOME/fixtures/`, `~/.kervan/fixtures/`, or relative workspace paths:
 
 ```bash
-bao-team validate software_audit_dag.json
+kervan-team validate software_audit_dag.json
 ```
 
 Output:
@@ -142,7 +142,7 @@ Task: Comprehensive security review and remediation planning
 ### 3.3 Visualizing DAG with Graphviz
 
 ```bash
-bao-team dot software_audit_dag.json | dot -Tpng -o workflow.png
+kervan-team dot software_audit_dag.json | dot -Tpng -o workflow.png
 ```
 
 ### 3.4 Live Cockpit & Interactive Checkpoints
@@ -150,14 +150,14 @@ bao-team dot software_audit_dag.json | dot -Tpng -o workflow.png
 Run a DAG workflow with step-by-step verification:
 
 ```bash
-bao-team run software_audit_dag.json --step
+kervan-team run software_audit_dag.json --step
 ```
 
 During execution, the live cockpit displays wave progress and per-agent indicators:
 
 ```text
 ╔══════════════════════════════════════════════════════════════╗
-║  🚀 BaoClaw Team Cockpit: team-7f1c8b3e (dag)
+║  🚀 Kervan Team Cockpit: team-7f1c8b3e (dag)
 ║  Agents: 3 | Total Waves: 2
 ╚══════════════════════════════════════════════════════════════╝
 
@@ -183,10 +183,10 @@ Choice >
 
 ### 3.5 Smart Rebuild & Freshness Gates (`--if-stale`)
 
-BaoClaw includes a multi-axis Freshness Engine that prevents redundant execution of expensive agent workflows:
+Kervan includes a multi-axis Freshness Engine that prevents redundant execution of expensive agent workflows:
 
 ```bash
-bao-team run software_audit_dag.json --if-stale
+kervan-team run software_audit_dag.json --if-stale
 ```
 
 In autonomous agent calls via `TeamTool`:
@@ -212,7 +212,7 @@ When connected to a running daemon (`catalog.reactive = true`), freshness evalua
 To inspect an artifact or URN's staleness details directly:
 
 ```bash
-bao-team catalog status docs/history/AUDIT_REPORT.html
+kervan-team catalog status docs/history/AUDIT_REPORT.html
 ```
 
 Or via `CatalogTool`:
@@ -226,7 +226,7 @@ Or via `CatalogTool`:
 
 #### Cross-Project Queries & Dispatch Cataloging
 
-Each registered workspace owns its own catalog store (`<project>/.baoclaw/catalog-events.db`). `CatalogTool` reaches beyond the local store in two ways:
+Each registered workspace owns its own catalog store (`<project>/.kervan/catalog-events.db`). `CatalogTool` reaches beyond the local store in two ways:
 
 - `project: "<slug>"` routes the whole query to that registered project's store (freshness evaluated against the project's workspace root). Takes precedence over `cross_project` when both are given.
 - `cross_project: true` fans the query out over every registered project's store and labels each result with its serving `project` slug. Cross-project `search` defaults to 20 results; `list` is unbounded like the local action.
@@ -265,10 +265,10 @@ When a sub-agent team authors design documents, ADRs, or RFCs, the daemon automa
 
 ```bash
 # List all architectural decisions for a project:
-bao-team decisions list [--project <slug>] [--category decision] [--json]
+kervan-team decisions list [--project <slug>] [--category decision] [--json]
 
 # Manually extract decisions from an existing deliverable or URN:
-bao-team catalog extract-decisions docs/adr/0001-record-architecture.md [--dry-run]
+kervan-team catalog extract-decisions docs/adr/0001-record-architecture.md [--dry-run]
 ```
 
 Sub-agents in subsequent waves or future team sessions can query these decisions directly via `MemorySearchTool(category: "decision")`.
@@ -283,7 +283,7 @@ When upstream deliverables change across project boundaries or when an agent enc
 
 ### 3.8 Ephemeral Git Worktree Team Workspaces
 
-When executing parallel waves or multi-agent DAGs, parallel workers can run into filesystem conflicts, concurrent compiler lockups (`cargo build`, `npm run build`), or dirty working tree collisions. BaoClaw provides **Ephemeral Git Worktree Isolation** to sandbox concurrent sub-agents:
+When executing parallel waves or multi-agent DAGs, parallel workers can run into filesystem conflicts, concurrent compiler lockups (`cargo build`, `npm run build`), or dirty working tree collisions. Kervan provides **Ephemeral Git Worktree Isolation** to sandbox concurrent sub-agents:
 
 ```json
 {
@@ -321,11 +321,11 @@ When executing parallel waves or multi-agent DAGs, parallel workers can run into
 - **`git_author`** (`{ name, email }`, optional):
   - **Inherit User Config (Default)**: If omitted, the engine automatically inherits your existing git identity from `git config user.name` and `git config user.email` (local or global), ensuring that subsequent `git push` commands attribute commits to your account.
   - **Custom Bot Override**: When specified, commits are authored under the provided name and email (e.g. for bot tracking in team environments).
-  - **Fallback**: Only falls back to `BaoClaw SubAgent <subagent@baoclaw.local>` if git identity is entirely unconfigured.
+  - **Fallback**: Only falls back to `Kervan SubAgent <subagent@kervan.local>` if git identity is entirely unconfigured.
 
 #### Isolation Architecture:
 
-1. **Per-Agent Sandboxing**: For each agent in a parallel wave, `WorktreeManager` allocates a detached worktree under `.baoclaw/worktrees/<team_id>-<agent_id>/` branched from `HEAD`.
+1. **Per-Agent Sandboxing**: For each agent in a parallel wave, `WorktreeManager` allocates a detached worktree under `.kervan/worktrees/<team_id>-<agent_id>/` branched from `HEAD`.
 2. **Tool Jail**: Sub-agent tool executions (`BashTool`, `FileWriteTool`, `FileEditTool`) run inside the agent's dedicated worktree directory as `cwd`.
 3. **Hermetic Task Commits**: On task success, uncommitted deliverables and modifications are committed using the resolved author identity.
 4. **Wave Barrier Atomic Integration**:
@@ -333,7 +333,7 @@ When executing parallel waves or multi-agent DAGs, parallel workers can run into
    - Zero-side-effect pre-flight checks (`git merge-tree --write-tree`) verify 3-way merges completely in memory before touching the main branch.
    - If clean, the merge is applied to the target branch (or squashed into staging if `"squash"` is selected).
    - If conflicts arise, the main repository remains completely untouched (zero conflict markers). The worktree is preserved for operator inspection, and the task fails with detailed diagnostic lists of conflicted files.
-5. **Orphan Cleanup**: On startup, `WorktreeManager::cleanup_orphans` scans `.baoclaw/worktrees/` and removes any stale worktrees or temporary branches from crashed sessions.
+5. **Orphan Cleanup**: On startup, `WorktreeManager::cleanup_orphans` scans `.kervan/worktrees/` and removes any stale worktrees or temporary branches from crashed sessions.
 
 ---
 
@@ -446,7 +446,7 @@ Each agent within a team can independently declare execution boundaries and arti
 
 #### Sub-Agent Budgets & Timeouts
 
-Per-agent limits are configurable in `~/.baoclaw/config.json` (read at
+Per-agent limits are configurable in `~/.kervan/config.json` (read at
 daemon startup) and overridable per TeamTool call:
 
 | Knob                         | Default | Meaning                                                                                                                                                                               |
@@ -484,7 +484,7 @@ and the TeamTool output lists those agent ids under
 instead of blind. The agent's final spend (including its cost) is
 recorded in the team totals even on the failure path. While an agent
 runs, `system_warning` events announce 50% / 75% / 90% crossings of its
-token and cost budgets: the `bao-team` cockpit and the `team.execute`
+token and cost budgets: the `kervan-team` cockpit and the `team.execute`
 IPC stream surface them as agent progress lines, and a TeamTool run
 collects them into a "Budget Pressure During Run" section of its output
 (and `budget_warnings` in the structured data).
@@ -531,7 +531,7 @@ startup — changing it requires a restart.
 Team sub-agents run headless: there is no human to answer a permission
 prompt, so by default every non-read-only tool call that needs approval is
 denied immediately (fail-closed). The `teams.tool_permissions` knob in
-`~/.baoclaw/config.json` controls what sub-agents may do beyond that.
+`~/.kervan/config.json` controls what sub-agents may do beyond that.
 It is read at daemon startup — changing it requires a restart.
 
 | Value       | Behavior                                                                                                                                                                                                                                                                                                                                                                           |
@@ -585,7 +585,7 @@ Sub-agents in headless teams run with mutating tools restricted to ensure hermet
    - **Step 1 (Atomic versioned write)**: `fs_atomic::write_atomic` writes the content into an immutable versioned file (e.g. `artifacts/<proj>_<branch>_<sha>_<agent>.<ext>`) via temp file + atomic rename, eliminating partial-read windows (defect G6).
    - **Step 2 (Conditional compare append)**: Calls `CatalogEventLog::append_if` with a `Compare` precondition asserting the stream is still at `base_version`.
      - _Identical content_: If the content hash matches the latest recorded version, returns `DeliverableOutcome::Unchanged` without appending a redundant event.
-     - _Conflict resolution_: Evaluates `catalog.conflict_policy` (configured in `~/.baoclaw/config.json` or agent metadata):
+     - _Conflict resolution_: Evaluates `catalog.conflict_policy` (configured in `~/.kervan/config.json` or agent metadata):
        - `keep_both` (default): Preserves the newly written versioned file on disk for manual inspection, does not advance the pointer, and emits `TeamEvent::ArtifactConflict`.
        - `reject`: Removes the conflicting versioned file from disk and emits `TeamEvent::ArtifactConflict`.
        - `supersede`: Unconditionally appends the new version and advances the pointer.
@@ -608,7 +608,7 @@ When invoking teams via `TeamTool` (or `/team run`), several specialized templat
 
 ## 6. Multi-Project Fleet Orchestration & Natural Language Dispatch
 
-BaoClaw allows autonomous teams to be dispatched across registered projects from any session — including the central **Home HQ** session (`session: home`).
+Kervan allows autonomous teams to be dispatched across registered projects from any session — including the central **Home HQ** session (`session: home`).
 
 ### 6.1 Dispatch Targeting via `TeamTool`
 
@@ -623,13 +623,13 @@ When `project` is provided, `TeamTool` resolves the repository via `ProjectRegis
 
 1. Sets `target_cwd` for all sub-agents in the team.
 2. Isolates sub-agent tool execution within that repository's directory and git boundary.
-3. Automatically attaches a project-local `MemoryStore` (`<repo>/.baoclaw/memory.jsonl`) so project knowledge remains hermetically partitioned.
+3. Automatically attaches a project-local `MemoryStore` (`<repo>/.kervan/memory.jsonl`) so project knowledge remains hermetically partitioned.
 
 #### Home Base Dispatch Guard & Dual-Persona Triage
 
 In Home Base (`session: home`), Core operates in a Dual-Persona capacity (Personal Assistant + Engineering Director). `TeamTool` is reserved exclusively for software engineering, repository audits, and codebase tasks. Non-engineering requests (general Q&A, web research, personal memory, scheduling) are handled directly in Home Base without invoking `TeamTool`.
 
-When `TeamTool` is invoked from the Home Base session (`session: home` or scratchpad workspace `~/.baoclaw/workspace/`) without an explicit `project` parameter:
+When `TeamTool` is invoked from the Home Base session (`session: home` or scratchpad workspace `~/.kervan/workspace/`) without an explicit `project` parameter:
 
 - **Single Registered Project:** If exactly 1 project is registered in `ProjectRegistry`, `TeamTool` auto-targets it with an informational notice, avoiding failure on single-project workstations.
 - **Multiple or Zero Registered Projects:** If 0 or >1 projects exist in the registry, `TeamTool` fails fast with an actionable error prompting the orchestrator to inspect registered workspaces via `ProjectTool(operation: "list")` and specify `project: "<target>"`.

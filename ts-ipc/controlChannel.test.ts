@@ -20,7 +20,7 @@ async function withFakeDaemon(
   opts: { failInitializeOnConn?: number } = {},
   run: (daemon: FakeDaemon) => Promise<void>,
 ): Promise<void> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "baoclaw-ctl-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "kervan-ctl-"));
   const socketPath = path.join(directory, "daemon.sock");
   const daemon: FakeDaemon = {
     socketPath,
@@ -114,7 +114,7 @@ describe("attachControlChannel", () => {
   });
 
   test("setup failure at connect time still routes via the fallback", async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), "baoclaw-ctl-"));
+    const directory = await mkdtemp(path.join(os.tmpdir(), "kervan-ctl-"));
     const deadPath = path.join(directory, "missing.sock");
     try {
       const main = new IpcClient({ requestTimeoutMs: 0 });

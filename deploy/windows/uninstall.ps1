@@ -1,4 +1,4 @@
-# BaoClaw Windows Service - Uninstallation Script
+# Kervan Windows Service - Uninstallation Script
 # Run as Administrator
 #
 # Usage: PowerShell -ExecutionPolicy Bypass -File uninstall.ps1
@@ -6,10 +6,10 @@
 #Requires -RunAsAdministrator
 
 $ErrorActionPreference = "Stop"
-$serviceName = "BaoClawDaemon"
+$serviceName = "KervanDaemon"
 
 Write-Host "════════════════════════════════════════════════════════════"
-Write-Host "  BaoClaw Windows Service - Uninstallation" -ForegroundColor Yellow
+Write-Host "  Kervan Windows Service - Uninstallation" -ForegroundColor Yellow
 Write-Host "════════════════════════════════════════════════════════════"
 
 # Check if service exists
@@ -20,7 +20,7 @@ if (-not $svc) {
 }
 
 # Find executable
-$exePath = Join-Path $PSScriptRoot "..\..\baoclaw-core\target\release\baoclaw-core.exe"
+$exePath = Join-Path $PSScriptRoot "..\..\kervan-core\target\release\kervan-core.exe"
 $exePath = [System.IO.Path]::GetFullPath($exePath)
 
 if (Test-Path $exePath) {

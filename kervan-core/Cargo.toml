@@ -1,0 +1,73 @@
+[package]
+name = "kervan-core"
+version = "3.0.0"
+edition = "2021"
+rust-version = "1.96"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "gzip", "brotli", "deflate"] }
+tiktoken-rs = "0.5"
+rand = "0.8"
+bytes = "1"
+futures = "0.3"
+tokio-stream = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+async-trait = "0.1"
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+glob = "0.3"
+regex = "1"
+urlencoding = "2"
+ignore = "0.4"
+libc = "0.2"
+rusqlite = { version = "0.31", features = ["bundled"] }
+base64 = "0.22"
+docx-rs = "0.4"
+mimalloc = { version = "0.1", default-features = false }
+sha2 = "0.10"
+atomic-write-file = "0.3.1"
+petgraph = "0.8.3"
+notify = "8.2.0"
+notify-debouncer-full = "0.5.0"
+globset = "0.4"
+tokio-util = { version = "0.7", features = ["time", "codec"] }
+crossterm = "0.28"
+ed25519-dalek = { version = "2.1", features = ["rand_core", "serde"] }
+curve25519-dalek = "4.1"
+snow = "0.9"
+aho-corasick = "1.1"
+mdns-sd = "0.13"
+socket2 = "0.5"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-service = "0.7"
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# Unified lint policy. `cargo clippy` (used by `make check-all` / CI) enforces
+# `-D warnings` on the command line; these table entries additionally make the
+# same policy explicit in the crate itself, so the lints apply even when
+# someone runs `cargo check`/`cargo clippy` without the Makefile wrapper.
+#
+# Note: `unsafe` is used legitimately in the sandbox (libc uid/gid, kill) and
+# main.rs, so we deliberately do NOT forbid it here.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unused_must_use = "warn"
+
+[lints.clippy]
+all = "warn"

@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 
-export const IMAGE_DIR = "/tmp/baoclaw-images";
+export const IMAGE_DIR = "/tmp/kervan-images";
 
 /** Ensure the image output directory exists */
 export function ensureImageDir(): void {
@@ -21,11 +21,11 @@ export function imageFileExt(mediaType: string): string {
   return IMAGE_EXTS.has(normalized) ? normalized : "png";
 }
 
-/** Save a base64-encoded image to /tmp/baoclaw-images/ and return the file path */
+/** Save a base64-encoded image to /tmp/kervan-images/ and return the file path */
 export function saveBase64Image(base64Data: string, mediaType: string): string {
   ensureImageDir();
   const ext = imageFileExt(mediaType);
-  const fileName = `baoclaw-${Math.floor(Date.now() / 1000)}.${ext}`;
+  const fileName = `kervan-${Math.floor(Date.now() / 1000)}.${ext}`;
   const root = path.resolve(IMAGE_DIR);
   const filePath = path.resolve(root, fileName);
   if (!filePath.startsWith(root + path.sep)) {

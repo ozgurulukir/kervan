@@ -1,6 +1,6 @@
 /**
- * BaoClaw Web Gateway — HTTP + WebSocket server that bridges to the daemon via UDS IPC.
- * Usage: cd /your/project && baoclaw-web [--port 8080]
+ * Kervan Web Gateway — HTTP + WebSocket server that bridges to the daemon via UDS IPC.
+ * Usage: cd /your/project && kervan-web [--port 8080]
  */
 import * as http from "http";
 import * as fs from "fs";
@@ -27,9 +27,9 @@ import {
   discoverDaemons as discoverDaemonsFromIpc,
   resolveFixedSocket,
   selectNewestDaemon,
-} from "baoclaw-ipc";
-import { loadConfig } from "baoclaw-ipc/config";
-import { isOwnStreamEvent } from "baoclaw-ipc/gateway";
+} from "kervan-ipc";
+import { loadConfig } from "kervan-ipc/config";
+import { isOwnStreamEvent } from "kervan-ipc/gateway";
 import {
   createPendingTurnTracker,
   mayForwardTerminalEvent,
@@ -40,7 +40,7 @@ import { handleFormAction, type FormMsg } from "./formChannel.js";
 /**
  * initialize response. The additive `client_id` is this connection's
  * shared-session id (absent on legacy daemons — see the shared
- * baoclaw-ipc/gateway ownership gate); same field the telegram gateway
+ * kervan-ipc/gateway ownership gate); same field the telegram gateway
  * consumes since PR #70.
  */
 interface WebInitializeResult {
@@ -52,7 +52,7 @@ interface WebInitializeResult {
 }
 
 // ── SmartUI live data channel ─────────────────────────────────────
-// Specs bind live to whitelisted local files (BAOCLAW_HOME subtree);
+// Specs bind live to whitelisted local files (KERVAN_HOME subtree);
 // gateway-only feature, the daemon is not involved.
 const DATA_ALLOWED_ROOT = resolveDataRoot();
 
@@ -61,8 +61,8 @@ const DEFAULT_WEB_HOST = "127.0.0.1";
 const DEFAULT_WEB_PORT = 8080;
 
 function loadExpectedToken(): string {
-  if (process.env.BAOCLAW_WEB_TOKEN) {
-    return process.env.BAOCLAW_WEB_TOKEN;
+  if (process.env.KERVAN_WEB_TOKEN) {
+    return process.env.KERVAN_WEB_TOKEN;
   }
   try {
     const cfg = loadConfig();
@@ -89,10 +89,10 @@ function isValidToken(
 // Daemon discovery
 // ═══════════════════════════════════════════════════════════════
 // IpcClient, DaemonInfo and resolveFixedSocket come from the shared
-// baoclaw-ipc package (single source of truth for JSON-RPC/UDS).
+// kervan-ipc package (single source of truth for JSON-RPC/UDS).
 
 /**
- * Discover running BaoClaw daemons: prefer the fixed socket (P3-1c) with its
+ * Discover running Kervan daemons: prefer the fixed socket (P3-1c) with its
  * sibling meta file, then fall back to the shared legacy-directory scan.
  * Unlike ts-ipc's DaemonConnector, this reads the fixed socket's meta file so
  * the gateway can display the daemon's real pid/cwd.
@@ -204,7 +204,7 @@ async function main() {
   const host =
     hostIdx >= 0 && args[hostIdx + 1]
       ? args[hostIdx + 1]
-      : (process.env.BAOCLAW_WEB_HOST ?? cfg.web?.host ?? DEFAULT_WEB_HOST);
+      : (process.env.KERVAN_WEB_HOST ?? cfg.web?.host ?? DEFAULT_WEB_HOST);
   const portIdx = args.indexOf("--port");
   const port =
     portIdx >= 0 && args[portIdx + 1]
@@ -217,7 +217,7 @@ async function main() {
   const daemons = discoverDaemons();
   const daemon = selectNewestDaemon(daemons);
   if (!daemon) {
-    console.error("No BaoClaw daemon found. Start one first with: baoclaw");
+    console.error("No Kervan daemon found. Start one first with: kervan");
     process.exit(1);
   }
   console.log(`Found daemon pid=${daemon.pid} cwd=${daemon.cwd}`);
@@ -248,7 +248,7 @@ async function main() {
   // Surface listen failures (e.g. port already in use) instead of letting the
   // unhandled 'error' event crash with a raw stack trace.
   server.on("error", (err: Error) => {
-    console.error(`Failed to start BaoClaw Web gateway: ${err.message}`);
+    console.error(`Failed to start Kervan Web gateway: ${err.message}`);
     process.exit(1);
   });
 
@@ -283,8 +283,8 @@ async function main() {
         token = auth.slice(7).trim();
       }
     }
-    if (!token && req.headers["x-baoclaw-token"]) {
-      token = req.headers["x-baoclaw-token"] as string;
+    if (!token && req.headers["x-kervan-token"]) {
+      token = req.headers["x-kervan-token"] as string;
     }
     if (!token && req.headers["sec-websocket-protocol"]) {
       token = req.headers["sec-websocket-protocol"] as string;
@@ -660,7 +660,7 @@ async function main() {
 
   server.listen(port, host, () => {
     const displayUrl = `http://${host === "0.0.0.0" ? "localhost" : host}:${port}/?token=${expectedToken}`;
-    console.log(`\n🐾 BaoClaw Web running at ${displayUrl}`);
+    console.log(`\n🐾 Kervan Web running at ${displayUrl}`);
     console.log(
       `   Host: ${host} (localhost-only default; use --host 0.0.0.0 for LAN access)`,
     );

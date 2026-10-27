@@ -1,6 +1,6 @@
 /**
  * Message formatter for WhatsApp Gateway.
- * Converts BaoClaw Markdown output to WhatsApp-compatible formatting.
+ * Converts Kervan Markdown output to WhatsApp-compatible formatting.
  *
  * Conversions:
  *   Markdown bold **text** → WhatsApp bold *text*

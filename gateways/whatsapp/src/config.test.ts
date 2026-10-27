@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { configPath as sharedConfigPath } from "baoclaw-ipc/config";
+import { configPath as sharedConfigPath } from "kervan-ipc/config";
 import {
   DEFAULTS,
   defaultConfigPath,
@@ -19,14 +19,14 @@ test("defaultConfigPath returns the shared config path", () => {
 test("loadWhatsAppConfig returns defaults when file does not exist", () => {
   const nonExistentPath = path.join(
     os.tmpdir(),
-    `baoclaw-test-missing-${Date.now()}-${Math.random().toString(36).slice(2)}.json`,
+    `kervan-test-missing-${Date.now()}-${Math.random().toString(36).slice(2)}.json`,
   );
   const config = loadWhatsAppConfig(nonExistentPath);
   assert.deepEqual(config, DEFAULTS);
 });
 
 test("loadWhatsAppConfig returns defaults when file has no whatsapp section", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-config-test-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-config-test-"));
   const tmpPath = path.join(tmpDir, "config.json");
   try {
     fs.writeFileSync(tmpPath, JSON.stringify({ telegram: {} }), "utf-8");
@@ -38,7 +38,7 @@ test("loadWhatsAppConfig returns defaults when file has no whatsapp section", ()
 });
 
 test("loadWhatsAppConfig loads custom whatsapp section merged with defaults", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-config-test-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-config-test-"));
   const tmpPath = path.join(tmpDir, "config.json");
   try {
     const custom = {
@@ -70,20 +70,20 @@ test("loadWhatsAppConfig loads custom whatsapp section merged with defaults", ()
 
 test("loadWhatsAppConfig without argument loads default config file", () => {
   const tmpDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), "baoclaw-hermetic-test-"),
+    path.join(os.tmpdir(), "kervan-hermetic-test-"),
   );
   const tmpConfig = path.join(tmpDir, "config.json");
-  const origEnv = process.env.BAOCLAW_CONFIG;
+  const origEnv = process.env.KERVAN_CONFIG;
   try {
-    process.env.BAOCLAW_CONFIG = tmpConfig;
+    process.env.KERVAN_CONFIG = tmpConfig;
     const config = loadWhatsAppConfig();
     assert.equal(typeof config.enabled, "boolean");
     assert.ok(Array.isArray(config.allowFrom));
   } finally {
     if (origEnv !== undefined) {
-      process.env.BAOCLAW_CONFIG = origEnv;
+      process.env.KERVAN_CONFIG = origEnv;
     } else {
-      delete process.env.BAOCLAW_CONFIG;
+      delete process.env.KERVAN_CONFIG;
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -117,7 +117,7 @@ test("validateAllowFrom returns empty array when allowFrom is empty or has no va
 });
 
 test("watchConfig triggers onChange on file change after debounce", async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baoclaw-watch-test-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-watch-test-"));
   const tmpPath = path.join(tmpDir, "config.json");
 
   const initialData = {

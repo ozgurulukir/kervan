@@ -18,23 +18,23 @@ function resolveDaemonSocket(): string {
   if (process.argv[2]) return process.argv[2];
 
   // 2. Fixed socket path (matches daemon's P3-1c logic)
-  //    Linux: $XDG_RUNTIME_DIR/baoclaw.sock
-  //    macOS: /tmp/baoclaw.sock
+  //    Linux: $XDG_RUNTIME_DIR/kervan.sock
+  //    macOS: /tmp/kervan.sock
   const xdgRuntime = process.env.XDG_RUNTIME_DIR;
   if (xdgRuntime) {
-    const fixed = path.join(xdgRuntime, "baoclaw.sock");
+    const fixed = path.join(xdgRuntime, "kervan.sock");
     if (fs.existsSync(fixed)) return fixed;
   }
 
   // 3. macOS default
-  const macDefault = "/tmp/baoclaw.sock";
+  const macDefault = "/tmp/kervan.sock";
   if (fs.existsSync(macDefault)) return macDefault;
 
   // 4. Legacy fallback (old cwd-hash or PID-based sockets)
   const tmpDir = os.tmpdir();
   const candidates = fs
     .readdirSync(tmpDir)
-    .filter((f) => f.startsWith("baoclaw") && f.endsWith(".sock"))
+    .filter((f) => f.startsWith("kervan") && f.endsWith(".sock"))
     .map((f) => ({ f, mtime: fs.statSync(path.join(tmpDir, f)).mtimeMs }))
     .sort((a, b) => b.mtime - a.mtime);
 
@@ -43,7 +43,7 @@ function resolveDaemonSocket(): string {
   }
 
   // 5. Final fallback: XDG or /tmp
-  return xdgRuntime ? path.join(xdgRuntime, "baoclaw.sock") : macDefault;
+  return xdgRuntime ? path.join(xdgRuntime, "kervan.sock") : macDefault;
 }
 
 async function main() {
@@ -63,7 +63,7 @@ async function main() {
   }
 
   // Connect to backend
-  console.log(`Connecting to BaoClaw at ${socketPath}...`);
+  console.log(`Connecting to Kervan at ${socketPath}...`);
 
   try {
     const client = await createIpcConnection({ socketPath });
@@ -78,13 +78,11 @@ async function main() {
   } catch (err) {
     console.error("Failed to connect:", err);
     console.error(
-      "\nMake sure BaoClaw is running and the socket path is correct.",
+      "\nMake sure Kervan is running and the socket path is correct.",
     );
-    console.error("Usage: baoclaw-tui [socket-path]");
+    console.error("Usage: kervan-tui [socket-path]");
     console.error("\nTo start the daemon:");
-    console.error(
-      "  systemctl --user start baoclaw   # or: baoclaw --daemon &",
-    );
+    console.error("  systemctl --user start kervan   # or: kervan --daemon &");
     process.exit(1);
   }
 }

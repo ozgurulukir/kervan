@@ -6,17 +6,17 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 ---
 
-### Rust core (`baoclaw-core/`)
+### Rust core (`kervan-core/`)
 
-- **baoclaw-core/src/main.rs** — daemon entry point: a short startup sequence plus connection handshake and session lifecycle cleanup.
-- **baoclaw-core/src/startup.rs** — startup phases: CLI options, socket bind + announce (Linux `$XDG_RUNTIME_DIR/baoclaw.sock`, flat; macOS/Windows `baoclaw-sockets/baoclaw.sock`), config/API client, engine tools, prompts/memory/user profile, shared state assembly, the shared headless-session runner plus cron scheduler, the event-driven wake system (event bridges + optional webhook listener), accept loop.
-- **baoclaw-core/src/shared_client/** — the shared-session RPC loop decomposed into domain submodules (`types.rs`, `router.rs`, `system.rs`, `turn.rs`, `sessions.rs`, `tools.rs`, `cron.rs`, `wake.rs`, `skills.rs`, `team.rs`, `mcp.rs`, `config.rs`, `memory.rs`) with one named `scm_*` handler per `ClientMethod`.
-- **baoclaw-core/src/ipc/router.rs** — JSON-RPC method parsing and dispatch of incoming IPC requests.
-- **baoclaw-core/src/tools/executor.rs** — the `execute_tool_with_permission` pipeline: validate → permission check → allow/deny/ask.
-- **baoclaw-core/src/permissions/manager.rs** — `ToolPermissionContext`, permission rules, and knobs (`auto_allow_channels`, `ask_timeout_secs`, `persist_grants`).
-- **baoclaw-core/src/engine/** — the query engine: `query_engine.rs`/`query_loop/` (agent loop, split into `context.rs`, `model.rs`, `overflow.rs`, `tool_execution.rs`, `turn_records.rs`), `memory/store.rs` (async global long-term memory at `~/.baoclaw/memory.jsonl`), `catalog/` (central asset index, dynamic deliverable naming & provenance engine at `.baoclaw/catalog.jsonl`), `transcript.rs` (async session transcripts), `session_persistence.rs` (async state snapshots), `cron.rs` (scheduled jobs persisted to `~/.baoclaw/cron.json`), and `wake.rs`/`wake_webhook.rs` (event-driven wake subscriptions at `~/.baoclaw/wake.json` with an opt-in authenticated webhook listener).
+- **kervan-core/src/main.rs** — daemon entry point: a short startup sequence plus connection handshake and session lifecycle cleanup.
+- **kervan-core/src/startup.rs** — startup phases: CLI options, socket bind + announce (Linux `$XDG_RUNTIME_DIR/kervan.sock`, flat; macOS/Windows `kervan-sockets/kervan.sock`), config/API client, engine tools, prompts/memory/user profile, shared state assembly, the shared headless-session runner plus cron scheduler, the event-driven wake system (event bridges + optional webhook listener), accept loop.
+- **kervan-core/src/shared_client/** — the shared-session RPC loop decomposed into domain submodules (`types.rs`, `router.rs`, `system.rs`, `turn.rs`, `sessions.rs`, `tools.rs`, `cron.rs`, `wake.rs`, `skills.rs`, `team.rs`, `mcp.rs`, `config.rs`, `memory.rs`) with one named `scm_*` handler per `ClientMethod`.
+- **kervan-core/src/ipc/router.rs** — JSON-RPC method parsing and dispatch of incoming IPC requests.
+- **kervan-core/src/tools/executor.rs** — the `execute_tool_with_permission` pipeline: validate → permission check → allow/deny/ask.
+- **kervan-core/src/permissions/manager.rs** — `ToolPermissionContext`, permission rules, and knobs (`auto_allow_channels`, `ask_timeout_secs`, `persist_grants`).
+- **kervan-core/src/engine/** — the query engine: `query_engine.rs`/`query_loop/` (agent loop, split into `context.rs`, `model.rs`, `overflow.rs`, `tool_execution.rs`, `turn_records.rs`), `memory/store.rs` (async global long-term memory at `~/.kervan/memory.jsonl`), `catalog/` (central asset index, dynamic deliverable naming & provenance engine at `.kervan/catalog.jsonl`), `transcript.rs` (async session transcripts), `session_persistence.rs` (async state snapshots), `cron.rs` (scheduled jobs persisted to `~/.kervan/cron.json`), and `wake.rs`/`wake_webhook.rs` (event-driven wake subscriptions at `~/.kervan/wake.json` with an opt-in authenticated webhook listener).
 
-### TypeScript IPC SDK (`ts-ipc/`, package `baoclaw-ipc`)
+### TypeScript IPC SDK (`ts-ipc/`, package `kervan-ipc`)
 
 - **ts-ipc/cli.ts** & **ts-ipc/cli/** — interactive CLI client for the daemon with modular command registry (`cli/commands/`, `cli/registry.ts`).
 - **ts-ipc/protocol/** — strongly-typed JSON-RPC 2.0 contract (`methods.ts`, `payloads.ts`, `base.ts`).
@@ -29,17 +29,17 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 ### Gateways (`gateways/`)
 
-- **gateways/telegram/** — Telegram gateway (`baoclaw-telegram`) backed by Gateway SDK; `src/gateway.ts` is the entry.
-- **gateways/feishu/** — Feishu/Lark gateway (`baoclaw-feishu`) backed by Gateway SDK; `src/gateway.ts` is the entry. Depends on `lark-cli`; see its own README.
-- **gateways/whatsapp/** — WhatsApp gateway (`baoclaw-whatsapp`) backed by Gateway SDK; `src/gateway.ts` is the entry. Uses patch-package for crypto patches (see `patches/`).
-- **gateways/web/** — Web gateway (`baoclaw-web`); `src/server.ts` is the entry.
+- **gateways/telegram/** — Telegram gateway (`kervan-telegram`) backed by Gateway SDK; `src/gateway.ts` is the entry.
+- **gateways/feishu/** — Feishu/Lark gateway (`kervan-feishu`) backed by Gateway SDK; `src/gateway.ts` is the entry. Depends on `lark-cli`; see its own README.
+- **gateways/whatsapp/** — WhatsApp gateway (`kervan-whatsapp`) backed by Gateway SDK; `src/gateway.ts` is the entry. Uses patch-package for crypto patches (see `patches/`).
+- **gateways/web/** — Web gateway (`kervan-web`); `src/server.ts` is the entry.
 
 ### Repo root
 
 - **package.json** — single npm workspaces root for all TS packages.
 - **package-lock.json** — the only Node lockfile.
 - **tsconfig.base.json** — shared strict TypeScript config.
-- **install.sh** — installs BaoClaw to `~/.baoclaw` as a mini workspace root.
+- **install.sh** — installs Kervan to `~/.kervan` as a mini workspace root.
 - **Makefile** — common build/dev tasks.
 - **lint-staged.config.js** + **.husky/** — pre-commit gates: prettier, eslint, per-package `tsc`, and `cargo clippy`/`cargo check` for the Rust core.
 
@@ -55,7 +55,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 
 ### User state at runtime (not in the repo)
 
-- **~/.baoclaw/** — per-user daemon state: `config.json`, `sessions/`, memories (`memory.jsonl`), catalog (`catalog.jsonl`), the user profile (`USER.md`), `evolution/`, `telemetry.db`, `cross_session.db` (search index, backfilled from `sessions/` snapshots at daemon startup), `cron.json`, and `wake.json`.
+- **~/.kervan/** — per-user daemon state: `config.json`, `sessions/`, memories (`memory.jsonl`), catalog (`catalog.jsonl`), the user profile (`USER.md`), `evolution/`, `telemetry.db`, `cross_session.db` (search index, backfilled from `sessions/` snapshots at daemon startup), `cron.json`, and `wake.json`.
 
 ---
 

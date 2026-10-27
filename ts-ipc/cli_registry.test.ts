@@ -172,11 +172,11 @@ describe("CommandRegistry", () => {
     });
 
     verboseCommand.execute("on", ctx);
-    assert.equal((globalThis as any).__baoclaw_log_level, "verbose");
+    assert.equal((globalThis as any).__kervan_log_level, "verbose");
     assert.equal(prompted, true);
 
     verboseCommand.execute("off", ctx);
-    assert.equal((globalThis as any).__baoclaw_log_level, "quiet");
+    assert.equal((globalThis as any).__kervan_log_level, "quiet");
   });
 
   test("debugCommand toggles debugMode flag", () => {
@@ -354,7 +354,7 @@ describe("CommandRegistry", () => {
         return {
           enabled: true,
           node_id: "node_1",
-          node_urn: "urn:baoclaw:node:1",
+          node_urn: "urn:kervan:node:1",
           alias: "local-node",
           bind_addr: "127.0.0.1",
           listen_port: 7100,
@@ -390,7 +390,7 @@ describe("CommandRegistry", () => {
           status: "established",
           peer: {
             alias: "remote-1",
-            node_urn: "urn:baoclaw:node:r1",
+            node_urn: "urn:kervan:node:r1",
             node_id: "r1",
             trust_tier: "worker",
           },
@@ -424,7 +424,7 @@ describe("CommandRegistry", () => {
             {
               alias: "desktop-node",
               node_id: "desktop_id",
-              node_urn: "urn:baoclaw:node:desktop",
+              node_urn: "urn:kervan:node:desktop",
               endpoint: "192.168.1.55:7100",
             },
           ],
@@ -436,7 +436,7 @@ describe("CommandRegistry", () => {
           status: "pending_consent",
           candidate_peer: {
             alias: "desktop-node",
-            node_urn: "urn:baoclaw:node:desktop",
+            node_urn: "urn:kervan:node:desktop",
             node_id: "desktop_id",
           },
           sas_code: "987654",
