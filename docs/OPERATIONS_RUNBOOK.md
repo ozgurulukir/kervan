@@ -14,7 +14,7 @@ Install the prerequisites: Git, Rust 1.96 or newer, Node.js 22 or newer, npm, an
 kervan --version
 ```
 
-Expected output is `kervan 2.1.0`. Start a smoke session with `kervan`, then
+Expected output is `kervan 3.0.0`. Start a smoke session with `kervan`, then
 exit with `/exit`. No provider credential is required for the version check, but
 an API key is required to send a model request.
 
@@ -115,6 +115,39 @@ fi
 
 Expected output is a running daemon with no recovered jobs from the renamed
 file. Do not delete session files until a backup has been copied elsewhere.
+
+## Rebrand Cutover (one-time, v3.0.0)
+
+Version 3.0.0 renames the product identity: binaries, the `~/.kervan` home,
+socket name, env prefix (`KERVAN_*`), mesh URN namespace (`urn:kervan:`), and
+mDNS service type all change. Persisted state is migrated by a one-time,
+daemon-stopped script (ADR #228):
+
+```bash
+systemctl --user stop kervan            # stop the gateway units too
+scripts/rebrand-cutover.sh --dry-run    # print the plan, change nothing
+scripts/rebrand-cutover.sh --yes        # apply
+```
+
+The script verifies no daemon process is running, rewrites `urn:baoclaw:`
+URNs in `mesh_identity.json`, `mesh_peers.json`, and `memory.jsonl` (each is
+backed up to `*.pre-rebrand` first), truncates the disposable live-event feed
+and mailbox journal, renames `~/.baoclaw` to `~/.kervan`, and then prints the
+remaining manual steps (rebuild + `./install.sh`, swap the systemd units,
+verify). It is idempotent: re-running on a cut-over node does nothing, and
+backups are never taken twice.
+
+Notes:
+
+- Per-project workspace state (`<project>/.baoclaw/`) is not migrated. The
+  daemon rebuilds `<project>/.kervan/` on its next run; pre-flip catalog URNs
+  stop resolving, so find deliverables by content SHA or re-scan the project.
+- `sessions/`, `evolution/`, and `cron.json` stay frozen; URNs inside them do
+  not resolve under the new namespace (accepted, ADR §4).
+- Cut over HQ and the laptop in the same session. Peers still on the
+  pre-rebrand build fail the mesh handshake until they upgrade (ADR §5).
+- Rollback: restore the `*.pre-rebrand` backups, move `~/.kervan` back, and
+  re-run the pre-rebrand binaries.
 
 ## Sandbox Limitations
 
