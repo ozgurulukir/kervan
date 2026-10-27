@@ -198,7 +198,7 @@ State migration complete. Remaining MANUAL steps (run as the owner):
   3. Verify:
        systemctl --user status kervan.service
        kervan-team catalog list            # catalog queries work
-       kervan-team mesh status             # mesh reconnects to pinned peers
+       kervan mesh status                  # mesh reconnects to pinned peers
        (peer URNs were rewritten in step 2 of the script; peers that are
         still on the pre-rebrand build will fail handshake until they cut
         over — expected during the two-node cutover window, ADR §5.)
