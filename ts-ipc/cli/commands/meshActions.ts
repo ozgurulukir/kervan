@@ -218,7 +218,7 @@ export async function handleMeshPair(
       ctx.stopSpinner();
       console.log(
         `\n${FG_RED}Cannot resolve '${target}' to an endpoint.${RESET}\n` +
-          `${DIM}Peer was not found in mesh scan. Specify an endpoint directly (e.g. /mesh pair 192.168.1.50:7100).${RESET}\n`,
+          `${DIM}Peer was not found in mesh scan. Specify an endpoint directly (e.g. /mesh pair 192.0.2.50:7100).${RESET}\n`,
       );
       return;
     }

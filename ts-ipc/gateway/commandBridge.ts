@@ -1086,7 +1086,7 @@ export class GatewayCommandBridge {
             if (candidateEp) {
               endpoint = candidateEp;
             } else {
-              return `Cannot resolve '${target}' to an endpoint. Peer was not found in mesh scan. Specify an endpoint directly (e.g. /mesh pair 192.168.1.50:7100).`;
+              return `Cannot resolve '${target}' to an endpoint. Peer was not found in mesh scan. Specify an endpoint directly (e.g. /mesh pair 192.0.2.50:7100).`;
             }
           }
 
