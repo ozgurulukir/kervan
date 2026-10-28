@@ -310,7 +310,7 @@ ls $env:TEMP\kervan-sockets\kervan.sock
 │   ├── telegram/                 # Telegram gateway
 │   ├── feishu/                   # Feishu gateway
 │   └── whatsapp/                 # WhatsApp gateway
-├── docs/                         # Documentation (USAGE.md / DAEMON_MIGRATION.md)
+├── docs/                         # Documentation (USAGE.md and topic guides)
 ├── config.json                   # Configuration file (model_profiles)
 ├── memory.jsonl                  # Global long-term memory (single JSONL file)
 └── sessions/                     # Session persistence
@@ -459,7 +459,6 @@ rm ~/.local/bin/kervan*
 
 ## 11. Further Documentation
 
-- [Daemon architecture migration guide](DAEMON_MIGRATION.md) — migrating from the old PID socket to a fixed socket + systemd
 - [systemd service installation](../deploy/systemd/README.md)
 - [launchd service installation](../deploy/launchd/README.md)
 - [Windows Service installation](../deploy/windows/README.md)

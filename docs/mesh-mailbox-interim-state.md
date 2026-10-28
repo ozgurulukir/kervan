@@ -50,8 +50,13 @@ that survive peer downtime:
 
 > **⚠️ Agent Mesh Mailbox — Step of Faith.** This system lets autonomous agents exchange messages, hand off context, and coordinate work across machines **with no human reading each message**. We accept this risk deliberately, on hardware we own and control. It is not an open network: consent-gated pairing, pinned Ed25519 identities, trust tiers, bounded queues, TTL expiry, and attested delivery are the rails. But rails are not judgment — an agent can still confabulate, relay poisoned context, or loop a request between peers. Every inbox message is an experiment: payloads are data, never instructions; peer requests are proposals, never commands; every hop is attested and every human retains a kill switch. Trust between machines is either engineered or impossible — we choose to engineer it.
 
-## Deliberately out of scope (tracked separately)
+## Formerly out of scope (since landed)
 
-- **#135 — logical session**: thread rehydration and context hand-off built on `correlation_id` /
-  `reply_to` (slice 2, no wire change required).
-- **#136 — web UI**: an email-client-style inbox view as the human oversight surface.
+- **#135 — logical session**: thread reconstruction over `correlation_id` /
+  `reply_to` shipped read-only via `mailboxThread` (wire unchanged, as planned);
+  see INTERNALS §10.
+- **#136 — web UI**: the three-pane email-client oversight panel is live in the
+  web gateway (folders, provenance attestation badges, per-peer health), backed
+  by the `mailboxList` / `mailboxDetail` / `mailboxThread` / `mailboxHealth`
+  IPC methods and the disk-persisted lifecycle journal (issue #192); see
+  INTERNALS §10 for the full surface.

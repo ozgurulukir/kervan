@@ -7,22 +7,24 @@ truth, and every workspace package manifest uses the same version. The root
 `package-lock.json` is the only Node lockfile (single npm workspace root);
 per-package lockfiles no longer exist.
 
-Releases use calendar versioning (`YYYY.MM.DD`, e.g. `2026.10.13`), dated to
-the release day; versions followed Semantic Versioning through 2.1.0. A
-`YYYY.MM.DD` string is a valid npm semver triple, so the release flow below is
-unchanged. Breaking changes are called out in the `CHANGELOG.md` entry rather
-than encoded in the version number.
+Releases have followed Semantic Versioning — through 2.1.0 and again since
+the `3.0.0` rebrand, whose major bump encodes the breaking rebrand (ADR
+#228). Calendar versioning (`YYYY.MM.DD`, e.g. `2026.10.13`) was used for
+the 2026.10.13 entry; a `YYYY.MM.DD` string is a valid npm semver triple,
+so the release flow below works under either scheme. Breaking changes are
+called out in the `CHANGELOG.md` entry rather than encoded in the version
+number alone.
 
 ## Release Flow
 
 1. Update the version in the root and all workspace manifests with `npm version
-YYYY.MM.DD --no-git-tag-version --workspaces --include-workspace-root`.
+<version> --no-git-tag-version --workspaces --include-workspace-root`.
 2. Update the matching `CHANGELOG.md` section and verify the root
    `package-lock.json` agrees.
 3. Run `npm run verify-all` and the gateway test commands.
 4. Commit the version and changelog changes.
-5. Create an annotated tag: `git tag -a vYYYY.MM.DD -m "Kervan vYYYY.MM.DD"`.
-6. Push the commit and tag together: `git push origin HEAD vYYYY.MM.DD`.
+5. Create an annotated tag: `git tag -a v<version> -m "Kervan v<version>"`.
+6. Push the commit and tag together: `git push origin HEAD v<version>`.
 
 Do not create a tag before the release commit is reviewed. Existing release
 tags are immutable; publish a new dated version when a release needs correction.
@@ -45,7 +47,7 @@ tags are immutable; publish a new dated version when a release needs correction.
 
 ## Dry Run
 
-To rehearse the flow, use a temporary branch and a date version:
+To rehearse the flow, use a temporary branch and a scratch version:
 
 ```bash
 git switch -c release-dry-run
