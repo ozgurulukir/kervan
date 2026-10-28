@@ -272,6 +272,12 @@ pub struct KervanConfig {
     /// Distributed Fleet Mesh configuration (Plan 23A).
     #[serde(default)]
     pub mesh: MeshConfig,
+    /// Workspace trust gate and trusted-workspace registry (shadow mode by
+    /// default: the gate records untrusted workspaces on the event feed but
+    /// never blocks). Global-config-only — not in PROJECT_OVERRIDABLE_KEYS,
+    /// so a repo-local config cannot grant trust to itself.
+    #[serde(default)]
+    pub trust_gate: crate::engine::trust::TrustGateConfig,
 
     /// Preserve unknown fields for forward compatibility.
     #[serde(flatten)]
@@ -1115,6 +1121,7 @@ pub fn max_parallel_tools() -> usize {
 impl Default for KervanConfig {
     fn default() -> Self {
         Self {
+            trust_gate: crate::engine::trust::TrustGateConfig::default(),
             model: default_model(),
             fallback_models: Vec::new(),
             max_retries_per_model: default_max_retries(),

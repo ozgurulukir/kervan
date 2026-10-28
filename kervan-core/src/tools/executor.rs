@@ -1347,6 +1347,7 @@ mod tests {
             granted_dirs: crate::permissions::GrantedSearchDirs::default(),
             granted_write_dirs: crate::permissions::GrantedWriteDirs::default(),
             interactive: true,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         };
         (PermissionChannels::new(bridge, event_tx), event_rx)
     }

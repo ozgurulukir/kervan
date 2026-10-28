@@ -173,6 +173,7 @@ proptest! {
                 granted_dirs: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
                 granted_write_dirs: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
                     interactive: true,
+                trust_scope: kervan_core::engine::trust::TrustScopeStatus::Unchecked,
     };
             let permission_channels = PermissionChannels::new(bridge, event_tx);
 

@@ -6,7 +6,7 @@
 import * as readline from "readline";
 import * as path from "path";
 import * as crypto from "crypto";
-import { spawn, execFileSync, ChildProcess } from "child_process";
+import { spawn, spawnSync, execFileSync, ChildProcess } from "child_process";
 import { renderMarkdown } from "./markdownRenderer.js";
 import { IpcClient } from "./client.js";
 import { attachControlChannel, type ControlChannel } from "./controlChannel.js";
@@ -972,6 +972,9 @@ function printHelp(): void {
     `  mesh [command]      Inspect fleet mesh, discover peers, and pair nodes`,
   );
   console.log(
+    `  trust add|list|revoke  Manage workspace trust (add --scope full|read-only)`,
+  );
+  console.log(
     `  completion <shell>  Generate shell completion script (bash, zsh, fish)\n`,
   );
   console.log(`${BOLD}OPTIONS:${RESET}`);
@@ -1141,6 +1144,24 @@ async function runMeshCommand(args: string[]): Promise<number> {
   } finally {
     client.disconnect();
   }
+}
+
+/**
+ * One-shot `kervan trust <sub>`: manage the workspace trust registry.
+ * Forwards to the Rust core binary so canonicalization and the registry
+ * digest stay byte-identical with the daemon-side trust gate (engine/trust.rs).
+ * Works without a running daemon — it edits the global config directly.
+ */
+function runTrustCommand(args: string[], binaryPath: string): number {
+  const res = spawnSync(binaryPath, ["trust", ...args], { stdio: "inherit" });
+  if (res.error) {
+    console.error(
+      `❌ Could not run the kervan-core binary at '${binaryPath}': ${res.error.message}\n` +
+        `Build it with: cargo build --release (inside kervan-core/)`,
+    );
+    return 1;
+  }
+  return res.status ?? 1;
 }
 
 async function runDoctor(): Promise<void> {
@@ -1384,6 +1405,10 @@ async function main() {
 
   if (args[0] === "mesh" || args[0] === "/mesh") {
     process.exit(await runMeshCommand(args.slice(1)));
+  }
+
+  if (args[0] === "trust") {
+    process.exit(runTrustCommand(args.slice(1), binaryPath));
   }
 
   if (args.includes("-h") || args.includes("--help")) {

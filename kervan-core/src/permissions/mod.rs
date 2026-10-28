@@ -57,6 +57,11 @@ pub struct PermissionBridge {
     /// fails closed immediately in the executor instead of parking on the
     /// gate for `ask_timeout_secs`.
     pub interactive: bool,
+    /// Workspace trust scope resolved by the trust gate for this session's
+    /// workspace (see `engine::trust`). `Unchecked` when the gate did not
+    /// evaluate this session (shadow mode, internal sessions). Consumed by
+    /// permission resolution from Phase 2 on; Phase 1 only carries it.
+    pub trust_scope: crate::engine::trust::TrustScopeStatus,
 }
 
 impl PermissionBridge {
@@ -80,6 +85,7 @@ impl PermissionBridge {
             granted_dirs,
             granted_write_dirs,
             interactive: false,
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         }
     }
 }

@@ -8,7 +8,8 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -1696,6 +1697,203 @@ pub(super) async fn run_accept_loop(
     }
 }
 
+// ═══════════════════════════════════════════════════════════════
+// Workspace Trust Gate (Phase 1: shadow mode) — see engine::trust.
+// ═══════════════════════════════════════════════════════════════
+
+/// Daemon-startup trust gate for the daemon's own workspace (`opts.cwd_str`).
+/// Runs after config load, before any session or engine exists.
+///
+/// - Shadow (`enabled=false`, the default): an untrusted workspace only
+///   leaves an `untrustedWorkspaceDetected` audit record; behavior is
+///   unchanged and the return is always `Ok`.
+/// - Enabled + trusted: pass; the per-connection gate seeds the scope.
+/// - Enabled + untrusted + `KERVAN_TRUST_WORKSPACE=1`: one-shot full-trust
+///   grant for this process, never persisted.
+/// - Enabled + untrusted + interactive TTY: show the trust card; a grant is
+///   persisted to the global config with `via="interactive"`.
+/// - Enabled + untrusted + non-interactive: FAIL CLOSED with remediation.
+///
+/// `feed` is `None` in production (this gate runs before the bootstrap's own
+/// feed install, so the function installs the global feed itself) and an
+/// explicit feed in tests.
+pub fn enforce_workspace_trust(
+    opts: &CliOptions,
+    kervan_config: &KervanConfig,
+    feed: Option<&kervan_core::mesh::events_feed::EventsFeed>,
+) -> Result<(), String> {
+    use engine::trust::{self, GateOutcome};
+    // This gate runs before the bootstrap's own feed install (it sits in
+    // load_config_and_api_client, later in main) — install it here so the
+    // first trust record is never silently dropped. First install wins.
+    if feed.is_none() {
+        kervan_core::mesh::events_feed::init_global_default();
+    }
+    let cwd = Path::new(&opts.cwd_str);
+    let env_one_shot = std::env::var("KERVAN_TRUST_WORKSPACE").ok().as_deref() == Some("1");
+    // Only a foreground daemon with a human on the terminal can answer the
+    // card; `--daemon` is headless by definition.
+    let interactive = !opts.is_daemon && std::io::stdin().is_terminal();
+    let outcome = trust::gate(&kervan_config.trust_gate, cwd, env_one_shot, interactive);
+    match outcome {
+        GateOutcome::ShadowPass { detected_untrusted } => {
+            if detected_untrusted {
+                let canonical = trust::canonicalize(cwd);
+                trust::emit_to(
+                    feed,
+                    trust::untrusted_detected_event(
+                        &canonical.to_string_lossy(),
+                        &trust::path_sha256(&canonical),
+                    ),
+                );
+                eprintln!(
+                    "[trust] shadow mode: untrusted workspace '{}' detected (gate disabled — record only)",
+                    canonical.display()
+                );
+            }
+            Ok(())
+        }
+        GateOutcome::Allow {
+            scope,
+            one_shot: true,
+        } => {
+            let canonical = trust::canonicalize(cwd);
+            let entry = trust::build_entry(cwd, scope, trust::TrustGrantVia::Env);
+            trust::emit_to(feed, trust::granted_event(&entry, true));
+            eprintln!(
+                "[trust] one-shot env grant for '{}' (scope={scope:?}, not persisted)",
+                canonical.display()
+            );
+            Ok(())
+        }
+        GateOutcome::Allow { scope, .. } => {
+            eprintln!("[trust] workspace trusted (scope={scope:?})");
+            Ok(())
+        }
+        GateOutcome::NeedsPrompt { canonical_path, .. } => {
+            let sha = trust::path_sha256(Path::new(&canonical_path));
+            trust::emit_to(feed, trust::prompted_event(&canonical_path, &sha));
+            println!("╭─ Workspace trust ────────────────────────────────");
+            println!("│ {}", trust::TRUST_CARD_INTRO);
+            println!("│ Folder: {canonical_path}");
+            println!("│ {}", trust::TRUST_CARD_CHOICES);
+            println!("╰──────────────────────────────────────────────────");
+            let mut answer = String::new();
+            if std::io::stdin().read_line(&mut answer).is_err() {
+                answer.clear();
+            }
+            match trust::parse_trust_choice(&answer) {
+                Some(scope) => {
+                    let entry = trust::build_entry(
+                        Path::new(&canonical_path),
+                        scope,
+                        trust::TrustGrantVia::Interactive,
+                    );
+                    let cfg_path = config::config_path();
+                    trust::upsert_entry_to(&cfg_path, entry.clone()).map_err(|e| {
+                        format!("workspace trust gate: failed to persist grant: {e}")
+                    })?;
+                    trust::emit_to(feed, trust::granted_event(&entry, false));
+                    eprintln!("[trust] granted {scope:?} trust to '{canonical_path}' (persisted)");
+                    Ok(())
+                }
+                None => {
+                    trust::emit_to(
+                        feed,
+                        trust::blocked_event(&canonical_path, &sha, "operator-exit"),
+                    );
+                    Err(format!(
+                        "workspace trust gate: '{canonical_path}' left untrusted — exiting.\n\
+                         Remediation: kervan trust add '{canonical_path}'"
+                    ))
+                }
+            }
+        }
+        GateOutcome::Block { message } => {
+            let canonical = trust::canonicalize(cwd);
+            trust::emit_to(
+                feed,
+                trust::blocked_event(
+                    &canonical.to_string_lossy(),
+                    &trust::path_sha256(&canonical),
+                    "headless",
+                ),
+            );
+            Err(message)
+        }
+    }
+}
+
+/// Per-connection trust verdict for a client-supplied workspace (CLI/TUI/
+/// gateway session start). Shadow mode records and proceeds; enforced mode
+/// refuses untrusted workspaces fail-closed — a daemon has no TTY to prompt
+/// on. The daemon-internal `home` session is exempt (caller side).
+pub struct ClientTrustVerdict {
+    /// Scope seed for the session's permission bridge; `Unchecked` in shadow
+    /// mode (zero behavior delta) and for internal sessions.
+    pub scope: engine::trust::TrustScopeStatus,
+    /// Fail-closed refusal message when the gate is enabled and the
+    /// workspace is untrusted. The caller sends it as the initialize error.
+    pub blocked: Option<String>,
+}
+
+pub fn gate_client_workspace(
+    trust_gate: &engine::trust::TrustGateConfig,
+    cwd: &Path,
+) -> ClientTrustVerdict {
+    use engine::trust::{self, GateOutcome};
+    // A daemon-side session has no interactive operator; the env one-shot
+    // does not apply to client-supplied cwds (it would be daemon-wide, not
+    // per-invocation).
+    match trust::gate(trust_gate, cwd, false, false) {
+        GateOutcome::ShadowPass { detected_untrusted } => {
+            if detected_untrusted {
+                let canonical = trust::canonicalize(cwd);
+                engine::trust::emit_to(
+                    None,
+                    trust::untrusted_detected_event(
+                        &canonical.to_string_lossy(),
+                        &trust::path_sha256(&canonical),
+                    ),
+                );
+            }
+            ClientTrustVerdict {
+                scope: engine::trust::TrustScopeStatus::Unchecked,
+                blocked: None,
+            }
+        }
+        GateOutcome::Allow { scope, .. } => ClientTrustVerdict {
+            scope: engine::trust::TrustScopeStatus::Trusted(scope),
+            blocked: None,
+        },
+        GateOutcome::NeedsPrompt { canonical_path, .. } => {
+            // Not reachable (interactive=false), but fail closed regardless.
+            ClientTrustVerdict {
+                scope: engine::trust::TrustScopeStatus::Unchecked,
+                blocked: Some(engine::trust::block_message(
+                    &engine::trust::UntrustReason::New,
+                    &canonical_path,
+                )),
+            }
+        }
+        GateOutcome::Block { message } => {
+            let canonical = trust::canonicalize(cwd);
+            engine::trust::emit_to(
+                None,
+                trust::blocked_event(
+                    &canonical.to_string_lossy(),
+                    &trust::path_sha256(&canonical),
+                    "headless",
+                ),
+            );
+            ClientTrustVerdict {
+                scope: engine::trust::TrustScopeStatus::Unchecked,
+                blocked: Some(message),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod resolve_session_tests {
     use super::*;
@@ -2341,6 +2539,144 @@ mod team_guidance_prompt_tests {
         assert!(
             !prompt.contains("on team DAG-spec agents ("),
             "the spec-only restriction must stay lifted"
+        );
+    }
+}
+
+#[cfg(test)]
+mod trust_gate_tests {
+    use super::*;
+    use engine::trust::{TrustGateConfig, TrustGrantVia, TrustScope};
+    use kervan_core::mesh::events_feed::EventsFeed;
+    use std::path::Path;
+
+    /// `is_daemon: true` keeps every path deterministic: the interactive
+    /// stdin branch (TTY card) can never trigger under `cargo test`.
+    fn opts(cwd: &Path) -> CliOptions {
+        CliOptions {
+            is_daemon: true,
+            cwd_str: cwd.to_string_lossy().to_string(),
+            cli_resume_session_id: None,
+            cli_thinking_config: engine::query_engine::ThinkingConfig::Disabled,
+            sandbox_config: None,
+            config_path: None,
+            cli_model: None,
+            cli_profile: None,
+        }
+    }
+
+    fn feed_lines(dir: &Path) -> Vec<String> {
+        match std::fs::read_to_string(dir.join("live.jsonl")) {
+            Ok(content) => content.lines().map(String::from).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn opened_feed(tmp: &tempfile::TempDir) -> EventsFeed {
+        EventsFeed::open_in(tmp.path().join("events").to_path_buf()).unwrap()
+    }
+
+    #[test]
+    fn shadow_startup_records_audit_and_proceeds() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let feed = opened_feed(&tmp);
+        let cfg = KervanConfig::default();
+        assert!(!cfg.trust_gate.enabled);
+
+        let result = enforce_workspace_trust(&opts(tmp.path()), &cfg, Some(&feed));
+        assert!(result.is_ok(), "shadow mode must never block: {result:?}");
+
+        let lines = feed_lines(&tmp.path().join("events"));
+        assert_eq!(lines.len(), 1, "exactly one audit record: {lines:?}");
+        assert!(
+            lines[0].contains("\"kind\":\"untrustedWorkspaceDetected\""),
+            "{lines:?}"
+        );
+        assert!(
+            lines[0].contains(tmp.path().to_str().unwrap()),
+            "record names the workspace: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn shadow_startup_trusted_workspace_writes_no_record() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let feed = opened_feed(&tmp);
+        let mut cfg = KervanConfig::default();
+        let entry = engine::trust::build_entry(tmp.path(), TrustScope::Full, TrustGrantVia::Config);
+        cfg.trust_gate.trusted_workspaces.push(entry);
+
+        let result = enforce_workspace_trust(&opts(tmp.path()), &cfg, Some(&feed));
+        assert!(result.is_ok());
+        assert!(
+            feed_lines(&tmp.path().join("events")).is_empty(),
+            "a trusted workspace in shadow mode is silent"
+        );
+    }
+
+    #[test]
+    fn enabled_headless_startup_fails_closed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let feed = opened_feed(&tmp);
+        let cfg = KervanConfig {
+            trust_gate: TrustGateConfig {
+                enabled: true,
+                trusted_workspaces: Vec::new(),
+            },
+            ..KervanConfig::default()
+        };
+
+        let result = enforce_workspace_trust(&opts(tmp.path()), &cfg, Some(&feed));
+        let message = result.expect_err("headless untrusted must fail closed");
+        assert!(message.contains("kervan trust add"), "{message}");
+        assert!(message.contains("KERVAN_TRUST_WORKSPACE=1"), "{message}");
+
+        let lines = feed_lines(&tmp.path().join("events"));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("\"kind\":\"trust.blocked\"")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn client_gate_shadow_never_blocks() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = KervanConfig::default();
+        let verdict = gate_client_workspace(&cfg.trust_gate, tmp.path());
+        assert!(verdict.blocked.is_none(), "shadow mode never refuses");
+        assert_eq!(
+            verdict.scope,
+            engine::trust::TrustScopeStatus::Unchecked,
+            "shadow mode seeds nothing (zero behavior delta)"
+        );
+    }
+
+    #[test]
+    fn client_gate_enabled_refuses_untrusted_and_seeds_trusted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut cfg = KervanConfig {
+            trust_gate: TrustGateConfig {
+                enabled: true,
+                trusted_workspaces: Vec::new(),
+            },
+            ..KervanConfig::default()
+        };
+
+        let verdict = gate_client_workspace(&cfg.trust_gate, tmp.path());
+        let blocked = verdict.blocked.expect("untrusted refused in enforced mode");
+        assert!(blocked.contains("kervan trust add"), "{blocked}");
+
+        // A trusted workspace passes and seeds its scope onto the bridge.
+        let entry =
+            engine::trust::build_entry(tmp.path(), TrustScope::ReadOnly, TrustGrantVia::Cli);
+        cfg.trust_gate.trusted_workspaces.push(entry);
+        let verdict = gate_client_workspace(&cfg.trust_gate, tmp.path());
+        assert!(verdict.blocked.is_none());
+        assert_eq!(
+            verdict.scope,
+            engine::trust::TrustScopeStatus::Trusted(TrustScope::ReadOnly)
         );
     }
 }
