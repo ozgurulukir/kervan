@@ -2,7 +2,7 @@
 
 This file covers four things: provenance, design influences, third-party
 dependencies, and bundled components. The authoritative dependency
-inventories are `baoclaw-core/Cargo.lock` and `package-lock.json` —
+inventories are `kervan-core/Cargo.lock` and `package-lock.json` —
 transitive dependencies inherit their packages' licenses. License data below
 was verified against crates.io and installed package metadata on 2026-09-09.
 
@@ -34,7 +34,7 @@ architecture draw on designs and concepts studied in:
 
 No code was copied from any project; all implementations are original.
 
-## Rust core (`baoclaw-core`)
+## Rust core (`kervan-core`)
 
 | Crate                      | License           |
 | -------------------------- | ----------------- |
@@ -73,20 +73,20 @@ Bundled components:
 
 Runtime dependencies:
 
-| Package                 | License      | Used by                       |
-| ----------------------- | ------------ | ----------------------------- |
-| @whiskeysockets/baileys | MIT          | baoclaw-whatsapp              |
-| libsignal (via baileys) | **GPL-3.0**  | baoclaw-whatsapp              |
-| aes-js                  | MIT          | baoclaw-whatsapp              |
-| qrcode-terminal         | Apache-2.0   | baoclaw-whatsapp              |
-| socks-proxy-agent       | MIT          | baoclaw-whatsapp              |
-| node-telegram-bot-api   | MIT          | baoclaw-telegram              |
-| ws                      | MIT          | baoclaw-web                   |
-| ink                     | MIT          | ts-ipc (TUI)                  |
-| react                   | MIT          | ts-ipc (TUI)                  |
-| mammoth                 | BSD-2-Clause | ts-ipc, baoclaw-telegram      |
-| pdf-parse               | Apache-2.0   | ts-ipc, baoclaw-telegram      |
-| pdfkit                  | MIT          | baoclaw-telegram, baoclaw-web |
+| Package                 | License      | Used by                     |
+| ----------------------- | ------------ | --------------------------- |
+| @whiskeysockets/baileys | MIT          | kervan-whatsapp             |
+| libsignal (via baileys) | **GPL-3.0**  | kervan-whatsapp             |
+| aes-js                  | MIT          | kervan-whatsapp             |
+| qrcode-terminal         | Apache-2.0   | kervan-whatsapp             |
+| socks-proxy-agent       | MIT          | kervan-whatsapp             |
+| node-telegram-bot-api   | MIT          | kervan-telegram             |
+| ws                      | MIT          | kervan-web                  |
+| ink                     | MIT          | ts-ipc (TUI)                |
+| react                   | MIT          | ts-ipc (TUI)                |
+| mammoth                 | BSD-2-Clause | ts-ipc, kervan-telegram     |
+| pdf-parse               | Apache-2.0   | ts-ipc, kervan-telegram     |
+| pdfkit                  | MIT          | kervan-telegram, kervan-web |
 
 Build and development tooling: esbuild, eslint, @typescript-eslint/\*,
 eslint-config-prettier, husky, lint-staged, prettier, tsx (all MIT);
@@ -96,6 +96,6 @@ typescript (Apache-2.0).
 
 `libsignal` (Signal's protocol library, GPL-3.0) enters through
 `@whiskeysockets/baileys` and carries local modifications applied at install
-time via patch-package (`baoclaw-whatsapp/patches/`). Running the WhatsApp
+time via patch-package (`kervan-whatsapp/patches/`). Running the WhatsApp
 gateway privately is unaffected; **distributing** it would trigger GPL-3.0
 obligations for that component and its modifications.

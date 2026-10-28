@@ -3,8 +3,9 @@
 All notable changes to Kervan are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versions followed Semantic Versioning through 2.1.0; releases now use
-calendar versioning (`YYYY.MM.DD`).
+Versions follow Semantic Versioning (the 2026.10.13 entry used calendar
+versioning; the 3.0.0 rebrand returned to semver, its major bump encoding
+the break).
 
 ## [3.0.0] — Rebrand
 
