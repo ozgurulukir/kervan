@@ -196,15 +196,15 @@ In autonomous agent calls via `TeamTool`:
   "task": "Audit authentication security boundaries",
   "template": "software_audit",
   "if_stale": true,
-  "deliverables": ["docs/history/AUDIT_REPORT.html"]
+  "deliverables": ["out/AUDIT_REPORT.html"]
 }
 ```
 
-If the target deliverables (e.g. `docs/history/AUDIT_REPORT.html`) are already up-to-date with current Git commits, working tree state, and SHA-256 hashes, execution is bypassed immediately without consuming tokens:
+If the target deliverables (e.g. `out/AUDIT_REPORT.html`) are already up-to-date with current Git commits, working tree state, and SHA-256 hashes, execution is bypassed immediately without consuming tokens:
 
 ```text
 ⚡ Deliverable is fresh. Skipping execution.
-   Cached deliverable: docs/history/AUDIT_REPORT.html
+   Cached deliverable: out/AUDIT_REPORT.html
 ```
 
 When connected to a running daemon (`catalog.reactive = true`), freshness evaluation uses the in-memory `FreshnessProjection` with Red-Green caching and Salsa early cutoff, resolving warm status checks in $\mathcal{O}(1)$ time (< 1 ms) without disk I/O.
@@ -212,7 +212,7 @@ When connected to a running daemon (`catalog.reactive = true`), freshness evalua
 To inspect an artifact or URN's staleness details directly:
 
 ```bash
-kervan-team catalog status docs/history/AUDIT_REPORT.html
+kervan-team catalog status out/AUDIT_REPORT.html
 ```
 
 Or via `CatalogTool`:
@@ -220,7 +220,7 @@ Or via `CatalogTool`:
 ```json
 {
   "action": "status",
-  "path": "docs/history/AUDIT_REPORT.html"
+  "path": "out/AUDIT_REPORT.html"
 }
 ```
 
@@ -574,7 +574,7 @@ full scoping rules.
 
 Sub-agents in headless teams run with mutating tools restricted to ensure hermetic execution (relaxable per `teams.tool_permissions` above). To deliver tangible artifacts (e.g. audit reports, architecture summaries, HTML documents) safely under concurrency and crash scenarios:
 
-1. Agents define `"output_file": "docs/history/AUDIT_REPORT.html"` in the DAG JSON, or specify `-o / --output <path>` in the CLI.
+1. Agents define `"output_file": "out/AUDIT_REPORT.html"` in the DAG JSON, or specify `-o / --output <path>` in the CLI.
 2. At agent task startup, `TeamExecutor` captures the deliverable's `base_version` from the event log for the stream `deliverable/<project_slug>/<pointer_rel_path>`.
 3. Upon successful completion, `TeamExecutor` extracts clean deliverable content:
    - Fenced language blocks (e.g., ` ```html ... ``` ` or ` ```markdown ... ``` `) matching the target extension are extracted and stripped of markdown fences.

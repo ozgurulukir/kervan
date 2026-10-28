@@ -51,7 +51,6 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 ### Docs
 
 - **docs/** — the documentation set (CONFIGURATION, FEATURES, USAGE, PERMISSIONS, RELEASE, OPERATIONS_RUNBOOK, and more).
-- **docs/history/** — past audits, plans, and specs.
 
 ### User state at runtime (not in the repo)
 

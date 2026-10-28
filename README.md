@@ -30,8 +30,6 @@
 
 **Historical**
 
-- [Audits & design plans](docs/history/) — past code audits, specs, and plan documents
-
 **中文（Chinese）** — [docs/README.zh-CN.md](docs/README.zh-CN.md)
 The English documentation above is authoritative and kept current; the
 Chinese translation may lag behind it.

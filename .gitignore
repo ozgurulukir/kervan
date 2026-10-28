@@ -60,3 +60,6 @@ pr_review_*_result.md
 .mimosa/*
 !.mimosa/security-policy.json
 **/.mimosa/
+_plan/
+artifacts/
+docs/history/
