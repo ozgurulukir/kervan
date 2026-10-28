@@ -22,7 +22,6 @@
 
 - [Engine internals](docs/INTERNALS.md) — query loop, tool execution, memory architecture
 - [Important files tour](docs/IMPORTANT_FILES.md) — annotated map of the codebase
-- [Daemon architecture & migration](docs/DAEMON_MIGRATION.md) — socket conventions, upgrading from legacy layouts
 
 **Operating**
 
@@ -82,49 +81,6 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 Security boundaries are defense-in-depth, not a guarantee that prompts or tool
 inputs are safe. Review generated skills before promotion and do not provide
 real credentials in examples or test fixtures.
-
-## Architecture
-
-```
-┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-│  CLI (TUI)   │  │  CLI (TUI)   │  │  Telegram    │
-│  cwd: proj-a │  │  cwd: proj-b │  │  Bot         │
-└──────┬───────┘  └──────┬───────┘  └──────┬───────┘
-       │                 │                 │
-       └────────┬────────┴────────┬────────┘
-                │  Unix Socket (IPC)       │
-                │  JSON-RPC 2.0 / NDJSON   │
-       ┌────────┴──────────────────────────┐
-       │    Global Kervan Daemon (Rust)   │
-       │    One daemon, multiple sessions  │
-       │                                   │
-       │  ┌────────────┐ ┌────────────┐   │
-       │  │ Session A   │ │ Session B   │  │
-       │  │ (proj-a)    │ │ (proj-b)    │  │
-       │  │ own history │ │ own history │  │
-       │  │ own memory  │ │ own memory  │  │
-       │  └──────┬──────┘ └──────┬──────┘  │
-       │         └───────┬───────┘         │
-       │         ┌───────┴───────┐         │
-       │         │ Tool Executor │         │
-       │         │ Built-in tools│         │
-       │         └───────────────┘         │
-       │  ┌──────────────┐ ┌────────────┐ │
-       │  │Cron Scheduler│ │ Evolution  │ │
-       │  └──────────────┘ │ Engine     │ │
-       │                   └────────────┘ │
-       └───────────────────────────────────┘
-                       │
-              ┌────────┴────────┐
-              │ Anthropic/OpenAI│
-              │ Compatible API  │
-              └─────────────────┘
-```
-
-Key design: **one global daemon process manages all projects**. Each project directory gets its own session with independent conversation history and memory. Multiple CLI terminals and Telegram can connect simultaneously — each routed to the correct project session by its working directory.
-
-For a deep dive into the query engine, tool execution, permission
-system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
 
 ## Installation & Getting Started
 
@@ -203,6 +159,49 @@ make check-all
 ```
 
 Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+## Architecture
+
+```
+┌──────────────┐  ┌──────────────┐  ┌──────────────┐
+│  CLI (TUI)   │  │  CLI (TUI)   │  │  Telegram    │
+│  cwd: proj-a │  │  cwd: proj-b │  │  Bot         │
+└──────┬───────┘  └──────┬───────┘  └──────┬───────┘
+       │                 │                 │
+       └────────┬────────┴────────┬────────┘
+                │  Unix Socket (IPC)       │
+                │  JSON-RPC 2.0 / NDJSON   │
+       ┌────────┴──────────────────────────┐
+       │    Global Kervan Daemon (Rust)   │
+       │    One daemon, multiple sessions  │
+       │                                   │
+       │  ┌────────────┐ ┌────────────┐   │
+       │  │ Session A   │ │ Session B   │  │
+       │  │ (proj-a)    │ │ (proj-b)    │  │
+       │  │ own history │ │ own history │  │
+       │  │ own memory  │ │ own memory  │  │
+       │  └──────┬──────┘ └──────┬──────┘  │
+       │         └───────┬───────┘         │
+       │         ┌───────┴───────┐         │
+       │         │ Tool Executor │         │
+       │         │ Built-in tools│         │
+       │         └───────────────┘         │
+       │  ┌──────────────┐ ┌────────────┐ │
+       │  │Cron Scheduler│ │ Evolution  │ │
+       │  └──────────────┘ │ Engine     │ │
+       │                   └────────────┘ │
+       └───────────────────────────────────┘
+                       │
+              ┌────────┴────────┐
+              │ Anthropic/OpenAI│
+              │ Compatible API  │
+              └─────────────────┘
+```
+
+Key design: **one global daemon process manages all projects**. Each project directory gets its own session with independent conversation history and memory. Multiple CLI terminals and Telegram can connect simultaneously — each routed to the correct project session by its working directory.
+
+For a deep dive into the query engine, tool execution, permission
+system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
 
 ## Conventions
 
