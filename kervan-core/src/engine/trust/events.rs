@@ -1,0 +1,126 @@
+// Fleet-feed audit records for the workspace trust gate. Every builder is a
+// pure constructor so tests can pin kind + correlation_id without a feed;
+// `emit_to` routes to an explicit feed (bin tests) or the process-global
+// one (daemon/CLI runtime).
+
+use super::TrustedWorkspace;
+use crate::mesh::events_feed::{emit_global, EventKind, EventsFeed, FeedEvent};
+
+/// Emit a feed event through the explicit feed when the caller has one (bin
+/// tests), else through the process-global feed (daemon/CLI runtime, a no-op
+/// until the bootstrap installs it — keeping library tests hermetic).
+pub fn emit_to(feed: Option<&EventsFeed>, event: FeedEvent) {
+    match feed {
+        Some(f) => f.emit(event),
+        None => emit_global(event),
+    }
+}
+
+/// `trust.granted` audit record for a newly created registry entry (or an
+/// unpersisted one-shot grant).
+pub fn granted_event(entry: &TrustedWorkspace, one_shot: bool) -> FeedEvent {
+    let mut event = FeedEvent::new(EventKind::TrustGranted)
+        .correlation_id(entry.path_sha256.clone())
+        .extra("canonical_path", serde_json::json!(entry.canonical_path))
+        .extra("scope", serde_json::json!(entry.scope))
+        .extra("via", serde_json::json!(entry.via));
+    if one_shot {
+        event = event.extra("one_shot", serde_json::json!(true));
+    }
+    event
+}
+
+/// `trust.revoked` audit record.
+pub fn revoked_event(entry: &TrustedWorkspace) -> FeedEvent {
+    FeedEvent::new(EventKind::TrustRevoked)
+        .correlation_id(entry.path_sha256.clone())
+        .extra("canonical_path", serde_json::json!(entry.canonical_path))
+}
+
+/// `trust.prompted` audit record: the interactive card was shown.
+pub fn prompted_event(canonical_path: &str, path_sha: &str) -> FeedEvent {
+    FeedEvent::new(EventKind::TrustPrompted)
+        .correlation_id(path_sha.to_string())
+        .extra("canonical_path", serde_json::json!(canonical_path))
+}
+
+/// `trust.blocked` audit record: fail-closed refusal (headless) or an
+/// operator exit choice on the card.
+pub fn blocked_event(canonical_path: &str, path_sha: &str, reason: &str) -> FeedEvent {
+    FeedEvent::new(EventKind::TrustBlocked)
+        .correlation_id(path_sha.to_string())
+        .extra("canonical_path", serde_json::json!(canonical_path))
+        .extra("reason", serde_json::json!(reason))
+}
+
+/// `workspace.untrusted` shadow-mode informational record: the gate is off
+/// but an untrusted workspace was seen. Audit only — behavior is unchanged.
+pub fn workspace_untrusted_event(canonical_path: &str, path_sha: &str) -> FeedEvent {
+    FeedEvent::new(EventKind::WorkspaceUntrusted)
+        .correlation_id(path_sha.to_string())
+        .extra("canonical_path", serde_json::json!(canonical_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::trust::{build_entry, TrustGrantVia, TrustScope};
+    use std::path::Path;
+
+    #[test]
+    fn trust_feed_events_carry_kind_and_registry_key() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let entry = build_entry(&ws, TrustScope::Full, TrustGrantVia::Env);
+        let sha = entry.path_sha256.clone();
+
+        assert_eq!(granted_event(&entry, false).kind, EventKind::TrustGranted);
+        assert_eq!(revoked_event(&entry).kind, EventKind::TrustRevoked);
+        assert_eq!(
+            prompted_event(&entry.canonical_path, &sha).kind,
+            EventKind::TrustPrompted
+        );
+        assert_eq!(
+            blocked_event(&entry.canonical_path, &sha, "headless").kind,
+            EventKind::TrustBlocked
+        );
+        assert_eq!(
+            workspace_untrusted_event(&entry.canonical_path, &sha).kind,
+            EventKind::WorkspaceUntrusted
+        );
+        assert_eq!(
+            granted_event(&entry, false).correlation_id.as_deref(),
+            Some(sha.as_str())
+        );
+    }
+
+    #[test]
+    fn emit_to_explicit_feed_writes_records() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let feed = EventsFeed::open_in(tmp.path().to_path_buf()).unwrap();
+        emit_to(Some(&feed), workspace_untrusted_event("/ws", "abc"));
+        emit_to(
+            Some(&feed),
+            granted_event(
+                &build_entry(Path::new("/ws"), TrustScope::Full, TrustGrantVia::Cli),
+                true,
+            ),
+        );
+        let content =
+            std::fs::read_to_string(tmp.path().join("live.jsonl")).expect("feed file written");
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 2, "{content}");
+        assert!(
+            lines[0].contains("\"kind\":\"workspace.untrusted\""),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("\"kind\":\"trust.granted\""),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[1].contains("\"one_shot\":true"), "{}", lines[1]);
+    }
+}

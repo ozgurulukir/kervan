@@ -544,11 +544,13 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     let work_cwd = init_cwd;
 
     // ── Workspace trust gate (Phase 1) ──
-    // Shadow mode (trust_gate.enabled=false, the default) records an
-    // untrustedWorkspaceDetected audit event and proceeds unchanged;
-    // enforced mode refuses untrusted client workspaces fail-closed (a
-    // daemon has no TTY to prompt on). The internal `home` session is
-    // exempt: its cwd is substituted by the daemon and not client-controlled.
+    // Shadow mode (trust_gate.enabled=false, the default) records a
+    // workspace.untrusted audit event and proceeds unchanged; enforced mode
+    // refuses untrusted client workspaces fail-closed (a daemon has no TTY
+    // to prompt on). The `home` session is exempt: the session id is
+    // client-selected, but the cwd it maps to is substituted by the daemon
+    // with its own private workspace, so no client path reaches the gate
+    // unevaluated through it.
     let session_trust_scope = if init_shared_session_id.as_deref() == Some("home") {
         engine::trust::TrustScopeStatus::Unchecked
     } else {

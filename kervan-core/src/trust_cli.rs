@@ -131,13 +131,17 @@ pub fn run_list(config_path: &Path) {
         if entries.len() == 1 { "y" } else { "ies" }
     );
     for e in entries {
+        // Display paths are sanitized: a crafted directory name must not be
+        // able to rewrite the operator's terminal. The digest prefix uses a
+        // checked slice — a hand-edited config could hold non-ASCII there.
+        let sha_prefix = e.path_sha256.get(..12).unwrap_or(&e.path_sha256);
         println!(
             "  {}  {:?}  via={:?}  {}  {}",
-            &e.path_sha256[..12.min(e.path_sha256.len())],
+            sha_prefix,
             e.scope,
             e.via,
             e.added_at,
-            e.canonical_path
+            trust::sanitize_display(&e.canonical_path)
         );
     }
 }

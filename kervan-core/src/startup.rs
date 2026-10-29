@@ -1705,8 +1705,9 @@ pub(super) async fn run_accept_loop(
 /// Runs after config load, before any session or engine exists.
 ///
 /// - Shadow (`enabled=false`, the default): an untrusted workspace only
-///   leaves an `untrustedWorkspaceDetected` audit record; behavior is
-///   unchanged and the return is always `Ok`.
+///   leaves a `workspace.untrusted` audit record on the fleet event feed;
+///   behavior is unchanged, the return is always `Ok`, and nothing prints —
+///   an empty default registry would otherwise warn on every startup.
 /// - Enabled + trusted: pass; the per-connection gate seeds the scope.
 /// - Enabled + untrusted + `KERVAN_TRUST_WORKSPACE=1`: one-shot full-trust
 ///   grant for this process, never persisted.
@@ -1741,14 +1742,10 @@ pub fn enforce_workspace_trust(
                 let canonical = trust::canonicalize(cwd);
                 trust::emit_to(
                     feed,
-                    trust::untrusted_detected_event(
+                    trust::workspace_untrusted_event(
                         &canonical.to_string_lossy(),
                         &trust::path_sha256(&canonical),
                     ),
-                );
-                eprintln!(
-                    "[trust] shadow mode: untrusted workspace '{}' detected (gate disabled — record only)",
-                    canonical.display()
                 );
             }
             Ok(())
@@ -1762,7 +1759,7 @@ pub fn enforce_workspace_trust(
             trust::emit_to(feed, trust::granted_event(&entry, true));
             eprintln!(
                 "[trust] one-shot env grant for '{}' (scope={scope:?}, not persisted)",
-                canonical.display()
+                trust::sanitize_display(&canonical.to_string_lossy())
             );
             Ok(())
         }
@@ -1775,7 +1772,7 @@ pub fn enforce_workspace_trust(
             trust::emit_to(feed, trust::prompted_event(&canonical_path, &sha));
             println!("╭─ Workspace trust ────────────────────────────────");
             println!("│ {}", trust::TRUST_CARD_INTRO);
-            println!("│ Folder: {canonical_path}");
+            println!("│ Folder: {}", trust::sanitize_display(&canonical_path));
             println!("│ {}", trust::TRUST_CARD_CHOICES);
             println!("╰──────────────────────────────────────────────────");
             let mut answer = String::new();
@@ -1794,7 +1791,10 @@ pub fn enforce_workspace_trust(
                         format!("workspace trust gate: failed to persist grant: {e}")
                     })?;
                     trust::emit_to(feed, trust::granted_event(&entry, false));
-                    eprintln!("[trust] granted {scope:?} trust to '{canonical_path}' (persisted)");
+                    eprintln!(
+                        "[trust] granted {scope:?} trust to '{}' (persisted)",
+                        trust::sanitize_display(&canonical_path)
+                    );
                     Ok(())
                 }
                 None => {
@@ -1803,8 +1803,10 @@ pub fn enforce_workspace_trust(
                         trust::blocked_event(&canonical_path, &sha, "operator-exit"),
                     );
                     Err(format!(
-                        "workspace trust gate: '{canonical_path}' left untrusted — exiting.\n\
-                         Remediation: kervan trust add '{canonical_path}'"
+                        "workspace trust gate: '{}' left untrusted — exiting.\n\
+                         Remediation: kervan trust add '{}'",
+                        trust::sanitize_display(&canonical_path),
+                        trust::sanitize_display(&canonical_path)
                     ))
                 }
             }
@@ -1851,7 +1853,7 @@ pub fn gate_client_workspace(
                 let canonical = trust::canonicalize(cwd);
                 engine::trust::emit_to(
                     None,
-                    trust::untrusted_detected_event(
+                    trust::workspace_untrusted_event(
                         &canonical.to_string_lossy(),
                         &trust::path_sha256(&canonical),
                     ),
@@ -1866,14 +1868,15 @@ pub fn gate_client_workspace(
             scope: engine::trust::TrustScopeStatus::Trusted(scope),
             blocked: None,
         },
-        GateOutcome::NeedsPrompt { canonical_path, .. } => {
-            // Not reachable (interactive=false), but fail closed regardless.
+        GateOutcome::NeedsPrompt {
+            reason,
+            canonical_path,
+        } => {
+            // Not reachable (interactive=false), but fail closed regardless,
+            // carrying the real reason rather than a fabricated one.
             ClientTrustVerdict {
                 scope: engine::trust::TrustScopeStatus::Unchecked,
-                blocked: Some(engine::trust::block_message(
-                    &engine::trust::UntrustReason::New,
-                    &canonical_path,
-                )),
+                blocked: Some(engine::trust::block_message(&reason, &canonical_path)),
             }
         }
         GateOutcome::Block { message } => {
@@ -2589,7 +2592,7 @@ mod trust_gate_tests {
         let lines = feed_lines(&tmp.path().join("events"));
         assert_eq!(lines.len(), 1, "exactly one audit record: {lines:?}");
         assert!(
-            lines[0].contains("\"kind\":\"untrustedWorkspaceDetected\""),
+            lines[0].contains("\"kind\":\"workspace.untrusted\""),
             "{lines:?}"
         );
         assert!(

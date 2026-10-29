@@ -63,7 +63,7 @@ pub enum EventKind {
     TrustRevoked,
     TrustPrompted,
     TrustBlocked,
-    UntrustedWorkspaceDetected,
+    WorkspaceUntrusted,
 }
 
 impl EventKind {
@@ -83,7 +83,7 @@ impl EventKind {
             EventKind::TrustRevoked => "trust.revoked",
             EventKind::TrustPrompted => "trust.prompted",
             EventKind::TrustBlocked => "trust.blocked",
-            EventKind::UntrustedWorkspaceDetected => "untrustedWorkspaceDetected",
+            EventKind::WorkspaceUntrusted => "workspace.untrusted",
         }
     }
 }
@@ -406,10 +406,7 @@ mod tests {
             (EventKind::TrustRevoked, "trust.revoked"),
             (EventKind::TrustPrompted, "trust.prompted"),
             (EventKind::TrustBlocked, "trust.blocked"),
-            (
-                EventKind::UntrustedWorkspaceDetected,
-                "untrustedWorkspaceDetected",
-            ),
+            (EventKind::WorkspaceUntrusted, "workspace.untrusted"),
         ];
         for (kind, name) in kinds {
             assert_eq!(kind.as_str(), name);
