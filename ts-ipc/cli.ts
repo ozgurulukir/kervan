@@ -1149,7 +1149,7 @@ async function runMeshCommand(args: string[]): Promise<number> {
 /**
  * One-shot `kervan trust <sub>`: manage the workspace trust registry.
  * Forwards to the Rust core binary so canonicalization and the registry
- * digest stay byte-identical with the daemon-side trust gate (engine/trust.rs).
+ * digest stay byte-identical with the daemon-side trust gate (engine/trust/).
  * Works without a running daemon — it edits the global config directly.
  */
 function runTrustCommand(args: string[], binaryPath: string): number {
