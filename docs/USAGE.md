@@ -157,6 +157,25 @@ kervan-core [flags]
 
 Both space syntax (`--model claude-3-opus`) and equals syntax (`--model=claude-3-opus`) are supported. Unknown flags and positional arguments are rejected with a usage error (exit code 1) before the daemon starts; `--help`/`--version` short-circuit and print immediately.
 
+### Workspace Trust (`kervan trust`)
+
+The daemon keeps a registry of trusted workspace directories in the **global** config (`trust_gate` section — repo-local configs can never grant trust to themselves). Each entry binds to the canonical git toplevel of the workspace, keyed by a SHA-256 digest, so nested-directory sessions resolve to the same entry and a moved or renamed workspace never aliases an old grant.
+
+```bash
+kervan trust add /path/to/project                 # grant full trust (persisted)
+kervan trust add /path/to/project --scope read-only
+kervan trust list                                 # show the registry
+kervan trust revoke /path/to/project              # revoke by path or SHA-256
+```
+
+Behavior depends on `trust_gate.enabled` (default `false`):
+
+- **Shadow mode (default)**: the gate never blocks — an untrusted workspace only leaves a `workspace.untrusted` audit record on the fleet event feed. Behavior is otherwise unchanged.
+- **Enabled**: the daemon refuses untrusted workspaces at startup and when a client connects with an untrusted cwd (fail-closed, with remediation). An interactive foreground launch shows a trust card whose default is _Exit_; headless runs refuse with remediation instead of auto-trusting.
+- **`KERVAN_TRUST_WORKSPACE=1`**: one-shot full trust for that daemon invocation only — never persisted, never applied to client-supplied cwds.
+
+A running daemon picks up registry changes made by `kervan trust` on `config reload` or restart (Phase 1 has no trust IPC; enforcement wiring is Phase 2). See [INTERNALS.md](INTERNALS.md) §14 for the registry semantics and gate points.
+
 ### How the daemon shuts down gracefully
 
 When the daemon receives a shutdown signal (SIGTERM/SIGINT or Windows SCM Stop):

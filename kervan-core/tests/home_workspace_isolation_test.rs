@@ -57,6 +57,7 @@ async fn test_home_workspace_write_boundary_enforcement() {
         granted_dirs: Arc::new(std::sync::RwLock::new(Vec::new())),
         granted_write_dirs,
         interactive: true,
+        trust_scope: kervan_core::engine::trust::TrustScopeStatus::Unchecked,
     };
     let channels = PermissionChannels::new(bridge, event_tx);
 

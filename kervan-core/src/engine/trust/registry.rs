@@ -1,0 +1,519 @@
+// The persisted side of the workspace trust gate: canonical workspace
+// resolution, the SHA-256 registry key, origin-remote bookkeeping, and the
+// config-file lookup/grant/revoke operations. Persistence always goes
+// through the global config helpers so every other config field survives.
+
+use super::{
+    TrustDecision, TrustGrantVia, TrustScope, TrustedWorkspace, UntrustReason, TRUST_MODEL_VERSION,
+};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+/// Canonical workspace root for trust purposes: absolute path, symlinks
+/// resolved (falling back to the deepest existing ancestor for paths that do
+/// not exist yet), and — when the path lives inside a git work tree — the
+/// toplevel directory holding the `.git` anchor.
+pub fn canonicalize(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let resolved = resolve_existing_ancestors(&abs);
+    git_toplevel(&resolved, canonical_home().as_deref()).unwrap_or(resolved)
+}
+
+/// Resolve symlinks for the deepest existing ancestor and re-append the
+/// non-existent remainder, so a fresh (not-yet-created) workspace still
+/// canonicalizes deterministically. Only a missing component falls through
+/// to that fallback: other canonicalize errors (EACCES, ELOOP, ...) keep the
+/// raw spelling instead of re-appending un-resolved parts.
+fn resolve_existing_ancestors(abs: &Path) -> PathBuf {
+    if let Ok(p) = std::fs::canonicalize(abs) {
+        return p;
+    }
+    let mut remainder: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = abs.to_path_buf();
+    let resolved = loop {
+        match std::fs::canonicalize(&cur) {
+            Ok(p) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match cur.file_name().map(|n| n.to_os_string()) {
+                    Some(name) => {
+                        remainder.push(name);
+                        cur.pop();
+                    }
+                    None => break cur,
+                }
+            }
+            Err(_) => break cur,
+        }
+    };
+    remainder
+        .into_iter()
+        .rev()
+        .fold(resolved, |acc, seg| acc.join(seg))
+}
+
+/// User home directory (`$HOME`, falling back to `$USERPROFILE`), spelled
+/// canonically when the filesystem allows. `None` disables the dotfiles-home
+/// guard in [`git_toplevel`].
+fn canonical_home() -> Option<PathBuf> {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.components().next().is_some())?;
+    Some(std::fs::canonicalize(&home).unwrap_or(home))
+}
+
+/// Nearest ancestor (including the path itself) holding a `.git` anchor —
+/// directory for normal repos, file for worktrees and submodules. Pure path
+/// walking, no subprocess, so it stays hermetic under tests.
+///
+/// Dotfiles-home guard: when the nearest anchor IS the user's home directory
+/// (home-as-git-repo setups), a strictly nested path anchors to itself
+/// instead — one grant for one project must never silently cover the whole
+/// home tree (`~/.ssh`, `~/.kervan` included). A workspace AT home itself
+/// still binds to home.
+fn git_toplevel(start: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let mut cur = start.to_path_buf();
+    loop {
+        if cur.join(".git").exists() {
+            if cur != start && home.is_some_and(|h| cur == h) {
+                return None;
+            }
+            return Some(cur);
+        }
+        if !cur.pop() {
+            return None;
+        }
+    }
+}
+
+/// SHA-256 hex digest of the canonical path — the registry key. Hashes the
+/// raw path bytes, so distinct non-UTF-8 spellings (legal on Linux) never
+/// collapse into one digest.
+pub fn path_sha256(canonical: &Path) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_os_str().as_encoded_bytes());
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Strip userinfo (credentials) from a remote URL before it is persisted:
+/// `https://user:token@host/repo.git` becomes `https://host/repo.git`. The
+/// URL is only ever compared for equality, so the userinfo bytes are never
+/// needed. scp-like remotes (`git@host:path`) have no password field and
+/// stay as-is.
+fn strip_remote_credentials(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    match rest.find('/') {
+        Some(slash) => match rest[..slash].rfind('@') {
+            Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+            None => url.to_string(),
+        },
+        None => url.to_string(),
+    }
+}
+
+/// Origin URL of the workspace's `origin` remote, if one can be determined.
+/// `None` covers not-a-repo, no origin, and git failures alike — callers
+/// treat "unknown" conservatively when comparing against a recorded remote.
+/// Credential-bearing userinfo is stripped before the URL leaves this
+/// function (it lands verbatim in the global config, which `config.reload`
+/// surfaces unmasked).
+pub fn detect_git_remote(root: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let url = strip_remote_credentials(String::from_utf8_lossy(&out.stdout).trim());
+    if url.is_empty() {
+        None
+    } else {
+        Some(url)
+    }
+}
+
+/// Resolve a workspace path against the registry. Lookup order:
+/// 1. exact `path_sha256` hit → version check, then remote comparison;
+/// 2. same recorded `git_remote` at a different canonical path → `Moved`;
+/// 3. otherwise `New`.
+pub fn lookup(registry: &[TrustedWorkspace], path: &Path) -> TrustDecision {
+    let canonical = canonicalize(path);
+    let sha = path_sha256(&canonical);
+    if let Some(entry) = registry.iter().find(|e| e.path_sha256 == sha) {
+        return finalize_entry(entry, &canonical);
+    }
+    // Moved detection needs a current remote to compare — skip the git
+    // subprocess entirely when no entry ever recorded one.
+    if registry.iter().any(|e| e.git_remote.is_some()) {
+        if let Some(remote) = detect_git_remote(&canonical) {
+            if let Some(prev) = registry
+                .iter()
+                .find(|e| e.git_remote.as_deref() == Some(remote.as_str()))
+            {
+                return TrustDecision::Untrusted {
+                    reason: UntrustReason::Moved {
+                        previous_path: prev.canonical_path.clone(),
+                    },
+                };
+            }
+        }
+    }
+    TrustDecision::Untrusted {
+        reason: UntrustReason::New,
+    }
+}
+
+fn finalize_entry(entry: &TrustedWorkspace, canonical: &Path) -> TrustDecision {
+    if entry.trust_model_version != TRUST_MODEL_VERSION {
+        return TrustDecision::Untrusted {
+            reason: UntrustReason::ModelVersion {
+                entry_version: entry.trust_model_version,
+            },
+        };
+    }
+    if let Some(expected) = &entry.git_remote {
+        let actual = detect_git_remote(canonical);
+        if actual.as_deref() != Some(expected.as_str()) {
+            return TrustDecision::Untrusted {
+                reason: UntrustReason::RemoteChanged {
+                    expected: expected.clone(),
+                    actual,
+                },
+            };
+        }
+    }
+    TrustDecision::Trusted { scope: entry.scope }
+}
+
+/// Compute a registry entry for a path (no I/O beyond canonicalization and
+/// remote detection — persistence is the caller's job).
+pub fn build_entry(path: &Path, scope: TrustScope, via: TrustGrantVia) -> TrustedWorkspace {
+    let canonical = canonicalize(path);
+    TrustedWorkspace {
+        path_sha256: path_sha256(&canonical),
+        canonical_path: canonical.to_string_lossy().into_owned(),
+        git_remote: detect_git_remote(&canonical),
+        scope,
+        added_at: chrono::Utc::now().to_rfc3339(),
+        via,
+        trust_model_version: TRUST_MODEL_VERSION,
+    }
+}
+
+/// Insert or replace an entry (keyed by `path_sha256`) in the config file at
+/// `config_path`, preserving every other config field.
+pub fn upsert_entry_to(config_path: &Path, entry: TrustedWorkspace) -> Result<(), std::io::Error> {
+    let mut cfg = crate::config::load_config_from(config_path);
+    cfg.trust_gate
+        .trusted_workspaces
+        .retain(|e| e.path_sha256 != entry.path_sha256);
+    cfg.trust_gate.trusted_workspaces.push(entry);
+    crate::config::save_config_to(&cfg, config_path)
+}
+
+/// Remove the entry matching `path_or_sha` (a 64-hex digest, or any path
+/// canonicalized the same way as at grant time). Returns the removed entry,
+/// or `None` when nothing matched (nothing is saved in that case).
+pub fn revoke_from(
+    config_path: &Path,
+    path_or_sha: &str,
+) -> Result<Option<TrustedWorkspace>, std::io::Error> {
+    let looks_like_sha =
+        path_or_sha.len() == 64 && path_or_sha.chars().all(|c| c.is_ascii_hexdigit());
+    // Stored digests are lowercase; normalize so an uppercase spelling
+    // matches instead of silently reporting "no matching entry".
+    let sha = if looks_like_sha {
+        path_or_sha.to_ascii_lowercase()
+    } else {
+        path_sha256(&canonicalize(Path::new(path_or_sha)))
+    };
+    let mut cfg = crate::config::load_config_from(config_path);
+    match cfg
+        .trust_gate
+        .trusted_workspaces
+        .iter()
+        .position(|e| e.path_sha256 == sha)
+    {
+        Some(idx) => {
+            let removed = cfg.trust_gate.trusted_workspaces.remove(idx);
+            crate::config::save_config_to(&cfg, config_path)?;
+            Ok(Some(removed))
+        }
+        None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::load_config_from;
+    use std::process::Command;
+
+    fn canon(p: &Path) -> PathBuf {
+        std::fs::canonicalize(p).unwrap()
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git available in test environment");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn repo_with_remote(dir: &Path, url: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init"]);
+        git(dir, &["remote", "add", "origin", url]);
+    }
+
+    #[test]
+    fn canonicalize_binds_git_toplevel() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("sub").join("deep")).unwrap();
+
+        // Subdir sessions resolve to the same trust anchor as the root.
+        assert_eq!(canonicalize(&repo.join("sub").join("deep")), canon(&repo));
+        assert_eq!(canonicalize(&repo), canon(&repo));
+
+        // Outside any repo the resolved path itself is the anchor.
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(canonicalize(&plain), canon(&plain));
+    }
+
+    #[test]
+    fn canonicalize_resolves_symlinks_before_binding() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(repo.join("sub"), tmp.path().join("link")).unwrap();
+
+        #[cfg(unix)]
+        assert_eq!(canonicalize(&tmp.path().join("link")), canon(&repo));
+    }
+
+    #[test]
+    fn canonicalize_handles_not_yet_created_workspace() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join("base")).unwrap();
+        let fresh = tmp.path().join("base").join("fresh").join("deep");
+        assert_eq!(
+            canonicalize(&fresh),
+            canon(&tmp.path().join("base")).join("fresh").join("deep")
+        );
+    }
+
+    #[test]
+    fn dotfiles_home_anchor_does_not_swallow_subdirectories() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(home_dir.join(".git")).unwrap();
+        let home = canon(&home_dir);
+        let ws = home.join("projects").join("app");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        // A strictly nested path must NOT anchor to the home repo: one grant
+        // for one project can never cover the whole home tree.
+        assert_eq!(git_toplevel(&ws, Some(&home)), None);
+        // A workspace AT home itself still binds to home.
+        assert_eq!(git_toplevel(&home, Some(&home)), Some(home.clone()));
+        // Without any .git between the path and home, a normal repo inside
+        // home binds to its own nearest anchor.
+        let repo = home.join("code").join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(git_toplevel(&repo, Some(&home)), Some(canon(&repo)));
+    }
+
+    #[test]
+    fn path_sha256_is_stable_and_distinct() {
+        let a = Path::new("/tmp/kervan-trust-demo");
+        assert_eq!(path_sha256(a), path_sha256(a));
+        assert_ne!(path_sha256(a), path_sha256(Path::new("/tmp/other")));
+        assert_eq!(path_sha256(a).len(), 64);
+    }
+
+    #[test]
+    fn detect_git_remote_none_outside_repo() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        assert_eq!(detect_git_remote(tmp.path()), None);
+    }
+
+    #[test]
+    fn remote_credentials_are_stripped_before_persisting() {
+        assert_eq!(
+            strip_remote_credentials("https://user:ghp_secret@host/repo.git"),
+            "https://host/repo.git"
+        );
+        assert_eq!(
+            strip_remote_credentials("ssh://git@host/group/repo.git"),
+            "ssh://host/group/repo.git"
+        );
+        assert_eq!(
+            strip_remote_credentials("https://host/repo.git"),
+            "https://host/repo.git"
+        );
+        // scp-like remotes carry no password field.
+        assert_eq!(
+            strip_remote_credentials("git@host:group/repo.git"),
+            "git@host:group/repo.git"
+        );
+    }
+
+    #[test]
+    fn grant_lookup_revoke_round_trip_through_config() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("config.json");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let entry = build_entry(&ws, TrustScope::ReadOnly, TrustGrantVia::Cli);
+        upsert_entry_to(&cfg_path, entry.clone()).unwrap();
+
+        let cfg = load_config_from(&cfg_path);
+        assert_eq!(
+            lookup(&cfg.trust_gate.trusted_workspaces, &ws),
+            TrustDecision::Trusted {
+                scope: TrustScope::ReadOnly
+            }
+        );
+
+        // Re-grant upserts instead of duplicating.
+        let widened = build_entry(&ws, TrustScope::Full, TrustGrantVia::Cli);
+        upsert_entry_to(&cfg_path, widened).unwrap();
+        let cfg = load_config_from(&cfg_path);
+        assert_eq!(cfg.trust_gate.trusted_workspaces.len(), 1);
+
+        // Revoke by path.
+        let removed = revoke_from(&cfg_path, ws.to_str().unwrap())
+            .unwrap()
+            .expect("removed by path");
+        assert_eq!(removed.path_sha256, entry.path_sha256);
+        let cfg = load_config_from(&cfg_path);
+        assert_eq!(
+            lookup(&cfg.trust_gate.trusted_workspaces, &ws),
+            TrustDecision::Untrusted {
+                reason: UntrustReason::New
+            }
+        );
+    }
+
+    #[test]
+    fn revoke_matches_uppercase_digest_spelling() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("config.json");
+        let ws = tmp.path().join("ws3");
+        std::fs::create_dir_all(&ws).unwrap();
+        upsert_entry_to(
+            &cfg_path,
+            build_entry(&ws, TrustScope::Full, TrustGrantVia::Cli),
+        )
+        .unwrap();
+        let sha = load_config_from(&cfg_path).trust_gate.trusted_workspaces[0]
+            .path_sha256
+            .to_ascii_uppercase();
+        let removed = revoke_from(&cfg_path, &sha).unwrap();
+        assert!(
+            removed.is_some(),
+            "uppercase digest must match the stored key"
+        );
+    }
+
+    #[test]
+    fn remote_change_invalidates_trust() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ws = tmp.path().join("ws");
+        repo_with_remote(&ws, "https://example.com/acme.git");
+
+        let entry = build_entry(&ws, TrustScope::Full, TrustGrantVia::Cli);
+        assert_eq!(
+            entry.git_remote.as_deref(),
+            Some("https://example.com/acme.git")
+        );
+
+        git(
+            &ws,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://example.com/other.git",
+            ],
+        );
+        assert_eq!(
+            lookup(std::slice::from_ref(&entry), &ws),
+            TrustDecision::Untrusted {
+                reason: UntrustReason::RemoteChanged {
+                    expected: "https://example.com/acme.git".into(),
+                    actual: Some("https://example.com/other.git".into()),
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn moved_repo_detected_by_recorded_remote() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let old = tmp.path().join("old-home");
+        let new = tmp.path().join("new-home");
+        repo_with_remote(&old, "https://example.com/acme.git");
+        repo_with_remote(&new, "https://example.com/acme.git");
+
+        let entry = build_entry(&old, TrustScope::Full, TrustGrantVia::Cli);
+        assert_eq!(
+            lookup(std::slice::from_ref(&entry), &new),
+            TrustDecision::Untrusted {
+                reason: UntrustReason::Moved {
+                    previous_path: entry.canonical_path.clone(),
+                }
+            }
+        );
+        // The recorded path itself stays trusted.
+        assert_eq!(
+            lookup(std::slice::from_ref(&entry), &old),
+            TrustDecision::Trusted {
+                scope: TrustScope::Full
+            }
+        );
+    }
+
+    #[test]
+    fn model_version_bump_invalidates_entry() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let mut entry = build_entry(&ws, TrustScope::Full, TrustGrantVia::Cli);
+        entry.trust_model_version = TRUST_MODEL_VERSION - 1;
+        assert_eq!(
+            lookup(std::slice::from_ref(&entry), &ws),
+            TrustDecision::Untrusted {
+                reason: UntrustReason::ModelVersion {
+                    entry_version: TRUST_MODEL_VERSION - 1,
+                }
+            }
+        );
+    }
+}

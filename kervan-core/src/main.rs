@@ -21,6 +21,7 @@ use kervan_core::{api, brand, config, engine, ipc, models, permissions, state, t
 
 mod shared_client;
 mod startup;
+mod trust_cli;
 
 #[cfg(target_os = "windows")]
 mod windows_service;
@@ -268,6 +269,7 @@ fn build_shared_engine(
     cwd: PathBuf,
     session_id: String,
     model: String,
+    trust_scope: engine::trust::TrustScopeStatus,
 ) -> QueryEngine {
     let is_home = session_id == "home";
     let (tools, excluded_tools, granted_write_dirs) = if is_home {
@@ -342,6 +344,7 @@ fn build_shared_engine(
             granted_dirs: Arc::clone(&shared.granted_dirs),
             granted_write_dirs,
             interactive: true,
+            trust_scope,
         }),
         sessions_dir: None,
         api_timeout_secs: cfg.network.api_timeout_secs,
@@ -412,7 +415,20 @@ async fn switch_shared_client(
     if session.has_active_submitter().await {
         return Err("session busy: cannot switch cwd while a message is being processed".into());
     }
+    // Workspace trust gate on the switch target (Phase 1): shadow mode
+    // records and proceeds; enforced mode refuses untrusted cwds
+    // fail-closed. The daemon-owned home workspace is exempt.
     let is_target_home = target_cwd == startup::home_directory();
+    let target_trust_scope = if is_target_home {
+        engine::trust::TrustScopeStatus::Unchecked
+    } else {
+        let tg = shared.kervan_config.read().unwrap().trust_gate.clone();
+        let verdict = startup::gate_client_workspace(&tg, &target_cwd);
+        if let Some(message) = verdict.blocked {
+            return Err(message);
+        }
+        verdict.scope
+    };
     let target_id = if is_target_home {
         "home".to_string()
     } else {
@@ -446,6 +462,7 @@ async fn switch_shared_client(
                     target_cwd_for_engine,
                     target_id_for_engine,
                     target_model,
+                    target_trust_scope,
                 )
             },
         )
@@ -526,6 +543,26 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         .unwrap_or_else(|| shared.kervan_config.read().unwrap().model.clone());
     let work_cwd = init_cwd;
 
+    // ── Workspace trust gate (Phase 1) ──
+    // Shadow mode (trust_gate.enabled=false, the default) records a
+    // workspace.untrusted audit event and proceeds unchanged; enforced mode
+    // refuses untrusted client workspaces fail-closed (a daemon has no TTY
+    // to prompt on). The `home` session is exempt: the session id is
+    // client-selected, but the cwd it maps to is substituted by the daemon
+    // with its own private workspace, so no client path reaches the gate
+    // unevaluated through it.
+    let session_trust_scope = if init_shared_session_id.as_deref() == Some("home") {
+        engine::trust::TrustScopeStatus::Unchecked
+    } else {
+        let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
+        let verdict = startup::gate_client_workspace(&trust_gate, &work_cwd);
+        if let Some(message) = verdict.blocked {
+            let _ = conn.send_error(Some(init_id), -32000, message).await;
+            return;
+        }
+        verdict.scope
+    };
+
     // ── Shared mode: session key is derived from cwd, not client-provided ID ──
     // This allows one daemon to manage multiple project sessions.
     if let Some(ref shared_session_id) = init_shared_session_id {
@@ -594,6 +631,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                     work_cwd_clone,
                     session_id_clone.clone(),
                     model_clone,
+                    session_trust_scope,
                 )
             })
             .await;
@@ -1232,6 +1270,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return handle_mesh_cli(&args[2..]).await;
     }
 
+    // ══════════════════════════════════════════════════════════
+    // CLI Trust subcommands (workspace trust gate, Phase 1)
+    // ══════════════════════════════════════════════════════════
+    if args.get(1).map(|s| s.as_str()) == Some("trust") {
+        std::process::exit(trust_cli::handle(&args[2..]));
+    }
+
     // Parse CLI flags (--daemon, --cwd, --resume, --think, --sandbox)
     let action = match startup::parse_cli_options(&args) {
         Ok(action) => action,
@@ -1253,6 +1298,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         startup::CliAction::Run(opts) => opts,
     };
+
+    // Workspace trust gate (Phase 1: shadow mode) — runs BEFORE the socket
+    // binds so a refused workspace never announces availability, and before
+    // any session, prompt load or scheduler exists. Shadow mode
+    // (trust_gate.enabled=false, the default) records an audit event only.
+    {
+        let early_config = config::load_hierarchical_config(
+            opts.config_path.as_deref(),
+            std::path::Path::new(&opts.cwd_str),
+            None,
+        );
+        if let Err(message) = startup::enforce_workspace_trust(&opts, &early_config, None) {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    }
 
     // Bind daemon socket, announce it on stdout, redirect logs in daemon mode
     let (socket_path, server) = startup::bind_and_announce(&opts.cwd_str, opts.is_daemon).await?;
@@ -1829,6 +1890,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     home_cwd.clone(),
                     "home".to_string(),
                     home_model,
+                    engine::trust::TrustScopeStatus::Unchecked,
                 )
             })
             .await;

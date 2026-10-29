@@ -57,6 +57,13 @@ pub enum EventKind {
     FixtureRunSkip,
     TaskCompleted,
     DispatchRemote,
+    // Workspace trust gate (Phase 1, shadow mode). Additive kinds — feed
+    // consumers key on the `kind` string and must tolerate unknown values.
+    TrustGranted,
+    TrustRevoked,
+    TrustPrompted,
+    TrustBlocked,
+    WorkspaceUntrusted,
 }
 
 impl EventKind {
@@ -72,6 +79,11 @@ impl EventKind {
             EventKind::FixtureRunSkip => "fixture.run.skip",
             EventKind::TaskCompleted => "task.completed",
             EventKind::DispatchRemote => "dispatch.remote",
+            EventKind::TrustGranted => "trust.granted",
+            EventKind::TrustRevoked => "trust.revoked",
+            EventKind::TrustPrompted => "trust.prompted",
+            EventKind::TrustBlocked => "trust.blocked",
+            EventKind::WorkspaceUntrusted => "workspace.untrusted",
         }
     }
 }
@@ -390,6 +402,11 @@ mod tests {
             (EventKind::FixtureRunSkip, "fixture.run.skip"),
             (EventKind::TaskCompleted, "task.completed"),
             (EventKind::DispatchRemote, "dispatch.remote"),
+            (EventKind::TrustGranted, "trust.granted"),
+            (EventKind::TrustRevoked, "trust.revoked"),
+            (EventKind::TrustPrompted, "trust.prompted"),
+            (EventKind::TrustBlocked, "trust.blocked"),
+            (EventKind::WorkspaceUntrusted, "workspace.untrusted"),
         ];
         for (kind, name) in kinds {
             assert_eq!(kind.as_str(), name);
