@@ -68,6 +68,7 @@ A closed learning loop:
 - **`/projects` & `/project` command** — Workspace Fleet Manager: list registered projects with active background team badges (`🟢 Idle`, `⏳ Active Team`), switch (`focus <id|index>`), inspect (`status <id|index>`), and register (`new <path> [desc]`)
 - **Central Home Base Dispatch** — dispatch autonomous teams directly into any registered project repository via `TeamTool(project="...")` from Home HQ without leaving context
 - **Team tool permissions** — `teams.tool_permissions` (`read_only` default, `inherit`, `bypass`) controls whether team sub-agents may run mutating tools under the operator's allow rules; uncovered calls always fail closed (no prompt channel headless)
+- **Workspace trust gate** — explicit per-workspace trust before any agent loop runs: registry keyed by SHA-256 of the canonical git-toplevel, `full`/`read-only` scopes (a read-only workspace denies mutating tools, teams included), headless fail-closed, interactive trust card with Exit as the safe default; `enabled=false` ships as shadow mode (audit-only `workspace.untrusted` feed records). Manage with `/trust` / `kervan trust add|list|revoke` — see [SECURITY.md](../SECURITY.md) "Workspace Trust Model"
 - **Multi-Project Concurrency & Isolation** — concurrent teams run with independent working directories, git boundaries, and project-local memories (`.kervan/memory.jsonl`)
 - **Auto-scaffold** — `.kervan/` directory with config files created automatically
 - **Session per project** — each directory maps to its own persistent session file
@@ -311,6 +312,7 @@ issue; a few slices remain partial by design and say so.
 | `/search`                 | Search conversation history: /search <query>                    |
 | `/find`                   | Omni-discovery across memory, decisions, and deliverables       |
 | `/mesh`                   | Fleet mesh: status, peers, scan, pair, trust tiers              |
+| `/trust`                  | Workspace trust registry: list, add, revoke                     |
 | `/catalog`                | Catalog: list, status, inspect, search, history, why, decisions |
 | `/session`, `/sessions`   | Session info and active-session list                            |
 | `/config [reload          | show]`                                                          | View or reload configuration |

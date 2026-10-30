@@ -57,6 +57,91 @@ Out of scope:
 - The tool-use agent intentionally performing actions the operator's own
   permission configuration already allows.
 
+## Workspace Trust Model
+
+The workspace trust gate (`engine/trust/`, trust model version 1) answers one
+question before any agent loop runs: **does the operator trust this workspace
+root?** Untrusted code can hide prompt injection in a README, a skills file,
+or a build script — trust is decided on the workspace, once, by a human, not
+inferred per prompt.
+
+### Registry semantics
+
+- Entries live in the **global config** (`~/.kervan/config.json`, the sole
+  authority — `trust_gate` is excluded from the project-overridable keys, so
+  a repo-local config can never enable the gate or grant trust to itself).
+- The registry key is the **SHA-256 of the canonical workspace root**: the
+  absolute path with symlinks resolved, bound to the nearest ancestor holding
+  a `.git` anchor, so any session in a subdirectory of the same repo resolves
+  to the same entry. A dotfiles-as-home setup anchors a strictly nested path
+  to itself — one grant must never silently cover the whole home tree.
+- There is **no headless auto-trust**. The gate defaults to shadow mode
+  (`trust_gate.enabled=false`): untrusted workspaces only leave a
+  `workspace.untrusted` audit record on the fleet event feed and nothing
+  blocks. The precedent is a widely-disclosed 2026 CVSS 10.0
+  [trust-boundary incident (CVE-2026-12537 / GHSA-wpqr-6v78-jr5g)](https://github.com/advisories/GHSA-wpqr-6v78-jr5g):
+  a CLI coding agent's headless mode auto-trusted workspace folders on first
+  run, so a malicious dotfile env file in an untrusted CI checkout became
+  code execution — the upstream fix mandated explicit workspace trust.
+  Kervan's answer is that trust is never inferred or auto-granted — it is an
+  explicit, per-workspace operator decision with a fail-closed default.
+- An entry can record the workspace's git remote (userinfo stripped before
+  persistence) so a moved or re-pointed repo no longer silently passes;
+  equality of the recorded remote is compared, the URL is never surfaced.
+
+### Scopes
+
+| Scope       | Session tools                                                                                                   | Team toolbelt                               | Per-connection gate |
+| ----------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------- |
+| `full`      | all tools                                                                                                       | full                                        | admitted            |
+| `read-only` | read-only tools only — every tool whose `is_read_only()` is false is denied at permission resolution, no prompt | sub-agents inherit the same read-only stamp | admitted            |
+
+Both scopes admit the session; the scope seeds the session's permission
+bridge at creation, stamps team sub-agents through a cloned bridge (a team
+never leaks a scope across teams), and re-gates each spawn/run.
+
+### Guarantees
+
+- **Headless fail-closed**: with the gate enabled, a non-interactive startup
+  and every per-connection gate (initialize, project switch, team spawn and
+  run) refuse an untrusted workspace with a structured, machine-readable
+  deny — never a prompt a cron job cannot answer.
+- **Interactive card, safe default Exit**: the foreground daemon startup in
+  an untrusted workspace shows a trust card whose Enter/EOF/unknown input
+  all **exit** instead of granting. The web trust card's unknown/absent
+  choice is **deny**.
+- **Global-config-only**: the registry and the `enabled` flag are global
+  config; repo-local config cannot self-grant.
+- **Env one-shot never persists**: `KERVAN_TRUST_WORKSPACE=1` grants `full`
+  for that single daemon process at startup; it is read at exactly one site,
+  never written to config, and never applied to client-supplied cwds.
+- **No inline approval on messaging surfaces**: Telegram, WhatsApp and Feishu
+  rethrow the structured deny and exit with host-side remediation — no
+  one-tap grant in a chat, because reflexive taps are exactly the failure
+  mode the gate exists to prevent.
+- **Audit trail**: grants, revocations, prompts, refusals and shadow-mode
+  sightings emit structured records (`trust.granted`, `trust.revoked`,
+  `trust.prompted`, `trust.blocked`, `workspace.untrusted`) on the fleet
+  event feed, each keyed by the workspace's SHA-256.
+
+### Operations
+
+```bash
+kervan trust list                        # inspect the registry
+kervan trust add /srv/repo               # CLI default scope: full
+kervan trust add /srv/repo --scope read-only # least privilege, explicit
+kervan trust revoke /srv/repo            # drop an entry (by path or sha256)
+KERVAN_TRUST_WORKSPACE=1 kervan-core     # one-shot, never persisted
+```
+
+After CLI edits, a running daemon needs the interactive `/config reload`
+(or a restart) to see the new registry; IPC/Web grants refresh the live
+view without a reload. Mechanics, gate points, and the structured deny envelope
+are documented in [INTERNALS.md](docs/INTERNALS.md) §14; the `trust_gate.*`
+config keys are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); enabling
+the gate on an existing fleet is a runbook procedure in
+[docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md).
+
 ## Expectations
 
 This is a personal project maintained in spare time. Reports are read and

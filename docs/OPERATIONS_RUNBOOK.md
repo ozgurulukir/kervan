@@ -141,6 +141,73 @@ fi
 Do not attach prompts, tool output, session files, provider responses, or
 credentials. Local logs rotate at 5 MiB with three retained files.
 
+## Enabling the Trust Gate
+
+The workspace trust gate ships in **shadow mode** (`trust_gate.enabled=false`):
+nothing blocks, and every untrusted workspace the daemon sees only leaves a
+`workspace.untrusted` audit record on the fleet event feed. This procedure
+turns enforcement on for an existing fleet (the trust model itself is
+documented in [`SECURITY.md`](../SECURITY.md); mechanics in
+[INTERNALS.md](INTERNALS.md) §14).
+
+**(a) Observe in shadow.** Run the current fleet in shadow mode for a while
+and review what the gate saw: open the web gateway's Fleet activity panel —
+`workspace.untrusted` rows carry a ⚠️ badge with the canonical path in the
+tooltip — or read the feed directly:
+
+```bash
+grep workspace.untrusted ~/.kervan/events/live.jsonl
+```
+
+Every path listed here is a workspace that enforcement would refuse; make
+sure each one you expect is the real workspace root (the canonical
+git-toplevel), not a moved or re-pointed checkout.
+
+**(b) Pre-seed the registry.** Grant trust to the workspaces you verified.
+The one-shot CLI defaults to **`full`**; pass `--scope read-only` explicitly
+for least privilege (the IPC and web-card grant path defaults to
+`read-only` instead):
+
+```bash
+kervan trust list
+kervan trust add /srv/repo --scope full
+kervan trust add /srv/tools --scope read-only
+```
+
+**(c) Enable enforcement.** Set the flag in the **global** config (repo-local
+config cannot carry it — `trust_gate` is global-config-only):
+
+```json
+{ "trust_gate": { "enabled": true } }
+```
+
+then make the running daemon pick it up: `/config reload` inside an
+interactive `kervan` session (issues the `config.reload` IPC), or restart
+the daemon. Registry entries added via the CLI also need this reload —
+unlike web-card/IPC grants, which refresh the daemon's live view instantly.
+
+**(d) Verify enforcement.** From an untrusted cwd, a new session must fail
+closed instead of opening:
+
+```bash
+cd /tmp/not-trusted && kervan          # one-shot CLI refuses the workspace
+```
+
+Expect the structured deny (`code: workspace_untrusted`) with the canonical
+path and remediation; the daemon keeps serving already-trusted workspaces.
+A foreground restart in an untrusted workspace shows the interactive trust
+card whose safe default is **Exit** — Enter/EOF/unknown all exit.
+
+**(e) Rollback.** Flip the flag off and reload (`/config reload` or daemon
+restart) — enforcement stops immediately; the registry is untouched:
+
+```json
+{ "trust_gate": { "enabled": false } }
+```
+
+A refused gateway or tab recovers on its next reconnect; revoked/renamed
+entries can be dropped with `kervan trust revoke <path|sha256>`.
+
 ## See also
 
 - [Release process](RELEASE.md)

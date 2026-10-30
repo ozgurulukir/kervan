@@ -271,7 +271,24 @@ echo "  Config: ~/.kervan/config.json"
 echo "    { \"model_profiles\": { \"glm52\": { \"model\": \"glm-5.2\","
 echo "        \"api_type\": \"anthropic\", \"api_key\": \"...\","
 echo "        \"base_url\": \"...\", \"context_window\": 1000000 } },"
-echo "      \"primary_profile\": \"glm52\" }"
+echo "      \"primary_profile\": \"glm52\","
+# REVIEW CHECKPOINT (trust Faz 3): fresh installs get the workspace trust
+# gate ENABLED via this template — the code default stays shadow
+# (enabled=false) so existing installs and regression tests are untouched;
+# flipping the code default itself is a separate follow-up decision.
+# Onboarding UX: the first interactive run in the daemon's own workspace
+# shows the trust card, the operator grants, done. Headless starts instead
+# fail closed with `kervan trust add` remediation until the workspace is
+# trusted — see SECURITY.md "Workspace Trust Model" and
+# docs/OPERATIONS_RUNBOOK.md "Enabling the Trust Gate".
+echo "      \"trust_gate\": { \"enabled\": true } }"
+echo ""
+echo "  Workspace trust: the gate starts ENABLED on fresh installs."
+echo "    First interactive run shows a trust card for the workspace —"
+echo "    grant full/read-only (persisted to ~/.kervan/config.json)."
+echo "    Headless runs in untrusted workspaces refuse with"
+echo "    'kervan trust add <path>'; set trust_gate.enabled=false to go"
+echo "    shadow (audit-only) instead."
 echo ""
 echo "  Optional: register daemon as system service"
 echo "    Linux:   cp deploy/systemd/kervan.service ~/.config/systemd/user/"

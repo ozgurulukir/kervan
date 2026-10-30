@@ -78,7 +78,12 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 
 Security boundaries are defense-in-depth, not a guarantee that prompts or tool
 inputs are safe. Review generated skills before promotion and do not provide
-real credentials in examples or test fixtures.
+real credentials in examples or test fixtures. Workspaces are gated by an
+explicit trust decision — the workspace trust model (registry, scopes,
+fail-closed guarantees) is documented in
+[SECURITY.md](SECURITY.md#workspace-trust-model), and enabling the gate on an
+existing fleet is a runbook procedure in
+[docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md#enabling-the-trust-gate).
 
 ## Installation & Getting Started
 
