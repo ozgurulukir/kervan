@@ -219,22 +219,18 @@ pub async fn execute_tool_with_permission(
     // `Trusted(Full)` change nothing — zero delta unless the gate enforced
     // and granted read-only. This consult is the whole consumption side of
     // the seed the per-connection gate writes onto the bridge.
-    if let crate::engine::trust::TrustScopeStatus::Trusted(
-        crate::engine::trust::TrustScope::ReadOnly,
-    ) = permission.bridge.trust_scope
-    {
-        if !tool.is_read_only(&request.input) {
-            return ToolExecutionResult {
-                tool_use_id,
-                tool_name: tool_name.clone(),
-                output: Value::String(format!(
-                    "Permission denied: workspace is trusted read-only; tool '{}' mutates state. \
-                     Ask the operator to widen the scope with `kervan trust add --scope full '{}'`.",
-                    tool_name, context.cwd.display()
-                )),
-                is_error: true,
-            };
-        }
+    if permission.bridge.trust_scope.enforces_read_only() && !tool.is_read_only(&request.input) {
+        return ToolExecutionResult {
+            tool_use_id,
+            tool_name: tool_name.clone(),
+            output: Value::String(format!(
+                "Permission denied: workspace is trusted read-only; tool '{}' mutates state. \
+                 Ask the operator to widen the scope with `kervan trust add --scope full '{}'`.",
+                tool_name,
+                context.cwd.display()
+            )),
+            is_error: true,
+        };
     }
 
     let perm_result = {

@@ -148,6 +148,16 @@ pub enum TrustScopeStatus {
     Trusted(TrustScope),
 }
 
+impl TrustScopeStatus {
+    /// Whether this status enforces the read-only toolbelt at permission
+    /// resolution: only an enforced `Trusted(ReadOnly)` seed denies mutating
+    /// tools. `Unchecked` (shadow mode, internal sessions) and
+    /// `Trusted(Full)` never do.
+    pub fn enforces_read_only(&self) -> bool {
+        matches!(self, TrustScopeStatus::Trusted(TrustScope::ReadOnly))
+    }
+}
+
 /// Map a gate outcome to the seed value carried on the permission bridge:
 /// only an enforced `Allow` grants scope; shadow and blocked sessions stay
 /// `Unchecked`.

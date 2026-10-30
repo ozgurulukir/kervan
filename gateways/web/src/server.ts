@@ -315,29 +315,44 @@ async function main() {
   /**
    * Trust-card wait loop (Phase 2). The daemon refused `initialize` with a
    * structured `workspace_untrusted` deny, which only happens when the gate
-   * is ENABLED (shadow mode never sends it). The browser has an operator, so
-   * instead of dying we park this connection in card state and wait for one
-   * `trustDecision` action: grant full, downgrade to read-only, or deny.
+   * is ENABLED (shadow mode never sends it) — and then DROPS the IPC
+   * connection (the per-connection gate is fail-closed, not a wait state).
+   * The browser has an operator, so instead of dying we park the websocket
+   * in card state and wait for one `trustDecision` action: grant full,
+   * downgrade to read-only, or deny.
    *
-   * A grant goes through the authenticated `trust.add` IPC (via="web",
-   * persists to the GLOBAL config and refreshes the daemon's live trust
-   * view); the page then reloads and re-handshakes into the now-admitted
-   * workspace. A deny shows the clean blocked screen. No auto-grant: the
-   * decision is always the operator's explicit click.
+   * A grant runs `trust.add` (via="web") over a FRESH IPC connection — the
+   * denied one is already closed by the daemon — which persists to the
+   * GLOBAL config and refreshes the daemon's live trust view; the page then
+   * reloads and re-handshakes into the now-admitted workspace. A deny shows
+   * the clean blocked screen. No auto-grant and no grant-by-timeout: the
+   * decision is always the operator's explicit click; the card wait is
+   * bounded by the websocket lifetime plus this generous idle cap, and an
+   * idle expiry simply closes the socket (the safe default).
    */
+  const TRUST_CARD_IDLE_MS = 15 * 60_000;
   async function runTrustCardFlow(
     ws: WebSocket,
-    ipc: IpcClient,
+    daemonSocket: string,
     wsCwd: string,
     session: string,
   ): Promise<void> {
     await new Promise<void>((resolve) => {
+      let idleTimer: NodeJS.Timeout | null = null;
       const finish = () => {
+        if (idleTimer) clearTimeout(idleTimer);
         ws.removeListener("message", onMessage);
         ws.removeListener("close", onClose);
         resolve();
       };
       const onClose = () => finish();
+      const armIdle = () => {
+        idleTimer = setTimeout(() => {
+          console.warn(`[trust] card idle timeout (session=${session})`);
+          if (ws.readyState === WebSocket.OPEN) ws.close();
+          finish();
+        }, TRUST_CARD_IDLE_MS);
+      };
       const onMessage = async (raw: Buffer) => {
         const choice = parseTrustDecision(raw.toString());
         if (choice === null) return;
@@ -353,11 +368,16 @@ async function main() {
           return;
         }
         try {
-          const res = await ipc.request<any>("trust.add", {
+          // The deny dropped the original IPC connection, so the grant
+          // rides its own short-lived connection.
+          const grantIpc = new IpcClient();
+          await grantIpc.connect(daemonSocket);
+          const res = await grantIpc.request<any>("trust.add", {
             path: wsCwd,
             scope: choice,
             via: "web",
           });
+          grantIpc.disconnect();
           console.log(
             `[trust] granted ${choice} via web card (session=${session}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
           );
@@ -387,6 +407,7 @@ async function main() {
       };
       ws.on("message", onMessage);
       ws.on("close", onClose);
+      armIdle();
     });
   }
 
@@ -434,21 +455,23 @@ async function main() {
         console.warn(
           `[trust] untrusted workspace (session=${sharedSessionId}, cwd=${wsCwd}): ${trustData.canonical_path}`,
         );
-        ws.send(
-          JSON.stringify({
-            type: "trustCard",
-            data: {
-              canonical_path: trustData.canonical_path,
-              path_sha256: trustData.path_sha256,
-              reason: trustData.reason,
-              remediation: trustData.remediation,
-              message: err.message,
-              cwd: wsCwd,
-              session: sharedSessionId,
-            },
-          }),
-        );
-        await runTrustCardFlow(ws, ipc, wsCwd, sharedSessionId);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: "trustCard",
+              data: {
+                canonical_path: trustData.canonical_path,
+                path_sha256: trustData.path_sha256,
+                reason: trustData.reason,
+                remediation: trustData.remediation,
+                message: err.message,
+                cwd: wsCwd,
+                session: sharedSessionId,
+              },
+            }),
+          );
+        }
+        await runTrustCardFlow(ws, daemon.socket, wsCwd, sharedSessionId);
         return;
       }
       console.error("IPC init failed:", err.message);

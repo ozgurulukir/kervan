@@ -136,6 +136,18 @@ pub(super) async fn scm_trust_add(
             refresh_live_trust_gate(shared, &config_path);
             let enabled = shared.kervan_config.read().unwrap().trust_gate.enabled;
             trust::emit_to(None, trust::granted_event(&entry, false));
+            // Canonicalization falls back to the deepest existing ancestor,
+            // so a typo'd path yields a well-formed entry that can never
+            // match a live workspace — flag it instead of silently
+            // polluting the registry.
+            let warning = if !std::path::Path::new(&entry.canonical_path).exists() {
+                Some(format!(
+                    "canonical path '{}' does not exist on this host; the entry cannot match a live workspace until it does",
+                    entry.canonical_path
+                ))
+            } else {
+                None
+            };
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
                 .send_response(
@@ -144,6 +156,7 @@ pub(super) async fn scm_trust_add(
                         "success": true,
                         "entry": entry,
                         "enabled": enabled,
+                        "warning": warning,
                         "hint": if enabled {
                             "workspace trusted; new sessions in this workspace are admitted now"
                         } else {

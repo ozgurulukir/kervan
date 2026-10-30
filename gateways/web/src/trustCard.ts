@@ -32,9 +32,10 @@ export interface TrustCardData {
 export type TrustChoice = "full" | "read-only" | "deny";
 
 /**
- * Parse a browser `trustDecision` message. `null` = not a trust decision
- * (keep waiting). Any unrecognized choice resolves to `"deny"` — the safe
- * default, never an accidental grant.
+ * Parse a browser `trustDecision` message. `null` = not a decision — the
+ * card keeps waiting (malformed JSON and unrelated actions are ignored, not
+ * interpreted). A well-formed `trustDecision` whose choice is unrecognized
+ * resolves to `"deny"` — the safe default, never an accidental grant.
  */
 export function parseTrustDecision(raw: unknown): TrustChoice | null {
   let msg: { action?: unknown; choice?: unknown };

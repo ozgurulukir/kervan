@@ -13,8 +13,15 @@ use crate::SharedState;
 /// reaches the gate unevaluated through it. Enforced+untrusted refuses the
 /// spawn with the structured `workspace_untrusted` error; enforced+trusted
 /// returns the scope seed stamped onto the team executor's sub-agent
-/// bridges. Remote dispatch legs re-enter this gate on the executing node's
-/// own spawn path, so the gate travels with the workload.
+/// bridges.
+///
+/// SCOPE BOUNDARY (honest limits): this gate covers the LOCAL IPC spawn and
+/// run surfaces (teamSpawn / teamSpawnAndRun / teamExecute). Mesh REMOTE
+/// dispatch is governed by the tenant boundary only in this phase
+/// (`RemoteNodeCapability::allows_project` + worktree containment); the
+/// inbound `subagent_task` path bypasses both the spawn gate and
+/// `execute_tool_with_permission`, so a trusted read-only scope is NOT
+/// enforced there yet — closing that consult is a Phase 3 roadmap item.
 pub(super) fn gate_team_spawn_workspace(
     shared: &SharedState,
     target_cwd: &std::path::Path,
@@ -352,6 +359,25 @@ pub(super) async fn scm_team_execute(
 ) {
     match shared.team_executor.get_team(&team_id).await {
         Some(team) => {
+            // Workspace trust gate on the RUN (Phase 2): a team spawned
+            // earlier (or by another surface) is re-evaluated here, so the
+            // spawn-time gate cannot be bypassed by running the team later
+            // via teamExecute. Shadow mode is a no-op.
+            let run_cwd = team
+                .cwd
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| work_cwd.clone());
+            let team_trust_scope = match gate_team_spawn_workspace(shared, &run_cwd) {
+                Ok(scope) => scope,
+                Err((message, data)) => {
+                    let mut conn_guard = writer.lock().await;
+                    let _ = conn_guard
+                        .send_error_with_data(Some(id), -32000, message, data)
+                        .await;
+                    return;
+                }
+            };
             let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(256);
             let checkpoint_gate = engine::team::CheckpointGate::new(false);
             let (abort_tx, _abort_rx) = tokio::sync::watch::channel(false);
@@ -371,6 +397,7 @@ pub(super) async fn scm_team_execute(
                 shared.state_manager.get().model.clone(),
                 shared.headless_kit.clone(),
             )
+            .with_trust_scope(team_trust_scope)
             .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
             .with_default_team_budget_usd(
                 shared

@@ -2483,10 +2483,20 @@ export class GatewayCommandBridge {
             scope = flag.split("=")[1] as "full" | "read-only";
             pathParts = rest.filter((_, i) => i !== scopeFlagIdx);
           } else {
-            scope = rest[scopeFlagIdx + 1] as "full" | "read-only";
+            const value = rest[scopeFlagIdx + 1];
+            // A dangling `--scope` must not silently fall back to the
+            // default: an operator typing an incomplete command gets the
+            // usage line, not an unintended (narrower) grant.
+            if (!value || value.startsWith("--")) {
+              return `Usage: ${this.formatter.code("/trust add <path> [--scope full|read-only]")}`;
+            }
+            scope = value as "full" | "read-only";
             pathParts = rest.filter(
               (_, i) => i !== scopeFlagIdx && i !== scopeFlagIdx + 1,
             );
+          }
+          if (scope !== "full" && scope !== "read-only") {
+            return `Invalid scope ${this.formatter.code(String(scope))}: use ${this.formatter.code("full")} or ${this.formatter.code("read-only")}`;
           }
         }
         const path = pathParts.join(" ");
