@@ -654,19 +654,52 @@
    *  means failure regardless of kind — the mesh gate and mid-flight
    *  dispatch failures emit under the success-sounding `dispatch.remote`
    *  kind (and `task.completed` can report a failed run), so the color must
-   *  follow the verdict, not the name. Events without `ok` tone by kind,
-   *  with `mailbox.escalation` warned ahead of its info-toned `mailbox.*`
-   *  siblings, and a governance skip (`fixture.run.skip`, issue #172) warned
-   *  so an audit rejection never renders as a green success. */
+   *  follow the verdict, not the name. Events without `ok` tone by kind:
+   *  `mailbox.escalation` warned ahead of its info-toned `mailbox.*`
+   *  siblings, a governance skip (`fixture.run.skip`, issue #172) warned
+   *  so an audit rejection never renders as a green success, and the
+   *  workspace-trust family split by decision polarity — a grant accents,
+   *  a revocation or refusal errors, and a prompt or shadow-mode sighting
+   *  warns (all five fell through to green `ok` before Faz 3). */
   function feedTone(ev) {
     if (ev && ev.ok === false) return "error";
     const k = String((ev && ev.kind) || "");
+    if (k === "trust.granted") return "accent";
+    if (k === "trust.revoked" || k === "trust.blocked") return "error";
+    if (k === "trust.prompted" || k === "workspace.untrusted") return "warn";
     if (k === "fixture.run.skip") return "warn";
     if (/error|fail|crash/.test(k)) return "error";
     if (/warn|escalat/.test(k)) return "warn";
     if (/wake|session/.test(k)) return "accent";
     if (/mailbox/.test(k)) return "info";
     return "ok";
+  }
+
+  /** Pure: emoji badge for workspace-trust feed records (null otherwise).
+   *  Trust decisions are security-salient audit rows — a shadow-mode
+   *  sighting, a grant, or a revocation must be readable at a glance, not
+   *  buried in the summary line, so each kind carries a distinct icon and
+   *  the row's tooltip names the workspace: canonical path first, then
+   *  scope / via / reason when the record carries them (granted events
+   *  carry scope+via; revoked and untrusted carry the path only; blocked
+   *  adds the refusal reason). Icons match app.js's trust-dialog emojis. */
+  function feedTrustBadge(ev) {
+    const icons = {
+      "trust.granted": "\u{1F6E0}\uFE0F",
+      "trust.prompted": "\u{1F6E0}\uFE0F",
+      "trust.revoked": "\u{1F534}",
+      "trust.blocked": "\u26D4\uFE0F",
+      "workspace.untrusted": "\u26A0\uFE0F",
+    };
+    const k = String((ev && ev.kind) || "");
+    const icon = icons[k];
+    if (!icon) return null;
+    const bits = [];
+    if (ev && ev.canonical_path) bits.push(String(ev.canonical_path));
+    if (ev && ev.scope) bits.push("scope=" + ev.scope);
+    if (ev && ev.via) bits.push("via=" + ev.via);
+    if (ev && ev.reason) bits.push("reason=" + ev.reason);
+    return { icon, tooltip: bits.join(" \u00B7 ") || k };
   }
 
   function feedTime(ts) {
@@ -799,6 +832,12 @@
               String(ev.kind || "event"),
             ),
           );
+          const trust = feedTrustBadge(ev);
+          if (trust) {
+            const badge = el("span", "sui-badge sui-tone-" + tone, trust.icon);
+            badge.title = trust.tooltip;
+            line.appendChild(badge);
+          }
           if (ev.node)
             line.appendChild(el("span", "sui-tl-node", nodeBadge(ev.node)));
           body.appendChild(line);
@@ -1391,6 +1430,7 @@
     // Pure helpers: no DOM, node-testable via the stub-window harness
     // (see src/smartuiTelemetry.test.ts, src/smartuiFeed.test.ts).
     feedTone,
+    feedTrustBadge,
     nodeBadge,
     mergeFeedRows,
     partitionLiveForms,

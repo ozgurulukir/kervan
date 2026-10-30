@@ -26,6 +26,17 @@ the break).
 
 ### Added
 
+- Workspace trust gate (Phases 1–3): explicit per-workspace trust before any
+  agent loop runs — a registry in the global config keyed by the SHA-256 of
+  the canonical git-toplevel path, `full`/`read-only` scopes seeded into
+  session tooling and team sub-agents, headless fail-closed enforcement, an
+  interactive startup trust card whose safe default is Exit, a web trust
+  card, and audit records (`trust.granted`/`trust.revoked`/`trust.prompted`/
+  `trust.blocked`/`workspace.untrusted`) on the fleet event feed — now
+  rendered in the web activity panel with distinct badge/tooltip. The code
+  default stays shadow mode (`enabled=false`: audit-only); the fresh-install
+  template ships `trust_gate.enabled=true` (review checkpoint), and the
+  trust model is documented in SECURITY.md with an enablement runbook.
 - Read-only mailbox oversight (issue #136): a bounded envelope lifecycle
   journal (drop-oldest, observability only) behind four strictly read-only
   IPC methods — `mailboxList`, `mailboxDetail`, `mailboxThread`,
