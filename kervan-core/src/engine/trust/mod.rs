@@ -53,13 +53,18 @@ pub const TRUST_MODEL_VERSION: u32 = 1;
 /// How a workspace became trusted. `Env` marks the one-shot
 /// `KERVAN_TRUST_WORKSPACE=1` escape hatch, which is never persisted.
 /// Hand-edited config entries carry no `via`, so the serde default
-/// attributes them to `Config`.
+/// attributes them to `Config`. `Web`/`Gateway` mark IPC grants made through
+/// an authenticated surface (the web trust card / a gateway operator
+/// command) — audit labels only; the security decision never depends on
+/// them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrustGrantVia {
     Interactive,
     Cli,
     Env,
+    Web,
+    Gateway,
     #[default]
     Config,
 }
@@ -141,6 +146,16 @@ pub enum TrustScopeStatus {
     #[default]
     Unchecked,
     Trusted(TrustScope),
+}
+
+impl TrustScopeStatus {
+    /// Whether this status enforces the read-only toolbelt at permission
+    /// resolution: only an enforced `Trusted(ReadOnly)` seed denies mutating
+    /// tools. `Unchecked` (shadow mode, internal sessions) and
+    /// `Trusted(Full)` never do.
+    pub fn enforces_read_only(&self) -> bool {
+        matches!(self, TrustScopeStatus::Trusted(TrustScope::ReadOnly))
+    }
 }
 
 /// Map a gate outcome to the seed value carried on the permission bridge:

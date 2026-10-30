@@ -68,6 +68,22 @@ impl JsonRpcErrorResponse {
             id,
         }
     }
+
+    /// Create an error response carrying structured JSON-RPC `data`. Used by
+    /// the per-connection trust gate so gateway surfaces can distinguish
+    /// `workspace_untrusted` from a generic refusal without string-matching
+    /// the message.
+    pub fn with_data(id: Option<RequestId>, code: i32, message: String, data: Value) -> Self {
+        Self {
+            jsonrpc: "2.0".to_string(),
+            error: JsonRpcError {
+                code,
+                message,
+                data: Some(data),
+            },
+            id,
+        }
+    }
 }
 
 /// JSON-RPC 2.0 Notification (no id)

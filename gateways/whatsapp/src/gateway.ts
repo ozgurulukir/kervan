@@ -38,6 +38,10 @@ import {
   buildDaemonInitParams,
   type ControlChannel,
 } from "kervan-ipc";
+import {
+  isWorkspaceUntrustedError,
+  workspaceUntrustedMessage,
+} from "kervan-ipc/trust";
 import { createLogger } from "kervan-ipc/logger";
 import { SessionManager } from "./session.js";
 // New modules
@@ -849,7 +853,14 @@ async function main() {
   try {
     await gateway.start();
   } catch (err) {
-    logger.error(`Gateway failed to start: ${err}`);
+    // Structured workspace-trust deny: fail closed with the operator-facing
+    // remediation — no inline approval on a messaging surface.
+    const trustDeny = isWorkspaceUntrustedError(err);
+    if (trustDeny) {
+      logger.error(workspaceUntrustedMessage(trustDeny));
+    } else {
+      logger.error(`Gateway failed to start: ${err}`);
+    }
     process.exit(1);
   }
 }

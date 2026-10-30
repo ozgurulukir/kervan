@@ -22,6 +22,7 @@ pub(crate) mod team;
 pub(crate) mod telemetry;
 pub(crate) mod template;
 pub(crate) mod tools;
+pub(crate) mod trust;
 pub(crate) mod wake;
 
 use std::path::PathBuf;
@@ -54,6 +55,7 @@ use self::team::*;
 use self::telemetry::*;
 use self::template::*;
 use self::tools::*;
+use self::trust::*;
 use self::wake::*;
 
 /// Loop control returned by `scm_*` handlers that contain early exits.
@@ -689,6 +691,17 @@ pub(super) async fn handle_shared_client(
 
                         ClientMethod::PermissionsSetPersistGrants { enabled } => {
                             scm_permissions_set_persist_grants(&shared, &writer, id, enabled).await;
+                        }
+
+                        // ── Workspace Trust handlers (Phase 2) ──
+                        ClientMethod::TrustList => {
+                            scm_trust_list(&shared, &writer, id).await;
+                        }
+                        ClientMethod::TrustAdd { path, scope, via } => {
+                            scm_trust_add(&shared, &writer, id, path, scope, via).await;
+                        }
+                        ClientMethod::TrustRevoke { target } => {
+                            scm_trust_revoke(&shared, &writer, id, target).await;
                         }
 
                         ClientMethod::EvolutionRateTrajectory { rating } => {

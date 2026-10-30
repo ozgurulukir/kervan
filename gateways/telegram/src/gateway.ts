@@ -47,6 +47,10 @@ import {
 } from "./escalations.js";
 import { createProxiedFetch, describeProxy } from "./proxyFetch.js";
 import { connectToDaemon } from "./daemon.js";
+import {
+  isWorkspaceUntrustedError,
+  workspaceUntrustedMessage,
+} from "kervan-ipc/trust";
 import { ChatQueue } from "./chatQueue.js";
 import { markdownToTelegramHtml, extractBase64Images } from "./media.js";
 import { createCommandHandlers } from "./handlers.js";
@@ -243,7 +247,16 @@ async function main() {
       `Connected to daemon pid=${daemonInfo.pid} cwd=${daemonInfo.cwd} session=${daemonInfo.session_id}`,
     );
   } catch (err: any) {
-    logger.error(`Failed to connect to daemon: ${err.message}`);
+    const trustDeny = isWorkspaceUntrustedError(err);
+    if (trustDeny) {
+      // Fail closed with the operator-facing remediation. No inline
+      // approval card on a messaging surface: reflexive taps are exactly
+      // the failure mode the trust gate exists to prevent. Grant from the
+      // host, then restart the gateway.
+      logger.error(workspaceUntrustedMessage(trustDeny));
+    } else {
+      logger.error(`Failed to connect to daemon: ${err.message}`);
+    }
     process.exit(1);
   }
 

@@ -912,6 +912,69 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
   endStick(stick);
 }
 
+// ── Workspace trust card (Phase 2) ──
+// Shown only when the daemon's trust gate is ENABLED and refused this tab's
+// workspace (shadow mode never sends trustCard). The operator grants
+// full/read-only — an authenticated trust.add with via="web" — or denies.
+// The grant is a persistent global-config entry; the decision is always an
+// explicit click, never a timeout default.
+function addTrustCard(data) {
+  const s3 = getActiveState();
+  const stick = beginStick();
+  if (s3._currentTextEl) s3._currentTextEl = null;
+  const body = ensureAssistantMessage(),
+    div = document.createElement("div");
+  div.className = "permission-dialog trust-dialog";
+  const sha = String(data?.path_sha256 || "").slice(0, 12);
+  div.innerHTML =
+    '<div class="perm-title">\u{1F6E1}\uFE0F Workspace trust required</div>' +
+    '<div style="color:var(--text-dim);margin-bottom:8px;font-size:12px">' +
+    "Kervan can read and write files in this folder, run commands, access the network, and start agent teams.</div>" +
+    '<div style="margin-bottom:4px;font-size:12px">\uD83D\uDCC2 <code>' +
+    esc(data?.canonical_path || data?.cwd || "") +
+    "</code></div>" +
+    (sha
+      ? '<div style="color:var(--text-dim);margin-bottom:8px;font-size:11px">sha256: ' +
+        esc(sha) +
+        "\u2026</div>"
+      : "") +
+    '<button class="allow" data-d="full">Trust this workspace</button> ' +
+    '<button class="allow" data-d="read-only">Read-only</button> ' +
+    '<button class="deny" data-d="deny">Deny</button>';
+  div.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => {
+      const w = getActiveWs();
+      if (w) {
+        w.send(
+          JSON.stringify({ action: "trustDecision", choice: b.dataset.d }),
+        );
+        div.innerHTML =
+          '<div style="color:var(--text-dim)">\u{1F6E1}\uFE0F Workspace trust: ' +
+          esc(b.dataset.d) +
+          " sent\u2026</div>";
+      }
+    };
+  });
+  body.appendChild(div);
+  endStick(stick);
+}
+
+function handleTrustGranted(data) {
+  addSystemMessage(
+    "\u{1F6E1}\uFE0F Workspace trusted (" +
+      esc(String(data?.scope || "")) +
+      "). Reloading\u2026",
+  );
+  setTimeout(() => location.reload(), 900);
+}
+
+function showTrustDenied() {
+  addSystemMessage(
+    "\u26D4\uFE0F Workspace trust denied \u2014 this tab stays closed to the agent. " +
+      "Grant from the host later with <code>kervan trust add &lt;path&gt;</code>.",
+  );
+}
+
 function addSystemMessage(html) {
   const stick = beginStick();
   const el = document.createElement("div");
@@ -2033,6 +2096,15 @@ function handleTabMessage(tab, msg) {
       break;
     case "rpcResult":
       handleTabRpcResult(tab, msg, cwd, s, isActive);
+      break;
+    case "trustCard":
+      if (isActive()) addTrustCard(msg.data);
+      break;
+    case "trustGranted":
+      if (isActive()) handleTrustGranted(msg.data);
+      break;
+    case "trustDenied":
+      if (isActive()) showTrustDenied(msg.data);
       break;
     case "error":
       if (isActive()) setStatus(msg.message, "error");

@@ -424,8 +424,17 @@ async fn switch_shared_client(
     } else {
         let tg = shared.kervan_config.read().unwrap().trust_gate.clone();
         let verdict = startup::gate_client_workspace(&tg, &target_cwd);
-        if let Some(message) = verdict.blocked {
-            return Err(message);
+        if let Some(ref message) = verdict.blocked {
+            // Structured fields ride the message tail so plain-text callers
+            // (CLI switch) still see remediation while TS callers can match
+            // the stable sentinel.
+            let data = verdict
+                .error_data()
+                .unwrap_or_else(|| serde_json::json!({}));
+            return Err(format!(
+                "{message}\n[trust-deny] {data}",
+                data = serde_json::to_string(&data).unwrap_or_default()
+            ));
         }
         verdict.scope
     };
@@ -556,8 +565,17 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     } else {
         let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
         let verdict = startup::gate_client_workspace(&trust_gate, &work_cwd);
-        if let Some(message) = verdict.blocked {
-            let _ = conn.send_error(Some(init_id), -32000, message).await;
+        if let Some(ref message) = verdict.blocked {
+            // Structured deny: the `data` envelope lets gateway surfaces
+            // (the web trust card, chat-gateway fail-closed messages)
+            // recognize `workspace_untrusted` and render remediation
+            // without string-matching the message.
+            let data = verdict
+                .error_data()
+                .unwrap_or_else(|| serde_json::json!({}));
+            let _ = conn
+                .send_error_with_data(Some(init_id), -32000, message.to_string(), data)
+                .await;
             return;
         }
         verdict.scope

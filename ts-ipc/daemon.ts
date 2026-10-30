@@ -12,6 +12,7 @@ import * as path from "path";
 import { SOCKET_NAME } from "./brand.js";
 import { IpcClient } from "./client.js";
 import { createLogger } from "./logger.js";
+import { isWorkspaceUntrustedError } from "./trust.js";
 
 const logger = createLogger("ts-ipc");
 
@@ -182,6 +183,10 @@ export class DaemonConnector {
           const client = await this.connect(fixedInfo, sharedSessionId);
           return { client, info: fixedInfo };
         } catch (err: any) {
+          // Fail closed immediately on a structured trust deny: the daemon
+          // refuses every retry, and retrying would bury the remediation
+          // under retry noise. Messaging surfaces never auto-approve.
+          if (isWorkspaceUntrustedError(err)) throw err;
           lastError = err instanceof Error ? err : new Error(String(err));
           logger.warn(
             `Fixed daemon connect failed (socket=${fixedSocket}): ${lastError.message}`,
@@ -195,6 +200,8 @@ export class DaemonConnector {
           const client = await this.connect(best, sharedSessionId);
           return { client, info: best };
         } catch (err: any) {
+          // Same fail-closed rule as the fixed-socket path above.
+          if (isWorkspaceUntrustedError(err)) throw err;
           lastError = err instanceof Error ? err : new Error(String(err));
           logger.warn(
             `Daemon connect failed (pid=${best.pid}, socket=${best.socket}): ${lastError.message}`,

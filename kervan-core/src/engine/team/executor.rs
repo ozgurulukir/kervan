@@ -516,9 +516,33 @@ pub struct TeamExecutor {
     /// `TeamsConfig` wire the operator's value; the rest get the compiled
     /// default.
     default_team_budget_usd: f64,
+    /// Workspace trust scope resolved by the caller's per-spawn gate (see
+    /// `engine::trust`). Stamped onto every sub-agent's permission bridge so
+    /// a read-only trusted workspace denies mutating tools inside team
+    /// agents too — the same consumption point the interactive session uses.
+    /// `Unchecked` (the default) = the gate did not evaluate this spawn:
+    /// zero behavior delta.
+    trust_scope: crate::engine::trust::TrustScopeStatus,
 }
 
 impl TeamExecutor {
+    /// Stamp the caller's workspace trust scope onto a kit clone for agent
+    /// execution. See [`Self::trust_scope`].
+    pub(crate) fn kit_with_trust_scope(&self) -> crate::engine::kit::HeadlessEngineKit {
+        let mut kit = self.kit.clone();
+        if let Some(bridge) = kit.permission.as_mut() {
+            bridge.trust_scope = self.trust_scope;
+        }
+        kit
+    }
+
+    /// Seed the workspace trust scope resolved by the caller's per-spawn
+    /// gate. See the [`Self::trust_scope`] field docs.
+    pub fn with_trust_scope(mut self, scope: crate::engine::trust::TrustScopeStatus) -> Self {
+        self.trust_scope = scope;
+        self
+    }
+
     /// Create a new TeamExecutor.
     pub fn new(
         api_client: Arc<UnifiedClient>,
@@ -544,6 +568,7 @@ impl TeamExecutor {
             node_capability_pool: None,
             telemetry_emit: true,
             default_team_budget_usd: Self::compiled_default_team_budget(),
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         }
     }
 
@@ -629,6 +654,7 @@ impl TeamExecutor {
             node_capability_pool: None,
             telemetry_emit: true,
             default_team_budget_usd: Self::compiled_default_team_budget(),
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         }
     }
 
@@ -658,6 +684,7 @@ impl TeamExecutor {
             node_capability_pool: None,
             telemetry_emit: true,
             default_team_budget_usd: Self::compiled_default_team_budget(),
+            trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
         }
     }
 
@@ -1256,7 +1283,7 @@ impl TeamExecutor {
             let abort_rx_clone = abort_rx.clone();
             let agent_id_clone = agent_id.clone();
             let agent_policy = Self::build_agent_policy(&team_policy, team.get_agent(&agent_id));
-            let kit = self.kit.clone();
+            let kit = self.kit_with_trust_scope();
             let team_task_clone = team_task.clone();
             let team_id_clone = team.id.clone();
             let event_tx_clone = self.event_tx.clone();
@@ -1710,7 +1737,7 @@ impl TeamExecutor {
                     abort_rx.clone(),
                     Some(agent_policy),
                     agent.id.clone(),
-                    self.kit.clone(),
+                    self.kit_with_trust_scope(),
                     role,
                     team_task,
                     Some(session_id),
@@ -2172,7 +2199,7 @@ impl TeamExecutor {
                 let agent_policy =
                     Self::build_agent_policy(&team_policy, team.get_agent(&agent_id));
                 let agent_id_for_result = agent_id.clone();
-                let kit = self.kit.clone();
+                let kit = self.kit_with_trust_scope();
                 let agent_abort_rx = abort_rx.clone();
                 let team_id_clone = team.id.clone();
                 let event_tx_clone = self.event_tx.clone();

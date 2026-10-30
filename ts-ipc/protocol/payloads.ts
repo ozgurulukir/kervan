@@ -539,6 +539,50 @@ export interface ConfigSetResult {
   value: unknown;
 }
 
+// ── Workspace Trust (Phase 2) ──
+
+export type TrustScopeName = "full" | "read-only";
+export type TrustVia =
+  "interactive" | "cli" | "env" | "web" | "gateway" | "config";
+
+export interface TrustWorkspace {
+  path_sha256: string;
+  canonical_path: string;
+  git_remote?: string;
+  scope: TrustScopeName;
+  added_at: string;
+  via: TrustVia;
+  trust_model_version: number;
+}
+
+export interface TrustListResult {
+  enabled: boolean;
+  workspaces: TrustWorkspace[];
+}
+
+export interface TrustAddParams {
+  path: string;
+  /** Default: "read-only" (least privilege). */
+  scope?: TrustScopeName;
+  /** Audit label of the calling surface; never affects the decision. */
+  via?: "web" | "gateway";
+}
+
+export interface TrustRevokeParams {
+  /** 64-hex digest or any path spelling canonicalizing to the grant. */
+  target: string;
+}
+
+export interface TrustMutationResult {
+  success: boolean;
+  entry?: TrustWorkspace;
+  removed?: TrustWorkspace | null;
+  enabled: boolean;
+  hint?: string;
+  /** Present when the canonical path does not exist on this host. */
+  warning?: string;
+}
+
 export interface UnifiedSearchParams {
   query: string;
   scope?:

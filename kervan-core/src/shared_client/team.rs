@@ -7,6 +7,51 @@ use kervan_core::ipc::protocol::RequestId;
 use super::{ScmFlow, WriterRef};
 use crate::SharedState;
 
+/// Per-spawn workspace trust gate (Phase 2). Shadow mode (`enabled=false`,
+/// the default) is a no-op. The daemon-internal `home` workspace is exempt —
+/// the cwd it maps to is substituted by the daemon itself, so no client path
+/// reaches the gate unevaluated through it. Enforced+untrusted refuses the
+/// spawn with the structured `workspace_untrusted` error; enforced+trusted
+/// returns the scope seed stamped onto the team executor's sub-agent
+/// bridges.
+///
+/// SCOPE BOUNDARY (honest limits): this gate covers the LOCAL IPC spawn and
+/// run surfaces (teamSpawn / teamSpawnAndRun / teamExecute). Mesh REMOTE
+/// dispatch is governed by the tenant boundary only in this phase
+/// (`RemoteNodeCapability::allows_project` + worktree containment); the
+/// inbound `subagent_task` path bypasses both the spawn gate and
+/// `execute_tool_with_permission`, so a trusted read-only scope is NOT
+/// enforced there yet — closing that consult is a Phase 3 roadmap item.
+pub(super) fn gate_team_spawn_workspace(
+    shared: &SharedState,
+    target_cwd: &std::path::Path,
+) -> Result<engine::trust::TrustScopeStatus, (String, serde_json::Value)> {
+    let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
+    gate_team_target(&trust_gate, target_cwd, &crate::startup::home_directory())
+}
+
+/// The pure decision behind [`gate_team_spawn_workspace`], split out so the
+/// gating rules are testable without a live `SharedState`.
+fn gate_team_target(
+    trust_gate: &engine::trust::TrustGateConfig,
+    target_cwd: &std::path::Path,
+    home: &std::path::Path,
+) -> Result<engine::trust::TrustScopeStatus, (String, serde_json::Value)> {
+    if target_cwd == home {
+        return Ok(engine::trust::TrustScopeStatus::Unchecked);
+    }
+    let verdict = crate::startup::gate_client_workspace(trust_gate, target_cwd);
+    match verdict.blocked {
+        Some(ref message) => Err((
+            message.clone(),
+            verdict
+                .error_data()
+                .unwrap_or_else(|| serde_json::json!({})),
+        )),
+        None => Ok(verdict.scope),
+    }
+}
+
 pub(super) async fn scm_team_spawn(
     shared: &SharedState,
     work_cwd: &PathBuf,
@@ -93,6 +138,19 @@ pub(super) async fn scm_team_spawn(
         (work_cwd.clone(), None)
     };
 
+    // Workspace trust gate on the spawn target (Phase 2): see
+    // `gate_team_spawn_workspace`. Shadow mode proceeds unchanged.
+    let team_trust_scope = match gate_team_spawn_workspace(shared, &target_cwd) {
+        Ok(scope) => scope,
+        Err((message, data)) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error_with_data(Some(id), -32000, message, data)
+                .await;
+            return ScmFlow::Continue;
+        }
+    };
+
     // Create team config
     let config = TeamConfig {
         mode: team_mode.clone(),
@@ -115,6 +173,7 @@ pub(super) async fn scm_team_spawn(
         shared.state_manager.get().model.clone(),
         team_kit,
     )
+    .with_trust_scope(team_trust_scope)
     .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
     .with_default_team_budget_usd(
         shared
@@ -300,6 +359,25 @@ pub(super) async fn scm_team_execute(
 ) {
     match shared.team_executor.get_team(&team_id).await {
         Some(team) => {
+            // Workspace trust gate on the RUN (Phase 2): a team spawned
+            // earlier (or by another surface) is re-evaluated here, so the
+            // spawn-time gate cannot be bypassed by running the team later
+            // via teamExecute. Shadow mode is a no-op.
+            let run_cwd = team
+                .cwd
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| work_cwd.clone());
+            let team_trust_scope = match gate_team_spawn_workspace(shared, &run_cwd) {
+                Ok(scope) => scope,
+                Err((message, data)) => {
+                    let mut conn_guard = writer.lock().await;
+                    let _ = conn_guard
+                        .send_error_with_data(Some(id), -32000, message, data)
+                        .await;
+                    return;
+                }
+            };
             let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(256);
             let checkpoint_gate = engine::team::CheckpointGate::new(false);
             let (abort_tx, _abort_rx) = tokio::sync::watch::channel(false);
@@ -319,6 +397,7 @@ pub(super) async fn scm_team_execute(
                 shared.state_manager.get().model.clone(),
                 shared.headless_kit.clone(),
             )
+            .with_trust_scope(team_trust_scope)
             .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
             .with_default_team_budget_usd(
                 shared
@@ -460,6 +539,19 @@ pub(super) async fn scm_team_spawn_and_run(
         (work_cwd.clone(), None)
     };
 
+    // Workspace trust gate on the spawn target (Phase 2): see
+    // `gate_team_spawn_workspace`. Shadow mode proceeds unchanged.
+    let team_trust_scope = match gate_team_spawn_workspace(shared, &target_cwd) {
+        Ok(scope) => scope,
+        Err((message, data)) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error_with_data(Some(id), -32000, message, data)
+                .await;
+            return ScmFlow::Continue;
+        }
+    };
+
     let config = TeamConfig {
         mode: team_mode.clone(),
         policy: team_policy,
@@ -484,6 +576,7 @@ pub(super) async fn scm_team_spawn_and_run(
         shared.state_manager.get().model.clone(),
         team_kit,
     )
+    .with_trust_scope(team_trust_scope)
     .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
     .with_default_team_budget_usd(
         shared
@@ -793,5 +886,68 @@ pub(super) async fn scm_team_subscribe(
                 )
                 .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod team_trust_gate_tests {
+    use super::*;
+    use crate::engine::trust::{TrustGateConfig, TrustGrantVia, TrustScope};
+    use std::path::Path;
+
+    fn enabled_gate() -> TrustGateConfig {
+        TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn shadow_gate_is_a_spawn_noop() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = TrustGateConfig::default();
+        let verdict = gate_team_target(&cfg, tmp.path(), Path::new("/nonexistent-home"));
+        assert_eq!(verdict, Ok(engine::trust::TrustScopeStatus::Unchecked));
+    }
+
+    #[test]
+    fn daemon_home_target_is_exempt_without_evaluation() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let verdict = gate_team_target(&enabled_gate(), tmp.path(), tmp.path());
+        assert_eq!(verdict, Ok(engine::trust::TrustScopeStatus::Unchecked));
+    }
+
+    #[test]
+    fn untrusted_spawn_is_refused_with_structured_error() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let verdict = gate_team_target(&enabled_gate(), tmp.path(), Path::new("/nonexistent-home"));
+        let (message, data) = verdict.expect_err("untrusted spawn must refuse");
+        assert!(message.contains("kervan trust add"), "{message}");
+        assert_eq!(data["code"], "workspace_untrusted");
+        assert_eq!(data["reason"], "new");
+        assert_eq!(
+            data["canonical_path"],
+            engine::trust::canonicalize(tmp.path())
+                .to_string_lossy()
+                .as_ref()
+        );
+    }
+
+    #[test]
+    fn read_only_trusted_spawn_seeds_read_only_scope() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut gate = enabled_gate();
+        gate.trusted_workspaces.push(engine::trust::build_entry(
+            tmp.path(),
+            TrustScope::ReadOnly,
+            TrustGrantVia::Cli,
+        ));
+        let verdict = gate_team_target(&gate, tmp.path(), Path::new("/nonexistent-home"));
+        assert_eq!(
+            verdict,
+            Ok(engine::trust::TrustScopeStatus::Trusted(
+                TrustScope::ReadOnly
+            ))
+        );
     }
 }

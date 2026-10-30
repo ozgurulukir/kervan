@@ -74,6 +74,10 @@ import type {
   TaskStatusParams,
   TaskStopParams,
   TaskStopResult,
+  TrustAddParams,
+  TrustListResult,
+  TrustMutationResult,
+  TrustRevokeParams,
   WakeAddParams,
   WakeParams,
   TeamInjectStateParams,
@@ -260,6 +264,12 @@ export interface IpcMethodMap {
     params: { enabled: boolean };
     result: unknown;
   };
+
+  // ── Workspace Trust (Phase 2) ──
+  "trust.list": { params: void; result: TrustListResult };
+  "trust.add": { params: TrustAddParams; result: TrustMutationResult };
+  "trust.revoke": { params: TrustRevokeParams; result: TrustMutationResult };
+
   "evolution.rateTrajectory": {
     params: { rating: string };
     result: { success: boolean; [key: string]: unknown };
