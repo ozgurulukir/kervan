@@ -1830,6 +1830,11 @@ pub fn enforce_workspace_trust(
 /// gateway session start). Shadow mode records and proceeds; enforced mode
 /// refuses untrusted workspaces fail-closed — a daemon has no TTY to prompt
 /// on. The daemon-internal `home` session is exempt (caller side).
+///
+/// Phase 2: when blocked, the verdict also carries the structured fields a
+/// gateway surface needs to distinguish `workspace_untrusted` from any other
+/// refusal and to render remediation (canonical path, registry key, reason)
+/// without parsing the human message.
 pub struct ClientTrustVerdict {
     /// Scope seed for the session's permission bridge; `Unchecked` in shadow
     /// mode (zero behavior delta) and for internal sessions.
@@ -1837,6 +1842,43 @@ pub struct ClientTrustVerdict {
     /// Fail-closed refusal message when the gate is enabled and the
     /// workspace is untrusted. The caller sends it as the initialize error.
     pub blocked: Option<String>,
+    /// Canonical (git-toplevel-resolved) workspace path, present when the
+    /// gate evaluated the workspace and blocked it.
+    pub canonical_path: Option<String>,
+    /// SHA-256 registry key of the canonical workspace path (matches
+    /// `trust.list` entries), present when blocked.
+    pub path_sha256: Option<String>,
+    /// Machine-readable untrust reason (`new`, `remote_changed`, `moved`,
+    /// `model_version`), present when blocked.
+    pub reason: Option<&'static str>,
+}
+
+impl ClientTrustVerdict {
+    /// Pass verdict (shadow pass or trusted allow).
+    fn pass(scope: engine::trust::TrustScopeStatus) -> Self {
+        Self {
+            scope,
+            blocked: None,
+            canonical_path: None,
+            path_sha256: None,
+            reason: None,
+        }
+    }
+
+    /// Structured JSON-RPC error `data` for the fail-closed refusal: a
+    /// stable machine-readable envelope (code + verdict fields + a short
+    /// remediation hint), consistent with the daemon-startup gate's
+    /// `block_message`. `None` when the connection was not blocked.
+    pub fn error_data(&self) -> Option<serde_json::Value> {
+        self.blocked.as_ref()?;
+        Some(serde_json::json!({
+            "code": "workspace_untrusted",
+            "canonical_path": self.canonical_path,
+            "path_sha256": self.path_sha256,
+            "reason": self.reason,
+            "remediation": "grant trust on the host with `kervan trust add '<path>' [--scope full]`, then `config reload` (or restart) so a running daemon sees the entry",
+        }))
+    }
 }
 
 pub fn gate_client_workspace(
@@ -1859,25 +1901,18 @@ pub fn gate_client_workspace(
                     ),
                 );
             }
-            ClientTrustVerdict {
-                scope: engine::trust::TrustScopeStatus::Unchecked,
-                blocked: None,
-            }
+            ClientTrustVerdict::pass(engine::trust::TrustScopeStatus::Unchecked)
         }
-        GateOutcome::Allow { scope, .. } => ClientTrustVerdict {
-            scope: engine::trust::TrustScopeStatus::Trusted(scope),
-            blocked: None,
-        },
+        GateOutcome::Allow { scope, .. } => {
+            ClientTrustVerdict::pass(engine::trust::TrustScopeStatus::Trusted(scope))
+        }
         GateOutcome::NeedsPrompt {
             reason,
             canonical_path,
         } => {
             // Not reachable (interactive=false), but fail closed regardless,
             // carrying the real reason rather than a fabricated one.
-            ClientTrustVerdict {
-                scope: engine::trust::TrustScopeStatus::Unchecked,
-                blocked: Some(engine::trust::block_message(&reason, &canonical_path)),
-            }
+            blocked_verdict(&reason, &canonical_path)
         }
         GateOutcome::Block { message } => {
             let canonical = trust::canonicalize(cwd);
@@ -1889,11 +1924,48 @@ pub fn gate_client_workspace(
                     "headless",
                 ),
             );
+            // Re-derive the reason from the decision so the structured
+            // fields match the message instead of guessing from it.
+            let reason = match trust::lookup(&trust_gate.trusted_workspaces, cwd) {
+                engine::trust::TrustDecision::Untrusted { reason } => untrust_reason_tag(&reason),
+                engine::trust::TrustDecision::Trusted { .. } => "new",
+            };
             ClientTrustVerdict {
                 scope: engine::trust::TrustScopeStatus::Unchecked,
                 blocked: Some(message),
+                canonical_path: Some(canonical.to_string_lossy().into_owned()),
+                path_sha256: Some(trust::path_sha256(&canonical)),
+                reason: Some(reason),
             }
         }
+    }
+}
+
+/// Tag an [`engine::trust::UntrustReason`] with the stable machine-readable
+/// string used in structured deny payloads.
+fn untrust_reason_tag(reason: &engine::trust::UntrustReason) -> &'static str {
+    match reason {
+        engine::trust::UntrustReason::New => "new",
+        engine::trust::UntrustReason::RemoteChanged { .. } => "remote_changed",
+        engine::trust::UntrustReason::Moved { .. } => "moved",
+        engine::trust::UntrustReason::ModelVersion { .. } => "model_version",
+    }
+}
+
+/// Build the blocked verdict for an untrusted workspace, carrying the
+/// structured fields alongside the fail-closed message.
+fn blocked_verdict(
+    reason: &engine::trust::UntrustReason,
+    canonical_path: &str,
+) -> ClientTrustVerdict {
+    let canonical = Path::new(canonical_path);
+    let message = engine::trust::block_message(reason, canonical_path);
+    ClientTrustVerdict {
+        scope: engine::trust::TrustScopeStatus::Unchecked,
+        blocked: Some(message),
+        canonical_path: Some(canonical_path.to_string()),
+        path_sha256: Some(engine::trust::path_sha256(canonical)),
+        reason: Some(untrust_reason_tag(reason)),
     }
 }
 
@@ -2653,6 +2725,49 @@ mod trust_gate_tests {
             verdict.scope,
             engine::trust::TrustScopeStatus::Unchecked,
             "shadow mode seeds nothing (zero behavior delta)"
+        );
+        // Shadow pass carries no structured deny payload.
+        assert!(verdict.canonical_path.is_none());
+        assert!(verdict.error_data().is_none());
+    }
+
+    #[test]
+    fn client_gate_structured_deny_carries_verdict_fields() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cfg = KervanConfig {
+            trust_gate: TrustGateConfig {
+                enabled: true,
+                trusted_workspaces: Vec::new(),
+            },
+            ..KervanConfig::default()
+        };
+
+        let verdict = gate_client_workspace(&cfg.trust_gate, tmp.path());
+        assert!(verdict.blocked.is_some(), "enforced+untrusted refuses");
+        let canonical = verdict
+            .canonical_path
+            .as_deref()
+            .expect("deny names the canonical workspace");
+        assert_eq!(
+            Path::new(canonical),
+            engine::trust::canonicalize(tmp.path())
+        );
+        let sha = verdict
+            .path_sha256
+            .as_deref()
+            .expect("deny carries the registry key");
+        assert_eq!(sha.len(), 64, "sha256 is the 64-hex registry key: {sha}");
+        assert_eq!(verdict.reason, Some("new"));
+
+        let data = verdict.error_data().expect("structured payload present");
+        assert_eq!(data["code"], "workspace_untrusted");
+        assert_eq!(data["canonical_path"], canonical);
+        assert_eq!(data["path_sha256"], sha);
+        assert_eq!(data["reason"], "new");
+        let remediation = data["remediation"].as_str().unwrap();
+        assert!(
+            remediation.contains("kervan trust add") && remediation.contains("config reload"),
+            "remediation names both paths: {remediation}"
         );
     }
 

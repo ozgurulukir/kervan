@@ -10,6 +10,7 @@
     "./daemon": "./daemon.ts",
     "./logger": "./logger.ts",
     "./security": "./security.ts",
+    "./trust": "./trust.ts",
     "./config": "./config.ts",
     "./gateway": "./gateway/index.ts"
   },

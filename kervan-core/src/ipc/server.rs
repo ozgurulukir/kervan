@@ -160,6 +160,21 @@ impl IpcConnection {
         send_json(&mut self.writer, &error_response).await
     }
 
+    /// Send a JSON-RPC error response with structured `data` as NDJSON.
+    /// Same wire shape as [`Self::send_error`] plus the error-object `data`
+    /// member (e.g. the per-connection trust gate's `workspace_untrusted`
+    /// verdict fields).
+    pub async fn send_error_with_data(
+        &mut self,
+        id: Option<RequestId>,
+        code: i32,
+        message: String,
+        data: Value,
+    ) -> std::io::Result<()> {
+        let error_response = JsonRpcErrorResponse::with_data(id, code, message, data);
+        send_json(&mut self.writer, &error_response).await
+    }
+
     /// Send a JSON-RPC notification as NDJSON.
     pub async fn send_notification(&mut self, method: &str, params: Value) -> std::io::Result<()> {
         let notification = JsonRpcNotification::new(method, params);
@@ -222,6 +237,19 @@ impl IpcWriter {
         message: String,
     ) -> std::io::Result<()> {
         let error_response = JsonRpcErrorResponse::new(id, code, message);
+        send_json(&mut self.writer, &error_response).await
+    }
+
+    /// Send a JSON-RPC error response with structured `data` as NDJSON.
+    /// See [`IpcConnection::send_error_with_data`].
+    pub async fn send_error_with_data(
+        &mut self,
+        id: Option<RequestId>,
+        code: i32,
+        message: String,
+        data: Value,
+    ) -> std::io::Result<()> {
+        let error_response = JsonRpcErrorResponse::with_data(id, code, message, data);
         send_json(&mut self.writer, &error_response).await
     }
 

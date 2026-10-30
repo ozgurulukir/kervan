@@ -134,6 +134,12 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "permissions.setAutoAllow",
   "permissions.setAskTimeout",
   "permissions.setPersistGrants",
+
+  // Workspace Trust (Phase 2) — authenticated surfaces only
+  "trust.list",
+  "trust.add",
+  "trust.revoke",
+
   "evolution.rateTrajectory",
 
   // Session Metrics & Config

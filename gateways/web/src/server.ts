@@ -36,6 +36,7 @@ import {
 } from "./streamOwnership.js";
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
+import { isWorkspaceUntrustedError, parseTrustDecision } from "./trustCard.js";
 
 /**
  * initialize response. The additive `client_id` is this connection's
@@ -311,6 +312,84 @@ async function main() {
     });
   });
 
+  /**
+   * Trust-card wait loop (Phase 2). The daemon refused `initialize` with a
+   * structured `workspace_untrusted` deny, which only happens when the gate
+   * is ENABLED (shadow mode never sends it). The browser has an operator, so
+   * instead of dying we park this connection in card state and wait for one
+   * `trustDecision` action: grant full, downgrade to read-only, or deny.
+   *
+   * A grant goes through the authenticated `trust.add` IPC (via="web",
+   * persists to the GLOBAL config and refreshes the daemon's live trust
+   * view); the page then reloads and re-handshakes into the now-admitted
+   * workspace. A deny shows the clean blocked screen. No auto-grant: the
+   * decision is always the operator's explicit click.
+   */
+  async function runTrustCardFlow(
+    ws: WebSocket,
+    ipc: IpcClient,
+    wsCwd: string,
+    session: string,
+  ): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        ws.removeListener("message", onMessage);
+        ws.removeListener("close", onClose);
+        resolve();
+      };
+      const onClose = () => finish();
+      const onMessage = async (raw: Buffer) => {
+        const choice = parseTrustDecision(raw.toString());
+        if (choice === null) return;
+        finish();
+        if (choice === "deny") {
+          console.warn(
+            `[trust] operator denied workspace (session=${session})`,
+          );
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "trustDenied", data: { session } }));
+          }
+          ws.close();
+          return;
+        }
+        try {
+          const res = await ipc.request<any>("trust.add", {
+            path: wsCwd,
+            scope: choice,
+            via: "web",
+          });
+          console.log(
+            `[trust] granted ${choice} via web card (session=${session}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
+          );
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: "trustGranted",
+                data: { scope: choice, entry: res?.entry, session },
+              }),
+            );
+          }
+          // The live trust view was refreshed by trust.add; the page
+          // reloads and re-handshakes into the now-admitted workspace.
+          ws.close();
+        } catch (err: any) {
+          console.error(`[trust] trust.add failed: ${err?.message || err}`);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: "error",
+                message: `trust.add failed: ${err?.message || err}`,
+              }),
+            );
+          }
+          ws.close();
+        }
+      };
+      ws.on("message", onMessage);
+      ws.on("close", onClose);
+    });
+  }
+
   wss.on("connection", async (ws: WebSocket, req: http.IncomingMessage) => {
     // Extract cwd from query parameter: ws://host/?cwd=/path/to/project
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host}`);
@@ -346,6 +425,32 @@ async function main() {
         initParams,
       );
     } catch (err: any) {
+      // Workspace trust gate (Phase 2): a structured `workspace_untrusted`
+      // deny only arrives when the daemon's gate is ENABLED — shadow mode
+      // never blocks. The browser has an operator, so the denial is
+      // interactive here: show the trust card and wait for the decision.
+      const trustData = isWorkspaceUntrustedError(err);
+      if (trustData) {
+        console.warn(
+          `[trust] untrusted workspace (session=${sharedSessionId}, cwd=${wsCwd}): ${trustData.canonical_path}`,
+        );
+        ws.send(
+          JSON.stringify({
+            type: "trustCard",
+            data: {
+              canonical_path: trustData.canonical_path,
+              path_sha256: trustData.path_sha256,
+              reason: trustData.reason,
+              remediation: trustData.remediation,
+              message: err.message,
+              cwd: wsCwd,
+              session: sharedSessionId,
+            },
+          }),
+        );
+        await runTrustCardFlow(ws, ipc, wsCwd, sharedSessionId);
+        return;
+      }
       console.error("IPC init failed:", err.message);
       ws.send(
         JSON.stringify({

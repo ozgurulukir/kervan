@@ -30,6 +30,10 @@ import {
   buildDaemonInitParams,
   type ControlChannel,
 } from "kervan-ipc";
+import {
+  isWorkspaceUntrustedError,
+  workspaceUntrustedMessage,
+} from "kervan-ipc/trust";
 import { loadConfig } from "kervan-ipc/config";
 import { isAllowedChat } from "./authorization.js";
 import { logger, setLogLevel, setLogFile } from "./log.js";
@@ -819,6 +823,13 @@ async function main() {
 }
 
 main().catch((err) => {
-  logger.error(`Fatal: ${err.message}`);
+  // Structured workspace-trust deny: fail closed with the operator-facing
+  // remediation — no inline approval on a messaging surface.
+  const trustDeny = isWorkspaceUntrustedError(err);
+  if (trustDeny) {
+    logger.error(workspaceUntrustedMessage(trustDeny));
+  } else {
+    logger.error(`Fatal: ${err.message}`);
+  }
   process.exit(1);
 });

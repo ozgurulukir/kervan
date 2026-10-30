@@ -212,6 +212,31 @@ pub async fn execute_tool_with_permission(
     // The read guard is scoped so it is never held across the await below —
     // the permission/* IPC handlers need the manager's write lock meanwhile.
     let input_description = serde_json::to_string(&request.input).ok();
+
+    // Workspace trust scope (Phase 2): a session seeded `Trusted(ReadOnly)`
+    // denies every mutating tool at the permission layer, before rule
+    // resolution. `Unchecked` (shadow mode, internal sessions) and
+    // `Trusted(Full)` change nothing — zero delta unless the gate enforced
+    // and granted read-only. This consult is the whole consumption side of
+    // the seed the per-connection gate writes onto the bridge.
+    if let crate::engine::trust::TrustScopeStatus::Trusted(
+        crate::engine::trust::TrustScope::ReadOnly,
+    ) = permission.bridge.trust_scope
+    {
+        if !tool.is_read_only(&request.input) {
+            return ToolExecutionResult {
+                tool_use_id,
+                tool_name: tool_name.clone(),
+                output: Value::String(format!(
+                    "Permission denied: workspace is trusted read-only; tool '{}' mutates state. \
+                     Ask the operator to widen the scope with `kervan trust add --scope full '{}'`.",
+                    tool_name, context.cwd.display()
+                )),
+                is_error: true,
+            };
+        }
+    }
+
     let perm_result = {
         let manager = permission.bridge.manager.read().await;
         manager.check_permission(&tool_name, input_description.as_deref())
@@ -1449,6 +1474,149 @@ mod tests {
         assert!(result.is_error);
         assert_eq!(result.output.as_str().unwrap(), "Permission denied by user");
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+    }
+
+    // ── Workspace trust scope (Phase 2) ──
+
+    #[tokio::test]
+    async fn trusted_read_only_denies_mutating_tool_before_rules() {
+        let tool = MockTool::new("BashTool");
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let request = make_request("req-trust-1", "BashTool");
+        let (mut channels, mut event_rx) =
+            make_channels(manager_ctx_with_timeout(5), PermissionGate::new());
+        channels.bridge.trust_scope = crate::engine::trust::TrustScopeStatus::Trusted(
+            crate::engine::trust::TrustScope::ReadOnly,
+        );
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        assert!(result.is_error);
+        let text = result.output.as_str().unwrap();
+        assert!(
+            text.contains("trusted read-only"),
+            "deny must name the scope: {text}"
+        );
+        assert!(
+            text.contains("kervan trust add"),
+            "deny must carry remediation: {text}"
+        );
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        // The deny precedes rule resolution: no PermissionRequest was ever
+        // emitted and the gate was never parked on.
+        assert!(event_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn trusted_read_only_lets_read_only_tools_flow_through_rules() {
+        let tool = MockTool::new("FileReadTool").with_read_only(true);
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let request = make_request("req-trust-2", "FileReadTool");
+        let (mut channels, _event_rx) =
+            make_channels(manager_ctx_with_timeout(5), PermissionGate::new());
+        channels.bridge.trust_scope = crate::engine::trust::TrustScopeStatus::Trusted(
+            crate::engine::trust::TrustScope::ReadOnly,
+        );
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+
+        // The manager defaults to Ask; the read-only pass-through (same as
+        // without a gate) executes the tool. The scope adds no new friction
+        // for reads.
+        assert!(!result.is_error);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn trusted_full_and_unchecked_keep_rule_resolution_unchanged() {
+        let ctx = make_context();
+        let progress = MockProgressSender;
+
+        // Trusted(Full): the mutating tool resolves through the manager as
+        // if the gate had never spoken. An allow rule executes it directly.
+        let mut rule_ctx = make_manager_ctx();
+        rule_ctx.ask_timeout_secs = 5;
+        rule_ctx.always_allow_rules.insert(
+            "user".to_string(),
+            vec![crate::permissions::manager::PermissionRule {
+                tool_name: "BashTool".to_string(),
+                rule_content: None,
+            }],
+        );
+        let (channels, _event_rx) = make_channels(
+            PermissionManager::new(rule_ctx.clone()),
+            PermissionGate::new(),
+        );
+        let tool = MockTool::new("BashTool");
+        let request = make_request("req-trust-3", "BashTool");
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
+
+        // Unchecked (shadow mode / internal sessions): identical behavior —
+        // the zero-delta guarantee for every pre-existing surface.
+        let (channels, _event_rx) = make_channels(
+            PermissionManager::new(rule_ctx.clone()),
+            PermissionGate::new(),
+        );
+        let tool = MockTool::new("BashTool");
+        let request = make_request("req-trust-4", "BashTool");
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn executor_stamps_trust_scope_onto_agent_bridges() {
+        // The per-spawn team gate stamps its scope onto a kit CLONE — the
+        // shared kit's bridge stays Unchecked so unrelated teams never
+        // inherit another workspace's scope.
+        let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        kit.permission = Some(crate::permissions::PermissionBridge::headless(
+            Arc::new(tokio::sync::RwLock::new(
+                crate::permissions::manager::PermissionManager::default(),
+            )),
+            crate::permissions::GrantedSearchDirs::default(),
+            crate::permissions::GrantedWriteDirs::default(),
+        ));
+        let executor = crate::engine::team::TeamExecutor::new(
+            Arc::new(crate::api::unified::UnifiedClient::new_anthropic(
+                crate::api::client::ApiClientConfig {
+                    // Dummy config for an engine that is never driven here.
+                    api_key: String::new(),
+                    base_url: None,
+                    max_retries: None,
+                    api_path: None,
+                },
+            )),
+            Vec::new(),
+            std::env::temp_dir(),
+            "test-model".to_string(),
+            kit,
+        )
+        .with_trust_scope(crate::engine::trust::TrustScopeStatus::Trusted(
+            crate::engine::trust::TrustScope::ReadOnly,
+        ));
+
+        let kit = executor.kit_with_trust_scope();
+        let bridge = kit.permission.as_ref().expect("kit carries a bridge");
+        assert_eq!(
+            bridge.trust_scope,
+            crate::engine::trust::TrustScopeStatus::Trusted(
+                crate::engine::trust::TrustScope::ReadOnly
+            )
+        );
+        // The shared kit stays untouched.
+        assert_eq!(
+            executor.kit.permission.as_ref().unwrap().trust_scope,
+            crate::engine::trust::TrustScopeStatus::Unchecked
+        );
     }
 
     #[tokio::test]

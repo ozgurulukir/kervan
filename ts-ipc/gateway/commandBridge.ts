@@ -176,6 +176,12 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
     description: "View or reload configuration: /config [reload|show]",
     usage: "/config [reload|show]",
   },
+  "/trust": {
+    description:
+      "Workspace trust registry (authenticated operator command; grants persist to the global config)",
+    usage:
+      "/trust list | add <path> [--scope full|read-only] | revoke <path|sha256>",
+  },
 };
 
 /**
@@ -303,6 +309,8 @@ export class GatewayCommandBridge {
         return this.handleSession(args || "list");
       case "/config":
         return this.handleConfig(args);
+      case "/trust":
+        return this.handleTrust(args);
       case "/shutdown":
         return this.handleShutdown();
       case "/clear":
@@ -2419,5 +2427,109 @@ export class GatewayCommandBridge {
     }
 
     return `Usage: ${this.formatter.code("/config [reload|show]")}`;
+  }
+
+  /**
+   * /trust list | add <path> [--scope full|read-only] | revoke <path|sha256>
+   *
+   * Operator command over the workspace trust registry. Grants persist to
+   * the GLOBAL config only; the `via` audit label records this surface
+   * ("gateway") without affecting the decision. No prompt or inline
+   * confirmation here on purpose: chat-surface trust grants are explicit
+   * typed commands, not reflexive taps.
+   */
+  async handleTrust(args: string = ""): Promise<string> {
+    const parts = args.trim().split(/\s+/).filter(Boolean);
+    const sub = parts[0]?.toLowerCase();
+    try {
+      if (sub === "list" || !sub) {
+        const res = await this.client.request<any>("trust.list", {});
+        const enabled = Boolean(res?.enabled);
+        const workspaces: any[] = Array.isArray(res?.workspaces)
+          ? res.workspaces
+          : [];
+        let out = `🛡 ${this.formatter.bold("Workspace Trust")}\n\n`;
+        out += `• ${this.formatter.bold("Gate")}: ${
+          enabled ? "enforced" : "shadow (enabled=false)"
+        }\n`;
+        if (workspaces.length === 0) {
+          out += `\nNo trusted workspaces. Add one on the host:\n`;
+          out += `${this.formatter.code("kervan trust add <path> [--scope full]")}\n`;
+          return out;
+        }
+        out += "\n";
+        for (const ws of workspaces) {
+          const shaPrefix = String(ws.path_sha256 || "").slice(0, 12);
+          out += `• ${this.formatter.code(ws.canonical_path)}\n`;
+          out += `  scope=${this.formatter.code(ws.scope)} via=${this.formatter.code(ws.via)} sha256=${this.formatter.code(shaPrefix + "…")}\n`;
+        }
+        return out;
+      }
+
+      if (sub === "add") {
+        // /trust add <path> [--scope full|read-only]
+        const rest = parts.slice(1);
+        const scopeFlagIdx = rest.findIndex(
+          (t) =>
+            t === "--scope" ||
+            t === "--scope=full" ||
+            t === "--scope=read-only",
+        );
+        let scope: "full" | "read-only" | undefined;
+        let pathParts = rest;
+        if (scopeFlagIdx >= 0) {
+          const flag = rest[scopeFlagIdx];
+          if (flag.includes("=")) {
+            scope = flag.split("=")[1] as "full" | "read-only";
+            pathParts = rest.filter((_, i) => i !== scopeFlagIdx);
+          } else {
+            scope = rest[scopeFlagIdx + 1] as "full" | "read-only";
+            pathParts = rest.filter(
+              (_, i) => i !== scopeFlagIdx && i !== scopeFlagIdx + 1,
+            );
+          }
+        }
+        const path = pathParts.join(" ");
+        if (!path) {
+          return `Usage: ${this.formatter.code("/trust add <path> [--scope full|read-only]")}`;
+        }
+        const res = await this.client.request<any>("trust.add", {
+          path,
+          ...(scope ? { scope } : {}),
+          via: "gateway",
+        });
+        const entry = res?.entry;
+        return [
+          `✓ ${this.formatter.bold("Workspace trusted")}`,
+          entry ? `  path: ${this.formatter.code(entry.canonical_path)}` : "",
+          entry ? `  scope: ${this.formatter.code(entry.scope)}` : "",
+          entry
+            ? `  sha256: ${this.formatter.code(String(entry.path_sha256).slice(0, 12) + "…")}`
+            : "",
+          `  ${res?.hint || ""}`.trimEnd(),
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+
+      if (sub === "revoke") {
+        const target = parts.slice(1).join(" ");
+        if (!target) {
+          return `Usage: ${this.formatter.code("/trust revoke <path|sha256>")}`;
+        }
+        const res = await this.client.request<any>("trust.revoke", { target });
+        if (!res?.removed) {
+          return `No matching trusted workspace for ${this.formatter.code(target)}.`;
+        }
+        return `✓ Trust revoked for ${this.formatter.code(res.removed.canonical_path)}`;
+      }
+
+      return `Usage: ${this.formatter.code("/trust list | add <path> [--scope full|read-only] | revoke <path|sha256>")}`;
+    } catch (err: any) {
+      return this.formatError(
+        "Trust command failed",
+        err?.message || String(err),
+      );
+    }
   }
 }

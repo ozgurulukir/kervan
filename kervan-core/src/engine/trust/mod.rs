@@ -53,13 +53,18 @@ pub const TRUST_MODEL_VERSION: u32 = 1;
 /// How a workspace became trusted. `Env` marks the one-shot
 /// `KERVAN_TRUST_WORKSPACE=1` escape hatch, which is never persisted.
 /// Hand-edited config entries carry no `via`, so the serde default
-/// attributes them to `Config`.
+/// attributes them to `Config`. `Web`/`Gateway` mark IPC grants made through
+/// an authenticated surface (the web trust card / a gateway operator
+/// command) — audit labels only; the security decision never depends on
+/// them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrustGrantVia {
     Interactive,
     Cli,
     Env,
+    Web,
+    Gateway,
     #[default]
     Config,
 }

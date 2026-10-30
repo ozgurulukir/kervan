@@ -345,6 +345,27 @@ pub enum ClientMethod {
     PermissionsSetAskTimeout { seconds: u64 },
     #[serde(rename = "permissions.setPersistGrants")]
     PermissionsSetPersistGrants { enabled: bool },
+
+    // ── Workspace Trust RPC (Phase 2) ──
+    // Reachable only through an already-authenticated transport (local Unix
+    // socket, token-gated web gateway). Grants always persist to the GLOBAL
+    // config — repo-local config can never self-grant (see
+    // `TrustGateConfig`).
+    #[serde(rename = "trust.list")]
+    TrustList,
+    #[serde(rename = "trust.add")]
+    TrustAdd {
+        path: String,
+        /// `"full"` or `"read-only"` (default, least privilege).
+        #[serde(default)]
+        scope: Option<String>,
+        /// Audit label of the calling surface: `"web"` (trust card) or
+        /// `"gateway"` (operator command). Never affects the decision.
+        #[serde(default)]
+        via: Option<String>,
+    },
+    #[serde(rename = "trust.revoke")]
+    TrustRevoke { target: String },
     #[serde(rename = "evolution.rateTrajectory")]
     EvolutionRateTrajectory { rating: String },
 

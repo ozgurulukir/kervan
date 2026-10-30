@@ -12,6 +12,7 @@ import {
   type DaemonInfo,
 } from "kervan-ipc";
 import { createLogger } from "kervan-ipc/logger";
+import { isWorkspaceUntrustedError } from "kervan-ipc/trust";
 import { SessionState, InitializeResult } from "./commands.js";
 
 const logger = createLogger("telegram");
@@ -77,6 +78,10 @@ export async function connectToDaemon(
           clientId,
         };
       } catch (err) {
+        // Fail closed immediately on a structured trust deny: the daemon
+        // refuses every retry, and a messaging surface has NO inline
+        // approval — the operator grants from the host (see gateway catch).
+        if (isWorkspaceUntrustedError(err)) throw err;
         lastError = err instanceof Error ? err : new Error(String(err));
         logger.info(
           `Fixed socket connection attempt failed: ${lastError.message}`,
@@ -137,6 +142,8 @@ export async function connectToDaemon(
           clientId,
         };
       } catch (err) {
+        // Same fail-closed rule as the fixed-socket path above.
+        if (isWorkspaceUntrustedError(err)) throw err;
         lastError = err instanceof Error ? err : new Error(String(err));
         logger.info(`Connection attempt failed: ${err}. Retrying...`);
       }
