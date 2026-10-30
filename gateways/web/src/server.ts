@@ -369,29 +369,33 @@ async function main() {
         }
         try {
           // The deny dropped the original IPC connection, so the grant
-          // rides its own short-lived connection.
+          // rides its own short-lived connection — closed in finally so a
+          // failed trust.add cannot leak it.
           const grantIpc = new IpcClient();
-          await grantIpc.connect(daemonSocket);
-          const res = await grantIpc.request<any>("trust.add", {
-            path: wsCwd,
-            scope: choice,
-            via: "web",
-          });
-          grantIpc.disconnect();
-          console.log(
-            `[trust] granted ${choice} via web card (session=${session}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
-          );
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: "trustGranted",
-                data: { scope: choice, entry: res?.entry, session },
-              }),
+          try {
+            await grantIpc.connect(daemonSocket);
+            const res = await grantIpc.request<any>("trust.add", {
+              path: wsCwd,
+              scope: choice,
+              via: "web",
+            });
+            console.log(
+              `[trust] granted ${choice} via web card (session=${session}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
             );
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: "trustGranted",
+                  data: { scope: choice, entry: res?.entry, session },
+                }),
+              );
+            }
+            // The live trust view was refreshed by trust.add; the page
+            // reloads and re-handshakes into the now-admitted workspace.
+            ws.close();
+          } finally {
+            grantIpc.disconnect();
           }
-          // The live trust view was refreshed by trust.add; the page
-          // reloads and re-handshakes into the now-admitted workspace.
-          ws.close();
         } catch (err: any) {
           console.error(`[trust] trust.add failed: ${err?.message || err}`);
           if (ws.readyState === WebSocket.OPEN) {

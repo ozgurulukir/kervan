@@ -579,6 +579,8 @@ export interface TrustMutationResult {
   removed?: TrustWorkspace | null;
   enabled: boolean;
   hint?: string;
+  /** Present when the canonical path does not exist on this host. */
+  warning?: string;
 }
 
 export interface UnifiedSearchParams {

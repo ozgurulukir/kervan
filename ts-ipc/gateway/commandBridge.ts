@@ -2516,6 +2516,9 @@ export class GatewayCommandBridge {
           entry
             ? `  sha256: ${this.formatter.code(String(entry.path_sha256).slice(0, 12) + "…")}`
             : "",
+          // The daemon flags a grant whose canonical path does not exist on
+          // this host — surface it, a phantom entry can never match.
+          res?.warning ? `  ⚠ ${res.warning}` : "",
           `  ${res?.hint || ""}`.trimEnd(),
         ]
           .filter(Boolean)
