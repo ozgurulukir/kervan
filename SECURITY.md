@@ -78,13 +78,13 @@ inferred per prompt.
 - There is **no headless auto-trust**. The gate defaults to shadow mode
   (`trust_gate.enabled=false`): untrusted workspaces only leave a
   `workspace.untrusted` audit record on the fleet event feed and nothing
-  blocks. This follows the retrospective of the Gemini CLI
-  [CVSS 10.0 trust-boundary incident (CVE-2026-12537 / GHSA-wpqr-6v78-jr5g)](https://github.com/advisories/GHSA-wpqr-6v78-jr5g):
-  headless mode auto-trusted workspace folders on first run, so a malicious
-  `.gemini/` env file in an untrusted CI checkout became code execution —
-  the fix mandated explicit workspace trust. Kervan's answer is
-  that trust is never inferred or auto-granted — it is an explicit,
-  per-workspace operator decision with a fail-closed default.
+  blocks. The precedent is a widely-disclosed 2026 CVSS 10.0
+  [trust-boundary incident (CVE-2026-12537 / GHSA-wpqr-6v78-jr5g)](https://github.com/advisories/GHSA-wpqr-6v78-jr5g):
+  a CLI coding agent's headless mode auto-trusted workspace folders on first
+  run, so a malicious dotfile env file in an untrusted CI checkout became
+  code execution — the upstream fix mandated explicit workspace trust.
+  Kervan's answer is that trust is never inferred or auto-granted — it is an
+  explicit, per-workspace operator decision with a fail-closed default.
 - An entry can record the workspace's git remote (userinfo stripped before
   persistence) so a moved or re-pointed repo no longer silently passes;
   equality of the recorded remote is compared, the URL is never surfaced.

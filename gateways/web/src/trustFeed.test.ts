@@ -72,7 +72,7 @@ describe("feedTrustBadge", () => {
       }),
     );
     assert.ok(badge, "granted events must badge");
-    assert.equal(badge.icon, "\u{1F6E0}\uFE0F");
+    assert.equal(badge.icon, "\u{1F6E1}\uFE0F");
     assert.equal(badge.tooltip, "/srv/repo \u00B7 scope=full \u00B7 via=web");
   });
 
@@ -110,7 +110,7 @@ describe("feedTrustBadge", () => {
     const ui = loadSmartUi();
     const badge = ui.feedTrustBadge(ev("trust.prompted"));
     assert.ok(badge);
-    assert.equal(badge.icon, "\u{1F6E0}\uFE0F");
+    assert.equal(badge.icon, "\u{1F6E1}\uFE0F");
     assert.equal(badge.tooltip, "trust.prompted");
   });
 });

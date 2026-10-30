@@ -685,8 +685,8 @@
    *  adds the refusal reason). Icons match app.js's trust-dialog emojis. */
   function feedTrustBadge(ev) {
     const icons = {
-      "trust.granted": "\u{1F6E0}\uFE0F",
-      "trust.prompted": "\u{1F6E0}\uFE0F",
+      "trust.granted": "\u{1F6E1}\uFE0F",
+      "trust.prompted": "\u{1F6E1}\uFE0F",
       "trust.revoked": "\u{1F534}",
       "trust.blocked": "\u26D4\uFE0F",
       "workspace.untrusted": "\u26A0\uFE0F",
