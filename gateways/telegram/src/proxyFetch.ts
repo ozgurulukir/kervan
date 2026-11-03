@@ -142,8 +142,10 @@ export function createProxiedFetch(
   const resolved = resolveProxyUrl(proxyUrl, env);
   if (!resolved) return fetch;
   const dispatcher = buildProxyDispatcher(resolved);
-  // @types/node 26 models global fetch as an overloaded callable, so the
-  // wrapper must accept the widest input union to stay cast-compatible.
+  // @types/node 26 models global fetch as an overloaded callable, which a
+  // single-signature wrapper can never satisfy directly; the runtime guard
+  // below still rejects non-string/non-URL inputs loudly, so bridge the
+  // cast through unknown (types-only; no runtime effect).
   return ((input: string | URL | Request, init?: RequestInit) => {
     if (typeof input !== "string" && !(input instanceof URL)) {
       throw new TypeError(
@@ -153,7 +155,7 @@ export function createProxiedFetch(
     return undiciFetch(input, { ...(init ?? {}), dispatcher } as Parameters<
       typeof undiciFetch
     >[1]);
-  }) as typeof fetch;
+  }) as unknown as typeof fetch;
 }
 
 /**
