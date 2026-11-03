@@ -371,8 +371,12 @@ impl WarmupManager {
             let files = self.resolve_globs(&rule.warmup_files);
             for path in files.into_iter().take(MAX_FILES_PER_RULE) {
                 if self.warm_file(&path).await {
+                    // Key by canonical path: `record_file_access` canonicalizes
+                    // lookups, so a non-canonical key (macOS /var -> private/var)
+                    // would never match and hits would never be attributed.
+                    let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                     self.pending
-                        .entry(path.clone())
+                        .entry(canonical)
                         .or_default()
                         .insert(rule.id.clone());
                     result.warmed_files.push(path);

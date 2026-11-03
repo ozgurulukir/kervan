@@ -5113,14 +5113,36 @@ mod team_budget_tests {
         }
     }
 
+    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
+    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
+    struct CanonTestDir {
+        _inner: tempfile::TempDir,
+        root: std::path::PathBuf,
+    }
+
+    impl CanonTestDir {
+        fn new() -> Self {
+            let inner = tempfile::tempdir().unwrap();
+            let root = inner.path().canonicalize().unwrap();
+            Self {
+                _inner: inner,
+                root,
+            }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.root
+        }
+    }
+
     /// Hermetic executor: tempdir cwd and sessions dir so nothing ever
     /// reaches the real `~/.kervan`, plus an event tap for assertions.
     fn hermetic_executor() -> (
         TeamExecutor,
         tokio::sync::broadcast::Receiver<TeamEvent>,
-        tempfile::TempDir,
+        CanonTestDir,
     ) {
-        let temp_dir = tempfile::tempdir().unwrap();
+        let temp_dir = CanonTestDir::new();
         let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
         kit.sessions_dir = Some(temp_dir.path().join("sessions"));
         let (tx, rx) = tokio::sync::broadcast::channel(64);

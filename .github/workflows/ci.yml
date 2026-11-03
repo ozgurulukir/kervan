@@ -155,8 +155,16 @@ jobs:
   ts-check:
     name: "TypeScript Typecheck + Lint + Test"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
+      # gitleaks-action needs the full history on push events and the PR
+      # commits API on pull_request events; a shallow checkout or a token
+      # without pull-requests: read makes the scan fail closed.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Node.js
         uses: actions/setup-node@v4

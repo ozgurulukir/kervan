@@ -698,8 +698,30 @@ mod tests {
     use crate::api::client::ApiClientConfig;
     use crate::api::unified::UnifiedClient;
     use crate::engine::query_engine::ThinkingConfig;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tempfile::TempDir;
+
+    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
+    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
+    struct CanonTestDir {
+        _inner: TempDir,
+        root: PathBuf,
+    }
+
+    impl CanonTestDir {
+        fn new() -> Self {
+            let inner = tempfile::tempdir().unwrap();
+            let root = inner.path().canonicalize().unwrap();
+            Self {
+                _inner: inner,
+                root,
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.root
+        }
+    }
 
     fn make_engine(cwd: PathBuf, session_id: &str) -> QueryEngine {
         QueryEngine::new(make_engine_config(cwd, session_id, None))
@@ -756,7 +778,7 @@ mod tests {
     fn make_engine_with_memory(
         cwd: PathBuf,
         session_id: &str,
-        sessions_dir: &TempDir,
+        sessions_dir: &CanonTestDir,
     ) -> (
         QueryEngine,
         Arc<crate::engine::session_memory::SessionMemory>,
@@ -790,7 +812,7 @@ mod tests {
 
     #[test]
     fn restore_seeds_snapshot_summary_when_memory_file_is_empty() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let cwd = dir.path().join("proj");
         let (mut engine, sm) = make_engine_with_memory(cwd.clone(), "sess-a", &dir);
 
@@ -809,7 +831,7 @@ mod tests {
 
     #[test]
     fn restore_never_overwrites_fresher_memory_with_stale_snapshot() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let cwd = dir.path().join("proj");
         let (mut engine, sm) = make_engine_with_memory(cwd.clone(), "sess-b", &dir);
 
@@ -831,8 +853,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sm.file_path()).unwrap(), fresh);
     }
 
-    fn make_registry() -> (TempDir, SessionRegistry, PathBuf, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
+    fn make_registry() -> (CanonTestDir, SessionRegistry, PathBuf, PathBuf) {
+        let dir = CanonTestDir::new();
         let registry = SessionRegistry::with_persistence_dir(dir.path().join("sessions"));
         let current_cwd = dir.path().join("current");
         let target_cwd = dir.path().join("target");
@@ -1106,7 +1128,7 @@ mod tests {
 
     #[tokio::test]
     async fn broadcast_as_delivers_event_with_owner() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let session = SharedSession::new(make_engine(dir.path().to_path_buf(), "own-a"), 16);
         let (_, mut rx) = session.add_client().await;
         let (owner, _) = session.add_client().await;
@@ -1128,7 +1150,7 @@ mod tests {
 
     #[tokio::test]
     async fn broadcast_as_none_delivers_event_untagged() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let session = SharedSession::new(make_engine(dir.path().to_path_buf(), "own-b"), 16);
         let (_, mut rx) = session.add_client().await;
 

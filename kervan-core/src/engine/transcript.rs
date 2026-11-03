@@ -394,6 +394,28 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
+    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
+    struct CanonTestDir {
+        _inner: tempfile::TempDir,
+        root: std::path::PathBuf,
+    }
+
+    impl CanonTestDir {
+        fn new() -> Self {
+            let inner = tempfile::tempdir().unwrap();
+            let root = inner.path().canonicalize().unwrap();
+            Self {
+                _inner: inner,
+                root,
+            }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.root
+        }
+    }
+
     /// Create an empty transcript file with a deterministic mtime so
     /// "newest" comparisons are stable.
     fn write_session_file(
@@ -414,7 +436,7 @@ mod tests {
 
     #[test]
     fn test_resume_prefers_exact_session_id() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let hash = cwd_identity_hash("/proj");
         write_session_file(dir.path(), &format!("{}-telegram", hash), unix_time(2000));
         write_session_file(dir.path(), &format!("{}-default", hash), unix_time(1000));
@@ -427,7 +449,7 @@ mod tests {
 
     #[test]
     fn test_resume_never_adopts_other_surface() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let hash = cwd_identity_hash("/proj");
         write_session_file(dir.path(), &format!("{}-telegram", hash), unix_time(2000));
         write_session_file(dir.path(), &format!("{}-default", hash), unix_time(1000));
@@ -440,7 +462,7 @@ mod tests {
 
     #[test]
     fn test_resume_prefers_older_same_surface_over_newer_cross_surface() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let hash = cwd_identity_hash("/proj");
         write_session_file(dir.path(), &format!("{}-telegram", hash), unix_time(2000));
         write_session_file(dir.path(), &format!("{}-default", hash), unix_time(1000));
@@ -455,7 +477,7 @@ mod tests {
 
     #[test]
     fn test_resume_matches_legacy_hash_same_surface() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let hash = cwd_identity_hash("/proj");
         write_session_file(
             dir.path(),
@@ -471,7 +493,7 @@ mod tests {
 
     #[test]
     fn test_resume_surfaceless_preferred_never_adopts() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let hash = cwd_identity_hash("/proj");
         write_session_file(dir.path(), &format!("{}-telegram", hash), unix_time(2000));
 
@@ -535,7 +557,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_write_and_load_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let sessions_dir = dir.path().join("sessions");
 
         let session_id = "test-roundtrip-session";
@@ -587,7 +609,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_corrupted_lines_skipped() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let sessions_dir = dir.path().join("sessions");
 
         let session_id = "test-corrupted-session";
@@ -635,7 +657,7 @@ mod tests {
 
     #[test]
     fn test_load_nonexistent_session_returns_error() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let sessions_dir = dir.path().join("sessions");
         std::fs::create_dir_all(&sessions_dir).unwrap();
 
@@ -645,7 +667,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_empty_file_loads_empty_vec() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonTestDir::new();
         let sessions_dir = dir.path().join("sessions");
 
         let session_id = "test-empty-session";
