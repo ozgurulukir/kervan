@@ -385,7 +385,8 @@ impl CrossSessionDb {
             Err(_) => return vec![],
         };
 
-        let rows = stmt.query_map(params![limit], |row| {
+        // rusqlite 0.41 dropped the usize ToSql impl — bind as i64.
+        let rows = stmt.query_map(params![limit as i64], |row| {
             Ok(SessionIndex {
                 id: row.get(0)?,
                 cwd: row.get(1)?,
