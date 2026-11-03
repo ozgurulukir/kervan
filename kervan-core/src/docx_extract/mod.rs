@@ -85,47 +85,43 @@ fn collect_paragraph_text(xml: &[u8]) -> Result<String, DocxExtractError> {
 
     loop {
         match reader.read_event() {
+            // 0.42 LocalName derefs to &str, so match on string patterns.
             Ok(Event::Start(ref e)) => match e.local_name().as_ref() {
-                b"tbl" => table_depth += 1,
-                b"p" if table_depth == 0 => current.clear(),
-                b"t" if table_depth == 0 => in_text = true,
+                "tbl" => table_depth += 1,
+                "p" if table_depth == 0 => current.clear(),
+                "t" if table_depth == 0 => in_text = true,
                 _ => {}
             },
             Ok(Event::End(ref e)) => match e.local_name().as_ref() {
-                b"tbl" => table_depth = table_depth.saturating_sub(1),
-                b"p" if table_depth == 0 => {
+                "tbl" => table_depth = table_depth.saturating_sub(1),
+                "p" if table_depth == 0 => {
                     if !current.is_empty() {
                         paragraphs.push(std::mem::take(&mut current));
                     }
                 }
-                b"t" if table_depth == 0 => in_text = false,
+                "t" if table_depth == 0 => in_text = false,
                 _ => {}
             },
             Ok(Event::Text(ref t)) if in_text => {
-                // 0.41+ splits entity references out of Text events, so this
-                // is plain character data; `decode` validates the encoding.
-                let decoded = t
-                    .decode()
-                    .map_err(|e| DocxExtractError::Xml(e.to_string()))?;
-                current.push_str(&decoded);
+                // 0.42 events are str-typed: the reader validated UTF-8 and
+                // 0.41+ already splits entity references out of Text events,
+                // so this is plain character data.
+                current.push_str(t);
             }
             Ok(Event::GeneralRef(ref r)) if in_text => {
                 // `&name;` / `&#NN;` — reassemble the full reference form so
                 // the escape module resolves predefined and numeric entities;
                 // unknown (DTD-declared) entities fail closed.
-                let name = r
-                    .decode()
-                    .map_err(|e| DocxExtractError::Xml(e.to_string()))?;
-                let reference = format!("&{name};");
+                let reference = format!("&{};", r.as_ref());
                 let resolved = quick_xml::escape::unescape(&reference)
                     .map_err(|e| DocxExtractError::Xml(e.to_string()))?;
                 current.push_str(&resolved);
             }
             Ok(Event::CData(ref t)) if in_text => {
-                // Fail closed on invalid UTF-8, matching the Text path.
-                let decoded = std::str::from_utf8(&t[..])
-                    .map_err(|e| DocxExtractError::Xml(e.to_string()))?;
-                current.push_str(decoded);
+                // 0.42 CData content is str-typed: invalid UTF-8 fails in the
+                // reader before this event is produced, matching the old
+                // fail-closed Text path.
+                current.push_str(t);
             }
             Ok(Event::Eof) => break,
             Ok(_) => {}
