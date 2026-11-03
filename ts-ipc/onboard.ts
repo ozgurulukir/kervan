@@ -315,19 +315,25 @@ export function applyProfileToConfig(
 }
 
 /**
+ * Read a named preset env var (e.g. OPENROUTER_API_KEY) from the
+ * environment. Returns the trimmed value or null — never logs or echoes
+ * the value.
+ */
+export function detectEnvKeyByName(name?: string): string | null {
+  if (!name) return null;
+  const value = process.env[name];
+  if (value && value.trim() !== "") return value.trim();
+  return null;
+}
+
+/**
  * Auto-detect an API key from the environment for the given protocol.
  * Returns the trimmed key or null — never logs or echoes the value.
  */
 export function detectEnvKey(apiType: string): string | null {
-  const names =
-    apiType.toLowerCase() === "openai"
-      ? ["OPENAI_API_KEY"]
-      : ["ANTHROPIC_API_KEY"];
-  for (const name of names) {
-    const value = process.env[name];
-    if (value && value.trim() !== "") return value.trim();
-  }
-  return null;
+  return detectEnvKeyByName(
+    apiType.toLowerCase() === "openai" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY",
+  );
 }
 
 /** Masked display form: "sk-a****abcd"; short values collapse to "****". */
@@ -340,16 +346,28 @@ export function maskKeyDisplay(key: string | null | undefined): string {
 
 // ── Interactive prompts ─────────────────────────────────────────────
 
-function question(prompt: string, fallback: string): Promise<string> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
+export interface PromptIo {
+  input: NodeJS.ReadableStream;
+  output: NodeJS.WritableStream;
+}
+
+/**
+ * Prompt with a bracketed-default hint. An empty Enter accepts the shown
+ * default — the hint would be a lie otherwise. I/O is injectable so
+ * hermetic tests can drive the prompt.
+ */
+export function question(
+  prompt: string,
+  fallback: string,
+  io: PromptIo = { input: process.stdin, output: process.stdout },
+): Promise<string> {
+  const rl = readline.createInterface({ input: io.input, output: io.output });
   const suffix = fallback !== "" ? ` ${DIM}[${fallback}]${RESET}` : "";
   return new Promise((resolve) => {
     rl.question(`${prompt}${suffix}: `, (answer) => {
       rl.close();
-      resolve(answer.trim());
+      const trimmed = answer.trim();
+      resolve(trimmed === "" ? fallback : trimmed);
     });
   });
 }
@@ -622,7 +640,10 @@ export async function runOnboard(args: string[]): Promise<number> {
     if (preset.keyUrl) {
       console.log(`  ${DIM}Get a key: ${preset.keyUrl}${RESET}`);
     }
-    const envKey = preset.keyEnvVar ? detectEnvKey(preset.apiType) : null;
+    // Read the preset's OWN env var: detectEnvKey(preset.apiType) would
+    // pair e.g. OPENROUTER_API_KEY with the OPENAI_API_KEY value, showing
+    // one var name while silently using another.
+    const envKey = detectEnvKeyByName(preset.keyEnvVar);
     if (envKey) {
       console.log(
         `  ${FG_GREEN}Detected ${preset.keyEnvVar} in environment (${maskKeyDisplay(envKey)}).${RESET}`,

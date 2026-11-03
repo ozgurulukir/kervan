@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
+import { PassThrough } from "node:stream";
 import {
   buildModelsEndpoint,
   classifyHttpStatus,
@@ -13,10 +14,12 @@ import {
   PROVIDER_PRESETS,
   applyProfileToConfig,
   detectEnvKey,
+  detectEnvKeyByName,
   findPreset,
   isNonInteractiveReady,
   maskKeyDisplay,
   parseOnboardArgs,
+  question,
   resolveOnboardOptions,
 } from "./onboard.js";
 import { createDefaultConfig, loadConfig, saveConfig } from "./config.js";
@@ -445,4 +448,34 @@ test("maskKeyDisplay never reveals more than four leading/trailing chars", () =>
   assert.equal(maskKeyDisplay(""), "(none)");
   assert.equal(maskKeyDisplay(null), "(none)");
   assert.equal(maskKeyDisplay(undefined), "(none)");
+});
+
+test("question applies the shown default on empty Enter (regression: hint lied)", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const pending = question("Model", "gpt-4o", { input, output });
+  input.write("\n");
+  assert.equal(await pending, "gpt-4o");
+});
+
+test("question returns trimmed typed input when non-empty", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const pending = question("Profile name", "anthropic", { input, output });
+  input.write("  openrouter \n");
+  assert.equal(await pending, "openrouter");
+});
+
+test("detectEnvKeyByName reads the preset's own env var (regression: cross-matched)", () => {
+  const saved = process.env.OPENROUTER_API_KEY;
+  try {
+    process.env.OPENROUTER_API_KEY = orKey;
+    assert.equal(detectEnvKeyByName("OPENROUTER_API_KEY"), orKey);
+    // Absent vars (and absent names) resolve to null.
+    assert.equal(detectEnvKeyByName("DEEPSEEK_API_KEY"), null);
+    assert.equal(detectEnvKeyByName(undefined), null);
+  } finally {
+    if (saved !== undefined) process.env.OPENROUTER_API_KEY = saved;
+    else delete process.env.OPENROUTER_API_KEY;
+  }
 });
