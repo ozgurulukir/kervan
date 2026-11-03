@@ -174,7 +174,7 @@ Behavior depends on `trust_gate.enabled` (default `false`):
 - **Enabled**: the daemon refuses untrusted workspaces at startup and when a client connects with an untrusted cwd (fail-closed, with remediation). An interactive foreground launch shows a trust card whose default is _Exit_; headless runs refuse with remediation instead of auto-trusting.
 - **`KERVAN_TRUST_WORKSPACE=1`**: one-shot full trust for that daemon invocation only — never persisted, never applied to client-supplied cwds.
 
-A running daemon picks up registry changes made by `kervan trust` on `config reload` or restart (Phase 1 has no trust IPC; enforcement wiring is Phase 2). See [INTERNALS.md](INTERNALS.md) §14 for the registry semantics and gate points.
+A running daemon picks up registry changes made by `kervan trust` on `config reload` or restart (the IPC `trust.add`/`trust.list`/`trust.revoke` calls — used by the web trust card — refresh the daemon's live view without a reload; only CLI edits need the reload). See [INTERNALS.md](INTERNALS.md) §14 for the registry semantics and gate points.
 
 ### How the daemon shuts down gracefully
 

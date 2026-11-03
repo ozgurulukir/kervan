@@ -283,7 +283,7 @@ echo "      \"primary_profile\": \"glm52\","
 # docs/OPERATIONS_RUNBOOK.md "Enabling the Trust Gate".
 echo "      \"trust_gate\": { \"enabled\": true } }"
 echo ""
-echo "  Workspace trust: the gate starts ENABLED on fresh installs."
+echo "  Workspace trust: the gate starts ENABLED once the config template above is adopted."
 echo "    First interactive run shows a trust card for the workspace —"
 echo "    grant full/read-only (persisted to ~/.kervan/config.json)."
 echo "    Headless runs in untrusted workspaces refuse with"
