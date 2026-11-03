@@ -280,7 +280,8 @@ mod tests {
     #[test]
     fn test_build_docx_attachment() {
         // Minimal DOCX fixture from the crate-internal extractor module.
-        let docx = crate::docx_extract::build_docx_fixture(&["Hello World", "Second paragraph"]);
+        let docx =
+            crate::docx_extract::tests::build_docx_fixture(&["Hello World", "Second paragraph"]);
         let tmp = NamedTempFile::with_suffix(".docx").unwrap();
         std::fs::write(tmp.path(), &docx).unwrap();
 

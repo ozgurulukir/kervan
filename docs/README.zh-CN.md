@@ -52,7 +52,8 @@ Kervan 是一个开源 AI 编程 Agent，基于 Rust 核心引擎，具备持久
 ### 📄 文档问答
 
 - 上传文件 — 通过 Telegram 或终端（`@file.pdf`）上传 PDF、DOCX、图片
-- 文本提取 — DOCX 用 mammoth，PDF 用 pdf-parse
+- 文本提取 — 客户端侧 DOCX 用 mammoth，PDF 用 pdf-parse
+- 守护进程侧 DOCX — 网关附件解析使用内置硬化提取器（单一固定部件、32 MiB 解压上限、损坏归档即失败）；详见 [INTERNALS](INTERNALS.md)
 - 原生文档 — PDF 可直接发送给 Claude API
 - 图片理解 — 支持 Anthropic 和 OpenAI 兼容 API 的多模态
 - Tab 补全 — 终端中输入 `@` 后按 Tab 自动补全文件路径

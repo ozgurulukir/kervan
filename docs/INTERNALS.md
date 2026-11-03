@@ -625,6 +625,15 @@ The tool execution engine (`kervan-core/src/tools/executor.rs`) routes and runs 
 | **Batch Resolution Index** | `ToolMap` hash index for multiple requests (`requests.len() > 1`)       | Replaces $O(N \times M)$ linear scans with $O(1)$ hash map lookups.                        |
 | **Search Boundary Cache**  | Fast-path empty checks and slice comparisons in `dir_granted`           | Minimizes lock holding time on `GrantedSearchDirs` during parallel tool execution.         |
 
+### 📎 Document Upload Hardening (`docx_extract`)
+
+Daemon-side attachment parsing (IPC `doc_upload`, e.g. gateway file uploads) runs on the crate-internal DOCX extractor (`kervan-core/src/docx_extract/`), not a third-party OOXML library, because the input is untrusted:
+
+- The zip container is opened with `stored`/`deflate` support only; encrypted entries and unknown container methods fail closed.
+- Only the fixed part `word/document.xml` is ever read — archive entry names cannot steer filesystem access, and nothing is extracted to disk.
+- The decompressed part is capped at 32 MiB; reads run one byte past the cap and oversize parts fail closed (zip-bomb guard layered on the 10 MB upload size gate in `doc_upload`).
+- Extraction is paragraph-only (`w:p` → `w:r` → `w:t`): table interiors (at any nesting depth), field codes (`w:instrText`), comments, and processing instructions are skipped; predefined and numeric XML entities are resolved with unknown entities failing closed; CDATA is included and must be valid UTF-8. Malformed XML or containers surface as `ParseError`.
+
 ### 8. 📦 Team Artifact Deliverables & Persistence Pipeline
 
 To maintain strict permission isolation without preventing autonomous teams from producing deliverables, `TeamExecutor` implements orchestrator-mediated artifact persistence:
