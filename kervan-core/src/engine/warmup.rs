@@ -395,9 +395,11 @@ impl WarmupManager {
             stats.samples += 1;
         }
 
-        // Count warmed files per rule
+        // Count warmed files per rule — look up by canonical path, matching
+        // the pending key (raw warmed paths may contain symlinked ancestors).
         for path in &result.warmed_files {
-            if let Some(rule_ids) = self.pending.get(path) {
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            if let Some(rule_ids) = self.pending.get(&canonical) {
                 for rid in rule_ids.clone() {
                     if let Some(s) = self.stats.rules.get_mut(&rid) {
                         s.warmed += 1;
