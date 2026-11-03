@@ -2,7 +2,7 @@
 
 # ⛵ Kervan v3.0.0
 
-**An AI coding agent with persistent memory, multi-client access, and experimental self-improvement features.**
+**An AI coding agent with persistent memory, multi-client access, multi-agent teams, a distributed fleet mesh, and experimental self-improvement.**
 
 [English](#english) · [中文](docs/README.zh-CN.md)
 
@@ -17,6 +17,8 @@
 - [Configuration reference](docs/CONFIGURATION.md) — `config.json`, model profiles, knobs
 - [Permission system](docs/PERMISSIONS.md) — tool permissions, channels, ask timeout, grants
 - [Multi-agent teams](docs/TEAMS.md) — DAG workflows, multi-agent teams, multi-project fleet dispatch, hybrid cockpit, slash commands
+- [Event-driven wake-ups](docs/EVENT-WAKEUPS.md) — event subscriptions, webhook triggers, completion hooks
+- [SmartUI](docs/SMARTUI.md) — rich in-chat UI components with live data binding for the web gateway
 
 **How it works**
 
@@ -27,10 +29,16 @@
 
 - [Operations runbook](docs/OPERATIONS_RUNBOOK.md) — running, monitoring, troubleshooting
 - [Release process](docs/RELEASE.md) — versioning and release flow
+- [Security & trust model](SECURITY.md) — workspace trust model, vulnerability reporting
+- [Contributing](CONTRIBUTING.md) — workflow and conventions
+- [Changelog](CHANGELOG.md) — notable changes per release
 
 **Historical**
 
+- [Frozen record](docs/history/) — dated audits and plans preserved as history
+
 **中文（Chinese）** — [docs/README.zh-CN.md](docs/README.zh-CN.md)
+
 The English documentation above is authoritative and kept current; the
 Chinese translation may lag behind it.
 
@@ -40,9 +48,22 @@ Chinese translation may lag behind it.
 
 ## What is Kervan?
 
-Kervan is an open-source AI coding agent with a Rust core engine, persistent memory, local multi-client session sharing, multi-project fleet management, a cron scheduler, and experimental self-improvement features. It runs as a single global daemon on your machine, managing multiple project sessions simultaneously. Your terminal, Telegram, WhatsApp, and Feishu can connect to this daemon — each routed to a project session or central Home HQ, orchestrating background teams and natural language dispatch across repositories.
+Kervan is an open-source AI coding agent with a Rust core engine, persistent memory, local multi-client session sharing, multi-project fleet management, a cron scheduler, and experimental self-improvement features. It runs as a single global daemon on your machine, managing multiple project sessions simultaneously. Your terminal, Telegram, WhatsApp, Feishu, and the Web UI can connect to this daemon — each routed to a project session or central Home HQ, orchestrating background teams and natural language dispatch across repositories. Paired machines join an encrypted **Fleet Mesh** for remote team dispatch, an agent mailbox, federated search, and content-addressed artifact transfer.
 
 Kervan can retain selected knowledge about you and your projects over time. Self-improvement features are heuristic and should be reviewed by the user.
+
+**Features at a glance**
+
+- **Persistent memory** — per-project + global memory injected into every session; cross-session full-text search (SQLite FTS5)
+- **One daemon, every surface** — CLI/TUI, Telegram, WhatsApp, Feishu, and the Web UI share sessions and stream tool calls live
+- **Multi-agent teams** — DAG-orchestrated background teams with budgets, deliverables, and Home-HQ dispatch into any registered project
+- **Fleet Mesh (distributed)** — Ed25519 node identities, Noise XX channels, LAN discovery: remote team dispatch, agent mailbox, federated search, CAS artifact transfer
+- **Automation** — cron scheduler, event-driven wake-ups (`team.completed`, webhooks, completion hooks), background task tools
+- **Asset catalog & omni-search** — event-sourced deliverable catalog with freshness and root-cause ("why") analysis; `/find` unifies memory, catalog, and mesh search
+- **Document Q&A** — PDF, DOCX, and image uploads in chat or via `@file` attachments; multimodal understanding
+- **Extensible** — MCP client (stdio/HTTP/SSE), markdown skills, directory plugins, Anthropic + any OpenAI-compatible model with fallback chains
+- **Safety** — tool permission gate, sandboxed execution (Bubblewrap/Docker), prompt-injection detection, workspace trust gate
+- **Self-evolution (experimental)** — trajectory recording, skill auto-generation and improvement, DPO/RLHF-ready training-data export
 
 Detailed feature walkthrough and command reference: [docs/FEATURES.md](docs/FEATURES.md).
 
@@ -72,6 +93,7 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 | Telegram        | Supported | Allowlisted chats and command gateway; see [`gateway.ts`](gateways/telegram/src/gateway.ts) and [`authorization.ts`](gateways/telegram/src/authorization.ts). Provider credentials and network access are required.                                                                              |
 | WhatsApp        | Supported | Allowlist/rate-limit gateway; see [`allowlist.test.ts`](gateways/whatsapp/src/allowlist.test.ts). Baileys session credentials are local and provider behavior is external.                                                                                                                       |
 | Feishu          | Supported | Exact chat allowlist, command gateway, and interactive permission cards; requires the official [`lark-cli`](https://github.com/larksuite/cli) on PATH (known-good v1.0.93) — see [`gateways/feishu/README.md`](gateways/feishu/README.md). Provider credentials and network access are required. |
+| Web             | Supported | Local browser chat UI served by the web gateway, with SmartUI panels and the catalog graph view; see [`gateways/web/`](gateways/web/).                                                                                                                                                           |
 | Linux           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on Ubuntu.                                                                                                                                                                                                                      |
 | macOS           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                       |
 | Windows/WSL2    | WSL2 only | Run the Unix daemon inside WSL2; native Windows daemon IPC is not supported until named-pipe transport exists.                                                                                                                                                                                   |
@@ -166,42 +188,43 @@ Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 ## Architecture
 
 ```
-┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-│  CLI (TUI)   │  │  CLI (TUI)   │  │  Telegram    │
-│  cwd: proj-a │  │  cwd: proj-b │  │  Bot         │
-└──────┬───────┘  └──────┬───────┘  └──────┬───────┘
-       │                 │                 │
-       └────────┬────────┴────────┬────────┘
-                │  Unix Socket (IPC)       │
-                │  JSON-RPC 2.0 / NDJSON   │
-       ┌────────┴──────────────────────────┐
-       │    Global Kervan Daemon (Rust)   │
-       │    One daemon, multiple sessions  │
-       │                                   │
-       │  ┌────────────┐ ┌────────────┐   │
-       │  │ Session A   │ │ Session B   │  │
-       │  │ (proj-a)    │ │ (proj-b)    │  │
-       │  │ own history │ │ own history │  │
-       │  │ own memory  │ │ own memory  │  │
-       │  └──────┬──────┘ └──────┬──────┘  │
-       │         └───────┬───────┘         │
-       │         ┌───────┴───────┐         │
-       │         │ Tool Executor │         │
-       │         │ Built-in tools│         │
-       │         └───────────────┘         │
-       │  ┌──────────────┐ ┌────────────┐ │
-       │  │Cron Scheduler│ │ Evolution  │ │
-       │  └──────────────┘ │ Engine     │ │
-       │                   └────────────┘ │
-       └───────────────────────────────────┘
-                       │
-              ┌────────┴────────┐
-              │ Anthropic/OpenAI│
-              │ Compatible API  │
-              └─────────────────┘
+┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
+│  CLI (TUI)   │  │  CLI (TUI)   │  │  Chat GWs    │  │  Web UI      │
+│  cwd: proj-a │  │  cwd: proj-b │  │ TG·WA·Feishu │  │  (browser)   │
+└──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘
+       │                 │                 │                 │
+       └────────┬────────┴─────────────────┴─────────────────┴───────┘
+                │  Unix Socket (IPC) · JSON-RPC 2.0 / NDJSON
+       ┌────────┴────────────────────────────────────────────────────┐
+       │          Global Kervan Daemon (Rust)                        │
+       │          One daemon, multiple sessions                      │
+       │                                                             │
+       │  ┌────────────┐  ┌────────────┐                             │
+       │  │ Session A  │  │ Session B  │                             │
+       │  │  (proj-a)  │  │  (proj-b)  │                             │
+       │  │ own history│  │ own history│                             │
+       │  │ own memory │  │ own memory │                             │
+       │  └─────┬──────┘  └─────┬──────┘                             │
+       │        └───────────────┬──────┘                             │
+       │        ┌───────────────┴────────┐                           │
+       │        │  Tool Executor         │                           │
+       │        │  Built-in tools        │                           │
+       │        └────────────────────────┘                           │
+       │  ┌────────────┐  ┌────────────┐  ┌────────────┐             │
+       │  │Cron·Wakeups│  │ Evolution  │  │ Teams·Mesh │             │
+       │  └────────────┘  │ Engine     │  └────────────┘             │
+       │                  └────────────┘                             │
+       └──────────────────┬───────────────────┬──────────────────────┐
+                          │                   │
+              ┌───────────┴────────────┐   ┌──┴─────────────────────┐
+              │ Anthropic / OpenAI-    │   │ Fleet Mesh peers       │
+              │ compatible API         │   │ remote dispatch ·      │
+              └────────────────────────┘   │ mailbox · federated    │
+                                           │ search · CAS assets    │
+                                           └────────────────────────┘
 ```
 
-Key design: **one global daemon process manages all projects**. Each project directory gets its own session with independent conversation history and memory. Multiple CLI terminals and Telegram can connect simultaneously — each routed to the correct project session by its working directory.
+Key design: **one global daemon process manages all projects**. Each project directory gets its own session with independent conversation history and memory. Multiple CLI terminals and Telegram can connect simultaneously — each routed to the correct project session by its working directory. Optional **Fleet Mesh** peers extend the same primitives across machines: remote team dispatch, agent mailbox, federated search, and artifact transfer.
 
 For a deep dive into the query engine, tool execution, permission
 system, and memory architecture, see [docs/INTERNALS.md](docs/INTERNALS.md).
