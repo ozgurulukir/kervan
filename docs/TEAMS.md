@@ -32,7 +32,7 @@ In **DAG mode**, whenever an agent declares dependencies on upstream agents (`"d
 <Structured findings from dep2>
 ```
 
-This guarantees that downstream synthesis, triage, or verification agents receive direct, structured context from preceding waves without manual message piping.
+This guarantees that downstream synthesis, triage, or verification agents receive direct, structured context from preceding waves once the listed `dependencies` are declared, without manual message piping.
 
 ```mermaid
 flowchart TD
