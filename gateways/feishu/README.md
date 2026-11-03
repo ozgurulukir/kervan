@@ -60,7 +60,7 @@ Graceful degradation — the feature needs a recent lark-cli:
 
 Unanswered prompts expire after 60 s (denied with the daemon), so a turn is
 never parked for long. The daemon-side timeout is configurable — see
-[`docs/PERMISSIONS.md`](../docs/PERMISSIONS.md) (`ask_timeout_secs`) and
+[`docs/PERMISSIONS.md`](../../docs/PERMISSIONS.md) (`ask_timeout_secs`) and
 `/permissions timeout <seconds>` in the CLI.
 
 ## Run

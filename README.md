@@ -33,10 +33,6 @@
 - [Contributing](CONTRIBUTING.md) — workflow and conventions
 - [Changelog](CHANGELOG.md) — notable changes per release
 
-**Historical**
-
-- [Frozen record](docs/history/) — dated audits and plans preserved as history
-
 **中文（Chinese）** — [docs/README.zh-CN.md](docs/README.zh-CN.md)
 
 The English documentation above is authoritative and kept current; the
