@@ -1160,7 +1160,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cas = Arc::new(CasStore::new(dir.path().join("cas")).expect("cas store"));
         let content = b"the design doc body".to_vec();
-        let digest = format!("{:x}", sha2::Sha256::digest(&content));
+        let digest = sha2::Sha256::digest(&content)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         cas.write_bytes(&digest, &content).expect("write");
 
         let urn = "urn:kervan:artifact:proj:doc";

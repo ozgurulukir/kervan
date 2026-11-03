@@ -247,7 +247,11 @@ impl CasStore {
             }
             writer.sync_all()?;
             drop(writer);
-            let got = format!("{:x}", hasher.finalize());
+            let got = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
             if !got.eq_ignore_ascii_case(sha256) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -431,7 +435,13 @@ impl CasStagingReceiver {
         if !is_last {
             return Ok(ChunkOutcome::More);
         }
-        let digest = format!("{:x}", self.hasher.clone().finalize());
+        let digest = self
+            .hasher
+            .clone()
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         self.finalized = digest.eq_ignore_ascii_case(&self.expected_sha256);
         if self.finalized {
             Ok(ChunkOutcome::Complete { digest })
@@ -546,7 +556,11 @@ pub async fn sha256_file_streaming(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Base64-encodes a chunk payload.
@@ -576,7 +590,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = CasStore::new(dir.path().join("cas")).unwrap();
         let bytes = b"hello deliverable".to_vec();
-        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let sha = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         assert!(!store.contains(&sha));
         store.write_bytes(&sha, &bytes).unwrap();
         assert!(store.contains(&sha));
@@ -588,7 +605,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = CasStore::new(dir.path().join("cas")).unwrap();
         let payload = vec![0xABu8; CAS_CHUNK_SIZE * 2 + 17];
-        let sha = format!("{:x}", Sha256::digest(&payload));
+        let sha = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
 
         let mut staging = CasStagingReceiver::new(&store, &sha).unwrap();
         let mut offset = 0u64;
@@ -620,13 +640,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = CasStore::new(dir.path().join("cas")).unwrap();
         let payload = vec![0x01u8; 1024];
-        let wrong_sha = format!("{:x}", Sha256::digest([0x02u8; 1024]));
+        let wrong_sha = Sha256::digest([0x02u8; 1024])
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         let mut staging = CasStagingReceiver::new(&store, &wrong_sha).unwrap();
         let outcome = staging.write_chunk(0, &payload, true).unwrap();
         assert_eq!(
             outcome,
             ChunkOutcome::ChecksumMismatch {
-                digest: format!("{:x}", Sha256::digest(&payload))
+                digest: Sha256::digest(&payload)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
             }
         );
         // Staging file still exists until explicitly purged.
@@ -640,7 +666,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = CasStore::new(dir.path().join("cas")).unwrap();
         let payload = vec![0x5Au8; CAS_CHUNK_SIZE * 3];
-        let sha = format!("{:x}", Sha256::digest(&payload));
+        let sha = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
 
         // Simulate a partial staging file holding the first chunk.
         let partial = store.staging_path("partial-1");
@@ -697,7 +726,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = CasStore::new(dir.path().join("cas")).unwrap();
         let payload = vec![0x7Au8; 128];
-        let sha = format!("{:x}", Sha256::digest(&payload));
+        let sha = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
         let mut staging = CasStagingReceiver::new(&store, &sha).unwrap();
 
         assert!(staging.write_chunk(0, &payload, false).is_ok());
@@ -721,7 +753,13 @@ mod tests {
         let path = dir.path().join("blob.bin");
         std::fs::write(&path, &payload).unwrap();
         let sha = sha256_file_streaming(&path).await.unwrap();
-        assert_eq!(sha, format!("{:x}", Sha256::digest(&payload)));
+        assert_eq!(
+            sha,
+            Sha256::digest(&payload)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
         assert!(sha256_file_streaming(&dir.path().join("gone.bin"))
             .await
             .is_err());
@@ -736,7 +774,10 @@ mod tests {
         let payload = vec![0x7Eu8; CAS_CHUNK_SIZE * 2 + 3];
         let src = dir.path().join("artifact.bin");
         std::fs::write(&src, &payload).unwrap();
-        let sha = format!("{:x}", Sha256::digest(&payload));
+        let sha = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
 
         let stored = store
             .write_file_verified(&sha, &src, CAS_MAX_TRANSFER_BYTES)
@@ -758,7 +799,10 @@ mod tests {
         std::fs::write(&outside, b"secret bytes").unwrap();
         let link = dir.path().join("link.txt");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let sha = format!("{:x}", Sha256::digest(b"secret bytes"));
+        let sha = Sha256::digest(b"secret bytes")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
 
         let err = store
             .write_file_verified(&sha, &link, CAS_MAX_TRANSFER_BYTES)
@@ -785,7 +829,10 @@ mod tests {
         let payload = vec![0x11u8; CAS_CHUNK_SIZE * 3];
         let src = dir.path().join("grown.bin");
         std::fs::write(&src, &payload).unwrap();
-        let sha = format!("{:x}", Sha256::digest(&payload));
+        let sha = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
 
         let err = store
             .write_file_verified(&sha, &src, CAS_CHUNK_SIZE)
@@ -812,7 +859,10 @@ mod tests {
         let payload = b"current bytes";
         let src = dir.path().join("mutated.bin");
         std::fs::write(&src, payload).unwrap();
-        let expected = format!("{:x}", Sha256::digest(b"earlier bytes"));
+        let expected = Sha256::digest(b"earlier bytes")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
 
         let err = store
             .write_file_verified(&expected, &src, CAS_MAX_TRANSFER_BYTES)
@@ -820,6 +870,11 @@ mod tests {
         assert!(err.to_string().contains("mutated"), "{err}");
 
         assert!(!store.contains(&expected));
-        assert!(!store.contains(&format!("{:x}", Sha256::digest(payload))));
+        assert!(!store.contains(
+            &Sha256::digest(payload)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        ));
     }
 }

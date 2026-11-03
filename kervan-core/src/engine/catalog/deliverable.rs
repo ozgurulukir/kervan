@@ -14,7 +14,7 @@ use crate::engine::catalog::events::{
     validate_stream_id, CatalogEventLog, Compare, DeliverableVersionRecordedPayload, Precondition,
     UncommittedEvent,
 };
-use crate::engine::catalog::CatalogError;
+use crate::engine::catalog::{CatalogError, IndexEntry};
 use crate::fs_atomic;
 
 /// Policy for handling deliverable version conflicts.
@@ -131,7 +131,7 @@ pub fn record_deliverable(
     let stream_id = deliverable_stream_id(params.project_slug, params.pointer_rel);
     validate_stream_id(&stream_id)?;
 
-    let content_hash = format!("{:x}", sha2::Sha256::digest(params.content));
+    let content_hash = IndexEntry::compute_sha256(params.content);
 
     // Fast-path: idempotent check if latest event on this stream already has identical content hash
     let existing_events = log.read_stream(&stream_id)?;
@@ -366,8 +366,6 @@ pub async fn reconcile_pointers_async(
         .await
         .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
 }
-
-use sha2::Digest;
 
 #[cfg(test)]
 mod tests {

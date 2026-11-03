@@ -90,7 +90,11 @@ impl IndexLayer for ArtifactLayer {
 
                 let mut hasher = Sha256::new();
                 hasher.update(&content);
-                let content_hash = format!("{:x}", hasher.finalize());
+                let content_hash = hasher
+                    .finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
                 let size_bytes = content.len() as u64;
 
                 let relative_path = path

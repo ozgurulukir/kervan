@@ -94,7 +94,11 @@ impl IndexLayer for PromptDagLayer {
                     let mut hasher = Sha256::new();
                     hasher.update(&bytes);
                     (
-                        format!("{:x}", hasher.finalize()),
+                        hasher
+                            .finalize()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>(),
                         bytes.len() as u64,
                         dag_path
                             .strip_prefix(project_root)
@@ -106,7 +110,11 @@ impl IndexLayer for PromptDagLayer {
                     hasher.update(dag.intent.as_bytes());
                     hasher.update(dag.dag_file.as_bytes());
                     (
-                        format!("{:x}", hasher.finalize()),
+                        hasher
+                            .finalize()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>(),
                         0u64,
                         PathBuf::from(&dag.dag_file),
                     )
@@ -191,7 +199,11 @@ impl IndexLayer for PromptDagLayer {
                         let bytes = fs::read(&path).await.unwrap_or_default();
                         let mut hasher = Sha256::new();
                         hasher.update(&bytes);
-                        let content_hash = format!("{:x}", hasher.finalize());
+                        let content_hash = hasher
+                            .finalize()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect();
                         let size_bytes = bytes.len() as u64;
 
                         let relative_path = path
@@ -235,7 +247,11 @@ impl IndexLayer for PromptDagLayer {
 
         let mut hasher = Sha256::new();
         hasher.update(&content);
-        let actual_hash = format!("{:x}", hasher.finalize());
+        let actual_hash = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
 
         if actual_hash != entry.content_hash {
             FreshnessStatus::Stale(StalenessReason::ContentMismatch {

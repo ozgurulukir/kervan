@@ -412,7 +412,13 @@ mod tests {
         assert_eq!(manifest[0]["path"], "out/artifact.txt");
         let sha = manifest[0]["sha256"].as_str().unwrap();
         let urn = manifest[0]["urn"].as_str().unwrap();
-        assert_eq!(sha, format!("{:x}", Sha256::digest(b"artifact bytes")));
+        assert_eq!(
+            sha,
+            Sha256::digest(b"artifact bytes")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
         assert_eq!(urn, format!("urn:kervan:artifact:proj-x:{sha}"));
         assert_eq!(urn.split(':').count(), 5);
         assert!(store.contains(sha));
@@ -503,6 +509,11 @@ mod tests {
             resp.result.data.get("deliverables").is_none(),
             "tool-name gate must refuse non-subagent_task publication: {resp:?}"
         );
-        assert!(!store.contains(&format!("{:x}", Sha256::digest(b"artifact bytes"))));
+        assert!(!store.contains(
+            &Sha256::digest(b"artifact bytes")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        ));
     }
 }
