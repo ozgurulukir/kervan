@@ -97,7 +97,7 @@ jobs:
 
       - name: Upload platform context
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: platform-context-${{ matrix.os }}
           path: artifacts/platform-context.txt
@@ -145,7 +145,7 @@ jobs:
           } > artifacts/release-metadata.txt
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kervan-core-${{ github.ref_name }}-${{ github.sha }}
           path: |
