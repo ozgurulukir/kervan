@@ -34,6 +34,8 @@ import {
   maskSecretValues,
   kervanHome,
 } from "./config.js";
+import { maskKeyDisplay, runOnboard } from "./onboard.js";
+import { probeProvider } from "./providerProbe.js";
 // @ts-ignore — pdf-parse and mammoth loaded dynamically for CJS compat
 let pdf: any;
 let mammoth: any;
@@ -964,7 +966,12 @@ function printHelp(): void {
   console.log(`  kervan [OPTIONS] [PROMPT]`);
   console.log(`  <command> | kervan [OPTIONS] [PROMPT]\n`);
   console.log(`${BOLD}COMMANDS:${RESET}`);
-  console.log(`  doctor              Run system diagnostics & health checks`);
+  console.log(
+    `  init                Interactive LLM provider setup (wizard; alias: onboard)`,
+  );
+  console.log(
+    `  doctor [--probe]    Run system diagnostics (live provider check with --probe)`,
+  );
   console.log(
     `  health [all]        Show daemon tool health (--json for raw output)`,
   );
@@ -995,12 +1002,15 @@ function printHelp(): void {
   console.log(`${BOLD}EXAMPLES:${RESET}`);
   console.log(`  kervan                              # Interactive chat REPL`);
   console.log(
+    `  kervan init                         # Set up an LLM provider (first run)`,
+  );
+  console.log(
     `  kervan "Explain this project"       # One-shot command execution`,
   );
   console.log(`  git diff | kervan "Write a commit"  # Piped stdin execution`);
   console.log(`  kervan "List functions" --json      # JSON output`);
   console.log(
-    `  kervan doctor                       # Diagnose system health\n`,
+    `  kervan doctor --probe               # Diagnose system + provider health\n`,
   );
 }
 
@@ -1164,7 +1174,7 @@ function runTrustCommand(args: string[], binaryPath: string): number {
   return res.status ?? 1;
 }
 
-async function runDoctor(): Promise<void> {
+async function runDoctor(withProbe = false): Promise<void> {
   console.log(
     `\n${FG_ORANGE}${BOLD}Kervan System Diagnostics (doctor)${RESET}\n`,
   );
@@ -1207,16 +1217,61 @@ async function runDoctor(): Promise<void> {
     );
   }
 
-  // 3. API Key
-  if (hasApiKey()) {
+  // 3. API Credentials — resolved the same way the daemon resolves them
+  // (profile key → legacy key → environment), with a masked display.
+  const doctorCfg = loadConfig(cfgPath);
+  const doctorPrimary = doctorCfg.primary_profile ?? "primary";
+  const doctorProfile = doctorCfg.model_profiles?.[doctorPrimary];
+  const doctorKey = resolveApiKey(doctorCfg);
+  if (doctorKey) {
+    const source = doctorProfile?.api_key
+      ? `profile "${doctorPrimary}"`
+      : doctorCfg.api_key
+        ? "legacy config"
+        : "environment";
     console.log(
-      `  ${FG_GREEN}✓${RESET} API Credentials: ${FG_GREEN}Configured${RESET}`,
+      `  ${FG_GREEN}✓${RESET} API Credentials: ${FG_GREEN}Configured${RESET} ${DIM}(source: ${source}, ${maskKeyDisplay(doctorKey)})${RESET}`,
     );
   } else {
     console.log(
-      `  ${FG_RED}✗${RESET} API Credentials: ${FG_RED}Missing (set ANTHROPIC_API_KEY / OPENAI_API_KEY or ~/.kervan/config.json)${RESET}`,
+      `  ${FG_RED}✗${RESET} API Credentials: ${FG_RED}Missing — run \`kervan init\` (interactive provider setup)${RESET}`,
     );
     allGood = false;
+  }
+
+  // 3b. Optional live provider probe (--probe): free authenticated
+  // metadata call, no billable completion.
+  if (withProbe) {
+    if (doctorKey) {
+      try {
+        const probe = await probeProvider({
+          apiType: doctorProfile?.api_type ?? doctorCfg.api_type ?? "anthropic",
+          baseUrl: doctorProfile?.base_url ?? null,
+          apiKey: doctorKey,
+          model: doctorProfile?.model ?? doctorCfg.model,
+        });
+        const mark = probe.ok ? `${FG_GREEN}✓${RESET}` : `${FG_RED}✗${RESET}`;
+        const modelNote =
+          probe.modelFound === false
+            ? ` ${FG_YELLOW}(model not in provider list)${RESET}`
+            : "";
+        console.log(
+          `  ${mark} Provider Probe: ${probe.status} in ${probe.latencyMs}ms ${DIM}(${probe.endpoint})${RESET} — ${probe.detail}${modelNote}`,
+        );
+        if (!probe.ok) {
+          allGood = false;
+        }
+      } catch (err) {
+        console.log(
+          `  ${FG_RED}✗${RESET} Provider Probe: unexpected failure — ${String(err)}`,
+        );
+        allGood = false;
+      }
+    } else {
+      console.log(
+        `  ${FG_YELLOW}○${RESET} Provider Probe: ${DIM}skipped (no credentials)${RESET}`,
+      );
+    }
   }
 
   // 4. Daemon & IPC Socket
@@ -1411,6 +1466,10 @@ async function main() {
     process.exit(runTrustCommand(args.slice(1), binaryPath));
   }
 
+  if (args[0] === "init" || args[0] === "onboard") {
+    process.exit(await runOnboard(args.slice(1)));
+  }
+
   if (args.includes("-h") || args.includes("--help")) {
     printHelp();
     process.exit(0);
@@ -1422,7 +1481,7 @@ async function main() {
   }
 
   if (args[0] === "doctor") {
-    await runDoctor();
+    await runDoctor(args.includes("--probe"));
     process.exit(0);
   }
 
@@ -1519,15 +1578,14 @@ async function main() {
   if (!hasApiKey()) {
     console.error(`${FG_RED}${BOLD}Error:${RESET} No API key found.`);
     console.error(
-      `${DIM}Option 1 — env:${RESET} export ANTHROPIC_API_KEY=sk-ant-...`,
+      `${DIM}Option 1 — wizard:${RESET} kervan init   (interactive provider setup)`,
     );
     console.error(
-      `${DIM}Option 2 — config:${RESET} set \`api_key\` in ~/.kervan/config.json →`,
+      `${DIM}Option 2 — env:${RESET} export ANTHROPIC_API_KEY=sk-ant-...`,
     );
     console.error(
-      `${DIM}  { "model_profiles": { "primary": { "api_key": "...", ... } },`,
+      `${DIM}Option 3 — flags:${RESET} kervan init --profile primary --model <model> --api-key <key>`,
     );
-    console.error(`${DIM}      "primary_profile": "primary" }${RESET}`);
     process.exit(1);
   }
 

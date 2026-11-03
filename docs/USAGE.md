@@ -34,6 +34,39 @@ PowerShell -ExecutionPolicy Bypass -File install.ps1
 
 ## 2. Configuring Models (~/.kervan/config.json)
 
+### 2.1 Interactive setup (recommended): `kervan init`
+
+`kervan init` walks you through provider setup in under a minute:
+
+1. **Pick a provider preset** — Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, Ollama (local), or a custom Anthropic-/OpenAI-compatible endpoint. API keys already present in the environment (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) are detected and offered for reuse.
+2. **Base URL / model / context window** — prefilled from the preset; press Enter to accept.
+3. **API key** — entered with echo disabled, or reuse the detected environment key.
+4. **Verify before save** — a free authenticated metadata call (`GET /v1/models`, no billable completion) checks the endpoint and key. On failure you can retry, save anyway, or cancel; a failed verification never overwrites the existing primary profile.
+5. **Atomic save** — the profile is merged into `~/.kervan/config.json` (written atomically, `0600`), set as primary, and the legacy mirror fields stay in sync.
+
+Non-interactive (scripted) setup uses the same flow with flags:
+
+```bash
+# Interactive wizard
+kervan init
+
+# Scripted: GLM via the Anthropic-compatible endpoint, verified before save
+kervan init --preset glm --profile glm52 --model glm-5.2 \
+  --base-url https://open.bigmodel.cn/api/anthropic \
+  --api-key "$GLM_API_KEY"
+
+# Abort without saving when verification fails
+kervan init --preset openrouter --model anthropic/claude-sonnet-4.5 \
+  --api-key "$OPENROUTER_API_KEY" --strict-probe
+
+# Local Ollama needs no key
+kervan init --preset ollama --model llama3.1 --no-probe
+```
+
+`kervan doctor --probe` re-runs the same verification against the saved primary profile anytime.
+
+### 2.2 Manual configuration
+
 Edit `~/.kervan/config.json` using the `model_profiles` table (primary/fallback models can mix `api_type`):
 
 ```json

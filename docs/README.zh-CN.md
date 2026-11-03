@@ -671,6 +671,13 @@ cd kervan
 ### 使用
 
 ```bash
+kervan init   # 交互式配置 LLM 提供商（向导）
+kervan
+```
+
+环境变量方式（免配置文件）：
+
+```bash
 export ANTHROPIC_API_KEY=sk-ant-...
 kervan
 ```

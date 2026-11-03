@@ -974,6 +974,7 @@ $$\text{Defaults} \prec \text{Global Config} \prec \text{Project Config} \prec \
    - `--model <name>`: Overrides the active model across all tiers and syncs the model inside the active profile.
    - `--profile <name>`: Switches the active model profile at startup.
    - Supports both space-separated syntax (`--flag value`) and equals syntax (`--flag=value`).
+   - **Missing-API-key warning**: when neither the primary profile's `api_key` nor the api_type's environment variable resolves a key, daemon startup prints an actionable warning (naming `kervan init`, the profile's config key, and the matching env var) instead of passing silently — an empty key previously surfaced only as a bare provider 401 at first use. The daemon still starts so gateways and IPC remain reachable.
 
 ---
 

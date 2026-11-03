@@ -117,9 +117,13 @@ existing fleet is a runbook procedure in
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
 ./install.sh
+kervan init        # set up your LLM provider (interactive wizard)
+kervan             # start chatting
 ```
 
 The installer builds the Rust core, installs Node.js dependencies at the npm workspace root, pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in `~/.local/bin/`.
+
+`kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
 
 ### Windows (WSL2)
 
@@ -150,7 +154,8 @@ npm install
 cargo build --manifest-path kervan-core/Cargo.toml --release
 npm run build:cli
 
-# 3. Set your API key
+# 3. Configure your LLM provider
+kervan init   # interactive wizard (recommended) — or use env vars below
 export ANTHROPIC_API_KEY=sk-ant-...
 # Or for OpenAI-compatible providers:
 export ANTHROPIC_API_KEY=your-key
