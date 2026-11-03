@@ -2453,8 +2453,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Serializes tests that write the process-global atomic knobs; parallel
+    /// test threads would otherwise observe each other's writes mid-assert
+    /// (observed: 12 vs the clamped floor 1 under --test-threads=2).
+    static KNOB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_atomic_knob_setters_and_readers() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_tool_output_threshold(123_456);
         assert_eq!(tool_output_threshold(), 123_456);
 
@@ -2471,6 +2477,7 @@ mod tests {
 
     #[test]
     fn test_apply_config_mutation_allowlist_and_atomics() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = KervanConfig::default();
 
         // Mutating max_parallel_tools updates cfg and atomic
