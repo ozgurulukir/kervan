@@ -5,6 +5,7 @@ pub mod brand;
 pub mod config;
 pub mod discovery;
 pub mod doc_upload;
+mod docx_extract;
 pub mod engine;
 pub mod fs_atomic;
 pub mod infra;
