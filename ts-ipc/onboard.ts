@@ -1,0 +1,702 @@
+/**
+ * One-shot `kervan init`: frictionless LLM provider onboarding.
+ *
+ * Design mirrors what established coding agents converged on: a short
+ * interactive wizard (provider preset → base URL → model → hidden key entry),
+ * a free verification call before anything is saved, env-var auto-detection,
+ * and an atomic 0600 write through the shared config SDK. Non-interactive
+ * flags make the same flow scriptable (CI / dotfiles).
+ */
+import * as readline from "node:readline";
+import {
+  configPath,
+  loadConfig,
+  resolveApiKey,
+  saveConfig,
+  syncProfilesToLegacy,
+  type KervanConfig,
+} from "./config.js";
+import { probeProvider, type ProbeResult } from "./providerProbe.js";
+import {
+  BOLD,
+  DIM,
+  FG_CYAN,
+  FG_GREEN,
+  FG_RED,
+  FG_YELLOW,
+  RESET,
+} from "./colors.js";
+
+// ── Provider presets ────────────────────────────────────────────────
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  apiType: "anthropic" | "openai";
+  /** null = protocol default (no base_url written to the profile). */
+  defaultBaseUrl: string | null;
+  defaultModel: string;
+  contextWindow: number;
+  keyRequired: boolean;
+  keyEnvVar?: string;
+  keyUrl?: string;
+}
+
+export const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: "anthropic",
+    label: "Anthropic (Claude)",
+    apiType: "anthropic",
+    defaultBaseUrl: null,
+    defaultModel: "claude-sonnet-4-20250514",
+    contextWindow: 200_000,
+    keyRequired: true,
+    keyEnvVar: "ANTHROPIC_API_KEY",
+    keyUrl: "https://console.anthropic.com/settings/keys",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    apiType: "openai",
+    defaultBaseUrl: null,
+    defaultModel: "gpt-4o",
+    contextWindow: 128_000,
+    keyRequired: true,
+    keyEnvVar: "OPENAI_API_KEY",
+    keyUrl: "https://platform.openai.com/api-keys",
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter (multi-provider gateway)",
+    apiType: "openai",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "anthropic/claude-sonnet-4.5",
+    contextWindow: 200_000,
+    keyRequired: true,
+    keyEnvVar: "OPENROUTER_API_KEY",
+    keyUrl: "https://openrouter.ai/settings/keys",
+  },
+  {
+    id: "glm",
+    label: "Zhipu GLM (bigmodel.cn, Anthropic-compatible)",
+    apiType: "anthropic",
+    defaultBaseUrl: "https://open.bigmodel.cn/api/anthropic",
+    defaultModel: "glm-5.2",
+    contextWindow: 1_000_000,
+    keyRequired: true,
+    keyUrl: "https://open.bigmodel.cn/usercenter/apikeys",
+  },
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    apiType: "openai",
+    defaultBaseUrl: "https://api.deepseek.com",
+    defaultModel: "deepseek-chat",
+    contextWindow: 64_000,
+    keyRequired: true,
+    keyEnvVar: "DEEPSEEK_API_KEY",
+    keyUrl: "https://platform.deepseek.com/api_keys",
+  },
+  {
+    id: "ollama",
+    label: "Ollama (local, no API key)",
+    apiType: "openai",
+    defaultBaseUrl: "http://localhost:11434",
+    defaultModel: "llama3.1",
+    contextWindow: 128_000,
+    keyRequired: false,
+  },
+  {
+    id: "custom-openai",
+    label: "Custom OpenAI-compatible endpoint",
+    apiType: "openai",
+    defaultBaseUrl: "",
+    defaultModel: "",
+    contextWindow: 128_000,
+    keyRequired: true,
+  },
+  {
+    id: "custom-anthropic",
+    label: "Custom Anthropic-compatible endpoint",
+    apiType: "anthropic",
+    defaultBaseUrl: "",
+    defaultModel: "",
+    contextWindow: 200_000,
+    keyRequired: true,
+  },
+];
+
+export function findPreset(id: string): ProviderPreset | undefined {
+  return PROVIDER_PRESETS.find((p) => p.id === id.toLowerCase());
+}
+
+// ── Options parsing & resolution ────────────────────────────────────
+
+export interface OnboardOptions {
+  presetId?: string;
+  profileName?: string;
+  apiType?: string;
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+  contextWindow?: number;
+  noProbe: boolean;
+  strictProbe: boolean;
+  help: boolean;
+}
+
+/** Parse `kervan init` flags. Returns { error } on unknown/invalid flags. */
+export function parseOnboardArgs(args: string[]): {
+  options: OnboardOptions;
+  error?: string;
+} {
+  const options: OnboardOptions = {
+    noProbe: false,
+    strictProbe: false,
+    help: false,
+  };
+  const valueFlags = new Set([
+    "--preset",
+    "--profile",
+    "--api-type",
+    "--base-url",
+    "--model",
+    "--api-key",
+    "--context-window",
+  ]);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "-h" || arg === "--help") {
+      options.help = true;
+      continue;
+    }
+    if (arg === "--no-probe") {
+      options.noProbe = true;
+      continue;
+    }
+    if (arg === "--strict-probe") {
+      options.strictProbe = true;
+      continue;
+    }
+    if (!valueFlags.has(arg) || i + 1 >= args.length) {
+      return {
+        options,
+        error: `Unknown or incomplete flag: ${arg}`,
+      };
+    }
+    const value = args[++i];
+    switch (arg) {
+      case "--preset":
+        options.presetId = value;
+        break;
+      case "--profile":
+        options.profileName = value;
+        break;
+      case "--api-type": {
+        const t = value.toLowerCase();
+        if (t !== "anthropic" && t !== "openai") {
+          return {
+            options,
+            error: `--api-type must be anthropic or openai (got: ${value})`,
+          };
+        }
+        options.apiType = t;
+        break;
+      }
+      case "--base-url":
+        options.baseUrl = value;
+        break;
+      case "--model":
+        options.model = value;
+        break;
+      case "--api-key":
+        options.apiKey = value;
+        break;
+      case "--context-window": {
+        const n = Number(value);
+        if (!Number.isSafeInteger(n) || n <= 0) {
+          return {
+            options,
+            error: `--context-window must be a positive integer (got: ${value})`,
+          };
+        }
+        options.contextWindow = n;
+        break;
+      }
+    }
+  }
+  return { options };
+}
+
+/** Fully-resolved onboarding inputs: explicit flags win over preset defaults. */
+export interface ResolvedOnboardInputs {
+  preset: ProviderPreset | null;
+  apiType: string;
+  baseUrl: string | null;
+  model: string;
+  apiKey: string;
+  contextWindow: number;
+  profileName: string;
+}
+
+export function resolveOnboardOptions(
+  options: OnboardOptions,
+): ResolvedOnboardInputs {
+  const preset = options.presetId
+    ? (findPreset(options.presetId) ?? null)
+    : null;
+  const apiType = options.apiType ?? preset?.apiType ?? "anthropic";
+  const explicitBaseUrl = options.baseUrl?.trim() ?? "";
+  const baseUrl =
+    explicitBaseUrl !== "" ? explicitBaseUrl : (preset?.defaultBaseUrl ?? "");
+  const model = options.model?.trim() || preset?.defaultModel || "";
+  const apiKey = options.apiKey ?? "";
+  const contextWindow =
+    options.contextWindow ?? preset?.contextWindow ?? 200_000;
+  const profileName = options.profileName?.trim() || preset?.id || "primary";
+  return {
+    preset,
+    apiType,
+    baseUrl: baseUrl === "" ? null : baseUrl,
+    model,
+    apiKey,
+    contextWindow,
+    profileName,
+  };
+}
+
+/** True when the resolved inputs are enough to run without any prompts. */
+export function isNonInteractiveReady(inputs: ResolvedOnboardInputs): boolean {
+  const keyOk =
+    inputs.apiKey !== "" ||
+    (inputs.preset ? !inputs.preset.keyRequired : false);
+  return inputs.model !== "" && keyOk;
+}
+
+// ── Config application ──────────────────────────────────────────────
+
+export interface ProfileDraft {
+  profileName: string;
+  apiType: string;
+  baseUrl: string | null;
+  model: string;
+  apiKey: string | null;
+  contextWindow: number;
+}
+
+/**
+ * Write the draft profile into the config and (optionally) promote it to
+ * primary. Legacy mirror fields (model / api_type / context_window) are
+ * kept in sync via syncProfilesToLegacy, matching the Rust loader.
+ */
+export function applyProfileToConfig(
+  cfg: KervanConfig,
+  draft: ProfileDraft,
+  setPrimary: boolean,
+): void {
+  if (!cfg.model_profiles || typeof cfg.model_profiles !== "object") {
+    cfg.model_profiles = {};
+  }
+  cfg.model_profiles[draft.profileName] = {
+    model: draft.model,
+    api_type: draft.apiType,
+    api_key:
+      draft.apiKey && draft.apiKey.trim() !== "" ? draft.apiKey.trim() : null,
+    base_url:
+      draft.baseUrl && draft.baseUrl.trim() !== ""
+        ? draft.baseUrl.trim()
+        : null,
+    context_window: draft.contextWindow,
+  };
+  if (setPrimary) {
+    cfg.primary_profile = draft.profileName;
+    syncProfilesToLegacy(cfg);
+  }
+}
+
+/**
+ * Auto-detect an API key from the environment for the given protocol.
+ * Returns the trimmed key or null — never logs or echoes the value.
+ */
+export function detectEnvKey(apiType: string): string | null {
+  const names =
+    apiType.toLowerCase() === "openai"
+      ? ["OPENAI_API_KEY"]
+      : ["ANTHROPIC_API_KEY"];
+  for (const name of names) {
+    const value = process.env[name];
+    if (value && value.trim() !== "") return value.trim();
+  }
+  return null;
+}
+
+/** Masked display form: "sk-a****abcd"; short values collapse to "****". */
+export function maskKeyDisplay(key: string | null | undefined): string {
+  if (!key) return "(none)";
+  const k = key.trim();
+  if (k.length > 8) return `${k.slice(0, 4)}****${k.slice(-4)}`;
+  return "****";
+}
+
+// ── Interactive prompts ─────────────────────────────────────────────
+
+function question(prompt: string, fallback: string): Promise<string> {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+  const suffix = fallback !== "" ? ` ${DIM}[${fallback}]${RESET}` : "";
+  return new Promise((resolve) => {
+    rl.question(`${prompt}${suffix}: `, (answer) => {
+      rl.close();
+      resolve(answer.trim());
+    });
+  });
+}
+
+/** Prompt for a secret with echo disabled (raw-mode keypress capture). */
+function hiddenQuestion(prompt: string): Promise<string> {
+  return new Promise((resolve) => {
+    const stdin = process.stdin;
+    process.stdout.write(`${prompt}: `);
+    if (!stdin.isTTY) {
+      // Non-TTY fallback: read one line with echo (cannot be avoided).
+      const rl = readline.createInterface({ input: stdin });
+      rl.once("line", (line) => {
+        rl.close();
+        resolve(line.trim());
+      });
+      return;
+    }
+    const wasRaw = stdin.isRaw;
+    stdin.setRawMode(true);
+    stdin.resume();
+    let input = "";
+    const onKeypress = (
+      _: unknown,
+      key: { name?: string; sequence?: string; ctrl?: boolean },
+    ) => {
+      if (key?.ctrl && key.name === "c") {
+        cleanup();
+        process.stdout.write("\n");
+        process.exit(130);
+      } else if (key?.name === "return" || key?.name === "enter") {
+        cleanup();
+        process.stdout.write("\n");
+        resolve(input);
+      } else if (key?.name === "backspace") {
+        input = input.slice(0, -1);
+      } else if (
+        key?.sequence &&
+        key.sequence.length === 1 &&
+        key.sequence >= " "
+      ) {
+        input += key.sequence;
+      }
+    };
+    function cleanup(): void {
+      stdin.setRawMode(wasRaw);
+      stdin.pause();
+      stdin.removeListener("keypress", onKeypress);
+    }
+    readline.emitKeypressEvents(stdin);
+    stdin.on("keypress", onKeypress);
+  });
+}
+
+async function confirm(prompt: string, fallbackYes: boolean): Promise<boolean> {
+  const hint = fallbackYes ? "[Y/n]" : "[y/N]";
+  for (;;) {
+    const answer = (await question(`${prompt} ${hint}`, "")).toLowerCase();
+    if (answer === "") return fallbackYes;
+    if (answer === "y" || answer === "yes") return true;
+    if (answer === "n" || answer === "no") return false;
+  }
+}
+
+// ── Output helpers ──────────────────────────────────────────────────
+
+function printInitHelp(): void {
+  console.log(
+    `\n${BOLD}kervan init${RESET} — Interactive LLM provider setup\n`,
+  );
+  console.log(`${BOLD}USAGE:${RESET} kervan init [FLAGS]\n`);
+  console.log(
+    `Pick a provider preset, enter your API key (hidden input), verify the\nkey with a free metadata call, and write the config atomically.\n`,
+  );
+  console.log(`${BOLD}FLAGS:${RESET}`);
+  console.log(
+    `  --preset <id>         anthropic | openai | openrouter | glm | deepseek | ollama | custom-openai | custom-anthropic`,
+  );
+  console.log(`  --profile <name>      Profile name to create or update`);
+  console.log(`  --api-type <type>     Protocol: anthropic | openai`);
+  console.log(
+    `  --base-url <url>      Custom base URL (empty = protocol default)`,
+  );
+  console.log(`  --model <model>       Model id`);
+  console.log(`  --api-key <key>       API key (prefer env vars in CI)`);
+  console.log(`  --context-window <n>  Context window in tokens`);
+  console.log(`  --no-probe            Skip the key verification call`);
+  console.log(
+    `  --strict-probe        Abort without saving when verification fails`,
+  );
+  console.log(`  -h, --help            Show this help\n`);
+}
+
+function probeLine(result: ProbeResult, model: string): string {
+  const mark = result.ok ? `${FG_GREEN}✓${RESET}` : `${FG_RED}✗${RESET}`;
+  const modelNote =
+    result.modelFound === false
+      ? ` ${FG_YELLOW}(note: model "${model}" not in provider list)${RESET}`
+      : "";
+  return `${mark} Probe ${result.endpoint} → ${result.status} (${result.latencyMs}ms) — ${result.detail}${modelNote}`;
+}
+
+// ── Orchestration ───────────────────────────────────────────────────
+
+function printCurrentSetup(cfg: KervanConfig): void {
+  const primary = cfg.primary_profile ?? "primary";
+  const profile = cfg.model_profiles?.[primary];
+  const key = resolveApiKey(cfg);
+  if (profile && key) {
+    console.log(
+      `  Current provider: ${FG_CYAN}${primary}${RESET} ${DIM}(${profile.model}, key: ${maskKeyDisplay(key)})${RESET}`,
+    );
+  } else {
+    console.log(
+      `  ${FG_YELLOW}No provider configured yet — queries will fail until one is set up.${RESET}`,
+    );
+  }
+}
+
+async function saveAndSummarize(
+  cfg: KervanConfig,
+  draft: ProfileDraft,
+  setPrimary: boolean,
+): Promise<number> {
+  applyProfileToConfig(cfg, draft, setPrimary);
+  saveConfig(cfg);
+  console.log(
+    `\n${FG_GREEN}${BOLD}✓ Profile "${draft.profileName}" saved${RESET} ${DIM}(${configPath()})${RESET}`,
+  );
+  console.log(`\n${BOLD}Next steps:${RESET}`);
+  console.log(`  kervan doctor        # verify the setup`);
+  console.log(`  kervan               # start chatting\n`);
+  return 0;
+}
+
+/**
+ * One-shot `kervan init` entry point. Returns the process exit code.
+ */
+export async function runOnboard(args: string[]): Promise<number> {
+  const { options, error } = parseOnboardArgs(args);
+  if (error) {
+    console.error(`${FG_RED}Error:${RESET} ${error}`);
+    console.error(`Run \`kervan init --help\` for usage.`);
+    return 2;
+  }
+  if (options.help) {
+    printInitHelp();
+    return 0;
+  }
+
+  const cfg = loadConfig(configPath());
+  console.log(
+    `\n${BOLD}Kervan Provider Setup${RESET} ${DIM}(config: ${configPath()})${RESET}`,
+  );
+  printCurrentSetup(cfg);
+
+  const inputs = resolveOnboardOptions(options);
+
+  // Non-interactive path: all required values resolved from flags.
+  if (isNonInteractiveReady(inputs)) {
+    if (inputs.preset?.keyUrl && !inputs.apiKey) {
+      console.log(`  ${DIM}Get a key: ${inputs.preset.keyUrl}${RESET}`);
+    }
+    const draft: ProfileDraft = {
+      profileName: inputs.profileName,
+      apiType: inputs.apiType,
+      baseUrl: inputs.baseUrl,
+      model: inputs.model,
+      apiKey: inputs.apiKey,
+      contextWindow: inputs.contextWindow,
+    };
+    let probe: ProbeResult | null = null;
+    if (!options.noProbe) {
+      console.log(
+        `  ${DIM}Verifying credentials (free metadata call)...${RESET}`,
+      );
+      probe = await probeProvider({
+        apiType: inputs.apiType,
+        baseUrl: inputs.baseUrl,
+        apiKey: inputs.apiKey,
+        model: inputs.model,
+      });
+      console.log(`  ${probeLine(probe, inputs.model)}`);
+      if (options.strictProbe && !probe.ok) {
+        console.error(
+          `${FG_RED}Error:${RESET} Verification failed (--strict-probe); nothing was saved.`,
+        );
+        return 1;
+      }
+    }
+    // Failed checks never overwrite a working setup: when verification
+    // fails, the draft is saved but the existing primary stays untouched.
+    const promote = !probe || probe.ok || probe.status === "unsupported";
+    if (!promote) {
+      console.log(
+        `  ${FG_YELLOW}Verification failed — keeping the existing primary profile; "${draft.profileName}" is saved without promotion.${RESET}`,
+      );
+    }
+    await saveAndSummarize(cfg, draft, promote);
+    return probe && !probe.ok && probe.status !== "unsupported" ? 1 : 0;
+  }
+
+  // Interactive wizard.
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.error(
+      `${FG_RED}Error:${RESET} Interactive setup needs a TTY. For non-interactive use pass at least:\n` +
+        `  kervan init --profile <name> --model <model> --api-key <key> [--base-url <url>] [--api-type anthropic|openai]`,
+    );
+    return 2;
+  }
+
+  console.log(`\n${BOLD}Choose a provider:${RESET}`);
+  // Detection pass: surface usable credentials before the choice, and
+  // preselect the matching preset so the default is usually correct.
+  const detectedKeys: string[] = [];
+  const anthropicEnvKey = detectEnvKey("anthropic");
+  const openaiEnvKey = detectEnvKey("openai");
+  if (anthropicEnvKey) {
+    detectedKeys.push(
+      `ANTHROPIC_API_KEY ${DIM}(${maskKeyDisplay(anthropicEnvKey)})${RESET}`,
+    );
+  }
+  if (openaiEnvKey) {
+    detectedKeys.push(
+      `OPENAI_API_KEY ${DIM}(${maskKeyDisplay(openaiEnvKey)})${RESET}`,
+    );
+  }
+  if (detectedKeys.length > 0) {
+    console.log(
+      `  ${FG_GREEN}Detected in environment: ${detectedKeys.join(", ")}${RESET}`,
+    );
+  }
+  PROVIDER_PRESETS.forEach((p, i) => {
+    console.log(`  ${FG_CYAN}${i + 1}${RESET}  ${p.label}`);
+  });
+  const defaultPreset = anthropicEnvKey ? 1 : openaiEnvKey ? 2 : 1;
+  let presetIdx = 0;
+  for (;;) {
+    const answer = await question(
+      `Provider ${DIM}[1-${PROVIDER_PRESETS.length}]${RESET}`,
+      String(defaultPreset),
+    );
+    const n = Number(answer);
+    if (Number.isInteger(n) && n >= 1 && n <= PROVIDER_PRESETS.length) {
+      presetIdx = n - 1;
+      break;
+    }
+  }
+  const preset = PROVIDER_PRESETS[presetIdx];
+
+  const baseUrlAnswer = await question(
+    `Base URL ${DIM}(empty = protocol default)${RESET}`,
+    preset.defaultBaseUrl ?? "",
+  );
+  const baseUrl = baseUrlAnswer === "" ? null : baseUrlAnswer;
+
+  let model = "";
+  while (model === "") {
+    model = await question(`Model`, preset.defaultModel);
+  }
+
+  const contextAnswer = await question(
+    `Context window (tokens)`,
+    String(preset.contextWindow),
+  );
+  const contextWindow = Number(contextAnswer) || preset.contextWindow;
+
+  let apiKey = "";
+  if (preset.keyRequired) {
+    if (preset.keyUrl) {
+      console.log(`  ${DIM}Get a key: ${preset.keyUrl}${RESET}`);
+    }
+    const envKey = preset.keyEnvVar ? detectEnvKey(preset.apiType) : null;
+    if (envKey) {
+      console.log(
+        `  ${FG_GREEN}Detected ${preset.keyEnvVar} in environment (${maskKeyDisplay(envKey)}).${RESET}`,
+      );
+      if (await confirm(`Use the detected environment key`, true)) {
+        apiKey = envKey;
+      }
+    }
+    while (apiKey === "") {
+      apiKey = await hiddenQuestion(`API key (input hidden)`);
+      if (apiKey === "") {
+        console.log(
+          `  ${FG_YELLOW}An API key is required for this provider.${RESET}`,
+        );
+      }
+    }
+  } else {
+    apiKey = await hiddenQuestion(`API key (optional, Enter to skip)`);
+  }
+
+  const defaultProfileName = preset.id === "primary" ? "primary" : preset.id;
+  const profileNameAnswer = await question(`Profile name`, defaultProfileName);
+  const profileName =
+    profileNameAnswer === "" ? defaultProfileName : profileNameAnswer;
+
+  const draft: ProfileDraft = {
+    profileName,
+    apiType: preset.apiType,
+    baseUrl,
+    model,
+    apiKey: apiKey === "" ? null : apiKey,
+    contextWindow,
+  };
+
+  let setPrimary = true;
+  const otherProfiles = Object.keys(cfg.model_profiles ?? {}).filter(
+    (n) => n !== profileName,
+  );
+  if (otherProfiles.length > 0) {
+    console.log(
+      `  ${DIM}Existing profiles: ${otherProfiles.join(", ")}${RESET}`,
+    );
+    setPrimary = await confirm(
+      `Set "${profileName}" as the primary profile`,
+      true,
+    );
+  }
+
+  // Verify before saving, with a retry loop.
+  if (!options.noProbe) {
+    for (;;) {
+      console.log(
+        `  ${DIM}Verifying credentials (free metadata call)...${RESET}`,
+      );
+      const probe = await probeProvider({
+        apiType: draft.apiType,
+        baseUrl: draft.baseUrl,
+        apiKey: draft.apiKey,
+        model: draft.model,
+      });
+      console.log(`  ${probeLine(probe, draft.model)}`);
+      if (probe.ok || probe.status === "unsupported") break;
+      const choice = await question(
+        `${FG_YELLOW}Verification failed.${RESET} [r]etry / [s]ave anyway / [c]ancel`,
+        "r",
+      );
+      const c = choice.toLowerCase();
+      if (c === "s") break;
+      if (c === "c") {
+        console.log(`${DIM}Cancelled — nothing was saved.${RESET}`);
+        return 1;
+      }
+    }
+  }
+
+  return saveAndSummarize(cfg, draft, setPrimary);
+}

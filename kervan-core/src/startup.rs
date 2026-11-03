@@ -382,6 +382,24 @@ pub(super) async fn bind_and_announce(
     Ok((socket_path, server))
 }
 
+/// Actionable startup hint when neither the primary profile nor the
+/// api_type's environment variable yields an API key. Pure helper so tests
+/// can pin the guidance: `kervan init` is always named first.
+fn missing_api_key_warning(profile_name: &str, api_type: &str) -> String {
+    let env_var = if api_type == "openai" {
+        "OPENAI_API_KEY"
+    } else {
+        "ANTHROPIC_API_KEY"
+    };
+    format!(
+        "WARNING: no API key resolved for primary profile '{profile_name}' \
+         (api_type: {api_type}); queries will fail with provider auth errors.\n  \
+         Fix: run `kervan init` (interactive provider setup), or set \
+         model_profiles.{profile_name}.api_key in ~/.kervan/config.json, \
+         or export {env_var}."
+    )
+}
+
 /// Load Kervan config following the 5-tier hierarchical precedence:
 /// Defaults < Global Config < Project Config < Environment Variables < CLI Flags.
 /// Resolves the primary model profile, and constructs (plus pre-warms) the unified API client.
@@ -441,14 +459,14 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
 
     // Determine the effective primary profile for API client construction.
     // After normalize_profiles, primary_profile is always Some if model is set.
+    let primary_profile_name = kervan_config
+        .primary_profile
+        .as_deref()
+        .unwrap_or("primary");
     let primary_profile: config::ModelProfile = {
-        let name = kervan_config
-            .primary_profile
-            .as_deref()
-            .unwrap_or("primary");
         kervan_config
             .model_profiles
-            .get(name)
+            .get(primary_profile_name)
             .cloned()
             .unwrap_or_else(|| {
                 // Fallback: construct from legacy fields
@@ -469,6 +487,14 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
     let api_client: Arc<UnifiedClient> = {
         let api_key = resolve_api_key(&primary_profile);
         let base_url = resolve_base_url(&primary_profile);
+        // An empty key previously passed silently and only surfaced as a
+        // bare provider 401 at query time — fail loud here instead.
+        if api_key.is_empty() {
+            eprintln!(
+                "{}",
+                missing_api_key_warning(primary_profile_name, &primary_profile.api_type)
+            );
+        }
         match primary_profile.api_type.as_str() {
             "openai" => {
                 eprintln!(
@@ -2795,6 +2821,22 @@ mod trust_gate_tests {
         assert_eq!(
             verdict.scope,
             engine::trust::TrustScopeStatus::Trusted(TrustScope::ReadOnly)
+        );
+    }
+
+    #[test]
+    fn missing_key_warning_names_init_config_and_env() {
+        let anthropic = missing_api_key_warning("glm52", "anthropic");
+        assert!(
+            anthropic.contains("kervan init")
+                && anthropic.contains("model_profiles.glm52.api_key")
+                && anthropic.contains("ANTHROPIC_API_KEY"),
+            "anthropic hint covers all three fixes: {anthropic}"
+        );
+        let openai = missing_api_key_warning("primary", "openai");
+        assert!(
+            openai.contains("OPENAI_API_KEY") && !openai.contains("ANTHROPIC_API_KEY"),
+            "openai api_type pins the openai env var: {openai}"
         );
     }
 }

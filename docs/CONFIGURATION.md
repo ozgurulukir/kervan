@@ -76,6 +76,43 @@ own API key, base URL, and context window:
 }
 ```
 
+### Provider Onboarding (`kervan init`)
+
+The frictionless path for first-run provider setup. The wizard writes the same
+`model_profiles` format shown above — manual editing remains fully supported.
+
+- **Presets**: `anthropic`, `openai`, `openrouter`, `glm` (Zhipu bigmodel.cn,
+  Anthropic-compatible), `deepseek`, `ollama` (local), plus generic
+  `custom-openai` / `custom-anthropic` endpoints. Base URL, model, and context
+  window come from the preset and stay editable.
+- **Environment detection**: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` already in
+  the environment are detected (masked display) and offered for reuse.
+- **Verify before save**: a free authenticated metadata call
+  (`GET /v1/models`, no billable completion) classifies the endpoint as
+  `ok` / `auth` / `unsupported` / `client_error` / `server_error` /
+  `unreachable`. `404` is treated as "reachable, key unverified" so
+  Anthropic-compatible proxies without a models route still save cleanly.
+- **Never overwrite a working setup**: when verification fails, the draft is
+  saved but the existing primary profile stays untouched; `--strict-probe`
+  aborts without saving anything.
+- **Atomic secret handling**: config writes are atomic with `0600`
+  permissions; the key never appears in shell echo, logs, or the probe URL.
+
+| Flag                   | Meaning                                      |
+| ---------------------- | -------------------------------------------- |
+| `--preset <id>`        | Provider preset (see list above)             |
+| `--profile <name>`     | Profile name to create or update             |
+| `--api-type <type>`    | Protocol: `anthropic` \| `openai`            |
+| `--base-url <url>`     | Custom base URL (empty = protocol default)   |
+| `--model <model>`      | Model id                                     |
+| `--api-key <key>`      | API key (prefer env vars in CI)              |
+| `--context-window <n>` | Context window in tokens                     |
+| `--no-probe`           | Skip the verification call                   |
+| `--strict-probe`       | Abort without saving when verification fails |
+
+`kervan doctor --probe` re-runs the verification against the saved primary
+profile; plain `kervan doctor` stays offline (presence checks only).
+
 | Field                                                                     | Type            | Default  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------- | --------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `model_profiles.<name>`                                                   | object          | `{}`     | Named profile: `model`, `api_type`, `api_key?`, `base_url?`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |

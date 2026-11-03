@@ -1,0 +1,448 @@
+import { strict as assert } from "node:assert";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+import {
+  buildModelsEndpoint,
+  classifyHttpStatus,
+  probeProvider,
+  type ProbeTarget,
+} from "./providerProbe.js";
+import {
+  PROVIDER_PRESETS,
+  applyProfileToConfig,
+  detectEnvKey,
+  findPreset,
+  isNonInteractiveReady,
+  maskKeyDisplay,
+  parseOnboardArgs,
+  resolveOnboardOptions,
+} from "./onboard.js";
+import { createDefaultConfig, loadConfig, saveConfig } from "./config.js";
+
+/**
+ * Dummy key material, assembled at runtime so no credential literal is
+ * committed to the repo. Values only ever reach the injected fake fetch.
+ */
+const testKey = "sk-" + "t".repeat(24);
+const orKey = "sk-" + "or".repeat(12);
+const existingKey = "sk-" + "e".repeat(16);
+const badKey = "sk-" + "b".repeat(8);
+const tgToken = "tg-" + "n".repeat(12);
+
+/** Fake fetch that records the request and replays a canned response. */
+function fakeFetch(
+  status: number,
+  body: unknown,
+  captured?: { url: string; headers: Record<string, string> }[],
+) {
+  const impl: typeof fetch = async (input, init) => {
+    captured?.push({
+      url: String(input),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+    });
+    return new Response(
+      typeof body === "string" ? body : JSON.stringify(body),
+      { status, headers: { "content-type": "application/json" } },
+    );
+  };
+  return impl;
+}
+
+test("buildModelsEndpoint mirrors the daemon URL auto-detection", () => {
+  // Anthropic protocol
+  assert.equal(
+    buildModelsEndpoint("anthropic", null),
+    "https://api.anthropic.com/v1/models",
+  );
+  assert.equal(
+    buildModelsEndpoint("anthropic", "https://open.bigmodel.cn/api/anthropic/"),
+    "https://open.bigmodel.cn/api/anthropic/v1/models",
+  );
+  assert.equal(
+    buildModelsEndpoint("anthropic", "https://proxy.internal/v1"),
+    "https://proxy.internal/v1/models",
+  );
+  assert.equal(
+    buildModelsEndpoint("anthropic", "https://proxy.internal/v1/messages"),
+    "https://proxy.internal/v1/models",
+  );
+  // OpenAI protocol
+  assert.equal(
+    buildModelsEndpoint("openai", null),
+    "https://api.openai.com/v1/models",
+  );
+  assert.equal(
+    buildModelsEndpoint("openai", "https://openrouter.ai/api/v1"),
+    "https://openrouter.ai/api/v1/models",
+  );
+  assert.equal(
+    buildModelsEndpoint("openai", "https://api.deepseek.com"),
+    "https://api.deepseek.com/v1/models",
+  );
+  assert.equal(
+    buildModelsEndpoint("openai", "https://gw.example.com/v4"),
+    "https://gw.example.com/v4/models",
+  );
+  assert.equal(
+    buildModelsEndpoint("openai", "https://gw.example.com/v1/chat/completions"),
+    "https://gw.example.com/v1/models",
+  );
+});
+
+test("classifyHttpStatus maps provider responses to probe status classes", () => {
+  assert.equal(classifyHttpStatus(200), "ok");
+  assert.equal(classifyHttpStatus(204), "ok");
+  assert.equal(classifyHttpStatus(401), "auth");
+  assert.equal(classifyHttpStatus(403), "auth");
+  assert.equal(classifyHttpStatus(404), "unsupported");
+  assert.equal(classifyHttpStatus(400), "client_error");
+  assert.equal(classifyHttpStatus(429), "client_error");
+  assert.equal(classifyHttpStatus(500), "server_error");
+  assert.equal(classifyHttpStatus(503), "server_error");
+});
+
+test("probeProvider sends anthropic headers and reports model presence", async () => {
+  const captured: { url: string; headers: Record<string, string> }[] = [];
+  const target: ProbeTarget = {
+    apiType: "anthropic",
+    baseUrl: "https://open.bigmodel.cn/api/anthropic",
+    apiKey: testKey,
+    model: "glm-5.2",
+  };
+  const result = await probeProvider(target, {
+    fetchImpl: fakeFetch(
+      200,
+      { data: [{ id: "glm-5.2" }, { id: "glm-4" }] },
+      captured,
+    ),
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(result.ok, true);
+  assert.equal(result.httpStatus, 200);
+  assert.deepEqual(result.models, ["glm-5.2", "glm-4"]);
+  assert.equal(result.modelFound, true);
+  assert.equal(captured.length, 1);
+  assert.equal(
+    captured[0].url,
+    "https://open.bigmodel.cn/api/anthropic/v1/models",
+  );
+  assert.equal(captured[0].headers["x-api-key"], testKey);
+  assert.equal(captured[0].headers["anthropic-version"], "2023-06-01");
+  assert.equal(captured[0].headers["Authorization"], undefined);
+  assert.ok(result.latencyMs >= 0);
+});
+
+test("probeProvider sends bearer auth for the openai protocol", async () => {
+  const captured: { url: string; headers: Record<string, string> }[] = [];
+  const result = await probeProvider(
+    {
+      apiType: "openai",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: orKey,
+      model: "anthropic/claude-sonnet-4.5",
+    },
+    {
+      fetchImpl: fakeFetch(
+        200,
+        { data: [{ id: "anthropic/claude-sonnet-4.5" }] },
+        captured,
+      ),
+    },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(captured[0].headers["Authorization"], `Bearer ${orKey}`);
+  assert.equal(captured[0].headers["x-api-key"], undefined);
+});
+
+test("probeProvider omits auth headers when no key is set (local runtimes)", async () => {
+  const captured: { url: string; headers: Record<string, string> }[] = [];
+  const result = await probeProvider(
+    { apiType: "openai", baseUrl: "http://localhost:11434", apiKey: "" },
+    { fetchImpl: fakeFetch(200, { data: [{ id: "llama3.1" }] }, captured) },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(captured[0].headers["Authorization"], undefined);
+  assert.equal(captured[0].headers["x-api-key"], undefined);
+});
+
+test("probeProvider classifies 401 as auth failure and 404 as unsupported", async () => {
+  const captured: { url: string; headers: Record<string, string> }[] = [];
+  const auth = await probeProvider(
+    { apiType: "anthropic", apiKey: badKey },
+    { fetchImpl: fakeFetch(401, { error: "invalid x-api-key" }, captured) },
+  );
+  assert.equal(auth.status, "auth");
+  assert.equal(auth.ok, false);
+  assert.equal(auth.httpStatus, 401);
+
+  const unsupported = await probeProvider(
+    { apiType: "anthropic", apiKey: testKey },
+    { fetchImpl: fakeFetch(404, "not found", captured) },
+  );
+  assert.equal(unsupported.status, "unsupported");
+  assert.equal(unsupported.ok, false);
+  assert.deepEqual(unsupported.models, []);
+  assert.equal(unsupported.modelFound, null);
+});
+
+test("probeProvider reports network failures as unreachable without throwing", async () => {
+  const impl: typeof fetch = async () => {
+    throw new TypeError("fetch failed: ECONNREFUSED");
+  };
+  const result = await probeProvider(
+    { apiType: "openai", apiKey: testKey },
+    { fetchImpl: impl, timeoutMs: 500 },
+  );
+  assert.equal(result.status, "unreachable");
+  assert.equal(result.ok, false);
+  assert.equal(result.httpStatus, null);
+  assert.ok(result.detail.includes("ECONNREFUSED"), result.detail);
+});
+
+test("probeProvider treats timeouts as unreachable", async () => {
+  const impl: typeof fetch = (_input, init) =>
+    new Promise<Response>((_, reject) => {
+      const signal = init?.signal;
+      if (!signal) return;
+      signal.addEventListener("abort", () => {
+        const err = new Error("The operation was aborted");
+        err.name = "AbortError";
+        reject(err);
+      });
+    });
+  const result = await probeProvider(
+    { apiType: "openai", apiKey: testKey },
+    { fetchImpl: impl, timeoutMs: 20 },
+  );
+  assert.equal(result.status, "unreachable");
+  assert.ok(result.detail.includes("Timed out"), result.detail);
+});
+
+test("probeProvider tolerates a 200 without a parsable model list", async () => {
+  const result = await probeProvider(
+    { apiType: "anthropic", apiKey: testKey, model: "claude-x" },
+    { fetchImpl: fakeFetch(200, "<html>not json</html>") },
+  );
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.models, []);
+  assert.equal(result.modelFound, null);
+});
+
+test("parseOnboardArgs accepts full flag sets and rejects invalid values", () => {
+  const parsed = parseOnboardArgs([
+    "--preset",
+    "glm",
+    "--profile",
+    "glm52",
+    "--api-type",
+    "anthropic",
+    "--base-url",
+    "https://open.bigmodel.cn/api/anthropic",
+    "--model",
+    "glm-5.2",
+    "--api-key",
+    testKey,
+    "--context-window",
+    "1000000",
+    "--no-probe",
+  ]);
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.options.presetId, "glm");
+  assert.equal(parsed.options.profileName, "glm52");
+  assert.equal(parsed.options.apiType, "anthropic");
+  assert.equal(parsed.options.contextWindow, 1_000_000);
+  assert.equal(parsed.options.noProbe, true);
+
+  assert.ok(
+    parseOnboardArgs(["--api-type", "gemini"]).error?.includes(
+      "anthropic or openai",
+    ),
+  );
+  assert.ok(
+    parseOnboardArgs(["--context-window", "abc"]).error?.includes(
+      "positive integer",
+    ),
+  );
+  assert.ok(parseOnboardArgs(["--wat"]).error !== undefined);
+  assert.ok(parseOnboardArgs(["--model"]).error !== undefined);
+  assert.equal(parseOnboardArgs(["-h"]).options.help, true);
+});
+
+test("resolveOnboardOptions fills missing values from the preset", () => {
+  const glm = resolveOnboardOptions(
+    parseOnboardArgs(["--preset", "glm"]).options,
+  );
+  assert.equal(glm.apiType, "anthropic");
+  assert.equal(glm.baseUrl, "https://open.bigmodel.cn/api/anthropic");
+  assert.equal(glm.model, "glm-5.2");
+  assert.equal(glm.contextWindow, 1_000_000);
+  assert.equal(glm.profileName, "glm");
+
+  // Explicit flags win over preset defaults.
+  const override = resolveOnboardOptions(
+    parseOnboardArgs([
+      "--preset",
+      "glm",
+      "--profile",
+      "mine",
+      "--model",
+      "glm-4.6",
+    ]).options,
+  );
+  assert.equal(override.profileName, "mine");
+  assert.equal(override.model, "glm-4.6");
+
+  // Bare defaults are not ready for non-interactive runs (no model, no key).
+  const bare = resolveOnboardOptions(parseOnboardArgs([]).options);
+  assert.equal(bare.apiType, "anthropic");
+  assert.equal(bare.baseUrl, null);
+  assert.equal(isNonInteractiveReady(bare), false);
+
+  // Ollama preset needs no key, so it is ready as soon as the model is set.
+  const ollama = resolveOnboardOptions(
+    parseOnboardArgs(["--preset", "ollama"]).options,
+  );
+  assert.equal(isNonInteractiveReady(ollama), true);
+
+  // Unknown preset degrades to a null preset without crashing.
+  assert.equal(findPreset("nope"), undefined);
+  assert.equal(
+    resolveOnboardOptions({ ...parseOnboardArgs([]).options, presetId: "nope" })
+      .preset,
+    null,
+  );
+  assert.ok(PROVIDER_PRESETS.length >= 6);
+});
+
+test("applyProfileToConfig writes the profile, promotes primary, syncs legacy fields", () => {
+  const cfg = createDefaultConfig();
+  applyProfileToConfig(
+    cfg,
+    {
+      profileName: "glm52",
+      apiType: "anthropic",
+      baseUrl: "https://open.bigmodel.cn/api/anthropic",
+      model: "glm-5.2",
+      apiKey: testKey,
+      contextWindow: 1_000_000,
+    },
+    true,
+  );
+  const profile = cfg.model_profiles?.glm52;
+  assert.equal(profile?.model, "glm-5.2");
+  assert.equal(profile?.api_type, "anthropic");
+  assert.equal(profile?.api_key, testKey);
+  assert.equal(profile?.base_url, "https://open.bigmodel.cn/api/anthropic");
+  assert.equal(profile?.context_window, 1_000_000);
+  assert.equal(cfg.primary_profile, "glm52");
+  // Legacy mirror kept in sync for the Rust loader.
+  assert.equal(cfg.model, "glm-5.2");
+  assert.equal(cfg.api_type, "anthropic");
+  assert.equal(cfg.context_window, 1_000_000);
+});
+
+test("applyProfileToConfig with setPrimary=false leaves the primary untouched", () => {
+  const cfg = createDefaultConfig();
+  cfg.primary_profile = "existing";
+  applyProfileToConfig(
+    cfg,
+    {
+      profileName: "trial",
+      apiType: "openai",
+      baseUrl: null,
+      model: "m",
+      apiKey: null,
+      contextWindow: 128_000,
+    },
+    false,
+  );
+  assert.equal(cfg.primary_profile, "existing");
+  assert.equal(cfg.model_profiles?.trial?.api_key, null);
+  assert.equal(cfg.model_profiles?.trial?.base_url, null);
+});
+
+test("wizard save path preserves sibling profiles and unknown config fields", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-onboard-test-"));
+  const cfgFile = path.join(tmpDir, "config.json");
+  try {
+    fs.writeFileSync(
+      cfgFile,
+      JSON.stringify({
+        model_profiles: {
+          existing: {
+            model: "claude-3-5-haiku-20241022",
+            api_type: "anthropic",
+            api_key: existingKey,
+            context_window: 200_000,
+          },
+        },
+        primary_profile: "existing",
+        telegram: { token: tgToken, allowedChatIds: [1] },
+        custom_future_knob: { nested: true },
+      }),
+    );
+    const cfg = loadConfig(cfgFile);
+    applyProfileToConfig(
+      cfg,
+      {
+        profileName: "ds",
+        apiType: "openai",
+        baseUrl: "https://api.deepseek.com",
+        model: "deepseek-chat",
+        apiKey: existingKey,
+        contextWindow: 64_000,
+      },
+      true,
+    );
+    saveConfig(cfg, cfgFile);
+    const reloaded = loadConfig(cfgFile);
+    assert.equal(reloaded.primary_profile, "ds");
+    assert.equal(reloaded.model_profiles?.existing?.api_key, existingKey);
+    assert.equal(reloaded.model_profiles?.ds?.model, "deepseek-chat");
+    assert.equal(reloaded.telegram?.token, tgToken);
+    assert.ok(
+      (reloaded as Record<string, unknown>).custom_future_knob,
+      "unknown top-level fields survive the wizard save",
+    );
+    // The file must not be world-readable (it now carries a fresh secret).
+    const mode = fs.statSync(cfgFile).mode & 0o777;
+    assert.equal(mode, 0o600);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("detectEnvKey reads the protocol-matching environment variable", () => {
+  const savedA = process.env.ANTHROPIC_API_KEY;
+  const savedO = process.env.OPENAI_API_KEY;
+  try {
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    assert.equal(detectEnvKey("anthropic"), null);
+    process.env.ANTHROPIC_API_KEY = `  ${testKey}  `;
+    assert.equal(detectEnvKey("anthropic"), testKey);
+    process.env.OPENAI_API_KEY = orKey;
+    assert.equal(detectEnvKey("openai"), orKey);
+    // Empty values are treated as absent.
+    process.env.ANTHROPIC_API_KEY = "   ";
+    assert.equal(detectEnvKey("anthropic"), null);
+  } finally {
+    if (savedA !== undefined) process.env.ANTHROPIC_API_KEY = savedA;
+    else delete process.env.ANTHROPIC_API_KEY;
+    if (savedO !== undefined) process.env.OPENAI_API_KEY = savedO;
+    else delete process.env.OPENAI_API_KEY;
+  }
+});
+
+test("maskKeyDisplay never reveals more than four leading/trailing chars", () => {
+  assert.equal(
+    maskKeyDisplay(testKey),
+    `${testKey.slice(0, 4)}****${testKey.slice(-4)}`,
+  );
+  assert.equal(maskKeyDisplay("short"), "****");
+  assert.equal(maskKeyDisplay(""), "(none)");
+  assert.equal(maskKeyDisplay(null), "(none)");
+  assert.equal(maskKeyDisplay(undefined), "(none)");
+});
