@@ -16,9 +16,6 @@ const XML_FOOTER: &str = "</w:body></w:document>";
 /// Packs an arbitrary `document.xml` body into a minimal DOCX container
 /// that also carries an auxiliary part (which must be ignored).
 pub(crate) fn build_docx_from_xml(body: &str) -> Vec<u8> {
-    use std::io::Write;
-    use zip::write::SimpleFileOptions;
-
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     writer
         .start_file("[Content_Types].xml", SimpleFileOptions::default())
