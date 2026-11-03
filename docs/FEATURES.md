@@ -60,6 +60,7 @@ A closed learning loop:
 - **Upload files** — PDF, DOCX, and images via Telegram or CLI (`@file.pdf`)
 - **Route A** — client-side text extraction (mammoth for DOCX, pdf-parse for PDF)
 - **Route B** — native API document blocks (PDF sent directly to Claude/OpenAI)
+- **Daemon-side DOCX** — gateway attachment parsing runs a hardened internal extractor (single fixed part, 32 MiB decompression cap, fail-closed on malformed archives); see [INTERNALS](INTERNALS.md)
 - **Image understanding** — photos analyzed via multimodal API (both Anthropic and OpenAI compatible)
 - **Tab completion** — `@` triggers file path completion in CLI
 

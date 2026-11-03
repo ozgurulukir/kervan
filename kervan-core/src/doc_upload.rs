@@ -6,6 +6,7 @@
 //!
 //! Validates file size (max 10MB) and format (only pdf/docx).
 
+use crate::docx_extract;
 use base64::Engine;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -110,43 +111,17 @@ fn build_pdf_attachment(path: &Path) -> Result<Value, DocError> {
 
 /// Builds a text attachment block from a DOCX file.
 ///
-/// Uses docx-rs to parse the document and extract text from all paragraphs.
+/// Extracts paragraph text from the OOXML container via the crate-internal
+/// `docx_extract` module (hardened for untrusted uploads).
 fn build_docx_attachment(path: &Path) -> Result<Value, DocError> {
     let bytes = std::fs::read(path)?;
-    let text = extract_text_from_docx(&bytes)?;
+    let text = docx_extract::extract_text(&bytes, docx_extract::MAX_DOCUMENT_XML_BYTES)
+        .map_err(|e| DocError::ParseError(e.to_string()))?;
 
     Ok(json!({
         "type": "text",
         "text": text
     }))
-}
-
-/// Extracts text content from DOCX bytes by iterating through paragraphs and runs.
-fn extract_text_from_docx(bytes: &[u8]) -> Result<String, DocError> {
-    let docx = docx_rs::read_docx(bytes).map_err(|e| DocError::ParseError(format!("{}", e)))?;
-
-    let mut text_parts: Vec<String> = Vec::new();
-
-    for child in docx.document.children {
-        if let docx_rs::DocumentChild::Paragraph(paragraph) = child {
-            let mut para_text = String::new();
-            for content in &paragraph.children {
-                if let docx_rs::ParagraphChild::Run(run) = content {
-                    for run_child in &run.children {
-                        if let docx_rs::RunChild::Text(text) = run_child {
-                            para_text.push_str(&text.text);
-                        }
-                    }
-                }
-            }
-            if !para_text.is_empty() {
-                text_parts.push(para_text);
-            }
-        }
-    }
-
-    let result = text_parts.join("\n");
-    Ok(result)
 }
 
 /// Builds a PDF attachment block directly from bytes (useful for testing).
@@ -304,23 +279,25 @@ mod tests {
 
     #[test]
     fn test_build_docx_attachment() {
-        // Create a minimal DOCX file using docx-rs
-        let docx = docx_rs::Docx::new()
-            .add_paragraph(
-                docx_rs::Paragraph::new().add_run(docx_rs::Run::new().add_text("Hello World")),
-            )
-            .add_paragraph(
-                docx_rs::Paragraph::new().add_run(docx_rs::Run::new().add_text("Second paragraph")),
-            );
-
+        // Minimal DOCX fixture from the crate-internal extractor module.
+        let docx =
+            crate::docx_extract::tests::build_docx_fixture(&["Hello World", "Second paragraph"]);
         let tmp = NamedTempFile::with_suffix(".docx").unwrap();
-        let file = std::fs::File::create(tmp.path()).unwrap();
-        docx.build().pack(file).unwrap();
+        std::fs::write(tmp.path(), &docx).unwrap();
 
         let result = build_attachment_from_file(tmp.path()).unwrap();
         assert_eq!(result["type"], "text");
         let text = result["text"].as_str().unwrap();
         assert!(text.contains("Hello World"));
         assert!(text.contains("Second paragraph"));
+    }
+
+    #[test]
+    fn test_build_docx_attachment_malformed_fails_closed() {
+        let tmp = NamedTempFile::with_suffix(".docx").unwrap();
+        std::fs::write(tmp.path(), b"not a zip container").unwrap();
+
+        let result = build_attachment_from_file(tmp.path());
+        assert!(matches!(result, Err(DocError::ParseError(_))));
     }
 }

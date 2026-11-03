@@ -31,7 +31,8 @@ ignore = "0.4"
 libc = "0.2"
 rusqlite = { version = "0.31", features = ["bundled"] }
 base64 = "0.22"
-docx-rs = "0.4"
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
+quick-xml = "0.41"
 mimalloc = { version = "0.1", default-features = false }
 sha2 = "0.10"
 atomic-write-file = "0.3.1"
