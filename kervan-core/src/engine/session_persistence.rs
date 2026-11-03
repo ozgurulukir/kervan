@@ -1102,8 +1102,33 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn make_test_dir() -> TempDir {
-        tempfile::tempdir().expect("failed to create temp dir")
+    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
+    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
+    struct CanonTestDir {
+        _inner: TempDir,
+        root: PathBuf,
+    }
+
+    impl CanonTestDir {
+        fn new() -> Self {
+            let inner = tempfile::tempdir().expect("failed to create temp dir");
+            let root = inner
+                .path()
+                .canonicalize()
+                .expect("failed to canonicalize temp dir");
+            Self {
+                _inner: inner,
+                root,
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.root
+        }
+    }
+
+    fn make_test_dir() -> CanonTestDir {
+        CanonTestDir::new()
     }
 
     #[test]

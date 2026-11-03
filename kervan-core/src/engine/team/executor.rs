@@ -4460,7 +4460,10 @@ mod tests {
     #[tokio::test]
     async fn test_execute_single_agent_writes_scoped_transcript() {
         let temp_dir = tempfile::tempdir().unwrap();
-        let sessions_dir = temp_dir.path().join("sessions");
+        // macOS tempdir ancestors are symlinks (/var -> private/var) which
+        // the storage symlink guard rejects; inject the canonical root.
+        let root = temp_dir.path().canonicalize().unwrap();
+        let sessions_dir = root.join("sessions");
         std::fs::create_dir_all(&sessions_dir).unwrap();
 
         let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
@@ -4474,7 +4477,7 @@ mod tests {
         let _ = TeamExecutor::execute_single_agent(
             api_client,
             vec![],
-            temp_dir.path().to_path_buf(),
+            root,
             "test-model".to_string(),
             "Analyze project structure thoroughly".to_string(),
             abort_rx,
@@ -5113,14 +5116,36 @@ mod team_budget_tests {
         }
     }
 
+    /// Temp dir whose handed-out root is canonicalized so macOS `/var -> private/var`
+    /// ancestors don't trip the symlink-prefix guard. In-tree symlinks stay untouched.
+    struct CanonTestDir {
+        _inner: tempfile::TempDir,
+        root: std::path::PathBuf,
+    }
+
+    impl CanonTestDir {
+        fn new() -> Self {
+            let inner = tempfile::tempdir().unwrap();
+            let root = inner.path().canonicalize().unwrap();
+            Self {
+                _inner: inner,
+                root,
+            }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.root
+        }
+    }
+
     /// Hermetic executor: tempdir cwd and sessions dir so nothing ever
     /// reaches the real `~/.kervan`, plus an event tap for assertions.
     fn hermetic_executor() -> (
         TeamExecutor,
         tokio::sync::broadcast::Receiver<TeamEvent>,
-        tempfile::TempDir,
+        CanonTestDir,
     ) {
-        let temp_dir = tempfile::tempdir().unwrap();
+        let temp_dir = CanonTestDir::new();
         let mut kit = crate::engine::kit::HeadlessEngineKit::for_test();
         kit.sessions_dir = Some(temp_dir.path().join("sessions"));
         let (tx, rx) = tokio::sync::broadcast::channel(64);

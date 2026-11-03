@@ -87,8 +87,14 @@ fn is_safe_skill_path(
         Ok(root) => root,
         Err(_) => return false,
     };
+    // Compare fully canonical components: `path` may contain symlinked
+    // ancestors (macOS /var -> private/var) that would never prefix-match the
+    // canonicalized `root`.
     target.starts_with(&root)
-        && (!directory_format || path.parent().is_some_and(|parent| parent.starts_with(root)))
+        && (!directory_format
+            || target
+                .parent()
+                .is_some_and(|parent| parent.starts_with(&root)))
 }
 
 #[async_trait]
