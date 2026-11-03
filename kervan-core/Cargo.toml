@@ -47,7 +47,7 @@ curve25519-dalek = "4.1"
 snow = "0.9"
 aho-corasick = "1.1"
 mdns-sd = "0.13"
-socket2 = "0.5"
+socket2 = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-service = "0.7"
