@@ -1,0 +1,29 @@
+version: 2
+updates:
+  # Rust daemon — Cargo.lock lives under kervan-core/
+  - package-ecosystem: "cargo"
+    directory: "/kervan-core"
+    schedule:
+      interval: "weekly"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # TypeScript surfaces — single root npm workspace lockfile
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # CI workflows
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

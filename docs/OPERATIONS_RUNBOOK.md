@@ -208,6 +208,27 @@ restart) — enforcement stops immediately; the registry is untouched:
 A refused gateway or tab recovers on its next reconnect; revoked/renamed
 entries can be dropped with `kervan trust revoke <path|sha256>`.
 
+## Dependency Automation (Dependabot)
+
+Three layers run on the repository (`.github/dependabot.yml` + repo settings):
+
+- **Alerts** — always on; vulnerable dependencies surface in the Security tab.
+- **Security updates** — enabled in repo settings; Dependabot opens auto-PRs
+  for alerts whenever a patched version is reachable from the declared
+  requirements.
+- **Version updates** — weekly; minor+patch grouped into one PR per ecosystem
+  (`cargo` @ `kervan-core`, `npm` @ root workspace, `github-actions`), major
+  bumps stay individual for deliberate review.
+
+Alert triage flow: bump the dependency if a patched version is reachable;
+remove or replace the dependency when its parent pins it below the patch
+(#238 replaced the blocked `docx-rs` chain with the internal `docx_extract`).
+Accepted risks (dev-scope, no upstream path — e.g. `minimatch` < 11) are
+recorded in the sweep history and re-checked each round.
+
+Rust-side bumps require rebuild + daemon/gateway restart after merge (see
+Daemon Restart); npm-side bumps ship via `./install.sh`.
+
 ## See also
 
 - [Release process](RELEASE.md)
