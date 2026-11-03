@@ -142,7 +142,9 @@ export function createProxiedFetch(
   const resolved = resolveProxyUrl(proxyUrl, env);
   if (!resolved) return fetch;
   const dispatcher = buildProxyDispatcher(resolved);
-  return ((input: RequestInfo | URL, init?: RequestInit) => {
+  // @types/node 26 models global fetch as an overloaded callable, so the
+  // wrapper must accept the widest input union to stay cast-compatible.
+  return ((input: string | URL | Request, init?: RequestInit) => {
     if (typeof input !== "string" && !(input instanceof URL)) {
       throw new TypeError(
         "Proxied Telegram fetch only supports string or URL input",
