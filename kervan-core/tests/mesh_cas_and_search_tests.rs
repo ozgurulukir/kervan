@@ -28,7 +28,10 @@ use tempfile::TempDir;
 use tokio::sync::RwLock;
 
 fn sha_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn pin_record(

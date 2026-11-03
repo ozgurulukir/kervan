@@ -50,7 +50,11 @@ impl IndexLayer for PluginMcpLayer {
             if let Some(ref url) = server.url {
                 hasher.update(url.as_bytes());
             }
-            let content_hash = format!("{:x}", hasher.finalize());
+            let content_hash = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
 
             let config_path = PathBuf::from(&server.config_path);
             let relative_path = config_path
@@ -106,7 +110,11 @@ impl IndexLayer for PluginMcpLayer {
             if let Some(ref v) = plugin.version {
                 hasher.update(v.as_bytes());
             }
-            let content_hash = format!("{:x}", hasher.finalize());
+            let content_hash = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
 
             let relative_path = plugin_path
                 .strip_prefix(project_root)

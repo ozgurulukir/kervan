@@ -143,7 +143,11 @@ impl IndexEntry {
     pub fn compute_sha256(content: &[u8]) -> String {
         let mut hasher = Sha256::new();
         hasher.update(content);
-        format!("{:x}", hasher.finalize())
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 }
 

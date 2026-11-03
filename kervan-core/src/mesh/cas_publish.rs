@@ -461,7 +461,10 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     fn sha_hex(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     fn write_exec_file(dir: &Path, rel: &str, bytes: &[u8]) {
