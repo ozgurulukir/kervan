@@ -14,7 +14,7 @@ use super::pairing::{
 use super::peers::PeerRegistry;
 use super::transport::{MeshClient, MeshTransportServer};
 use crate::config::MeshConfig;
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
@@ -211,7 +211,7 @@ impl MeshDiscoveryManager {
     }
 
     /// Processes an mDNS resolved service announcement.
-    async fn handle_resolved_service(&self, info: &ServiceInfo) {
+    async fn handle_resolved_service(&self, info: &ResolvedService) {
         let node_id = match info.get_property_val_str("node_id") {
             Some(id) if !id.trim().is_empty() => id.trim().to_string(),
             _ => return,
@@ -275,7 +275,7 @@ impl MeshDiscoveryManager {
         // Collect resolved IP addresses
         let mut endpoints = Vec::new();
         for addr in info.get_addresses() {
-            match addr {
+            match addr.to_ip_addr() {
                 IpAddr::V4(v4) => {
                     if !v4.is_loopback() && !v4.is_unspecified() {
                         endpoints.push(format!("{v4}:{port}"));
@@ -292,8 +292,9 @@ impl MeshDiscoveryManager {
         // If no non-loopback addresses were found, fall back to loopback if available
         if endpoints.is_empty() {
             for addr in info.get_addresses() {
-                if !addr.is_unspecified() {
-                    endpoints.push(match addr {
+                let ip = addr.to_ip_addr();
+                if !ip.is_unspecified() {
+                    endpoints.push(match ip {
                         IpAddr::V4(v4) => format!("{v4}:{port}"),
                         IpAddr::V6(v6) => format!("[{v6}]:{port}"),
                     });
