@@ -21,7 +21,7 @@ for arg in "$@"; do
 done
 
 echo "╔═══════════════════════════════════════╗"
-echo "║            Kervan Installer            ║"
+echo "║            Kervan Installer             ║"
 echo "╚═══════════════════════════════════════╝"
 echo ""
 

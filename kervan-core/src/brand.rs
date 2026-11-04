@@ -59,6 +59,12 @@ pub fn display_version() -> String {
 
 /// Pure version-string composition so the describe→suffix rules stay unit
 /// testable (clean / `+N.g<sha>` / `-dirty` formatting).
+///
+/// Accepted ambiguity: a custom tag whose name itself looks like
+/// `<x>-<count>-g<sha>` (e.g. `release-2-golden`) or ends in `-dirty` /
+/// `-broken` is parsed by the same segment rules and can fabricate a suffix
+/// on a clean tree. Unreachable under the `vYYYY.MM.MICRO` release-tag
+/// convention; accepted for parse simplicity.
 fn compose_display_version(base: &str, describe: &str) -> String {
     let describe = describe.trim();
     if describe.is_empty() {

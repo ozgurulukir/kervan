@@ -25,6 +25,9 @@ month, patch = micro increment within the month.
 
 The suffix is display-only (`brand::display_version()`); Cargo metadata is
 never modified, and git-less tarball builds simply print the bare version.
+The suffix refreshes only when a tracked file under the crate changes, so a
+rebuild right after `git commit`/`git tag` alone can still report the
+previous suffix (e.g. a stale `-dirty`) until any source file changes.
 The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 
 ## Release Flow
@@ -32,7 +35,9 @@ The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 1. Set the new version in `kervan-core/Cargo.toml` (`[package] version`).
 2. Run `scripts/release-sync-version.sh` to stamp the root and workspace
    `package.json` manifests and refresh `package-lock.json`.
-3. Update the matching `CHANGELOG.md` section.
+3. Update the matching `CHANGELOG.md` section and the literal version pins
+   in the docs (`README.md` title, `docs/USAGE.md`,
+   `docs/OPERATIONS_RUNBOOK.md`, the bug-report template placeholder).
 4. Run `npm run verify-all` and the gateway test commands.
 5. Commit the version and changelog changes.
 6. Create an annotated tag: `git tag -a v<version> -m "Kervan v<version>"`.
@@ -40,6 +45,14 @@ The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 
 Do not create a tag before the release commit is reviewed. Existing release
 tags are immutable; publish a new dated version when a release needs correction.
+
+**Release commits carrying `[skip ci]`**: the CI jobs that validate a
+release — the tag version-parity gate and the release build — fire only on
+`v*` tag pushes, and a `[skip ci]` commit suppresses them. When the release
+commit carries `[skip ci]`, run the equivalents locally after tagging:
+confirm `git describe --tags --exact-match HEAD` prints the release tag,
+confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
+`cargo build --release` inside `kervan-core/` for the artifact.
 
 ## Supported Platforms and Recovery
 
