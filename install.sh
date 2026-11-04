@@ -110,8 +110,10 @@ copy_workspace_pkg() {
   if [ -d "$src/patches" ]; then
     mkdir -p "$dst/patches" && cp -r "$src/patches/." "$dst/patches/"
   fi
-  # dist bundle directory
+  # dist bundle directory — cleared before copy so stale artifacts from
+  # older builds (e.g. pre-rebrand outfiles) never persist on destination.
   if [ -d "$src/dist" ]; then
+    rm -rf "$dst/dist"
     mkdir -p "$dst/dist" && cp -r "$src/dist/." "$dst/dist/"
   fi
   # package metadata
