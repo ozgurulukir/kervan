@@ -6,8 +6,9 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use ed25519_dalek::rand_core::UnwrapErr;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand::rngs::OsRng;
+use getrandom::SysRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -53,7 +54,10 @@ impl fmt::Debug for NodeIdentity {
 impl NodeIdentity {
     /// Generates a new random Ed25519 identity using the OS entropy source.
     pub fn generate(alias: Option<String>) -> Self {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        // ed25519-dalek 3.0 speaks rand_core 0.10, whose OsRng was removed;
+        // SysRng is the same getrandom(2)-backed OS CSPRNG, UnwrapErr adapts
+        // its fallible API to the panicking CryptoRng the generate() call needs.
+        let signing_key = SigningKey::generate(&mut UnwrapErr(SysRng));
         Self::from_signing_key(signing_key, alias)
     }
 
