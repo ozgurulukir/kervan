@@ -2,32 +2,57 @@
 
 ## Version Policy
 
-Kervan uses one monorepo version. The root `package.json` is the source of
-truth, and every workspace package manifest uses the same version. The root
-`package-lock.json` is the only Node lockfile (single npm workspace root);
-per-package lockfiles no longer exist.
+Kervan uses one monorepo version, and **`kervan-core/Cargo.toml` is the
+single source of truth**. Every Node workspace manifest (root `package.json`,
+`ts-ipc`, `gateways/*`) is stamped from it by
+`scripts/release-sync-version.sh`; the root `package-lock.json` is the only
+Node lockfile (single npm workspace root), refreshed by the same script.
+Breaking changes are called out in the `CHANGELOG.md` entry rather than
+encoded in the version number alone.
 
-Releases have followed Semantic Versioning — through 2.1.0 and again since
-the `3.0.0` rebrand, whose major bump encodes the breaking rebrand (ADR
-#228). Calendar versioning (`YYYY.MM.DD`, e.g. `2026.10.13`) was used for
-the 2026.10.13 entry; a `YYYY.MM.DD` string is a valid npm semver triple,
-so the release flow below works under either scheme. Breaking changes are
-called out in the `CHANGELOG.md` entry rather than encoded in the version
-number alone.
+**Calendar versioning (CalVer)**: versions follow `YYYY.MM.MICRO` (e.g.
+`2026.11.0`) — a valid Cargo/npm semver triple where major = year, minor =
+month, patch = micro increment within the month.
+
+**Build suffix**: the Rust binaries (`kervan-core`, `kervan-team`) enrich
+`--version` with a compile-time `git describe --always --tags --dirty
+--broken` suffix baked in by `kervan-core/build.rs`:
+
+- clean tagged build → `kervan-core 2026.11.0`
+- commits past the last tag → `kervan-core 2026.11.0+3.g1a2b3c4`
+- modified worktree → `kervan-core 2026.11.0+3.g1a2b3c4-dirty` (or
+  `2026.11.0-dirty` exactly at a tag)
+
+The suffix is display-only (`brand::display_version()`); Cargo metadata is
+never modified, and git-less tarball builds simply print the bare version.
+The suffix refreshes only when files under the crate change, so a rebuild
+right after `git commit`/`git tag` alone can still report the previous
+suffix (e.g. a stale `-dirty`) until any source file changes.
+The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 
 ## Release Flow
 
-1. Update the version in the root and all workspace manifests with `npm version
-<version> --no-git-tag-version --workspaces --include-workspace-root`.
-2. Update the matching `CHANGELOG.md` section and verify the root
-   `package-lock.json` agrees.
-3. Run `npm run verify-all` and the gateway test commands.
-4. Commit the version and changelog changes.
-5. Create an annotated tag: `git tag -a v<version> -m "Kervan v<version>"`.
-6. Push the commit and tag together: `git push origin HEAD v<version>`.
+1. Set the new version in `kervan-core/Cargo.toml` (`[package] version`).
+2. Run `scripts/release-sync-version.sh` to stamp the root and workspace
+   `package.json` manifests and refresh `package-lock.json`.
+3. Update the matching `CHANGELOG.md` section and the literal version pins
+   in the docs (`README.md` title, `docs/USAGE.md`,
+   `docs/OPERATIONS_RUNBOOK.md`, the bug-report template placeholder).
+4. Run `npm run verify-all` and the gateway test commands.
+5. Commit the version and changelog changes.
+6. Create an annotated tag: `git tag -a v<version> -m "Kervan v<version>"`.
+7. Push the commit and tag together: `git push origin HEAD v<version>`.
 
 Do not create a tag before the release commit is reviewed. Existing release
 tags are immutable; publish a new dated version when a release needs correction.
+
+**Release commits carrying `[skip ci]`**: the CI jobs that validate a
+release — the tag version-parity gate and the release build — fire only on
+`v*` tag pushes, and a `[skip ci]` commit suppresses them. When the release
+commit carries `[skip ci]`, run the equivalents locally after tagging:
+confirm `git describe --tags --exact-match HEAD` prints the release tag,
+confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
+`cargo build --release` inside `kervan-core/` for the artifact.
 
 ## Supported Platforms and Recovery
 
@@ -51,8 +76,9 @@ To rehearse the flow, use a temporary branch and a scratch version:
 
 ```bash
 git switch -c release-dry-run
-npm version 2026.10.14 --no-git-tag-version --workspaces --include-workspace-root
-git diff -- package.json */package.json package-lock.json
+# Edit kervan-core/Cargo.toml [package] version to the scratch value, then:
+scripts/release-sync-version.sh
+git diff -- kervan-core/Cargo.toml package.json ts-ipc/package.json gateways package-lock.json
 git switch -
 git branch -D release-dry-run
 ```

@@ -517,7 +517,7 @@ rm ~/.local/bin/kervan*
 
 ---
 
-**Version**: v3.0.0  
+**Version**: v2026.11.0  
 **Last updated**: 2026-06-19
 
 ## See also

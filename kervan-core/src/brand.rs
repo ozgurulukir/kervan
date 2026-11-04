@@ -37,6 +37,80 @@ pub const BIN_CORE: &str = "kervan-core";
 /// Team CLI binary name.
 pub const BIN_TEAM: &str = "kervan-team";
 
+// ── Version composition ─────────────────────────────────────────
+
+/// Git-describe build metadata captured at compile time by `build.rs`
+/// (`KERVAN_BUILD_DESCRIBE`). Empty when git was unavailable — tarball and
+/// non-repo builds then print the bare Cargo version, never fail.
+pub const BUILD_DESCRIBE: &str = match option_env!("KERVAN_BUILD_DESCRIBE") {
+    Some(describe) => describe,
+    None => "",
+};
+
+/// Unified `--version` payload shared by the `kervan-core` and `kervan-team`
+/// binaries: the Cargo (CalVer) version plus an optional git-describe build
+/// suffix, e.g. `2026.11.0`, `2026.11.0+3.g1a2b3c4` (commits since the last
+/// tag), `2026.11.0+3.g1a2b3c4-dirty` (modified worktree) or
+/// `2026.11.0-dirty` (modified tree exactly at a tag). The suffix is
+/// display-only; Cargo metadata is never touched.
+pub fn display_version() -> String {
+    compose_display_version(env!("CARGO_PKG_VERSION"), BUILD_DESCRIBE)
+}
+
+/// Pure version-string composition so the describe→suffix rules stay unit
+/// testable (clean / `+N.g<sha>` / `-dirty` formatting).
+///
+/// Accepted ambiguity: a custom tag whose name itself looks like
+/// `<x>-<count>-g<sha>` (e.g. `release-2-golden`) or ends in `-dirty` /
+/// `-broken` is parsed by the same segment rules and can fabricate a suffix
+/// on a clean tree. Unreachable under the `vYYYY.MM.MICRO` release-tag
+/// convention; accepted for parse simplicity.
+fn compose_display_version(base: &str, describe: &str) -> String {
+    let describe = describe.trim();
+    if describe.is_empty() {
+        return base.to_string();
+    }
+    let mut segments: Vec<&str> = describe.split('-').collect();
+    let mut tail = String::new();
+    if let Some(last) = segments.last() {
+        if *last == "dirty" || *last == "broken" {
+            tail = format!("-{last}");
+            segments.pop();
+        }
+    }
+    let head = match segments.as_slice() {
+        // Tagged describe `<tag>-<count>-g<sha>` (dashed tag names included):
+        // commits-since-tag plus the short SHA is the meaningful part.
+        [.., count, sha]
+            if !count.is_empty()
+                && count.bytes().all(|b| b.is_ascii_digit())
+                && sha.len() > 1
+                && sha.starts_with('g') =>
+        {
+            format!("+{count}.{sha}")
+        }
+        // Untagged repository (`--always`): a bare short SHA.
+        [only] if !is_base_tag(only, base) && is_sha_like(only) => format!("+{only}"),
+        // Exactly at a tag (or an unrecognized shape): the Cargo version is
+        // the whole story.
+        _ => String::new(),
+    };
+    format!("{base}{head}{tail}")
+}
+
+/// True when a lone describe segment is this exact version's tag, with or
+/// without the conventional `v` prefix (then no suffix is warranted).
+fn is_base_tag(candidate: &str, base: &str) -> bool {
+    candidate == base || candidate == format!("v{base}")
+}
+
+/// True for hex-only short-SHA-shaped segments (the `--always` fallback).
+fn is_sha_like(candidate: &str) -> bool {
+    candidate.len() >= 4
+        && candidate.len() <= 40
+        && candidate.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Builds a brand-namespaced environment variable name: `env("HOME")`
 /// resolves to `KERVAN_HOME`.
 pub fn env(name: &str) -> String {
@@ -123,6 +197,67 @@ mod tests {
         assert!(
             rendered.ends_with(HOME_DIR_NAME),
             "default home '{rendered}' must end with {HOME_DIR_NAME}"
+        );
+    }
+
+    #[test]
+    fn version_composition_formats_describe_suffixes() {
+        // No metadata (git-less tarball build): bare Cargo version.
+        assert_eq!(compose_display_version("2026.11.0", ""), "2026.11.0");
+        // Clean tree exactly at the release tag: no suffix, with/without `v`.
+        assert_eq!(
+            compose_display_version("2026.11.0", "v2026.11.0"),
+            "2026.11.0"
+        );
+        assert_eq!(
+            compose_display_version("2026.11.0", "2026.11.0"),
+            "2026.11.0"
+        );
+        // N commits past a tag: `+<count>.g<sha>`.
+        assert_eq!(
+            compose_display_version("2026.11.0", "v2.1.0-24-g054b763"),
+            "2026.11.0+24.g054b763"
+        );
+        // Dashed non-version tag names still resolve count+sha.
+        assert_eq!(
+            compose_display_version("2026.11.0", "tokens-v1-3-gdeadbee"),
+            "2026.11.0+3.gdeadbee"
+        );
+        // Dirty tree past a tag: `-dirty` appended to the suffix.
+        assert_eq!(
+            compose_display_version("2026.11.0", "v2.1.0-24-g054b763-dirty"),
+            "2026.11.0+24.g054b763-dirty"
+        );
+        // Dirty exactly at the release tag: `-dirty` alone.
+        assert_eq!(
+            compose_display_version("2026.11.0", "v2026.11.0-dirty"),
+            "2026.11.0-dirty"
+        );
+        // Untagged repo (`--always`): bare SHA becomes the suffix.
+        assert_eq!(
+            compose_display_version("2026.11.0", "1a2b3c4"),
+            "2026.11.0+1a2b3c4"
+        );
+        assert_eq!(
+            compose_display_version("2026.11.0", "1a2b3c4-dirty"),
+            "2026.11.0+1a2b3c4-dirty"
+        );
+        // Corrupted refs (`--broken`) degrade like dirty.
+        assert_eq!(
+            compose_display_version("2026.11.0", "v2026.11.0-broken"),
+            "2026.11.0-broken"
+        );
+    }
+
+    #[test]
+    fn display_version_is_anchored_on_the_cargo_base() {
+        // Display output always leads with the Cargo version; the describe
+        // suffix, when present, only trails it.
+        let rendered = display_version();
+        let base = env!("CARGO_PKG_VERSION");
+        assert!(
+            rendered.starts_with(base),
+            "display_version '{rendered}' must be anchored on the Cargo base '{base}'"
         );
     }
 }

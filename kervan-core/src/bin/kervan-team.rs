@@ -2703,6 +2703,7 @@ COMMANDS:
     catalog <cmd>       Query and manage centralized catalog (list, inspect, get, history, why, explore, status, sync, prune, tail, fleet, extract-decisions, decisions)
 
 FLAGS:
+    -V, --version          Print version information and exit
     --step, -s             Enable wave checkpoints (step-by-step interactive mode)
     --output, -o <path>    Persist agent deliverables to a file or directory
     --if-stale             Skip execution if all target deliverables are fresh
@@ -2737,12 +2738,19 @@ EXAMPLES:
     kervan-team catalog tail [--from N] [--follow] [--limit L]
 "#;
 
+/// Prints the command table plus the unified version footer so `--help`
+/// surfaces the build version exactly like `--version` does (issue #232).
+fn print_usage() {
+    println!("{USAGE}");
+    println!("{} {}", brand::BIN_TEAM, brand::display_version());
+}
+
 #[tokio::main]
 async fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
 
     if raw_args.len() < 2 {
-        println!("{}", USAGE);
+        print_usage();
         std::process::exit(1);
     }
 
@@ -2753,7 +2761,12 @@ async fn main() {
     let mut i = 0;
     while i < raw_args.len() {
         let arg = &raw_args[i];
-        if arg == "--step" || arg == "-s" {
+        if arg == "--version" || arg == "-V" {
+            // Unified version payload shared with kervan-core (issue #232):
+            // CalVer base plus the git-describe build suffix.
+            println!("{} {}", brand::BIN_TEAM, brand::display_version());
+            std::process::exit(0);
+        } else if arg == "--step" || arg == "-s" {
             step_by_step = true;
             i += 1;
         } else if arg == "--if-stale" {
@@ -2780,7 +2793,7 @@ async fn main() {
     }
 
     if args.len() < 2 {
-        println!("{}", USAGE);
+        print_usage();
         std::process::exit(1);
     }
 
@@ -2788,7 +2801,7 @@ async fn main() {
 
     let result = match command.as_str() {
         "help" | "--help" | "-h" => {
-            println!("{}", USAGE);
+            print_usage();
             return;
         }
         "match" => {

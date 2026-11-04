@@ -36,6 +36,10 @@ import {
 } from "./config.js";
 import { maskKeyDisplay, runOnboard } from "./onboard.js";
 import { probeProvider } from "./providerProbe.js";
+// Single-sourced package version (scripts/release-sync-version.sh keeps this
+// in lockstep with kervan-core/Cargo.toml); replaces the stale hardcoded
+// "kervan 2.1.0" constant.
+import packageJson from "./package.json";
 // @ts-ignore — pdf-parse and mammoth loaded dynamically for CJS compat
 let pdf: any;
 let mammoth: any;
@@ -234,7 +238,7 @@ function printWelcome(sessionId: string, model: string, cwd: string) {
   const line = "─".repeat(Math.min(cols - 2, 70));
 
   console.log(
-    `${FG_ORANGE}${BOLD}  Welcome to Kervan ${RESET}${DIM}v3.0.0${RESET}`,
+    `${FG_ORANGE}${BOLD}  Welcome to Kervan ${RESET}${DIM}v${packageJson.version}${RESET}`,
   );
   console.log(`${FG_GRAY}${line}${RESET}`);
   console.log(`  ${DIM}Session${RESET}  ${sessionId}`);
@@ -960,7 +964,7 @@ function completer(line: string): [string[], string] {
 // ═══════════════════════════════════════════════════════════════
 function printHelp(): void {
   console.log(
-    `${FG_ORANGE}${BOLD}Kervan v3.0.0${RESET} — AI coding assistant powered by Rust\n`,
+    `${FG_ORANGE}${BOLD}Kervan v${packageJson.version}${RESET} — AI coding assistant powered by Rust\n`,
   );
   console.log(`${BOLD}USAGE:${RESET}`);
   console.log(`  kervan [OPTIONS] [PROMPT]`);
@@ -1015,7 +1019,7 @@ function printHelp(): void {
 }
 
 function printVersion(): void {
-  console.log("kervan 2.1.0");
+  console.log(`kervan ${packageJson.version}`);
 }
 
 function resolveCoreBinary(): string {

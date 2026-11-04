@@ -1307,7 +1307,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let opts = match action {
         startup::CliAction::Version => {
-            println!("kervan-core {}", env!("CARGO_PKG_VERSION"));
+            println!("{} {}", brand::BIN_CORE, brand::display_version());
             return Ok(());
         }
         startup::CliAction::Help => {
