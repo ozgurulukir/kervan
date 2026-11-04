@@ -43,6 +43,9 @@ pub async fn discover_skills(cwd: &Path) -> Vec<SkillInfo> {
         skills.extend(plugin_skills);
     }
 
+    // Deterministic order regardless of filesystem readdir order: prompt
+    // builders and team sub-agents rely on stable, reproducible output.
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
     skills
 }
 

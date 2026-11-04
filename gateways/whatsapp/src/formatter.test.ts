@@ -314,10 +314,14 @@ describe("PBT: Property 3 — Markdown formatting", () => {
   test("**bold** converts to *bold*", () => {
     // Generate words without *, _, or ` to avoid ambiguity
     const safeWord = fc
-      .stringOf(
+      .array(
         fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789 ".split("")),
-        { minLength: 1, maxLength: 20 },
+        {
+          minLength: 1,
+          maxLength: 20,
+        },
       )
+      .map((chars) => chars.join(""))
       .filter((s) => s.trim().length > 0);
 
     fc.assert(
@@ -332,10 +336,14 @@ describe("PBT: Property 3 — Markdown formatting", () => {
 
   test("*italic* converts to _italic_", () => {
     const safeWord = fc
-      .stringOf(
+      .array(
         fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789 ".split("")),
-        { minLength: 1, maxLength: 20 },
+        {
+          minLength: 1,
+          maxLength: 20,
+        },
       )
+      .map((chars) => chars.join(""))
       .filter((s) => s.trim().length > 0);
 
     fc.assert(
@@ -349,12 +357,14 @@ describe("PBT: Property 3 — Markdown formatting", () => {
   });
 
   test("code blocks are preserved", () => {
-    const safeCode = fc.stringOf(
-      fc.constantFrom(
-        ..."abcdefghijklmnopqrstuvwxyz0123456789 \n=;(){}[]".split(""),
-      ),
-      { minLength: 0, maxLength: 50 },
-    );
+    const safeCode = fc
+      .array(
+        fc.constantFrom(
+          ..."abcdefghijklmnopqrstuvwxyz0123456789 \n=;(){}[]".split(""),
+        ),
+        { minLength: 0, maxLength: 50 },
+      )
+      .map((chars) => chars.join(""));
 
     fc.assert(
       fc.property(safeCode, (code) => {
