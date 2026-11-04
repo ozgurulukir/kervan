@@ -141,10 +141,23 @@ describe("PBT: Property 8 — E.164 validation", () => {
         fc
           .integer({ min: 1, max: 20 })
           .chain((len) =>
-            fc.stringOf(
-              fc.constantFrom("0", "1", "2", "3", "4", "5", "6", "7", "8", "9"),
-              { minLength: len, maxLength: len },
-            ),
+            fc
+              .array(
+                fc.constantFrom(
+                  "0",
+                  "1",
+                  "2",
+                  "3",
+                  "4",
+                  "5",
+                  "6",
+                  "7",
+                  "8",
+                  "9",
+                ),
+                { minLength: len, maxLength: len },
+              )
+              .map((chars) => chars.join("")),
           ),
         (digits) => {
           const phone = "+" + digits;
