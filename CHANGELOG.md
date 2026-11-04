@@ -3,9 +3,10 @@
 All notable changes to Kervan are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versions follow Semantic Versioning (the 2026.10.13 entry used calendar
-versioning; the 3.0.0 rebrand returned to semver, its major bump encoding
-the break).
+Versioning is calendar-based (CalVer, `YYYY.MM.MICRO`) since 2026.11.0;
+earlier releases used Semantic Versioning (the 2026.10.13 entry was
+calendar-dated, and the 3.0.0 rebrand returned to semver with its major bump
+encoding the break).
 
 ## [3.0.0] — Rebrand
 
@@ -50,6 +51,19 @@ the break).
   plus the team-orchestration guidance block sub-agents cannot act on),
   via the new `teams.lean_subagent_context` knob (default `true`);
   `false` restores exact full inheritance.
+
+### Changed
+
+- Versioning umbrella (issue #232): CalVer adoption — the single monorepo
+  version moves to `YYYY.MM.MICRO` starting at `2026.11.0`, sourced from
+  `kervan-core/Cargo.toml` and stamped onto every Node workspace manifest by
+  the new `scripts/release-sync-version.sh` (see docs/RELEASE.md). `--version`
+  is unified across all three surfaces: `kervan-core` and `kervan-team` now
+  print the Cargo version plus a compile-time `git describe` build suffix
+  (`+3.g1a2b3c4` past a tag, `-dirty` on a modified tree, empty on git-less
+  builds) via `build.rs`/`brand::display_version()`, and `kervan-team` gains
+  `--version`/`-V` plus a version footer on `--help`; the `kervan` CLI drops
+  its stale hardcoded "2.1.0" and reads the package manifest instead.
 
 ### Security
 
