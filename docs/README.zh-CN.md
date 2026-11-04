@@ -647,7 +647,7 @@ QueryEngine.submit_message_with_attachments()
 ### 前置条件
 
 - Rust (1.96+) — [rustup.rs](https://rustup.rs)
-- Node.js (22+) — [nodejs.org](https://nodejs.org)
+- Node.js (22.19+) — [nodejs.org](https://nodejs.org)
 - LLM API Key（Anthropic、OpenRouter 或任意 OpenAI 兼容服务）
 
 ### Linux / macOS
