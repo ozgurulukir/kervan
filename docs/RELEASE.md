@@ -25,9 +25,9 @@ month, patch = micro increment within the month.
 
 The suffix is display-only (`brand::display_version()`); Cargo metadata is
 never modified, and git-less tarball builds simply print the bare version.
-The suffix refreshes only when a tracked file under the crate changes, so a
-rebuild right after `git commit`/`git tag` alone can still report the
-previous suffix (e.g. a stale `-dirty`) until any source file changes.
+The suffix refreshes only when files under the crate change, so a rebuild
+right after `git commit`/`git tag` alone can still report the previous
+suffix (e.g. a stale `-dirty`) until any source file changes.
 The `kervan` CLI prints its manifest version from `ts-ipc/package.json`.
 
 ## Release Flow
