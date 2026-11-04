@@ -23,15 +23,14 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      # rust-cache trims target/ before saving (drops stale workspace
+      # artifacts, incremental state and test binaries) so cache blobs stay
+      # small; keys derive from rustc version + Cargo.lock + job id.
       - name: Cache cargo
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/
-            ~/.cargo/git/
-            kervan-core/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('kervan-core/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          workspaces: kervan-core
+          cache-on-failure: true
 
       - name: Cargo check
         run: cargo check --manifest-path kervan-core/Cargo.toml
@@ -52,15 +51,14 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # rust-cache trims target/ before saving (drops stale workspace
+      # artifacts, incremental state and test binaries) so cache blobs stay
+      # small; keys derive from rustc version + Cargo.lock + job id.
       - name: Cache cargo
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/
-            ~/.cargo/git/
-            kervan-core/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('kervan-core/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          workspaces: kervan-core
+          cache-on-failure: true
 
       - name: Cargo test
         run: cargo test --manifest-path kervan-core/Cargo.toml -- --test-threads=2
