@@ -23,7 +23,11 @@ encoding the break).
   stopped — see the PR runbook. Version 2.1.0 → 3.0.0: the brand break IS
   the breaking change.
 
-## [Unreleased]
+## [2026.11.0] - 2026-11-05
+
+First CalVer (`YYYY.MM.MICRO`) release. The last tagged release was v2.1.0,
+so this entry also sweeps in the untagged 3.0.0 rebrand (section above) and
+the interim work summarized in the bullets below.
 
 ### Added
 
@@ -51,6 +55,12 @@ encoding the break).
   plus the team-orchestration guidance block sub-agents cannot act on),
   via the new `teams.lean_subagent_context` knob (default `true`);
   `false` restores exact full inheritance.
+- Onboarding: `kervan init` first-run wizard with a verify-before-save
+  probe (#258) — guided config bootstrap whose probe validates the settings
+  before they are persisted.
+- Dependabot dependency automation (#239): weekly grouped cargo / npm /
+  GitHub Actions bumps plus patch-level security updates, wired into the
+  repository (config + runbook).
 
 ### Changed
 
@@ -64,6 +74,13 @@ encoding the break).
   builds) via `build.rs`/`brand::display_version()`, and `kervan-team` gains
   `--version`/`-V` plus a version footer on `--help`; the `kervan` CLI drops
   its stale hardcoded "2.1.0" and reads the package manifest instead.
+- Rebrand delivery: the baoclaw → kervan rebrand (code, fleet, remote, brand
+  layer) shipped as the untagged [3.0.0] entry above; this is the first
+  tagged release to carry it.
+- Mesh/fleet hardening wave: distributed fleet fixes from the interim sweep
+  plus dependency bumps — `mdns-sd` 0.20 (`ResolvedService`/`ScopedIp` API),
+  `curve25519-dalek` 5.0, and an ed25519-dalek 3.0 keygen hardening —
+  keeping LAN discovery and the sovereign identity current.
 
 ### Security
 
@@ -73,6 +90,10 @@ encoding the break).
   daemon-owned, not group/world-writable files that parse as the expected
   schema. A planted `<cwd>/.kervan/mesh_identity.json` is reported in a
   warning and must be copied manually after inspection.
+- Supply-chain remediation (#238): removed the `docx-rs` dependency in
+  favor of a hardened internal extractor (quick-xml 0.41), bumped `zip` to
+  9.3.0 (GHSA-m665-v7pm-7grj, GHSA-8hxf-qr8p-62x4), patched `rustls`, and
+  closed all six open Dependabot alerts.
 
 ## [2026.10.13] - 2026-10-13
 
