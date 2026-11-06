@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod mesh;
 pub mod models;
 pub mod permissions;
+pub mod platform;
 pub mod state;
 pub mod tools;
 pub mod utils;

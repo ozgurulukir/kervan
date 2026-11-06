@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
-use tokio::net::UnixListener;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 use super::protocol::*;
+use crate::platform::ipc::{
+    self, BufReaderTransport, BufWriterTransport, TransportListener, TransportStream,
+};
 
 /// IPC error types
 #[derive(Debug, thiserror::Error)]
@@ -18,36 +20,37 @@ pub enum IpcError {
     ConnectionClosed,
 }
 
-/// IPC server listening on a Unix Domain Socket
+/// IPC server listening on a local socket (unix domain socket on unix,
+/// named pipe on Windows — see [`crate::platform::ipc`]).
 pub struct IpcServer {
-    listener: UnixListener,
+    listener: TransportListener,
     socket_path: PathBuf,
 }
 
 /// A single IPC connection with buffered read/write
 pub struct IpcConnection {
-    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
-    writer: BufWriter<tokio::net::unix::OwnedWriteHalf>,
+    reader: BufReaderTransport,
+    writer: BufWriterTransport,
 }
 
 /// The read half of a split connection — owned exclusively by whichever task
 /// reads requests, so it never contends with event writers.
 pub struct IpcReader {
-    reader: BufReader<tokio::net::unix::OwnedReadHalf>,
+    reader: BufReaderTransport,
 }
 
 /// The write half of a split connection, meant to live behind a shared mutex
 /// and be used by request responses, turn-event streams and broadcasts alike.
 pub struct IpcWriter {
-    writer: BufWriter<tokio::net::unix::OwnedWriteHalf>,
+    writer: BufWriterTransport,
 }
 
 impl IpcServer {
-    /// Bind to a Unix Domain Socket at the given path.
-    /// Sets file permissions to 0600 (owner-only access).
+    /// Bind to a local socket at the given path.
+    /// Sets socket file permissions to 0600 on unix (owner-only access).
     pub async fn bind(socket_path: &Path) -> std::io::Result<Self> {
         if socket_path.exists() {
-            match tokio::net::UnixStream::connect(socket_path).await {
+            match ipc::connect(socket_path).await {
                 Ok(_) => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::AddrInUse,
@@ -68,9 +71,10 @@ impl IpcServer {
             }
         }
 
-        let listener = UnixListener::bind(socket_path)?;
+        let listener = ipc::bind(socket_path)?;
 
-        // Set socket file permissions to 0600
+        // Set socket file permissions to 0600 (unix only; named pipes have
+        // no socket file).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -86,12 +90,9 @@ impl IpcServer {
 
     /// Accept a new connection, wrapping it in BufReader/BufWriter.
     pub async fn accept(&self) -> std::io::Result<IpcConnection> {
-        let (stream, _addr) = self.listener.accept().await?;
-        let (read_half, write_half) = stream.into_split();
-        Ok(IpcConnection {
-            reader: BufReader::new(read_half),
-            writer: BufWriter::new(write_half),
-        })
+        let stream = ipc::accept(&self.listener).await?;
+        let (reader, writer) = ipc::split_stream(stream);
+        Ok(IpcConnection { reader, writer })
     }
 
     /// Returns the socket path.
@@ -107,13 +108,10 @@ impl Drop for IpcServer {
 }
 
 impl IpcConnection {
-    /// Create an IpcConnection wrapping an existing UnixStream.
-    pub fn from_stream(stream: tokio::net::UnixStream) -> Self {
-        let (read_half, write_half) = stream.into_split();
-        Self {
-            reader: BufReader::new(read_half),
-            writer: BufWriter::new(write_half),
-        }
+    /// Create an IpcConnection wrapping an existing transport stream.
+    pub fn from_stream(stream: TransportStream) -> Self {
+        let (reader, writer) = ipc::split_stream(stream);
+        Self { reader, writer }
     }
 
     /// Split into an exclusively-owned reader and a shared, mutex-guarded
@@ -262,7 +260,7 @@ impl IpcWriter {
 
 /// Encode a JSON-RPC frame and write it as one NDJSON line.
 async fn send_json<T: serde::Serialize>(
-    writer: &mut BufWriter<tokio::net::unix::OwnedWriteHalf>,
+    writer: &mut BufWriterTransport,
     value: &T,
 ) -> std::io::Result<()> {
     let bytes = encode_ndjson(value)
@@ -275,8 +273,7 @@ async fn send_json<T: serde::Serialize>(
 mod tests {
     use super::*;
     use serde_json::json;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixStream;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn test_ipc_server_roundtrip() {
@@ -297,11 +294,10 @@ mod tests {
         }
 
         // 2. Connect a client
-        let client_stream = UnixStream::connect(&socket_path).await.unwrap();
+        let client_stream = ipc::connect(&socket_path).await.unwrap();
         let mut conn = server.accept().await.unwrap();
 
-        let (client_read, mut client_write) = client_stream.into_split();
-        let mut client_reader = BufReader::new(client_read);
+        let (mut client_reader, mut client_write) = ipc::split_stream(client_stream);
 
         // 3. Client sends a request, server receives it
         let request = json!({
@@ -368,7 +364,7 @@ mod tests {
         let socket_path = dir.path().join("closed.sock");
 
         let server = IpcServer::bind(&socket_path).await.unwrap();
-        let client_stream = UnixStream::connect(&socket_path).await.unwrap();
+        let client_stream = ipc::connect(&socket_path).await.unwrap();
         let mut conn = server.accept().await.unwrap();
 
         // Drop the client to close the connection
@@ -384,11 +380,10 @@ mod tests {
         let socket_path = dir.path().join("error.sock");
 
         let server = IpcServer::bind(&socket_path).await.unwrap();
-        let client_stream = UnixStream::connect(&socket_path).await.unwrap();
+        let client_stream = ipc::connect(&socket_path).await.unwrap();
         let mut conn = server.accept().await.unwrap();
 
-        let (client_read, _client_write) = client_stream.into_split();
-        let mut client_reader = BufReader::new(client_read);
+        let (mut client_reader, _client_write) = ipc::split_stream(client_stream);
 
         conn.send_error(
             Some(RequestId::Number(5)),

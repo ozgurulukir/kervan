@@ -103,39 +103,6 @@ impl SharedState {
     }
 }
 
-/// Socket directory for all Kervan daemon instances
-fn socket_dir() -> PathBuf {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
-            if !xdg.is_empty() && std::path::Path::new(&xdg).exists() {
-                let dir = PathBuf::from(xdg).join("kervan-sockets");
-                let _ = std::fs::create_dir_all(&dir);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-                }
-                return dir;
-            }
-        }
-    }
-    let dir = std::env::temp_dir().join("kervan-sockets");
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!(
-            "[ipc] WARNING: could not create socket dir {}: {}",
-            dir.display(),
-            e
-        );
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
-    dir
-}
-
 /// Compute a stable hash of the working directory path: 16 hex chars for a
 /// short, stable ID. Delegates to the engine's canonical implementation so
 /// session-id construction and resume's surface matching never diverge.
@@ -149,50 +116,19 @@ fn legacy_cwd_hash(cwd: &str) -> String {
 
 fn make_socket_path(cwd: &str) -> PathBuf {
     let hash = cwd_hash(cwd);
-    socket_dir().join(format!("kervan-cwd-{}.sock", hash))
+    kervan_core::platform::paths::socket_path(&format!("kervan-cwd-{}.sock", hash))
 }
 
 /// Preferred fixed socket path for the machine-level single daemon (P3-1c).
 ///
 /// Linux: $XDG_RUNTIME_DIR/kervan.sock (typically /run/user/<UID>/kervan.sock)
 /// macOS: /tmp/kervan-sockets/kervan.sock
-/// Windows: %TEMP%/kervan-sockets/kervan.sock
+/// Windows: %TEMP%/kervan-sockets/kervan.sock (served as the named pipe
+/// `\\.\pipe\kervan-kervan.sock` — see `platform::ipc`)
 ///
 /// Falls back to None if no suitable directory exists (then use cwd-hash path).
 fn fixed_socket_path() -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
-            if !xdg.is_empty() && std::path::Path::new(&xdg).exists() {
-                return Some(PathBuf::from(xdg).join(brand::SOCKET_NAME));
-            }
-        }
-        None
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let dir = std::env::temp_dir().join("kervan-sockets");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!(
-                "[ipc] WARNING: could not create socket dir {}: {}",
-                dir.display(),
-                e
-            );
-        }
-        Some(dir.join(brand::SOCKET_NAME))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let dir = std::env::temp_dir().join("kervan-sockets");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!(
-                "[ipc] WARNING: could not create socket dir {}: {}",
-                dir.display(),
-                e
-            );
-        }
-        Some(dir.join(brand::SOCKET_NAME))
-    }
+    kervan_core::platform::paths::fixed_socket_path(brand::SOCKET_NAME)
 }
 
 /// Try fixed socket first, fall back to cwd-hash for backward compat (P3-1c).
@@ -1937,7 +1873,9 @@ async fn try_connect_daemon() -> Option<IpcConnection> {
     if !socket_path.exists() {
         return None;
     }
-    let stream = tokio::net::UnixStream::connect(&socket_path).await.ok()?;
+    let stream = kervan_core::platform::ipc::connect(&socket_path)
+        .await
+        .ok()?;
     let mut conn = IpcConnection::from_stream(stream);
     let init_params = serde_json::json!({
         "cwd": ".",

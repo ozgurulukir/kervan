@@ -1422,14 +1422,14 @@ mod mailbox_thread_tests {
 /// creation time (the mode only applies to the fresh file, so an existing
 /// journal's permissions are never touched) — the journal carries envelope
 /// payload snapshots and must never blink into existence world-readable.
+/// ACL hardening on Windows is a later platform phase.
 async fn append_journal_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
-    let mut f = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-        .await?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut f = options.open(path).await?;
     f.write_all(line.as_bytes()).await?;
     f.write_all(b"\n").await?;
     f.flush().await?;

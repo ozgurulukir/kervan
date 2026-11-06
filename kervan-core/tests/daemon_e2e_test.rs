@@ -24,9 +24,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, Mutex};
+
+use kervan_core::platform::ipc::{self, TransportStream};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 const TURN_TIMEOUT: Duration = Duration::from_secs(240);
@@ -157,8 +158,8 @@ struct Client {
 
 impl Client {
     async fn connect(socket_path: &Path) -> Self {
-        let stream = UnixStream::connect(socket_path).await.expect("connect");
-        let (read_half, write_half) = stream.into_split();
+        let stream: TransportStream = ipc::connect(socket_path).await.expect("connect");
+        let (read_half, write_half) = ipc::split_stream(stream);
         let (req_tx, mut req_rx) = mpsc::channel::<(u64, String, Value, PendingReply)>(64);
         let pending: Arc<Mutex<std::collections::HashMap<u64, PendingReply>>> =
             Arc::new(Mutex::new(std::collections::HashMap::new()));
@@ -186,7 +187,8 @@ impl Client {
         let pending_for_reader = Arc::clone(&pending);
         let events_for_reader = Arc::clone(&events);
         tokio::spawn(async move {
-            let mut reader = BufReader::new(read_half);
+            // read_half is already buffered (ipc::split_stream wraps both ends).
+            let mut reader = read_half;
             let mut line = String::new();
             loop {
                 line.clear();

@@ -16,7 +16,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -898,7 +897,7 @@ impl WakeManager {
                     "Cannot save wake subscriptions because the state file could not be written: {error}"
                 )
             })?;
-        let _ = std::fs::set_permissions(&self.config_path, std::fs::Permissions::from_mode(0o600));
+        let _ = crate::platform::perms::secure_file(&self.config_path);
         Ok(())
     }
 }
