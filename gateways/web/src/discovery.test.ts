@@ -1,0 +1,105 @@
+import { strict as assert } from "node:assert";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, describe, test } from "node:test";
+import { discoverDaemons } from "../src/discovery.js";
+import type { DaemonInfo } from "kervan-ipc";
+
+// ── process.platform stub seam (trustCard-style mock) ──
+const PLATFORM_KEY = Symbol.for("kervan-platform-stub");
+type PlatformTarget = NodeJS.Process & { [PLATFORM_KEY]?: string };
+
+function stubPlatform(value: string): void {
+  const target = process as PlatformTarget;
+  target[PLATFORM_KEY] = target[PLATFORM_KEY] ?? process.platform;
+  Object.defineProperty(process, "platform", { value, configurable: true });
+}
+
+function restorePlatform(): void {
+  const target = process as PlatformTarget;
+  if (target[PLATFORM_KEY] !== undefined) {
+    Object.defineProperty(process, "platform", {
+      value: target[PLATFORM_KEY],
+      configurable: true,
+    });
+  }
+}
+
+function metaWith(overrides: Partial<DaemonInfo>): DaemonInfo {
+  return {
+    pid: process.pid,
+    cwd: "/w",
+    session_id: "s",
+    socket: "placeholder",
+    started_at: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+describe("web discovery: win32 named-pipe branch", () => {
+  test("degrades to the meta-directory scan — no existsSync on meta.socket", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-webdisc-"));
+    try {
+      stubPlatform("win32");
+      const PIPE = "\\\\.\\pipe\\kervan-kervan.sock";
+      writeFileSync(
+        path.join(tempDir, "pipe.json"),
+        JSON.stringify(metaWith({ socket: PIPE })),
+      );
+      writeFileSync(
+        path.join(tempDir, "dead.json"),
+        JSON.stringify(metaWith({ pid: 999_999_999, socket: PIPE })),
+      );
+      const found = discoverDaemons(tempDir);
+      assert.equal(found.length, 1, "liveness only — no filesystem probe");
+      assert.equal(found[0].socket, PIPE);
+    } finally {
+      restorePlatform();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("web discovery: POSIX fixed-socket meta branch (regression)", () => {
+  if (process.platform === "win32") return;
+
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-webdisc-"));
+  const fixed = path.join(tempDir, "kervan.sock");
+  const prevXdg = process.env.XDG_RUNTIME_DIR;
+
+  after(() => {
+    if (prevXdg === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = prevXdg;
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("fixed socket + live meta returns the real pid/cwd", () => {
+    process.env.XDG_RUNTIME_DIR = tempDir;
+    mkdirSync(fixed, { mode: 0o600 }); // unix socket file stand-in
+    writeFileSync(
+      fixed.replace(/\.sock$/, ".json"),
+      JSON.stringify(
+        metaWith({
+          socket: fixed,
+          pid: process.pid,
+          cwd: "/live",
+        }),
+      ),
+    );
+    const found = discoverDaemons();
+    assert.equal(found.length, 1);
+    assert.equal(found[0].pid, process.pid);
+    assert.equal(found[0].cwd, "/live");
+  });
+
+  test("fixed socket + stale meta falls back to the synthesized entry", () => {
+    process.env.XDG_RUNTIME_DIR = tempDir;
+    // Remove the meta file → socket itself is the source of truth.
+    rmSync(fixed.replace(/\.sock$/, ".json"));
+    const found = discoverDaemons();
+    assert.equal(found.length, 1);
+    assert.equal(found[0].pid, -1, "synthesized (display only)");
+    assert.equal(found[0].socket, fixed);
+  });
+});

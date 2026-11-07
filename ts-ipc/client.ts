@@ -7,6 +7,7 @@ import type {
   NotificationHandler,
 } from "./protocol/types.js";
 import type { IpcMethodMap, IpcMethodName } from "./protocol/methods.js";
+import { toConnectPath } from "./platform.js";
 
 export type { IpcClientOptions };
 
@@ -32,11 +33,15 @@ export class IpcClient {
   }
 
   /**
-   * Connect to a Unix Domain Socket at the given path.
+   * Connect to the daemon's local socket at the given path — a unix domain
+   * socket file path on unix, or any daemon socket path on Windows (named
+   * pipes: the path is mapped onto `\\.\pipe\kervan-<file_name>` via
+   * `platform.toConnectPath`; identity on unix).
    */
   async connect(socketPath: string): Promise<void> {
+    const connectPath = toConnectPath(socketPath);
     return new Promise<void>((resolve, reject) => {
-      const socket = net.createConnection(socketPath, () => {
+      const socket = net.createConnection(connectPath, () => {
         this.socket = socket;
         resolve();
       });

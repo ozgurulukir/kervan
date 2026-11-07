@@ -1,0 +1,171 @@
+/**
+ * Platform path resolution — the single TypeScript mirror of
+ * `kervan-core/src/platform/paths.rs` (Faz 1).
+ *
+ * Unix behavior is byte-for-byte the historical one:
+ *   - Fixed socket: Linux uses `$XDG_RUNTIME_DIR/<name>` (flat file, only
+ *     when the runtime dir exists); other unices use
+ *     `<temp>/kervan-sockets/<name>`.
+ *   - Fallback socket (per-cwd hash names): `<socket_dir()>/<name>`.
+ *
+ * Windows maps the same logical socket file names onto named pipes:
+ *   `\\.\pipe\kervan-<file_name>` (exactly the Rust derivation: the
+ *   namespaced suffix is `kervan-<file_name>`, interprocess prepends the
+ *   `\\.\pipe\` root). Named pipes cannot be stat'ed, so every
+ *   `fs.existsSync` pre-check must be skipped on win32 — see
+ *   `fsProbeSupported` and `connectUntilClosed`.
+ *
+ * Derivation parity is pinned by `ts-ipc/test-vectors.json`, a shared
+ * fixture also asserted by the Rust unit tests in
+ * `kervan-core/src/platform/paths.rs`. KEEP THIS FILE IN SYNC ON BOTH
+ * SIDES: adding a vector requires updating both test suites in the same
+ * commit.
+ */
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { SOCKET_NAME } from "./brand.js";
+
+const SOCKET_DIR_NAME = "kervan-sockets";
+
+/** Windows named-pipe root (Node `net` accepts this form directly). */
+const WIN32_PIPE_ROOT = "\\\\.\\pipe\\";
+
+/**
+ * Whether the running platform is Windows. Read at call time (never cached
+ * at module load) so tests can stub `process.platform`.
+ */
+export function isWindows(): boolean {
+  return process.platform === "win32";
+}
+
+/**
+ * Directory anchoring local-socket metadata (`<socket>.json` sibling meta
+ * files written by the daemon). On unix the socket files live here too;
+ * on Windows the named pipes live in the pipe namespace while this
+ * directory still anchors their discovery metadata — mirroring the Rust
+ * `paths::socket_dir()` (temp root; the Linux XDG branch of the Rust
+ * helper is folded into `fixedSocketPath`, matching the historical
+ * TypeScript behavior of this directory).
+ */
+export function getSocketDir(): string {
+  return path.join(os.tmpdir(), SOCKET_DIR_NAME);
+}
+
+/**
+ * Per-cwd fallback socket file name (`kervan-cwd-<hash>.sock`) — mirrors
+ * the daemon's per-cwd hash socket naming. Pair with `resolveConnectPath`.
+ */
+export function cwdHashSocketName(cwd: string): string {
+  const hash = crypto
+    .createHash("sha256")
+    .update(cwd)
+    .digest("hex")
+    .slice(0, 16);
+  return `kervan-cwd-${hash}.sock`;
+}
+
+/**
+ * Logical named-pipe suffix for a socket file name — the TypeScript mirror
+ * of Rust `paths::pipe_suffix()` (`kervan-<file_name>`; `None` on unix).
+ */
+export function pipeSuffix(name: string): string | null {
+  return isWindows() ? `kervan-${name}` : null;
+}
+
+/**
+ * Full connect path for a socket *file name*:
+ *   POSIX: `<socket_dir>/<name>.sock` — byte-for-byte the historical join.
+ *   win32: `\\.\pipe\kervan-<name>` — literally the Rust derivation
+ *   (`\\.\pipe\` + `pipeSuffix(name)`).
+ */
+export function resolveConnectPath(name: string): string {
+  const suffix = pipeSuffix(name);
+  if (suffix) return `${WIN32_PIPE_ROOT}${suffix}`;
+  return path.join(getSocketDir(), name);
+}
+
+/**
+ * Map an arbitrary daemon socket path — as stored in the daemon's meta
+ * file (`meta.socket`) or printed on its `SOCKET:` startup line — onto the
+ * platform's connect path. Identity on unix; on win32 the file name is
+ * re-derived onto the named pipe (already-pipe paths pass through).
+ */
+export function toConnectPath(socketPath: string): string {
+  if (!isWindows()) return socketPath;
+  if (socketPath.startsWith(WIN32_PIPE_ROOT)) return socketPath;
+  // win32 basename explicitly: the runtime's path module may be posix
+  // (tests stub process.platform), and the basename rule is win32-local.
+  return resolveConnectPath(path.win32.basename(socketPath));
+}
+
+/**
+ * Preferred fixed daemon socket path for the machine-level single daemon —
+ * the TypeScript mirror of Rust `paths::fixed_socket_path()`:
+ *   Linux: `$XDG_RUNTIME_DIR/<name>` when the runtime dir exists, else
+ *   `null` (callers fall back to the per-cwd hash socket).
+ *   win32: `null` — there is no stat-able socket file; discovery goes
+ *   through the meta-directory scan and named pipes.
+ *   Other unices: `<socket_dir>/<name>`.
+ */
+export function fixedSocketPath(): string | null {
+  if (isWindows()) return null;
+  if (process.platform === "linux") {
+    const runtimeDir = process.env.XDG_RUNTIME_DIR;
+    return runtimeDir && isExistingDir(runtimeDir)
+      ? path.join(runtimeDir, SOCKET_NAME)
+      : null;
+  }
+  return path.join(getSocketDir(), SOCKET_NAME);
+}
+
+function isExistingDir(dir: string): boolean {
+  try {
+    return fs.existsSync(dir);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a filesystem pre-check (`fs.existsSync`) is meaningful for the
+ * platform's daemon sockets. Named pipes cannot be stat'ed — win32
+ * callers must attempt the connect instead of probing the filesystem.
+ */
+export function fsProbeSupported(): boolean {
+  return !isWindows();
+}
+
+/** Error codes that mean "no daemon is listening there". */
+const DAEMON_ABSENT_CODES = new Set(["ENOENT", "ECONNREFUSED"]);
+
+/**
+ * Whether a connect failure means the daemon is absent (vs a real
+ * transport/config error). On win32 a missing pipe surfaces as ECONNREFUSED
+ * or ENOENT from `net.connect`; on unix a missing socket file is ENOENT.
+ */
+export function isDaemonAbsentError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" && DAEMON_ABSENT_CODES.has(code);
+}
+
+/**
+ * Connect without any filesystem pre-check — the existsSync-free connect
+ * path named pipes require. Resolves `true` once connected; resolves
+ * `false` when the daemon is absent (ENOENT / ECONNREFUSED); rethrows
+ * anything else. Disconnection afterwards is handled by the client's
+ * `onDisconnect` handlers, exactly like a direct `IpcClient.connect`.
+ */
+export async function connectUntilClosed(
+  client: { connect(socketPath: string): Promise<void> },
+  socketPath: string,
+): Promise<boolean> {
+  try {
+    await client.connect(socketPath);
+    return true;
+  } catch (err) {
+    if (isDaemonAbsentError(err)) return false;
+    throw err;
+  }
+}

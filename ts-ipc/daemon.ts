@@ -1,15 +1,21 @@
 /**
  * Daemon discovery over the well-known Kervan socket locations.
  *
- * Socket conventions (kept in sync with kervan-core/src/main.rs):
- *   Linux:   $XDG_RUNTIME_DIR/kervan.sock (typically /run/user/<UID>/)
- *   macOS:   /tmp/kervan-sockets/kervan.sock
- *   Windows: %TEMP%/kervan-sockets/kervan.sock
+ * Socket conventions are owned by `./platform.js` (the TypeScript mirror of
+ * kervan-core/src/platform/paths.rs):
+ *   POSIX:   fixed socket per fixedSocketPath(), fallback
+ *            <temp>/kervan-sockets/<name> (incl. per-cwd hash names).
+ *   Windows: named pipes `\\.\pipe\kervan-<file_name>`; discovery metadata
+ *            anchors in <temp>/kervan-sockets/*.json (pipes cannot be
+ *            stat'ed, so no existsSync probes on win32).
  */
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
-import { SOCKET_NAME } from "./brand.js";
+import {
+  fixedSocketPath as platformFixedSocketPath,
+  fsProbeSupported,
+  getSocketDir as platformGetSocketDir,
+} from "./platform.js";
 import { IpcClient } from "./client.js";
 import { createLogger } from "./logger.js";
 import { isWorkspaceUntrustedError } from "./trust.js";
@@ -32,8 +38,11 @@ export interface DaemonConnectorOptions {
   sessionTag?: string;
 }
 
-export function getSocketDir(): string {
-  return path.join(os.tmpdir(), "kervan-sockets");
+// Back-compat re-export — the platform module is the single source.
+export { getSocketDir } from "./platform.js";
+
+export function resolveFixedSocket(): string | null {
+  return platformFixedSocketPath();
 }
 
 /**
@@ -52,16 +61,6 @@ export function buildDaemonInitParams(
   };
 }
 
-export function resolveFixedSocket(): string | null {
-  if (process.platform === "linux") {
-    const runtimeDir = process.env.XDG_RUNTIME_DIR;
-    return runtimeDir && fs.existsSync(runtimeDir)
-      ? path.join(runtimeDir, SOCKET_NAME)
-      : null;
-  }
-  return path.join(getSocketDir(), SOCKET_NAME);
-}
-
 /**
  * Select the most recently started daemon from a list.
  * Returns null if the list is empty.
@@ -76,11 +75,19 @@ export function selectNewestDaemon(daemons: DaemonInfo[]): DaemonInfo | null {
 }
 
 /**
- * Scan the legacy socket directory for daemon meta files whose owning process
- * is still alive and whose socket file still exists.
+ * Scan a daemon meta directory for daemon meta files whose owning process
+ * is still alive and whose socket endpoint is reachable. Defaults to the
+ * platform socket dir (hermetic seam: pass a tempdir in tests, mirroring
+ * the Rust `socket_dir_in` pattern).
+ *
+ * POSIX checks the socket file exists (stale-meta regression guard, unchanged);
+ * win32 skips the probe — named pipes cannot be stat'ed, liveness is the
+ * `process.kill(pid, 0)` check and IpcClient.connect maps the path onto the
+ * pipe.
  */
-export function discoverDaemons(): DaemonInfo[] {
-  const dir = getSocketDir();
+export function discoverDaemons(
+  dir: string = platformGetSocketDir(),
+): DaemonInfo[] {
   if (!fs.existsSync(dir)) return [];
 
   const daemons: DaemonInfo[] = [];
@@ -90,14 +97,14 @@ export function discoverDaemons(): DaemonInfo[] {
       const meta: DaemonInfo = JSON.parse(
         fs.readFileSync(path.join(dir, file), "utf-8"),
       );
-      // Check if the process is still alive
+      // Check if the process is still alive (works on win32 too)
       try {
         process.kill(meta.pid, 0);
       } catch {
         continue; // dead process
       }
-      // Check if socket file exists
-      if (!fs.existsSync(meta.socket)) continue;
+      // Check if socket file exists (POSIX only — pipes cannot be stat'ed)
+      if (fsProbeSupported() && !fs.existsSync(meta.socket)) continue;
       daemons.push(meta);
     } catch {
       /* skip invalid files */
