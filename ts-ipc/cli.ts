@@ -16,9 +16,9 @@ import {
   type DaemonInfo,
 } from "./daemon.js";
 import {
+  connectUntilClosed,
   cwdHashSocketName,
   fsProbeSupported,
-  isDaemonAbsentError,
   resolveConnectPath,
 } from "./platform.js";
 import { formatToolHealth, type ToolHealthData } from "./toolHealth.js";
@@ -1080,7 +1080,12 @@ async function runHealthCommand(args: string[]): Promise<number> {
   const client = new IpcClient({ requestTimeoutMs: 10_000 });
   let data: ToolHealthData;
   try {
-    await client.connect(socketPath);
+    // win32: pipes cannot be stat'ed, so the existsSync pre-check above is
+    // skipped there and absence surfaces from the connect itself.
+    if (!(await connectUntilClosed(client, socketPath))) {
+      console.error("❌ No running daemon found. Start one with: kervan");
+      return 1;
+    }
     await client.request("initialize", {
       cwd: process.cwd(),
       settings: {},
@@ -1088,12 +1093,6 @@ async function runHealthCommand(args: string[]): Promise<number> {
     });
     data = await client.request<ToolHealthData>("toolHealth", {});
   } catch (err) {
-    if (isDaemonAbsentError(err)) {
-      // win32: pipes cannot be stat'ed, so the existsSync pre-check above
-      // is skipped there and absence surfaces from the connect itself.
-      console.error("❌ No running daemon found. Start one with: kervan");
-      return 1;
-    }
     const message = err instanceof Error ? err.message : String(err);
     console.error(`❌ Failed to query daemon tool health: ${message}`);
     return 1;
@@ -1139,7 +1138,12 @@ async function runMeshCommand(args: string[]): Promise<number> {
   }
   const client = new IpcClient({ requestTimeoutMs: 15_000 });
   try {
-    await client.connect(socketPath);
+    // win32: the existsSync pre-check is skipped for pipes (cannot be
+    // stat'ed); absence surfaces here from the connect itself.
+    if (!(await connectUntilClosed(client, socketPath))) {
+      console.error("❌ No running daemon found. Start one with: kervan");
+      return 1;
+    }
     await client.request("initialize", {
       cwd: process.cwd(),
       settings: {},
@@ -1163,12 +1167,6 @@ async function runMeshCommand(args: string[]): Promise<number> {
     return 0;
   } catch (err) {
     stopSpinner();
-    if (isDaemonAbsentError(err)) {
-      // win32: the existsSync pre-check is skipped for pipes (cannot be
-      // stat'ed); absence surfaces here from the connect itself.
-      console.error("❌ No running daemon found. Start one with: kervan");
-      return 1;
-    }
     const message = err instanceof Error ? err.message : String(err);
     console.error(`❌ Mesh command failed: ${message}`);
     return 1;
