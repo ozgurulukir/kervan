@@ -175,29 +175,21 @@ fn load_dag(path: &str) -> Result<AgentTeam, String> {
 
 // ── Socket Resolution & Daemon Connection ──────────────────────
 
-/// Resolve the fixed daemon socket path.
+/// Resolve the fixed daemon socket path — the same single platform
+/// resolution the daemon uses: preferred fixed location when available,
+/// otherwise the temp-dir fixed name (historical client behavior).
 pub fn resolve_daemon_socket() -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
-            if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join(brand::SOCKET_NAME));
-            }
-        }
-        let legacy = std::env::temp_dir()
-            .join("kervan-sockets")
-            .join(brand::SOCKET_NAME);
-        Some(legacy)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let dir = std::env::temp_dir().join("kervan-sockets");
-        Some(dir.join(brand::SOCKET_NAME))
-    }
+    use kervan_core::platform::paths;
+    Some(
+        paths::fixed_socket_path(brand::SOCKET_NAME)
+            .unwrap_or_else(|| paths::socket_path(brand::SOCKET_NAME)),
+    )
 }
 
 /// Connect to the running Kervan daemon at a specific socket path.
 async fn connect_to_daemon_at(socket_path: &Path) -> Result<IpcConnection, String> {
+    use kervan_core::platform::ipc;
+
     if !socket_path.exists() {
         return Err(format!(
             "Daemon socket not found at {}",
@@ -205,15 +197,13 @@ async fn connect_to_daemon_at(socket_path: &Path) -> Result<IpcConnection, Strin
         ));
     }
 
-    let stream = tokio::net::UnixStream::connect(socket_path)
-        .await
-        .map_err(|e| {
-            format!(
-                "Failed to connect to socket {}: {}",
-                socket_path.display(),
-                e
-            )
-        })?;
+    let stream = ipc::connect(socket_path).await.map_err(|e| {
+        format!(
+            "Failed to connect to socket {}: {}",
+            socket_path.display(),
+            e
+        )
+    })?;
 
     let mut conn = IpcConnection::from_stream(stream);
 

@@ -8,6 +8,12 @@ earlier releases used Semantic Versioning (the 2026.10.13 entry was
 calendar-dated, and the 3.0.0 rebrand returned to semver with its major bump
 encoding the break).
 
+## [Unreleased]
+
+### Added
+
+- Native Windows groundwork (Faz 1): `src/platform/` module (paths/perms/IPC) and dual-transport IPC over `interprocess` local sockets — unix domain socket behavior on unix is unchanged, Windows resolves the same names onto `\\.\pipe\kervan-*` named pipes.
+
 ## [3.0.0] — Rebrand
 
 ### Changed

@@ -342,7 +342,9 @@ pub(super) async fn bind_and_announce(
     // so broken pipes from the launching CLI can't affect us
     if is_daemon {
         let log_path = socket_path.with_extension("log");
-        let log_file = std::fs::OpenOptions::new()
+        // Named `_log_file` because the binding is consumed only by the unix
+        // fd redirect below; on other platforms the open is a no-op handle.
+        let _log_file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&log_path)
@@ -351,7 +353,7 @@ pub(super) async fn bind_and_announce(
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
-            if let Some(ref f) = log_file {
+            if let Some(ref f) = _log_file {
                 unsafe {
                     libc::dup2(f.as_raw_fd(), 2); // stderr → log
                 }

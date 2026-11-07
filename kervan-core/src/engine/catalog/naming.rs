@@ -266,6 +266,8 @@ impl NamingTemplateEngine {
 }
 
 /// Helper to compute relative diff path without external crate
+/// (used by the unix symlink fast path in `fs_atomic`).
+#[cfg(unix)]
 pub(crate) mod pathdiff {
     use std::path::{Component, Path, PathBuf};
 

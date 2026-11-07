@@ -237,12 +237,17 @@ impl Tool for BashTool {
                     }
                 }
             } => {
-                // Kill the child process by PID securely (ensure pid > 0 to prevent killing process group 0)
+                // Kill the child process by PID securely (ensure pid > 0 to prevent killing process group 0).
+                // Unix: SIGKILL. Windows: process-tree kill lands with the
+                // native shell backend (platform Faz 2); abort still surfaces.
+                #[cfg(unix)]
                 if let Some(pid) = child_id {
                     if pid > 0 {
                         unsafe { libc::kill(pid as i32, libc::SIGKILL); }
                     }
                 }
+                #[cfg(not(unix))]
+                let _ = child_id;
                 Err(ToolError::Aborted)
             }
         };

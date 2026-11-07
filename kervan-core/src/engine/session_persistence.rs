@@ -220,19 +220,11 @@ pub fn default_home_workspace_dir_in(kervan_dir: &Path) -> PathBuf {
             e
         );
     } else {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&workspace, fs::Permissions::from_mode(0o700));
-        }
+        let _ = crate::platform::perms::secure_dir(&workspace);
         let gitignore = workspace.join(".gitignore");
         if !gitignore.exists() {
             let _ = fs::write(&gitignore, "*\n!.gitignore\n");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&gitignore, fs::Permissions::from_mode(0o600));
-            }
+            let _ = crate::platform::perms::secure_file(&gitignore);
         }
     }
     workspace
@@ -258,12 +250,7 @@ pub fn default_home_workspace_dir() -> PathBuf {
 fn ensure_dir(dir: &Path) -> io::Result<()> {
     reject_symlinked_path_prefix(dir)?;
     fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+    crate::platform::perms::secure_dir(dir)
 }
 
 /// Ensure the session storage directory exists without following symlinks.
@@ -273,12 +260,7 @@ pub fn ensure_session_storage_dir(dir: &Path) -> io::Result<()> {
 
 fn secure_file(path: &Path) -> io::Result<()> {
     reject_existing_symlink(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    crate::platform::perms::secure_file(path)
 }
 
 /// Atomically write content to a file.
@@ -304,11 +286,7 @@ pub fn atomic_write(path: &Path, content: &str) -> io::Result<()> {
             .open(&tmp)?;
         use std::io::Write;
         file.write_all(content.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
+        crate::platform::perms::secure_file(&tmp)?;
         file.sync_all()?;
         fs::rename(&tmp, path)?;
         Ok(())

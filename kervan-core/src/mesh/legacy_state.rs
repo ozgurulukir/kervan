@@ -62,6 +62,7 @@ fn assert_trusted_entry(path: &Path, must_be_dir: bool) -> io::Result<()> {
 
 /// Reads, validates, and atomically writes `source` to `target` (mode applied before rename).
 /// Returns `Ok(false)` when the target already exists or the source is absent.
+#[cfg_attr(not(unix), allow(unused_variables))] // `mode` is a unix-only file mode
 fn migrate_single_file(
     source: &Path,
     target: &Path,
