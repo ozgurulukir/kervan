@@ -15,6 +15,17 @@ export {
   resolveFixedSocket,
 } from "./daemon.js";
 export { logger, createLogger, setLogLevel, setLogFile } from "./logger.js";
+export {
+  connectUntilClosed,
+  cwdHashSocketName,
+  fixedSocketPath,
+  fsProbeSupported,
+  isDaemonAbsentError,
+  isWindows,
+  pipeSuffix,
+  resolveConnectPath,
+  toConnectPath,
+} from "./platform.js";
 export { securePrivateFile } from "./security.js";
 export {
   formatToolHealth,

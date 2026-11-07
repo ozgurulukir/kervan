@@ -9,6 +9,7 @@ import * as os from "os";
 import * as crypto from "crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { isOriginAllowed } from "./origin.js";
+import { discoverDaemons } from "./discovery.js";
 import {
   isMailboxMethod,
   normalizeMailboxResult,
@@ -23,9 +24,6 @@ import {
 import {
   IpcClient,
   attachControlChannel,
-  type DaemonInfo,
-  discoverDaemons as discoverDaemonsFromIpc,
-  resolveFixedSocket,
   selectNewestDaemon,
 } from "kervan-ipc";
 import { loadConfig } from "kervan-ipc/config";
@@ -89,38 +87,10 @@ function isValidToken(
 // ═══════════════════════════════════════════════════════════════
 // Daemon discovery
 // ═══════════════════════════════════════════════════════════════
-// IpcClient, DaemonInfo and resolveFixedSocket come from the shared
-// kervan-ipc package (single source of truth for JSON-RPC/UDS).
-
-/**
- * Discover running Kervan daemons: prefer the fixed socket (P3-1c) with its
- * sibling meta file, then fall back to the shared legacy-directory scan.
- * Unlike ts-ipc's DaemonConnector, this reads the fixed socket's meta file so
- * the gateway can display the daemon's real pid/cwd.
- */
-function discoverDaemons(): DaemonInfo[] {
-  const fixed = resolveFixedSocket();
-  if (fixed && fs.existsSync(fixed)) {
-    const metaPath = fixed.replace(/\.sock$/, ".json");
-    try {
-      const meta: DaemonInfo = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
-      try {
-        process.kill(meta.pid, 0);
-      } catch {
-        /* fall through to synthesized */
-      }
-      if (!fs.existsSync(meta.socket)) throw new Error("stale meta");
-      return [meta];
-    } catch {
-      // No/stale meta file — the socket itself is the source of truth.
-      // pid -1 marks the entry as synthesized (display only).
-      return [
-        { pid: -1, cwd: "", session_id: "", socket: fixed, started_at: "" },
-      ];
-    }
-  }
-  return discoverDaemonsFromIpc();
-}
+// Delegated to ./discovery.js — an importable seam so the fixed-socket meta
+// branch and the win32 named-pipe fallback are unit-testable (server.ts runs
+// main() at import time). On win32 discovery degrades to the shared
+// meta-directory scan and IpcClient.connect maps meta.socket onto the pipe.
 
 // ═══════════════════════════════════════════════════════════════
 // Static file server

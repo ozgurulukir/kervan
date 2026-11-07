@@ -1,0 +1,27 @@
+{
+  "comment": [
+    "SHARED TEST VECTORS — keep this file in sync on BOTH sides.",
+    "Consumed by ts-ipc/platform.test.ts (TypeScript) and",
+    "kervan-core/src/platform/paths.rs (Rust, via include_str!).",
+    "",
+    "Each vector pins the named-pipe derivation for a daemon socket file",
+    "name: pipe = '\\\\\\\\.\\\\pipe\\\\' + 'kervan-' + name, exactly the",
+    "Rust paths::pipe_suffix() + platform::ipc::local_socket_name()",
+    "derivation (Faz 1, PR #274). POSIX join vectors live in each side's",
+    "own suite because the temp root is platform-specific."
+  ],
+  "vectors": [
+    {
+      "name": "kervan.sock",
+      "pipe": "\\\\.\\pipe\\kervan-kervan.sock"
+    },
+    {
+      "name": "kervan-cwd-0123456789abcdef.sock",
+      "pipe": "\\\\.\\pipe\\kervan-kervan-cwd-0123456789abcdef.sock"
+    },
+    {
+      "name": "session-a.sock",
+      "pipe": "\\\\.\\pipe\\kervan-session-a.sock"
+    }
+  ]
+}

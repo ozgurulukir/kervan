@@ -40,7 +40,14 @@ function extractImportSpecifiers(source: string): string[] {
  *     AND NOT specifier ENDS WITH '.js'
  */
 function isBugCondition(specifier: string): boolean {
-  return specifier.startsWith("./") && !specifier.endsWith(".js");
+  // `.json` relative imports are valid ESM specifiers in their own right
+  // (e.g. cli.ts's `import packageJson from "./package.json"`); only
+  // extension-less TypeScript modules need the `.js` suffix.
+  return (
+    specifier.startsWith("./") &&
+    !specifier.endsWith(".js") &&
+    !specifier.endsWith(".json")
+  );
 }
 
 describe("Property 1: Bug Condition — All relative imports include .js extension", () => {
@@ -95,6 +102,7 @@ const ALL_SOURCE_FILES = [
   "images.ts",
   "logger.ts",
   "mcp.ts",
+  "platform.ts",
   "security.ts",
   "toolHealth.ts",
   "search.ts",
@@ -106,16 +114,17 @@ const ALL_SOURCE_FILES = [
  * never have .js appended.
  */
 const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
-  "cli.ts": ["readline", "path", "child_process", "fs", "os", "crypto"],
+  "cli.ts": ["readline", "path", "child_process", "fs", "os"],
   "client.ts": ["net"],
   "index.ts": [],
   "markdownRenderer.ts": [],
   "colors.ts": [],
   "controlChannel.ts": [],
-  "daemon.ts": ["fs", "os", "path"],
+  "daemon.ts": ["fs", "path"],
   "images.ts": ["fs", "path"],
   "logger.ts": ["fs"],
   "mcp.ts": [],
+  "platform.ts": ["node:crypto", "node:fs", "node:os", "node:path"],
   "security.ts": ["node:fs"],
   "toolHealth.ts": [],
   "search.ts": [],

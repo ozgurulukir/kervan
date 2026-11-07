@@ -131,3 +131,45 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod pipe_fixture_tests {
+    /// Shared pipe-name test vectors, mirrored by `ts-ipc/platform.test.ts`
+    /// (Faz 2). KEEP `ts-ipc/test-vectors.json` IN SYNC ON BOTH SIDES.
+    const FIXTURE: &str = include_str!("../../../ts-ipc/test-vectors.json");
+
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        name: String,
+        pipe: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        vectors: Vec<Vector>,
+    }
+
+    /// Every fixture vector must match the Rust derivation exactly:
+    /// pipe = `\\.\pipe\` + `pipe_suffix(name)` = `\\.\pipe\kervan-<name>`
+    /// (see [`crate::platform::ipc::local_socket_name`]).
+    #[test]
+    fn shared_fixture_matches_pipe_derivation() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).expect("fixture parses");
+        assert!(!fixture.vectors.is_empty(), "fixture must carry vectors");
+        for v in &fixture.vectors {
+            assert_eq!(
+                v.pipe,
+                format!("\\\\.\\pipe\\kervan-{}", v.name),
+                "vector drifted from the derivation for {}",
+                v.name
+            );
+            #[cfg(windows)]
+            assert_eq!(
+                super::pipe_suffix(&v.name).unwrap(),
+                format!("kervan-{}", v.name),
+                "pipe_suffix drifted for {}",
+                v.name
+            );
+        }
+    }
+}

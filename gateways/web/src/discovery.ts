@@ -1,0 +1,50 @@
+/**
+ * Daemon discovery for the web gateway.
+ *
+ * IpcClient, DaemonInfo and resolveFixedSocket come from the shared
+ * kervan-ipc package (single source of truth for JSON-RPC/local-socket
+ * transport). Extracted from server.ts as an importable seam — server.ts
+ * runs `main()` at import time and cannot be unit-tested directly.
+ */
+import * as fs from "fs";
+import {
+  discoverDaemons as discoverDaemonsFromIpc,
+  resolveFixedSocket,
+  type DaemonInfo,
+} from "kervan-ipc";
+
+/**
+ * Discover running Kervan daemons: prefer the fixed socket (P3-1c) with its
+ * sibling meta file, then fall back to the shared legacy-directory scan.
+ * Unlike ts-ipc's DaemonConnector, this reads the fixed socket's meta file so
+ * the gateway can display the daemon's real pid/cwd.
+ *
+ * win32: `fixed_socket_path` is None (Rust paths.rs) and pipes cannot be
+ * stat'ed, so this degrades to the shared meta-directory scan
+ * (`%TEMP%/kervan-sockets/*.json`, liveness via `process.kill(pid, 0)` only);
+ * `meta.socket` is handed straight to `IpcClient.connect`, which maps it onto
+ * the named pipe — no existsSync probe anywhere on that path.
+ */
+export function discoverDaemons(legacyDir?: string): DaemonInfo[] {
+  const fixed = resolveFixedSocket();
+  if (fixed && fs.existsSync(fixed)) {
+    const metaPath = fixed.replace(/\.sock$/, ".json");
+    try {
+      const meta: DaemonInfo = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
+      try {
+        process.kill(meta.pid, 0);
+      } catch {
+        /* fall through to synthesized */
+      }
+      if (!fs.existsSync(meta.socket)) throw new Error("stale meta");
+      return [meta];
+    } catch {
+      // No/stale meta file — the socket itself is the source of truth.
+      // pid -1 marks the entry as synthesized (display only).
+      return [
+        { pid: -1, cwd: "", session_id: "", socket: fixed, started_at: "" },
+      ];
+    }
+  }
+  return discoverDaemonsFromIpc(legacyDir);
+}

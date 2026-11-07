@@ -5,7 +5,6 @@
  */
 import * as readline from "readline";
 import * as path from "path";
-import * as crypto from "crypto";
 import { spawn, spawnSync, execFileSync, ChildProcess } from "child_process";
 import { renderMarkdown } from "./markdownRenderer.js";
 import { IpcClient } from "./client.js";
@@ -16,6 +15,12 @@ import {
   resolveFixedSocket as fixedSocketPath,
   type DaemonInfo,
 } from "./daemon.js";
+import {
+  cwdHashSocketName,
+  fsProbeSupported,
+  isDaemonAbsentError,
+  resolveConnectPath,
+} from "./platform.js";
 import { formatToolHealth, type ToolHealthData } from "./toolHealth.js";
 import type { SearchResult } from "./search.js";
 import type { McpRefreshResult, McpServerList } from "./mcp.js";
@@ -615,14 +620,10 @@ function hasApiKey(): boolean {
 
 /**
  * Cwd-hash socket path (P1-2 backward compat fallback).
+ * Name and path derivation live in platform.ts (single source).
  */
 function cwdHashSocketPath(cwd: string): string {
-  const hash = crypto
-    .createHash("sha256")
-    .update(cwd)
-    .digest("hex")
-    .slice(0, 16);
-  return path.join(getSocketDir(), `kervan-cwd-${hash}.sock`);
+  return resolveConnectPath(cwdHashSocketName(cwd));
 }
 
 /**
@@ -1070,7 +1071,9 @@ async function runHealthCommand(args: string[]): Promise<number> {
   const verbose = args.includes("all");
   const asJson = args.includes("--json");
   const socketPath = resolveDaemonSocket(process.cwd());
-  if (!fs.existsSync(socketPath)) {
+  // POSIX: stat the socket file. win32: skip — the path is a named pipe,
+  // which cannot be stat'ed; absence surfaces from the connect itself.
+  if (fsProbeSupported() && !fs.existsSync(socketPath)) {
     console.error("❌ No running daemon found. Start one with: kervan");
     return 1;
   }
@@ -1085,6 +1088,12 @@ async function runHealthCommand(args: string[]): Promise<number> {
     });
     data = await client.request<ToolHealthData>("toolHealth", {});
   } catch (err) {
+    if (isDaemonAbsentError(err)) {
+      // win32: pipes cannot be stat'ed, so the existsSync pre-check above
+      // is skipped there and absence surfaces from the connect itself.
+      console.error("❌ No running daemon found. Start one with: kervan");
+      return 1;
+    }
     const message = err instanceof Error ? err.message : String(err);
     console.error(`❌ Failed to query daemon tool health: ${message}`);
     return 1;
@@ -1122,7 +1131,9 @@ async function runMeshCommand(args: string[]): Promise<number> {
   }
 
   const socketPath = resolveDaemonSocket(process.cwd());
-  if (!fs.existsSync(socketPath)) {
+  // POSIX: stat the socket file. win32: skip — the path is a named pipe,
+  // which cannot be stat'ed; absence surfaces from the connect itself.
+  if (fsProbeSupported() && !fs.existsSync(socketPath)) {
     console.error("❌ No running daemon found. Start one with: kervan");
     return 1;
   }
@@ -1152,6 +1163,12 @@ async function runMeshCommand(args: string[]): Promise<number> {
     return 0;
   } catch (err) {
     stopSpinner();
+    if (isDaemonAbsentError(err)) {
+      // win32: the existsSync pre-check is skipped for pipes (cannot be
+      // stat'ed); absence surfaces here from the connect itself.
+      console.error("❌ No running daemon found. Start one with: kervan");
+      return 1;
+    }
     const message = err instanceof Error ? err.message : String(err);
     console.error(`❌ Mesh command failed: ${message}`);
     return 1;
@@ -2620,7 +2637,7 @@ async function main() {
       // Get daemon PID from the .json metadata next to the socket
       let daemonPid: number | null = null;
       try {
-        const socketDir = path.join(os.tmpdir(), "kervan-sockets");
+        const socketDir = getSocketDir();
         const files = await fs.promises.readdir(socketDir);
         const jsonFiles = files.filter((f) => f.endsWith(".json"));
 
