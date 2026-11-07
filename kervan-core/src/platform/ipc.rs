@@ -57,8 +57,13 @@ pub fn local_socket_name(socket_path: &Path) -> io::Result<Name<'_>> {
                 format!("socket path has no file name: {}", socket_path.display()),
             )
         })?;
-        let suffix = crate::platform::paths::pipe_suffix(&file_name.to_string_lossy())
-            .expect("pipe_suffix is Some on windows");
+        let suffix =
+            crate::platform::paths::pipe_suffix(&file_name.to_string_lossy()).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "pipe_suffix is Some on windows (unreachable)",
+                )
+            })?;
         suffix.to_ns_name::<GenericNamespaced>()
     }
 }

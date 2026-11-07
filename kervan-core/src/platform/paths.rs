@@ -26,14 +26,19 @@ pub fn socket_dir() -> PathBuf {
     {
         if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
             if !xdg.is_empty() && std::path::Path::new(&xdg).exists() {
-                let dir = PathBuf::from(xdg).join(SOCKET_DIR_NAME);
-                let _ = std::fs::create_dir_all(&dir);
-                crate::platform::perms::secure_dir(&dir).ok();
-                return dir;
+                return ensure_socket_dir(PathBuf::from(xdg).join(SOCKET_DIR_NAME));
             }
         }
     }
-    let dir = std::env::temp_dir().join(SOCKET_DIR_NAME);
+    socket_dir_in(std::env::temp_dir())
+}
+
+/// [`socket_dir`] with the temp root injected — the hermetic seam for tests.
+pub fn socket_dir_in(temp_root: PathBuf) -> PathBuf {
+    ensure_socket_dir(temp_root.join(SOCKET_DIR_NAME))
+}
+
+fn ensure_socket_dir(dir: PathBuf) -> PathBuf {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!(
             "[ipc] WARNING: could not create socket dir {}: {}",
@@ -94,12 +99,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn socket_dir_is_created_and_secured() {
-        let dir = socket_dir();
+    fn socket_dir_in_creates_and_secures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = socket_dir_in(tmp.path().to_path_buf());
         assert!(dir.exists(), "socket dir should exist: {}", dir.display());
+        assert!(dir.starts_with(tmp.path()));
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700, "socket dir must be 0700");
+    }
+
+    #[test]
+    fn socket_dir_in_is_idempotent_on_existing_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = socket_dir_in(tmp.path().to_path_buf());
+        let second = socket_dir_in(tmp.path().to_path_buf());
+        assert_eq!(first, second);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&second).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
     }
 
     #[test]
@@ -111,10 +129,5 @@ mod tests {
             }
             _ => assert!(path.is_none()),
         }
-    }
-
-    #[test]
-    fn socket_path_joins_socket_dir() {
-        assert_eq!(socket_path("x.sock"), socket_dir().join("x.sock"));
     }
 }

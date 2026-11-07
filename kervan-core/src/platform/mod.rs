@@ -16,18 +16,3 @@
 pub mod ipc;
 pub mod paths;
 pub mod perms;
-
-/// Runtime OS check for diagnostics and behavior notes.
-pub fn is_windows() -> bool {
-    cfg!(windows)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_windows;
-
-    #[test]
-    fn is_windows_matches_compile_target() {
-        assert_eq!(is_windows(), cfg!(windows));
-    }
-}
