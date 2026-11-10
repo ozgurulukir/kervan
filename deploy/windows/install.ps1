@@ -5,12 +5,8 @@
 # the service and your user-session CLI/gateways always meet on the same
 # pipe + discovery metadata, regardless of the service account's context.
 #
-# Usage:
-#   PowerShell -ExecutionPolicy Bypass -File install.ps1                    # interactive, LocalSystem
-#   install.ps1 -DaemonPath C:\kervan\kervan-core.exe                       # explicit exe (build or release asset)
-#   install.ps1 -NonInteractive                                             # automation: never prompts
-#   install.ps1 -RunAs CurrentUser                                          # service runs as you (asks password)
-#   install.ps1 -Uninstall [-Purge]                                         # delegate to uninstall.ps1
+# Usage: install.ps1 [-DaemonPath <exe>] [-RunAs LocalSystem|CurrentUser]
+#                    [-NonInteractive] [-Uninstall [-Purge]]
 #
 # Docs: deploy/windows/README.md
 
@@ -22,8 +18,7 @@ param(
     [string]$DaemonPath,
 
     # Service account. LocalSystem (default) needs no password; its config
-    # home is pinned to C:\ProgramData\kervan\home via a service-scoped
-    # KERVAN_HOME. CurrentUser runs the service as you (password required).
+    # root is pinned via service-scoped KERVAN_HOME/HOME (see step 6).
     [ValidateSet('LocalSystem', 'CurrentUser')]
     [string]$RunAs = 'LocalSystem',
 
@@ -101,9 +96,8 @@ Write-Ok "Daemon executable: $exe"
 # ── 2. Resolve service account + shared rendezvous directory ────────────
 # LocalSystem resolves %TEMP% as C:\Windows\Temp and ~ as the SYSTEM profile,
 # so without a pinned KERVAN_SOCKET_DIR the service's discovery metadata
-# lands where the user CLI can never find it. Pinning one directory fixes
-# that; the same variable is honored by kervan-core (paths::socket_dir) and
-# ts-ipc (getSocketDir).
+# lands where the user CLI can never find it. Honored by kervan-core
+# (paths::socket_dir) and ts-ipc (getSocketDir).
 switch ($RunAs) {
     'LocalSystem' {
         $socketDir   = $machineSock
@@ -119,17 +113,16 @@ switch ($RunAs) {
 
 Write-Step "Preparing rendezvous directory: $socketDir"
 New-Item -ItemType Directory -Force -Path $socketDir | Out-Null
-[Environment]::SetEnvironmentVariable('KERVAN_SOCKET_DIR', $socketDir, $envScope)
+# Only the process-local copy is set here; the scope pin is persisted AFTER
+# registration succeeds (step 4) so an aborted/failed install never leaves a
+# machine/user variable pointing new shells at a dir with no daemon behind it.
 $env:KERVAN_SOCKET_DIR = $socketDir
-Write-Ok "KERVAN_SOCKET_DIR set ($envScope scope; visible in NEW shells)"
 if ($serviceHome) {
     New-Item -ItemType Directory -Force -Path $serviceHome | Out-Null
 }
 
 # ── 3. Replace an existing service ──────────────────────────────────────
-# Re-running the installer over an existing service is the upgrade path:
-# remove, re-register, start (the exe is replaced outside the service by
-# rebuilding or re-extracting at the same path).
+# Upgrade path: remove, re-register, start (exe replaced at the same path).
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
     if ($NonInteractive) {
@@ -148,14 +141,14 @@ if ($existing) {
 }
 
 # ── 4. Register the service ─────────────────────────────────────────────
-# The binary's self-install writes the binPath with correct quoting for
-# spaces ("C:\path\kervan-core.exe" --run-as-service), start=auto and the
-# services.msc description.
+# Self-install writes quoted binPath (spaces OK), start=auto, description.
 Write-Step 'Registering service (quoted binPath, start=auto)...'
 & $exe --install-service
 if ($LASTEXITCODE -ne 0) {
     Fail "service registration failed (exit $LASTEXITCODE)"
 }
+[Environment]::SetEnvironmentVariable('KERVAN_SOCKET_DIR', $socketDir, $envScope)
+Write-Ok "KERVAN_SOCKET_DIR pinned ($envScope scope; visible in NEW shells)"
 
 # Failure recovery: restart the service after crashes (first three failures,
 # counter resets after a day of stability).
@@ -188,15 +181,16 @@ if ($RunAs -eq 'CurrentUser') {
 }
 
 # ── 6. Service-scoped environment (reliable for any service account) ────
-# SCM merges HKLM\...\Services\<name>\Environment into the service process
-# environment; unlike machine-scope variables it is read on every start.
+# SCM merges HKLM\...\Services\<name>\Environment on every service start.
 try {
     $svcEnv = @("KERVAN_SOCKET_DIR=$socketDir")
     if ($serviceHome) {
-        $svcEnv += "KERVAN_HOME=$serviceHome"
-        # Several daemon subsystems read $HOME directly (memory store, user
-        # profile, cron) — pin it too so every resolver lands in one home.
+        # Two resolver families: brand::home() returns KERVAN_HOME VERBATIM,
+        # while HOME-direct readers (memory store, cron, evolution) append
+        # '.kervan'. Pin HOME to the parent and KERVAN_HOME to its .kervan
+        # child so BOTH families land in one visible data root.
         $svcEnv += "HOME=$serviceHome"
+        $svcEnv += "KERVAN_HOME=$(Join-Path $serviceHome '.kervan')"
     }
     New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName" `
         -Name Environment -PropertyType MultiString -Value $svcEnv -Force | Out-Null
@@ -259,12 +253,9 @@ if ($ready) {
 # ── 8. Post-install summary ─────────────────────────────────────────────
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $cliMjs   = Join-Path $repoRoot 'ts-ipc\dist\kervan.mjs'
-if (Test-Path $cliMjs) {
-    $healthCmd = "node `"$cliMjs`" health"
-} else {
-    $healthCmd = "npx tsx `"$repoRoot\ts-ipc\cli.ts`" health"
-}
-$configHome = if ($serviceHome) { "$serviceHome (KERVAN_HOME, service-scoped)" } else { "$env:USERPROFILE\.kervan (shared with your CLI)" }
+$healthCmd = if (Test-Path $cliMjs) { "node `"$cliMjs`" health" }
+             else { "npx tsx `"$repoRoot\ts-ipc\cli.ts`" health" }
+$configHome = if ($serviceHome) { "$(Join-Path $serviceHome '.kervan') (service-scoped KERVAN_HOME/HOME root)" } else { "$env:USERPROFILE\.kervan (shared with your CLI)" }
 
 Write-Host ''
 Write-Host '============================================================'
@@ -283,15 +274,13 @@ $rendezvousNote = if ($svcEnvFailed) { "$socketDir (UNVERIFIED - service env wri
 Write-Host "Rendezvous dir:  $rendezvousNote"
 Write-Host "Service config:  $configHome"
 Write-Host ''
-Write-Host 'Logs (current gap): the daemon logs to stdout only; Windows'
-Write-Host 'service mode has no file logging yet (tracked follow-up). For'
-Write-Host 'visible logs run `kervan-core.exe --daemon` in a terminal.'
-Write-Host 'Service start/stop errors: Event Viewer > Windows Logs > Application.'
+Write-Host 'Logs: the daemon logs to stdout only; service-mode file logging is a'
+Write-Host 'follow-up. Start/stop errors: Event Viewer > Windows Logs > Application.'
 Write-Host ''
 Write-Host 'Next steps:'
 if ($serviceHome) {
     Write-Host "  1. Seed the service config: copy %USERPROFILE%\.kervan\config.json"
-    Write-Host "     to $serviceHome\config.json (the service cannot read your profile)."
+    Write-Host "     to $serviceHome\.kervan\config.json (the service cannot read your profile)."
 } else {
     Write-Host '  1. Config is shared with your CLI - nothing to copy.'
 }
@@ -299,17 +288,11 @@ Write-Host '  2. Open a NEW terminal (env vars reach new shells only) and test:'
 Write-Host "       $healthCmd"
 Write-Host '  3. Permission asks (trust cards) surface in the connected CLI/gateway.'
 Write-Host ''
-Write-Host 'Manage:'
-Write-Host "  Start:   Start-Service $serviceName"
-Write-Host "  Stop:    Stop-Service $serviceName"
-Write-Host "  Restart: Restart-Service $serviceName"
-Write-Host "  Status:  Get-Service $serviceName"
-Write-Host ''
-Write-Host 'Upgrade:   rebuild/re-extract the exe at the same path, then Restart-Service'
-Write-Host "           (or re-run install.ps1 -NonInteractive)."
+Write-Host "Manage: Start-Service / Stop-Service / Restart-Service $serviceName"
+Write-Host "        (or `Get-Service $serviceName`, or services.msc)"
+Write-Host 'Upgrade: rebuild/re-extract the exe at the same path, then Restart-Service'
+Write-Host '         (or re-run install.ps1 -NonInteractive).'
 Write-Host "Uninstall: PowerShell -ExecutionPolicy Bypass -File uninstall.ps1 [-Purge]"
-Write-Host ''
-Write-Host 'Or via services.msc (search "services" in the Start menu).'
 
 # Automation contract: a non-ready install must not look successful.
 if (-not $ready) { exit 1 }

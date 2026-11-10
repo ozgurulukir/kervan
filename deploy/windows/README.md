@@ -48,12 +48,12 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 ### 脚本会自动
 
 1. 按上述顺序定位 `kervan-core.exe`
-2. 创建共享会合目录并设置 `KERVAN_SOCKET_DIR`：
+2. 创建共享会合目录并设置 `KERVAN_SOCKET_DIR`（作用域变量在服务注册**成功后**才落盘 —— 安装中止/失败不会留下指向空目录的残留变量）：
    - `LocalSystem` 模式：`C:\ProgramData\kervan\sockets`，写入 **Machine** 作用域环境变量
    - `CurrentUser` 模式：`<你的 TEMP>\kervan-sockets`，写入 **User** 作用域环境变量
 3. 通过二进制自带的 `--install-service` 注册服务（binPath 对空格路径正确加引号，`start=auto`，含描述）
 4. 配置崩溃自动恢复：`sc.exe failure ... actions= restart/5000/...`（前三次失败 5 秒后重启，稳定一天后计数清零）
-5. 写入**服务级 Environment**（`HKLM\...\Services\KervanDaemon\Environment`，SCM 每次启动服务时都会合并）：`KERVAN_SOCKET_DIR`（LocalSystem 模式还包含 `KERVAN_HOME` 与 `HOME`，均指向 `C:\ProgramData\kervan\home` —— 部分子系统直接读 `$HOME`，两者都固定才能完整对齐）
+5. 写入**服务级 Environment**（`HKLM\...\Services\KervanDaemon\Environment`，SCM 每次启动服务时都会合并）：`KERVAN_SOCKET_DIR`（LocalSystem 模式还包含 `HOME=C:\ProgramData\kervan\home` 与 `KERVAN_HOME=C:\ProgramData\kervan\home\.kervan` —— 两族解析器都落在同一数据根，见下）
 6. 启动服务并轮询发现元数据（`kervan.json`）确认就绪
 7. 打印安装摘要（服务状态、管道名、配置位置、后续步骤）
 
@@ -61,7 +61,7 @@ PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 
 LocalSystem 的 `%TEMP%` 是 `C:\Windows\Temp`，`~` 是 systemprofile —— 服务把发现元数据写到 `C:\Windows\Temp\kervan-sockets\`，而用户 CLI 在自己的 `%TEMP%\kervan-sockets\` 里扫描，永远找不到。固定 `KERVAN_SOCKET_DIR` 后，`kervan-core`（`paths::socket_dir`）与 `ts-ipc`（`getSocketDir`）在所有平台优先读取该变量，服务与客户端必然在同一个目录/管道上会合。未设置该变量时，Unix 行为与历史完全一致（Linux 固定 socket 仍 rooted 于 `$XDG_RUNTIME_DIR`）。
 
-同理，服务的配置/trust/记忆主目录通过服务级 `KERVAN_HOME` **和** `HOME` 固定到 `C:\ProgramData\kervan\home`：`brand::home()` 读取 `KERVAN_HOME`，但记忆存储等子系统直接读 `$HOME`（无 `$USERPROFILE` 回退）—— 两个都固定才能让服务数据落在同一个可见目录，而不是 systemprofile 或 `C:\tmp`。
+同理，服务的配置/trust/记忆主目录通过服务级 `HOME` **和** `KERVAN_HOME` 固定：`brand::home()` **原样返回** `KERVAN_HOME`，而记忆存储等子系统直接读 `$HOME` 再追加 `.kervan`（无 `$USERPROFILE` 回退）。因此安装器把 `HOME` 指到父目录 `C:\ProgramData\kervan\home`、`KERVAN_HOME` 指到其 `.kervan` 子目录 —— 两族解析器最终都落在 `C:\ProgramData\kervan\home\.kervan`，而不是 systemprofile 或 `C:\tmp`。
 
 ## 验证服务运行
 
@@ -87,12 +87,12 @@ npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 
 ## 服务账户
 
-|                     | `-RunAs LocalSystem`（默认）                                                                 | `-RunAs CurrentUser`                                                                                                               |
-| ------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 密码                | 不需要                                                                                       | 必需（`Read-Host` 输入；传给 `sc.exe` 的命令行，短暂可见；含双引号的密码 PS 5.1 无法安全传递 —— 脚本会拒绝并提示改用 LocalSystem） |
-| 服务配置/trust 位置 | `C:\ProgramData\kervan\home`（通过服务级 `KERVAN_HOME` + `HOME` 固定）                       | `%USERPROFILE%\.kervan`（与 CLI 天然共享）                                                                                         |
-| 需要复制 config 吗  | 需要：把 `%USERPROFILE%\.kervan\config.json` 复制到 `C:\ProgramData\kervan\home\config.json` | 不需要                                                                                                                             |
-| 注意                | 服务读不到你的用户配置                                                                       | 账户需有 "Log on as a service" 权限，否则启动报 1069（secpol.msc 授予）；`-NonInteractive` 不支持此模式                            |
+|                     | `-RunAs LocalSystem`（默认）                                                                         | `-RunAs CurrentUser`                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 密码                | 不需要                                                                                               | 必需（`Read-Host` 输入；传给 `sc.exe` 的命令行，短暂可见；含双引号的密码 PS 5.1 无法安全传递 —— 脚本会拒绝并提示改用 LocalSystem） |
+| 服务配置/trust 位置 | `C:\ProgramData\kervan\home\.kervan`（服务级 `HOME` + `KERVAN_HOME` 固定）                           | `%USERPROFILE%\.kervan`（与 CLI 天然共享）                                                                                         |
+| 需要复制 config 吗  | 需要：把 `%USERPROFILE%\.kervan\config.json` 复制到 `C:\ProgramData\kervan\home\.kervan\config.json` | 不需要                                                                                                                             |
+| 注意                | 服务读不到你的用户配置                                                                               | 账户需有 "Log on as a service" 权限，否则启动报 1069（secpol.msc 授予）；`-NonInteractive` 不支持此模式                            |
 
 ## 升级
 
@@ -150,7 +150,7 @@ daemon 目前只向 stdout/stderr 打日志，而 **Windows Service 模式下 st
 1. 确认服务正在运行：`Get-Service KervanDaemon`
 2. 确认**会合目录**里有 `kervan.json`（`LocalSystem` 模式在 `C:\ProgramData\kervan\sockets\`）。若没有：服务的环境变量未生效 —— 重跑 install.ps1 或重启后再试（机器级环境变量对服务可能要重启才生效；服务级 Environment 则每次启动都会读取）。
 3. 确认你的终端是**新开的**（旧 shell 继承旧环境）。
-4. 前台调试时（不设 `KERVAN_SOCKET_DIR`），daemon 与 CLI 共享同一用户会话，走默认 `%TEMP%\kervan-sockets`。
+4. 前台调试：先 `Stop-Service KervanDaemon`（前台 daemon 与服务争用同一机器全局管道），并在该 shell 中 `Remove-Item Env:\KERVAN_SOCKET_DIR` —— LocalSystem 安装后它是**机器级**变量，新 shell 会继承它，前台 daemon 会落在服务的会合目录而非 `%TEMP%\kervan-sockets`。
 
 ### 服务卡在 START_PENDING
 
