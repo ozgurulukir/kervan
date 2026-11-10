@@ -11,6 +11,10 @@
 //!
 //! Windows maps the same logical names onto named pipes
 //! (`\\.\pipe\kervan-<name>`); see [`crate::platform::ipc`].
+//!
+//! `KERVAN_SOCKET_DIR` (see [`socket_dir`]) pins the rendezvous directory on
+//! every platform — the escape hatch that lets a Windows service running as
+//! LocalSystem and the installing user's CLI agree on one metadata root.
 
 use std::path::PathBuf;
 
@@ -20,8 +24,21 @@ const SOCKET_DIR_NAME: &str = "kervan-sockets";
 /// root is logical only on Windows, but this directory still anchors
 /// metadata (e.g. `<socket>.json` discovery files).
 ///
+/// `KERVAN_SOCKET_DIR` is consulted first on every platform: when set to a
+/// non-blank value it is used verbatim as the directory (created when
+/// missing; a relative value resolves against the process cwd — installers
+/// should pin absolute paths). Without it, unix behavior is byte-for-byte
+/// historical. On Linux the *preferred fixed socket* still roots at
+/// `$XDG_RUNTIME_DIR` regardless — this override only moves
+/// [`socket_dir`]-anchored artifacts.
+///
 /// Creates the directory when missing and hardens it to `0700` on unix.
 pub fn socket_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("KERVAN_SOCKET_DIR") {
+        if !dir.trim().is_empty() {
+            return ensure_socket_dir(PathBuf::from(dir));
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR") {
@@ -171,5 +188,62 @@ mod pipe_fixture_tests {
                 v.name
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod env_override_tests {
+    use super::*;
+
+    /// KERVAN_SOCKET_DIR is process-global and cargo runs tests on parallel
+    /// threads — every env touch goes through this lock.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_override<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let original = std::env::var("KERVAN_SOCKET_DIR").ok();
+        match value {
+            Some(v) => std::env::set_var("KERVAN_SOCKET_DIR", v),
+            None => std::env::remove_var("KERVAN_SOCKET_DIR"),
+        }
+        let out = f();
+        match original {
+            Some(v) => std::env::set_var("KERVAN_SOCKET_DIR", v),
+            None => std::env::remove_var("KERVAN_SOCKET_DIR"),
+        }
+        out
+    }
+
+    #[test]
+    fn override_pins_socket_dir_and_creates_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pinned = tmp.path().join("pinned").join("rendezvous");
+        let dir = with_override(Some(&pinned.to_string_lossy()), socket_dir);
+        assert_eq!(dir, pinned, "KERVAN_SOCKET_DIR must win over every default");
+        assert!(pinned.exists(), "override dir must be created");
+    }
+
+    #[test]
+    fn blank_override_falls_through_to_default() {
+        let blank = with_override(Some("   "), socket_dir);
+        let unset = with_override(None, socket_dir);
+        assert_eq!(blank, unset, "blank override must behave like unset");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn override_redirects_pipe_socket_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pinned = tmp.path().join("pinned");
+        let path = with_override(Some(&pinned.to_string_lossy()), || {
+            socket_path("daemon.sock")
+        });
+        assert_eq!(path, pinned.join("daemon.sock"));
+        // Pipe name derives from the file name only — shared dir or not, the
+        // rendezvous pipe stays `\\.\pipe\kervan-daemon.sock`.
+        assert_eq!(
+            pipe_suffix("daemon.sock").as_deref(),
+            Some("kervan-daemon.sock")
+        );
     }
 }

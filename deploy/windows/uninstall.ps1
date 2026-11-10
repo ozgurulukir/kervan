@@ -1,40 +1,176 @@
 # Kervan Windows Service - Uninstallation Script
-# Run as Administrator
 #
-# Usage: PowerShell -ExecutionPolicy Bypass -File uninstall.ps1
+# Symmetric counterpart of install.ps1: removes the service and the
+# KERVAN_SOCKET_DIR environment pin it created. Your personal data
+# (~\.kervan) and the service data dir (C:\ProgramData\kervan) are only
+# removed with -Purge; otherwise they are listed as leftovers.
+#
+# Usage:
+#   PowerShell -ExecutionPolicy Bypass -File uninstall.ps1
+#   uninstall.ps1 -NonInteractive            # no prompts (still needs -Purge for data)
+#   uninstall.ps1 -Purge                     # also delete kervan data dirs
+#   uninstall.ps1 -DaemonPath C:\...\kervan-core.exe   # when the exe is neither in the repo build dir nor on PATH
 
+#Requires -Version 5.1
 #Requires -RunAsAdministrator
+[CmdletBinding()]
+param(
+    # Never prompt.
+    [switch]$NonInteractive,
 
-$ErrorActionPreference = "Stop"
-$serviceName = "KervanDaemon"
+    # Also delete kervan data: C:\ProgramData\kervan (service config/sessions),
+    # ~\.kervan (your personal data) and a legacy LocalSystem profile dir.
+    # Without it, data is listed as leftovers and left untouched.
+    [switch]$Purge,
 
-Write-Host "════════════════════════════════════════════════════════════"
-Write-Host "  Kervan Windows Service - Uninstallation" -ForegroundColor Yellow
-Write-Host "════════════════════════════════════════════════════════════"
+    # Direct path to kervan-core.exe (used only for the binary's self-uninstall;
+    # falls back to sc.exe when absent).
+    [string]$DaemonPath
+)
 
-# Check if service exists
+$ErrorActionPreference = 'Stop'
+
+$serviceName = 'KervanDaemon'
+$exeName     = 'kervan-core.exe'
+$dataRoot    = Join-Path $env:ProgramData 'kervan'
+
+function Write-Step([string]$m) { Write-Host "[*] $m" -ForegroundColor Cyan }
+function Write-Ok([string]$m)   { Write-Host "[OK] $m" -ForegroundColor Green }
+function Write-Warn([string]$m) { Write-Host "[!] $m" -ForegroundColor Yellow }
+function Fail([string]$m)       { Write-Host "[X] $m" -ForegroundColor Red; exit 1 }
+
+Write-Host '============================================================'
+Write-Host '  Kervan Windows Service - Uninstallation' -ForegroundColor Yellow
+Write-Host '============================================================'
+
+# ── 1. Remove the service ───────────────────────────────────────────────
 $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if (-not $svc) {
-    Write-Host "Service '$serviceName' is not installed." -ForegroundColor Yellow
+    Write-Host "[i] Service '$serviceName' is not installed."
     exit 0
-}
-
-# Find executable
-$exePath = Join-Path $PSScriptRoot "..\..\kervan-core\target\release\kervan-core.exe"
-$exePath = [System.IO.Path]::GetFullPath($exePath)
-
-if (Test-Path $exePath) {
-    & $exePath --uninstall-service
 } else {
-    # Fallback: manual sc delete
-    Write-Host "Stopping service..." -ForegroundColor Cyan
-    Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
+    # Same resolution order as install.ps1; the exe is optional here because
+    # sc.exe can delete the registration without it.
+    $exe = $null
+    if ($DaemonPath) {
+        $resolved = Resolve-Path -LiteralPath $DaemonPath -ErrorAction SilentlyContinue
+        if ($resolved -and (Test-Path -LiteralPath $resolved.Path -PathType Leaf)) { $exe = $resolved.Path }
+        else { Write-Warn "-DaemonPath not found: $DaemonPath (falling back to sc.exe)" }
+    }
+    if (-not $exe) {
+        $repoBuild = [System.IO.Path]::GetFullPath(
+            (Join-Path $PSScriptRoot "..\..\kervan-core\target\release\$exeName"))
+        if (Test-Path -LiteralPath $repoBuild -PathType Leaf) { $exe = $repoBuild }
+        else {
+            $onPath = Get-Command $exeName -ErrorAction SilentlyContinue
+            if ($onPath) { $exe = $onPath.Source }
+        }
+    }
 
-    Write-Host "Deleting service..." -ForegroundColor Cyan
-    & sc.exe delete $serviceName
+    if ($exe) {
+        Write-Step "Removing service via $exe --uninstall-service..."
+        & $exe --uninstall-service
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warn "self-uninstall failed (exit $LASTEXITCODE) - falling back to sc.exe"
+        }
+    } else {
+        Write-Warn "$exeName not found anywhere - falling back to sc.exe"
+    }
+
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        Write-Step 'Falling back to Stop-Service + sc.exe delete...'
+        try {
+            Stop-Service -Name $serviceName -Force -ErrorAction Stop
+        } catch {
+            Write-Warn "Stop-Service failed: $($_.Exception.Message) - attempting sc.exe delete anyway"
+        }
+        Start-Sleep -Seconds 2
+        sc.exe delete $serviceName | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Fail "sc.exe delete returned $LASTEXITCODE - remove '$serviceName' via services.msc"
+        }
+    }
 }
 
-Write-Host ""
-Write-Host "[OK] Service uninstalled." -ForegroundColor Green
-Write-Host ""
+# ── 2. Clean the environment pin install.ps1 created ────────────────────
+# Per-service Environment values vanish with the service registry key. The
+# machine/user-scope copies are removed ONLY when they hold a value this
+# installer pins - a hand-configured value is left alone.
+Write-Step 'Cleaning KERVAN_SOCKET_DIR (values install.ps1 pinned)...'
+$machineSock = Join-Path $env:ProgramData 'kervan\sockets'
+$userSockDir = Join-Path ([System.IO.Path]::GetTempPath()) 'kervan-sockets'
+$pinned      = @($machineSock, $userSockDir)
+foreach ($scope in 'Machine', 'User') {
+    $current = [Environment]::GetEnvironmentVariable('KERVAN_SOCKET_DIR', $scope)
+    if ([string]::IsNullOrEmpty($current)) { continue }
+    if ($pinned -contains $current) {
+        [Environment]::SetEnvironmentVariable('KERVAN_SOCKET_DIR', $null, $scope)
+        Write-Ok "removed $scope-scope pin: $current"
+    } else {
+        Write-Warn "${scope}-scope KERVAN_SOCKET_DIR='$current' was not set by install.ps1 - left in place"
+    }
+}
+if ($pinned -contains $env:KERVAN_SOCKET_DIR) {
+    Remove-Item Env:\KERVAN_SOCKET_DIR -ErrorAction SilentlyContinue
+}
+Write-Ok 'Environment cleaned.'
+
+# ── 3. Data: list leftovers, delete only with -Purge ────────────────────
+$userData    = Join-Path $env:USERPROFILE '.kervan'
+$legacySvc   = 'C:\Windows\System32\config\systemprofile\.kervan'
+$dataTargets = @(
+    @{ Path = $dataRoot;  Label = 'service data (config home, sockets, logs)' },
+    @{ Path = $userData;  Label = 'your personal kervan data' },
+    @{ Path = $legacySvc; Label = 'legacy LocalSystem profile data (earlier installs)' }
+) | Where-Object { Test-Path $_.Path }
+
+if ($Purge) {
+    if (-not $NonInteractive) {
+        Write-Host ''
+        Write-Host 'The following data directories will be DELETED:' -ForegroundColor Yellow
+        foreach ($t in $dataTargets) { Write-Host "  $($t.Path) - $($t.Label)" }
+        $response = Read-Host 'Delete all kervan data permanently? (y/N)'
+        if ($response -notmatch '^[yY]') {
+            Write-Warn 'purge cancelled - data left in place (see list below)'
+            $Purge = $false
+        }
+    }
+}
+$purgeErrors = 0
+if ($Purge) {
+    foreach ($t in $dataTargets) {
+        Write-Step "Deleting $($t.Path)..."
+        try {
+            Remove-Item -LiteralPath $t.Path -Recurse -Force -ErrorAction Stop
+            Write-Ok "Deleted $($t.Path)"
+        } catch {
+            Write-Warn "could not delete $($t.Path): $($_.Exception.Message)"
+            $purgeErrors++
+        }
+    }
+}
+
+if (-not $Purge) {
+    if ($dataTargets.Count -gt 0) {
+        Write-Host ''
+        Write-Host 'Leftover data (NOT deleted - re-run with -Purge to remove):' -ForegroundColor Yellow
+        foreach ($t in $dataTargets) { Write-Host "  $($t.Path) - $($t.Label)" }
+    } else {
+        Write-Host '[i] No kervan data directories found.'
+    }
+}
+
+# ── 4. Verdict (honest exit contract) ───────────────────────────────────
+if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+    Write-Host ''
+    Write-Warn "service '$serviceName' is still present (marked for deletion?) - a reboot may be required; re-run later or remove via services.msc"
+    exit 1
+}
+if ($purgeErrors -gt 0) {
+    Write-Host ''
+    Write-Warn "$purgeErrors data target(s) could not be deleted (locked files?) - see warnings above"
+    exit 1
+}
+Write-Host ''
+Write-Host '[OK] Kervan service uninstalled.' -ForegroundColor Green
+exit 0

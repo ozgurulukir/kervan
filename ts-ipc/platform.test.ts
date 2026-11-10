@@ -14,6 +14,7 @@ import {
   isWindows,
   pipeSuffix,
   resolveConnectPath,
+  resolveDaemonConnectPath,
   toConnectPath,
 } from "./platform.js";
 import { IpcClient } from "./client.js";
@@ -117,6 +118,69 @@ describe("platform: POSIX derivation (byte-for-byte historical)", () => {
       assert.equal(fixed, path.join(getSocketDir(), "kervan.sock"));
     }
     assert.equal(fsProbeSupported(), true);
+  });
+});
+
+describe("platform: KERVAN_SOCKET_DIR override", () => {
+  test("non-blank override wins on every platform; blank falls through", () => {
+    const original = process.env.KERVAN_SOCKET_DIR;
+    try {
+      process.env.KERVAN_SOCKET_DIR = "/pinned/rendezvous";
+      assert.equal(
+        getSocketDir(),
+        "/pinned/rendezvous",
+        "KERVAN_SOCKET_DIR must win over the tmpdir default",
+      );
+      process.env.KERVAN_SOCKET_DIR = "   ";
+      assert.equal(
+        getSocketDir(),
+        path.join(os.tmpdir(), "kervan-sockets"),
+        "blank override must behave like unset",
+      );
+    } finally {
+      if (original === undefined) delete process.env.KERVAN_SOCKET_DIR;
+      else process.env.KERVAN_SOCKET_DIR = original;
+    }
+  });
+});
+
+describe("platform: resolveDaemonConnectPath (fixed-first, Rust-mirrored)", () => {
+  test("win32 attempts the fixed pipe directly (absence surfaces from connect)", () => {
+    stubPlatform("win32");
+    try {
+      assert.equal(
+        resolveDaemonConnectPath("C:\\some\\cwd"),
+        "\\\\.\\pipe\\kervan-kervan.sock",
+        "daemon always binds the fixed socket on win32 — the client must dial it",
+      );
+    } finally {
+      restorePlatform();
+    }
+  });
+
+  test("posix: fixed socket file wins when present, cwd-hash fallback otherwise", () => {
+    if (isWindows()) return;
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-resolve-"));
+    const original = process.env.KERVAN_SOCKET_DIR;
+    process.env.KERVAN_SOCKET_DIR = tempDir;
+    try {
+      const fixed = path.join(tempDir, "kervan.sock");
+      assert.equal(
+        resolveDaemonConnectPath("/some/cwd"),
+        path.join(tempDir, cwdHashSocketName("/some/cwd")),
+        "no fixed socket file yet → per-cwd fallback",
+      );
+      fs.writeFileSync(fixed, "");
+      assert.equal(
+        resolveDaemonConnectPath("/some/cwd"),
+        fixed,
+        "existing fixed socket file wins (stale-socket guard)",
+      );
+    } finally {
+      if (original === undefined) delete process.env.KERVAN_SOCKET_DIR;
+      else process.env.KERVAN_SOCKET_DIR = original;
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
 

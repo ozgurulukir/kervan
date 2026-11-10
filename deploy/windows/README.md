@@ -1,180 +1,170 @@
 # Kervan Windows Service
 
-Kervan 可以作为 Windows Service 运行，实现开机自启、后台常驻、统一管理。
+Kervan 可以作为 Windows Service 运行，实现开机自启、后台常驻、统一管理。`install.ps1` 是 Windows onboarding 的主入口：注册服务的同时固定一个**共享的会合目录**（`KERVAN_SOCKET_DIR`），保证服务（可能以 LocalSystem 运行）与用户会话中的 CLI/网关解析到**同一个命名管道与发现元数据**。
 
 ## 前置条件
 
 - Windows 10 / 11 或 Windows Server 2016+
-- PowerShell 5.1+
-- 已编译的 `kervan-core.exe`（见下方编译步骤）
-- 管理员权限（安装/卸载服务需要）
+- PowerShell 5.1+（管理员权限：安装/卸载服务需要）
+- `kervan-core.exe`：仓库构建产物 **或** release asset 解压产物（见下）
+- Node.js 20+（仅客户端 CLI/网关需要）
 
-## 编译
+## 获取 daemon 可执行文件
+
+安装脚本按以下顺序解析 `kervan-core.exe`：
+
+1. `-DaemonPath <path>` — 显式指定（构建产物或解压的 release asset）
+2. 仓库构建输出：`kervan-core\target\release\kervan-core.exe`
+3. `PATH` 上的 `kervan-core.exe`
+
+三者皆无时，脚本会打印 release 指引（下载 asset → 解压 → 用 `-DaemonPath` 重跑）。Release asset 的自动下载是已记录的 follow-up；首个 Windows release 发布前，asset 文件名以 releases 页面为准。
+
+开发构建：
 
 ```powershell
 cd kervan-core
 cargo build --release
 ```
 
-编译产物：`kervan-core\target\release\kervan-core.exe`
-
 ## 一键安装（推荐）
 
-以**管理员身份**打开 PowerShell，运行：
+以**管理员身份**打开 PowerShell：
 
 ```powershell
 cd C:\path\to\Kervan
 PowerShell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 ```
 
-脚本会自动：
+### 参数
 
-1. 定位 `kervan-core.exe`
-2. 通过 `sc.exe create` 注册服务（start=auto，开机自启）
-3. 设置服务描述
-4. 启动服务
-5. 验证服务状态
+| 参数                              | 说明                                                                          |
+| --------------------------------- | ----------------------------------------------------------------------------- |
+| `-DaemonPath <path>`              | 直接指定 `kervan-core.exe`（构建或 release asset 解压均可）                   |
+| `-RunAs LocalSystem\|CurrentUser` | 服务账户，默认 `LocalSystem`（见"服务账户"一节）                              |
+| `-NonInteractive`                 | 全自动：不再 `Read-Host` 询问；已存在的服务直接替换；需要密码的模式会明确报错 |
+| `-Uninstall`                      | 单脚本双模式：转调 `uninstall.ps1`（`-Purge` 一并透传）                       |
+| `-Purge`                          | 仅配合 `-Uninstall`：连数据目录一起删除                                       |
 
-安装完成后，服务会**开机自动启动**。
+### 脚本会自动
 
-## 手动安装（sc.exe）
+1. 按上述顺序定位 `kervan-core.exe`
+2. 创建共享会合目录并设置 `KERVAN_SOCKET_DIR`（作用域变量在服务注册**成功后**才落盘 —— 安装中止/失败不会留下指向空目录的残留变量）：
+   - `LocalSystem` 模式：`C:\ProgramData\kervan\sockets`，写入 **Machine** 作用域环境变量
+   - `CurrentUser` 模式：`<你的 TEMP>\kervan-sockets`，写入 **User** 作用域环境变量
+3. 通过二进制自带的 `--install-service` 注册服务（binPath 对空格路径正确加引号，`start=auto`，含描述）
+4. 配置崩溃自动恢复：`sc.exe failure ... actions= restart/5000/...`（前三次失败 5 秒后重启，稳定一天后计数清零）
+5. 写入**服务级 Environment**（`HKLM\...\Services\KervanDaemon\Environment`，SCM 每次启动服务时都会合并）：`KERVAN_SOCKET_DIR`（LocalSystem 模式还包含 `HOME=C:\ProgramData\kervan\home` 与 `KERVAN_HOME=C:\ProgramData\kervan\home\.kervan` —— 两族解析器都落在同一数据根，见下）
+6. 启动服务并轮询发现元数据（`kervan.json`）确认就绪
+7. 打印安装摘要（服务状态、管道名、配置位置、后续步骤）
 
-如果不使用脚本，也可以手动操作：
+### 为什么需要 KERVAN_SOCKET_DIR
 
-```powershell
-# 1. 注册服务（binPath 必须包含 --run-as-service 参数）
-sc create KervanDaemon binPath= "\"C:\path\to\kervan-core.exe\" --run-as-service" DisplayName= "Kervan AI Coding Assistant" start= auto
+LocalSystem 的 `%TEMP%` 是 `C:\Windows\Temp`，`~` 是 systemprofile —— 服务把发现元数据写到 `C:\Windows\Temp\kervan-sockets\`，而用户 CLI 在自己的 `%TEMP%\kervan-sockets\` 里扫描，永远找不到。固定 `KERVAN_SOCKET_DIR` 后，`kervan-core`（`paths::socket_dir`）与 `ts-ipc`（`getSocketDir`）在所有平台优先读取该变量，服务与客户端必然在同一个目录/管道上会合。未设置该变量时，Unix 行为与历史完全一致（Linux 固定 socket 仍 rooted 于 `$XDG_RUNTIME_DIR`）。
 
-# 2. 设置描述
-sc description KervanDaemon "Long-running daemon for Kervan. Provides IPC, session management, and tool execution for all Kervan clients."
-
-# 3. 启动
-net start KervanDaemon
-```
-
-或者使用二进制自带的安装命令：
-
-```powershell
-.\kervan-core.exe --install-service
-net start KervanDaemon
-```
+同理，服务的配置/trust/记忆主目录通过服务级 `HOME` **和** `KERVAN_HOME` 固定：`brand::home()` **原样返回** `KERVAN_HOME`，而记忆存储等子系统直接读 `$HOME` 再追加 `.kervan`（无 `$USERPROFILE` 回退）。因此安装器把 `HOME` 指到父目录 `C:\ProgramData\kervan\home`、`KERVAN_HOME` 指到其 `.kervan` 子目录 —— 两族解析器最终都落在 `C:\ProgramData\kervan\home\.kervan`，而不是 systemprofile 或 `C:\tmp`。
 
 ## 验证服务运行
 
 ```powershell
-# 查看服务状态
+# 服务状态
 Get-Service KervanDaemon
 
-# 或用 sc.exe
-sc query KervanDaemon
-
-# 检查 socket 文件
-Test-Path "$env:TEMP\kervan-sockets\kervan.sock"
+# 会合目录里有发现元数据（路径即 KERVAN_SOCKET_DIR）
+Get-Content "C:\ProgramData\kervan\sockets\kervan.json"   # LocalSystem 模式
 ```
 
-服务运行时，所有 Kervan 客户端（CLI、Web、Telegram 等）会自动连接到同一 socket：
+然后**开一个新终端**（环境变量只对新 shell 生效），从用户会话做一次 round-trip：
 
+```powershell
+# 若已构建 ts-ipc
+node C:\path\to\Kervan\ts-ipc\dist\kervan.mjs health
+
+# 否则
+npx tsx C:\path\to\Kervan\ts-ipc\cli.ts health
 ```
-%TEMP%\kervan-sockets\kervan.sock
-```
+
+`health` 成功即证明用户 CLI 连上了服务的命名管道 `\\.\pipe\kervan-kervan.sock`（管道名只由 socket 文件名派生，跨用户上下文有效）。**会合目录**这一层则由上面的 `kervan.json` 验证：meta 扫描型发现（交互式 TUI、各网关）依赖 `KERVAN_SOCKET_DIR` 指向同一目录 —— 没有它，这些客户端扫的是自己的 `%TEMP%\kervan-sockets\`，永远看不到服务的元数据。
+
+## 服务账户
+
+|                     | `-RunAs LocalSystem`（默认）                                                                         | `-RunAs CurrentUser`                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 密码                | 不需要                                                                                               | 必需（`Read-Host` 输入；传给 `sc.exe` 的命令行，短暂可见；含双引号的密码 PS 5.1 无法安全传递 —— 脚本会拒绝并提示改用 LocalSystem） |
+| 服务配置/trust 位置 | `C:\ProgramData\kervan\home\.kervan`（服务级 `HOME` + `KERVAN_HOME` 固定）                           | `%USERPROFILE%\.kervan`（与 CLI 天然共享）                                                                                         |
+| 需要复制 config 吗  | 需要：把 `%USERPROFILE%\.kervan\config.json` 复制到 `C:\ProgramData\kervan\home\.kervan\config.json` | 不需要                                                                                                                             |
+| 注意                | 服务读不到你的用户配置                                                                               | 账户需有 "Log on as a service" 权限，否则启动报 1069（secpol.msc 授予）；`-NonInteractive` 不支持此模式                            |
+
+## 升级
+
+重新运行 `install.ps1` 即可（这就是升级路径）：已存在的服务会被替换（`-NonInteractive` 下自动，交互模式下确认），然后重新注册并启动。若 exe 路径不变（原地重编/重新解压），也可以只 `Restart-Service KervanDaemon` 加载新二进制。
 
 ## 管理命令
 
 ```powershell
-# 启动
 Start-Service KervanDaemon
-# 或
-net start KervanDaemon
-
-# 停止
 Stop-Service KervanDaemon
-# 或
-net stop KervanDaemon
-
-# 重启
 Restart-Service KervanDaemon
-
-# 查看状态
 Get-Service KervanDaemon
-
-# 查看详细配置
-sc qc KervanDaemon
+sc qc KervanDaemon    # 查看详细配置（含失败恢复策略）
 ```
 
 也可以通过 `services.msc`（在开始菜单搜索 "services"）图形化管理。
 
 ## 卸载
 
-### 一键卸载
-
-以**管理员身份**运行：
-
 ```powershell
 PowerShell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1
+
+# 连数据一起删除（服务配置 + 个人数据）
+PowerShell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1 -Purge
+
+# 或：install.ps1 -Uninstall [-Purge]
 ```
 
-### 手动卸载
+卸载脚本会：停止并删除服务（exe 缺失时回退 `sc.exe delete`）、清理 **Machine 与 User 作用域**的 `KERVAN_SOCKET_DIR`、然后列出（或用 `-Purge` 删除）遗留数据：
 
-```powershell
-# 1. 停止服务
-net stop KervanDaemon
+- `C:\ProgramData\kervan` — 服务数据（config home、sockets）
+- `%USERPROFILE%\.kervan` — 你的个人数据（**没有 `-Purge` 绝不触碰**）
+- `C:\Windows\System32\config\systemprofile\.kervan` — 早期安装遗留的 LocalSystem profile 数据（若存在）
 
-# 2. 删除服务
-sc delete KervanDaemon
-```
+## 日志说明（当前缺口）
 
-或使用二进制自带的卸载命令：
+daemon 目前只向 stdout/stderr 打日志，而 **Windows Service 模式下 stdout 会丢失**：`--daemon` 模式的 `<socket>.log` 重定向是 `#[cfg(unix)]`，Windows 上该文件为空。因此：
 
-```powershell
-.\kervan-core.exe --uninstall-service
-```
+- 服务模式下暂无文件日志（已记录 follow-up：daemon 需要文件日志支持，例如 `KERVAN_LOG_FILE`）
+- 服务启动/停止错误看 **Event Viewer → Windows Logs → Application**
+- 需要看实时日志时，前台运行：`kervan-core.exe --daemon`
 
 ## 故障排查
 
 ### 服务无法启动
 
-1. **检查事件查看器**：在开始菜单搜索 "Event Viewer" → Windows Logs → Application，查找 KervanDaemon 相关错误。
-2. **检查 sc.exe 查询**：
-   ```powershell
-   sc query KervanDaemon
-   ```
-   如果状态为 `STOPPED` 且 `WIN32_EXIT_CODE` 非零，说明启动失败。
-3. **手动测试运行**：
-   ```powershell
-   .\kervan-core.exe --daemon
-   ```
-   直接前台运行看是否有错误输出。
-4. **检查路径**：确保 `sc qc KervanDaemon` 显示的 binPath 正确，且包含 `--run-as-service` 参数。
+1. **Event Viewer**：Windows Logs → Application，查找 KervanDaemon 相关错误。
+2. `sc query KervanDaemon` — `STOPPED` 且 `WIN32_EXIT_CODE` 非零说明启动失败。
+3. `sc qc KervanDaemon` — 确认 binPath 正确且包含 `--run-as-service`。
+4. 前台直接运行定位问题：`.\kervan-core.exe --daemon`
+5. `CurrentUser` 模式报 1069：账户缺 "Log on as a service" 权限（secpol.msc 授予），或改用默认 LocalSystem。
 
 ### 客户端连不上 daemon
 
 1. 确认服务正在运行：`Get-Service KervanDaemon`
-2. 确认 socket 存在：`Test-Path "$env:TEMP\kervan-sockets\kervan.sock"`
-3. 如果 socket 不存在，检查 `%TEMP%\kervan-sockets\` 目录是否可写。
+2. 确认**会合目录**里有 `kervan.json`（`LocalSystem` 模式在 `C:\ProgramData\kervan\sockets\`）。若没有：服务的环境变量未生效 —— 重跑 install.ps1 或重启后再试（机器级环境变量对服务可能要重启才生效；服务级 Environment 则每次启动都会读取）。
+3. 确认你的终端是**新开的**（旧 shell 继承旧环境）。
+4. 前台调试：先 `Stop-Service KervanDaemon`（前台 daemon 与服务争用同一机器全局管道），并在该 shell 中 `Remove-Item Env:\KERVAN_SOCKET_DIR` —— LocalSystem 安装后它是**机器级**变量，新 shell 会继承它，前台 daemon 会落在服务的会合目录而非 `%TEMP%\kervan-sockets`。
 
 ### 服务卡在 START_PENDING
 
-服务的 binPath 中 `--run-as-service` 模式会启动一个子进程（`--daemon`），如果子进程启动失败，服务会超时。检查事件查看器获取详细信息。
+服务宿主进程会拉起 `--daemon` 子进程；子进程启动失败会超时。检查 Event Viewer。
 
 ## Socket 路径说明
 
-| 平台    | Socket 路径                                                          |
-| ------- | -------------------------------------------------------------------- |
-| Windows | `%TEMP%\kervan-sockets\kervan.sock`                                  |
-| Linux   | `$XDG_RUNTIME_DIR/kervan.sock`（通常 `/run/user/<UID>/kervan.sock`） |
-| macOS   | `/tmp/kervan-sockets/kervan.sock`                                    |
+| 平台    | 会合目录（元数据）                                                                 | 传输                                       |
+| ------- | ---------------------------------------------------------------------------------- | ------------------------------------------ |
+| Windows | `KERVAN_SOCKET_DIR`，默认 `<TEMP>\kervan-sockets`                                  | 命名管道 `\\.\pipe\kervan-<socket 文件名>` |
+| Linux   | `$XDG_RUNTIME_DIR/kervan-sockets`（固定 socket 为 `$XDG_RUNTIME_DIR/kervan.sock`） | UDS                                        |
+| macOS   | `/tmp/kervan-sockets`                                                              | UDS                                        |
 
-所有客户端（CLI、Web UI、Telegram Bot 等）都连接到同一 socket，确保会话共享。
-
-## 开发模式（前台运行）
-
-开发时可以不用服务模式，直接前台运行：
-
-```powershell
-.\kervan-core.exe --daemon
-```
-
-这与 Linux 的 `--daemon` 模式完全一致，只是没有 Windows Service 的 SCM 管理。
+所有客户端（CLI、Web UI、Telegram Bot 等）与 daemon 在同一目录/管道上会合，共享会话状态。注意：管道名只由 socket 文件名派生（机器全局），会合目录决定的是**发现元数据**放哪里 —— 这正是 LocalSystem 陷阱的根源。
 
 ## 与其他客户端的兼容性
 
@@ -182,23 +172,22 @@ Kervan 采用**单 daemon + 多客户端**架构：
 
 ```
                     ┌──────────────┐
-                    │  KervanDaemon │ (Windows Service / systemd / launchd)
-                    │  (常驻进程)     │
+                    │ KervanDaemon │ (Windows Service / systemd / launchd)
+                    │  (常驻进程)   │
                     └──────┬───────┘
                            │ IPC (Unix domain socket / Named pipe)
           ┌────────────────┼────────────────┐
           │                │                │
     ┌─────┴─────┐   ┌─────┴─────┐   ┌─────┴─────┐
     │  CLI      │   │  Web UI   │   │ Telegram  │
-    │ (kervan) │   │ (浏览器)  │   │   Bot     │
+    │ (kervan)  │   │ (浏览器)  │   │   Bot     │
     └───────────┘   └───────────┘   └───────────┘
 ```
 
-所有客户端连接同一个 daemon，共享会话状态、内存和配置。
+## 技术实现与已知限制
 
-## 技术实现
-
-- 使用 [`windows-service`](https://crates.io/crates/windows-service) crate 与 Windows SCM（Service Control Manager）交互
-- 服务架构：**服务宿主进程**（管理 SCM 连接）+ **daemon 子进程**（`--daemon` 模式运行）
-- 当 SCM 发出停止指令时，服务宿主设置 shutdown 标志，daemon 子进程检测后优雅退出（persist sessions）
-- 条件编译：`#[cfg(target_os = "windows")]`，Linux/macOS 编译完全不受影响
+- 使用 [`windows-service`](https://crates.io/crates/windows-service) crate 与 Windows SCM 交互；服务宿主进程（管理 SCM 连接）+ `--daemon` 子进程。
+- **停止是强制的**：SCM Stop 只置位服务宿主进程内的 shutdown 标志，宿主随后 `child.kill()`（`TerminateProcess`）——子进程的优雅持久化路径（`is_shutdown_requested`）在子进程内看不到该标志，依赖周期性保存兜底。（文档旧版声称"子进程优雅退出"，与代码不符，已更正；graceful 传播是 follow-up。）
+- 服务宿主以管道方式捕获子进程 stdout/stderr 但**不排空**：日志量大的 daemon 可能因管道缓冲区写满而阻塞（follow-up）。
+- 命名管道 ACL 阶段尚未实现（`perms.rs` 在 Windows 上是 no-op）；`KERVAN_SOCKET_DIR` 指向的目录对 Users 可写，多用户机器上的隔离是 follow-up。
+- 条件编译：`#[cfg(target_os = "windows")]`，Linux/macOS 编译完全不受影响。

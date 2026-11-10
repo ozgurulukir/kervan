@@ -48,8 +48,16 @@ export function isWindows(): boolean {
  * `paths::socket_dir()` (temp root; the Linux XDG branch of the Rust
  * helper is folded into `fixedSocketPath`, matching the historical
  * TypeScript behavior of this directory).
+ *
+ * `KERVAN_SOCKET_DIR` is consulted first on every platform (a non-blank
+ * value wins verbatim, exactly like the Rust override): it lets a Windows
+ * service running as LocalSystem and the user's CLI agree on one metadata
+ * root. Without it the historical `<tmpdir>/kervan-sockets` resolution is
+ * unchanged.
  */
 export function getSocketDir(): string {
+  const override = process.env.KERVAN_SOCKET_DIR;
+  if (override && override.trim().length > 0) return override;
   return path.join(os.tmpdir(), SOCKET_DIR_NAME);
 }
 
@@ -118,6 +126,25 @@ export function fixedSocketPath(): string | null {
       : null;
   }
   return path.join(getSocketDir(), SOCKET_NAME);
+}
+
+/**
+ * Socket connect path for one-shot clients: fixed daemon socket first,
+ * per-cwd fallback second — the TypeScript mirror of the Rust daemon-client
+ * `resolve_daemon_socket` (fixed first).
+ *
+ * POSIX stats the fixed socket file first (stale-socket regression guard,
+ * unchanged). win32 has no stat-able fixed socket file, so the fixed pipe is
+ * attempted directly and absence surfaces from the connect itself: the
+ * daemon always binds the fixed socket there (`paths::fixed_socket_path` is
+ * always `Some` on Windows), so falling through to the per-cwd pipe would
+ * miss it.
+ */
+export function resolveDaemonConnectPath(cwd: string): string {
+  if (isWindows()) return resolveConnectPath(SOCKET_NAME);
+  const fixed = fixedSocketPath();
+  if (fixed && fs.existsSync(fixed)) return fixed;
+  return path.join(getSocketDir(), cwdHashSocketName(cwd));
 }
 
 function isExistingDir(dir: string): boolean {

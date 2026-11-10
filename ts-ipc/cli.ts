@@ -17,9 +17,8 @@ import {
 } from "./daemon.js";
 import {
   connectUntilClosed,
-  cwdHashSocketName,
   fsProbeSupported,
-  resolveConnectPath,
+  resolveDaemonConnectPath,
 } from "./platform.js";
 import { formatToolHealth, type ToolHealthData } from "./toolHealth.js";
 import type { SearchResult } from "./search.js";
@@ -618,26 +617,6 @@ function hasApiKey(): boolean {
   return resolveApiKey(loadConfig()) !== null;
 }
 
-/**
- * Cwd-hash socket path (P1-2 backward compat fallback).
- * Name and path derivation live in platform.ts (single source).
- */
-function cwdHashSocketPath(cwd: string): string {
-  return resolveConnectPath(cwdHashSocketName(cwd));
-}
-
-/**
- * Resolve daemon socket: fixed socket first, cwd-hash fallback (P3-1e).
- */
-function resolveDaemonSocket(cwd: string): string {
-  const fixed = fixedSocketPath();
-  if (fixed && fs.existsSync(fixed)) {
-    return fixed;
-  }
-  // Fallback to cwd-hash (P1-2 backward compat)
-  return cwdHashSocketPath(cwd);
-}
-
 /** Prompt user to select a daemon or start new */
 async function selectDaemon(daemons: DaemonInfo[]): Promise<DaemonInfo | null> {
   return new Promise((resolve) => {
@@ -1070,7 +1049,7 @@ function resolveCoreBinary(): string {
 async function runHealthCommand(args: string[]): Promise<number> {
   const verbose = args.includes("all");
   const asJson = args.includes("--json");
-  const socketPath = resolveDaemonSocket(process.cwd());
+  const socketPath = resolveDaemonConnectPath(process.cwd());
   // POSIX: stat the socket file. win32: skip — the path is a named pipe,
   // which cannot be stat'ed; absence surfaces from the connect itself.
   if (fsProbeSupported() && !fs.existsSync(socketPath)) {
@@ -1129,7 +1108,7 @@ async function runMeshCommand(args: string[]): Promise<number> {
     return 0;
   }
 
-  const socketPath = resolveDaemonSocket(process.cwd());
+  const socketPath = resolveDaemonConnectPath(process.cwd());
   // POSIX: stat the socket file. win32: skip — the path is a named pipe,
   // which cannot be stat'ed; absence surfaces from the connect itself.
   if (fsProbeSupported() && !fs.existsSync(socketPath)) {
