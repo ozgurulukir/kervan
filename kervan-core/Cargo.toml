@@ -52,7 +52,7 @@ mdns-sd = "0.20"
 socket2 = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-service = "0.7"
+windows-service = "0.8"
 
 [dev-dependencies]
 proptest = "1"
