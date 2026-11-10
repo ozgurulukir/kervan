@@ -288,7 +288,6 @@ mod tests {
         assert!(socket_path.exists());
 
         // Verify socket permissions are 0600
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let meta = std::fs::metadata(&socket_path).unwrap();
