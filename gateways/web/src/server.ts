@@ -26,6 +26,7 @@ import {
   attachControlChannel,
   selectNewestDaemon,
 } from "kervan-ipc";
+import type { GatewaySessionState } from "kervan-ipc/gateway";
 import { loadConfig } from "kervan-ipc/config";
 import { isOwnStreamEvent } from "kervan-ipc/gateway";
 import {
@@ -398,6 +399,15 @@ async function main() {
       `WebSocket client connected (cwd: ${wsCwd}, session: ${sharedSessionId})`,
     );
 
+    // One navigation state per connection: slash commands construct a
+    // fresh GatewayCommandBridge per dispatch, so /projects /home /back
+    // only keep their memory if this object outlives each dispatch.
+    const sessionState: GatewaySessionState = {
+      lastProjectSession: null,
+      lastProjectId: null,
+      currentSessionId: sharedSessionId,
+    };
+
     // Both connections must initialize with identical params: the daemon
     // derives the shared session key from cwd + shared_session_id, so the
     // control connection only reaches the submitter's session if they match.
@@ -590,6 +600,7 @@ async function main() {
                 control,
                 ws,
                 sessionId: sharedSessionId,
+                sessionState,
               });
               break;
             }

@@ -6,6 +6,7 @@ import {
   GatewayCommandBridge,
   parseCommand,
   isRegisteredCommand,
+  type GatewaySessionState,
 } from "./commandBridge.js";
 import { markdownFormatter } from "./formatters/markdown.js";
 
@@ -247,6 +248,56 @@ describe("Gateway CommandBridge", () => {
     assert.match(backRes!, /Switched Back/);
     assert.equal(lastSwitchPrefix, "p1");
     assert.equal(bridge.currentSessionId, "cwd12345-main");
+  });
+
+  it("preserves project session state across bridges sharing GatewaySessionState", async () => {
+    // Gateways construct a fresh bridge per dispatch; the session state
+    // must outlive each instance or /back and /projects status lose
+    // their memory of the previous switch.
+    let lastSwitchPrefix = "";
+    const mockClient = {
+      async request(method: string, params: any) {
+        if (method === "projectsSwitch") {
+          lastSwitchPrefix = params.id_prefix;
+          if (params.id_prefix === "home") {
+            return {
+              project: { id: "home", name: "Home HQ" },
+              session_id: "home",
+            };
+          }
+          return {
+            project: { id: params.id_prefix, name: "Project" },
+            session_id: `cwd-${params.id_prefix}`,
+          };
+        }
+        return {};
+      },
+    };
+
+    const sharedState: GatewaySessionState = {
+      lastProjectSession: null,
+      lastProjectId: null,
+      currentSessionId: "home",
+    };
+
+    // First dispatch cycle: a fresh bridge per command, like a gateway.
+    await new GatewayCommandBridge(
+      mockClient,
+      markdownFormatter,
+      "home",
+      sharedState,
+    ).dispatch("/projects", "p1");
+    assert.equal(lastSwitchPrefix, "p1");
+
+    // A LATER dispatch on a brand-new bridge instance still remembers p1.
+    await new GatewayCommandBridge(
+      mockClient,
+      markdownFormatter,
+      "home",
+      sharedState,
+    ).dispatch("/back");
+    assert.equal(lastSwitchPrefix, "p1");
+    assert.equal(sharedState.currentSessionId, "cwd-p1");
   });
 
   it("handles /back when no previous project exists", async () => {
@@ -842,7 +893,8 @@ describe("Gateway CommandBridge", () => {
       fs.existsSync(usagePath),
       `docs/USAGE.md must exist at ${usagePath} for the parity check`,
     );
-    const content = fs.readFileSync(usagePath, "utf8");
+    // Normalize CRLF so the section regex holds on Windows checkouts too.
+    const content = fs.readFileSync(usagePath, "utf8").replace(/\r\n/g, "\n");
 
     // Extract section 5 "Useful Slash Commands" code block
     const sectionMatch = content.match(

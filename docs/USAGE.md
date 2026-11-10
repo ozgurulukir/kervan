@@ -298,6 +298,9 @@ kervan-whatsapp         # long-running process
 /model       Current model configuration (API keys masked automatically)
 /config      View or reload configuration: /config [reload|show]
 /session     Session info and listing: /session [list|info]
+/projects    Project navigation: /projects [list|status|<id>] (list marks the active project)
+/home        Switch back to Home HQ (remembers the previous project session)
+/back        Return to the previous project session after /projects or /home
 /health      Tool health overview (/health all for every tracked tool)
 /rate        Rate the last interaction (good|bad|neutral) for preference data
 /telemetry   (CLI-only) Telemetry recording: /telemetry [status|on|off|stats|trends|export] (local telemetry DB)

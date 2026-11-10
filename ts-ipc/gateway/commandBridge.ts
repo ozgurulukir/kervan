@@ -217,19 +217,66 @@ export function isRegisteredCommand(
 }
 
 /**
+ * Cross-dispatch project navigation state for the command bridge.
+ *
+ * Gateways typically construct a fresh `GatewayCommandBridge` per dispatch
+ * (the IPC client may reconnect between commands), so the stateful commands
+ * (/projects switch/status, /home, /back) only keep their memory if the
+ * adapter supplies one shared `GatewaySessionState` per long-lived
+ * conversation surface — one per WebSocket connection on web, one per
+ * process for single-bot gateways. Omitted, the bridge behaves exactly as
+ * before (fresh, stateless-per-instance).
+ */
+export interface GatewaySessionState {
+  lastProjectSession: string | null;
+  lastProjectId: string | null;
+  currentSessionId: string;
+}
+
+/**
  * Core command bridge implementing business logic for all slash commands.
  */
 export class GatewayCommandBridge {
-  public lastProjectSession: string | null = null;
-  public lastProjectId: string | null = null;
-  public currentSessionId: string = "home";
+  private readonly sessionState: GatewaySessionState;
 
   constructor(
     protected client: IpcTarget,
     public formatter: ChannelFormatter = plainFormatter,
     initialSessionId: string = "home",
+    state?: GatewaySessionState,
   ) {
-    this.currentSessionId = initialSessionId;
+    // When a shared state object is supplied, the caller owns the session
+    // lifecycle; `initialSessionId` was already baked into it at creation
+    // and must not reset `currentSessionId` on every dispatch.
+    this.sessionState = state ?? {
+      lastProjectSession: null,
+      lastProjectId: null,
+      currentSessionId: initialSessionId,
+    };
+  }
+
+  get lastProjectSession(): string | null {
+    return this.sessionState.lastProjectSession;
+  }
+
+  set lastProjectSession(value: string | null) {
+    this.sessionState.lastProjectSession = value;
+  }
+
+  get lastProjectId(): string | null {
+    return this.sessionState.lastProjectId;
+  }
+
+  set lastProjectId(value: string | null) {
+    this.sessionState.lastProjectId = value;
+  }
+
+  get currentSessionId(): string {
+    return this.sessionState.currentSessionId;
+  }
+
+  set currentSessionId(value: string) {
+    this.sessionState.currentSessionId = value;
   }
 
   /**
