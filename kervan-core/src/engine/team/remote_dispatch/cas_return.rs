@@ -551,6 +551,7 @@ mod tests {
 
     /// 24E E2 review: a pre-existing symlink at the deliverable path must not
     /// be written through — the bytes stay inside the workspace.
+    #[cfg(unix)]
     #[tokio::test]
     async fn t_cas_return_rejects_symlinked_dest() {
         let tmp = tempfile::TempDir::new().unwrap();

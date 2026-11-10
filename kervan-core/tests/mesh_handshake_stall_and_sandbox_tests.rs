@@ -9,6 +9,7 @@ use kervan_core::mesh::{
     MeshFrameType, MeshPeer, MeshTransportServer, NodeIdentity, PeerRegistry, TrustTier,
     WireScrubber,
 };
+#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;

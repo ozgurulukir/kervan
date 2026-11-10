@@ -272,9 +272,12 @@ async fn send_json<T: serde::Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use serde_json::json;
+    #[cfg(unix)]
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_ipc_server_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
@@ -415,6 +418,7 @@ mod tests {
         assert_eq!(server.socket_path(), socket_path);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_ipc_server_drop_cleans_up_socket() {
         let dir = tempfile::tempdir().unwrap();
@@ -428,6 +432,7 @@ mod tests {
         assert!(!socket_path.exists());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_ipc_server_does_not_delete_live_socket() {
         let dir = tempfile::tempdir().unwrap();

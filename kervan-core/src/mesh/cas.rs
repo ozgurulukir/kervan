@@ -791,6 +791,7 @@ mod tests {
     /// A symlinked source is refused at read time — publication must not read
     /// through a link swapped in after the async verdict — and nothing lands
     /// in the cache or is left in staging.
+    #[cfg(unix)]
     #[test]
     fn test_write_file_verified_refuses_symlink_source() {
         let dir = tempfile::tempdir().unwrap();

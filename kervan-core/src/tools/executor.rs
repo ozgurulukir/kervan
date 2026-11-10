@@ -1865,6 +1865,7 @@ mod tests {
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_search_allow_always_records_dir() {
         let tool = MockTool::new("GlobTool").with_read_only(true);
@@ -1939,6 +1940,7 @@ mod tests {
 
     // ── Out-of-cwd write grants (FileWrite/FileEdit twin of the search flow) ──
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_write_prompts_and_allow_once_executes() {
         let tool = MockTool::new("FileWrite");
@@ -2013,6 +2015,7 @@ mod tests {
 
     // ── Out-of-cwd read grants (FileRead joins the search flow) ──
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_file_read_prompts_and_allow_once_executes() {
         let tool = MockTool::new("FileRead").with_read_only(true);
@@ -2099,6 +2102,7 @@ mod tests {
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_notebook_edit_prompts_and_allow_once_executes() {
         let tool = MockTool::new("NotebookEditTool");
@@ -2148,6 +2152,7 @@ mod tests {
             .is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_notebook_edit_allow_always_records_parent_dir() {
         let tool = MockTool::new("NotebookEditTool");
@@ -2239,6 +2244,7 @@ mod tests {
             .is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_out_of_cwd_write_allow_always_records_parent_dir() {
         let tool = MockTool::new("FileWrite");

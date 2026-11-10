@@ -652,6 +652,7 @@ mod tests {
     /// A symlinked FINAL component is refused: a link pointing outside the
     /// execution dir must not publish the outside bytes, and the run
     /// continues (store untouched, no panic).
+    #[cfg(unix)]
     #[tokio::test]
     async fn t_publish_refuses_symlinked_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -682,6 +683,7 @@ mod tests {
     /// A symlinked INTERMEDIATE directory is refused by the canonical-parent
     /// check: lexical validation alone cannot see `sub` → outside-dir, and
     /// nothing inside may be reachable through an escaping link.
+    #[cfg(unix)]
     #[tokio::test]
     async fn t_publish_refuses_symlinked_parent_dir() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1262,6 +1264,7 @@ mod tests {
     /// publish gates (symlinked final component, refused before any byte
     /// is read) never enters the manifest and never registers, while its
     /// regular sibling does.
+    #[cfg(unix)]
     #[tokio::test]
     async fn t_w5_only_manifest_declared_paths_register() {
         let tmp = tempfile::tempdir().unwrap();
