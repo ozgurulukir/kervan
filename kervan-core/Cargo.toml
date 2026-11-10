@@ -46,7 +46,7 @@ tokio-util = { version = "0.7", features = ["time", "codec"] }
 crossterm = "0.29"
 ed25519-dalek = { version = "3.0", features = ["rand_core", "serde"] }
 curve25519-dalek = "5.0"
-snow = "0.9"
+snow = "0.10"
 aho-corasick = "1.1"
 mdns-sd = "0.20"
 socket2 = "0.6"
