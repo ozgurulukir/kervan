@@ -67,6 +67,7 @@
 //! ```
 
 pub mod checkpoint;
+pub mod deliverables;
 pub mod events;
 pub mod executor;
 pub mod manager;

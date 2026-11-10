@@ -6,7 +6,7 @@ use kervan_core::engine::memory::{
     process_and_upsert_deliverable_decisions, DecayConfig, DecisionExtractionConfig,
     MemoryCategory, MemoryStore,
 };
-use kervan_core::engine::team::executor::TeamExecutor;
+use kervan_core::engine::team::deliverables;
 use kervan_core::engine::team::SubAgent;
 
 #[tokio::test]
@@ -32,7 +32,7 @@ We will use Unix domain sockets with newline-delimited JSON-RPC 2.0 messages.
 Simpler streaming, robust multiplexing, and zero network exposure.
 "#;
 
-    TeamExecutor::maybe_persist_agent_artifact(
+    deliverables::maybe_persist_agent_artifact(
         root,
         &mut agent,
         rfc_content,
@@ -87,7 +87,7 @@ Easy to parse with standard line readers.
 "#;
 
     // Persist Version 1
-    TeamExecutor::maybe_persist_agent_artifact(
+    deliverables::maybe_persist_agent_artifact(
         root,
         &mut agent,
         v1_content,
@@ -117,7 +117,7 @@ We will use 4-byte length-prefixed binary frames instead of newlines.
 Faster parsing, supports raw binary payloads without escaping.
 "#;
 
-    TeamExecutor::maybe_persist_agent_artifact(
+    deliverables::maybe_persist_agent_artifact(
         root,
         &mut agent,
         v2_content,
@@ -162,7 +162,7 @@ async fn test_negative_non_architectural_code_file_skipped() {
 }
 "#;
 
-    TeamExecutor::maybe_persist_agent_artifact(
+    deliverables::maybe_persist_agent_artifact(
         root,
         &mut agent,
         rust_code,
@@ -213,7 +213,7 @@ Adopt rkyv for internal large payload serialization.
 Reduced CPU usage and latency on 10MB+ transfers.
 "#;
 
-    TeamExecutor::maybe_persist_agent_artifact(
+    deliverables::maybe_persist_agent_artifact(
         root,
         &mut agent,
         doc_content,
