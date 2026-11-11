@@ -1368,6 +1368,24 @@ pub fn mailbox_thread(
     thread
 }
 
+/// Appends one JSONL line to the journal file (create-if-missing), 0600 at
+/// creation time (the mode only applies to the fresh file, so an existing
+/// journal's permissions are never touched) — the journal carries envelope
+/// payload snapshots and must never blink into existence world-readable.
+/// ACL hardening on Windows is a later platform phase.
+async fn append_journal_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut f = options.open(path).await?;
+    f.write_all(line.as_bytes()).await?;
+    f.write_all(b"\n").await?;
+    f.flush().await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod mailbox_thread_tests {
     use super::{mailbox_thread, MailboxEnvelope, MailboxMessageType};
@@ -1416,24 +1434,6 @@ mod mailbox_thread_tests {
     fn thread_empty_input_yields_empty_thread() {
         assert!(mailbox_thread(Vec::new(), "t1").is_empty());
     }
-}
-
-/// Appends one JSONL line to the journal file (create-if-missing), 0600 at
-/// creation time (the mode only applies to the fresh file, so an existing
-/// journal's permissions are never touched) — the journal carries envelope
-/// payload snapshots and must never blink into existence world-readable.
-/// ACL hardening on Windows is a later platform phase.
-async fn append_journal_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut options = tokio::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut f = options.open(path).await?;
-    f.write_all(line.as_bytes()).await?;
-    f.write_all(b"\n").await?;
-    f.flush().await?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2431,6 +2431,7 @@ mod tests {
     /// sequence monotonically.
     #[tokio::test]
     async fn test_journal_persists_across_mailbox_instances() {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2449,11 +2450,14 @@ mod tests {
         assert_eq!(live.len(), 3);
 
         // 0600 on first creation: the journal snapshots envelope payloads.
-        let mode = std::fs::metadata(&journal_path)
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600, "journal file must be operator-only");
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&journal_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "journal file must be operator-only");
+        }
 
         // A fresh process (new mailbox instance, same node identity — a
         // restart keeps the node's identity) seeds from the same file.

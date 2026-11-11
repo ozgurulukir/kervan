@@ -437,6 +437,7 @@ mod tests {
         assert!(!result.truncated);
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_glob_search_rejects_escaping_patterns() {
         let dir = TempDir::new().unwrap();

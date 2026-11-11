@@ -190,9 +190,14 @@ impl IndexLayer for PluginMcpLayer {
                     } else if cmd.contains('/') || cmd.contains('\\') {
                         project_root.join(cmd_path).exists()
                     } else {
-                        // Check in PATH
+                        // Check in PATH. On Windows, an installed binary is
+                        // `<cmd>.exe` on disk; a bare name never matches a
+                        // file without the extension appended.
                         std::env::var_os("PATH").is_some_and(|paths| {
-                            std::env::split_paths(&paths).any(|p| p.join(cmd).is_file())
+                            std::env::split_paths(&paths).any(|p| {
+                                p.join(cmd).is_file()
+                                    || (cfg!(windows) && p.join(format!("{cmd}.exe")).is_file())
+                            })
                         })
                     };
                     if !exists {

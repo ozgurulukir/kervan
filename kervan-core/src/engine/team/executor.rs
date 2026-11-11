@@ -4761,9 +4761,14 @@ mod tests {
         assert!(expected_file.exists());
         let saved_text = tokio::fs::read_to_string(&expected_file).await.unwrap();
         assert_eq!(saved_text, "<h1>Report Title</h1>");
+        // Compare as Paths: the saved metadata carries the platform-native
+        // separator (`\` on Windows), the literal above uses `/`.
         assert_eq!(
-            agent.metadata.get("saved_artifact"),
-            Some(&expected_file.display().to_string())
+            agent
+                .metadata
+                .get("saved_artifact")
+                .map(std::path::PathBuf::from),
+            Some(expected_file.clone())
         );
 
         let event = rx.try_recv().unwrap();
@@ -4776,7 +4781,7 @@ mod tests {
             } => {
                 assert_eq!(team_id, "team-test");
                 assert_eq!(agent_id, "doc-agent");
-                assert_eq!(path, expected_file.display().to_string());
+                assert_eq!(std::path::PathBuf::from(path), expected_file);
                 assert_eq!(bytes, "<h1>Report Title</h1>".len());
             }
             _ => panic!("Expected ArtifactSaved event, got {:?}", event),

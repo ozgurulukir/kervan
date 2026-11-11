@@ -323,7 +323,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    #[cfg(unix)]
     struct NoopProgress;
+    #[cfg(unix)]
     #[async_trait]
     impl ProgressSender for NoopProgress {
         async fn send_progress(&self, _id: &str, _data: Value) {}
@@ -346,6 +348,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_bash_echo() {
         let tool = BashTool::new();
@@ -362,6 +365,7 @@ mod tests {
         assert_eq!(stdout.trim(), "hello");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_bash_failing_command() {
         let tool = BashTool::new();
@@ -377,6 +381,7 @@ mod tests {
         assert_eq!(result.data.get("exit_code").unwrap().as_i64().unwrap(), 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_bash_timeout() {
         let tool = BashTool::new();
@@ -474,6 +479,7 @@ mod tests {
         assert!(tool_with_sandbox.prompt().contains("Docker"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_bash_sandbox_output_includes_sandbox_field() {
         // Only test the "sandbox: none" path (default config) to avoid needing Docker

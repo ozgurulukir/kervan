@@ -283,6 +283,7 @@ mod tests {
         assert_eq!(pruned_small, 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_artifact_layer_dangling_symlink_prune() {
         let temp = tempdir().unwrap();
@@ -291,12 +292,10 @@ mod tests {
 
         let dangling = history_dir.join("audit.latest.md");
         let target = history_dir.join("nonexistent_run.md");
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &dangling).unwrap();
 
         let layer = ArtifactLayer::new();
         let pruned = layer.prune_directory(&history_dir).await.unwrap();
-        #[cfg(unix)]
         assert_eq!(pruned, 1);
         assert!(!dangling.exists());
     }

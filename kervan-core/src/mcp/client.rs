@@ -414,7 +414,7 @@ fn id_number(id: &RequestId) -> Value {
 }
 
 /// Helper used by tests to build a stdio server spec.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn stdio_spec(name: &str, command: &str, env: HashMap<String, String>) -> McpServerInfo {
     McpServerInfo {
         name: name.to_string(),
