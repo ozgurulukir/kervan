@@ -2,6 +2,7 @@ import type { CliCommand } from "../types.js";
 import { cronCommands } from "./cron.js";
 import { findCommands } from "./find.js";
 import { gitCommands } from "./git.js";
+import { memoryCommands } from "./memory.js";
 import { meshCommands } from "./mesh.js";
 import { modelCommands } from "./model.js";
 import { projectCommands } from "./project.js";
@@ -22,6 +23,7 @@ export * from "./team.js";
 export * from "./project.js";
 export * from "./cron.js";
 export * from "./wake.js";
+export * from "./memory.js";
 
 export const allModularCommands: CliCommand[] = [
   ...systemCommands,
@@ -35,4 +37,5 @@ export const allModularCommands: CliCommand[] = [
   ...projectCommands,
   ...cronCommands,
   ...wakeCommands,
+  ...memoryCommands,
 ];

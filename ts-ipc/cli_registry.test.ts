@@ -9,6 +9,7 @@ import {
   cronCommand,
   debugCommand,
   homeCommand,
+  memoryCommand,
   meshCommand,
   teamCommand,
   thinkCommand,
@@ -801,6 +802,308 @@ describe("CommandRegistry", () => {
 
     await wakeCommand.execute("remove", ctx);
     assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  // ── /memory ──
+  test("memoryCommand list queries memoryList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { memories: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("list", ctx);
+    assert.deepEqual(requests, ["memoryList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand add defaults to fact category without a prefix", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { memory: { id: "m1", content: "likes tea" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("add likes tea", ctx);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "memoryAdd");
+    assert.deepEqual(requests[0].params, {
+      content: "likes tea",
+      category: "fact",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand add parses an explicit category prefix", async () => {
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { memory: { id: "m2", content: "dark mode" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => {} } as any,
+    });
+
+    await memoryCommand.execute("add preference dark mode", ctx);
+    assert.deepEqual(requests[0].params, {
+      content: "dark mode",
+      category: "preference",
+    });
+  });
+
+  test("memoryCommand add without content refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("add", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand delete sends memoryDelete with the id", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { deleted: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("delete m1", ctx);
+    assert.equal(requests[0].method, "memoryDelete");
+    assert.deepEqual(requests[0].params, { id: "m1" });
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand delete without an id refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("delete", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand clear queries memoryClear", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { cleared: 3 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("clear", ctx);
+    assert.deepEqual(requests, ["memoryClear"]);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand stats queries memoryStats", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { total: 2 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("stats", ctx);
+    assert.deepEqual(requests, ["memoryStats"]);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand archive sends memoryArchive with the id", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { archived: { id: "m1", content: "likes tea" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("archive m1", ctx);
+    assert.equal(requests[0].method, "memoryArchive");
+    assert.deepEqual(requests[0].params, { id: "m1" });
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand archive without an id refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("archive", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand restore sends memoryRestore with the id", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { restored: { id: "m1", content: "likes tea" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("restore m1", ctx);
+    assert.equal(requests[0].method, "memoryRestore");
+    assert.deepEqual(requests[0].params, { id: "m1" });
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand restore without an id refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("restore", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand archives queries memoryArchiveList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { archived: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("archives", ctx);
+    assert.deepEqual(requests, ["memoryArchiveList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand cleanup queries memoryCleanup", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { archived_count: 1, deleted_count: 2, duration_ms: 5 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("cleanup", ctx);
+    assert.deepEqual(requests, ["memoryCleanup"]);
     assert.equal(prompted, true);
   });
 });
