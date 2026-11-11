@@ -106,7 +106,7 @@ flowchart LR
 | `kervan-team catalog why <urn\|path> [--at <spec>] [--json]`                     | Offline / Live | Traces backward causal invalidation graph to explain why an entry is stale, isolating the root cause                 |
 | `kervan-team catalog status <urn\|path>`                                         | Live / Hybrid  | Evaluates real-time staleness status (Git commit deltas, dirty files, TTL, hash integrity)                           |
 | `kervan-team catalog sync [--category <cat>]`                                    | Live / Hybrid  | Runs incremental discovery and sync across ecosystem layers (Artifacts, Skills, Prompts, Plugins, Memory)            |
-| `kervan-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]`   | Live / Hybrid  | Cleans up historical deliverables according to retention policy and compacts catalog index (unknown flags rejected; `--keep` requires a number) |
+| `kervan-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]`   | Live / Hybrid  | Cleans up historical deliverables according to retention policy and compacts catalog index (unknown flags rejected; `--keep` requires a number; per-directory errors counted, reported, and fail the command) |
 | `kervan-team decisions list [--project <slug>] [--category <cat>] [--json]`      | Offline / Live | Lists architectural decisions extracted from deliverables into project memory                                        |
 | `kervan-team catalog extract-decisions <urn\|path> [--project <slug>]`           | Offline / Live | Parses and backfills architectural decisions from a deliverable into memory on demand (fail-closed flags; reports created/updated/skipped/rejected/failed counts) |
 
@@ -271,7 +271,7 @@ kervan-team decisions list [--project <slug>] [--category decision] [--json]
 kervan-team catalog extract-decisions docs/adr/0001-record-architecture.md [--dry-run]
 ```
 
-Unknown flags and stray positional arguments fail closed — a typo'd `--dryrun` is rejected with the accepted-flag list instead of silently running the real persist — and the command reports truthful persistence outcomes (`created` / `updated` / `skipped`, plus `rejected` / `failed` when any decision did not land in memory). Value-taking flags refuse another flag as their value (`--project --dry-run` errors out instead of eating `--dry-run` and falling back to the default memory store).
+Unknown flags and stray positional arguments fail closed — a typo'd `--dryrun` is rejected with the accepted-flag list instead of silently running the real persist — and the command reports truthful persistence outcomes (`created` / `updated` / `skipped`, plus `rejected` / `failed` when any decision did not land in memory). Value-taking flags refuse another flag as their value (`--project --dry-run` errors out instead of eating `--dry-run` and falling back to the default memory store). The ✓ glyph appears only when something actually persisted: a zero-persist run that still parsed decisions shows ⚠️, and when decision extraction is disabled in memory config the command says so explicitly instead of printing an unexplained "Persisted 0".
 
 Sub-agents in subsequent waves or future team sessions can query these decisions directly via `MemorySearchTool(category: "decision")`.
 

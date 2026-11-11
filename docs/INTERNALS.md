@@ -78,7 +78,7 @@ To prevent loss of architectural context between sub-agent sessions, Kervan auto
      kervan-team catalog extract-decisions <urn_or_path> [--project <slug>] [--dry-run]
      ```
 
-     Subcommand flags fail closed: unknown flags and stray positional arguments are rejected with the accepted-flag list (a typo'd `--dryrun` used to be silently ignored and run the real persist). Value-taking flags are equally fail closed: a flag passed where a value belongs (`--project --dry-run`) is rejected instead of being eaten as the value — which used to resolve the DEFAULT memory store and still run the real persist — and `tail --from` requires a valid sequence number instead of silently tailing from the beginning. The success line reports truthful store outcomes (`created` / `updated` / `skipped`), with `rejected` (memory content validation) and `failed` (store write errors) called out separately instead of counting raw extractions as persisted.
+     Subcommand flags fail closed: unknown flags and stray positional arguments are rejected with the accepted-flag list (a typo'd `--dryrun` used to be silently ignored and run the real persist). Value-taking flags are equally fail closed: a flag passed where a value belongs (`--project --dry-run`) is rejected instead of being eaten as the value — which used to resolve the DEFAULT memory store and still run the real persist — and `tail --from` requires a valid sequence number instead of silently tailing from the beginning. The success line reports truthful store outcomes (`created` / `updated` / `skipped`), with `rejected` (memory content validation) and `failed` (store write errors) called out separately instead of counting raw extractions as persisted; the success glyph (✓) appears only when something actually persisted — a zero-persist run that still parsed decisions shows ⚠️, and a run where the CLI preview found decisions but the pipeline summary reports zero extracted (the `memory.decision_extraction.enabled = false` config gate) says so explicitly.
 
 #### Episodic Staleness & Incident Memory Cases (`incidents.rs`)
 
@@ -807,7 +807,7 @@ Management operations:
 - **CLI Commands**:
   - `kervan-team catalog list [--category <cat>] [--stale-only]` with real-time status badges (🟢 Fresh, 🟡 Expired, 🔴 Stale, ⚪ Missing).
   - `kervan-team catalog sync [--category <cat>]` for full or category-scoped discovery.
-  - `kervan-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]` for deliverable retention pruning and catalog compaction. Unknown flags are rejected instead of silently ignored, and `--keep` requires a valid number.
+  - `kervan-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]` for deliverable retention pruning and catalog compaction. Unknown flags are rejected instead of silently ignored, and `--keep` requires a valid number. Per-directory prune failures and catalog compaction errors are counted, appended to the summary line (`N error(s) — see log`), and fail the command instead of printing a green summary over partial work.
 - **Gateway Slash Command**: `/catalog [list|status|inspect|search|decisions]` across Telegram, Feishu, WhatsApp, Web, and CLI.
 
 #### Causality Graph & Time-Travel Replay (W3C PROV & Deterministic Folds)

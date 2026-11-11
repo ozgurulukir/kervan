@@ -1498,6 +1498,7 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
     ];
 
     let mut total_deleted = 0;
+    let mut error_count = 0usize;
     for dir in candidate_dirs {
         if dir.exists() {
             if dry_run {
@@ -1510,7 +1511,10 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
                             total_deleted += n;
                         }
                     }
-                    Err(e) => eprintln!("  Error pruning {}: {}", dir.display(), e),
+                    Err(e) => {
+                        eprintln!("  Error pruning {}: {}", dir.display(), e);
+                        error_count += 1;
+                    }
                 }
             }
         }
@@ -1520,34 +1524,59 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
     let cat_file = cwd.join(".kervan").join("catalog.jsonl");
     let cat_db = cwd.join(".kervan").join("catalog-events.db");
     if (cat_file.exists() || cat_db.exists()) && !dry_run {
-        if let Ok(store) = kervan_core::engine::catalog::CatalogStore::open(&cat_file).await {
-            let all = store.list_all().await;
-            let mut removed_entries = 0;
-            for entry in all {
-                if entry.category != kervan_core::engine::catalog::IndexCategory::Artifact {
-                    continue;
-                }
-                let full = cwd.join(&entry.relative_path);
-                if !full.exists() && !full.is_symlink() {
-                    if let Ok(Some(_)) = store.remove(&entry.urn).await {
-                        removed_entries += 1;
+        match kervan_core::engine::catalog::CatalogStore::open(&cat_file).await {
+            Ok(store) => {
+                let all = store.list_all().await;
+                let mut removed_entries = 0;
+                for entry in all {
+                    if entry.category != kervan_core::engine::catalog::IndexCategory::Artifact {
+                        continue;
+                    }
+                    let full = cwd.join(&entry.relative_path);
+                    if !full.exists() && !full.is_symlink() {
+                        match store.remove(&entry.urn).await {
+                            Ok(Some(_)) => removed_entries += 1,
+                            Err(e) => {
+                                eprintln!("  Error removing catalog record {}: {}", entry.urn, e);
+                                error_count += 1;
+                            }
+                            Ok(None) => {}
+                        }
                     }
                 }
+                if let Err(e) = store.compact().await {
+                    eprintln!("  Error compacting catalog index: {}", e);
+                    error_count += 1;
+                }
+                if removed_entries > 0 {
+                    println!(
+                        "  Compacted catalog index: removed {} missing deliverable record(s).",
+                        removed_entries
+                    );
+                }
             }
-            let _ = store.compact().await;
-            if removed_entries > 0 {
-                println!(
-                    "  Compacted catalog index: removed {} missing deliverable record(s).",
-                    removed_entries
-                );
+            Err(e) => {
+                eprintln!("  Error opening catalog store for compaction: {}", e);
+                error_count += 1;
             }
         }
     }
 
+    let error_note = if error_count > 0 {
+        format!(", {} error(s) — see log", error_count)
+    } else {
+        String::new()
+    };
     println!(
-        "\n✨ Pruning complete. Total files deleted: {}\n",
-        total_deleted
+        "\n✨ Pruning complete. Total files deleted: {}{}\n",
+        total_deleted, error_note
     );
+    if error_count > 0 {
+        return Err(format!(
+            "prune hit {} error(s) — see the logged errors above; deleted so far: {}",
+            error_count, total_deleted
+        ));
+    }
     Ok(())
 }
 
@@ -2741,14 +2770,32 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
     )
     .await;
 
+    // Success glyph only for actual persistence: extraction ran but nothing
+    // landed (e.g. everything skipped) is a warning, not a success.
+    let persisted = summary.created + summary.updated;
+    let glyph = if persisted == 0 && summary.extracted > 0 {
+        "⚠️"
+    } else {
+        "✓"
+    };
     println!(
-        "\n✓ Persisted {} decision(s) into memory store ({}) — {} created, {} updated, {} skipped\n",
-        summary.created + summary.updated,
+        "\n{} Persisted {} decision(s) into memory store ({}) — {} created, {} updated, {} skipped\n",
+        glyph,
+        persisted,
         mem_path.display(),
         summary.created,
         summary.updated,
         summary.skipped
     );
+    // The CLI's own preview extraction found decisions, but the pipeline
+    // summary reports zero extracted: the only way both hold is the
+    // `memory.decision_extraction.enabled = false` config gate. Explain it
+    // instead of printing an unexplained "Persisted 0".
+    if !decisions.is_empty() && summary.extracted == 0 {
+        println!(
+            "Decision extraction is disabled in memory config (memory.decision_extraction.enabled = false) — nothing was persisted."
+        );
+    }
     if summary.rejected + summary.failed > 0 {
         eprintln!(
             "⚠️  {} decision(s) were NOT persisted ({} rejected: content failed memory validation — review and reword them; {} failed: memory store write error — see the log above).",
