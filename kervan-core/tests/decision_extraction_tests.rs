@@ -104,6 +104,13 @@ Easy to parse with standard line readers.
     assert_eq!(entries_v1.len(), 1);
     assert!(entries_v1[0].content.contains("newline framing"));
 
+    // Regression: the decision provenance URN used to embed the versioned
+    // artifact's per-persist timestamp (second resolution), so a revision
+    // landing in a later wall-clock second minted a new source and inserted
+    // a duplicate decision instead of updating in place. Sleep past a
+    // second boundary to make that scenario deterministic.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
     // Persist Version 2 (Revised architectural decision)
     let v2_content = r#"# ADR 0002: IPC Framing
 

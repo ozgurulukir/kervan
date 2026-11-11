@@ -94,7 +94,7 @@ CAS-transfer artifacts are registered under their CONTENT identity, not just the
 
 ## 2. Architectural Deliverable Standard (ADR/RFC Format)
 
-When sub-agents author architectural documents, design specifications, ADRs, or RFCs, the daemon automatically extracts architectural decisions directly into `MemoryStore` under category `"decision"` with provenance `source: "deliverable:<urn>"`.
+When sub-agents author architectural documents, design specifications, ADRs, or RFCs, the daemon automatically extracts architectural decisions directly into `MemoryStore` under category `"decision"` with provenance `source: "deliverable:<urn>"`. The URN keys on the deliverable's canonical pointer identity (project + agent + pointer rel path) and is stable across revisions — do not correlate it with `agent.metadata["artifact_urn"]`, which is the timestamped versioned-artifact URN.
 
 ### Format Conventions
 
