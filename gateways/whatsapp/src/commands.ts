@@ -10,6 +10,7 @@ import {
   whatsappFormatter,
   parseCommand as sharedParseCommand,
   isRegisteredCommand as sharedIsRegisteredCommand,
+  type GatewaySessionState,
 } from "kervan-ipc/gateway";
 import { type IpcClient, type ControlChannel } from "kervan-ipc";
 
@@ -180,9 +181,24 @@ export function formatHelp(): string {
 
 // ── Command Registry ───────────────────────────────────────────────────────
 
+// Single-bot gateway: one process serves one daemon session, so the
+// bridge's project navigation state lives at module scope and outlives
+// the per-dispatch bridge instances (which capture the current IPC
+// client and thus stay reconnect-safe).
+const sharedSessionState: GatewaySessionState = {
+  lastProjectSession: null,
+  lastProjectId: null,
+  currentSessionId: "home",
+};
+
 function makeSharedHandler(cmdName: string) {
   return async (ctx: CommandContext): Promise<string> => {
-    const bridge = new GatewayCommandBridge(ctx.ipcClient, whatsappFormatter);
+    const bridge = new GatewayCommandBridge(
+      ctx.ipcClient,
+      whatsappFormatter,
+      "home",
+      sharedSessionState,
+    );
     const res = await bridge.dispatch(cmdName, ctx.args, ctx.control);
     return res ?? `Unknown command: ${cmdName}`;
   };

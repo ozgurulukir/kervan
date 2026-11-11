@@ -143,3 +143,22 @@ test("/mcp renders the shared formatter with live runtime state", async () => {
   assert.match(out!, /ready — 3 tools/);
   assert.doesNotMatch(out!, /undefined/);
 });
+
+test("/projects status remembers the last switch across dispatchCommand calls", async () => {
+  const ipc = mockIpcClient((m) =>
+    m === "projectsSwitch"
+      ? { project: { id: "p1", name: "Project One" }, session_id: "cwd-p1" }
+      : m === "projectsStatus"
+        ? { project: { id: "p1", name: "Project One" } }
+        : {},
+  );
+  await dispatchCommand(makeCtx("/projects p1", ipc));
+  assert.equal(ipc.calls[0].method, "projectsSwitch");
+
+  // Second dispatch builds a fresh bridge; the shared session state must
+  // still resolve the status target instead of erroring.
+  await dispatchCommand(makeCtx("/projects status", ipc));
+  const statusCall = ipc.calls.find((c) => c.method === "projectsStatus");
+  assert.ok(statusCall, "projectsStatus should be called after a switch");
+  assert.deepEqual(statusCall.params, { id_prefix: "p1" });
+});

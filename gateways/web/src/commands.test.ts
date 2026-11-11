@@ -238,4 +238,51 @@ describe("Web Gateway Slash Commands", () => {
     assert.equal(handled, false);
     assert.equal(ws.sent.length, 0);
   });
+
+  it("preserves project session across handleSlashCommand calls sharing sessionState", async () => {
+    const ws = createMockWs();
+    const switchPrefixes: string[] = [];
+    const mockIpc = {
+      async request(method: string, params: any) {
+        if (method === "projectsSwitch") {
+          switchPrefixes.push(params.id_prefix);
+          if (params.id_prefix === "home") {
+            return {
+              project: { id: "home", name: "Home HQ" },
+              session_id: "home",
+            };
+          }
+          return {
+            project: { id: params.id_prefix, name: "Project" },
+            session_id: `cwd-${params.id_prefix}`,
+          };
+        }
+        return {};
+      },
+    };
+    // The server holds one state object per WebSocket connection.
+    const sessionState = {
+      lastProjectSession: null,
+      lastProjectId: null,
+      currentSessionId: "web",
+    };
+
+    await handleSlashCommand({
+      prompt: "/projects p1",
+      ipc: mockIpc as any,
+      ws: ws as any,
+      sessionId: "web",
+      sessionState: sessionState as any,
+    });
+    assert.deepEqual(switchPrefixes, ["p1"]);
+
+    await handleSlashCommand({
+      prompt: "/back",
+      ipc: mockIpc as any,
+      ws: ws as any,
+      sessionId: "web",
+      sessionState: sessionState as any,
+    });
+    assert.deepEqual(switchPrefixes, ["p1", "p1"]);
+  });
 });

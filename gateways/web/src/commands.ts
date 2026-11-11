@@ -11,6 +11,7 @@ import {
   isRegisteredCommand,
   parseCommand,
   markdownFormatter,
+  type GatewaySessionState,
   type IpcTarget,
 } from "kervan-ipc/gateway";
 import type { WebSocket } from "ws";
@@ -21,6 +22,12 @@ export interface SlashCommandContext {
   control?: IpcTarget;
   ws: WebSocket;
   sessionId?: string;
+  /**
+   * One per WebSocket connection (created in server.ts next to
+   * `sharedSessionId`): keeps /projects /home /back navigation state
+   * alive across the per-dispatch bridge instances.
+   */
+  sessionState?: GatewaySessionState;
 }
 
 /**
@@ -52,6 +59,7 @@ export async function handleSlashCommand(
         ctx.ipc,
         markdownFormatter,
         ctx.sessionId || "home",
+        ctx.sessionState,
       );
       const res = await bridge.dispatch(
         parsed.command,
