@@ -167,8 +167,9 @@ pub enum HandshakeOutcome {
 pub fn build_initiator(identity: &NodeIdentity) -> Result<HandshakeState, NoiseError> {
     let static_secret = identity.derive_noise_static_secret();
     let builder: Builder = Builder::new(NOISE_PATTERN.parse()?);
+    // snow 0.10: local_private_key validates and returns the builder.
     let state = builder
-        .local_private_key(&static_secret)
+        .local_private_key(&static_secret)?
         .build_initiator()?;
     Ok(state)
 }
@@ -178,7 +179,7 @@ pub fn build_responder(identity: &NodeIdentity) -> Result<HandshakeState, NoiseE
     let static_secret = identity.derive_noise_static_secret();
     let builder: Builder = Builder::new(NOISE_PATTERN.parse()?);
     let state = builder
-        .local_private_key(&static_secret)
+        .local_private_key(&static_secret)?
         .build_responder()?;
     Ok(state)
 }
