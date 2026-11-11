@@ -9,8 +9,8 @@ use kervan_core::engine::catalog::deliverable::{
 };
 use kervan_core::engine::catalog::events::CatalogEventLog;
 use kervan_core::engine::catalog::{CatalogStore, NamingTemplateEngine};
+use kervan_core::engine::team::deliverables;
 use kervan_core::engine::team::events::TeamEvent;
-use kervan_core::engine::team::executor::TeamExecutor;
 use kervan_core::engine::team::SubAgent;
 
 #[tokio::test]
@@ -449,7 +449,7 @@ async fn test_criterion_6_persist_failure_emits_team_event_error() {
     // Path traversal attempt will be rejected by security validation
     agent.output_file = Some("../../../etc/shadow".to_string());
 
-    TeamExecutor::maybe_persist_agent_artifact(
+    deliverables::maybe_persist_agent_artifact(
         root,
         &mut agent,
         "malicious content",

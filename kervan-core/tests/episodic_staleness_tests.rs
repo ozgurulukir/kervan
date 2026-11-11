@@ -5,7 +5,7 @@ use tempfile::tempdir;
 use kervan_core::engine::catalog::entry::{IndexCategory, IndexEntry, Provenance};
 use kervan_core::engine::catalog::store::CatalogStore;
 use kervan_core::engine::memory::{MemoryCategory, MemoryStore};
-use kervan_core::engine::team::executor::TeamExecutor;
+use kervan_core::engine::team::deliverables;
 use kervan_core::engine::team::SubAgent;
 use kervan_core::tools::builtins::MemorySearchTool;
 use kervan_core::tools::trait_def::{ProgressSender, Tool, ToolContext};
@@ -166,7 +166,7 @@ async fn test_agent_failure_against_stale_dependencies_records_incident() {
     let agent = SubAgent::new("worker-web-build", "Build Web Client");
     let error_message = "error TS2345: Argument of type 'string' is not assignable to 'number'";
 
-    TeamExecutor::maybe_record_agent_failure_incident(
+    deliverables::maybe_record_agent_failure_incident(
         &agent,
         error_message,
         &Some(catalog.clone()),

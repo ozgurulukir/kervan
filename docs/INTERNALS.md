@@ -62,7 +62,7 @@ To prevent loss of architectural context between sub-agent sessions, Kervan auto
    - **YAML Frontmatter:** Parses `type: adr | rfc | architecture | decision` or `category: architecture | decision`.
    - **Content Headers:** Detects MADR/Nygard headers (`## Context`, `## Decision`, `## Consequences`) or `## Key Decisions`.
 2. **Pipeline Integration:**
-   - On artifact persistence in `TeamExecutor::maybe_persist_agent_artifact`, deliverables matching architectural patterns are asynchronously parsed by `DecisionExtractor`.
+   - On artifact persistence in `engine::team::deliverables::maybe_persist_agent_artifact`, deliverables matching architectural patterns are asynchronously parsed by `DecisionExtractor`.
    - Extracted decisions are formatted as token-bounded declarative statements (`[Title] Decision. Context: ... Consequences: ...`) and upserted via `store.upsert_deliverable_decision()` with `category: MemoryCategory::Decision` and provenance `source: "deliverable:<urn>"`.
    - The pipeline is gated by `memory.decision_extraction` in the config: `enabled: false` skips extraction entirely, and `min_importance` (default 0.85, clamped to 0.0–1.0) sets the importance assigned to persisted decisions.
 3. **Idempotency & Revision Updates:**
