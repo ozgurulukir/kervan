@@ -40,7 +40,7 @@ fn gate_team_target(
     if target_cwd == home {
         return Ok(engine::trust::TrustScopeStatus::Unchecked);
     }
-    let verdict = crate::startup::gate_client_workspace(trust_gate, target_cwd);
+    let verdict = crate::trust_gate::gate_client_workspace(trust_gate, target_cwd);
     match verdict.blocked {
         Some(ref message) => Err((
             message.clone(),

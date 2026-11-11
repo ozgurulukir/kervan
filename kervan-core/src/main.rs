@@ -22,6 +22,7 @@ use kervan_core::{api, brand, config, engine, ipc, models, permissions, state, t
 mod shared_client;
 mod startup;
 mod trust_cli;
+mod trust_gate;
 
 #[cfg(target_os = "windows")]
 mod windows_service;
@@ -359,7 +360,7 @@ async fn switch_shared_client(
         engine::trust::TrustScopeStatus::Unchecked
     } else {
         let tg = shared.kervan_config.read().unwrap().trust_gate.clone();
-        let verdict = startup::gate_client_workspace(&tg, &target_cwd);
+        let verdict = trust_gate::gate_client_workspace(&tg, &target_cwd);
         if let Some(ref message) = verdict.blocked {
             // Structured fields ride the message tail so plain-text callers
             // (CLI switch) still see remediation while TS callers can match
@@ -500,7 +501,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         engine::trust::TrustScopeStatus::Unchecked
     } else {
         let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
-        let verdict = startup::gate_client_workspace(&trust_gate, &work_cwd);
+        let verdict = trust_gate::gate_client_workspace(&trust_gate, &work_cwd);
         if let Some(ref message) = verdict.blocked {
             // Structured deny: the `data` envelope lets gateway surfaces
             // (the web trust card, chat-gateway fail-closed messages)
@@ -1263,7 +1264,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::path::Path::new(&opts.cwd_str),
             None,
         );
-        if let Err(message) = startup::enforce_workspace_trust(&opts, &early_config, None) {
+        if let Err(message) = trust_gate::enforce_workspace_trust(&opts, &early_config, None) {
             eprintln!("{message}");
             std::process::exit(1);
         }
