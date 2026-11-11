@@ -32,7 +32,7 @@ urlencoding = "2"
 ignore = "0.4"
 libc = "0.2"
 rusqlite = { version = "0.41", features = ["bundled"] }
-base64 = "0.22"
+base64 = "0.23"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
 mimalloc = { version = "0.1", default-features = false }
