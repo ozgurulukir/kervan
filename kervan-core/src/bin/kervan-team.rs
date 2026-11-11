@@ -894,44 +894,8 @@ async fn cmd_run_in(
 
     if if_stale {
         if let Some(ref team) = team_opt {
-            let non_leaves: std::collections::HashSet<&str> = team
-                .agents
-                .iter()
-                .flat_map(|a| a.dependencies.iter().map(|s| s.as_str()))
-                .collect();
-            let leaf_agents: Vec<&kervan_core::engine::team::types::SubAgent> = team
-                .agents
-                .iter()
-                .filter(|a| !non_leaves.contains(a.id.as_str()))
-                .collect();
-
-            let mut all_fresh = true;
-            let mut fresh_paths = Vec::new();
-
-            for leaf in &leaf_agents {
-                if let Some(ref out_p) = leaf.output_file {
-                    if let Some(status_val) =
-                        check_artifact_freshness(out_p, catalog_path_override).await
-                    {
-                        let is_fresh = status_val
-                            .get("status")
-                            .or_else(|| status_val.get("type"))
-                            .and_then(|v| v.as_str())
-                            == Some("fresh");
-                        if is_fresh {
-                            fresh_paths.push(out_p.clone());
-                            continue;
-                        }
-                    }
-                    all_fresh = false;
-                    break;
-                } else {
-                    all_fresh = false;
-                    break;
-                }
-            }
-
-            if !leaf_agents.is_empty() && all_fresh && !fresh_paths.is_empty() {
+            let fresh_paths = detect_fresh_skip(team, catalog_path_override).await;
+            if !fresh_paths.is_empty() {
                 println!("⚡ Deliverable is fresh. Skipping execution.");
                 for p in &fresh_paths {
                     println!("   Cached deliverable: {}", p);
@@ -992,6 +956,55 @@ async fn cmd_run_in(
                 cmd_match(target)
             }
         }
+    }
+}
+
+/// `--if-stale` decision seam: every leaf agent's output_file must be
+/// reported fresh by the catalog for execution to be skippable. Returns the
+/// fresh deliverable paths (the agents' output_file strings); an empty
+/// vector means "not skippable — run the team". Extracted verbatim from
+/// `cmd_run_in` so tests can pin the fresh/skip verdict without capturing
+/// stdout.
+async fn detect_fresh_skip(team: &AgentTeam, catalog_path_override: Option<&Path>) -> Vec<String> {
+    let non_leaves: std::collections::HashSet<&str> = team
+        .agents
+        .iter()
+        .flat_map(|a| a.dependencies.iter().map(|s| s.as_str()))
+        .collect();
+    let leaf_agents: Vec<&kervan_core::engine::team::types::SubAgent> = team
+        .agents
+        .iter()
+        .filter(|a| !non_leaves.contains(a.id.as_str()))
+        .collect();
+
+    let mut all_fresh = true;
+    let mut fresh_paths = Vec::new();
+
+    for leaf in &leaf_agents {
+        if let Some(ref out_p) = leaf.output_file {
+            if let Some(status_val) = check_artifact_freshness(out_p, catalog_path_override).await {
+                let is_fresh = status_val
+                    .get("status")
+                    .or_else(|| status_val.get("type"))
+                    .and_then(|v| v.as_str())
+                    == Some("fresh");
+                if is_fresh {
+                    fresh_paths.push(out_p.clone());
+                    continue;
+                }
+            }
+            all_fresh = false;
+            break;
+        } else {
+            all_fresh = false;
+            break;
+        }
+    }
+
+    if !leaf_agents.is_empty() && all_fresh && !fresh_paths.is_empty() {
+        fresh_paths
+    } else {
+        Vec::new()
     }
 }
 
