@@ -6,6 +6,7 @@ import {
   backCommand,
   clearCommand,
   CommandRegistry,
+  cronCommand,
   debugCommand,
   homeCommand,
   meshCommand,
@@ -13,6 +14,7 @@ import {
   thinkCommand,
   toolsCommand,
   verboseCommand,
+  wakeCommand,
 } from "./cli/index.js";
 import type { CliContext, CommandEntry } from "./cli/types.js";
 
@@ -540,6 +542,265 @@ describe("CommandRegistry", () => {
 
     await meshCommand.execute("pair desktop-node", ctx);
     assert.equal(pairedEndpoint, "192.168.1.55:7100");
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand add sends cronAdd with parsed name, schedule, prompt", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { job: { id: "job1", name: "nightly", schedule: "every 1h" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute('add "nightly" "every 1h" run the backups', ctx);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "cronAdd");
+    assert.deepEqual(requests[0].params, {
+      name: "nightly",
+      schedule: "every 1h",
+      prompt: "run the backups",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand add with malformed input refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute('add "no-schedule-slot', ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand list queries cronList", async () => {
+    let queried = false;
+    let prompted = false;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          if (method === "cronList") queried = true;
+          return { jobs: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute("list", ctx);
+    assert.equal(queried, true);
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand remove sends cronRemove with the job id", async () => {
+    let prompted = false;
+    let receivedMethod = "";
+    let receivedParams: any;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          receivedMethod = method;
+          receivedParams = params;
+          return { removed: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute("remove job9", ctx);
+    assert.equal(receivedMethod, "cronRemove");
+    assert.deepEqual(receivedParams, { id: "job9" });
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand toggle sends cronToggle with the job id", async () => {
+    let prompted = false;
+    let receivedMethod = "";
+    let receivedParams: any;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          receivedMethod = method;
+          receivedParams = params;
+          return { enabled: false };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute("toggle job2", ctx);
+    assert.equal(receivedMethod, "cronToggle");
+    assert.deepEqual(receivedParams, { id: "job2" });
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand add sends wakeAdd with parsed name, pattern, prompt", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {
+            subscription: {
+              id: "sub1",
+              name: "deploy",
+              event_pattern: "task.completed",
+            },
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute(
+      'add "deploy" "task.completed" notify the channel',
+      ctx,
+    );
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "wakeAdd");
+    assert.deepEqual(requests[0].params, {
+      name: "deploy",
+      event_pattern: "task.completed",
+      prompt: "notify the channel",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand list queries wakeList", async () => {
+    let queried = false;
+    let prompted = false;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          if (method === "wakeList") queried = true;
+          return { subscriptions: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("list", ctx);
+    assert.equal(queried, true);
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand history queries wakeStatus", async () => {
+    let queried = false;
+    let prompted = false;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          if (method === "wakeStatus") queried = true;
+          return { history: [], fired_total: 0, skipped_total: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("history", ctx);
+    assert.equal(queried, true);
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand remove sends wakeRemove with the subscription id", async () => {
+    let prompted = false;
+    let receivedMethod = "";
+    let receivedParams: any;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          receivedMethod = method;
+          receivedParams = params;
+          return { removed: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("remove sub7", ctx);
+    assert.equal(receivedMethod, "wakeRemove");
+    assert.deepEqual(receivedParams, { id: "sub7" });
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand toggle sends wakeToggle with the subscription id", async () => {
+    let prompted = false;
+    let receivedMethod = "";
+    let receivedParams: any;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          receivedMethod = method;
+          receivedParams = params;
+          return { enabled: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("toggle sub3", ctx);
+    assert.equal(receivedMethod, "wakeToggle");
+    assert.deepEqual(receivedParams, { id: "sub3" });
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand remove without an id refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("remove", ctx);
+    assert.equal(daemonCalled, false);
     assert.equal(prompted, true);
   });
 });

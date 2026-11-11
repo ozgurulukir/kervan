@@ -1,4 +1,5 @@
 import type { CliCommand } from "../types.js";
+import { cronCommands } from "./cron.js";
 import { findCommands } from "./find.js";
 import { gitCommands } from "./git.js";
 import { meshCommands } from "./mesh.js";
@@ -8,6 +9,7 @@ import { sessionCommands } from "./session.js";
 import { systemCommands } from "./system.js";
 import { teamCommands } from "./team.js";
 import { toolsCommands } from "./tools.js";
+import { wakeCommands } from "./wake.js";
 
 export * from "./system.js";
 export * from "./tools.js";
@@ -18,6 +20,8 @@ export * from "./session.js";
 export * from "./git.js";
 export * from "./team.js";
 export * from "./project.js";
+export * from "./cron.js";
+export * from "./wake.js";
 
 export const allModularCommands: CliCommand[] = [
   ...systemCommands,
@@ -29,4 +33,6 @@ export const allModularCommands: CliCommand[] = [
   ...gitCommands,
   ...teamCommands,
   ...projectCommands,
+  ...cronCommands,
+  ...wakeCommands,
 ];
