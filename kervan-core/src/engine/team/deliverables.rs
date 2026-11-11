@@ -425,13 +425,27 @@ pub async fn maybe_persist_agent_artifact(
         &resource_id,
     );
 
-    let vrel = normalized_versioned
-        .strip_prefix(cwd)
-        .unwrap_or(&normalized_versioned)
-        .to_path_buf();
+    // Decision provenance must survive revisions of the same logical
+    // deliverable: the artifact URN embeds a per-persist timestamp (immutable
+    // versioned files), so keying decisions on it would duplicate the entry
+    // every time a revision lands in a later wall-clock second. Key decisions
+    // on the canonical pointer rel path instead — stable across revisions and
+    // distinct per directory (two same-stem deliverables never merge). For
+    // template-rendered targets (pointer == versioned) each persist stays a
+    // distinct artifact.
     let prel = normalized_pointer
         .strip_prefix(cwd)
         .unwrap_or(&normalized_pointer)
+        .to_path_buf();
+    let decision_urn = crate::engine::catalog::IndexEntry::build_urn(
+        crate::engine::catalog::IndexCategory::Artifact,
+        &project_slug,
+        &format!("{}-{}", agent.id, prel.display()),
+    );
+
+    let vrel = normalized_versioned
+        .strip_prefix(cwd)
+        .unwrap_or(&normalized_versioned)
         .to_path_buf();
 
     async fn extract_and_upsert_decisions_if_any(
@@ -536,7 +550,7 @@ pub async fn maybe_persist_agent_artifact(
                 extract_and_upsert_decisions_if_any(
                     memory_store,
                     &content,
-                    &urn,
+                    &decision_urn,
                     &normalized_versioned,
                 )
                 .await;
@@ -574,7 +588,7 @@ pub async fn maybe_persist_agent_artifact(
                 extract_and_upsert_decisions_if_any(
                     memory_store,
                     &content,
-                    &urn,
+                    &decision_urn,
                     &normalized_versioned,
                 )
                 .await;
@@ -669,7 +683,7 @@ pub async fn maybe_persist_agent_artifact(
                 extract_and_upsert_decisions_if_any(
                     memory_store,
                     &content,
-                    &urn,
+                    &decision_urn,
                     &normalized_versioned,
                 )
                 .await;
