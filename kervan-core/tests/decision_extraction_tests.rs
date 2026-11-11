@@ -260,14 +260,14 @@ Frequently recalled memories stay relevant; stale ones archive automatically.
 "#;
 
 async fn extract_fixture(store: &MemoryStore) -> usize {
-    let processed = process_and_upsert_deliverable_decisions(
+    let summary = process_and_upsert_deliverable_decisions(
         RFC_FIXTURE,
         "urn:kervan:artifact:rfc-0007",
         Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md")),
         store,
     )
     .await;
-    processed.len()
+    summary.extracted
 }
 
 #[tokio::test]
@@ -348,6 +348,96 @@ async fn test_out_of_range_min_importance_is_clamped() {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].importance, expected);
     }
+}
+
+#[tokio::test]
+async fn test_fresh_persist_summary_reports_created_and_extracted_counts() {
+    let tmp = tempdir().unwrap();
+    let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+    let summary = process_and_upsert_deliverable_decisions(
+        RFC_FIXTURE,
+        "urn:kervan:artifact:rfc-summary-fresh",
+        Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md")),
+        &store,
+    )
+    .await;
+
+    assert_eq!(summary.extracted, 1, "fixture yields exactly one decision");
+    assert_eq!(summary.created, 1, "first persist must count as created");
+    assert_eq!(summary.updated, 0);
+    assert_eq!(summary.rejected, 0);
+    assert_eq!(summary.failed, 0);
+    assert_eq!(summary.skipped, 0);
+    let entries = store.list().await;
+    assert_eq!(entries.len(), 1);
+}
+
+#[tokio::test]
+async fn test_identical_rerun_summary_counts_noop_as_updated_not_created() {
+    let tmp = tempdir().unwrap();
+    let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+    process_and_upsert_deliverable_decisions(
+        RFC_FIXTURE,
+        "urn:kervan:artifact:rfc-summary-rerun",
+        Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md")),
+        &store,
+    )
+    .await;
+
+    let summary = process_and_upsert_deliverable_decisions(
+        RFC_FIXTURE,
+        "urn:kervan:artifact:rfc-summary-rerun",
+        Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md")),
+        &store,
+    )
+    .await;
+
+    assert_eq!(summary.extracted, 1);
+    assert_eq!(
+        summary.created, 0,
+        "identical re-run must not report a new entry"
+    );
+    assert_eq!(
+        summary.updated, 1,
+        "identical no-op is an idempotent 'already up to date' update"
+    );
+    assert_eq!(summary.rejected, 0);
+    assert_eq!(summary.failed, 0);
+    assert_eq!(summary.skipped, 0);
+    assert_eq!(store.list().await.len(), 1);
+}
+
+#[tokio::test]
+async fn test_credential_content_is_counted_as_rejected_and_persists_nothing() {
+    let tmp = tempdir().unwrap();
+    let store = MemoryStore::load_with_path(tmp.path().join("memory.jsonl"));
+
+    let poisoned = RFC_FIXTURE.replace(
+        "We will apply exponential decay with a configurable per-day rate.",
+        "We will hardcode the key sk-abcdef1234567890abcdef12 in the config.",
+    );
+    let summary = process_and_upsert_deliverable_decisions(
+        &poisoned,
+        "urn:kervan:artifact:rfc-summary-poisoned",
+        Some(std::path::Path::new("docs/rfcs/0007-memory-decay.md")),
+        &store,
+    )
+    .await;
+
+    assert_eq!(summary.extracted, 1);
+    assert_eq!(
+        summary.rejected, 1,
+        "credential-bearing content must be counted as rejected"
+    );
+    assert_eq!(summary.created + summary.updated, 0);
+    assert_eq!(summary.failed, 0);
+    let entries = store.list().await;
+    assert!(
+        entries.is_empty(),
+        "rejected decisions must never reach the store"
+    );
 }
 
 /// Regression (grilled follow-up to the #287 provenance fix): the

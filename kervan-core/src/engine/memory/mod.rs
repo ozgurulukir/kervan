@@ -24,7 +24,8 @@ pub use cleanup::MemoryCleanupScheduler;
 pub use decay::{apply_decay, DecayConfig, DecisionExtractionConfig};
 pub use extractor::{
     decision_provenance_urn, decision_provenance_urn_from_entry,
-    process_and_upsert_deliverable_decisions, DecisionExtractor, ExtractedDecision,
+    process_and_upsert_deliverable_decisions, DecisionExtractor, DecisionPersistSummary,
+    ExtractedDecision,
 };
 pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, IncidentSynthesizer};
 pub use search::{entry_score, query_terms, score_entries};

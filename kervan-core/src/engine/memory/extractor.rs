@@ -506,6 +506,30 @@ pub fn decision_provenance_urn_from_entry(
     ))
 }
 
+/// Truthful per-outcome counts from one
+/// [`process_and_upsert_deliverable_decisions`] run.
+///
+/// `extracted` counts what parsing produced; the remaining counters reconcile
+/// where every extraction went, so callers can report persistence honestly
+/// instead of equating "extracted" with "persisted".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecisionPersistSummary {
+    /// Decisions produced by [`DecisionExtractor::extract`].
+    pub extracted: usize,
+    /// New memory entries created in the store.
+    pub created: usize,
+    /// Existing entries updated in place. Identical-content no-ops count here
+    /// too: the store reports them as `created: false` idempotent outcomes,
+    /// which are "already up to date" from the caller's perspective.
+    pub updated: usize,
+    /// Decisions dropped because `validate_memory_content` rejected them.
+    pub rejected: usize,
+    /// Decisions whose store write errored (each already logged to stderr).
+    pub failed: usize,
+    /// Decisions skipped before persistence (empty memory content).
+    pub skipped: usize,
+}
+
 /// Orchestrator helper: parses deliverable content and idempotently upserts extracted
 /// decisions into the target [`MemoryStore`].
 ///
@@ -513,29 +537,39 @@ pub fn decision_provenance_urn_from_entry(
 /// `enabled` is false no extraction or persistence happens. Persisted decisions
 /// receive `min_importance` (default 0.85, clamped to 0.0–1.0).
 ///
-/// Returns the list of extracted decisions that were processed.
+/// Returns a [`DecisionPersistSummary`] with truthful semantics per outcome:
+/// `extracted` is what parsing produced, `created` / `updated` reflect actual
+/// store writes (identical-content no-ops count under `updated`), and
+/// `rejected` / `failed` / `skipped` account for every extraction that did
+/// NOT reach the store, so `extracted == created + updated + rejected +
+/// failed + skipped` always reconciles.
 pub async fn process_and_upsert_deliverable_decisions(
     content: &str,
     urn: &str,
     path_hint: Option<&Path>,
     store: &MemoryStore,
-) -> Vec<ExtractedDecision> {
+) -> DecisionPersistSummary {
     let extraction_cfg = store.decay_config().decision_extraction;
     if !extraction_cfg.enabled {
-        return Vec::new();
+        return DecisionPersistSummary::default();
     }
     let min_importance = extraction_cfg.min_importance.clamp(0.0, 1.0);
 
     let decisions = DecisionExtractor::extract(content, path_hint);
     if decisions.is_empty() {
-        return Vec::new();
+        return DecisionPersistSummary::default();
     }
 
     let source = format!("deliverable:{}", urn);
+    let mut summary = DecisionPersistSummary {
+        extracted: decisions.len(),
+        ..DecisionPersistSummary::default()
+    };
 
     for (idx, decision) in decisions.iter().enumerate() {
         let memory_content = decision.to_memory_content();
         if memory_content.trim().is_empty() {
+            summary.skipped += 1;
             continue;
         }
 
@@ -545,6 +579,7 @@ pub async fn process_and_upsert_deliverable_decisions(
                 "[decision-extractor] Warning: rejected decision from '{}': {}",
                 urn, e
             );
+            summary.rejected += 1;
             continue;
         }
 
@@ -556,18 +591,32 @@ pub async fn process_and_upsert_deliverable_decisions(
         };
 
         // Decisions start with the configured importance (default 0.85)
-        if let Err(e) = store
+        match store
             .upsert_deliverable_decision(&decision_source, memory_content, min_importance)
             .await
         {
-            eprintln!(
-                "[decision-extractor] Error upserting decision from '{}': {}",
-                urn, e
-            );
+            Ok(outcome) => {
+                // `created: false` covers both the in-place content update and
+                // the identical-content no-op; the store treats the no-op as an
+                // idempotent "already up to date" outcome, so it counts under
+                // `updated` as well.
+                if outcome.created {
+                    summary.created += 1;
+                } else {
+                    summary.updated += 1;
+                }
+            }
+            Err(e) => {
+                eprintln!(
+                    "[decision-extractor] Error upserting decision from '{}': {}",
+                    urn, e
+                );
+                summary.failed += 1;
+            }
         }
     }
 
-    decisions
+    summary
 }
 
 #[cfg(test)]

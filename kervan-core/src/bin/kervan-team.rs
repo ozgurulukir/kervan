@@ -509,6 +509,10 @@ async fn run_event_loop(
     renderer: &mut CockpitRenderer,
     fallback_team_id: &str,
 ) -> Result<(), String> {
+    // Outcome tracking: a failed team execution or a daemon connection lost
+    // before completion used to break out and return Ok(()), so `run` exited 0
+    // and printed "✨ Done." over a failed execution.
+    let mut completed_success: Option<bool> = None;
     loop {
         let msg = match conn.recv_message().await {
             Ok(m) => m,
@@ -519,36 +523,46 @@ async fn run_event_loop(
 
         match msg {
             JsonRpcMessage::Notification(notif) => {
-                if let Ok(event) = serde_json::from_value::<TeamEvent>(notif.params.clone()) {
-                    let team_id = match &event {
-                        TeamEvent::Started { team_id, .. } => team_id.clone(),
-                        TeamEvent::WaveStarted { team_id, .. } => team_id.clone(),
-                        TeamEvent::AgentProgress { team_id, .. } => team_id.clone(),
-                        TeamEvent::AgentCompleted { team_id, .. } => team_id.clone(),
-                        TeamEvent::WavePaused { team_id, .. } => team_id.clone(),
-                        TeamEvent::WaveCompleted { team_id, .. } => team_id.clone(),
-                        TeamEvent::Completed { team_id, .. } => team_id.clone(),
-                        TeamEvent::ArtifactSaved { team_id, .. } => team_id.clone(),
-                        TeamEvent::ArtifactConflict { team_id, .. } => team_id.clone(),
-                        TeamEvent::Error { team_id, .. } => team_id.clone(),
-                    };
-                    if renderer.team_id.is_none() && !team_id.is_empty() {
-                        renderer.team_id = Some(team_id.clone());
+                let event = match serde_json::from_value::<TeamEvent>(notif.params.clone()) {
+                    Ok(event) => event,
+                    Err(e) => {
+                        eprintln!(
+                            "warning: undecodable team event on '{}': {}",
+                            notif.method, e
+                        );
+                        continue;
                     }
+                };
+                let team_id = match &event {
+                    TeamEvent::Started { team_id, .. } => team_id.clone(),
+                    TeamEvent::WaveStarted { team_id, .. } => team_id.clone(),
+                    TeamEvent::AgentProgress { team_id, .. } => team_id.clone(),
+                    TeamEvent::AgentCompleted { team_id, .. } => team_id.clone(),
+                    TeamEvent::WavePaused { team_id, .. } => team_id.clone(),
+                    TeamEvent::WaveCompleted { team_id, .. } => team_id.clone(),
+                    TeamEvent::Completed { team_id, .. } => team_id.clone(),
+                    TeamEvent::ArtifactSaved { team_id, .. } => team_id.clone(),
+                    TeamEvent::ArtifactConflict { team_id, .. } => team_id.clone(),
+                    TeamEvent::Error { team_id, .. } => team_id.clone(),
+                };
+                if renderer.team_id.is_none() && !team_id.is_empty() {
+                    renderer.team_id = Some(team_id.clone());
+                }
 
-                    let is_paused = matches!(event, TeamEvent::WavePaused { .. });
-                    let is_completed = matches!(event, TeamEvent::Completed { .. });
+                let is_paused = matches!(event, TeamEvent::WavePaused { .. });
+                let is_completed = matches!(event, TeamEvent::Completed { .. });
 
-                    renderer.render_event(&event);
+                renderer.render_event(&event);
 
-                    if is_paused {
-                        let active_id = renderer.team_id.as_deref().unwrap_or(fallback_team_id);
-                        handle_checkpoint(conn, active_id, &notif.params).await?;
-                    }
+                if is_paused {
+                    let active_id = renderer.team_id.as_deref().unwrap_or(fallback_team_id);
+                    handle_checkpoint(conn, active_id, &notif.params).await?;
+                }
 
-                    if is_completed {
-                        break;
-                    }
+                if is_completed {
+                    completed_success =
+                        Some(matches!(event, TeamEvent::Completed { success: true, .. }));
+                    break;
                 }
             }
             JsonRpcMessage::Response(resp) => {
@@ -570,6 +584,7 @@ async fn run_event_loop(
                         .and_then(|c| c.as_f64())
                         .unwrap_or(0.0);
                     renderer.render_summary(is_success, tokens, cost, duration);
+                    completed_success = Some(is_success);
                     break;
                 }
             }
@@ -580,7 +595,11 @@ async fn run_event_loop(
             _ => {}
         }
     }
-    Ok(())
+    match completed_success {
+        Some(true) => Ok(()),
+        Some(false) => Err("team execution failed".to_string()),
+        None => Err("daemon connection lost before team completion".to_string()),
+    }
 }
 
 // ── Commands ───────────────────────────────────────────────────
@@ -894,44 +913,8 @@ async fn cmd_run_in(
 
     if if_stale {
         if let Some(ref team) = team_opt {
-            let non_leaves: std::collections::HashSet<&str> = team
-                .agents
-                .iter()
-                .flat_map(|a| a.dependencies.iter().map(|s| s.as_str()))
-                .collect();
-            let leaf_agents: Vec<&kervan_core::engine::team::types::SubAgent> = team
-                .agents
-                .iter()
-                .filter(|a| !non_leaves.contains(a.id.as_str()))
-                .collect();
-
-            let mut all_fresh = true;
-            let mut fresh_paths = Vec::new();
-
-            for leaf in &leaf_agents {
-                if let Some(ref out_p) = leaf.output_file {
-                    if let Some(status_val) =
-                        check_artifact_freshness(out_p, catalog_path_override).await
-                    {
-                        let is_fresh = status_val
-                            .get("status")
-                            .or_else(|| status_val.get("type"))
-                            .and_then(|v| v.as_str())
-                            == Some("fresh");
-                        if is_fresh {
-                            fresh_paths.push(out_p.clone());
-                            continue;
-                        }
-                    }
-                    all_fresh = false;
-                    break;
-                } else {
-                    all_fresh = false;
-                    break;
-                }
-            }
-
-            if !leaf_agents.is_empty() && all_fresh && !fresh_paths.is_empty() {
+            let fresh_paths = detect_fresh_skip(team, catalog_path_override).await;
+            if !fresh_paths.is_empty() {
                 println!("⚡ Deliverable is fresh. Skipping execution.");
                 for p in &fresh_paths {
                     println!("   Cached deliverable: {}", p);
@@ -995,6 +978,55 @@ async fn cmd_run_in(
     }
 }
 
+/// `--if-stale` decision seam: every leaf agent's output_file must be
+/// reported fresh by the catalog for execution to be skippable. Returns the
+/// fresh deliverable paths (the agents' output_file strings); an empty
+/// vector means "not skippable — run the team". Extracted verbatim from
+/// `cmd_run_in` so tests can pin the fresh/skip verdict without capturing
+/// stdout.
+async fn detect_fresh_skip(team: &AgentTeam, catalog_path_override: Option<&Path>) -> Vec<String> {
+    let non_leaves: std::collections::HashSet<&str> = team
+        .agents
+        .iter()
+        .flat_map(|a| a.dependencies.iter().map(|s| s.as_str()))
+        .collect();
+    let leaf_agents: Vec<&kervan_core::engine::team::types::SubAgent> = team
+        .agents
+        .iter()
+        .filter(|a| !non_leaves.contains(a.id.as_str()))
+        .collect();
+
+    let mut all_fresh = true;
+    let mut fresh_paths = Vec::new();
+
+    for leaf in &leaf_agents {
+        if let Some(ref out_p) = leaf.output_file {
+            if let Some(status_val) = check_artifact_freshness(out_p, catalog_path_override).await {
+                let is_fresh = status_val
+                    .get("status")
+                    .or_else(|| status_val.get("type"))
+                    .and_then(|v| v.as_str())
+                    == Some("fresh");
+                if is_fresh {
+                    fresh_paths.push(out_p.clone());
+                    continue;
+                }
+            }
+            all_fresh = false;
+            break;
+        } else {
+            all_fresh = false;
+            break;
+        }
+    }
+
+    if !leaf_agents.is_empty() && all_fresh && !fresh_paths.is_empty() {
+        fresh_paths
+    } else {
+        Vec::new()
+    }
+}
+
 async fn cmd_attach(team_id: &str) -> Result<(), String> {
     let mut conn = connect_to_daemon().await?;
 
@@ -1029,6 +1061,9 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
             if args.is_empty() {
                 return Err("Usage: kervan-team catalog status <urn_or_path>".to_string());
             }
+            if args.len() > 1 {
+                return Err(unknown_flag_err(&args[1], &["<urn_or_path>"]));
+            }
             cmd_catalog_status(&args[0]).await
         }
         "sync" => cmd_catalog_sync(args).await,
@@ -1055,43 +1090,48 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--category" | "-c" => {
-                if i + 1 < args.len() {
-                    category = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--category requires a value".into());
-                }
+                let raw = flag_value(args, "--category", i)?;
+                category = Some(raw);
+                i += 2;
             }
             "--project" | "-p" => {
-                if i + 1 < args.len() {
-                    project = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--project requires a value".into());
-                }
+                let raw = flag_value(args, "--project", i)?;
+                project = Some(raw);
+                i += 2;
             }
             "--limit" | "-l" => {
-                if i + 1 < args.len() {
-                    limit = args[i + 1].parse().unwrap_or(50);
-                    i += 2;
-                } else {
-                    return Err("--limit requires a number".into());
-                }
+                let raw = flag_value(args, "--limit", i)?;
+                limit = raw.parse().map_err(|_| {
+                    format!(
+                        "--limit requires a number, got '{}'. Example: --limit 20",
+                        raw
+                    )
+                })?;
+                i += 2;
             }
             "--stale-only" => {
                 stale_only = true;
                 i += 1;
             }
             "--at" => {
-                if i + 1 < args.len() {
-                    at_spec = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--at requires a sequence number or timestamp".into());
-                }
+                let raw = flag_value(args, "--at", i)?;
+                at_spec = Some(raw);
+                i += 2;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &[
+                        "--category",
+                        "-c",
+                        "--project",
+                        "-p",
+                        "--limit",
+                        "-l",
+                        "--stale-only",
+                        "--at",
+                    ],
+                ));
             }
         }
     }
@@ -1315,15 +1355,12 @@ async fn cmd_catalog_sync(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--category" | "-c" => {
-                if i + 1 < args.len() {
-                    category = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--category requires a value".into());
-                }
+                let raw = flag_value(args, "--category", i)?;
+                category = Some(raw);
+                i += 2;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(other, &["--category", "-c"]));
             }
         }
     }
@@ -1357,6 +1394,33 @@ async fn cmd_catalog_sync(args: &[String]) -> Result<(), String> {
     }
     println!("\n✨ Sync finished.\n");
     Ok(())
+}
+
+/// Fail-closed rejection for unknown flags and stray positional arguments.
+/// Names the offending argument and lists everything the subcommand accepts,
+/// so a typo'd flag is reported instead of silently ignored (a mistyped
+/// `--dryrun` used to fall through and run the real destructive action).
+fn unknown_flag_err(arg: &str, accepted: &[&str]) -> String {
+    format!(
+        "Unexpected argument '{}' (accepted arguments: {}). Unknown flags and extra positional arguments are rejected instead of silently ignored — remove or correct this argument and retry.",
+        arg,
+        accepted.join(", ")
+    )
+}
+
+/// Guard for every value-taking flag: the token after `args[i]` is returned
+/// only when it exists AND is not itself a flag. Value flags used to consume
+/// `args[i + 1]` unconditionally, so `--project --dry-run` silently set
+/// project="--dry-run" (resolution fell back to the DEFAULT memory store)
+/// while the real destructive action still ran without its `--dry-run`.
+fn flag_value(args: &[String], flag: &str, i: usize) -> Result<String, String> {
+    match args.get(i + 1) {
+        Some(v) if !v.starts_with('-') => Ok(v.clone()),
+        _ => Err(format!(
+            "'{}' requires a value (got another flag or nothing)",
+            flag
+        )),
+    }
 }
 
 fn parse_duration_to_days(s: &str) -> Result<u32, String> {
@@ -1393,28 +1457,27 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--keep" | "-k" => {
-                if i + 1 < args.len() {
-                    keep = args[i + 1].parse().unwrap_or(10);
-                    i += 2;
-                } else {
-                    return Err("--keep requires a number".into());
-                }
+                let raw = flag_value(args, "--keep", i)?;
+                keep = raw.parse().map_err(|_| {
+                    format!("--keep requires a number, got '{}'. Example: --keep 5", raw)
+                })?;
+                i += 2;
             }
             "--older-than" => {
-                if i + 1 < args.len() {
-                    let days = parse_duration_to_days(&args[i + 1])?;
-                    max_age_days = Some(days);
-                    i += 2;
-                } else {
-                    return Err("--older-than requires a duration (e.g. 7d, 30d)".into());
-                }
+                let raw = flag_value(args, "--older-than", i)?;
+                let days = parse_duration_to_days(&raw)?;
+                max_age_days = Some(days);
+                i += 2;
             }
             "--dry-run" | "-n" => {
                 dry_run = true;
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["--keep", "-k", "--older-than", "--dry-run", "-n"],
+                ));
             }
         }
     }
@@ -1443,6 +1506,7 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
     ];
 
     let mut total_deleted = 0;
+    let mut error_count = 0usize;
     for dir in candidate_dirs {
         if dir.exists() {
             if dry_run {
@@ -1455,7 +1519,10 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
                             total_deleted += n;
                         }
                     }
-                    Err(e) => eprintln!("  Error pruning {}: {}", dir.display(), e),
+                    Err(e) => {
+                        eprintln!("  Error pruning {}: {}", dir.display(), e);
+                        error_count += 1;
+                    }
                 }
             }
         }
@@ -1465,34 +1532,59 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
     let cat_file = cwd.join(".kervan").join("catalog.jsonl");
     let cat_db = cwd.join(".kervan").join("catalog-events.db");
     if (cat_file.exists() || cat_db.exists()) && !dry_run {
-        if let Ok(store) = kervan_core::engine::catalog::CatalogStore::open(&cat_file).await {
-            let all = store.list_all().await;
-            let mut removed_entries = 0;
-            for entry in all {
-                if entry.category != kervan_core::engine::catalog::IndexCategory::Artifact {
-                    continue;
-                }
-                let full = cwd.join(&entry.relative_path);
-                if !full.exists() && !full.is_symlink() {
-                    if let Ok(Some(_)) = store.remove(&entry.urn).await {
-                        removed_entries += 1;
+        match kervan_core::engine::catalog::CatalogStore::open(&cat_file).await {
+            Ok(store) => {
+                let all = store.list_all().await;
+                let mut removed_entries = 0;
+                for entry in all {
+                    if entry.category != kervan_core::engine::catalog::IndexCategory::Artifact {
+                        continue;
+                    }
+                    let full = cwd.join(&entry.relative_path);
+                    if !full.exists() && !full.is_symlink() {
+                        match store.remove(&entry.urn).await {
+                            Ok(Some(_)) => removed_entries += 1,
+                            Err(e) => {
+                                eprintln!("  Error removing catalog record {}: {}", entry.urn, e);
+                                error_count += 1;
+                            }
+                            Ok(None) => {}
+                        }
                     }
                 }
+                if let Err(e) = store.compact().await {
+                    eprintln!("  Error compacting catalog index: {}", e);
+                    error_count += 1;
+                }
+                if removed_entries > 0 {
+                    println!(
+                        "  Compacted catalog index: removed {} missing deliverable record(s).",
+                        removed_entries
+                    );
+                }
             }
-            let _ = store.compact().await;
-            if removed_entries > 0 {
-                println!(
-                    "  Compacted catalog index: removed {} missing deliverable record(s).",
-                    removed_entries
-                );
+            Err(e) => {
+                eprintln!("  Error opening catalog store for compaction: {}", e);
+                error_count += 1;
             }
         }
     }
 
+    let error_note = if error_count > 0 {
+        format!(", {} error(s) — see log", error_count)
+    } else {
+        String::new()
+    };
     println!(
-        "\n✨ Pruning complete. Total files deleted: {}\n",
-        total_deleted
+        "\n✨ Pruning complete. Total files deleted: {}{}\n",
+        total_deleted, error_note
     );
+    if error_count > 0 {
+        return Err(format!(
+            "prune hit {} error(s) — see the logged errors above; deleted so far: {}",
+            error_count, total_deleted
+        ));
+    }
     Ok(())
 }
 
@@ -1533,45 +1625,47 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--from" => {
-                if i + 1 < args.len() {
-                    from_seq = args[i + 1].parse().ok();
-                    i += 2;
-                } else {
-                    return Err("--from requires a sequence number".into());
-                }
+                let raw = flag_value(args, "--from", i)?;
+                let seq: i64 = raw.parse().map_err(|_| {
+                    format!(
+                        "--from requires a sequence number, got '{}'. Example: --from 20",
+                        raw
+                    )
+                })?;
+                from_seq = Some(seq);
+                i += 2;
             }
             "--follow" | "-f" => {
                 follow = true;
                 i += 1;
             }
             "--limit" | "-n" => {
-                if i + 1 < args.len() {
-                    limit = args[i + 1].parse().unwrap_or(50);
-                    i += 2;
-                } else {
-                    return Err("--limit requires a number".into());
-                }
+                let raw = flag_value(args, "--limit", i)?;
+                limit = raw.parse().map_err(|_| {
+                    format!(
+                        "--limit requires a number, got '{}'. Example: --limit 20",
+                        raw
+                    )
+                })?;
+                i += 2;
             }
             "--prefix" => {
-                if i + 1 < args.len() {
-                    stream_prefix = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--prefix requires a string".into());
-                }
+                let raw = flag_value(args, "--prefix", i)?;
+                stream_prefix = Some(raw);
+                i += 2;
             }
             "--type" => {
-                if i + 1 < args.len() {
-                    event_types
-                        .get_or_insert_with(Vec::new)
-                        .push(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--type requires a string".into());
-                }
+                let raw = flag_value(args, "--type", i)?;
+                event_types.get_or_insert_with(Vec::new).push(raw);
+                i += 2;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &[
+                        "--from", "--follow", "-f", "--limit", "-n", "--prefix", "--type",
+                    ],
+                ));
             }
         }
     }
@@ -1724,12 +1818,9 @@ async fn cmd_catalog_inspect(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--at" => {
-                if i + 1 < args.len() {
-                    at_spec = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--at requires a sequence number or timestamp".into());
-                }
+                let raw = flag_value(args, "--at", i)?;
+                at_spec = Some(raw);
+                i += 2;
             }
             "--json" => {
                 json = true;
@@ -1739,8 +1830,11 @@ async fn cmd_catalog_inspect(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["--at", "--json", "<urn_or_path>"],
+                ));
             }
         }
     }
@@ -2000,12 +2094,9 @@ async fn cmd_catalog_history(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--at" => {
-                if i + 1 < args.len() {
-                    at_spec = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--at requires a sequence number or timestamp".into());
-                }
+                let raw = flag_value(args, "--at", i)?;
+                at_spec = Some(raw);
+                i += 2;
             }
             "--json" => {
                 json = true;
@@ -2015,8 +2106,11 @@ async fn cmd_catalog_history(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["--at", "--json", "<urn_or_path>"],
+                ));
             }
         }
     }
@@ -2092,12 +2186,9 @@ async fn cmd_catalog_why(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--at" => {
-                if i + 1 < args.len() {
-                    at_spec = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--at requires a sequence number or timestamp".into());
-                }
+                let raw = flag_value(args, "--at", i)?;
+                at_spec = Some(raw);
+                i += 2;
             }
             "--json" => {
                 json = true;
@@ -2107,8 +2198,11 @@ async fn cmd_catalog_why(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["--at", "--json", "<urn_or_path>"],
+                ));
             }
         }
     }
@@ -2187,19 +2281,16 @@ async fn cmd_catalog_explore(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--db" => {
-                if i + 1 < args.len() {
-                    db_path = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--db requires a database path argument".into());
-                }
+                let raw = flag_value(args, "--db", i)?;
+                db_path = Some(raw);
+                i += 2;
             }
             arg if !arg.starts_with('-') && target.is_none() => {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(other, &["--db", "<urn_or_path>"]));
             }
         }
     }
@@ -2338,7 +2429,21 @@ async fn cmd_catalog_fleet_in(
     args: &[String],
     registry_override: Option<std::sync::Arc<kervan_core::engine::projects::ProjectRegistry>>,
 ) -> Result<(), String> {
-    let as_json = args.iter().any(|a| a == "--json");
+    // Standard fail-closed loop: a typo'd `--jsn` used to be silently ignored
+    // by the any() scan and the command ran in text mode.
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            other => {
+                return Err(unknown_flag_err(other, &["--json"]));
+            }
+        }
+    }
 
     if let Some(registry) = registry_override {
         let fed = kervan_core::engine::catalog::FederatedCatalog::new(registry);
@@ -2449,34 +2554,28 @@ async fn cmd_decisions(args: &[String]) -> Result<(), String> {
                 i += 1;
             }
             "--project" | "-p" => {
-                if i + 1 < args.len() {
-                    project = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--project requires a slug or path".into());
-                }
+                let raw = flag_value(args, "--project", i)?;
+                project = Some(raw);
+                i += 2;
             }
             "--category" | "-c" => {
-                if i + 1 < args.len() {
-                    let cat = args[i + 1].clone();
-                    if cat.to_lowercase() == "all" {
-                        category_filter = None;
-                    } else {
-                        category_filter = Some(cat);
-                    }
-                    i += 2;
+                let raw = flag_value(args, "--category", i)?;
+                if raw.to_lowercase() == "all" {
+                    category_filter = None;
                 } else {
-                    return Err(
-                        "--category requires a value (decision, fact, preference, all)".into(),
-                    );
+                    category_filter = Some(raw);
                 }
+                i += 2;
             }
             "--json" => {
                 as_json = true;
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["list", "--project", "-p", "--category", "-c", "--json"],
+                ));
             }
         }
     }
@@ -2564,12 +2663,9 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--project" | "-p" => {
-                if i + 1 < args.len() {
-                    project = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--project requires a slug or path".into());
-                }
+                let raw = flag_value(args, "--project", i)?;
+                project = Some(raw);
+                i += 2;
             }
             "--dry-run" | "-n" => {
                 dry_run = true;
@@ -2579,8 +2675,11 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["<urn_or_file_path>", "--project", "-p", "--dry-run", "-n"],
+                ));
             }
         }
     }
@@ -2690,7 +2789,7 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
 
     let mem_path = resolve_memory_path(project.as_deref());
     let store = kervan_core::engine::memory::MemoryStore::load_with_path(mem_path.clone());
-    let processed = kervan_core::engine::memory::process_and_upsert_deliverable_decisions(
+    let summary = kervan_core::engine::memory::process_and_upsert_deliverable_decisions(
         &content,
         &urn,
         Some(&file_path),
@@ -2698,11 +2797,47 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
     )
     .await;
 
+    // Success glyph only for actual persistence: extraction ran but nothing
+    // landed (e.g. everything skipped) is a warning, not a success.
+    let persisted = summary.created + summary.updated;
+    let glyph = if persisted == 0 && summary.extracted > 0 {
+        "⚠️"
+    } else {
+        "✓"
+    };
     println!(
-        "\n✓ Persisted {} decision(s) into memory store ({})\n",
-        processed.len(),
-        mem_path.display()
+        "\n{} Persisted {} decision(s) into memory store ({}) — {} created, {} updated, {} skipped\n",
+        glyph,
+        persisted,
+        mem_path.display(),
+        summary.created,
+        summary.updated,
+        summary.skipped
     );
+    // The CLI's own preview extraction found decisions, but the pipeline
+    // summary reports zero extracted: the only way both hold is the
+    // `memory.decision_extraction.enabled = false` config gate. Explain it
+    // instead of printing an unexplained "Persisted 0".
+    if !decisions.is_empty() && summary.extracted == 0 {
+        println!(
+            "Decision extraction is disabled in memory config (memory.decision_extraction.enabled = false) — nothing was persisted."
+        );
+    }
+    if summary.rejected + summary.failed > 0 {
+        eprintln!(
+            "⚠️  {} decision(s) were NOT persisted ({} rejected: content failed memory validation — review and reword them; {} failed: memory store write error — see the log above).",
+            summary.rejected + summary.failed,
+            summary.rejected,
+            summary.failed
+        );
+    }
+    if summary.extracted > 0 && summary.created + summary.updated == 0 && summary.failed > 0 {
+        return Err(format!(
+            "All {} extracted decision(s) failed to persist to the memory store at '{}'.",
+            summary.failed,
+            mem_path.display()
+        ));
+    }
 
     Ok(())
 }
@@ -2797,19 +2932,59 @@ async fn main() {
             if_stale = true;
             i += 1;
         } else if arg == "--output" || arg == "-o" {
-            if i + 1 < raw_args.len() {
-                output_path = Some(raw_args[i + 1].clone());
-                i += 2;
-            } else {
-                eprintln!("Error: --output requires a file or directory path argument.");
-                std::process::exit(1);
+            match flag_value(&raw_args, arg, i) {
+                Ok(val) => {
+                    output_path = Some(val);
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("Error: {}.", e);
+                    std::process::exit(1);
+                }
             }
         } else if let Some(val) = arg.strip_prefix("--output=") {
+            if val.is_empty() {
+                eprintln!("Error: '{}' requires a non-empty path value.", arg);
+                std::process::exit(1);
+            }
             output_path = Some(val.to_string());
             i += 1;
         } else if let Some(val) = arg.strip_prefix("-o=") {
+            if val.is_empty() {
+                eprintln!("Error: '{}' requires a non-empty path value.", arg);
+                std::process::exit(1);
+            }
             output_path = Some(val.to_string());
             i += 1;
+        } else if arg == "--help" || arg == "-h" {
+            // Flow through into the positional vector so the command match
+            // below keeps handling it exactly as before.
+            args.push(arg.clone());
+            i += 1;
+        } else if arg.starts_with('-') {
+            // Fail closed (the 11th former swallow site): unknown top-level
+            // flags used to be pushed into the positional vector, where
+            // `run` would silently join them into its free-form target.
+            eprintln!(
+                "{}",
+                unknown_flag_err(
+                    arg,
+                    &[
+                        "--version",
+                        "-V",
+                        "--help",
+                        "-h",
+                        "--step",
+                        "-s",
+                        "--if-stale",
+                        "--output",
+                        "-o",
+                        "--output=<path>",
+                        "-o=<path>",
+                    ]
+                )
+            );
+            std::process::exit(1);
         } else {
             args.push(arg.clone());
             i += 1;
@@ -2905,6 +3080,20 @@ async fn main() {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// Serializes every test that mutates XDG_RUNTIME_DIR: env vars are
+    /// process-global state while libtest runs tests on parallel OS threads,
+    /// so unsynchronized set/remove raced other tests' socket resolution.
+    /// Tokio's async Mutex (unlike std's) is designed to be held across the
+    /// awaits these tests perform, and releases automatically on panic.
+    static ENV_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+    async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await
+    }
 
     #[test]
     fn test_resolve_dag_path_success() {
@@ -3021,6 +3210,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_run_fallback_success() {
+        let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
         std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
@@ -3039,6 +3229,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_run_if_stale_not_skipped_when_missing() {
+        let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
         std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
@@ -3058,6 +3249,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_run_if_stale_skipped_when_fresh() {
+        let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let cat_file = temp_dir.path().join("catalog.jsonl");
 
@@ -3085,29 +3277,55 @@ mod tests {
         };
         store.insert(entry).await.unwrap();
 
-        // Create a minimal DAG where the leaf has output_file = report_path
-        let dag_json = format!(
-            r#"{{
-                "id": "test-fresh-dag",
-                "name": "Fresh DAG",
-                "task": "Test task",
-                "mode": "dag",
-                "created_at": "2026-09-12T00:00:00Z",
-                "agents": [
-                    {{
-                        "id": "reporter",
-                        "name": "Reporter",
-                        "prompt": "generate report",
-                        "status": "pending",
-                        "dependencies": [],
-                        "output_file": "{}"
-                    }}
-                ]
-            }}"#,
-            report_path.to_str().unwrap()
-        );
+        // Create a minimal DAG where the leaf has output_file = report_path.
+        // Built via serde_json so a Windows path (`C:\Users\...`) is escaped
+        // correctly: format! interpolation emitted raw `\U` sequences, which
+        // is invalid JSON and failed load_dag before freshness even ran.
+        let dag_json = serde_json::json!({
+            "id": "test-fresh-dag",
+            "name": "Fresh DAG",
+            "task": "Test task",
+            "mode": "dag",
+            "created_at": "2026-09-12T00:00:00Z",
+            "agents": [
+                {
+                    "id": "reporter",
+                    "name": "Reporter",
+                    "prompt": "generate report",
+                    "status": "pending",
+                    "dependencies": [],
+                    "output_file": report_path.to_string_lossy()
+                }
+            ]
+        })
+        .to_string();
         let dag_file = temp_dir.path().join("dag.json");
         std::fs::write(&dag_file, dag_json).unwrap();
+
+        // Pin the fresh-skip verdict through the seam directly: cmd_run_in's
+        // stdout cannot be captured, so the skip path is asserted here. The
+        // cataloged deliverable must be reported fresh, and a missing output
+        // file must NOT produce a skip verdict.
+        let team = load_dag(dag_file.to_str().unwrap()).unwrap();
+        let fresh = detect_fresh_skip(&team, Some(&cat_file)).await;
+        assert_eq!(
+            fresh,
+            vec![report_path.to_string_lossy().to_string()],
+            "the cataloged deliverable must be reported fresh (skip verdict)"
+        );
+        let mut stale_team = team.clone();
+        stale_team.agents[0].output_file = Some(
+            temp_dir
+                .path()
+                .join("missing.html")
+                .to_string_lossy()
+                .to_string(),
+        );
+        let not_fresh = detect_fresh_skip(&stale_team, Some(&cat_file)).await;
+        assert!(
+            not_fresh.is_empty(),
+            "a missing deliverable must not produce a skip verdict"
+        );
 
         let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
         std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
@@ -3249,13 +3467,13 @@ mod tests {
         assert!(tail_from_err.is_err());
         assert!(tail_from_err
             .unwrap_err()
-            .contains("--from requires a sequence number"));
+            .contains("'--from' requires a value"));
 
         let tail_limit_err = cmd_catalog("tail", &["--limit".into()]).await;
         assert!(tail_limit_err.is_err());
         assert!(tail_limit_err
             .unwrap_err()
-            .contains("--limit requires a number"));
+            .contains("'--limit' requires a value"));
 
         // Prune options syntax
         let prune_res = cmd_catalog(
@@ -3400,6 +3618,393 @@ All catalog mutations append events.
         assert_ne!(
             source, "deliverable:urn:kervan:artifact:local:0001-test-adr.md",
             "bare file_name keying must not come back"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_flag_fails_closed_with_accepted_list_on_prune() {
+        let res = cmd_catalog("prune", &["--dryrun".into()]).await;
+        assert!(
+            res.is_err(),
+            "typo'd --dryrun must be rejected, not silently ignored"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--dryrun"),
+            "error must name the offender: {err}"
+        );
+        assert!(
+            err.contains("--dry-run") && err.contains("--older-than") && err.contains("--keep"),
+            "error must list the accepted flags: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_flag_fails_closed_on_extract_decisions() {
+        let res = cmd_catalog(
+            "extract-decisions",
+            &["--dryrun".into(), "docs/report.md".into()],
+        )
+        .await;
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--dryrun"),
+            "error must name the offender: {err}"
+        );
+        assert!(
+            err.contains("--dry-run") && err.contains("--project"),
+            "error must list the accepted flags: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_flag_fails_closed_on_catalog_list() {
+        let res = cmd_catalog("list", &["--frobnicate".into()]).await;
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--frobnicate"),
+            "error must name the offender: {err}"
+        );
+        assert!(
+            err.contains("--stale-only") && err.contains("--category"),
+            "error must list the accepted flags: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_prune_rejects_non_numeric_keep_value_instead_of_defaulting() {
+        let res = cmd_catalog("prune", &["--keep".into(), "abc".into()]).await;
+        assert!(
+            res.is_err(),
+            "--keep abc must not silently become the default of 10"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--keep") && err.contains("abc"),
+            "error must name both flag and value: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_list_and_tail_reject_non_numeric_limit_instead_of_defaulting() {
+        for sub in ["list", "tail"] {
+            let res = cmd_catalog(sub, &["--limit".into(), "abc".into()]).await;
+            assert!(
+                res.is_err(),
+                "--limit abc must not silently become the default of 50 ({sub})"
+            );
+            let err = res.unwrap_err();
+            assert!(
+                err.contains("--limit") && err.contains("abc"),
+                "error must name both flag and value: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_extract_decisions_with_two_positionals_is_rejected() {
+        let res = cmd_catalog(
+            "extract-decisions",
+            &["docs/adr/0001.md".into(), "docs/adr/0002.md".into()],
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "a second positional must be rejected, not silently ignored"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("docs/adr/0002.md"),
+            "error must name the stray positional: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_typo_dryrun_flag_is_rejected_and_persists_nothing() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let adr_path = temp_dir.path().join("0002-typo-adr.md");
+        let adr_content = r#"# 2. ADR Prefer SQLite WAL
+
+## Context
+We need concurrency-safe catalog writes.
+
+## Decision
+We will adopt SQLite WAL mode for the catalog event log.
+
+## Consequences
+Concurrent readers keep working during writes.
+"#;
+        std::fs::write(&adr_path, adr_content).unwrap();
+        let mem_file = temp_dir.path().join("memory.jsonl");
+
+        let res = cmd_catalog(
+            "extract-decisions",
+            &[
+                adr_path.to_str().unwrap().into(),
+                "--project".into(),
+                mem_file.to_str().unwrap().into(),
+                "--dryrun".into(),
+            ],
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "typo'd --dryrun must fail closed instead of running the real persist"
+        );
+
+        let store = kervan_core::engine::memory::MemoryStore::load_with_path(mem_file);
+        let entries = store.list().await;
+        assert!(
+            entries.is_empty(),
+            "the destructive persist must NOT have run behind the typo'd flag"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_flag_as_value_is_rejected_and_default_store_stays_untouched() {
+        // `extract-decisions doc.md --project --dry-run` used to eat
+        // `--dry-run` as the project slug, silently fall back to the DEFAULT
+        // memory store, and run a REAL persist with dry-run lost.
+        let _env_guard = env_lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var("HOME").ok();
+        std::env::set_var("HOME", temp_dir.path());
+
+        let adr_path = temp_dir.path().join("0003-flag-value-adr.md");
+        let adr_content = r#"# 3. ADR Reject Flags As Flag Values
+
+## Context
+Value flags used to swallow the following flag silently.
+
+## Decision
+A value flag followed by another flag fails closed instead.
+
+## Consequences
+Mis-typed invocations surface as errors, not surprise persists.
+"#;
+        std::fs::write(&adr_path, adr_content).unwrap();
+
+        let res = cmd_catalog(
+            "extract-decisions",
+            &[
+                adr_path.to_str().unwrap().into(),
+                "--project".into(),
+                "--dry-run".into(),
+            ],
+        )
+        .await;
+
+        if let Some(ref val) = prev_home {
+            std::env::set_var("HOME", val);
+        } else {
+            std::env::remove_var("HOME");
+        }
+
+        assert!(
+            res.is_err(),
+            "--project must not consume --dry-run as its value"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("'--project' requires a value"),
+            "error must name the flag and the missing value: {err}"
+        );
+
+        // The default store the buggy invocation would have persisted to must
+        // stay nonexistent — the real-persist conversion must not happen.
+        assert!(
+            !temp_dir
+                .path()
+                .join(".kervan")
+                .join("memory.jsonl")
+                .exists(),
+            "no default memory store may be created behind the mis-typed flag"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_tail_from_rejects_non_numeric_and_flag_values() {
+        let res = cmd_catalog("tail", &["--from".into(), "20x".into()]).await;
+        assert!(
+            res.is_err(),
+            "--from 20x must be rejected, not silently tail from the beginning"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--from") && err.contains("20x"),
+            "error must name both flag and value: {err}"
+        );
+
+        let res_flag = cmd_catalog("tail", &["--from".into(), "--follow".into()]).await;
+        assert!(
+            res_flag.is_err(),
+            "--from must not consume --follow as its value"
+        );
+        assert!(res_flag.unwrap_err().contains("'--from' requires a value"));
+    }
+
+    /// Unique local-socket name per call: on Windows the pipe name derives
+    /// from the FILE name only (`kervan-<file_name>`), so parallel tests
+    /// binding the same file name race on the first pipe instance and fail
+    /// with Access Denied.
+    fn unique_test_socket_name() -> String {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("run-outcome-{}-{}.sock", std::process::id(), seq)
+    }
+
+    /// Event-loop exit-semantics harness: the daemon side of a real local IPC
+    /// connection pushes notifications, the client side runs
+    /// `run_event_loop` exactly as `run`/`attach` do.
+    async fn run_event_loop_with_daemon_events(
+        events: Vec<(&'static str, serde_json::Value)>,
+    ) -> Result<(), String> {
+        use kervan_core::ipc::server::IpcServer;
+        use kervan_core::platform::ipc;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let socket_path = temp_dir.path().join(unique_test_socket_name());
+        let server = IpcServer::bind(&socket_path).await.unwrap();
+        let peer = ipc::connect(&socket_path).await.unwrap();
+
+        let daemon = tokio::spawn(async move {
+            let mut conn = server.accept().await.unwrap();
+            for (method, params) in events {
+                conn.send_notification(method, params).await.unwrap();
+            }
+        });
+
+        let mut conn = IpcConnection::from_stream(peer);
+        let mut renderer = CockpitRenderer::new();
+        let res = run_event_loop(&mut conn, &mut renderer, "").await;
+        daemon.await.unwrap();
+        res
+    }
+
+    #[tokio::test]
+    async fn test_run_event_loop_fails_when_team_completes_unsuccessfully() {
+        let res = run_event_loop_with_daemon_events(vec![(
+            "team/completed",
+            serde_json::json!({
+                "type": "completed",
+                "team_id": "t-fail",
+                "success": false,
+                "total_tokens": 10,
+                "total_cost_usd": 0.01,
+            }),
+        )])
+        .await;
+        assert!(
+            res.is_err(),
+            "a failed Completed event must fail the run command"
+        );
+        assert!(res.unwrap_err().contains("team execution failed"));
+    }
+
+    #[tokio::test]
+    async fn test_run_event_loop_succeeds_when_team_completes_successfully() {
+        let res = run_event_loop_with_daemon_events(vec![(
+            "team/completed",
+            serde_json::json!({
+                "type": "completed",
+                "team_id": "t-ok",
+                "success": true,
+                "total_tokens": 10,
+                "total_cost_usd": 0.01,
+            }),
+        )])
+        .await;
+        assert!(
+            res.is_ok(),
+            "a successful Completed event must keep the run command green: {:?}",
+            res
+        );
+    }
+
+    #[tokio::test]
+    async fn test_run_event_loop_fails_when_daemon_disconnects_before_completion() {
+        use kervan_core::ipc::server::IpcServer;
+        use kervan_core::platform::ipc;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let socket_path = temp_dir.path().join(unique_test_socket_name());
+        let server = IpcServer::bind(&socket_path).await.unwrap();
+        let peer = ipc::connect(&socket_path).await.unwrap();
+
+        // The daemon side vanishes without ever emitting a Completed event.
+        let daemon_conn = server.accept().await.unwrap();
+        drop(daemon_conn);
+        drop(server);
+
+        let mut conn = IpcConnection::from_stream(peer);
+        let mut renderer = CockpitRenderer::new();
+        let res = run_event_loop(&mut conn, &mut renderer, "").await;
+        assert!(
+            res.is_err(),
+            "a connection lost before completion must fail the run command"
+        );
+        assert!(res.unwrap_err().contains("daemon connection lost"));
+    }
+
+    #[tokio::test]
+    async fn test_run_event_loop_keeps_running_after_undecodable_event() {
+        let res = run_event_loop_with_daemon_events(vec![
+            ("team/garbage", serde_json::json!({"not": "a team event"})),
+            (
+                "team/completed",
+                serde_json::json!({
+                    "type": "completed",
+                    "team_id": "t-recover",
+                    "success": true,
+                    "total_tokens": 5,
+                    "total_cost_usd": 0.0,
+                }),
+            ),
+        ])
+        .await;
+        assert!(
+            res.is_ok(),
+            "an undecodable event must warn and continue, not end the run: {:?}",
+            res
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fleet_typo_json_flag_is_rejected_with_accepted_list() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let reg_file = temp_dir.path().join("projects.json");
+        let registry =
+            Arc::new(kervan_core::engine::projects::ProjectRegistry::new_with_path(reg_file));
+
+        let res = cmd_catalog_fleet_in(&["--jsn".into()], Some(registry)).await;
+        assert!(
+            res.is_err(),
+            "a typo'd --jsn must not silently fall back to text mode"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--jsn") && err.contains("--json"),
+            "error must name the offender and the accepted flag: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_catalog_status_rejects_extra_positionals() {
+        let res = cmd_catalog(
+            "status",
+            &["docs/report.html".into(), "docs/other.html".into()],
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "a second positional must be rejected, not silently ignored"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("docs/other.html"),
+            "error must name the stray positional: {err}"
         );
     }
 }

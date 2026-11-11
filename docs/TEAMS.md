@@ -98,17 +98,17 @@ flowchart LR
 | `kervan-team repl`                                                               | Offline        | Launches an interactive natural language intent matching REPL                                                        |
 | `kervan-team validate <dag.json>`                                                | Offline        | Verifies DAG cycles, prints topological order, waves, and critical path                                              |
 | `kervan-team dot <dag.json>`                                                     | Offline        | Exports the DAG in Graphviz DOT format                                                                               |
-| `kervan-team run <dag.json\|prompt> [--step] [-o\|--output <path>] [--if-stale]` | Live / Hybrid  | Spawns and executes a team on the daemon; with `--if-stale`, skips execution if deliverables are already fresh       |
-| `kervan-team attach <team-id>`                                                   | Live           | Attaches the live cockpit to an actively running team on the daemon                                                  |
+| `kervan-team run <dag.json\|prompt> [--step] [-o\|--output <path>] [--if-stale]` | Live / Hybrid  | Spawns and executes a team on the daemon; with `--if-stale`, skips execution if deliverables are already fresh. Fails loudly (exit 1) when the team reports failure or the daemon connection drops before completion |
+| `kervan-team attach <team-id>`                                                   | Live           | Attaches the live cockpit to an actively running team on the daemon (same fail-loud completion semantics)             |
 | `kervan-team catalog list [--category <cat>] [--stale-only] [--at <spec>]`       | Live / Hybrid  | Lists indexed artifacts, skills, prompts, plugins, and memories with status badges (🟢 Fresh, 🟡 Expired, 🔴 Stale)  |
 | `kervan-team catalog inspect <urn\|path> [--at <spec>] [--json]`                 | Live / Hybrid  | Inspects full provenance, hashes, model, and metadata for a specific catalog entry (supports time-travel via `--at`) |
 | `kervan-team catalog history <urn\|path> [--at <spec>] [--json]`                 | Offline / Live | Lists event evolution history for an entry with sequence numbers, timestamps, and causation IDs                      |
 | `kervan-team catalog why <urn\|path> [--at <spec>] [--json]`                     | Offline / Live | Traces backward causal invalidation graph to explain why an entry is stale, isolating the root cause                 |
 | `kervan-team catalog status <urn\|path>`                                         | Live / Hybrid  | Evaluates real-time staleness status (Git commit deltas, dirty files, TTL, hash integrity)                           |
 | `kervan-team catalog sync [--category <cat>]`                                    | Live / Hybrid  | Runs incremental discovery and sync across ecosystem layers (Artifacts, Skills, Prompts, Plugins, Memory)            |
-| `kervan-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]`   | Live / Hybrid  | Cleans up historical deliverables according to retention policy and compacts catalog index                           |
+| `kervan-team catalog prune [--keep <N>] [--older-than <duration>] [--dry-run]`   | Live / Hybrid  | Cleans up historical deliverables according to retention policy and compacts catalog index (unknown flags rejected; `--keep` requires a number; per-directory errors counted, reported, and fail the command) |
 | `kervan-team decisions list [--project <slug>] [--category <cat>] [--json]`      | Offline / Live | Lists architectural decisions extracted from deliverables into project memory                                        |
-| `kervan-team catalog extract-decisions <urn\|path> [--project <slug>]`           | Offline / Live | Parses and backfills architectural decisions from a deliverable into memory on demand                                |
+| `kervan-team catalog extract-decisions <urn\|path> [--project <slug>]`           | Offline / Live | Parses and backfills architectural decisions from a deliverable into memory on demand (fail-closed flags; reports created/updated/skipped/rejected/failed counts) |
 
 ### 3.2 Offline DAG Validation Example
 
@@ -270,6 +270,8 @@ kervan-team decisions list [--project <slug>] [--category decision] [--json]
 # Manually extract decisions from an existing deliverable or URN:
 kervan-team catalog extract-decisions docs/adr/0001-record-architecture.md [--dry-run]
 ```
+
+Unknown flags and stray positional arguments fail closed — a typo'd `--dryrun` is rejected with the accepted-flag list instead of silently running the real persist — and the command reports truthful persistence outcomes (`created` / `updated` / `skipped`, plus `rejected` / `failed` when any decision did not land in memory). Value-taking flags refuse another flag as their value (`--project --dry-run` errors out instead of eating `--dry-run` and falling back to the default memory store). The ✓ glyph appears only when something actually persisted: a zero-persist run that still parsed decisions shows ⚠️, and when decision extraction is disabled in memory config the command says so explicitly instead of printing an unexplained "Persisted 0".
 
 Sub-agents in subsequent waves or future team sessions can query these decisions directly via `MemorySearchTool(category: "decision")`.
 
