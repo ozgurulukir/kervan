@@ -8,6 +8,7 @@ import {
   CommandRegistry,
   cronCommand,
   debugCommand,
+  gitCommand,
   homeCommand,
   memoryCommand,
   meshCommand,
@@ -1913,6 +1914,156 @@ describe("CommandRegistry", () => {
 
     await telemetryCommand.execute("export xml", ctx);
     assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  // ── /git ──
+  test("gitCommand bare invocation queries gitStatus", async () => {
+    let prompted = false;
+    let spinnerStarted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return {
+            branch: "main",
+            has_changes: false,
+            staged_files: [],
+            modified_files: [],
+            untracked_files: [],
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => (spinnerStarted = true),
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("", ctx);
+    assert.deepEqual(requests, ["gitStatus"]);
+    assert.equal(spinnerStarted, true);
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand pr list queries gitPrList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { pull_requests: [] };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("pr list", ctx);
+    assert.deepEqual(requests, ["gitPrList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand pr create sends gitPrCreate with the title", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { success: true, number: 7, url: "https://example.com/pr/7" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("pr create Refactor the parser", ctx);
+    assert.equal(requests[0].method, "gitPrCreate");
+    assert.deepEqual(requests[0].params, {
+      title: "Refactor the parser",
+      body: "",
+      base: "",
+      head: "",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand pr create without a title refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("pr create", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand branch queries gitBranchList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { branches: [] };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("branch", ctx);
+    assert.deepEqual(requests, ["gitBranchList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand conflict queries gitConflictCheck", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { has_conflicts: false };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("conflict", ctx);
+    assert.deepEqual(requests, ["gitConflictCheck"]);
     assert.equal(prompted, true);
   });
 });
