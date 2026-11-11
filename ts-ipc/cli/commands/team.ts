@@ -11,6 +11,7 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { renderTeamResults } from "./teamResults.js";
 
 interface TeamSummaryItem {
   id: string;
@@ -53,7 +54,7 @@ export const teamCommand: CliCommand = {
   section: "Workflow & Automation",
   description: "Multi-agent team workflow orchestration",
   usage:
-    "/team list | run <task> | status <id> | abort <id> | pause <id> | resume <id>",
+    "/team list | run <task> | status <id> | results <id> | abort <id> | pause <id> | resume <id>",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const trimmed = args.trim();
     const parts = trimmed.split(/\s+/);
@@ -112,15 +113,31 @@ export const teamCommand: CliCommand = {
           break;
         }
 
-        case "spawn":
-        case "exec":
         case "results": {
+          if (!rest) {
+            console.log(`\n${FG_RED}Usage: /team results <team-id>${RESET}\n`);
+            break;
+          }
+
+          ctx.startSpinner(`Fetching results for ${rest}...`);
+          const res = await ctx.client.call("teamResults", {
+            team_id: rest,
+          });
+          ctx.stopSpinner();
+
+          for (const line of renderTeamResults(res)) {
+            console.log(line);
+          }
+          break;
+        }
+
+        case "spawn":
+        case "exec": {
           // Legacy subcommand set from the pre-registry inline handler.
           // Fail loud with per-subcommand guidance instead of a generic
-          // usage dump. `spawn` maps onto `run`; `exec`/`results` have no
-          // REPL replacement — progress is visible via `/team status`,
-          // but per-agent result text is currently unreachable from the
-          // CLI (follow-up: restore a results view over teamResults).
+          // usage dump. `spawn` maps onto `run`; `exec` has no REPL
+          // replacement — progress and per-agent outcomes are visible via
+          // `/team status` and `/team results`.
           if (sub === "spawn") {
             console.log(
               `\n${FG_YELLOW}'/team spawn' was replaced by '/team run'.${RESET}`,
@@ -133,10 +150,7 @@ export const teamCommand: CliCommand = {
               `\n${FG_YELLOW}'/team ${sub}' is no longer available in the REPL.${RESET}`,
             );
             console.log(
-              `  ${DIM}Progress: /team status <id>  ·  Stop: /team abort <id>${RESET}`,
-            );
-            console.log(
-              `  ${DIM}Per-agent result text is not shown by the CLI (planned follow-up).${RESET}\n`,
+              `  ${DIM}Progress: /team status <id>  ·  Results: /team results <id>  ·  Stop: /team abort <id>${RESET}\n`,
             );
           }
           break;
@@ -333,6 +347,9 @@ function printUsage(): void {
   );
   console.log(
     `  ${FG_WHITE}/team status <id>${RESET}   ${DIM}Inspect execution progress${RESET}`,
+  );
+  console.log(
+    `  ${FG_WHITE}/team results <id>${RESET}  ${DIM}Per-agent results, tokens and cost${RESET}`,
   );
   console.log(
     `  ${FG_WHITE}/team abort <id>${RESET}    ${DIM}Abort an active team${RESET}`,
