@@ -1061,6 +1061,9 @@ async fn cmd_catalog(subcmd: &str, args: &[String]) -> Result<(), String> {
             if args.is_empty() {
                 return Err("Usage: kervan-team catalog status <urn_or_path>".to_string());
             }
+            if args.len() > 1 {
+                return Err(unknown_flag_err(&args[1], &["<urn_or_path>"]));
+            }
             cmd_catalog_status(&args[0]).await
         }
         "sync" => cmd_catalog_sync(args).await,
@@ -2416,7 +2419,21 @@ async fn cmd_catalog_fleet_in(
     args: &[String],
     registry_override: Option<std::sync::Arc<kervan_core::engine::projects::ProjectRegistry>>,
 ) -> Result<(), String> {
-    let as_json = args.iter().any(|a| a == "--json");
+    // Standard fail-closed loop: a typo'd `--jsn` used to be silently ignored
+    // by the any() scan and the command ran in text mode.
+    let mut as_json = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {
+                as_json = true;
+                i += 1;
+            }
+            other => {
+                return Err(unknown_flag_err(other, &["--json"]));
+            }
+        }
+    }
 
     if let Some(registry) = registry_override {
         let fed = kervan_core::engine::catalog::FederatedCatalog::new(registry);
@@ -3925,6 +3942,43 @@ Mis-typed invocations surface as errors, not surprise persists.
             res.is_ok(),
             "an undecodable event must warn and continue, not end the run: {:?}",
             res
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fleet_typo_json_flag_is_rejected_with_accepted_list() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let reg_file = temp_dir.path().join("projects.json");
+        let registry =
+            Arc::new(kervan_core::engine::projects::ProjectRegistry::new_with_path(reg_file));
+
+        let res = cmd_catalog_fleet_in(&["--jsn".into()], Some(registry)).await;
+        assert!(
+            res.is_err(),
+            "a typo'd --jsn must not silently fall back to text mode"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--jsn") && err.contains("--json"),
+            "error must name the offender and the accepted flag: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_catalog_status_rejects_extra_positionals() {
+        let res = cmd_catalog(
+            "status",
+            &["docs/report.html".into(), "docs/other.html".into()],
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "a second positional must be rejected, not silently ignored"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("docs/other.html"),
+            "error must name the stray positional: {err}"
         );
     }
 }
