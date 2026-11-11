@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as os from "node:os";
 import { describe, test } from "node:test";
 import {
   abortCommand,
@@ -12,6 +13,7 @@ import {
   homeCommand,
   memoryCommand,
   meshCommand,
+  modelCommand,
   permissionCommand,
   permissionsCommand,
   specCommand,
@@ -2065,5 +2067,159 @@ describe("CommandRegistry", () => {
     await gitCommand.execute("conflict", ctx);
     assert.deepEqual(requests, ["gitConflictCheck"]);
     assert.equal(prompted, true);
+  });
+
+  // ── /model ──
+  test("modelCommand with a model name sends switchModel", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { model: "gpt-4o" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("gpt-4o", ctx);
+    assert.equal(requests[0].method, "switchModel");
+    assert.deepEqual(requests[0].params, { model: "gpt-4o" });
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand list queries modelList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { models: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("list", ctx);
+    assert.deepEqual(requests, ["modelList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand route sends modelRoute with the task description", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {
+            selected_model: "claude-sonnet",
+            reason: "balanced",
+            confidence: 0.9,
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("route refactor the parser module", ctx);
+    assert.equal(requests[0].method, "modelRoute");
+    assert.deepEqual(requests[0].params, {
+      task: "refactor the parser module",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand route without a task refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("route", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand budget queries modelBudget", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return {
+            daily_limit: 10,
+            monthly_limit: 100,
+            current_daily: 1,
+            current_monthly: 10,
+            remaining_daily: 9,
+            remaining_monthly: 90,
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("budget", ctx);
+    assert.deepEqual(requests, ["modelBudget"]);
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand bare status probes session.info for the daemon's active model", async () => {
+    // Hermetic: point loadConfig at a nonexistent temp path so the config
+    // fallback chain uses createDefaultConfig() instead of ~/.kervan.
+    const prevConfigPath = process.env.KERVAN_CONFIG_PATH;
+    process.env.KERVAN_CONFIG_PATH =
+      os.tmpdir() + "/kervan-test-nonexistent-config.json";
+    try {
+      let prompted = false;
+      const requests: string[] = [];
+      const ctx = createMockContext({
+        client: {
+          request: async (method: string) => {
+            requests.push(method);
+            if (method === "session.info") return { model: "daemon-model" };
+            return { primary: { model: "x" } };
+          },
+          call: async () => ({}),
+          disconnect: async () => {},
+        } as any,
+        rl: { prompt: () => (prompted = true) } as any,
+      });
+
+      await modelCommand.execute("", ctx);
+      assert.equal(requests[0], "session.info");
+      assert.equal(requests[1], "config.model");
+      assert.equal(prompted, true);
+    } finally {
+      if (prevConfigPath === undefined) {
+        delete process.env.KERVAN_CONFIG_PATH;
+      } else {
+        process.env.KERVAN_CONFIG_PATH = prevConfigPath;
+      }
+    }
   });
 });
