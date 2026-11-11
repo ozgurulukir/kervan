@@ -701,3 +701,63 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tier_flag;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn space_form_tier_flag_takes_the_next_argument() {
+        assert_eq!(
+            parse_tier_flag(&args(&["approve", "pin-123", "--tier", "admin"])),
+            Some("admin".to_string())
+        );
+    }
+
+    #[test]
+    fn equals_form_tier_flag_takes_the_inline_value() {
+        assert_eq!(
+            parse_tier_flag(&args(&["approve", "pin-123", "--tier=director"])),
+            Some("director".to_string())
+        );
+    }
+
+    #[test]
+    fn absent_tier_flag_yields_none() {
+        assert_eq!(parse_tier_flag(&args(&["peers"])), None);
+        assert_eq!(parse_tier_flag(&args(&[])), None);
+    }
+
+    #[test]
+    fn trailing_tier_flag_without_a_value_yields_none() {
+        assert_eq!(parse_tier_flag(&args(&["peers", "--tier"])), None);
+    }
+
+    #[test]
+    fn duplicate_tier_flags_first_occurrence_wins() {
+        assert_eq!(
+            parse_tier_flag(&args(&[
+                "approve",
+                "pin-123",
+                "--tier",
+                "worker",
+                "--tier=admin",
+            ])),
+            Some("worker".to_string())
+        );
+        assert_eq!(
+            parse_tier_flag(&args(&[
+                "approve",
+                "pin-123",
+                "--tier=observer",
+                "--tier",
+                "worker",
+            ])),
+            Some("observer".to_string())
+        );
+    }
+}
