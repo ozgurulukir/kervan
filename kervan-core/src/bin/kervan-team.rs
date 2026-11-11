@@ -1090,8 +1090,20 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
                     return Err("--at requires a sequence number or timestamp".into());
                 }
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &[
+                        "--category",
+                        "-c",
+                        "--project",
+                        "-p",
+                        "--limit",
+                        "-l",
+                        "--stale-only",
+                        "--at",
+                    ],
+                ));
             }
         }
     }
@@ -1322,8 +1334,8 @@ async fn cmd_catalog_sync(args: &[String]) -> Result<(), String> {
                     return Err("--category requires a value".into());
                 }
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(other, &["--category", "-c"]));
             }
         }
     }
@@ -1357,6 +1369,18 @@ async fn cmd_catalog_sync(args: &[String]) -> Result<(), String> {
     }
     println!("\n✨ Sync finished.\n");
     Ok(())
+}
+
+/// Fail-closed rejection for unknown flags and stray positional arguments.
+/// Names the offending argument and lists everything the subcommand accepts,
+/// so a typo'd flag is reported instead of silently ignored (a mistyped
+/// `--dryrun` used to fall through and run the real destructive action).
+fn unknown_flag_err(arg: &str, accepted: &[&str]) -> String {
+    format!(
+        "Unexpected argument '{}' (accepted arguments: {}). Unknown flags and extra positional arguments are rejected instead of silently ignored — remove or correct this argument and retry.",
+        arg,
+        accepted.join(", ")
+    )
 }
 
 fn parse_duration_to_days(s: &str) -> Result<u32, String> {
@@ -1394,7 +1418,12 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--keep" | "-k" => {
                 if i + 1 < args.len() {
-                    keep = args[i + 1].parse().unwrap_or(10);
+                    keep = args[i + 1].parse().map_err(|_| {
+                        format!(
+                            "--keep requires a number, got '{}'. Example: --keep 5",
+                            args[i + 1]
+                        )
+                    })?;
                     i += 2;
                 } else {
                     return Err("--keep requires a number".into());
@@ -1413,8 +1442,11 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
                 dry_run = true;
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["--keep", "-k", "--older-than", "--dry-run", "-n"],
+                ));
             }
         }
     }
@@ -1570,8 +1602,13 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
                     return Err("--type requires a string".into());
                 }
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &[
+                        "--from", "--follow", "-f", "--limit", "-n", "--prefix", "--type",
+                    ],
+                ));
             }
         }
     }
@@ -1739,8 +1776,11 @@ async fn cmd_catalog_inspect(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["--at", "--json", "<urn_or_path>"],
+                ));
             }
         }
     }
@@ -2015,8 +2055,11 @@ async fn cmd_catalog_history(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["--at", "--json", "<urn_or_path>"],
+                ));
             }
         }
     }
@@ -2107,8 +2150,11 @@ async fn cmd_catalog_why(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["--at", "--json", "<urn_or_path>"],
+                ));
             }
         }
     }
@@ -2198,8 +2244,8 @@ async fn cmd_catalog_explore(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(other, &["--db", "<urn_or_path>"]));
             }
         }
     }
@@ -2475,8 +2521,11 @@ async fn cmd_decisions(args: &[String]) -> Result<(), String> {
                 as_json = true;
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["list", "--project", "-p", "--category", "-c", "--json"],
+                ));
             }
         }
     }
@@ -2579,8 +2628,11 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
                 target = Some(arg.to_string());
                 i += 1;
             }
-            _ => {
-                i += 1;
+            other => {
+                return Err(unknown_flag_err(
+                    other,
+                    &["<urn_or_file_path>", "--project", "-p", "--dry-run", "-n"],
+                ));
             }
         }
     }
@@ -2690,7 +2742,7 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
 
     let mem_path = resolve_memory_path(project.as_deref());
     let store = kervan_core::engine::memory::MemoryStore::load_with_path(mem_path.clone());
-    let processed = kervan_core::engine::memory::process_and_upsert_deliverable_decisions(
+    let summary = kervan_core::engine::memory::process_and_upsert_deliverable_decisions(
         &content,
         &urn,
         Some(&file_path),
@@ -2699,10 +2751,28 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
     .await;
 
     println!(
-        "\n✓ Persisted {} decision(s) into memory store ({})\n",
-        processed.len(),
-        mem_path.display()
+        "\n✓ Persisted {} decision(s) into memory store ({}) — {} created, {} updated, {} skipped\n",
+        summary.created + summary.updated,
+        mem_path.display(),
+        summary.created,
+        summary.updated,
+        summary.skipped
     );
+    if summary.rejected + summary.failed > 0 {
+        eprintln!(
+            "⚠️  {} decision(s) were NOT persisted ({} rejected: content failed memory validation — review and reword them; {} failed: memory store write error — see the log above).",
+            summary.rejected + summary.failed,
+            summary.rejected,
+            summary.failed
+        );
+    }
+    if summary.extracted > 0 && summary.created + summary.updated == 0 && summary.failed > 0 {
+        return Err(format!(
+            "All {} extracted decision(s) failed to persist to the memory store at '{}'.",
+            summary.failed,
+            mem_path.display()
+        ));
+    }
 
     Ok(())
 }
@@ -2810,6 +2880,35 @@ async fn main() {
         } else if let Some(val) = arg.strip_prefix("-o=") {
             output_path = Some(val.to_string());
             i += 1;
+        } else if arg == "--help" || arg == "-h" {
+            // Flow through into the positional vector so the command match
+            // below keeps handling it exactly as before.
+            args.push(arg.clone());
+            i += 1;
+        } else if arg.starts_with('-') {
+            // Fail closed (the 11th former swallow site): unknown top-level
+            // flags used to be pushed into the positional vector, where
+            // `run` would silently join them into its free-form target.
+            eprintln!(
+                "{}",
+                unknown_flag_err(
+                    arg,
+                    &[
+                        "--version",
+                        "-V",
+                        "--help",
+                        "-h",
+                        "--step",
+                        "-s",
+                        "--if-stale",
+                        "--output",
+                        "-o",
+                        "--output=<path>",
+                        "-o=<path>",
+                    ]
+                )
+            );
+            std::process::exit(1);
         } else {
             args.push(arg.clone());
             i += 1;
@@ -3400,6 +3499,131 @@ All catalog mutations append events.
         assert_ne!(
             source, "deliverable:urn:kervan:artifact:local:0001-test-adr.md",
             "bare file_name keying must not come back"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_flag_fails_closed_with_accepted_list_on_prune() {
+        let res = cmd_catalog("prune", &["--dryrun".into()]).await;
+        assert!(
+            res.is_err(),
+            "typo'd --dryrun must be rejected, not silently ignored"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--dryrun"),
+            "error must name the offender: {err}"
+        );
+        assert!(
+            err.contains("--dry-run") && err.contains("--older-than") && err.contains("--keep"),
+            "error must list the accepted flags: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_flag_fails_closed_on_extract_decisions() {
+        let res = cmd_catalog(
+            "extract-decisions",
+            &["--dryrun".into(), "docs/report.md".into()],
+        )
+        .await;
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--dryrun"),
+            "error must name the offender: {err}"
+        );
+        assert!(
+            err.contains("--dry-run") && err.contains("--project"),
+            "error must list the accepted flags: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unknown_flag_fails_closed_on_catalog_list() {
+        let res = cmd_catalog("list", &["--frobnicate".into()]).await;
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--frobnicate"),
+            "error must name the offender: {err}"
+        );
+        assert!(
+            err.contains("--stale-only") && err.contains("--category"),
+            "error must list the accepted flags: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_prune_rejects_non_numeric_keep_value_instead_of_defaulting() {
+        let res = cmd_catalog("prune", &["--keep".into(), "abc".into()]).await;
+        assert!(
+            res.is_err(),
+            "--keep abc must not silently become the default of 10"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--keep") && err.contains("abc"),
+            "error must name both flag and value: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_extract_decisions_with_two_positionals_is_rejected() {
+        let res = cmd_catalog(
+            "extract-decisions",
+            &["docs/adr/0001.md".into(), "docs/adr/0002.md".into()],
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "a second positional must be rejected, not silently ignored"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("docs/adr/0002.md"),
+            "error must name the stray positional: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_typo_dryrun_flag_is_rejected_and_persists_nothing() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let adr_path = temp_dir.path().join("0002-typo-adr.md");
+        let adr_content = r#"# 2. ADR Prefer SQLite WAL
+
+## Context
+We need concurrency-safe catalog writes.
+
+## Decision
+We will adopt SQLite WAL mode for the catalog event log.
+
+## Consequences
+Concurrent readers keep working during writes.
+"#;
+        std::fs::write(&adr_path, adr_content).unwrap();
+        let mem_file = temp_dir.path().join("memory.jsonl");
+
+        let res = cmd_catalog(
+            "extract-decisions",
+            &[
+                adr_path.to_str().unwrap().into(),
+                "--project".into(),
+                mem_file.to_str().unwrap().into(),
+                "--dryrun".into(),
+            ],
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "typo'd --dryrun must fail closed instead of running the real persist"
+        );
+
+        let store = kervan_core::engine::memory::MemoryStore::load_with_path(mem_file);
+        let entries = store.list().await;
+        assert!(
+            entries.is_empty(),
+            "the destructive persist must NOT have run behind the typo'd flag"
         );
     }
 }
