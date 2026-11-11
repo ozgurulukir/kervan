@@ -11,7 +11,13 @@ export interface CliContext {
   availableModels?: string[];
   verboseMode?: boolean;
   thinkingEnabled?: boolean;
+  /// Budget (tokens) used when toggling thinking on; sourced from the
+  /// `--think [n]` launch flag. Commands fall back to their own default.
+  thinkingBudget?: number;
   debugMode?: boolean;
+  /// Re-arms first-query debug instrumentation after `/debug` turns timing
+  /// back on. Optional: contexts without debug-timing state simply omit it.
+  resetDebugState?: () => void;
   sessionId?: string;
   isStreaming: boolean;
   currentText: string;

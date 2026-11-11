@@ -112,6 +112,24 @@ export const teamCommand: CliCommand = {
           break;
         }
 
+        case "spawn":
+        case "exec":
+        case "results": {
+          // Legacy subcommand set from the pre-registry inline handler. The
+          // canonical surface is /team run — fail loud with the mapping
+          // instead of a generic usage dump.
+          console.log(
+            `\n${FG_YELLOW}'/team ${sub}' was replaced by '/team run'.${RESET}`,
+          );
+          console.log(
+            `  ${DIM}Syntax: /team run [parallel|sequence|dag] [count] <task>${RESET}`,
+          );
+          console.log(
+            `  ${DIM}Progress: /team status <id>  ·  Stop: /team abort <id>${RESET}\n`,
+          );
+          break;
+        }
+
         case "run": {
           if (!rest) {
             console.log(

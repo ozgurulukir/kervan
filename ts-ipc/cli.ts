@@ -2563,11 +2563,18 @@ async function main() {
       set thinkingEnabled(v: boolean | undefined) {
         thinkingEnabled = !!v;
       },
+      get thinkingBudget() {
+        return thinkingBudget;
+      },
       get debugMode() {
         return debugMode;
       },
       set debugMode(v: boolean | undefined) {
         debugMode = !!v;
+      },
+      resetDebugState: () => {
+        firstQueryDone = false;
+        resetDebugTimers();
       },
       get isStreaming() {
         return isStreaming;
@@ -6691,7 +6698,7 @@ async function main() {
       {
         names: ["/team"],
         section: "Templates & Automation",
-        help: "Sub-agent teams: /team spawn|list|status|exec|results|abort",
+        help: "Sub-agent teams: /team list|run <task>|status|abort|pause|resume",
         handler: cmd_team,
       },
 

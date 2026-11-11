@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import {
   BOLD,
@@ -13,6 +12,7 @@ import {
 } from "../../colors.js";
 import { formatToolHealth, type ToolHealthData } from "../../toolHealth.js";
 import { maskSecretValues } from "../../config.js";
+import { getSocketDir } from "../../platform.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 export const quitCommand: CliCommand = {
@@ -36,7 +36,10 @@ export const shutdownCommand: CliCommand = {
     console.log(`\n${DIM}Shutting down daemon...${RESET}`);
     let daemonPid: number | null = null;
     try {
-      const socketDir = path.join(os.tmpdir(), "kervan-sockets");
+      // Resolve via the platform seam so KERVAN_SOCKET_DIR overrides (Windows
+      // service layout, isolated runs) are honored — matching the daemon's
+      // metadata location instead of assuming the tmpdir default.
+      const socketDir = getSocketDir();
       const files = await fs.promises.readdir(socketDir);
       const jsonFiles = files.filter((f) => f.endsWith(".json"));
 
