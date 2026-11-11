@@ -2588,6 +2588,13 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
     let target_spec = target.ok_or_else(|| {
         "Usage: kervan-team catalog extract-decisions <urn_or_file_path> [--project <slug>] [--dry-run]".to_string()
     })?;
+    if target_spec.trim().is_empty() {
+        return Err(
+            "extract-decisions: target must be a catalog artifact URN or a file \
+             path — got an empty value."
+                .to_string(),
+        );
+    }
 
     // Resolve file path and URN
     let (file_path, urn) = if target_spec.starts_with("urn:kervan:") {
@@ -2616,9 +2623,17 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
         // catalog URN.
         let decision_urn = kervan_core::engine::memory::decision_provenance_urn_from_entry(entry)
             .unwrap_or_else(|| {
+                // State the CONSEQUENCE, not just the mechanism: catalog URNs
+                // embed the per-persist timestamped versioned file name, so a
+                // later revision of this artifact lands under a new URN and is
+                // stored as a SEPARATE decision entry — the exact duplication
+                // this command's shared keying exists to prevent.
                 eprintln!(
-                    "Note: entry carries no pointer_path/agent_id provenance; \
-                         keying decisions on the raw catalog URN."
+                    "Warning: entry '{}' has no pointer_path/agent_id provenance; \
+                     decisions are keyed on the raw catalog URN '{}'. Future \
+                     revisions of this artifact (new catalog URNs) will be \
+                     stored as separate decision entries, not updates.",
+                    entry.name, target_spec
                 );
                 target_spec.clone()
             });
