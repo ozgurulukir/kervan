@@ -1,18 +1,32 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as os from "node:os";
 import { describe, mock, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   abortCommand,
   allModularCommands,
   backCommand,
   clearCommand,
   CommandRegistry,
+  cronCommand,
   debugCommand,
+  gitCommand,
   homeCommand,
+  memoryCommand,
   meshCommand,
+  modelCommand,
+  permissionCommand,
+  permissionsCommand,
+  specCommand,
+  taskCommand,
+  telemetryCommand,
   teamCommand,
+  templateCommand,
   thinkCommand,
   toolsCommand,
   verboseCommand,
+  wakeCommand,
 } from "./cli/index.js";
 import { renderTeamResults } from "./cli/commands/teamResults.js";
 import type { TeamResultsResult } from "./protocol/payloads.js";
@@ -793,5 +807,1708 @@ describe("CommandRegistry", () => {
     await meshCommand.execute("pair desktop-node", ctx);
     assert.equal(pairedEndpoint, "192.168.1.55:7100");
     assert.equal(prompted, true);
+  });
+
+  test("cronCommand add sends cronAdd with parsed name, schedule, prompt", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { job: { id: "job1", name: "nightly", schedule: "every 1h" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute('add "nightly" "every 1h" run the backups', ctx);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "cronAdd");
+    assert.deepEqual(requests[0].params, {
+      name: "nightly",
+      schedule: "every 1h",
+      prompt: "run the backups",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand add with malformed input refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute('add "no-schedule-slot', ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand list queries cronList", async () => {
+    let queried = false;
+    let prompted = false;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          if (method === "cronList") queried = true;
+          return { jobs: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute("list", ctx);
+    assert.equal(queried, true);
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand remove sends cronRemove with the job id", async () => {
+    let prompted = false;
+    let receivedMethod = "";
+    let receivedParams: any;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          receivedMethod = method;
+          receivedParams = params;
+          return { removed: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute("remove job9", ctx);
+    assert.equal(receivedMethod, "cronRemove");
+    assert.deepEqual(receivedParams, { id: "job9" });
+    assert.equal(prompted, true);
+  });
+
+  test("cronCommand toggle sends cronToggle with the job id", async () => {
+    let prompted = false;
+    let receivedMethod = "";
+    let receivedParams: any;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          receivedMethod = method;
+          receivedParams = params;
+          return { enabled: false };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await cronCommand.execute("toggle job2", ctx);
+    assert.equal(receivedMethod, "cronToggle");
+    assert.deepEqual(receivedParams, { id: "job2" });
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand add sends wakeAdd with parsed name, pattern, prompt", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {
+            subscription: {
+              id: "sub1",
+              name: "deploy",
+              event_pattern: "task.completed",
+            },
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute(
+      'add "deploy" "task.completed" notify the channel',
+      ctx,
+    );
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "wakeAdd");
+    assert.deepEqual(requests[0].params, {
+      name: "deploy",
+      event_pattern: "task.completed",
+      prompt: "notify the channel",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand list queries wakeList", async () => {
+    let queried = false;
+    let prompted = false;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          if (method === "wakeList") queried = true;
+          return { subscriptions: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("list", ctx);
+    assert.equal(queried, true);
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand history queries wakeStatus", async () => {
+    let queried = false;
+    let prompted = false;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          if (method === "wakeStatus") queried = true;
+          return { history: [], fired_total: 0, skipped_total: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("history", ctx);
+    assert.equal(queried, true);
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand remove sends wakeRemove with the subscription id", async () => {
+    let prompted = false;
+    let receivedMethod = "";
+    let receivedParams: any;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          receivedMethod = method;
+          receivedParams = params;
+          return { removed: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("remove sub7", ctx);
+    assert.equal(receivedMethod, "wakeRemove");
+    assert.deepEqual(receivedParams, { id: "sub7" });
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand toggle sends wakeToggle with the subscription id", async () => {
+    let prompted = false;
+    let receivedMethod = "";
+    let receivedParams: any;
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          receivedMethod = method;
+          receivedParams = params;
+          return { enabled: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("toggle sub3", ctx);
+    assert.equal(receivedMethod, "wakeToggle");
+    assert.deepEqual(receivedParams, { id: "sub3" });
+    assert.equal(prompted, true);
+  });
+
+  test("wakeCommand remove without an id refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await wakeCommand.execute("remove", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  // ── /memory ──
+  test("memoryCommand list queries memoryList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { memories: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("list", ctx);
+    assert.deepEqual(requests, ["memoryList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand add defaults to fact category without a prefix", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { memory: { id: "m1", content: "likes tea" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("add likes tea", ctx);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "memoryAdd");
+    assert.deepEqual(requests[0].params, {
+      content: "likes tea",
+      category: "fact",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand add parses an explicit category prefix", async () => {
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { memory: { id: "m2", content: "dark mode" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => {} } as any,
+    });
+
+    await memoryCommand.execute("add preference dark mode", ctx);
+    assert.deepEqual(requests[0].params, {
+      content: "dark mode",
+      category: "preference",
+    });
+  });
+
+  test("memoryCommand add without content refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("add", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand delete sends memoryDelete with the id", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { deleted: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("delete m1", ctx);
+    assert.equal(requests[0].method, "memoryDelete");
+    assert.deepEqual(requests[0].params, { id: "m1" });
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand delete without an id refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("delete", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand clear queries memoryClear", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { cleared: 3 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("clear", ctx);
+    assert.deepEqual(requests, ["memoryClear"]);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand stats queries memoryStats", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { total: 2 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("stats", ctx);
+    assert.deepEqual(requests, ["memoryStats"]);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand archive sends memoryArchive with the id", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { archived: { id: "m1", content: "likes tea" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("archive m1", ctx);
+    assert.equal(requests[0].method, "memoryArchive");
+    assert.deepEqual(requests[0].params, { id: "m1" });
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand archive without an id refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("archive", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand restore sends memoryRestore with the id", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { restored: { id: "m1", content: "likes tea" } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("restore m1", ctx);
+    assert.equal(requests[0].method, "memoryRestore");
+    assert.deepEqual(requests[0].params, { id: "m1" });
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand restore without an id refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("restore", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand archives queries memoryArchiveList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { archived: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("archives", ctx);
+    assert.deepEqual(requests, ["memoryArchiveList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("memoryCommand cleanup queries memoryCleanup", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { archived_count: 1, deleted_count: 2, duration_ms: 5 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await memoryCommand.execute("cleanup", ctx);
+    assert.deepEqual(requests, ["memoryCleanup"]);
+    assert.equal(prompted, true);
+  });
+
+  // ── /task ──
+  test("taskCommand run sends taskCreate with description and prompt", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { task_id: "t1" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await taskCommand.execute('run "refactor the parser"', ctx);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "taskCreate");
+    assert.deepEqual(requests[0].params, {
+      description: "refactor the parser",
+      prompt: "refactor the parser",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("taskCommand run without a description refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await taskCommand.execute("run", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("taskCommand list queries taskList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { tasks: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await taskCommand.execute("list", ctx);
+    assert.deepEqual(requests, ["taskList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("taskCommand status sends taskStatus with the task id", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {
+            id: "t1",
+            description: "work",
+            status: "Running",
+            created_at: "2026-01-01",
+            completed_at: null,
+            result: null,
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await taskCommand.execute("status t1", ctx);
+    assert.equal(requests[0].method, "taskStatus");
+    assert.deepEqual(requests[0].params, { task_id: "t1" });
+    assert.equal(prompted, true);
+  });
+
+  test("taskCommand stop sends taskStop with the task id", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { stopped: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await taskCommand.execute("stop t1", ctx);
+    assert.equal(requests[0].method, "taskStop");
+    assert.deepEqual(requests[0].params, { task_id: "t1" });
+    assert.equal(prompted, true);
+  });
+
+  // ── /template ──
+  test("templateCommand list queries templateList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { templates: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await templateCommand.execute("list", ctx);
+    assert.deepEqual(requests, ["templateList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("templateCommand create sends templateCreate with parsed template json", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await templateCommand.execute(
+      "create deploy on-save Deploy the service",
+      ctx,
+    );
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "templateCreate");
+    assert.deepEqual(JSON.parse(requests[0].params.json), {
+      name: "deploy",
+      trigger: "on-save",
+      description: "Deploy the service",
+      version: "1.0.0",
+      workflow: [],
+      variables: {},
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("templateCommand create without name/trigger/description refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await templateCommand.execute("create only-name", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("templateCommand delete sends templateDelete with the name", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await templateCommand.execute("delete deploy", ctx);
+    assert.equal(requests[0].method, "templateDelete");
+    assert.deepEqual(requests[0].params, { name: "deploy" });
+    assert.equal(prompted, true);
+  });
+
+  test("templateCommand export sends templateExport with the name", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { name: "deploy", template: { steps: [] } };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await templateCommand.execute("export deploy", ctx);
+    assert.equal(requests[0].method, "templateExport");
+    assert.deepEqual(requests[0].params, { name: "deploy" });
+    assert.equal(prompted, true);
+  });
+
+  test("templateCommand import sends templateImport with the url", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { success: true, name: "deploy", trigger: "on-save" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await templateCommand.execute("import https://example.com/t.json", ctx);
+    assert.equal(requests[0].method, "templateImport");
+    assert.deepEqual(requests[0].params, {
+      url: "https://example.com/t.json",
+    });
+    assert.equal(prompted, true);
+  });
+
+  // ── /spec ──
+  test("specCommand list queries specList", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { specs: [] };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await specCommand.execute("list", ctx);
+    assert.equal(requests[0].method, "specList");
+    assert.equal(prompted, true);
+  });
+
+  test("specCommand new sends specNew with feature name and design workflow", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {
+            feature_name: "auth",
+            config: { workflow: "design", phase: "spec", spec_type: "feature" },
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await specCommand.execute("new auth design", ctx);
+    assert.equal(requests[0].method, "specNew");
+    assert.deepEqual(requests[0].params, {
+      feature_name: "auth",
+      workflow: "design",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("specCommand new without a name refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await specCommand.execute("new", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("specCommand show sends specShow with the feature name", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {
+            feature_name: "auth",
+            workflow: "design",
+            phase: "spec",
+            spec_type: "feature",
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await specCommand.execute("show auth", ctx);
+    assert.equal(requests[0].method, "specShow");
+    assert.deepEqual(requests[0].params, { feature_name: "auth" });
+    assert.equal(prompted, true);
+  });
+
+  test("specCommand status sends specStatus with the feature name", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { total: 4, completed: 1, in_progress: 1 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await specCommand.execute("status auth", ctx);
+    assert.equal(requests[0].method, "specStatus");
+    assert.deepEqual(requests[0].params, { feature_name: "auth" });
+    assert.equal(prompted, true);
+  });
+
+  test("specCommand run sends specRun with the feature name", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {
+            status: "next_task",
+            task_id: "t2",
+            task_description: "write tests",
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await specCommand.execute("run auth", ctx);
+    assert.equal(requests[0].method, "specRun");
+    assert.deepEqual(requests[0].params, { feature_name: "auth" });
+    assert.equal(prompted, true);
+  });
+
+  // ── /permission ──
+  test("permissionCommand status queries permissionStatus", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { rules: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionCommand.execute("status", ctx);
+    assert.deepEqual(requests, ["permissionStatus"]);
+    assert.equal(prompted, true);
+  });
+
+  test("permissionCommand grant sends permissionGrant with tool, action, target", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionCommand.execute("grant bash edit src/**", ctx);
+    assert.equal(requests[0].method, "permissionGrant");
+    assert.deepEqual(requests[0].params, {
+      tool: "bash",
+      action: "edit",
+      target: "src/**",
+      permanent: false,
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionCommand revoke sends permissionRevoke with tool, action, target", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { success: true, removed: 2 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionCommand.execute("revoke bash edit src/**", ctx);
+    assert.equal(requests[0].method, "permissionRevoke");
+    assert.deepEqual(requests[0].params, {
+      tool: "bash",
+      action: "edit",
+      target: "src/**",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionCommand grant without a target refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionCommand.execute("grant bash edit", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  // ── /permissions ──
+  test("permissionsCommand overview queries permissions.info", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { mode: "default" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("", ctx);
+    assert.equal(requests[0].method, "permissions.info");
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand mode sends permissions.setMode", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("mode bypass", ctx);
+    assert.equal(requests[0].method, "permissions.setMode");
+    assert.deepEqual(requests[0].params, { mode: "bypass" });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand timeout sends permissions.setAskTimeout", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("timeout 600", ctx);
+    assert.equal(requests[0].method, "permissions.setAskTimeout");
+    assert.deepEqual(requests[0].params, { seconds: 600 });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand persist sends permissions.setPersistGrants", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("persist off", ctx);
+    assert.equal(requests[0].method, "permissions.setPersistGrants");
+    assert.deepEqual(requests[0].params, { enabled: false });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand allow sends permissions.addRule with category and optional glob", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("allow Bash git *", ctx);
+    assert.equal(requests[0].method, "permissions.addRule");
+    assert.deepEqual(requests[0].params, {
+      category: "allow",
+      tool_name: "Bash",
+      rule_content: "git",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand remove sends permissions.removeRule with category and tool", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("remove deny Bash", ctx);
+    assert.equal(requests[0].method, "permissions.removeRule");
+    assert.deepEqual(requests[0].params, {
+      category: "deny",
+      tool_name: "Bash",
+      rule_content: null,
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand timeout with invalid seconds refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("timeout notanumber", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  // ── /telemetry ──
+  test("telemetryCommand on and off send telemetry.setEnabled", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { success: true, enabled: params.enabled };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("on", ctx);
+    await telemetryCommand.execute("off", ctx);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].method, "telemetry.setEnabled");
+    assert.deepEqual(requests[0].params, { enabled: true });
+    assert.deepEqual(requests[1].params, { enabled: false });
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand status shows the recording state via telemetryStats", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { enabled: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("status", ctx);
+    assert.deepEqual(requests, [{ method: "telemetryStats", params: {} }]);
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand stats queries telemetryStats", async () => {
+    let prompted = false;
+    let spinnerUsed = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return {
+            total_turns: 1,
+            total_tokens: 1000,
+            total_cost_usd: 0.01,
+            total_tools_called: 2,
+            sessions_count: 1,
+            files_modified: 0,
+            avg_response_time_ms: 250,
+            most_used_tool: "bash",
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => (spinnerUsed = true),
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("stats", ctx);
+    assert.deepEqual(requests, ["telemetryStats"]);
+    assert.equal(spinnerUsed, true);
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand trends queries telemetryTrends with parsed days", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { days: 30, daily: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("trends 30", ctx);
+    assert.equal(requests[0].method, "telemetryTrends");
+    assert.deepEqual(requests[0].params, { days: 30 });
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand export queries telemetryExport with the format", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { format: "json", data: "{}" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("export json", ctx);
+    assert.equal(requests[0].method, "telemetryExport");
+    assert.deepEqual(requests[0].params, { format: "json" });
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand export with an invalid format refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("export xml", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  // ── /git ──
+  test("gitCommand bare invocation queries gitStatus", async () => {
+    let prompted = false;
+    let spinnerStarted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return {
+            branch: "main",
+            has_changes: false,
+            staged_files: [],
+            modified_files: [],
+            untracked_files: [],
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => (spinnerStarted = true),
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("", ctx);
+    assert.deepEqual(requests, ["gitStatus"]);
+    assert.equal(spinnerStarted, true);
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand pr list queries gitPrList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { pull_requests: [] };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("pr list", ctx);
+    assert.deepEqual(requests, ["gitPrList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand pr create sends gitPrCreate with the title", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { success: true, number: 7, url: "https://example.com/pr/7" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("pr create Refactor the parser", ctx);
+    assert.equal(requests[0].method, "gitPrCreate");
+    assert.deepEqual(requests[0].params, {
+      title: "Refactor the parser",
+      body: "",
+      base: "",
+      head: "",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand pr create without a title refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("pr create", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand branch queries gitBranchList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { branches: [] };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("branch", ctx);
+    assert.deepEqual(requests, ["gitBranchList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("gitCommand conflict queries gitConflictCheck", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { has_conflicts: false };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await gitCommand.execute("conflict", ctx);
+    assert.deepEqual(requests, ["gitConflictCheck"]);
+    assert.equal(prompted, true);
+  });
+
+  // ── /model ──
+  test("modelCommand with a model name sends switchModel", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { model: "gpt-4o" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("gpt-4o", ctx);
+    assert.equal(requests[0].method, "switchModel");
+    assert.deepEqual(requests[0].params, { model: "gpt-4o" });
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand list queries modelList", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { models: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("list", ctx);
+    assert.deepEqual(requests, ["modelList"]);
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand route sends modelRoute with the task description", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {
+            selected_model: "claude-sonnet",
+            reason: "balanced",
+            confidence: 0.9,
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("route refactor the parser module", ctx);
+    assert.equal(requests[0].method, "modelRoute");
+    assert.deepEqual(requests[0].params, {
+      task: "refactor the parser module",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand route without a task refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("route", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand budget queries modelBudget", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return {
+            daily_limit: 10,
+            monthly_limit: 100,
+            current_daily: 1,
+            current_monthly: 10,
+            remaining_daily: 9,
+            remaining_monthly: 90,
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await modelCommand.execute("budget", ctx);
+    assert.deepEqual(requests, ["modelBudget"]);
+    assert.equal(prompted, true);
+  });
+
+  test("modelCommand bare status probes session.info for the daemon's active model", async () => {
+    // Hermetic: point loadConfig at a nonexistent temp path so the config
+    // fallback chain uses createDefaultConfig() instead of ~/.kervan.
+    const prevConfigPath = process.env.KERVAN_CONFIG_PATH;
+    process.env.KERVAN_CONFIG_PATH =
+      os.tmpdir() + "/kervan-test-nonexistent-config.json";
+    try {
+      let prompted = false;
+      const requests: string[] = [];
+      const ctx = createMockContext({
+        client: {
+          request: async (method: string) => {
+            requests.push(method);
+            if (method === "session.info") return { model: "daemon-model" };
+            return { primary: { model: "x" } };
+          },
+          call: async () => ({}),
+          disconnect: async () => {},
+        } as any,
+        rl: { prompt: () => (prompted = true) } as any,
+      });
+
+      await modelCommand.execute("", ctx);
+      assert.equal(requests[0], "session.info");
+      assert.equal(requests[1], "config.model");
+      assert.equal(prompted, true);
+    } finally {
+      if (prevConfigPath === undefined) {
+        delete process.env.KERVAN_CONFIG_PATH;
+      } else {
+        process.env.KERVAN_CONFIG_PATH = prevConfigPath;
+      }
+    }
+  });
+
+  test("every modular command name and alias appears in the inline /help table (drift guard)", () => {
+    // cmd_help renders ONLY the inline table in cli.ts, while dispatch is
+    // served by allModularCommands. Any modular command without a display
+    // row in that table silently disappears from /help — this guard makes
+    // such drift fail loudly instead.
+    const cliSource = readFileSync(
+      fileURLToPath(new URL("./cli.ts", import.meta.url)),
+      "utf-8",
+    );
+    const tableStart = cliSource.indexOf("const commands: CommandEntry[] = [");
+    assert.ok(tableStart !== -1, "inline command table not found in cli.ts");
+    const tableEnd = cliSource.indexOf("registerInlineCompletions", tableStart);
+    assert.ok(tableEnd !== -1, "inline command table region not found");
+    const table = cliSource.slice(tableStart, tableEnd);
+
+    const rowNames = new Set<string>();
+    for (const row of table.matchAll(/names:\s*\[([^\]]*)\]/g)) {
+      for (const name of row[1].matchAll(/"([^"]+)"/g)) {
+        rowNames.add(name[1]);
+      }
+    }
+
+    const missing: string[] = [];
+    for (const cmd of allModularCommands) {
+      for (const name of [cmd.name, ...(cmd.aliases ?? [])]) {
+        if (!rowNames.has(name)) missing.push(name);
+      }
+    }
+    assert.deepEqual(
+      missing,
+      [],
+      `/help drift — modular commands without a display row in cli.ts's inline table: ${missing.join(", ")}`,
+    );
   });
 });
