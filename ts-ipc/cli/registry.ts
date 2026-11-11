@@ -1,4 +1,3 @@
-import { BOLD, DIM, FG_GRAY, FG_ORANGE, FG_WHITE, RESET } from "../colors.js";
 import type { CliCommand, CliContext, CommandEntry } from "./types.js";
 
 export class CommandRegistry {
@@ -36,26 +35,6 @@ export class CommandRegistry {
 
   getEntries(): readonly CommandEntry[] {
     return this.entries;
-  }
-
-  renderHelp(): void {
-    console.log(`\n${FG_ORANGE}${BOLD}Commands${RESET}\n`);
-    const rows = this.entries.filter((e) => e.section && e.help);
-    if (rows.length === 0) return;
-
-    const width = Math.max(
-      ...rows.map((e) => (e.label ?? e.names[0] ?? "").length),
-    );
-    let lastSection = "";
-    for (const entry of rows) {
-      if (entry.section && entry.section !== lastSection) {
-        lastSection = entry.section;
-        console.log(`\n  ${FG_GRAY}── ${lastSection} ──${RESET}`);
-      }
-      const label = (entry.label ?? entry.names[0] ?? "").padEnd(width);
-      console.log(`  ${FG_WHITE}${label}${RESET}  ${DIM}${entry.help}${RESET}`);
-    }
-    console.log();
   }
 
   async execute(input: string, ctx: CliContext): Promise<boolean> {
