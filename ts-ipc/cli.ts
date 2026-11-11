@@ -840,53 +840,23 @@ async function startNewDaemon(
 // ═══════════════════════════════════════════════════════════════
 // Autocomplete
 // ═══════════════════════════════════════════════════════════════
-const COMMANDS = [
-  "/tools",
-  "/mcp",
-  "/skills",
-  "/plugins",
-  "/help",
-  "/quit",
-  "/shutdown",
-  "/compact",
-  "/think",
-  "/model",
-  "/commit",
-  "/diff",
-  "/git",
-  "/clear",
-  "/abort",
-  "/task",
-  "/voice",
-  "/telemetry",
-  "/telegram",
-  "/memory",
-  "/debug",
-  "/projects",
-  "/project",
-  "/home",
-  "/back",
-  "/cron",
-  "/history",
-  "/health",
-  "/doc",
-  "/team",
-  "/template",
-  "/permission",
-  "/permissions",
-  "/tokens",
-  "/token",
-  "/verbose",
-  "/search",
-  "/export",
-  "/spec",
-  "/status",
-  "/tasks",
-  "/cost",
-  "/rate",
-  "/session",
-  "/config",
-];
+
+/**
+ * Slash-command completion names, derived from the same registries that
+ * dispatch: the modular registry (seeded at load) plus the inline REPL
+ * table (merged on first line). This replaces the old hand-maintained
+ * COMMANDS const, which had already drifted (/find, /mesh, /teams,
+ * /wake, /exit and /q were missing).
+ */
+const slashCompletionNames = new Set<string>();
+for (const cmd of allModularCommands) {
+  slashCompletionNames.add(cmd.name);
+  for (const alias of cmd.aliases ?? []) slashCompletionNames.add(alias);
+}
+// Inline-only commands register when handleLine first builds its table.
+function registerInlineCompletions(names: string[]): void {
+  for (const n of names) slashCompletionNames.add(n);
+}
 
 /**
  * Get file path completions for the given partial path.
@@ -918,7 +888,7 @@ function getFileCompletions(partial: string): string[] {
 function completer(line: string): [string[], string] {
   // Command completion
   if (line.startsWith("/")) {
-    const matches = COMMANDS.filter((c) => c.startsWith(line));
+    const matches = [...slashCompletionNames].filter((c) => c.startsWith(line));
     return [matches, line];
   }
 
@@ -2609,344 +2579,6 @@ async function main() {
       return;
     }
 
-    const cmd_quit = async (): Promise<void> => {
-      console.log(`\n${DIM}Disconnecting (daemon stays running)...${RESET}`);
-      await control.close().catch(() => {});
-      await client.disconnect();
-      process.exit(0);
-    };
-
-    const cmd_shutdown = async (): Promise<void> => {
-      console.log(`\n${DIM}Shutting down daemon...${RESET}`);
-      // Get daemon PID from the .json metadata next to the socket
-      let daemonPid: number | null = null;
-      try {
-        const socketDir = getSocketDir();
-        const files = await fs.promises.readdir(socketDir);
-        const jsonFiles = files.filter((f) => f.endsWith(".json"));
-
-        const results = await Promise.all(
-          jsonFiles.map(async (file) => {
-            try {
-              const content = await fs.promises.readFile(
-                path.join(socketDir, file),
-                "utf-8",
-              );
-              return JSON.parse(content);
-            } catch {
-              return null;
-            }
-          }),
-        );
-
-        for (const meta of results) {
-          if (meta && meta.socket === socketPath) {
-            daemonPid = meta.pid;
-            break;
-          }
-        }
-      } catch {}
-      try {
-        await client.request("shutdown");
-      } catch {}
-      await control.close().catch(() => {});
-      await client.disconnect();
-      // Wait for daemon to exit gracefully, then force-kill if needed
-      if (daemonPid) {
-        const deadline = Date.now() + 3000;
-        while (Date.now() < deadline) {
-          try {
-            process.kill(daemonPid, 0);
-          } catch {
-            break;
-          } // process gone
-          await new Promise((r) => setTimeout(r, 200));
-        }
-        try {
-          process.kill(daemonPid, 0); // still alive?
-          process.kill(daemonPid, "SIGKILL");
-        } catch {}
-      }
-      process.exit(0);
-    };
-
-    const cmd_abort = async (): Promise<void> => {
-      stopSpinner();
-      try {
-        await control.request("abort");
-      } catch {}
-      currentText = "";
-      isStreaming = false;
-      toolCount = 0;
-      queryStartTime = 0;
-      console.log(`${FG_YELLOW}⚠ Aborted.${RESET}`);
-      rl.prompt();
-      return;
-    };
-
-    const cmd_verbose = async (args: string): Promise<void> => {
-      const arg = args.trim().toLowerCase();
-      type LogLevel = "quiet" | "normal" | "verbose";
-      const levels: LogLevel[] = ["quiet", "normal", "verbose"];
-      const currentLevel = (): LogLevel =>
-        (globalThis as any).__kervan_log_level ?? "verbose";
-      if (arg === "" || arg === "status") {
-        console.log(`${DIM}Log level: ${currentLevel()}${RESET}`);
-        console.log(`${DIM}Usage: /verbose <on|off|status>${RESET}`);
-      } else if (arg === "on") {
-        (globalThis as any).__kervan_log_level = "verbose";
-        console.log(`${FG_GREEN}✓ Log level: verbose${RESET}`);
-      } else if (arg === "off") {
-        (globalThis as any).__kervan_log_level = "quiet";
-        console.log(`${FG_GREEN}✓ Log level: quiet${RESET}`);
-      } else if (levels.includes(arg as LogLevel)) {
-        (globalThis as any).__kervan_log_level = arg;
-        console.log(`${FG_GREEN}✓ Log level: ${arg}${RESET}`);
-      } else {
-        console.log(`${FG_RED}Unknown level: ${arg}${RESET}`);
-        console.log(`${DIM}Usage: /verbose <on|off|status>${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_clear = async (): Promise<void> => {
-      process.stdout.write(`${ESC}2J${ESC}H`);
-      rl.prompt();
-      return;
-    };
-
-    const cmd_tools = async (): Promise<void> => {
-      try {
-        const result = await client.request<{
-          tools: Array<{ name: string; description: string; type: string }>;
-          count: number;
-        }>("listTools");
-        console.log(
-          `\n${FG_ORANGE}${BOLD}Registered Tools${RESET} ${DIM}(${result.count})${RESET}\n`,
-        );
-
-        // Group by type
-        const groups: Record<string, typeof result.tools> = {};
-        for (const tool of result.tools) {
-          const t = tool.type || "other";
-          if (!groups[t]) groups[t] = [];
-          groups[t].push(tool);
-        }
-
-        for (const [type, tools] of Object.entries(groups)) {
-          const badge =
-            type === "builtin"
-              ? `${FG_GREEN}${type}${RESET}`
-              : `${FG_BLUE}${type}${RESET}`;
-          console.log(
-            `  ${FG_GRAY}── ${badge} ${FG_GRAY}(${tools.length}) ──${RESET}`,
-          );
-          for (const tool of tools) {
-            const desc = tool.description
-              ? tool.description.length > 60
-                ? tool.description.slice(0, 60) + "…"
-                : tool.description
-              : "";
-            const marker = (tool as { deferred?: boolean }).deferred
-              ? ` ${DIM}(deferred)${RESET}`
-              : "";
-            console.log(
-              `  ${FG_WHITE}${tool.name}${RESET}  ${DIM}${desc}${RESET}${marker}`,
-            );
-          }
-          console.log();
-        }
-      } catch (err) {
-        console.error(`${FG_RED}Failed to list tools: ${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_mcp = async (args?: string): Promise<void> => {
-      try {
-        const requestArgs = args?.trim();
-        if (requestArgs) {
-          // "/mcp refresh [name]" — kick a catalog refresh / reconnect.
-          const [verb, ...rest] = requestArgs.split(/\s+/);
-          if (verb !== "refresh") {
-            console.log(
-              `${FG_RED}Unknown argument: ${verb}${RESET} — usage: /mcp [refresh [server]]`,
-            );
-            rl.prompt();
-            return;
-          }
-          const target = rest.join(" ");
-          const result = await client.request<McpRefreshResult>("mcpRefresh", {
-            server: target || null,
-          });
-          console.log(
-            `\n${FG_ORANGE}${BOLD}MCP refresh requested${RESET} ${DIM}(${result.count})${RESET}\n`,
-          );
-          for (const srv of result.servers) {
-            console.log(
-              `  ${srv.runtime?.state ?? "?"} ${FG_WHITE}${srv.name}${RESET} ${DIM}${srv.runtime?.reason ?? ""}${RESET}`,
-            );
-          }
-          console.log();
-          rl.prompt();
-          return;
-        }
-        const result = await client.request<McpServerList>("listMcpServers");
-        if (result.count === 0) {
-          console.log(`\n${DIM}No MCP servers configured.${RESET}`);
-          console.log(
-            `${DIM}Add servers to .kervan/mcp.json or ~/.kervan/mcp.json${RESET}\n`,
-          );
-        } else {
-          console.log(
-            `\n${FG_ORANGE}${BOLD}MCP Servers${RESET} ${DIM}(${result.count})${RESET}\n`,
-          );
-          for (const srv of result.servers) {
-            // Live state from the daemon's connection manager when present;
-            // fall back to the static disabled flag for older daemons.
-            const state = srv.runtime?.state;
-            const inactive =
-              state === "skipped" ||
-              state === "requires_restart" ||
-              state === "disabled_by_config";
-            const statusIcon = state
-              ? state === "ready"
-                ? `${FG_GREEN}●${RESET}`
-                : state === "connecting"
-                  ? `${FG_ORANGE}●${RESET}`
-                  : inactive
-                    ? `${DIM}●${RESET}`
-                    : `${FG_RED}●${RESET}`
-              : srv.disabled
-                ? `${DIM}●${RESET}`
-                : `${FG_GREEN}●${RESET}`;
-            const source = `${DIM}[${srv.source}]${RESET}`;
-            console.log(
-              `  ${statusIcon} ${FG_WHITE}${BOLD}${srv.name}${RESET} ${source}`,
-            );
-            if (srv.command) {
-              const args = srv.args?.join(" ") || "";
-              const cmd = `${srv.command} ${args}`.trim();
-              const short = cmd.length > 60 ? cmd.slice(0, 60) + "…" : cmd;
-              console.log(`    ${DIM}${srv.server_type}: ${short}${RESET}`);
-            } else if (srv.url) {
-              console.log(`    ${DIM}${srv.server_type}: ${srv.url}${RESET}`);
-            }
-            if (state) {
-              const parts = [state];
-              if (srv.runtime?.tool_count) {
-                parts.push(`${srv.runtime.tool_count} tools`);
-              }
-              if (srv.runtime?.restarts) {
-                parts.push(`${srv.runtime.restarts} restarts`);
-              }
-              if (srv.runtime?.reason) {
-                parts.push(srv.runtime.reason);
-              }
-              console.log(`    ${DIM}${parts.join(" — ")}${RESET}`);
-            }
-          }
-          console.log();
-        }
-      } catch (err) {
-        console.error(`${FG_RED}Failed to list MCP servers: ${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_skills = async (): Promise<void> => {
-      try {
-        const result = await client.request<{
-          skills: Array<{
-            name: string;
-            path: string;
-            source: string;
-            description?: string;
-          }>;
-          count: number;
-        }>("listSkills");
-        if (result.count === 0) {
-          console.log(`\n${DIM}No skills found.${RESET}`);
-          console.log(
-            `${DIM}Add skills to .kervan/skills/ or ~/.kervan/skills/${RESET}\n`,
-          );
-        } else {
-          console.log(
-            `\n${FG_ORANGE}${BOLD}Skills${RESET} ${DIM}(${result.count})${RESET}\n`,
-          );
-          for (const skill of result.skills) {
-            const source = `${DIM}[${skill.source}]${RESET}`;
-            console.log(`  ${FG_WHITE}${BOLD}${skill.name}${RESET} ${source}`);
-            if (skill.description) {
-              console.log(`    ${DIM}${skill.description}${RESET}`);
-            }
-            console.log(`    ${DIM}${skill.path}${RESET}`);
-          }
-          console.log();
-        }
-      } catch (err) {
-        console.error(`${FG_RED}Failed to list skills: ${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_plugins = async (): Promise<void> => {
-      try {
-        const result = await client.request<{
-          plugins: Array<{
-            name: string;
-            version?: string;
-            description?: string;
-            path: string;
-            source: string;
-            has_tools: boolean;
-            has_skills: boolean;
-            has_mcp: boolean;
-          }>;
-          count: number;
-        }>("listPlugins");
-        if (result.count === 0) {
-          console.log(`\n${DIM}No plugins found.${RESET}`);
-          console.log(
-            `${DIM}Add plugins to .kervan/plugins/ or ~/.kervan/plugins/${RESET}\n`,
-          );
-        } else {
-          console.log(
-            `\n${FG_ORANGE}${BOLD}Plugins${RESET} ${DIM}(${result.count})${RESET}\n`,
-          );
-          for (const plugin of result.plugins) {
-            const ver = plugin.version
-              ? ` ${DIM}v${plugin.version}${RESET}`
-              : "";
-            const source = `${DIM}[${plugin.source}]${RESET}`;
-            const features: string[] = [];
-            if (plugin.has_tools) features.push("tools");
-            if (plugin.has_skills) features.push("skills");
-            if (plugin.has_mcp) features.push("mcp");
-            const featureStr =
-              features.length > 0
-                ? ` ${DIM}(${features.join(", ")})${RESET}`
-                : "";
-            console.log(
-              `  ${FG_WHITE}${BOLD}${plugin.name}${RESET}${ver} ${source}${featureStr}`,
-            );
-            if (plugin.description) {
-              console.log(`    ${DIM}${plugin.description}${RESET}`);
-            }
-          }
-          console.log();
-        }
-      } catch (err) {
-        console.error(`${FG_RED}Failed to list plugins: ${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
     const cmd_model = async (args: string): Promise<void> => {
       const modelArg = args.trim();
       // Subcommands (list|route|budget) live in the extended handler —
@@ -3071,353 +2703,6 @@ async function main() {
       }
       rl.prompt();
       return;
-    };
-
-    const cmd_think = async (): Promise<void> => {
-      thinkingEnabled = !thinkingEnabled;
-      const settings = thinkingEnabled
-        ? { thinking: { mode: "enabled", budget_tokens: thinkingBudget } }
-        : { thinking: { mode: "disabled" } };
-      try {
-        await client.request("updateSettings", { settings });
-        if (thinkingEnabled) {
-          console.log(
-            `\n${FG_GREEN}${BOLD}Extended thinking enabled${RESET} ${DIM}(budget: ${thinkingBudget} tokens)${RESET}\n`,
-          );
-        } else {
-          console.log(`\n${FG_YELLOW}Extended thinking disabled${RESET}\n`);
-        }
-      } catch (err) {
-        console.error(
-          `${FG_RED}Failed to update thinking settings: ${err}${RESET}`,
-        );
-      }
-      rl.prompt();
-      return;
-    };
-
-    let lastProjectPrefix: string | null = null;
-
-    const cmd_projects = async (args: string): Promise<void> => {
-      const projArgs = args.trim();
-      const parts = projArgs.split(/\s+/).filter(Boolean);
-      const sub = parts[0]?.toLowerCase() || "list";
-
-      if (sub === "list" || parts.length === 0) {
-        try {
-          const result = await client.request<{
-            projects: any[];
-            count: number;
-          }>("projectsList");
-          if (result.count === 0) {
-            console.log(
-              `\n${DIM}No projects registered. Use /project new <path> [description]${RESET}\n`,
-            );
-          } else {
-            console.log(
-              `\n${FG_ORANGE}${BOLD}Registered Projects & Fleet${RESET} ${DIM}(${result.count})${RESET}\n`,
-            );
-
-            result.projects.forEach((p: any, idx: number) => {
-              const num = `${idx + 1}.`;
-              const name = p.name || p.description || p.id;
-              const last = p.last_accessed
-                ? timeSince(p.last_accessed)
-                : "never";
-              const activeTeams = p.active_teams || [];
-
-              let badge = `${FG_GREEN}🟢 Idle${RESET}`;
-              if (activeTeams.length > 0) {
-                const teamIds = activeTeams.map((t: any) => t.id).join(", ");
-                badge = `${FG_CYAN}${BOLD}⏳ Active Team (${teamIds})${RESET}`;
-              }
-
-              console.log(
-                `  ${FG_YELLOW}${num.padEnd(3)}${RESET} ${FG_WHITE}${BOLD}${name}${RESET} — ${badge} ${DIM}(${last})${RESET}`,
-              );
-              console.log(
-                `      ${DIM}ID:${RESET}   ${FG_CYAN}${p.id}${RESET}`,
-              );
-              console.log(`      ${DIM}Path:${RESET} ${DIM}${p.cwd}${RESET}`);
-              if (p.description && p.name && p.description !== p.name) {
-                console.log(`      ${DIM}Desc:${RESET} ${p.description}`);
-              }
-              console.log();
-            });
-
-            console.log(
-              `  ${DIM}Focus: /project focus <id|idx>  ·  Status: /project status <id|idx>  ·  New: /project new <path> [desc]${RESET}\n`,
-            );
-          }
-        } catch (err) {
-          console.error(`${FG_RED}${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (sub === "status") {
-        let target = parts.slice(1).join(" ").trim();
-        if (!target) {
-          if (lastProjectPrefix) {
-            target = lastProjectPrefix;
-          } else {
-            console.log(
-              `\n${FG_YELLOW}Usage: /project status <id | index | name>${RESET}\n`,
-            );
-            rl.prompt();
-            return;
-          }
-        }
-        try {
-          const result = await client.request<{
-            project: any;
-            active_teams: any[];
-            recent_teams: any[];
-          }>("projectsStatus", { id_prefix: target });
-
-          const p = result.project;
-          console.log(
-            `\n${FG_ORANGE}${BOLD}Project Inspection:${RESET} ${FG_WHITE}${BOLD}${p.name || p.id}${RESET}\n`,
-          );
-          console.log(
-            `  ${DIM}ID:${RESET}           ${FG_CYAN}${p.id}${RESET}`,
-          );
-          console.log(`  ${DIM}Path:${RESET}         ${p.cwd}`);
-          if (p.description) {
-            console.log(`  ${DIM}Description:${RESET}  ${p.description}`);
-          }
-          if (p.session_id) {
-            console.log(`  ${DIM}Session ID:${RESET}   ${p.session_id}`);
-          }
-          if (p.last_accessed) {
-            console.log(
-              `  ${DIM}Last Active:${RESET}  ${timeSince(p.last_accessed)} (${p.last_accessed})`,
-            );
-          }
-
-          console.log(
-            `\n  ${FG_WHITE}${BOLD}Active Teams (${result.active_teams.length}):${RESET}`,
-          );
-          if (result.active_teams.length === 0) {
-            console.log(
-              `    ${FG_GREEN}🟢 Idle — no active teams running${RESET}`,
-            );
-          } else {
-            for (const t of result.active_teams) {
-              console.log(
-                `    ${FG_CYAN}${BOLD}[${t.id}]${RESET} ${DIM}(${t.mode})${RESET} — ${t.task} (${t.agent_count} agents)`,
-              );
-              if (t.total_tokens) {
-                const cost = t.total_cost_usd
-                  ? ` | $${t.total_cost_usd.toFixed(4)}`
-                  : "";
-                console.log(
-                  `      ${DIM}${t.total_tokens.toLocaleString()} tokens${cost}${RESET}`,
-                );
-              }
-            }
-          }
-
-          if (result.recent_teams.length > 0) {
-            console.log(`\n  ${FG_WHITE}${BOLD}Recent Teams:${RESET}`);
-            for (const t of result.recent_teams) {
-              const statusColor =
-                t.status === "Completed"
-                  ? FG_GREEN
-                  : t.status === "Failed"
-                    ? FG_RED
-                    : FG_YELLOW;
-              console.log(
-                `    ${FG_GRAY}[${t.id}]${RESET} ${statusColor}${t.status}${RESET} — ${t.task}`,
-              );
-            }
-          }
-          console.log();
-        } catch (err) {
-          console.error(`${FG_RED}${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (projArgs.startsWith("new ")) {
-        const rest = projArgs.slice(4).trim();
-        const spaceIdx = rest.indexOf(" ");
-        let targetPath: string;
-        let desc: string | undefined;
-        if (spaceIdx > 0) {
-          targetPath = rest.slice(0, spaceIdx);
-          desc = rest.slice(spaceIdx + 1).trim() || undefined;
-        } else {
-          targetPath = rest;
-        }
-        if (!targetPath) {
-          console.log(
-            `\n${FG_YELLOW}Usage: /projects new <path> [description]${RESET}\n`,
-          );
-          rl.prompt();
-          return;
-        }
-        try {
-          const params: Record<string, unknown> = { cwd: targetPath };
-          if (desc) params.description = desc;
-          const result = await client.request<{
-            project: any;
-            switched: boolean;
-          }>("projectsNew", params);
-          try {
-            process.chdir(result.project.cwd);
-          } catch {}
-          lastProjectPrefix = result.project.id;
-          console.log(
-            `\n${FG_GREEN}${BOLD}Created & switched to${RESET} ${result.project.description || result.project.id}`,
-          );
-          console.log(
-            `${DIM}  [${result.project.id}] ${result.project.cwd}${RESET}`,
-          );
-          currentText = "";
-          isStreaming = false;
-          toolCount = 0;
-          console.log();
-        } catch (err) {
-          console.error(`${FG_RED}${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (projArgs.startsWith("desc ")) {
-        const parts = projArgs.slice(5).trim().split(/\s+/);
-        const idPrefix = parts[0];
-        const newDesc = parts.slice(1).join(" ");
-        if (!idPrefix || !newDesc) {
-          console.log(
-            `\n${FG_YELLOW}Usage: /projects desc <id> <description>${RESET}\n`,
-          );
-          rl.prompt();
-          return;
-        }
-        try {
-          await client.request("projectsUpdateDesc", {
-            id_prefix: idPrefix,
-            description: newDesc,
-          });
-          console.log(`\n${FG_GREEN}✓ Description updated${RESET}\n`);
-        } catch (err) {
-          console.error(`${FG_RED}${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      // /projects focus <id_prefix> or /projects <id_prefix> — switch
-      const idPrefix =
-        sub === "focus" ? parts.slice(1).join(" ").trim() : projArgs;
-      if (!idPrefix) {
-        console.log(
-          `\n${FG_YELLOW}Usage: /project focus <id | index | name>${RESET}\n`,
-        );
-        rl.prompt();
-        return;
-      }
-      try {
-        const result = await client.request<{
-          project: any;
-          message_count: number;
-        }>("projectsSwitch", { id_prefix: idPrefix });
-        lastProjectPrefix = idPrefix;
-        try {
-          process.chdir(result.project.cwd);
-        } catch {}
-        console.log(
-          `\n${FG_GREEN}${BOLD}Switched to${RESET} ${result.project.description || result.project.name || result.project.id}`,
-        );
-        console.log(
-          `${DIM}  [${result.project.id}] ${result.project.cwd}${RESET}`,
-        );
-        if (result.message_count > 0) {
-          console.log(
-            `${DIM}  Resumed session (${result.message_count} messages)${RESET}`,
-          );
-        } else {
-          console.log(`${DIM}  Fresh session${RESET}`);
-        }
-        currentText = "";
-        isStreaming = false;
-        toolCount = 0;
-        console.log();
-      } catch (err) {
-        console.error(`${FG_RED}${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_home = async (): Promise<void> => {
-      try {
-        const result = await client.request<{
-          project: any;
-          message_count: number;
-          session_id: string;
-        }>("projectsSwitch", { id_prefix: "home" });
-        console.log(`\n${FG_GREEN}${BOLD}Switched to Home HQ${RESET}`);
-        console.log(`${DIM}  Session: home (Central Orchestrator)${RESET}`);
-        if (result.message_count > 0) {
-          console.log(
-            `${DIM}  Resumed session (${result.message_count} messages)${RESET}`,
-          );
-        } else {
-          console.log(`${DIM}  Fresh session${RESET}`);
-        }
-        currentText = "";
-        isStreaming = false;
-        toolCount = 0;
-        console.log();
-      } catch (err) {
-        console.error(`${FG_RED}${err}${RESET}`);
-      }
-      rl.prompt();
-    };
-
-    const cmd_back = async (): Promise<void> => {
-      if (!lastProjectPrefix) {
-        console.log(
-          `\n${FG_YELLOW}No previous project to switch back to. Use /projects list${RESET}\n`,
-        );
-        rl.prompt();
-        return;
-      }
-      try {
-        const result = await client.request<{
-          project: any;
-          message_count: number;
-          session_id: string;
-        }>("projectsSwitch", { id_prefix: lastProjectPrefix });
-        try {
-          process.chdir(result.project.cwd);
-        } catch {}
-        console.log(
-          `\n${FG_GREEN}${BOLD}Switched back to${RESET} ${result.project.description || result.project.name || result.project.id}`,
-        );
-        console.log(
-          `${DIM}  [${result.project.id}] ${result.project.cwd}${RESET}`,
-        );
-        if (result.message_count > 0) {
-          console.log(
-            `${DIM}  Resumed session (${result.message_count} messages)${RESET}`,
-          );
-        } else {
-          console.log(`${DIM}  Fresh session${RESET}`);
-        }
-        currentText = "";
-        isStreaming = false;
-        toolCount = 0;
-        console.log();
-      } catch (err) {
-        console.error(`${FG_RED}${err}${RESET}`);
-      }
-      rl.prompt();
     };
 
     const cmd_cron = async (args: string): Promise<void> => {
@@ -3735,59 +3020,6 @@ async function main() {
       return;
     };
 
-    const cmd_debug = async (): Promise<void> => {
-      debugMode = !debugMode;
-      if (debugMode) {
-        firstQueryDone = false;
-        resetDebugTimers();
-      }
-      console.log(
-        `\n${debugMode ? FG_GREEN + BOLD + "Debug timing ON" + RESET + DIM + " (will show detailed sub-step timing for the next query)" : FG_YELLOW + "Debug timing OFF" + RESET}\n`,
-      );
-      rl.prompt();
-      return;
-    };
-
-    const cmd_compact = async (): Promise<void> => {
-      startSpinner("Compacting conversation...");
-      try {
-        const result = await client.request<{
-          tokens_saved: number;
-          summary_tokens: number;
-          tokens_before: number;
-          tokens_after: number;
-        }>("compact");
-        stopSpinner();
-        if (result.tokens_saved === 0) {
-          console.log(`\n${DIM}Not enough messages to compact.${RESET}\n`);
-        } else {
-          const pct = (
-            (result.tokens_saved / result.tokens_before) *
-            100
-          ).toFixed(0);
-          console.log(`\n${FG_GREEN}${BOLD}Compacted${RESET}`);
-          console.log(
-            `  ${FG_WHITE}Before:${RESET}  ${result.tokens_before.toLocaleString()} tokens`,
-          );
-          console.log(
-            `  ${FG_WHITE}After:${RESET}   ${result.tokens_after.toLocaleString()} tokens`,
-          );
-          console.log(
-            `  ${FG_WHITE}Saved:${RESET}   ${FG_GREEN}${result.tokens_saved.toLocaleString()} tokens (${pct}%)${RESET}`,
-          );
-          console.log(
-            `  ${FG_WHITE}Summary:${RESET} ${result.summary_tokens.toLocaleString()} tokens`,
-          );
-          console.log();
-        }
-      } catch (err) {
-        stopSpinner();
-        console.error(`${FG_RED}Failed to compact: ${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
     const cmd_memory = async (args: string): Promise<void> => {
       const memArgs = args.trim();
       const subCmd = memArgs.split(/\s+/)[0] || "";
@@ -4059,48 +3291,6 @@ async function main() {
       return;
     };
 
-    const cmd_diff = async (): Promise<void> => {
-      startSpinner("Running git diff...");
-      try {
-        const result = await client.request<{ diff: string }>("gitDiff");
-        stopSpinner();
-        console.log(`\n${FG_ORANGE}${BOLD}Git Diff${RESET}\n`);
-        console.log(result.diff);
-        console.log();
-      } catch (err) {
-        stopSpinner();
-        console.error(`${FG_RED}${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_commit = async (args: string): Promise<void> => {
-      const message = args.trim();
-      if (!message) {
-        console.log(`\n${FG_YELLOW}Usage: /commit <message>${RESET}\n`);
-        rl.prompt();
-        return;
-      }
-      startSpinner("Committing...");
-      try {
-        const result = await client.request<{ hash: string; message: string }>(
-          "gitCommit",
-          { message },
-        );
-        stopSpinner();
-        console.log(
-          `\n${FG_GREEN}${BOLD}Committed${RESET} ${DIM}${result.hash}${RESET} ${result.message}\n`,
-        );
-      } catch (err) {
-        stopSpinner();
-        console.error(`${FG_RED}${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    // Combined /git handler: bare "/git" shows git status; "/git <sub>"
     // runs the extended subcommands (mirrors the old exact-match-then-
     // startsWith("/git ") chain).
     const cmd_git = async (args: string): Promise<void> => {
@@ -4890,349 +4080,6 @@ async function main() {
       return;
     };
 
-    const cmd_team = async (args: string): Promise<void> => {
-      const teamArgs = args.trim();
-      const parts = teamArgs.split(/\s+/);
-      const subCmd = parts[0] || "";
-
-      if (subCmd === "spawn") {
-        // Parse: /team spawn [n] --parallel|--sequence|--dag "task"
-        // Examples:
-        //   /team spawn 3 --parallel "Analyze codebase"
-        //   /team spawn --sequence "First analyze, then implement"
-        //   /team spawn --dag "Check code style and tests, then generate report"
-
-        // Parse the remaining arguments
-        const rest = teamArgs.slice("spawn".length).trim();
-
-        // First mode flag in token order wins; a count may precede it.
-        // ("--parallel" appearing later inside the task text is ignored.)
-        let count: number | undefined;
-        let mode: "parallel" | "sequence" | "dag" | undefined;
-        const tokens = rest.split(/\s+/).filter(Boolean);
-        for (let i = 0; i < tokens.length; i++) {
-          const t = tokens[i];
-          if (t === "--parallel" || t === "--sequence" || t === "--dag") {
-            mode = t.slice(2) as "parallel" | "sequence" | "dag";
-            const prev = tokens[i - 1];
-            if (prev && /^\d+$/.test(prev)) {
-              count = parseInt(prev, 10);
-            }
-            break;
-          }
-        }
-
-        // Extract task from quotes
-        const taskMatch = rest.match(/"([^"]+)"/);
-        let task: string = taskMatch ? taskMatch[1] : "";
-        if (!mode) mode = "parallel";
-
-        if (!task) {
-          console.log(
-            `\n${FG_YELLOW}Usage: /team spawn [n] --parallel|--sequence|--dag "task"${RESET}`,
-          );
-          console.log(
-            `${DIM}  /team spawn 3 --parallel "Analyze codebase"${RESET}`,
-          );
-          console.log(
-            `${DIM}  /team spawn --sequence "First analyze, then implement"${RESET}`,
-          );
-          console.log(
-            `${DIM}  /team spawn --dag "Check code style, then report"${RESET}\n`,
-          );
-          rl.prompt();
-          return;
-        }
-
-        startSpinner(`Creating ${mode} team...`);
-        try {
-          const result = await client.request<{
-            team_id: string;
-            status: string;
-          }>("teamSpawn", {
-            count,
-            mode,
-            task,
-          });
-          stopSpinner();
-          console.log(
-            `\n${FG_GREEN}${BOLD}Team created${RESET} ${DIM}[${result.team_id}] ${mode}${count ? ` (${count} agents)` : ""}${RESET}`,
-          );
-          console.log(`${DIM}  Task: ${task}${RESET}`);
-          console.log(
-            `${DIM}  Execute with: /team exec ${result.team_id}${RESET}\n`,
-          );
-        } catch (err) {
-          stopSpinner();
-          console.error(`${FG_RED}Failed to create team: ${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (subCmd === "list" || subCmd === "") {
-        try {
-          const result = await client.request<{
-            teams: Array<{
-              id: string;
-              task: string;
-              mode: string;
-              status: string;
-              agent_count: number;
-              created_at: string;
-            }>;
-            count: number;
-          }>("teamList");
-          if (result.count === 0) {
-            console.log(
-              `\n${DIM}No teams. Use /team spawn to create one.${RESET}\n`,
-            );
-          } else {
-            console.log(
-              `\n${FG_ORANGE}${BOLD}Teams${RESET} ${DIM}(${result.count})${RESET}\n`,
-            );
-            for (const t of result.teams) {
-              const statusIcon =
-                t.status === "Running"
-                  ? `${FG_YELLOW}●${RESET}`
-                  : t.status === "Completed"
-                    ? `${FG_GREEN}●${RESET}`
-                    : t.status === "Failed"
-                      ? `${FG_RED}●${RESET}`
-                      : `${FG_GRAY}●${RESET}`;
-              const taskPreview =
-                t.task.length > 50 ? t.task.slice(0, 50) + "…" : t.task;
-              console.log(
-                `  ${statusIcon} ${FG_WHITE}${t.id}${RESET}  ${DIM}${t.mode}${RESET}  ${FG_WHITE}${taskPreview}${RESET}`,
-              );
-              console.log(
-                `    ${DIM}${t.agent_count} agents · ${t.status} · ${t.created_at}${RESET}`,
-              );
-            }
-            console.log();
-          }
-        } catch (err) {
-          console.error(`${FG_RED}Failed to list teams: ${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (subCmd === "status") {
-        const teamId = parts[1] || "";
-        if (!teamId) {
-          console.log(`\n${FG_YELLOW}Usage: /team status <id>${RESET}\n`);
-          rl.prompt();
-          return;
-        }
-        try {
-          const t = await client.request<{
-            id: string;
-            task: string;
-            mode: string;
-            status: string;
-            agents: Array<{ id: string; status: string; prompt: string }>;
-            total_cost_usd: number;
-            total_tokens: number;
-          }>("teamStatus", { team_id: teamId });
-          const statusColor =
-            t.status === "Running"
-              ? FG_YELLOW
-              : t.status === "Completed"
-                ? FG_GREEN
-                : t.status === "Failed"
-                  ? FG_RED
-                  : FG_GRAY;
-          console.log(
-            `\n${FG_ORANGE}${BOLD}Team${RESET} ${FG_WHITE}${t.id}${RESET}`,
-          );
-          console.log(
-            `  ${FG_WHITE}Status:${RESET}  ${statusColor}${t.status}${RESET}`,
-          );
-          console.log(`  ${FG_WHITE}Mode:${RESET}    ${t.mode}`);
-          console.log(`  ${FG_WHITE}Task:${RESET}    ${t.task}`);
-          if (t.total_cost_usd > 0) {
-            console.log(
-              `  ${FG_WHITE}Cost:${RESET}    $${t.total_cost_usd.toFixed(4)}`,
-            );
-          }
-          if (t.total_tokens > 0) {
-            console.log(
-              `  ${FG_WHITE}Tokens:${RESET}  ${t.total_tokens.toLocaleString()}`,
-            );
-          }
-          if (t.agents && t.agents.length > 0) {
-            console.log(
-              `\n  ${FG_GRAY}── Agents (${t.agents.length}) ──${RESET}`,
-            );
-            for (const a of t.agents) {
-              const aStatusIcon =
-                a.status === "Running"
-                  ? `${FG_YELLOW}●${RESET}`
-                  : a.status === "Completed"
-                    ? `${FG_GREEN}●${RESET}`
-                    : a.status === "Failed"
-                      ? `${FG_RED}●${RESET}`
-                      : `${FG_GRAY}●${RESET}`;
-              const promptPreview =
-                a.prompt.length > 40 ? a.prompt.slice(0, 40) + "…" : a.prompt;
-              console.log(
-                `    ${aStatusIcon} ${DIM}${a.id}${RESET}  ${promptPreview}`,
-              );
-            }
-          }
-          console.log();
-        } catch (err) {
-          console.error(`${FG_RED}${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (subCmd === "exec" || subCmd === "execute") {
-        const teamId = parts[1] || "";
-        if (!teamId) {
-          console.log(`\n${FG_YELLOW}Usage: /team exec <id>${RESET}\n`);
-          rl.prompt();
-          return;
-        }
-        startSpinner(`Executing team ${teamId}...`);
-        try {
-          const result = await client.request<{
-            team_id: string;
-            success: boolean;
-            duration_ms: number;
-          }>("teamExecute", { team_id: teamId });
-          stopSpinner();
-          if (result.success) {
-            const dur =
-              result.duration_ms >= 1000
-                ? `${(result.duration_ms / 1000).toFixed(1)}s`
-                : `${result.duration_ms}ms`;
-            console.log(
-              `\n${FG_GREEN}${BOLD}Team completed${RESET} ${DIM}${result.team_id} in ${dur}${RESET}\n`,
-            );
-          } else {
-            console.log(
-              `\n${FG_RED}Team execution failed${RESET} ${DIM}${result.team_id}${RESET}\n`,
-            );
-          }
-        } catch (err) {
-          stopSpinner();
-          console.error(`${FG_RED}Failed to execute team: ${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (subCmd === "results") {
-        const teamId = parts[1] || "";
-        if (!teamId) {
-          console.log(`\n${FG_YELLOW}Usage: /team results <id>${RESET}\n`);
-          rl.prompt();
-          return;
-        }
-        try {
-          const result = await client.request<{
-            team_id: string;
-            results: Array<{
-              agent_id: string;
-              status: string;
-              result?: string;
-              error?: string;
-            }>;
-          }>("teamResults", { team_id: teamId });
-          console.log(
-            `\n${FG_ORANGE}${BOLD}Team Results${RESET} ${FG_WHITE}${result.team_id}${RESET}\n`,
-          );
-          for (const r of result.results) {
-            const statusIcon =
-              r.status === "Completed"
-                ? `${FG_GREEN}✓${RESET}`
-                : r.status === "Failed"
-                  ? `${FG_RED}✗${RESET}`
-                  : `${FG_GRAY}○${RESET}`;
-            console.log(`  ${statusIcon} ${FG_WHITE}${r.agent_id}${RESET}`);
-            if (r.result) {
-              const lines = r.result.split("\n").slice(0, 5);
-              for (const line of lines) {
-                console.log(`    ${DIM}${line.slice(0, 100)}${RESET}`);
-              }
-              if (r.result.split("\n").length > 5) {
-                console.log(
-                  `    ${DIM}... (${r.result.length} chars total)${RESET}`,
-                );
-              }
-            }
-            if (r.error) {
-              console.log(`    ${FG_RED}${r.error}${RESET}`);
-            }
-            console.log();
-          }
-        } catch (err) {
-          console.error(`${FG_RED}${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (subCmd === "abort") {
-        const teamId = parts[1] || "";
-        if (!teamId) {
-          console.log(`\n${FG_YELLOW}Usage: /team abort <id>${RESET}\n`);
-          rl.prompt();
-          return;
-        }
-        try {
-          const result = await client.request<{
-            team_id: string;
-            aborted: boolean;
-          }>("teamAbort", { team_id: teamId });
-          if (result.aborted) {
-            console.log(`\n${FG_GREEN}Team ${teamId} aborted.${RESET}\n`);
-          } else {
-            console.log(
-              `\n${FG_YELLOW}Team ${teamId} was not running or not found.${RESET}\n`,
-            );
-          }
-        } catch (err) {
-          console.error(`${FG_RED}${err}${RESET}`);
-        }
-        rl.prompt();
-        return;
-      }
-
-      // Unknown /team subcommand — show help
-      console.log(`\n${FG_ORANGE}${BOLD}Team Commands${RESET}\n`);
-      console.log(
-        `  ${FG_WHITE}/team spawn [n] --parallel "task"${RESET}  ${DIM}Create parallel team${RESET}`,
-      );
-      console.log(
-        `  ${FG_WHITE}/team spawn --sequence "task"${RESET}    ${DIM}Create sequential team${RESET}`,
-      );
-      console.log(
-        `  ${FG_WHITE}/team spawn --dag "task"${RESET}         ${DIM}Create DAG team${RESET}`,
-      );
-      console.log(
-        `  ${FG_WHITE}/team list${RESET}                       ${DIM}List all teams${RESET}`,
-      );
-      console.log(
-        `  ${FG_WHITE}/team status <id>${RESET}                 ${DIM}Show team status${RESET}`,
-      );
-      console.log(
-        `  ${FG_WHITE}/team exec <id>${RESET}                   ${DIM}Execute a team${RESET}`,
-      );
-      console.log(
-        `  ${FG_WHITE}/team results <id>${RESET}                ${DIM}Show team results${RESET}`,
-      );
-      console.log(
-        `  ${FG_WHITE}/team abort <id>${RESET}                  ${DIM}Abort a running team${RESET}`,
-      );
-      console.log();
-      rl.prompt();
-      return;
-    };
-
     const cmd_telemetry = async (args: string): Promise<void> => {
       const arg = args.trim().toLowerCase();
       // Subcommands (stats|trends|export) live in the extended handler —
@@ -6003,358 +4850,6 @@ async function main() {
       return;
     };
 
-    const cmd_tokens = async (): Promise<void> => {
-      try {
-        const result = await client.request<any>("session.tokens", {});
-        if (result && result.current_tokens !== undefined) {
-          const ctxWin = result.context_window ?? 0;
-          const pct =
-            ctxWin > 0
-              ? ((result.current_tokens / ctxWin) * 100).toFixed(1)
-              : "?";
-          const remaining = Math.max(0, ctxWin - result.current_tokens);
-          const thrRatio = result.threshold_ratio ?? 0;
-          // Auto-compact fires at ctxWin × threshold_ratio; budget from the
-          // current position to that line, not to the raw window end.
-          const untilCompact =
-            thrRatio > 0
-              ? Math.max(
-                  0,
-                  Math.round(ctxWin * thrRatio) - result.current_tokens,
-                )
-              : remaining;
-          console.log(
-            `\n${FG_ORANGE}${BOLD}📊 Token Usage${RESET} ${DIM}(session: ${String(result.session_id ?? "").slice(0, 8) || "?"})${RESET}`,
-          );
-          console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
-          console.log(
-            `  ${FG_WHITE}In use:${RESET}     ${FG_CYAN}${(result.current_tokens ?? 0).toLocaleString()}${RESET} / ${ctxWin.toLocaleString()} tokens ${DIM}(${pct}%)${RESET}`,
-          );
-          console.log(
-            `  ${FG_WHITE}Until compact:${RESET}     ${FG_YELLOW}${untilCompact.toLocaleString()}${RESET} tokens ${DIM}(${(thrRatio * 100).toFixed(0)}% threshold)${RESET}`,
-          );
-          console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
-          console.log(
-            `  ${FG_WHITE}Total input:${RESET}     ${result.total_input_tokens != null ? (result.total_input_tokens as number).toLocaleString() : "N/A"}`,
-          );
-          console.log(
-            `  ${FG_WHITE}Total output:${RESET}     ${result.total_output_tokens != null ? (result.total_output_tokens as number).toLocaleString() : "N/A"}`,
-          );
-          console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
-          console.log(
-            `  ${DIM}model: ${result.model ?? "unknown"} | window: ${ctxWin > 0 ? (ctxWin / 1_000_000).toFixed(1) + "M" : "?"}${RESET}\n`,
-          );
-        } else {
-          console.log(`\n${FG_YELLOW}⚠ Token data unavailable${RESET}\n`);
-        }
-      } catch (err) {
-        console.error(`${FG_RED}Failed to get token usage: ${err}${RESET}\n`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_rate = async (args: string): Promise<void> => {
-      const rating = args.trim().toLowerCase();
-      if (!["good", "bad", "neutral"].includes(rating)) {
-        console.log(
-          `\n${FG_YELLOW}Usage: /rate <good|bad|neutral> — rate the last interaction for preference data${RESET}\n`,
-        );
-        rl.prompt();
-        return;
-      }
-      try {
-        await client.request("evolution.rateTrajectory", { rating });
-        console.log(
-          `\n${FG_GREEN}✓ Rated last interaction: ${rating}${RESET}\n`,
-        );
-      } catch (err: any) {
-        console.error(
-          `${FG_RED}Failed to record rating: ${err?.message || err}${RESET}\n`,
-        );
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_cost = async (): Promise<void> => {
-      try {
-        const result = await client.request<any>("session.cost", {});
-        const fmtCost = (v: any) =>
-          typeof v === "number" ? v.toFixed(4) : "N/A";
-        const fmtTokens = (v: any) =>
-          typeof v === "number" ? v.toLocaleString() : "0";
-        console.log(`\n${FG_ORANGE}${BOLD}💰 Cost Estimate${RESET}`);
-        console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
-        console.log(
-          `  ${FG_WHITE}This session:${RESET}   ${FG_GREEN}$${fmtCost(result.session_cost)}${RESET}`,
-        );
-        console.log(
-          `  ${FG_WHITE}  Input:${RESET}     $${fmtCost(result.input_cost)} ${DIM}(${fmtTokens(result.input_tokens)} tokens)${RESET}`,
-        );
-        console.log(
-          `  ${FG_WHITE}  Output:${RESET}     $${fmtCost(result.output_cost)} ${DIM}(${fmtTokens(result.output_tokens)} tokens)${RESET}`,
-        );
-        console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
-        console.log(
-          `  ${DIM}model: ${result.model ?? "unknown"} | in $${result.input_price_per_million ?? "?"}/M | out $${result.output_price_per_million ?? "?"}/M${RESET}\n`,
-        );
-      } catch (err) {
-        console.error(`${FG_RED}Failed to get cost estimate: ${err}${RESET}\n`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_session = async (): Promise<void> => {
-      try {
-        const result = await client.request<any>("session.info", {});
-        const formatDate = (iso?: string) => {
-          if (!iso) return "Just now";
-          try {
-            const d = new Date(iso);
-            return isNaN(d.getTime())
-              ? iso
-              : d
-                  .toISOString()
-                  .replace("T", " ")
-                  .replace(/\.\d+Z$/, "");
-          } catch {
-            return iso;
-          }
-        };
-        console.log(`\n${FG_ORANGE}${BOLD}🔧 Session Info${RESET}`);
-        console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
-        console.log(
-          `  ${FG_WHITE}ID:${RESET}                 ${FG_CYAN}${result.session_id ?? "?"}${RESET}`,
-        );
-        console.log(
-          `  ${FG_WHITE}Working Dir:${RESET}        ${result.cwd ?? "?"}`,
-        );
-        console.log(
-          `  ${FG_WHITE}Active Clients:${RESET}     ${result.client_count ?? 0}`,
-        );
-        console.log(
-          `  ${FG_WHITE}Message Turns:${RESET}      ${result.message_count ?? 0}`,
-        );
-        console.log(
-          `  ${FG_WHITE}Model:${RESET}              ${FG_CYAN}${result.model ?? "?"}${RESET}`,
-        );
-        console.log(
-          `  ${FG_WHITE}Created At:${RESET}         ${formatDate(result.created_at)}`,
-        );
-        console.log(
-          `  ${FG_WHITE}Last Active:${RESET}        ${formatDate(result.last_active)}\n`,
-        );
-      } catch (err) {
-        console.error(`${FG_RED}Failed to get session info: ${err}${RESET}\n`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_health = async (args: string): Promise<void> => {
-      try {
-        const data = await client.request<ToolHealthData>("toolHealth", {});
-        console.log(
-          `\n${FG_ORANGE}${BOLD}🏥 Tool Health${RESET}\n${formatToolHealth(
-            data,
-            {
-              verbose: args.trim() === "all",
-            },
-          )}\n`,
-        );
-      } catch (err) {
-        console.error(`${FG_RED}Failed to get tool health: ${err}${RESET}\n`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_config = async (args: string = ""): Promise<void> => {
-      const trimmed = args.trim();
-      if (trimmed === "reload") {
-        try {
-          const res = await client.request<any>("config.reload", {});
-          console.log(
-            `\n${FG_GREEN}✓ Configuration reloaded successfully${RESET}`,
-          );
-          if (
-            Array.isArray(res.non_reloadable_ignored) &&
-            res.non_reloadable_ignored.length > 0
-          ) {
-            for (const item of res.non_reloadable_ignored) {
-              console.log(
-                `  ${FG_ORANGE}⚠ Ignored (requires daemon restart):${RESET} ${DIM}${item}${RESET}`,
-              );
-            }
-          }
-          console.log();
-        } catch (err: any) {
-          console.error(
-            `\n${FG_RED}Failed to reload config: ${err.message || err}${RESET}\n`,
-          );
-        }
-        rl.prompt();
-        return;
-      }
-
-      if (trimmed.startsWith("set")) {
-        const rest = trimmed.slice(3).trim();
-        const tokens = rest.split(/\s+/);
-        const confirmIndex = tokens.findIndex(
-          (t) => t === "--confirm" || t === "-y",
-        );
-        const confirm = confirmIndex !== -1;
-        if (confirm) {
-          tokens.splice(confirmIndex, 1);
-        }
-        if (tokens.length < 2) {
-          console.log(
-            `\n${FG_YELLOW}Usage: /config set <key> <value> [--confirm]${RESET}\n`,
-          );
-          rl.prompt();
-          return;
-        }
-        const key = tokens[0];
-        const rawVal = tokens.slice(1).join(" ");
-        let parsedVal: unknown;
-        try {
-          parsedVal = JSON.parse(rawVal);
-        } catch {
-          parsedVal = rawVal;
-        }
-        try {
-          const res = await client.request<any>("config.set", {
-            key,
-            value: parsedVal,
-            confirm,
-          });
-          console.log(
-            `\n${FG_GREEN}✓ Configuration updated:${RESET} ${key} = ${JSON.stringify(res.value)}\n`,
-          );
-        } catch (err: any) {
-          console.error(
-            `\n${FG_RED}Failed to set config: ${err.message || err}${RESET}\n`,
-          );
-        }
-        rl.prompt();
-        return;
-      }
-
-      try {
-        const result = await client.request<any>("config.show", {});
-        const masked = maskSecretValues(result);
-        console.log(
-          `\n${FG_ORANGE}${BOLD}⚙ Configuration${RESET} ${DIM}(keys masked)${RESET}\n`,
-        );
-        console.log(JSON.stringify(masked, null, 2));
-        console.log();
-      } catch (err) {
-        console.error(`${FG_RED}Failed to get config: ${err}${RESET}\n`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_search = async (args: string): Promise<void> => {
-      const trimmed = args.trim();
-      if (!trimmed) {
-        console.log(`\n${FG_YELLOW}Usage: /search <query> [limit]${RESET}\n`);
-        rl.prompt();
-        return;
-      }
-      const tokens = trimmed.split(/\s+/);
-      let limit = 10;
-      if (tokens.length > 1 && /^\d+$/.test(tokens[tokens.length - 1])) {
-        limit = Math.min(50, parseInt(tokens[tokens.length - 1], 10));
-        tokens.pop();
-      }
-      const query = tokens.join(" ");
-      startSpinner("Searching history...");
-      try {
-        const result = await client.request<{
-          results: SearchResult[];
-          count: number;
-        }>("searchHistory", { query, max_results: limit });
-        stopSpinner();
-        if (!result.results || result.results.length === 0) {
-          console.log(`\n${DIM}No results for "${query}"${RESET}\n`);
-        } else {
-          console.log(
-            `\n${FG_ORANGE}${BOLD}Search${RESET} ${DIM}"${query}" (${result.results.length})${RESET}\n`,
-          );
-          for (const r of result.results) {
-            const ts = (r.timestamp || "").slice(0, 19).replace("T", " ");
-            const sid = (r.session_id || "").slice(0, 8);
-            const raw = r.snippet || r.text || "";
-            const oneLine = raw.replace(/\s+/g, " ").trim();
-            const preview =
-              oneLine.length > 120 ? oneLine.slice(0, 120) + "…" : oneLine;
-            console.log(
-              `  ${DIM}[${ts}]${RESET} ${FG_CYAN}${sid}${RESET}  ${preview}`,
-            );
-            if (r.cwd) console.log(`    ${DIM}${r.cwd}${RESET}`);
-          }
-          console.log();
-        }
-      } catch (err) {
-        stopSpinner();
-        console.error(`${FG_RED}Search failed: ${err}${RESET}`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_export = async (args: string): Promise<void> => {
-      const outputPath = args.trim();
-      startSpinner("Exporting conversation...");
-      try {
-        const result = await client.request<{
-          file_path: string;
-          message_count: number;
-          size_bytes: number;
-        }>("export", outputPath ? { output_path: outputPath } : {});
-        stopSpinner();
-        console.log(`\n${FG_GREEN}${BOLD}Exported${RESET}`);
-        console.log(`  ${FG_WHITE}File:${RESET}     ${result.file_path}`);
-        console.log(`  ${FG_WHITE}Messages:${RESET} ${result.message_count}`);
-        console.log(
-          `  ${FG_WHITE}Size:${RESET}     ${(result.size_bytes / 1024).toFixed(1)} KB\n`,
-        );
-      } catch (err: any) {
-        stopSpinner();
-        console.error(`${FG_RED}${err?.message || err}${RESET}\n`);
-      }
-      rl.prompt();
-      return;
-    };
-
-    const cmd_status = async (): Promise<void> => {
-      const connected = client.connected
-        ? `${FG_GREEN}connected${RESET}`
-        : `${FG_RED}disconnected${RESET}`;
-      console.log(`\n${FG_ORANGE}${BOLD}Status${RESET}`);
-      console.log(`  ${FG_WHITE}Daemon:${RESET}  ${connected}`);
-      try {
-        const info = await client.request<any>("session.info", {});
-        console.log(
-          `  ${FG_WHITE}Session:${RESET} ${FG_CYAN}${String(info.session_id ?? "?").slice(0, 8)}${RESET}`,
-        );
-        console.log(`  ${FG_WHITE}CWD:${RESET}     ${info.cwd ?? "?"}`);
-        console.log(`  ${FG_WHITE}Model:${RESET}   ${info.model ?? "?"}`);
-        console.log(`  ${FG_WHITE}Turns:${RESET}   ${info.message_count ?? 0}`);
-        console.log(
-          `  ${FG_WHITE}Active:${RESET}  ${info.last_active ? timeSince(info.last_active) : "now"}`,
-        );
-      } catch (err) {
-        console.error(`${FG_RED}Failed to get session info: ${err}${RESET}`);
-      }
-      console.log();
-      rl.prompt();
-      return;
-    };
-
     const cmd_spec = async (args: string): Promise<void> => {
       const specArgs = args.trim();
       const parts = specArgs.split(/\s+/).filter(Boolean);
@@ -6543,13 +5038,11 @@ async function main() {
         names: ["/compact"],
         section: "Conversation",
         help: "Compress conversation context",
-        handler: cmd_compact,
       },
       {
         names: ["/think"],
         section: "Conversation",
         help: "Toggle extended thinking mode",
-        handler: cmd_think,
       },
       {
         names: ["/model"],
@@ -6567,13 +5060,11 @@ async function main() {
         names: ["/abort"],
         section: "Conversation",
         help: "Cancel current request",
-        handler: cmd_abort,
       },
       {
         names: ["/debug"],
         section: "Conversation",
         help: "Toggle timing debug for next query",
-        handler: cmd_debug,
       },
 
       // ── Projects & Git ──
@@ -6581,19 +5072,16 @@ async function main() {
         names: ["/projects", "/project"],
         section: "Projects & Git",
         help: "List, switch, inspect projects & fleet: /project [list|focus <id|idx>|status <id|idx>|new <path>|desc <id>]",
-        handler: cmd_projects,
       },
       {
         names: ["/home"],
         section: "Projects & Git",
         help: "Switch to Home HQ orchestrator session",
-        handler: cmd_home,
       },
       {
         names: ["/back"],
         section: "Projects & Git",
         help: "Switch back to the previous project session",
-        handler: cmd_back,
       },
       {
         names: ["/git"],
@@ -6623,13 +5111,11 @@ async function main() {
         names: ["/diff"],
         section: "Projects & Git",
         help: "Git diff summary",
-        handler: cmd_diff,
       },
       {
         names: ["/commit"],
         section: "Projects & Git",
         help: "Stage all and commit: /commit <message>",
-        handler: cmd_commit,
       },
 
       // ── Tools & Extensions ──
@@ -6637,25 +5123,21 @@ async function main() {
         names: ["/tools"],
         section: "Tools & Extensions",
         help: "List registered tools",
-        handler: cmd_tools,
       },
       {
         names: ["/mcp"],
         section: "Tools & Extensions",
         help: "List MCP servers (/mcp refresh [server] refreshes)",
-        handler: cmd_mcp,
       },
       {
         names: ["/skills"],
         section: "Tools & Extensions",
         help: "List discovered skills",
-        handler: cmd_skills,
       },
       {
         names: ["/plugins"],
         section: "Tools & Extensions",
         help: "List discovered plugins",
-        handler: cmd_plugins,
       },
 
       // ── Templates & Automation ──
@@ -6699,7 +5181,6 @@ async function main() {
         names: ["/team"],
         section: "Templates & Automation",
         help: "Sub-agent teams: /team list|run <task>|status|abort|pause|resume",
-        handler: cmd_team,
       },
 
       // ── Telemetry & Permissions ──
@@ -6753,67 +5234,56 @@ async function main() {
         names: ["/tokens", "/token"],
         section: "Session & Info",
         help: "Show token usage stats",
-        handler: cmd_tokens,
       },
       {
         names: ["/search"],
         section: "Session & Info",
         help: "Search conversation history: /search <query> [limit]",
-        handler: cmd_search,
       },
       {
         names: ["/export"],
         section: "Session & Info",
         help: "Export session transcript to Markdown: /export [path]",
-        handler: cmd_export,
       },
       {
         names: ["/status"],
         section: "Session & Info",
         help: "Daemon connection & session overview",
-        handler: cmd_status,
       },
       {
         names: ["/rate"],
         section: "Session & Info",
         help: "Rate the last interaction: /rate <good|bad|neutral>",
-        handler: cmd_rate,
       },
       {
         names: ["/cost"],
         section: "Session & Info",
         help: "Show cost estimate",
-        handler: cmd_cost,
       },
       {
         names: ["/session"],
         section: "Session & Info",
         help: "Show current session info",
-        handler: cmd_session,
       },
       {
         names: ["/health"],
         section: "Session & Info",
         help: "Tool health overview: /health [all]",
-        handler: cmd_health,
       },
       {
         names: ["/verbose"],
         section: "Session & Info",
         help: "Verbose output controls: /verbose [on|off|status]",
-        handler: cmd_verbose,
       },
       {
         names: ["/config"],
         section: "Session & Info",
         help: "View or mutate configuration: /config [reload | set <key> <value> [--confirm]]",
-        handler: cmd_config,
       },
       {
         names: ["/clear"],
         section: "Session & Info",
         help: "Clear screen",
-        handler: cmd_clear,
       },
       {
         names: ["/help"],
@@ -6825,15 +5295,14 @@ async function main() {
         names: ["/quit", "/exit", "/q"],
         section: "Session & Info",
         help: "Disconnect (daemon keeps running; aliases: /exit, /q)",
-        handler: cmd_quit,
       },
       {
         names: ["/shutdown"],
         section: "Session & Info",
         help: "Stop the daemon process",
-        handler: cmd_shutdown,
       },
     ];
+    registerInlineCompletions(commands.flatMap((e) => e.names));
 
     for (const entry of commands) {
       if (!entry.handler) continue;
