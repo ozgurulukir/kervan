@@ -1,3 +1,8 @@
+/**
+ * Intentionally exceeds the 300-line guideline: the model info/switch surface
+ * keeps its private modelExtended delegate (budget/route/list) in-module per
+ * the extraction contract — splitting would expose the delegate as interface.
+ */
 import {
   BOLD,
   DIM,

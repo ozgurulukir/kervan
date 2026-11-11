@@ -1,3 +1,8 @@
+/**
+ * Intentionally exceeds the 300-line guideline: the /permission quick panel
+ * and /permissions full manager share the permissions RPC surface and
+ * status-mode vocabulary — splitting them would duplicate that contract.
+ */
 import {
   BOLD,
   DIM,
