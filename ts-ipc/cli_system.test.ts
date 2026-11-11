@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { shutdownCommand } from "./cli/commands/system.js";
+import { getSocketDir } from "./platform.js";
 import type { CliContext } from "./cli/types.js";
 
 describe("shutdownCommand unit test", () => {
   test("finds daemon pid asynchronously and shuts down safely", async () => {
-    const socketDir = path.join(os.tmpdir(), "kervan-sockets");
+    // Resolve through the same seam shutdownCommand uses so the fixture
+    // lands where the command actually looks, even under a
+    // KERVAN_SOCKET_DIR override (hermetic per AGENTS.md).
+    const socketDir = getSocketDir();
     await fs.promises.mkdir(socketDir, { recursive: true });
 
     const targetSocket = "/tmp/test-kervan-shutdown.sock";

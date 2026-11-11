@@ -3,9 +3,11 @@ import { describe, test } from "node:test";
 import {
   abortCommand,
   allModularCommands,
+  backCommand,
   clearCommand,
   CommandRegistry,
   debugCommand,
+  homeCommand,
   meshCommand,
   teamCommand,
   thinkCommand,
@@ -163,6 +165,10 @@ describe("CommandRegistry", () => {
     assert.ok(registry.find("/search"));
     assert.ok(registry.find("/team"));
     assert.ok(registry.find("/teams"));
+    assert.ok(registry.find("/projects"));
+    assert.ok(registry.find("/project"));
+    assert.ok(registry.find("/home"));
+    assert.ok(registry.find("/back"));
   });
 
   test("verboseCommand updates global log level", () => {
@@ -192,6 +198,85 @@ describe("CommandRegistry", () => {
 
     debugCommand.execute("", ctx);
     assert.equal(ctx.debugMode, false);
+  });
+
+  test("debugCommand re-arms first-query instrumentation when turning on", () => {
+    let rearmCount = 0;
+    const ctx = createMockContext({
+      debugMode: false,
+      resetDebugState: () => {
+        rearmCount++;
+      },
+    });
+
+    debugCommand.execute("", ctx);
+    assert.equal(ctx.debugMode, true);
+    assert.equal(rearmCount, 1, "turning debug on must re-arm instrumentation");
+
+    debugCommand.execute("", ctx);
+    assert.equal(ctx.debugMode, false);
+    assert.equal(rearmCount, 1, "turning debug off must not re-arm");
+  });
+
+  test("thinkCommand honors the launch-flag thinking budget from context", async () => {
+    let requestedSettings: any;
+    const handleUpdateSettings = async (method: string, params: any) => {
+      if (method === "updateSettings") requestedSettings = params.settings;
+      return {};
+    };
+    const ctx = createMockContext({
+      thinkingEnabled: false,
+      thinkingBudget: 30000,
+      client: {
+        request: handleUpdateSettings,
+        call: async (method: string, params: any) =>
+          handleUpdateSettings(method, params),
+      } as any,
+      rl: { prompt: () => {} } as any,
+    });
+
+    await thinkCommand.execute("", ctx);
+    assert.deepEqual(requestedSettings, {
+      thinking: { mode: "enabled", budget_tokens: 30000 },
+    });
+  });
+
+  test("backCommand without a previous project refuses without calling the daemon", async () => {
+    // Depends on project.ts's module-scope lastProjectTarget being null:
+    // no earlier test in this file may execute /projects new|focus.
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => ({}),
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => {} } as any,
+    });
+
+    await backCommand.execute("", ctx);
+    assert.equal(daemonCalled, false);
+  });
+
+  test("homeCommand switches to the home session via projectsSwitch", async () => {
+    let switchTarget: string | undefined;
+    const ctx = createMockContext({
+      client: {
+        request: async () => ({}),
+        call: async (_method: string, params: any) => {
+          switchTarget = params?.id_prefix;
+          return { message_count: 3 };
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => {} } as any,
+    });
+
+    await homeCommand.execute("", ctx);
+    assert.equal(switchTarget, "home");
   });
 
   test("abortCommand stops spinner and requests abort on control channel", async () => {

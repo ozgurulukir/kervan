@@ -355,4 +355,90 @@ export const projectCommand: CliCommand = {
   },
 };
 
-export const projectCommands: CliCommand[] = [projectCommand];
+export const homeCommand: CliCommand = {
+  name: "/home",
+  section: "Projects & Git",
+  description: "Switch to the Home HQ session (Central Orchestrator)",
+  execute: async (_args: string, ctx: CliContext): Promise<void> => {
+    try {
+      const result = (await ctx.client.call("projectsSwitch", {
+        id_prefix: "home",
+      })) as { message_count: number };
+      console.log(`\n${FG_GREEN}${BOLD}Switched to Home HQ${RESET}`);
+      console.log(`${DIM}  Session: home (Central Orchestrator)${RESET}`);
+      if (result.message_count > 0) {
+        console.log(
+          `${DIM}  Resumed session (${result.message_count} messages)${RESET}`,
+        );
+      } else {
+        console.log(`${DIM}  Fresh session${RESET}`);
+      }
+      console.log();
+      ctx.currentText = "";
+      ctx.isStreaming = false;
+      ctx.toolCount = 0;
+    } catch (err) {
+      console.error(`${FG_RED}Failed to switch to home: ${err}${RESET}`);
+    }
+    ctx.rl.prompt();
+  },
+};
+
+export const backCommand: CliCommand = {
+  name: "/back",
+  section: "Projects & Git",
+  description: "Switch back to the previous project session",
+  execute: async (_args: string, ctx: CliContext): Promise<void> => {
+    // Shares lastProjectTarget with projectCommand above: every successful
+    // /projects new|focus records the target, so /back can return to it.
+    if (!lastProjectTarget) {
+      console.log(
+        `\n${FG_YELLOW}No previous project to switch back to. Use /projects list${RESET}\n`,
+      );
+      ctx.rl.prompt();
+      return;
+    }
+    try {
+      const result = (await ctx.client.call("projectsSwitch", {
+        id_prefix: lastProjectTarget,
+      })) as {
+        project: {
+          id: string;
+          cwd: string;
+          description?: string;
+          name?: string;
+        };
+        message_count: number;
+      };
+      try {
+        process.chdir(result.project.cwd);
+      } catch {}
+      console.log(
+        `\n${FG_GREEN}${BOLD}Switched back to${RESET} ${result.project.description || result.project.name || result.project.id}`,
+      );
+      console.log(
+        `${DIM}  [${result.project.id}] ${result.project.cwd}${RESET}`,
+      );
+      if (result.message_count > 0) {
+        console.log(
+          `${DIM}  Resumed session (${result.message_count} messages)${RESET}`,
+        );
+      } else {
+        console.log(`${DIM}  Fresh session${RESET}`);
+      }
+      console.log();
+      ctx.currentText = "";
+      ctx.isStreaming = false;
+      ctx.toolCount = 0;
+    } catch (err) {
+      console.error(`${FG_RED}Failed to switch back: ${err}${RESET}`);
+    }
+    ctx.rl.prompt();
+  },
+};
+
+export const projectCommands: CliCommand[] = [
+  projectCommand,
+  homeCommand,
+  backCommand,
+];

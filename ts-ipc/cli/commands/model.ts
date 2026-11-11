@@ -18,7 +18,9 @@ export const thinkCommand: CliCommand = {
   description: "Toggle extended thinking mode",
   execute: async (_args: string, ctx: CliContext): Promise<void> => {
     ctx.thinkingEnabled = !ctx.thinkingEnabled;
-    const thinkingBudget = 10000;
+    // Honor the launch-flag budget (--think [n]) via ctx; tests and other
+    // contexts without the seam keep the historic 10000 default.
+    const thinkingBudget = ctx.thinkingBudget ?? 10000;
     const settings = ctx.thinkingEnabled
       ? { thinking: { mode: "enabled", budget_tokens: thinkingBudget } }
       : { thinking: { mode: "disabled" } };
@@ -64,6 +66,12 @@ export const debugCommand: CliCommand = {
   description: "Toggle timing debug for next query",
   execute: (_args: string, ctx: CliContext): void => {
     ctx.debugMode = !ctx.debugMode;
+    if (ctx.debugMode) {
+      // Re-arm first-query instrumentation, mirroring the inline REPL
+      // handler: without this the timing report prints exactly once per
+      // session and later /debug cycles stay silent.
+      ctx.resetDebugState?.();
+    }
     console.log(
       `\n${ctx.debugMode ? FG_GREEN : FG_YELLOW}Debug timing for next query: ${ctx.debugMode ? "on" : "off"}${RESET}\n`,
     );
