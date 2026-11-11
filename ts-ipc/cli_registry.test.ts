@@ -242,6 +242,8 @@ describe("CommandRegistry", () => {
   });
 
   test("backCommand without a previous project refuses without calling the daemon", async () => {
+    // Depends on project.ts's module-scope lastProjectTarget being null:
+    // no earlier test in this file may execute /projects new|focus.
     let daemonCalled = false;
     const ctx = createMockContext({
       client: {

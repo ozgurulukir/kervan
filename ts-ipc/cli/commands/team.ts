@@ -115,18 +115,30 @@ export const teamCommand: CliCommand = {
         case "spawn":
         case "exec":
         case "results": {
-          // Legacy subcommand set from the pre-registry inline handler. The
-          // canonical surface is /team run — fail loud with the mapping
-          // instead of a generic usage dump.
-          console.log(
-            `\n${FG_YELLOW}'/team ${sub}' was replaced by '/team run'.${RESET}`,
-          );
-          console.log(
-            `  ${DIM}Syntax: /team run [parallel|sequence|dag] [count] <task>${RESET}`,
-          );
-          console.log(
-            `  ${DIM}Progress: /team status <id>  ·  Stop: /team abort <id>${RESET}\n`,
-          );
+          // Legacy subcommand set from the pre-registry inline handler.
+          // Fail loud with per-subcommand guidance instead of a generic
+          // usage dump. `spawn` maps onto `run`; `exec`/`results` have no
+          // REPL replacement — progress is visible via `/team status`,
+          // but per-agent result text is currently unreachable from the
+          // CLI (follow-up: restore a results view over teamResults).
+          if (sub === "spawn") {
+            console.log(
+              `\n${FG_YELLOW}'/team spawn' was replaced by '/team run'.${RESET}`,
+            );
+            console.log(
+              `  ${DIM}Syntax: /team run [parallel|sequence|dag] [count] <task>${RESET}`,
+            );
+          } else {
+            console.log(
+              `\n${FG_YELLOW}'/team ${sub}' is no longer available in the REPL.${RESET}`,
+            );
+            console.log(
+              `  ${DIM}Progress: /team status <id>  ·  Stop: /team abort <id>${RESET}`,
+            );
+            console.log(
+              `  ${DIM}Per-agent result text is not shown by the CLI (planned follow-up).${RESET}\n`,
+            );
+          }
           break;
         }
 
