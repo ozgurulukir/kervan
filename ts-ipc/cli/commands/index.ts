@@ -6,6 +6,7 @@ import { memoryCommands } from "./memory.js";
 import { meshCommands } from "./mesh.js";
 import { modelCommands } from "./model.js";
 import { projectCommands } from "./project.js";
+import { permissionCommands } from "./permissions.js";
 import { sessionCommands } from "./session.js";
 import { specCommands } from "./spec.js";
 import { systemCommands } from "./system.js";
@@ -24,6 +25,7 @@ export * from "./session.js";
 export * from "./git.js";
 export * from "./team.js";
 export * from "./project.js";
+export * from "./permissions.js";
 export * from "./cron.js";
 export * from "./wake.js";
 export * from "./memory.js";
@@ -41,6 +43,7 @@ export const allModularCommands: CliCommand[] = [
   ...gitCommands,
   ...teamCommands,
   ...projectCommands,
+  ...permissionCommands,
   ...cronCommands,
   ...wakeCommands,
   ...memoryCommands,

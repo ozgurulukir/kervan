@@ -11,6 +11,8 @@ import {
   homeCommand,
   memoryCommand,
   meshCommand,
+  permissionCommand,
+  permissionsCommand,
   specCommand,
   taskCommand,
   teamCommand,
@@ -1509,6 +1511,258 @@ describe("CommandRegistry", () => {
     await specCommand.execute("run auth", ctx);
     assert.equal(requests[0].method, "specRun");
     assert.deepEqual(requests[0].params, { feature_name: "auth" });
+    assert.equal(prompted, true);
+  });
+
+  // ── /permission ──
+  test("permissionCommand status queries permissionStatus", async () => {
+    let prompted = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return { rules: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionCommand.execute("status", ctx);
+    assert.deepEqual(requests, ["permissionStatus"]);
+    assert.equal(prompted, true);
+  });
+
+  test("permissionCommand grant sends permissionGrant with tool, action, target", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionCommand.execute("grant bash edit src/**", ctx);
+    assert.equal(requests[0].method, "permissionGrant");
+    assert.deepEqual(requests[0].params, {
+      tool: "bash",
+      action: "edit",
+      target: "src/**",
+      permanent: false,
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionCommand revoke sends permissionRevoke with tool, action, target", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { success: true, removed: 2 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionCommand.execute("revoke bash edit src/**", ctx);
+    assert.equal(requests[0].method, "permissionRevoke");
+    assert.deepEqual(requests[0].params, {
+      tool: "bash",
+      action: "edit",
+      target: "src/**",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionCommand grant without a target refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionCommand.execute("grant bash edit", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  // ── /permissions ──
+  test("permissionsCommand overview queries permissions.info", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { mode: "default" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("", ctx);
+    assert.equal(requests[0].method, "permissions.info");
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand mode sends permissions.setMode", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("mode bypass", ctx);
+    assert.equal(requests[0].method, "permissions.setMode");
+    assert.deepEqual(requests[0].params, { mode: "bypass" });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand timeout sends permissions.setAskTimeout", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("timeout 600", ctx);
+    assert.equal(requests[0].method, "permissions.setAskTimeout");
+    assert.deepEqual(requests[0].params, { seconds: 600 });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand persist sends permissions.setPersistGrants", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("persist off", ctx);
+    assert.equal(requests[0].method, "permissions.setPersistGrants");
+    assert.deepEqual(requests[0].params, { enabled: false });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand allow sends permissions.addRule with category and optional glob", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("allow Bash git *", ctx);
+    assert.equal(requests[0].method, "permissions.addRule");
+    assert.deepEqual(requests[0].params, {
+      category: "allow",
+      tool_name: "Bash",
+      rule_content: "git",
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand remove sends permissions.removeRule with category and tool", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return {};
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("remove deny Bash", ctx);
+    assert.equal(requests[0].method, "permissions.removeRule");
+    assert.deepEqual(requests[0].params, {
+      category: "deny",
+      tool_name: "Bash",
+      rule_content: null,
+    });
+    assert.equal(prompted, true);
+  });
+
+  test("permissionsCommand timeout with invalid seconds refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await permissionsCommand.execute("timeout notanumber", ctx);
+    assert.equal(daemonCalled, false);
     assert.equal(prompted, true);
   });
 });
