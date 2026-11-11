@@ -34,9 +34,13 @@ export function renderTeamResults(res: TeamResultsResult): string[] {
   );
 
   if (Object.keys(res.results).length === 0) {
-    lines.push(
-      `  ${DIM}No completed agent results yet — /team status ${res.team_id} for progress${RESET}`,
-    );
+    if (res.status === "running" || res.status === "pending") {
+      lines.push(
+        `  ${DIM}No completed agent results yet — /team status ${res.team_id} for progress${RESET}`,
+      );
+    } else {
+      lines.push(`  ${DIM}No completed agent results.${RESET}`);
+    }
   }
 
   if (res.agents.length === 0) {
@@ -66,7 +70,9 @@ export function renderTeamResults(res: TeamResultsResult): string[] {
         }
         lines.push(meta);
       } else if (agent.status === "failed") {
-        lines.push(`    ${FG_RED}${agent.error ?? "(no error text)"}${RESET}`);
+        lines.push(
+          `    ${agent.error ? FG_RED + agent.error + RESET : DIM + "(no error text)" + RESET}`,
+        );
         lines.push(meta);
       }
     }

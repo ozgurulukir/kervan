@@ -10,7 +10,6 @@ import {
   FG_YELLOW,
   RESET,
 } from "../../colors.js";
-import type { TeamResultsResult } from "../../protocol/payloads.js";
 import type { CliCommand, CliContext } from "../types.js";
 import { renderTeamResults } from "./teamResults.js";
 
@@ -121,9 +120,9 @@ export const teamCommand: CliCommand = {
           }
 
           ctx.startSpinner(`Fetching results for ${rest}...`);
-          const res = (await ctx.client.call("teamResults", {
+          const res = await ctx.client.call("teamResults", {
             team_id: rest,
-          })) as TeamResultsResult;
+          });
           ctx.stopSpinner();
 
           for (const line of renderTeamResults(res)) {

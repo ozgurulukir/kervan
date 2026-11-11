@@ -367,7 +367,7 @@ Renders an interactive status card showing wave completion, agent statuses, toke
 
 ### 4.4 `/team results <team-id>` (CLI)
 
-Per-agent results, tokens and cost for a finished team.
+Per-agent status, result text, tokens and cost; also works for in-flight teams. CLI REPL only; gateway surfaces do not expose this view yet.
 
 ```text
 /team results team-7f1c8b3e

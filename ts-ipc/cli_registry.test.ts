@@ -15,6 +15,7 @@ import {
   verboseCommand,
 } from "./cli/index.js";
 import { renderTeamResults } from "./cli/commands/teamResults.js";
+import type { TeamResultsResult } from "./protocol/payloads.js";
 import type { CliContext, CommandEntry } from "./cli/types.js";
 
 function createMockContext(overrides: Partial<CliContext> = {}): CliContext {
@@ -609,6 +610,29 @@ describe("CommandRegistry", () => {
       "empty results note is printed",
     );
     assert.equal(prompted, true);
+  });
+
+  test("teamCommand results for a finished team with no results drops the progress pointer", () => {
+    // Regression (review P3-2): the "yet — /team status <id> for progress"
+    // hint is only meaningful while the team can still produce results.
+    const finished: TeamResultsResult = {
+      team_id: "team-dead",
+      status: "failed",
+      results: {},
+      agents: [],
+      total_tokens: 0,
+      total_cost_usd: 0,
+    };
+
+    const lines = renderTeamResults(finished);
+    assert.ok(
+      lines.some((l) => l.includes("No completed agent results.")),
+      "finished teams get a plain empty-results note",
+    );
+    assert.ok(
+      lines.every((l) => !l.includes("/team status")),
+      "no progress pointer for teams that will not advance",
+    );
   });
 
   test("teamCommand results without an id prints usage and never calls the daemon", async () => {
