@@ -15,6 +15,7 @@ import {
   permissionsCommand,
   specCommand,
   taskCommand,
+  telemetryCommand,
   teamCommand,
   templateCommand,
   thinkCommand,
@@ -1762,6 +1763,155 @@ describe("CommandRegistry", () => {
     });
 
     await permissionsCommand.execute("timeout notanumber", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
+  // ── /telemetry ──
+  test("telemetryCommand on and off send telemetry.setEnabled", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { success: true, enabled: params.enabled };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("on", ctx);
+    await telemetryCommand.execute("off", ctx);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].method, "telemetry.setEnabled");
+    assert.deepEqual(requests[0].params, { enabled: true });
+    assert.deepEqual(requests[1].params, { enabled: false });
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand status shows the recording state via telemetryStats", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { enabled: true };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("status", ctx);
+    assert.deepEqual(requests, [{ method: "telemetryStats", params: {} }]);
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand stats queries telemetryStats", async () => {
+    let prompted = false;
+    let spinnerUsed = false;
+    const requests: string[] = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string) => {
+          requests.push(method);
+          return {
+            total_turns: 1,
+            total_tokens: 1000,
+            total_cost_usd: 0.01,
+            total_tools_called: 2,
+            sessions_count: 1,
+            files_modified: 0,
+            avg_response_time_ms: 250,
+            most_used_tool: "bash",
+          };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => (spinnerUsed = true),
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("stats", ctx);
+    assert.deepEqual(requests, ["telemetryStats"]);
+    assert.equal(spinnerUsed, true);
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand trends queries telemetryTrends with parsed days", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { days: 30, daily: [], count: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("trends 30", ctx);
+    assert.equal(requests[0].method, "telemetryTrends");
+    assert.deepEqual(requests[0].params, { days: 30 });
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand export queries telemetryExport with the format", async () => {
+    let prompted = false;
+    const requests: Array<{ method: string; params: any }> = [];
+    const ctx = createMockContext({
+      client: {
+        request: async (method: string, params: any) => {
+          requests.push({ method, params });
+          return { format: "json", data: "{}" };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("export json", ctx);
+    assert.equal(requests[0].method, "telemetryExport");
+    assert.deepEqual(requests[0].params, { format: "json" });
+    assert.equal(prompted, true);
+  });
+
+  test("telemetryCommand export with an invalid format refuses without calling the daemon", async () => {
+    let prompted = false;
+    let daemonCalled = false;
+    const ctx = createMockContext({
+      client: {
+        request: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      startSpinner: () => {},
+      stopSpinner: () => {},
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await telemetryCommand.execute("export xml", ctx);
     assert.equal(daemonCalled, false);
     assert.equal(prompted, true);
   });

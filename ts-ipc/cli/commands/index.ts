@@ -11,6 +11,7 @@ import { sessionCommands } from "./session.js";
 import { specCommands } from "./spec.js";
 import { systemCommands } from "./system.js";
 import { taskCommands } from "./task.js";
+import { telemetryCommands } from "./telemetry.js";
 import { teamCommands } from "./team.js";
 import { templateCommands } from "./template.js";
 import { toolsCommands } from "./tools.js";
@@ -30,6 +31,7 @@ export * from "./cron.js";
 export * from "./wake.js";
 export * from "./memory.js";
 export * from "./task.js";
+export * from "./telemetry.js";
 export * from "./template.js";
 export * from "./spec.js";
 
@@ -48,6 +50,7 @@ export const allModularCommands: CliCommand[] = [
   ...wakeCommands,
   ...memoryCommands,
   ...taskCommands,
+  ...telemetryCommands,
   ...templateCommands,
   ...specCommands,
 ];
