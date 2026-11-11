@@ -82,6 +82,7 @@ import type {
   WakeParams,
   TeamInjectStateParams,
   TeamParams,
+  TeamResultsResult,
   TeamResumeParams,
   TeamSpawnAndRunParams,
   TeamSpawnParams,
@@ -203,7 +204,7 @@ export interface IpcMethodMap {
   teamSpawn: { params: TeamSpawnParams; result: unknown };
   teamList: { params: void; result: { teams: unknown[] } };
   teamStatus: { params: TeamParams; result: unknown };
-  teamResults: { params: TeamParams; result: unknown };
+  teamResults: { params: TeamParams; result: TeamResultsResult };
   teamAbort: { params: TeamParams; result: unknown };
   teamExecute: { params: TeamParams; result: unknown };
   teamSpawnAndRun: { params: TeamSpawnAndRunParams; result: unknown };

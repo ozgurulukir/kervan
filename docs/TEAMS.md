@@ -365,7 +365,15 @@ Renders an interactive status card showing wave completion, agent statuses, toke
 /team status team-7f1c8b3e
 ```
 
-### 4.4 `/team abort <team-id>`
+### 4.4 `/team results <team-id>` (CLI)
+
+Per-agent results, tokens and cost for a finished team.
+
+```text
+/team results team-7f1c8b3e
+```
+
+### 4.5 `/team abort <team-id>`
 
 Stops execution of an active team.
 
@@ -373,7 +381,7 @@ Stops execution of an active team.
 /team abort team-7f1c8b3e
 ```
 
-### 4.5 `/catalog`
+### 4.6 `/catalog`
 
 Inspect and list assets from the central catalog:
 

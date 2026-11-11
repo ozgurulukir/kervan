@@ -404,6 +404,133 @@ describe("CommandRegistry", () => {
     assert.equal(prompted, true);
   });
 
+  test("teamCommand results dispatches teamResults and renders per-agent outcomes", async () => {
+    let queriedMethod = "";
+    let queriedParams: unknown = null;
+    let prompted = false;
+
+    const handleRpc = async (method: string, params: any) => {
+      if (method === "teamResults") {
+        queriedMethod = method;
+        queriedParams = params;
+        return {
+          team_id: "team-7f1c",
+          status: "completed",
+          results: { agent_a: "All checks passed." },
+          agents: [
+            {
+              id: "agent_a",
+              status: "completed",
+              result: "All checks passed.",
+              error: null,
+              tokens_used: 1200,
+              cost_usd: 0.0123,
+            },
+            {
+              id: "agent_b",
+              status: "completed",
+              result: null,
+              error: null,
+              tokens_used: 90,
+              cost_usd: 0.0009,
+            },
+            {
+              id: "agent_c",
+              status: "failed",
+              result: null,
+              error: "boom",
+              tokens_used: 300,
+              cost_usd: 0.003,
+            },
+            {
+              id: "agent_d",
+              status: "skipped",
+              result: null,
+              error: null,
+              tokens_used: 0,
+              cost_usd: 0,
+            },
+          ],
+          total_tokens: 1590,
+          total_cost_usd: 0.0162,
+        };
+      }
+      return {};
+    };
+
+    const ctx = createMockContext({
+      client: {
+        request: handleRpc,
+        call: async (method: string, params: any) => handleRpc(method, params),
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await teamCommand.execute("results team-7f1c", ctx);
+    assert.equal(queriedMethod, "teamResults");
+    assert.deepEqual(queriedParams, { team_id: "team-7f1c" });
+    assert.equal(prompted, true);
+  });
+
+  test("teamCommand results renders an in-flight team without completed results yet", async () => {
+    let prompted = false;
+
+    const handleRpc = async (method: string) => {
+      if (method === "teamResults") {
+        return {
+          team_id: "team-live",
+          status: "running",
+          results: {},
+          agents: [
+            {
+              id: "agent_a",
+              status: "running",
+              result: null,
+              error: null,
+              tokens_used: 42,
+              cost_usd: 0.001,
+            },
+          ],
+          total_tokens: 42,
+          total_cost_usd: 0.001,
+        };
+      }
+      return {};
+    };
+
+    const ctx = createMockContext({
+      client: {
+        request: handleRpc,
+        call: async (method: string) => handleRpc(method),
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await teamCommand.execute("results team-live", ctx);
+    assert.equal(prompted, true);
+  });
+
+  test("teamCommand results without an id prints usage and never calls the daemon", async () => {
+    let daemonCalled = false;
+    let prompted = false;
+
+    const ctx = createMockContext({
+      client: {
+        request: async () => ({}),
+        call: async () => {
+          daemonCalled = true;
+          return {};
+        },
+        disconnect: async () => {},
+      } as any,
+      rl: { prompt: () => (prompted = true) } as any,
+    });
+
+    await teamCommand.execute("results", ctx);
+    assert.equal(daemonCalled, false);
+    assert.equal(prompted, true);
+  });
+
   test("state proxies correctly mutate outer scope variables", () => {
     let outerThinking = false;
     let outerDebug = false;

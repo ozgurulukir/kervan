@@ -322,6 +322,24 @@ export interface TeamParams {
   team_id: string;
 }
 
+export interface TeamResultsAgent {
+  id: string;
+  status: string; // "pending" | "running" | "completed" | "failed" | "skipped"
+  result: string | null;
+  error: string | null;
+  tokens_used: number;
+  cost_usd: number;
+}
+
+export interface TeamResultsResult {
+  team_id: string;
+  status: string; // "pending" | "running" | "completed" | "failed" | "aborted"
+  results: Record<string, string>;
+  agents: TeamResultsAgent[];
+  total_tokens: number;
+  total_cost_usd: number;
+}
+
 export interface TeamSpawnAndRunParams {
   count?: number;
   mode: string;
