@@ -509,6 +509,10 @@ async fn run_event_loop(
     renderer: &mut CockpitRenderer,
     fallback_team_id: &str,
 ) -> Result<(), String> {
+    // Outcome tracking: a failed team execution or a daemon connection lost
+    // before completion used to break out and return Ok(()), so `run` exited 0
+    // and printed "✨ Done." over a failed execution.
+    let mut completed_success: Option<bool> = None;
     loop {
         let msg = match conn.recv_message().await {
             Ok(m) => m,
@@ -519,36 +523,46 @@ async fn run_event_loop(
 
         match msg {
             JsonRpcMessage::Notification(notif) => {
-                if let Ok(event) = serde_json::from_value::<TeamEvent>(notif.params.clone()) {
-                    let team_id = match &event {
-                        TeamEvent::Started { team_id, .. } => team_id.clone(),
-                        TeamEvent::WaveStarted { team_id, .. } => team_id.clone(),
-                        TeamEvent::AgentProgress { team_id, .. } => team_id.clone(),
-                        TeamEvent::AgentCompleted { team_id, .. } => team_id.clone(),
-                        TeamEvent::WavePaused { team_id, .. } => team_id.clone(),
-                        TeamEvent::WaveCompleted { team_id, .. } => team_id.clone(),
-                        TeamEvent::Completed { team_id, .. } => team_id.clone(),
-                        TeamEvent::ArtifactSaved { team_id, .. } => team_id.clone(),
-                        TeamEvent::ArtifactConflict { team_id, .. } => team_id.clone(),
-                        TeamEvent::Error { team_id, .. } => team_id.clone(),
-                    };
-                    if renderer.team_id.is_none() && !team_id.is_empty() {
-                        renderer.team_id = Some(team_id.clone());
+                let event = match serde_json::from_value::<TeamEvent>(notif.params.clone()) {
+                    Ok(event) => event,
+                    Err(e) => {
+                        eprintln!(
+                            "warning: undecodable team event on '{}': {}",
+                            notif.method, e
+                        );
+                        continue;
                     }
+                };
+                let team_id = match &event {
+                    TeamEvent::Started { team_id, .. } => team_id.clone(),
+                    TeamEvent::WaveStarted { team_id, .. } => team_id.clone(),
+                    TeamEvent::AgentProgress { team_id, .. } => team_id.clone(),
+                    TeamEvent::AgentCompleted { team_id, .. } => team_id.clone(),
+                    TeamEvent::WavePaused { team_id, .. } => team_id.clone(),
+                    TeamEvent::WaveCompleted { team_id, .. } => team_id.clone(),
+                    TeamEvent::Completed { team_id, .. } => team_id.clone(),
+                    TeamEvent::ArtifactSaved { team_id, .. } => team_id.clone(),
+                    TeamEvent::ArtifactConflict { team_id, .. } => team_id.clone(),
+                    TeamEvent::Error { team_id, .. } => team_id.clone(),
+                };
+                if renderer.team_id.is_none() && !team_id.is_empty() {
+                    renderer.team_id = Some(team_id.clone());
+                }
 
-                    let is_paused = matches!(event, TeamEvent::WavePaused { .. });
-                    let is_completed = matches!(event, TeamEvent::Completed { .. });
+                let is_paused = matches!(event, TeamEvent::WavePaused { .. });
+                let is_completed = matches!(event, TeamEvent::Completed { .. });
 
-                    renderer.render_event(&event);
+                renderer.render_event(&event);
 
-                    if is_paused {
-                        let active_id = renderer.team_id.as_deref().unwrap_or(fallback_team_id);
-                        handle_checkpoint(conn, active_id, &notif.params).await?;
-                    }
+                if is_paused {
+                    let active_id = renderer.team_id.as_deref().unwrap_or(fallback_team_id);
+                    handle_checkpoint(conn, active_id, &notif.params).await?;
+                }
 
-                    if is_completed {
-                        break;
-                    }
+                if is_completed {
+                    completed_success =
+                        Some(matches!(event, TeamEvent::Completed { success: true, .. }));
+                    break;
                 }
             }
             JsonRpcMessage::Response(resp) => {
@@ -570,6 +584,7 @@ async fn run_event_loop(
                         .and_then(|c| c.as_f64())
                         .unwrap_or(0.0);
                     renderer.render_summary(is_success, tokens, cost, duration);
+                    completed_success = Some(is_success);
                     break;
                 }
             }
@@ -580,7 +595,11 @@ async fn run_event_loop(
             _ => {}
         }
     }
-    Ok(())
+    match completed_success {
+        Some(true) => Ok(()),
+        Some(false) => Err("team execution failed".to_string()),
+        None => Err("daemon connection lost before team completion".to_string()),
+    }
 }
 
 // ── Commands ───────────────────────────────────────────────────
@@ -3734,5 +3753,131 @@ Mis-typed invocations surface as errors, not surprise persists.
             "--from must not consume --follow as its value"
         );
         assert!(res_flag.unwrap_err().contains("'--from' requires a value"));
+    }
+
+    /// Unique local-socket name per call: on Windows the pipe name derives
+    /// from the FILE name only (`kervan-<file_name>`), so parallel tests
+    /// binding the same file name race on the first pipe instance and fail
+    /// with Access Denied.
+    fn unique_test_socket_name() -> String {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("run-outcome-{}-{}.sock", std::process::id(), seq)
+    }
+
+    /// Event-loop exit-semantics harness: the daemon side of a real local IPC
+    /// connection pushes notifications, the client side runs
+    /// `run_event_loop` exactly as `run`/`attach` do.
+    async fn run_event_loop_with_daemon_events(
+        events: Vec<(&'static str, serde_json::Value)>,
+    ) -> Result<(), String> {
+        use kervan_core::ipc::server::IpcServer;
+        use kervan_core::platform::ipc;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let socket_path = temp_dir.path().join(unique_test_socket_name());
+        let server = IpcServer::bind(&socket_path).await.unwrap();
+        let peer = ipc::connect(&socket_path).await.unwrap();
+
+        let daemon = tokio::spawn(async move {
+            let mut conn = server.accept().await.unwrap();
+            for (method, params) in events {
+                conn.send_notification(method, params).await.unwrap();
+            }
+        });
+
+        let mut conn = IpcConnection::from_stream(peer);
+        let mut renderer = CockpitRenderer::new();
+        let res = run_event_loop(&mut conn, &mut renderer, "").await;
+        daemon.await.unwrap();
+        res
+    }
+
+    #[tokio::test]
+    async fn test_run_event_loop_fails_when_team_completes_unsuccessfully() {
+        let res = run_event_loop_with_daemon_events(vec![(
+            "team/completed",
+            serde_json::json!({
+                "type": "completed",
+                "team_id": "t-fail",
+                "success": false,
+                "total_tokens": 10,
+                "total_cost_usd": 0.01,
+            }),
+        )])
+        .await;
+        assert!(
+            res.is_err(),
+            "a failed Completed event must fail the run command"
+        );
+        assert!(res.unwrap_err().contains("team execution failed"));
+    }
+
+    #[tokio::test]
+    async fn test_run_event_loop_succeeds_when_team_completes_successfully() {
+        let res = run_event_loop_with_daemon_events(vec![(
+            "team/completed",
+            serde_json::json!({
+                "type": "completed",
+                "team_id": "t-ok",
+                "success": true,
+                "total_tokens": 10,
+                "total_cost_usd": 0.01,
+            }),
+        )])
+        .await;
+        assert!(
+            res.is_ok(),
+            "a successful Completed event must keep the run command green: {:?}",
+            res
+        );
+    }
+
+    #[tokio::test]
+    async fn test_run_event_loop_fails_when_daemon_disconnects_before_completion() {
+        use kervan_core::ipc::server::IpcServer;
+        use kervan_core::platform::ipc;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let socket_path = temp_dir.path().join(unique_test_socket_name());
+        let server = IpcServer::bind(&socket_path).await.unwrap();
+        let peer = ipc::connect(&socket_path).await.unwrap();
+
+        // The daemon side vanishes without ever emitting a Completed event.
+        let daemon_conn = server.accept().await.unwrap();
+        drop(daemon_conn);
+        drop(server);
+
+        let mut conn = IpcConnection::from_stream(peer);
+        let mut renderer = CockpitRenderer::new();
+        let res = run_event_loop(&mut conn, &mut renderer, "").await;
+        assert!(
+            res.is_err(),
+            "a connection lost before completion must fail the run command"
+        );
+        assert!(res.unwrap_err().contains("daemon connection lost"));
+    }
+
+    #[tokio::test]
+    async fn test_run_event_loop_keeps_running_after_undecodable_event() {
+        let res = run_event_loop_with_daemon_events(vec![
+            ("team/garbage", serde_json::json!({"not": "a team event"})),
+            (
+                "team/completed",
+                serde_json::json!({
+                    "type": "completed",
+                    "team_id": "t-recover",
+                    "success": true,
+                    "total_tokens": 5,
+                    "total_cost_usd": 0.0,
+                }),
+            ),
+        ])
+        .await;
+        assert!(
+            res.is_ok(),
+            "an undecodable event must warn and continue, not end the run: {:?}",
+            res
+        );
     }
 }
