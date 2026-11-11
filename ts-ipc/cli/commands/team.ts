@@ -12,6 +12,7 @@ import {
 } from "../../colors.js";
 import type { TeamResultsResult } from "../../protocol/payloads.js";
 import type { CliCommand, CliContext } from "../types.js";
+import { renderTeamResults } from "./teamResults.js";
 
 interface TeamSummaryItem {
   id: string;
@@ -125,63 +126,9 @@ export const teamCommand: CliCommand = {
           })) as TeamResultsResult;
           ctx.stopSpinner();
 
-          const teamStatusColor =
-            res.status === "completed"
-              ? FG_GREEN
-              : res.status === "failed"
-                ? FG_RED
-                : res.status === "running"
-                  ? FG_CYAN
-                  : FG_YELLOW;
-
-          console.log(
-            `\n${FG_ORANGE}${BOLD}Team Results${RESET} ${DIM}(${res.team_id})${RESET} ${teamStatusColor}${res.status}${RESET}`,
-          );
-
-          if (Object.keys(res.results).length === 0) {
-            console.log(
-              `  ${DIM}No completed agent results yet — /team status ${rest} for progress${RESET}`,
-            );
+          for (const line of renderTeamResults(res)) {
+            console.log(line);
           }
-
-          if (res.agents.length === 0) {
-            console.log(`  ${DIM}No agent results recorded.${RESET}`);
-          } else {
-            for (const agent of res.agents) {
-              const aColor =
-                agent.status === "completed"
-                  ? FG_GREEN
-                  : agent.status === "failed"
-                    ? FG_RED
-                    : agent.status === "running"
-                      ? FG_CYAN
-                      : FG_GRAY;
-              console.log(
-                `\n  ${aColor}•${RESET} ${FG_WHITE}${agent.id}${RESET} ${aColor}${agent.status}${RESET}`,
-              );
-              const meta = `    ${DIM}${agent.tokens_used.toLocaleString()} tokens · $${agent.cost_usd.toFixed(4)}${RESET}`;
-              if (agent.status === "completed") {
-                const text = res.results[agent.id];
-                if (text) {
-                  for (const line of text.split("\n")) {
-                    console.log(`    ${line}`);
-                  }
-                } else {
-                  console.log(`    ${DIM}(no result text)${RESET}`);
-                }
-                console.log(meta);
-              } else if (agent.status === "failed") {
-                console.log(
-                  `    ${FG_RED}${agent.error ?? "(no error text)"}${RESET}`,
-                );
-                console.log(meta);
-              }
-            }
-          }
-
-          console.log(
-            `\n  ${DIM}${res.total_tokens.toLocaleString()} tokens · $${res.total_cost_usd.toFixed(4)}${RESET}\n`,
-          );
           break;
         }
 

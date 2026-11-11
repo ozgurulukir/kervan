@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { describe, mock, test } from "node:test";
 import {
   abortCommand,
   allModularCommands,
@@ -14,6 +14,7 @@ import {
   toolsCommand,
   verboseCommand,
 } from "./cli/index.js";
+import { renderTeamResults } from "./cli/commands/teamResults.js";
 import type { CliContext, CommandEntry } from "./cli/types.js";
 
 function createMockContext(overrides: Partial<CliContext> = {}): CliContext {
@@ -409,51 +410,115 @@ describe("CommandRegistry", () => {
     let queriedParams: unknown = null;
     let prompted = false;
 
+    const payload = {
+      team_id: "team-7f1c",
+      status: "completed",
+      results: { agent_a: "All checks passed." },
+      agents: [
+        {
+          id: "agent_a",
+          status: "completed",
+          result: "All checks passed.",
+          error: null,
+          tokens_used: 1200,
+          cost_usd: 0.0123,
+        },
+        {
+          id: "agent_b",
+          status: "completed",
+          result: null,
+          error: null,
+          tokens_used: 90,
+          cost_usd: 0.0009,
+        },
+        {
+          id: "agent_c",
+          status: "failed",
+          result: null,
+          error: "boom",
+          tokens_used: 300,
+          cost_usd: 0.003,
+        },
+        {
+          id: "agent_d",
+          status: "skipped",
+          result: null,
+          error: null,
+          tokens_used: 0,
+          cost_usd: 0,
+        },
+        {
+          id: "agent_e",
+          status: "failed",
+          result: null,
+          error: null,
+          tokens_used: 0,
+          cost_usd: 0,
+        },
+      ],
+      total_tokens: 1590,
+      total_cost_usd: 0.0162,
+    };
+
+    // Pure renderer layer: assert the actual output lines (fragments must not
+    // cross ANSI color boundaries so they hold with and without colors).
+    const lines = renderTeamResults(payload);
+    assert.ok(
+      lines.some(
+        (l) =>
+          l.includes("Team Results") &&
+          l.includes("team-7f1c") &&
+          l.includes("completed"),
+      ),
+      "header names the team and its status",
+    );
+    assert.ok(
+      lines.includes("    All checks passed."),
+      "completed agent prints its result text",
+    );
+    assert.ok(
+      lines.some((l) => l.includes("(no result text)")),
+      "completed agent without result text gets a placeholder",
+    );
+    assert.ok(
+      lines.some((l) => l.includes("boom")),
+      "failed agent prints its error text",
+    );
+    assert.ok(
+      lines.some((l) => l.includes("(no error text)")),
+      "failed agent without error text gets a placeholder",
+    );
+    assert.ok(
+      lines.some((l) => l.includes("agent_d") && l.includes("skipped")),
+      "skipped agent shows its status",
+    );
+    assert.ok(
+      lines.some((l) =>
+        l.includes(
+          `${(1200).toLocaleString()} tokens · $${(0.0123).toFixed(4)}`,
+        ),
+      ),
+      "per-agent tokens and cost meta line",
+    );
+    assert.ok(
+      lines.some((l) =>
+        l.includes(
+          `${(1590).toLocaleString()} tokens · $${(0.0162).toFixed(4)}`,
+        ),
+      ),
+      "totals footer with tokens and cost",
+    );
+
+    // Command layer: dispatches the RPC and prints the rendered lines.
+    const logs: string[] = [];
+    const logMock = mock.method(console, "log", (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
     const handleRpc = async (method: string, params: any) => {
       if (method === "teamResults") {
         queriedMethod = method;
         queriedParams = params;
-        return {
-          team_id: "team-7f1c",
-          status: "completed",
-          results: { agent_a: "All checks passed." },
-          agents: [
-            {
-              id: "agent_a",
-              status: "completed",
-              result: "All checks passed.",
-              error: null,
-              tokens_used: 1200,
-              cost_usd: 0.0123,
-            },
-            {
-              id: "agent_b",
-              status: "completed",
-              result: null,
-              error: null,
-              tokens_used: 90,
-              cost_usd: 0.0009,
-            },
-            {
-              id: "agent_c",
-              status: "failed",
-              result: null,
-              error: "boom",
-              tokens_used: 300,
-              cost_usd: 0.003,
-            },
-            {
-              id: "agent_d",
-              status: "skipped",
-              result: null,
-              error: null,
-              tokens_used: 0,
-              cost_usd: 0,
-            },
-          ],
-          total_tokens: 1590,
-          total_cost_usd: 0.0162,
-        };
+        return payload;
       }
       return {};
     };
@@ -466,36 +531,58 @@ describe("CommandRegistry", () => {
       rl: { prompt: () => (prompted = true) } as any,
     });
 
-    await teamCommand.execute("results team-7f1c", ctx);
+    try {
+      await teamCommand.execute("results team-7f1c", ctx);
+    } finally {
+      logMock.mock.restore();
+    }
+    const printed = logs.join("\n");
     assert.equal(queriedMethod, "teamResults");
     assert.deepEqual(queriedParams, { team_id: "team-7f1c" });
+    assert.ok(printed.includes("team-7f1c"), "header is printed");
+    assert.ok(
+      printed.includes("All checks passed."),
+      "rendered lines are printed by the command",
+    );
     assert.equal(prompted, true);
   });
 
   test("teamCommand results renders an in-flight team without completed results yet", async () => {
+    let queriedMethod = "";
     let prompted = false;
 
-    const handleRpc = async (method: string) => {
-      if (method === "teamResults") {
-        return {
-          team_id: "team-live",
+    const payload = {
+      team_id: "team-live",
+      status: "running",
+      results: {},
+      agents: [
+        {
+          id: "agent_a",
           status: "running",
-          results: {},
-          agents: [
-            {
-              id: "agent_a",
-              status: "running",
-              result: null,
-              error: null,
-              tokens_used: 42,
-              cost_usd: 0.001,
-            },
-          ],
-          total_tokens: 42,
-          total_cost_usd: 0.001,
-        };
-      }
-      return {};
+          result: null,
+          error: null,
+          tokens_used: 42,
+          cost_usd: 0.001,
+        },
+      ],
+      total_tokens: 42,
+      total_cost_usd: 0.001,
+    };
+
+    // Pure renderer layer: an in-flight team with no completed results still
+    // points at /team status for progress.
+    assert.ok(
+      renderTeamResults(payload).some((l) =>
+        l.includes(
+          "No completed agent results yet — /team status team-live for progress",
+        ),
+      ),
+      "empty results note points at /team status",
+    );
+
+    const handleRpc = async (method: string) => {
+      queriedMethod = method;
+      return payload;
     };
 
     const ctx = createMockContext({
@@ -506,7 +593,21 @@ describe("CommandRegistry", () => {
       rl: { prompt: () => (prompted = true) } as any,
     });
 
-    await teamCommand.execute("results team-live", ctx);
+    const logs: string[] = [];
+    const logMock = mock.method(console, "log", (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
+    try {
+      await teamCommand.execute("results team-live", ctx);
+    } finally {
+      logMock.mock.restore();
+    }
+
+    assert.equal(queriedMethod, "teamResults");
+    assert.ok(
+      logs.join("\n").includes("No completed agent results yet"),
+      "empty results note is printed",
+    );
     assert.equal(prompted, true);
   });
 
