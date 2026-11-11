@@ -7,8 +7,11 @@ import { meshCommands } from "./mesh.js";
 import { modelCommands } from "./model.js";
 import { projectCommands } from "./project.js";
 import { sessionCommands } from "./session.js";
+import { specCommands } from "./spec.js";
 import { systemCommands } from "./system.js";
+import { taskCommands } from "./task.js";
 import { teamCommands } from "./team.js";
+import { templateCommands } from "./template.js";
 import { toolsCommands } from "./tools.js";
 import { wakeCommands } from "./wake.js";
 
@@ -24,6 +27,9 @@ export * from "./project.js";
 export * from "./cron.js";
 export * from "./wake.js";
 export * from "./memory.js";
+export * from "./task.js";
+export * from "./template.js";
+export * from "./spec.js";
 
 export const allModularCommands: CliCommand[] = [
   ...systemCommands,
@@ -38,4 +44,7 @@ export const allModularCommands: CliCommand[] = [
   ...cronCommands,
   ...wakeCommands,
   ...memoryCommands,
+  ...taskCommands,
+  ...templateCommands,
+  ...specCommands,
 ];
