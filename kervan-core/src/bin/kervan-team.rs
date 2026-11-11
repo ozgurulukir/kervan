@@ -3018,6 +3018,20 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    /// Serializes every test that mutates XDG_RUNTIME_DIR: env vars are
+    /// process-global state while libtest runs tests on parallel OS threads,
+    /// so unsynchronized set/remove raced other tests' socket resolution.
+    /// Tokio's async Mutex (unlike std's) is designed to be held across the
+    /// awaits these tests perform, and releases automatically on panic.
+    static ENV_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+    async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await
+    }
+
     #[test]
     fn test_resolve_dag_path_success() {
         let path = resolve_dag_path("software_audit_dag.json");
@@ -3133,6 +3147,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_run_fallback_success() {
+        let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
         std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
@@ -3151,6 +3166,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_run_if_stale_not_skipped_when_missing() {
+        let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
         std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
@@ -3170,6 +3186,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cmd_run_if_stale_skipped_when_fresh() {
+        let _env_guard = env_lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let cat_file = temp_dir.path().join("catalog.jsonl");
 
@@ -3197,29 +3214,55 @@ mod tests {
         };
         store.insert(entry).await.unwrap();
 
-        // Create a minimal DAG where the leaf has output_file = report_path
-        let dag_json = format!(
-            r#"{{
-                "id": "test-fresh-dag",
-                "name": "Fresh DAG",
-                "task": "Test task",
-                "mode": "dag",
-                "created_at": "2026-09-12T00:00:00Z",
-                "agents": [
-                    {{
-                        "id": "reporter",
-                        "name": "Reporter",
-                        "prompt": "generate report",
-                        "status": "pending",
-                        "dependencies": [],
-                        "output_file": "{}"
-                    }}
-                ]
-            }}"#,
-            report_path.to_str().unwrap()
-        );
+        // Create a minimal DAG where the leaf has output_file = report_path.
+        // Built via serde_json so a Windows path (`C:\Users\...`) is escaped
+        // correctly: format! interpolation emitted raw `\U` sequences, which
+        // is invalid JSON and failed load_dag before freshness even ran.
+        let dag_json = serde_json::json!({
+            "id": "test-fresh-dag",
+            "name": "Fresh DAG",
+            "task": "Test task",
+            "mode": "dag",
+            "created_at": "2026-09-12T00:00:00Z",
+            "agents": [
+                {
+                    "id": "reporter",
+                    "name": "Reporter",
+                    "prompt": "generate report",
+                    "status": "pending",
+                    "dependencies": [],
+                    "output_file": report_path.to_string_lossy()
+                }
+            ]
+        })
+        .to_string();
         let dag_file = temp_dir.path().join("dag.json");
         std::fs::write(&dag_file, dag_json).unwrap();
+
+        // Pin the fresh-skip verdict through the seam directly: cmd_run_in's
+        // stdout cannot be captured, so the skip path is asserted here. The
+        // cataloged deliverable must be reported fresh, and a missing output
+        // file must NOT produce a skip verdict.
+        let team = load_dag(dag_file.to_str().unwrap()).unwrap();
+        let fresh = detect_fresh_skip(&team, Some(&cat_file)).await;
+        assert_eq!(
+            fresh,
+            vec![report_path.to_string_lossy().to_string()],
+            "the cataloged deliverable must be reported fresh (skip verdict)"
+        );
+        let mut stale_team = team.clone();
+        stale_team.agents[0].output_file = Some(
+            temp_dir
+                .path()
+                .join("missing.html")
+                .to_string_lossy()
+                .to_string(),
+        );
+        let not_fresh = detect_fresh_skip(&stale_team, Some(&cat_file)).await;
+        assert!(
+            not_fresh.is_empty(),
+            "a missing deliverable must not produce a skip verdict"
+        );
 
         let prev_xdg = std::env::var("XDG_RUNTIME_DIR").ok();
         std::env::set_var("XDG_RUNTIME_DIR", temp_dir.path());
