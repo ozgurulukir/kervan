@@ -271,7 +271,7 @@ kervan-team decisions list [--project <slug>] [--category decision] [--json]
 kervan-team catalog extract-decisions docs/adr/0001-record-architecture.md [--dry-run]
 ```
 
-Unknown flags and stray positional arguments fail closed — a typo'd `--dryrun` is rejected with the accepted-flag list instead of silently running the real persist — and the command reports truthful persistence outcomes (`created` / `updated` / `skipped`, plus `rejected` / `failed` when any decision did not land in memory).
+Unknown flags and stray positional arguments fail closed — a typo'd `--dryrun` is rejected with the accepted-flag list instead of silently running the real persist — and the command reports truthful persistence outcomes (`created` / `updated` / `skipped`, plus `rejected` / `failed` when any decision did not land in memory). Value-taking flags refuse another flag as their value (`--project --dry-run` errors out instead of eating `--dry-run` and falling back to the default memory store).
 
 Sub-agents in subsequent waves or future team sessions can query these decisions directly via `MemorySearchTool(category: "decision")`.
 

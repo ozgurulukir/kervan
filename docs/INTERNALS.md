@@ -78,7 +78,7 @@ To prevent loss of architectural context between sub-agent sessions, Kervan auto
      kervan-team catalog extract-decisions <urn_or_path> [--project <slug>] [--dry-run]
      ```
 
-     Subcommand flags fail closed: unknown flags and stray positional arguments are rejected with the accepted-flag list (a typo'd `--dryrun` used to be silently ignored and run the real persist). The success line reports truthful store outcomes (`created` / `updated` / `skipped`), with `rejected` (memory content validation) and `failed` (store write errors) called out separately instead of counting raw extractions as persisted.
+     Subcommand flags fail closed: unknown flags and stray positional arguments are rejected with the accepted-flag list (a typo'd `--dryrun` used to be silently ignored and run the real persist). Value-taking flags are equally fail closed: a flag passed where a value belongs (`--project --dry-run`) is rejected instead of being eaten as the value — which used to resolve the DEFAULT memory store and still run the real persist — and `tail --from` requires a valid sequence number instead of silently tailing from the beginning. The success line reports truthful store outcomes (`created` / `updated` / `skipped`), with `rejected` (memory content validation) and `failed` (store write errors) called out separately instead of counting raw extractions as persisted.
 
 #### Episodic Staleness & Incident Memory Cases (`incidents.rs`)
 

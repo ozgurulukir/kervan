@@ -1068,40 +1068,28 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--category" | "-c" => {
-                if i + 1 < args.len() {
-                    category = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--category requires a value".into());
-                }
+                let raw = flag_value(args, "--category", i)?;
+                category = Some(raw);
+                i += 2;
             }
             "--project" | "-p" => {
-                if i + 1 < args.len() {
-                    project = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--project requires a value".into());
-                }
+                let raw = flag_value(args, "--project", i)?;
+                project = Some(raw);
+                i += 2;
             }
             "--limit" | "-l" => {
-                if i + 1 < args.len() {
-                    limit = args[i + 1].parse().unwrap_or(50);
-                    i += 2;
-                } else {
-                    return Err("--limit requires a number".into());
-                }
+                let raw = flag_value(args, "--limit", i)?;
+                limit = raw.parse().unwrap_or(50);
+                i += 2;
             }
             "--stale-only" => {
                 stale_only = true;
                 i += 1;
             }
             "--at" => {
-                if i + 1 < args.len() {
-                    at_spec = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--at requires a sequence number or timestamp".into());
-                }
+                let raw = flag_value(args, "--at", i)?;
+                at_spec = Some(raw);
+                i += 2;
             }
             other => {
                 return Err(unknown_flag_err(
@@ -1340,12 +1328,9 @@ async fn cmd_catalog_sync(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--category" | "-c" => {
-                if i + 1 < args.len() {
-                    category = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--category requires a value".into());
-                }
+                let raw = flag_value(args, "--category", i)?;
+                category = Some(raw);
+                i += 2;
             }
             other => {
                 return Err(unknown_flag_err(other, &["--category", "-c"]));
@@ -1396,6 +1381,21 @@ fn unknown_flag_err(arg: &str, accepted: &[&str]) -> String {
     )
 }
 
+/// Guard for every value-taking flag: the token after `args[i]` is returned
+/// only when it exists AND is not itself a flag. Value flags used to consume
+/// `args[i + 1]` unconditionally, so `--project --dry-run` silently set
+/// project="--dry-run" (resolution fell back to the DEFAULT memory store)
+/// while the real destructive action still ran without its `--dry-run`.
+fn flag_value(args: &[String], flag: &str, i: usize) -> Result<String, String> {
+    match args.get(i + 1) {
+        Some(v) if !v.starts_with('-') => Ok(v.clone()),
+        _ => Err(format!(
+            "'{}' requires a value (got another flag or nothing)",
+            flag
+        )),
+    }
+}
+
 fn parse_duration_to_days(s: &str) -> Result<u32, String> {
     let trimmed = s.trim().to_lowercase();
     if trimmed.ends_with('d') {
@@ -1430,26 +1430,17 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--keep" | "-k" => {
-                if i + 1 < args.len() {
-                    keep = args[i + 1].parse().map_err(|_| {
-                        format!(
-                            "--keep requires a number, got '{}'. Example: --keep 5",
-                            args[i + 1]
-                        )
-                    })?;
-                    i += 2;
-                } else {
-                    return Err("--keep requires a number".into());
-                }
+                let raw = flag_value(args, "--keep", i)?;
+                keep = raw.parse().map_err(|_| {
+                    format!("--keep requires a number, got '{}'. Example: --keep 5", raw)
+                })?;
+                i += 2;
             }
             "--older-than" => {
-                if i + 1 < args.len() {
-                    let days = parse_duration_to_days(&args[i + 1])?;
-                    max_age_days = Some(days);
-                    i += 2;
-                } else {
-                    return Err("--older-than requires a duration (e.g. 7d, 30d)".into());
-                }
+                let raw = flag_value(args, "--older-than", i)?;
+                let days = parse_duration_to_days(&raw)?;
+                max_age_days = Some(days);
+                i += 2;
             }
             "--dry-run" | "-n" => {
                 dry_run = true;
@@ -1578,42 +1569,34 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--from" => {
-                if i + 1 < args.len() {
-                    from_seq = args[i + 1].parse().ok();
-                    i += 2;
-                } else {
-                    return Err("--from requires a sequence number".into());
-                }
+                let raw = flag_value(args, "--from", i)?;
+                let seq: i64 = raw.parse().map_err(|_| {
+                    format!(
+                        "--from requires a sequence number, got '{}'. Example: --from 20",
+                        raw
+                    )
+                })?;
+                from_seq = Some(seq);
+                i += 2;
             }
             "--follow" | "-f" => {
                 follow = true;
                 i += 1;
             }
             "--limit" | "-n" => {
-                if i + 1 < args.len() {
-                    limit = args[i + 1].parse().unwrap_or(50);
-                    i += 2;
-                } else {
-                    return Err("--limit requires a number".into());
-                }
+                let raw = flag_value(args, "--limit", i)?;
+                limit = raw.parse().unwrap_or(50);
+                i += 2;
             }
             "--prefix" => {
-                if i + 1 < args.len() {
-                    stream_prefix = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--prefix requires a string".into());
-                }
+                let raw = flag_value(args, "--prefix", i)?;
+                stream_prefix = Some(raw);
+                i += 2;
             }
             "--type" => {
-                if i + 1 < args.len() {
-                    event_types
-                        .get_or_insert_with(Vec::new)
-                        .push(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--type requires a string".into());
-                }
+                let raw = flag_value(args, "--type", i)?;
+                event_types.get_or_insert_with(Vec::new).push(raw);
+                i += 2;
             }
             other => {
                 return Err(unknown_flag_err(
@@ -1774,12 +1757,9 @@ async fn cmd_catalog_inspect(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--at" => {
-                if i + 1 < args.len() {
-                    at_spec = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--at requires a sequence number or timestamp".into());
-                }
+                let raw = flag_value(args, "--at", i)?;
+                at_spec = Some(raw);
+                i += 2;
             }
             "--json" => {
                 json = true;
@@ -2053,12 +2033,9 @@ async fn cmd_catalog_history(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--at" => {
-                if i + 1 < args.len() {
-                    at_spec = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--at requires a sequence number or timestamp".into());
-                }
+                let raw = flag_value(args, "--at", i)?;
+                at_spec = Some(raw);
+                i += 2;
             }
             "--json" => {
                 json = true;
@@ -2148,12 +2125,9 @@ async fn cmd_catalog_why(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--at" => {
-                if i + 1 < args.len() {
-                    at_spec = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--at requires a sequence number or timestamp".into());
-                }
+                let raw = flag_value(args, "--at", i)?;
+                at_spec = Some(raw);
+                i += 2;
             }
             "--json" => {
                 json = true;
@@ -2246,12 +2220,9 @@ async fn cmd_catalog_explore(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--db" => {
-                if i + 1 < args.len() {
-                    db_path = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--db requires a database path argument".into());
-                }
+                let raw = flag_value(args, "--db", i)?;
+                db_path = Some(raw);
+                i += 2;
             }
             arg if !arg.starts_with('-') && target.is_none() => {
                 target = Some(arg.to_string());
@@ -2508,27 +2479,18 @@ async fn cmd_decisions(args: &[String]) -> Result<(), String> {
                 i += 1;
             }
             "--project" | "-p" => {
-                if i + 1 < args.len() {
-                    project = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--project requires a slug or path".into());
-                }
+                let raw = flag_value(args, "--project", i)?;
+                project = Some(raw);
+                i += 2;
             }
             "--category" | "-c" => {
-                if i + 1 < args.len() {
-                    let cat = args[i + 1].clone();
-                    if cat.to_lowercase() == "all" {
-                        category_filter = None;
-                    } else {
-                        category_filter = Some(cat);
-                    }
-                    i += 2;
+                let raw = flag_value(args, "--category", i)?;
+                if raw.to_lowercase() == "all" {
+                    category_filter = None;
                 } else {
-                    return Err(
-                        "--category requires a value (decision, fact, preference, all)".into(),
-                    );
+                    category_filter = Some(raw);
                 }
+                i += 2;
             }
             "--json" => {
                 as_json = true;
@@ -2626,12 +2588,9 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--project" | "-p" => {
-                if i + 1 < args.len() {
-                    project = Some(args[i + 1].clone());
-                    i += 2;
-                } else {
-                    return Err("--project requires a slug or path".into());
-                }
+                let raw = flag_value(args, "--project", i)?;
+                project = Some(raw);
+                i += 2;
             }
             "--dry-run" | "-n" => {
                 dry_run = true;
@@ -2880,17 +2839,28 @@ async fn main() {
             if_stale = true;
             i += 1;
         } else if arg == "--output" || arg == "-o" {
-            if i + 1 < raw_args.len() {
-                output_path = Some(raw_args[i + 1].clone());
-                i += 2;
-            } else {
-                eprintln!("Error: --output requires a file or directory path argument.");
-                std::process::exit(1);
+            match flag_value(&raw_args, arg, i) {
+                Ok(val) => {
+                    output_path = Some(val);
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("Error: {}.", e);
+                    std::process::exit(1);
+                }
             }
         } else if let Some(val) = arg.strip_prefix("--output=") {
+            if val.is_empty() {
+                eprintln!("Error: '{}' requires a non-empty path value.", arg);
+                std::process::exit(1);
+            }
             output_path = Some(val.to_string());
             i += 1;
         } else if let Some(val) = arg.strip_prefix("-o=") {
+            if val.is_empty() {
+                eprintln!("Error: '{}' requires a non-empty path value.", arg);
+                std::process::exit(1);
+            }
             output_path = Some(val.to_string());
             i += 1;
         } else if arg == "--help" || arg == "-h" {
@@ -3404,13 +3374,13 @@ mod tests {
         assert!(tail_from_err.is_err());
         assert!(tail_from_err
             .unwrap_err()
-            .contains("--from requires a sequence number"));
+            .contains("'--from' requires a value"));
 
         let tail_limit_err = cmd_catalog("tail", &["--limit".into()]).await;
         assert!(tail_limit_err.is_err());
         assert!(tail_limit_err
             .unwrap_err()
-            .contains("--limit requires a number"));
+            .contains("'--limit' requires a value"));
 
         // Prune options syntax
         let prune_res = cmd_catalog(
@@ -3681,5 +3651,88 @@ Concurrent readers keep working during writes.
             entries.is_empty(),
             "the destructive persist must NOT have run behind the typo'd flag"
         );
+    }
+
+    #[tokio::test]
+    async fn test_flag_as_value_is_rejected_and_default_store_stays_untouched() {
+        // `extract-decisions doc.md --project --dry-run` used to eat
+        // `--dry-run` as the project slug, silently fall back to the DEFAULT
+        // memory store, and run a REAL persist with dry-run lost.
+        let _env_guard = env_lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var("HOME").ok();
+        std::env::set_var("HOME", temp_dir.path());
+
+        let adr_path = temp_dir.path().join("0003-flag-value-adr.md");
+        let adr_content = r#"# 3. ADR Reject Flags As Flag Values
+
+## Context
+Value flags used to swallow the following flag silently.
+
+## Decision
+A value flag followed by another flag fails closed instead.
+
+## Consequences
+Mis-typed invocations surface as errors, not surprise persists.
+"#;
+        std::fs::write(&adr_path, adr_content).unwrap();
+
+        let res = cmd_catalog(
+            "extract-decisions",
+            &[
+                adr_path.to_str().unwrap().into(),
+                "--project".into(),
+                "--dry-run".into(),
+            ],
+        )
+        .await;
+
+        if let Some(ref val) = prev_home {
+            std::env::set_var("HOME", val);
+        } else {
+            std::env::remove_var("HOME");
+        }
+
+        assert!(
+            res.is_err(),
+            "--project must not consume --dry-run as its value"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("'--project' requires a value"),
+            "error must name the flag and the missing value: {err}"
+        );
+
+        // The default store the buggy invocation would have persisted to must
+        // stay nonexistent — the real-persist conversion must not happen.
+        assert!(
+            !temp_dir
+                .path()
+                .join(".kervan")
+                .join("memory.jsonl")
+                .exists(),
+            "no default memory store may be created behind the mis-typed flag"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_tail_from_rejects_non_numeric_and_flag_values() {
+        let res = cmd_catalog("tail", &["--from".into(), "20x".into()]).await;
+        assert!(
+            res.is_err(),
+            "--from 20x must be rejected, not silently tail from the beginning"
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("--from") && err.contains("20x"),
+            "error must name both flag and value: {err}"
+        );
+
+        let res_flag = cmd_catalog("tail", &["--from".into(), "--follow".into()]).await;
+        assert!(
+            res_flag.is_err(),
+            "--from must not consume --follow as its value"
+        );
+        assert!(res_flag.unwrap_err().contains("'--from' requires a value"));
     }
 }
