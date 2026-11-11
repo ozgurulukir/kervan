@@ -2608,13 +2608,32 @@ async fn cmd_catalog_extract_decisions(args: &[String]) -> Result<(), String> {
             .entries
             .get(&target_spec)
             .ok_or_else(|| format!("URN '{}' not found in catalog.", target_spec))?;
-        (entry.relative_path.clone(), target_spec.clone())
+        // Rebuild the decision provenance key exactly as the harvest pipeline
+        // mints it (agent id + pointer rel path), so re-extracting a
+        // pipeline-recorded deliverable UPDATES the existing decision memory
+        // instead of inserting a duplicate. Entries without pointer provenance
+        // (mesh CAS publications, layer scans, legacy imports) keep the raw
+        // catalog URN.
+        let decision_urn = kervan_core::engine::memory::decision_provenance_urn_from_entry(entry)
+            .unwrap_or_else(|| {
+                eprintln!(
+                    "Note: entry carries no pointer_path/agent_id provenance; \
+                         keying decisions on the raw catalog URN."
+                );
+                target_spec.clone()
+            });
+        (entry.relative_path.clone(), decision_urn)
     } else {
         let p = PathBuf::from(&target_spec);
-        let synthetic_urn = format!(
-            "{}local:{}",
-            brand::ARTIFACT_URN_PREFIX,
-            p.file_name().and_then(|s| s.to_str()).unwrap_or("doc")
+        // Ad-hoc files have no agent identity, so exact parity with
+        // pipeline records is impossible; they key on the path as given
+        // inside the `local:` namespace. Using the full path (not the bare
+        // file name) keeps same-stem files in different directories distinct,
+        // and build_urn keeps sanitization consistent with pipeline keys.
+        let synthetic_urn = kervan_core::engine::catalog::IndexEntry::build_urn(
+            kervan_core::engine::catalog::IndexCategory::Artifact,
+            "local",
+            &target_spec,
         );
         (p, synthetic_urn)
     };
@@ -3353,8 +3372,19 @@ All catalog mutations append events.
             kervan_core::engine::memory::MemoryCategory::Decision
         );
         assert!(entries[0].content.contains("We will use event-sourcing"));
-        assert!(entries[0]
-            .source
-            .starts_with("deliverable:urn:kervan:artifact:local:0001-test-adr.md"));
+        // File-variant provenance keys on the path AS GIVEN inside the
+        // `local:` namespace (sanitized by IndexEntry::build_urn), so the
+        // source ends with the sanitized target path — not the bare file
+        // name, which collided across directories.
+        let source = &entries[0].source;
+        assert!(
+            source.starts_with("deliverable:urn:kervan:artifact:local:")
+                && source.ends_with("0001-test-adr.md"),
+            "unexpected provenance source: {source}"
+        );
+        assert_ne!(
+            source, "deliverable:urn:kervan:artifact:local:0001-test-adr.md",
+            "bare file_name keying must not come back"
+        );
     }
 }

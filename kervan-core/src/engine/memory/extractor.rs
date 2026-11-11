@@ -468,6 +468,44 @@ impl DecisionExtractor {
     }
 }
 
+/// Decision-provenance URN for a harvested deliverable, shared by the team
+/// harvest pipeline and `kervan-team catalog extract-decisions`.
+///
+/// `MemoryStore::upsert_deliverable_decision` dedups on exact source-string
+/// equality, so every writer must mint the key through this one function:
+/// keying on the timestamped artifact URN would duplicate the decision on
+/// every revision, and ad-hoc key formats silently fork the idempotency
+/// contract. Sanitization stays inside
+/// [`IndexEntry::build_urn`](crate::engine::catalog::IndexEntry::build_urn).
+pub fn decision_provenance_urn(project_slug: &str, agent_id: &str, pointer_rel: &str) -> String {
+    crate::engine::catalog::IndexEntry::build_urn(
+        crate::engine::catalog::IndexCategory::Artifact,
+        project_slug,
+        &format!("{}-{}", agent_id, pointer_rel),
+    )
+}
+
+/// Rebuild the decision provenance URN from a persisted catalog artifact
+/// entry, mirroring the harvest pipeline's keying.
+///
+/// Returns `None` for entries without a pointer path or agent id (mesh CAS
+/// publications, layer scans, legacy imports): callers must fall back to the
+/// raw catalog URN rather than inventing a third key format. The stored
+/// `pointer_path` string is fed through verbatim — re-deriving it via
+/// `PathBuf` could re-normalize separators and break byte-identity with the
+/// pipeline's key.
+pub fn decision_provenance_urn_from_entry(
+    entry: &crate::engine::catalog::IndexEntry,
+) -> Option<String> {
+    let pointer = entry.metadata.get("pointer_path")?.as_str()?;
+    let agent_id = entry.provenance.agent_id.as_deref()?;
+    Some(decision_provenance_urn(
+        &entry.provenance.project_slug,
+        agent_id,
+        pointer,
+    ))
+}
+
 /// Orchestrator helper: parses deliverable content and idempotently upserts extracted
 /// decisions into the target [`MemoryStore`].
 ///

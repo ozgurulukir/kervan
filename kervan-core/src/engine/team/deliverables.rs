@@ -437,10 +437,14 @@ pub async fn maybe_persist_agent_artifact(
         .strip_prefix(cwd)
         .unwrap_or(&normalized_pointer)
         .to_path_buf();
-    let decision_urn = crate::engine::catalog::IndexEntry::build_urn(
-        crate::engine::catalog::IndexCategory::Artifact,
+    // Single source of truth for the decision key: the CLI's
+    // `catalog extract-decisions` rebuilds the same URN from the entry's
+    // pointer_path metadata via decision_provenance_urn_from_entry, so a
+    // manual re-extraction updates this record instead of duplicating it.
+    let decision_urn = crate::engine::memory::decision_provenance_urn(
         &project_slug,
-        &format!("{}-{}", agent.id, prel.display()),
+        &agent.id,
+        &prel.display().to_string(),
     );
 
     let vrel = normalized_versioned

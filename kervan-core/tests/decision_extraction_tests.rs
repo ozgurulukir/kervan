@@ -2,7 +2,9 @@ use std::sync::Arc;
 use tempfile::tempdir;
 
 use kervan_core::engine::catalog::deliverable::ConflictPolicy;
+use kervan_core::engine::catalog::{IndexCategory, IndexEntry, NamingTemplateEngine, Provenance};
 use kervan_core::engine::memory::{
+    decision_provenance_urn, decision_provenance_urn_from_entry,
     process_and_upsert_deliverable_decisions, DecayConfig, DecisionExtractionConfig,
     MemoryCategory, MemoryStore,
 };
@@ -346,4 +348,134 @@ async fn test_out_of_range_min_importance_is_clamped() {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].importance, expected);
     }
+}
+
+/// Regression (grilled follow-up to the #287 provenance fix): the
+/// `kervan-team catalog extract-decisions` CLI used to mint a different
+/// provenance key than the harvest pipeline (raw catalog URN / bare
+/// file name), so manually re-extracting a pipeline-recorded deliverable
+/// inserted a duplicate decision instead of updating the existing one.
+/// The CLI now rebuilds the key through the same
+/// `decision_provenance_urn` the pipeline uses — this test pins the
+/// byte-identity of both keying paths and the resulting dedup.
+#[tokio::test]
+async fn test_cli_rebuilt_provenance_updates_pipeline_decision_without_duplicates() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    let mem_file = root.join("memory.jsonl");
+    let mem_store = Arc::new(MemoryStore::load_with_path(mem_file));
+
+    let mut agent = SubAgent::new("agent-architect".to_string(), "RFC Author".to_string());
+    agent.output_file = Some("docs/rfcs/0001-ipc-transport.md".to_string());
+
+    let rfc_content = r#"# RFC 0001: IPC Transport Protocol
+
+## Context
+We need single-daemon IPC that works reliably across Linux and macOS.
+
+## Decision
+We will use Unix domain sockets with newline-delimited JSON-RPC 2.0 messages.
+
+## Consequences
+Simpler streaming, robust multiplexing, and zero network exposure.
+"#;
+
+    // 1. Pipeline harvest persists the decision under the pointer-keyed URN.
+    deliverables::maybe_persist_agent_artifact(
+        root,
+        &mut agent,
+        rfc_content,
+        &[],
+        &None,
+        "team-rfc-1",
+        &None,
+        ConflictPolicy::KeepBoth,
+        &Some(mem_store.clone()),
+    )
+    .await;
+    let entries = mem_store.list().await;
+    assert_eq!(entries.len(), 1);
+    let pipeline_source = entries[0].source.clone();
+
+    // 2. Rebuild the key the way the CLI does — same inputs the pipeline
+    //    fed in, pointer string verbatim from the entry metadata.
+    let pointer_rel = "docs/rfcs/0001-ipc-transport.md";
+    let project_slug = NamingTemplateEngine::detect_project_slug(root).await;
+    let direct_urn = decision_provenance_urn(&project_slug, "agent-architect", pointer_rel);
+    assert_eq!(
+        pipeline_source,
+        format!("deliverable:{direct_urn}"),
+        "shared key fn must byte-match the pipeline's inline format"
+    );
+
+    let catalog_entry = IndexEntry {
+        urn: direct_urn.clone(),
+        category: IndexCategory::Artifact,
+        name: "agent-architect artifact".to_string(),
+        relative_path: root.join("artifacts/0001-ipc-transport.md"),
+        content_hash: "deadbeef".to_string(),
+        size_bytes: 128,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        provenance: Provenance {
+            project_slug: project_slug.clone(),
+            git_commit: None,
+            git_branch: None,
+            git_dirty: false,
+            team_id: Some("team-rfc-1".to_string()),
+            agent_id: Some("agent-architect".to_string()),
+            generator_model: None,
+            run_id: None,
+        },
+        metadata: serde_json::json!({
+            "pointer_path": pointer_rel,
+            "version": 1,
+        }),
+    };
+    let rebuilt = decision_provenance_urn_from_entry(&catalog_entry)
+        .expect("entry with pointer provenance must rebuild");
+    assert_eq!(
+        rebuilt, direct_urn,
+        "CLI rebuild from stored metadata must equal the pipeline's key"
+    );
+
+    // 3. Manual re-extraction with the rebuilt key must hit the pipeline's
+    //    record: identical content is an idempotent no-op, and a revised
+    //    document updates in place — never a duplicate.
+    let file_path = root.join(pointer_rel);
+    process_and_upsert_deliverable_decisions(rfc_content, &rebuilt, Some(&file_path), &mem_store)
+        .await;
+    assert_eq!(
+        mem_store.list().await.len(),
+        1,
+        "identical re-extraction must not duplicate a pipeline decision"
+    );
+
+    let revised = rfc_content.replace(
+        "newline-delimited JSON-RPC 2.0 messages",
+        "4-byte length-prefixed binary frames",
+    );
+    process_and_upsert_deliverable_decisions(&revised, &rebuilt, Some(&file_path), &mem_store)
+        .await;
+    let entries_after = mem_store.list().await;
+    assert_eq!(
+        entries_after.len(),
+        1,
+        "revised re-extraction must update in place, not duplicate"
+    );
+    assert!(entries_after[0]
+        .content
+        .contains("length-prefixed binary frames"));
+    assert_eq!(entries_after[0].recall_count, 1);
+
+    // 4. Entries without pointer provenance (mesh CAS publications, layer
+    //    scans, legacy imports) yield no rebuilt key: callers fall back to
+    //    the raw catalog URN.
+    let mut bare = catalog_entry.clone();
+    bare.metadata = serde_json::json!({ "content_sha256": "deadbeef" });
+    assert!(decision_provenance_urn_from_entry(&bare).is_none());
+    let mut no_agent = catalog_entry.clone();
+    no_agent.provenance.agent_id = None;
+    assert!(decision_provenance_urn_from_entry(&no_agent).is_none());
 }
