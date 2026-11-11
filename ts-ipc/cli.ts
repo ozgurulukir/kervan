@@ -3155,6 +3155,16 @@ async function main() {
         section: "Tools & Extensions",
         help: "List discovered plugins",
       },
+      {
+        names: ["/find"],
+        section: "Tools & Extensions",
+        help: "Omni-discovery search across memory, decisions, incidents, and fleet deliverables",
+      },
+      {
+        names: ["/mesh"],
+        section: "Tools & Extensions",
+        help: "Inspect fleet mesh status, discover peers, initiate pairing, and manage trust tiers",
+      },
 
       // ── Templates & Automation ──
       {
@@ -3188,7 +3198,7 @@ async function main() {
         help: "Memory system: /memory list|add|delete|clear|archive|restore|archives|cleanup|stats",
       },
       {
-        names: ["/team"],
+        names: ["/team", "/teams"],
         section: "Templates & Automation",
         help: "Sub-agent teams: /team list|run <task>|status|abort|pause|resume",
       },

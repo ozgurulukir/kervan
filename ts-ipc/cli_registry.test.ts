@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as os from "node:os";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   abortCommand,
   allModularCommands,
@@ -2221,5 +2223,40 @@ describe("CommandRegistry", () => {
         process.env.KERVAN_CONFIG_PATH = prevConfigPath;
       }
     }
+  });
+
+  test("every modular command name and alias appears in the inline /help table (drift guard)", () => {
+    // cmd_help renders ONLY the inline table in cli.ts, while dispatch is
+    // served by allModularCommands. Any modular command without a display
+    // row in that table silently disappears from /help — this guard makes
+    // such drift fail loudly instead.
+    const cliSource = readFileSync(
+      fileURLToPath(new URL("./cli.ts", import.meta.url)),
+      "utf-8",
+    );
+    const tableStart = cliSource.indexOf("const commands: CommandEntry[] = [");
+    assert.ok(tableStart !== -1, "inline command table not found in cli.ts");
+    const tableEnd = cliSource.indexOf("registerInlineCompletions", tableStart);
+    assert.ok(tableEnd !== -1, "inline command table region not found");
+    const table = cliSource.slice(tableStart, tableEnd);
+
+    const rowNames = new Set<string>();
+    for (const row of table.matchAll(/names:\s*\[([^\]]*)\]/g)) {
+      for (const name of row[1].matchAll(/"([^"]+)"/g)) {
+        rowNames.add(name[1]);
+      }
+    }
+
+    const missing: string[] = [];
+    for (const cmd of allModularCommands) {
+      for (const name of [cmd.name, ...(cmd.aliases ?? [])]) {
+        if (!rowNames.has(name)) missing.push(name);
+      }
+    }
+    assert.deepEqual(
+      missing,
+      [],
+      `/help drift — modular commands without a display row in cli.ts's inline table: ${missing.join(", ")}`,
+    );
   });
 });
