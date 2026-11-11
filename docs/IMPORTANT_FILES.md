@@ -9,6 +9,7 @@ A quick annotated tour of the repository, grouped by area. Verify paths locally 
 ### Rust core (`kervan-core/`)
 
 - **kervan-core/src/main.rs** — daemon entry point: a short startup sequence plus connection handshake and session lifecycle cleanup.
+- **kervan-core/src/trust_gate.rs** — workspace trust gate wrappers over `engine::trust`: daemon-startup gate (`enforce_workspace_trust`) and per-connection client gate returning the structured `ClientTrustVerdict`, with the hermetic regression suite.
 - **kervan-core/src/startup.rs** — startup phases: CLI options, socket bind + announce (Linux `$XDG_RUNTIME_DIR/kervan.sock`, flat; macOS `/tmp/kervan-sockets/kervan.sock`, Windows `%TEMP%/kervan-sockets/kervan.sock`), config/API client, engine tools, prompts/memory/user profile, shared state assembly, the shared headless-session runner plus cron scheduler, the event-driven wake system (event bridges + optional webhook listener), accept loop.
 - **kervan-core/src/shared_client/** — the shared-session RPC loop decomposed into domain submodules (`spec.rs`, `session.rs`, `system.rs`, `permissions.rs`, `tasks.rs`, `git.rs`, `history.rs`, `mesh.rs`, `projects.rs`, `telemetry.rs`, `template.rs`, `catalog.rs`, `tools.rs`, `cron.rs`, `wake.rs`, `team.rs`, `mcp.rs`, `memory.rs`) with one named `scm_*` handler per `ClientMethod`.
 - **kervan-core/src/ipc/router.rs** — JSON-RPC method parsing and dispatch of incoming IPC requests.
