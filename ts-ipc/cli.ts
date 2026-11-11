@@ -844,16 +844,16 @@ async function startNewDaemon(
 /**
  * Slash-command completion names, derived from the same registries that
  * dispatch: the modular registry (seeded at load) plus the inline REPL
- * table (merged on first line). This replaces the old hand-maintained
- * COMMANDS const, which had already drifted (/find, /mesh, /teams,
- * /wake, /exit and /q were missing).
+ * table (merged on every handleLine call — Set-add is idempotent). This
+ * replaces the old hand-maintained COMMANDS const, which had already
+ * drifted (/find, /mesh, /teams, /wake, /exit and /q were missing).
  */
 const slashCompletionNames = new Set<string>();
 for (const cmd of allModularCommands) {
   slashCompletionNames.add(cmd.name);
   for (const alias of cmd.aliases ?? []) slashCompletionNames.add(alias);
 }
-// Inline-only commands register when handleLine first builds its table.
+// Inline-only commands register when handleLine builds its table.
 function registerInlineCompletions(names: string[]): void {
   for (const n of names) slashCompletionNames.add(n);
 }
