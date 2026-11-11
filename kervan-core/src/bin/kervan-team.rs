@@ -1101,7 +1101,12 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
             }
             "--limit" | "-l" => {
                 let raw = flag_value(args, "--limit", i)?;
-                limit = raw.parse().unwrap_or(50);
+                limit = raw.parse().map_err(|_| {
+                    format!(
+                        "--limit requires a number, got '{}'. Example: --limit 20",
+                        raw
+                    )
+                })?;
                 i += 2;
             }
             "--stale-only" => {
@@ -1636,7 +1641,12 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
             }
             "--limit" | "-n" => {
                 let raw = flag_value(args, "--limit", i)?;
-                limit = raw.parse().unwrap_or(50);
+                limit = raw.parse().map_err(|_| {
+                    format!(
+                        "--limit requires a number, got '{}'. Example: --limit 20",
+                        raw
+                    )
+                })?;
                 i += 2;
             }
             "--prefix" => {
@@ -3675,6 +3685,22 @@ All catalog mutations append events.
             err.contains("--keep") && err.contains("abc"),
             "error must name both flag and value: {err}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_list_and_tail_reject_non_numeric_limit_instead_of_defaulting() {
+        for sub in ["list", "tail"] {
+            let res = cmd_catalog(sub, &["--limit".into(), "abc".into()]).await;
+            assert!(
+                res.is_err(),
+                "--limit abc must not silently become the default of 50 ({sub})"
+            );
+            let err = res.unwrap_err();
+            assert!(
+                err.contains("--limit") && err.contains("abc"),
+                "error must name both flag and value: {err}"
+            );
+        }
     }
 
     #[tokio::test]
