@@ -12,7 +12,10 @@ encoded in the version number alone.
 
 **Calendar versioning (CalVer)**: versions follow `YYYY.MM.MICRO` (e.g.
 `2026.11.0`) — a valid Cargo/npm semver triple where major = year, minor =
-month, patch = micro increment within the month.
+month, patch = micro increment within the month. MICRO is the within-month
+release counter: it increments in sorted order, the month rolls over when
+the calendar month changes, and MICRO resets to 0. Next example after
+`2026.11.0`: `2026.11.1` (the second November release).
 
 **Build suffix**: the Rust binaries (`kervan-core`, `kervan-team`) enrich
 `--version` with a compile-time `git describe --always --tags --dirty
@@ -57,9 +60,9 @@ confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
 ## Supported Platforms and Recovery
 
 - Linux and macOS are supported for the Rust daemon and Unix-socket IPC.
-- Windows installation scripts exist, but daemon IPC currently requires a Unix
-  transport; Windows is not a supported daemon platform until named-pipe IPC is
-  implemented.
+- Windows is supported natively: named-pipe IPC plus the `KervanDaemon`
+  service (`deploy/windows/install.ps1`); WSL2 also works. See
+  [`USAGE.md`](USAGE.md) and [`deploy/windows/README.md`](../deploy/windows/README.md).
 - Before upgrading, preserve `~/.kervan/config.json`, `cron.json`, session
   files, and the current commit hash. The daemon migrates compatible state on
   startup; malformed files are reported and are not overwritten automatically.
@@ -69,6 +72,21 @@ confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
 - For support diagnostics, collect `kervan --version`, daemon status output,
   the platform-context artifact, and redacted logs. Do not attach prompts,
   credentials, session files, or raw provider responses.
+
+## Windows Release Asset
+
+The Windows asset is packaged from locally built release binaries with
+`scripts/package-windows.ps1` (reads the version from
+`kervan-core/Cargo.toml`):
+
+```powershell
+# Prerequisites: cargo build --release (kervan-core/) + npm run build (ts-ipc/)
+PowerShell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
+# → dist/kervan-<ver>-x86_64-windows.zip (kervan-core.exe, kervan-team.exe,
+#   kervan.mjs, INSTALL.txt)
+
+gh release upload v<ver> dist/kervan-<ver>-x86_64-windows.zip
+```
 
 ## Dry Run
 

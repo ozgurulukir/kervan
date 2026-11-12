@@ -13,6 +13,12 @@ encoding the break).
 ### Added
 
 - Native Windows groundwork (Faz 1): `src/platform/` module (paths/perms/IPC) and dual-transport IPC over `interprocess` local sockets — unix domain socket behavior on unix is unchanged, Windows resolves the same names onto `\\.\pipe\kervan-*` named pipes.
+- `deploy/windows/verify-install.ps1`: self-contained verification battery for the Windows install story (build → versions → install → rendezvous parity → user-session round-trip with fail-closed check → restart → idempotent reinstall → clean uninstall), recorded PASS/FAIL into a transcript file.
+- `scripts/package-windows.ps1`: bundles release binaries + pre-bundled CLI into `dist/kervan-<ver>-x86_64-windows.zip` (with `INSTALL.txt`); the Windows asset is now a first-class release artifact (`docs/RELEASE.md`).
+
+### Changed
+
+- Windows install story verified on a real host and documented: README platform table flips Windows to native (named-pipe IPC + KervanDaemon service; WSL2 also works), `docs/USAGE.md` gets the native install/service-management recipe, and `docs/RELEASE.md` documents the Windows asset step plus the `YYYY.MM.MICRO` CalVer counter policy.
 
 ## [3.0.0] — Rebrand
 

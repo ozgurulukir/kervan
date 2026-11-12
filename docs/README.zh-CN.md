@@ -658,15 +658,20 @@ cd kervan
 ./install.sh
 ```
 
-### Windows (WSL2)
+### Windows（原生）
+
+Windows 原生支持：守护进程以 `KervanDaemon` 服务运行，CLI 通过命名管道 IPC 连接（WSL2 也可用）。
 
 ```powershell
-wsl --install
-# 在 WSL2 中
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-./install.sh
+cd kervan-core && cargo build --release && cd ..
+npm install && npm run build:cli
+cd deploy\windows
+PowerShell -ExecutionPolicy Bypass -File install.ps1
 ```
+
+管理服务：`Get-Service / Start-Service / Stop-Service KervanDaemon`；卸载：`uninstall.ps1`（默认保留数据）。详见 [`deploy/windows/README.md`](../deploy/windows/README.md)。
 
 ### 使用
 
