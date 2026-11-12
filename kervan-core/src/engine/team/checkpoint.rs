@@ -61,12 +61,6 @@ impl CheckpointGate {
         self.is_paused.load(Ordering::Relaxed)
     }
 
-    /// Inject key-value state while paused.
-    pub async fn inject_state(&self, key: impl Into<String>, value: serde_json::Value) {
-        let mut state = self.injected_state.lock().await;
-        state.insert(key.into(), value);
-    }
-
     /// Inject multiple key-value pairs while paused.
     pub async fn inject_states(&self, pairs: HashMap<String, serde_json::Value>) {
         let mut state = self.injected_state.lock().await;
@@ -140,7 +134,8 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(gate.is_paused());
 
-        gate.inject_state("foo", json!("bar")).await;
+        gate.inject_states(HashMap::from([("foo".to_string(), json!("bar"))]))
+            .await;
         gate.resume();
 
         let resumed = handle.await.unwrap();

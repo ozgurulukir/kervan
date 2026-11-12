@@ -569,3 +569,61 @@ Simpler streaming, robust multiplexing, and zero network exposure.
     no_agent.provenance.agent_id = None;
     assert!(decision_provenance_urn_from_entry(&no_agent).is_none());
 }
+
+/// The stored `pointer_path` must feed through
+/// [`decision_provenance_urn_from_entry`] verbatim (extractor contract):
+/// re-deriving it via `PathBuf` (or falling back to the entry's
+/// `relative_path`) could rewrite the string into a different URN than the
+/// pipeline minted, duplicating the decision on manual re-extraction.
+///
+/// Note `sanitize_urn_part` maps both `/` and `\` to `-`, so a pure
+/// separator flip is absorbed by the sanitizer — the discriminating case is
+/// a pointer that differs from every other field on the entry.
+#[test]
+fn test_pointer_path_backslash_stays_verbatim_in_provenance_key() {
+    let pointer = "docs\\rfcs\\0001-ipc-transport.md";
+    let entry = IndexEntry {
+        urn: "urn:kervan:artifact:proj:placeholder".to_string(),
+        category: IndexCategory::Artifact,
+        name: "agent-architect artifact".to_string(),
+        relative_path: std::path::PathBuf::from("artifacts/completely-different.md"),
+        content_hash: "deadbeef".to_string(),
+        size_bytes: 128,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        provenance: Provenance {
+            project_slug: "proj".to_string(),
+            git_commit: None,
+            git_branch: None,
+            git_dirty: false,
+            team_id: None,
+            agent_id: Some("agent-architect".to_string()),
+            generator_model: None,
+            run_id: None,
+        },
+        metadata: serde_json::json!({
+            "pointer_path": pointer,
+            "version": 1,
+        }),
+    };
+
+    let rebuilt = decision_provenance_urn_from_entry(&entry)
+        .expect("entry with pointer provenance must rebuild");
+
+    // Rebuild keys on the stored pointer string — not on `relative_path`,
+    // not on a separator-normalized re-derivation of it.
+    assert_eq!(
+        rebuilt,
+        decision_provenance_urn("proj", "agent-architect", pointer),
+        "rebuild must byte-match the direct key built from the same raw pointer"
+    );
+    assert_ne!(
+        rebuilt,
+        decision_provenance_urn(
+            "proj",
+            "agent-architect",
+            "artifacts/completely-different.md"
+        ),
+        "rebuild must not fall back to the entry's relative_path"
+    );
+}

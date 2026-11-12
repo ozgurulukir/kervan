@@ -311,18 +311,6 @@ impl AgentResult {
             self.files_written.push(path);
         }
     }
-
-    /// Add a command that was executed.
-    pub fn add_command(&mut self, command: String) {
-        if !self.commands_executed.contains(&command) {
-            self.commands_executed.push(command);
-        }
-    }
-
-    /// Add metadata.
-    pub fn add_metadata(&mut self, key: String, value: serde_json::Value) {
-        self.metadata.insert(key, value);
-    }
 }
 
 /// Token usage for an agent execution.
