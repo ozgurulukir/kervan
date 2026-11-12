@@ -30,6 +30,7 @@ import {
   type CliContext,
 } from "./cli/index.js";
 import { timeSince } from "./cli/timeSince.js";
+import { applyPendingAttachments } from "./cli/pendingAttachments.js";
 import * as fs from "fs";
 import * as os from "os";
 import {
@@ -2773,7 +2774,18 @@ async function main() {
             debugSubmitTime = Date.now();
           }
           try {
-            await client.request("submitMessage", { prompt: transcript });
+            // Voice submissions honor staged /doc attachments too.
+            const voicePayload = applyPendingAttachments(
+              { prompt: transcript },
+              pendingAttachments,
+            );
+            if (pendingAttachments.length > 0) {
+              console.log(
+                `${DIM}  📎 Including ${pendingAttachments.length} pending attachment(s) from /doc${RESET}`,
+              );
+              pendingAttachments = [];
+            }
+            await client.request("submitMessage", voicePayload);
           } catch (err) {
             stopSpinner();
             console.error(`${FG_RED}Request failed: ${err}${RESET}`);
@@ -3471,9 +3483,10 @@ async function main() {
     try {
       // Merge pending attachments from /doc command
       if (pendingAttachments.length > 0) {
-        const existing =
-          (submitPayload.attachments as Array<Record<string, unknown>>) || [];
-        submitPayload.attachments = [...existing, ...pendingAttachments];
+        submitPayload = applyPendingAttachments(
+          submitPayload,
+          pendingAttachments,
+        );
         console.log(
           `${DIM}  📎 Including ${pendingAttachments.length} pending attachment(s) from /doc${RESET}`,
         );
