@@ -21,10 +21,14 @@ import { renderTeamResults } from "./teamResults.js";
 export const teamCommand: CliCommand = {
   name: "/team",
   aliases: ["/teams"],
-  section: "Workflow & Automation",
-  description: "Multi-agent team workflow orchestration",
+  // Aligned with the /help display table and the canonical gateway registry:
+  // the section had drifted ("Workflow & Automation") and the usage string
+  // predated the pause/resume subcommands and the <template|task> run form.
+  section: "Templates & Automation",
+  description:
+    "Sub-agent teams: /team list|run <template|task>|status|abort|pause|resume",
   usage:
-    "/team list | run <task> | status <id> | results <id> | abort <id> | pause <id> | resume <id>",
+    "/team list | run <template|task> | status <id> | results <id> | pause <id> | resume <id> | abort <id>",
   execute: async (args: string, ctx: CliContext): Promise<void> => {
     const trimmed = args.trim();
     const parts = trimmed.split(/\s+/);
