@@ -205,6 +205,13 @@ function makeSharedHandler(cmdName: string) {
 }
 
 export const COMMAND_REGISTRY: Record<string, Command> = {
+  "/team": {
+    name: "/team",
+    description: "Multi-agent team workflow orchestration",
+    usage:
+      "/team list | run <template|task> | status <id> | results <id> | abort <id>",
+    handler: makeSharedHandler("/team"),
+  },
   "/compact": {
     name: "/compact",
     description: "Compact conversation context",

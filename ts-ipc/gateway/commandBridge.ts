@@ -7,6 +7,7 @@
 
 import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
+import type { TeamResultsResult } from "../protocol/payloads.js";
 import type {
   ActiveTeamSummary,
   CommandDefinition,
@@ -154,7 +155,7 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/team": {
     description: "Multi-agent team workflow orchestration",
     usage:
-      "/team list | /team run <template|task> | /team status <id> | /team abort <id>",
+      "/team list | /team run <template|task> | /team status <id> | /team results <id> | /team abort <id>",
   },
   "/rate": {
     description: "Rate the last assistant response",
@@ -1925,6 +1926,16 @@ export class GatewayCommandBridge {
           }>("teamStatus", { team_id: rest });
           return this.formatTeamCard(result.team, result.summary);
         }
+        case "results": {
+          if (!rest) {
+            return `Usage: ${this.formatter.code("/team results <team-id>")}`;
+          }
+          const result = await this.client.request<TeamResultsResult>(
+            "teamResults",
+            { team_id: rest },
+          );
+          return this.formatTeamResults(result);
+        }
         case "abort":
         case "stop": {
           if (!rest) {
@@ -1943,6 +1954,7 @@ export class GatewayCommandBridge {
             `• ${this.formatter.code("/team list")} — List recent and active teams\n` +
             `• ${this.formatter.code("/team run <task>")} — Spawn and execute a team\n` +
             `• ${this.formatter.code("/team status <id>")} — View status and progress card\n` +
+            `• ${this.formatter.code("/team results <id>")} — Per-agent results, tokens and cost\n` +
             `• ${this.formatter.code("/team abort <id>")} — Stop an active team`
           );
       }
@@ -1978,6 +1990,59 @@ export class GatewayCommandBridge {
       }
       out += "\n\n";
     }
+    return this.formatter.truncate(out.trimEnd());
+  }
+
+  // Gateway-friendly mirror of the CLI's renderTeamResults (teamResults.ts is
+  // ANSI-rich and CLI-owned); same layout, formatter primitives instead.
+  formatTeamResults(res: TeamResultsResult): string {
+    const statusIcon =
+      res.status === "completed"
+        ? "✅"
+        : res.status === "failed"
+          ? "❌"
+          : res.status === "running"
+            ? "⏳"
+            : "⏸️";
+    let out = `👥 ${this.formatter.bold("Team Results")} (${res.team_id}) ${statusIcon} ${res.status}\n`;
+
+    const hasResults = Object.keys(res.results).length > 0;
+    if (!hasResults && (res.status === "running" || res.status === "pending")) {
+      out += `\nNo completed agent results yet — ${this.formatter.code(`/team status ${res.team_id}`)} for progress\n`;
+    }
+
+    if (res.agents.length === 0) {
+      out += "\nNo agent results recorded.\n";
+    } else {
+      for (const agent of res.agents) {
+        const icon =
+          agent.status === "completed"
+            ? "✅"
+            : agent.status === "failed"
+              ? "❌"
+              : agent.status === "running"
+                ? "⏳"
+                : "•";
+        out += `\n${icon} ${this.formatter.bold(agent.id)} ${agent.status}\n`;
+        const meta = `${agent.tokens_used.toLocaleString()} tokens · $${agent.cost_usd.toFixed(4)}`;
+        if (agent.status === "completed") {
+          const text = res.results[agent.id];
+          if (text) {
+            for (const line of text.split("\n")) {
+              out += `${line}\n`;
+            }
+          } else {
+            out += "(no result text)\n";
+          }
+          out += `${meta}\n`;
+        } else if (agent.status === "failed") {
+          out += `${agent.error || "(no error text)"}\n`;
+          out += `${meta}\n`;
+        }
+      }
+    }
+
+    out += `\n${res.total_tokens.toLocaleString()} tokens · $${res.total_cost_usd.toFixed(4)}`;
     return this.formatter.truncate(out.trimEnd());
   }
 

@@ -287,47 +287,47 @@ issue; a few slices remain partial by design and say so.
 
 ### CLI Commands
 
-| Command                   | Description                                                     |
-| ------------------------- | --------------------------------------------------------------- |
-| `/projects`, `/project`   | Fleet management: list, focus, status, new, desc                |
-| `/home`                   | Switch to the Home HQ orchestrator session                      |
-| `/back`                   | Switch back to the previous project session                     |
-| `/tools`                  | List registered tools                                           |
-| `/mcp [refresh [server]]` | List MCP servers · refresh/reconnect one or all                 |
-| `/skills`                 | List loaded skills                                              |
-| `/plugins`                | List installed plugins                                          |
-| `/model [name]`           | Show or switch model                                            |
-| `/think`                  | Toggle extended thinking mode                                   |
-| `/compact`                | Compress conversation context                                   |
-| `/memory`                 | Long-term memory: list, add, delete, clear                      |
-| `/cron`                   | Scheduled tasks: add, list, remove, toggle                      |
-| `/wake`                   | Event wake-ups: add, list, history, remove, toggle              |
-| `/diff`                   | Git diff summary                                                |
-| `/commit <msg>`           | Stage all and commit                                            |
-| `/git`                    | Git status (branch, changes)                                    |
-| `/task`                   | Background tasks: run, list, status, stop                       |
-| `/tasks`                  | Full alias of `/task`                                           |
-| `/task_stop <id>`         | Stop a background task by ID                                    |
-| `/team`, `/teams`         | Multi-agent team orchestration: list, run, etc.                 |
-| `/spec`                   | Spec workflow: list, new, show, status, run                     |
-| `/search`                 | Search conversation history: /search <query>                    |
-| `/find`                   | Omni-discovery across memory, decisions, and deliverables       |
-| `/mesh`                   | Fleet mesh: status, peers, scan, pair, trust tiers              |
-| `/trust`                  | Workspace trust registry: list, add, revoke                     |
-| `/catalog`                | Catalog: list, status, inspect, search, history, why, decisions |
-| `/session`, `/sessions`   | Session info and active-session list                            |
-| `/config [reload          | show]`                                                          | View or reload configuration |
-| `/export [p]`             | Export transcript to Markdown                                   |
-| `/status`                 | Daemon connection & session overview                            |
-| `/voice`                  | Voice input (requires whisper.cpp)                              |
-| `/telegram`               | Manage Telegram gateway: start, stop, status                    |
-| `/telemetry`              | Telemetry: status, on/off, stats, trends                        |
-| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)                         |
-| `/abort`                  | Cancel current request (or press Ctrl+C)                        |
-| `/clear`                  | Clear screen                                                    |
-| `/help`                   | Show all commands                                               |
-| `/quit`                   | Disconnect (daemon keeps running)                               |
-| `/shutdown`               | Stop the daemon process                                         |
+| Command                   | Description                                                       |
+| ------------------------- | ----------------------------------------------------------------- |
+| `/projects`, `/project`   | Fleet management: list, focus, status, new, desc                  |
+| `/home`                   | Switch to the Home HQ orchestrator session                        |
+| `/back`                   | Switch back to the previous project session                       |
+| `/tools`                  | List registered tools                                             |
+| `/mcp [refresh [server]]` | List MCP servers · refresh/reconnect one or all                   |
+| `/skills`                 | List loaded skills                                                |
+| `/plugins`                | List installed plugins                                            |
+| `/model [name]`           | Show or switch model                                              |
+| `/think`                  | Toggle extended thinking mode                                     |
+| `/compact`                | Compress conversation context                                     |
+| `/memory`                 | Long-term memory: list, add, delete, clear                        |
+| `/cron`                   | Scheduled tasks: add, list, remove, toggle                        |
+| `/wake`                   | Event wake-ups: add, list, history, remove, toggle                |
+| `/diff`                   | Git diff summary                                                  |
+| `/commit <msg>`           | Stage all and commit                                              |
+| `/git`                    | Git status (branch, changes)                                      |
+| `/task`                   | Background tasks: run, list, status, stop                         |
+| `/tasks`                  | Full alias of `/task`                                             |
+| `/task_stop <id>`         | Stop a background task by ID                                      |
+| `/team`, `/teams`         | Multi-agent team orchestration: list, run, status, results, abort |
+| `/spec`                   | Spec workflow: list, new, show, status, run                       |
+| `/search`                 | Search conversation history: /search <query>                      |
+| `/find`                   | Omni-discovery across memory, decisions, and deliverables         |
+| `/mesh`                   | Fleet mesh: status, peers, scan, pair, trust tiers                |
+| `/trust`                  | Workspace trust registry: list, add, revoke                       |
+| `/catalog`                | Catalog: list, status, inspect, search, history, why, decisions   |
+| `/session`, `/sessions`   | Session info and active-session list                              |
+| `/config [reload          | show]`                                                            | View or reload configuration |
+| `/export [p]`             | Export transcript to Markdown                                     |
+| `/status`                 | Daemon connection & session overview                              |
+| `/voice`                  | Voice input (requires whisper.cpp)                                |
+| `/telegram`               | Manage Telegram gateway: start, stop, status                      |
+| `/telemetry`              | Telemetry: status, on/off, stats, trends                          |
+| `@file.pdf`               | Attach file for Q&A (PDF, DOCX, images)                           |
+| `/abort`                  | Cancel current request (or press Ctrl+C)                          |
+| `/clear`                  | Clear screen                                                      |
+| `/help`                   | Show all commands                                                 |
+| `/quit`                   | Disconnect (daemon keeps running)                                 |
+| `/shutdown`               | Stop the daemon process                                           |
 
 ### Telegram Commands
 
