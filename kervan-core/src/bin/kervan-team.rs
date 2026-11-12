@@ -836,7 +836,10 @@ fn cmd_dot(dag_path: &str) -> Result<(), String> {
     scheduler
         .build()
         .map_err(|e| format!("Invalid DAG: {}", e))?;
-    println!("{}", scheduler.to_dot());
+    // `| dot -Tpng` is documented usage; DOT graphs exceed the pipe buffer,
+    // so graphviz exiting early must fail loudly instead of panicking here.
+    writeln!(std::io::stdout(), "{}", scheduler.to_dot())
+        .map_err(|e| format!("Failed to write DOT graph to stdout: {}", e))?;
     Ok(())
 }
 
@@ -1139,7 +1142,11 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
     let entries_val = if let Some(ref at) = at_spec {
         let db_path = Path::new(".kervan/catalog-events.db");
         if !db_path.exists() {
-            println!("No catalog found at .kervan/catalog-events.db");
+            writeln!(
+                std::io::stdout(),
+                "No catalog found at .kervan/catalog-events.db"
+            )
+            .map_err(|e| format!("Failed to write catalog list notice to stdout: {}", e))?;
             return Ok(());
         }
         let log = kervan_core::engine::catalog::events::CatalogEventLog::open_read_only(db_path)
@@ -1199,9 +1206,13 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
                 let cat_db = Path::new(".kervan/catalog-events.db");
                 let cat_file = Path::new(".kervan/catalog.jsonl");
                 if !cat_db.exists() && !cat_file.exists() {
-                    println!(
+                    writeln!(
+                        std::io::stdout(),
                         "No catalog found (daemon offline and .kervan/catalog-events.db / catalog.jsonl do not exist)."
-                    );
+                    )
+                    .map_err(|e| {
+                        format!("Failed to write catalog list notice to stdout: {}", e)
+                    })?;
                     return Ok(());
                 }
 
@@ -1318,34 +1329,60 @@ async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
     }
 
     if let Some(ref at) = at_spec {
-        println!(
+        writeln!(
+            std::io::stdout(),
             "\n📋 Kervan Catalog Entries at {} ({} displayed)\n",
             at,
             rows.len()
-        );
+        )
+        .map_err(|e| format!("Failed to write catalog list header to stdout: {}", e))?;
     } else {
-        println!("\n📋 Kervan Catalog Entries ({} displayed)\n", rows.len());
+        writeln!(
+            std::io::stdout(),
+            "\n📋 Kervan Catalog Entries ({} displayed)\n",
+            rows.len()
+        )
+        .map_err(|e| format!("Failed to write catalog list header to stdout: {}", e))?;
     }
     if rows.is_empty() {
-        println!("No entries matched your filter.");
+        writeln!(std::io::stdout(), "No entries matched your filter.")
+            .map_err(|e| format!("Failed to write catalog list notice to stdout: {}", e))?;
         return Ok(());
     }
 
-    println!(
+    writeln!(
+        std::io::stdout(),
         "{:<10} {:<12} {:<15} {:<28} PATH / URN",
-        "CATEGORY", "STATUS", "PROJECT", "NAME"
-    );
-    println!(
+        "CATEGORY",
+        "STATUS",
+        "PROJECT",
+        "NAME"
+    )
+    .map_err(|e| format!("Failed to write catalog list header to stdout: {}", e))?;
+    writeln!(
+        std::io::stdout(),
         "{:-<10} {:-<12} {:-<15} {:-<28} {:-<35}",
-        "", "", "", "", ""
-    );
+        "",
+        "",
+        "",
+        "",
+        ""
+    )
+    .map_err(|e| format!("Failed to write catalog list separator to stdout: {}", e))?;
     for (cat, badge, proj, name, target) in rows {
-        println!(
+        writeln!(
+            std::io::stdout(),
             "{:<10} {:<12} {:<15} {:<28} {}",
-            cat, badge, proj, name, target
-        );
+            cat,
+            badge,
+            proj,
+            name,
+            target
+        )
+        .map_err(|e| format!("Failed to write catalog list row to stdout: {}", e))?;
     }
-    println!();
+    writeln!(std::io::stdout())
+        .map_err(|e| format!("Failed to write catalog list to stdout: {}", e))?;
     Ok(())
 }
 
@@ -1704,7 +1741,11 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
 
     match live_attempt {
         Ok(mut conn) => {
-            println!("Tailing catalog events via live daemon...");
+            writeln!(
+                std::io::stdout(),
+                "Tailing catalog events via live daemon..."
+            )
+            .map_err(|e| format!("Failed to write catalog tail header to stdout: {}", e))?;
             let mut delivered = 0;
             loop {
                 match conn.recv_message().await {
@@ -1739,7 +1780,8 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
                             .get("payload")
                             .and_then(|v| v.as_str())
                             .unwrap_or("{}");
-                        println!(
+                        writeln!(
+                            std::io::stdout(),
                             "{}",
                             format_event_record(
                                 seq,
@@ -1749,7 +1791,8 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
                                 version,
                                 payload
                             )
-                        );
+                        )
+                        .map_err(|e| format!("Failed to write catalog event to stdout: {}", e))?;
                         delivered += 1;
                         if !follow && delivered >= limit {
                             break;
@@ -1778,12 +1821,17 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
             };
 
             if follow {
-                println!("Tailing catalog events via SQLite WAL (offline)...");
+                writeln!(
+                    std::io::stdout(),
+                    "Tailing catalog events via SQLite WAL (offline)..."
+                )
+                .map_err(|e| format!("Failed to write catalog tail header to stdout: {}", e))?;
                 let mut watcher =
                     kervan_core::engine::catalog::events::EventWatcher::new(log, from_seq, filter)
                         .map_err(|e| format!("Failed to create watcher: {e}"))?;
                 while let Ok(Some(ev)) = watcher.next_event().await {
-                    println!(
+                    writeln!(
+                        std::io::stdout(),
                         "{}",
                         format_event_record(
                             ev.seq,
@@ -1793,14 +1841,16 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
                             ev.version,
                             &ev.payload
                         )
-                    );
+                    )
+                    .map_err(|e| format!("Failed to write catalog event to stdout: {}", e))?;
                 }
             } else {
                 let events = log
                     .read_all_filtered(from_seq, Some(limit), &filter)
                     .map_err(|e| format!("Failed to read events: {e}"))?;
                 for ev in events {
-                    println!(
+                    writeln!(
+                        std::io::stdout(),
                         "{}",
                         format_event_record(
                             ev.seq,
@@ -1810,7 +1860,8 @@ async fn cmd_catalog_tail(args: &[String]) -> Result<(), String> {
                             ev.version,
                             &ev.payload
                         )
-                    );
+                    )
+                    .map_err(|e| format!("Failed to write catalog event to stdout: {}", e))?;
                 }
             }
             Ok(())
@@ -2460,11 +2511,7 @@ async fn cmd_catalog_fleet_in(
             .fleet_status()
             .await
             .map_err(|e| format!("Failed to aggregate fleet catalog status: {}", e))?;
-        if as_json {
-            println!("{}", report.render_json());
-        } else {
-            print!("{}", report.render_text());
-        }
+        write_report_into(&mut std::io::stdout(), &report, as_json)?;
         return Ok(());
     }
 
@@ -2508,11 +2555,7 @@ async fn cmd_catalog_fleet_in(
         .await
         .map_err(|e| format!("Failed to aggregate fleet catalog status: {}", e))?;
 
-    if as_json {
-        println!("{}", report.render_json());
-    } else {
-        print!("{}", report.render_text());
-    }
+    write_report_into(&mut std::io::stdout(), &report, as_json)?;
 
     Ok(())
 }
@@ -2558,6 +2601,30 @@ fn render_fleet_result_into(
                 .map_err(|e| format!("Failed to write fleet status JSON to stdout: {}", e))?;
         }
     }
+    Ok(())
+}
+
+/// Render an aggregated `FleetStatusReport` (the registry_override and
+/// offline-fallback `catalog fleet` branches) without panicking on a closed
+/// pipe — the sibling flows `render_fleet_result_into` already covers.
+///
+/// JSON is re-serialized here instead of going through
+/// `FleetStatusReport::render_json`, which swallows serialization errors
+/// into `"{}"`; the explicit path keeps that failure loud.
+fn write_report_into(
+    out: &mut impl std::io::Write,
+    val: &kervan_core::engine::catalog::FleetStatusReport,
+    as_json: bool,
+) -> Result<(), String> {
+    if as_json {
+        let raw = serde_json::to_string_pretty(val)
+            .map_err(|e| format!("Failed to serialize fleet status report: {}", e))?;
+        writeln!(out, "{}", raw)
+            .map_err(|e| format!("Failed to write fleet status JSON to stdout: {}", e))?;
+        return Ok(());
+    }
+    write!(out, "{}", val.render_text())
+        .map_err(|e| format!("Failed to write fleet status table to stdout: {}", e))?;
     Ok(())
 }
 
@@ -3120,7 +3187,11 @@ async fn main() {
 
     match result {
         Ok(()) => {
-            println!("\n✨ Done.");
+            // Best-effort: every real failure above already propagated with `?`, so
+            // a consumer that closed the pipe early (`| head`, `| grep -q`) must not
+            // turn successful work into a broken-pipe panic here. Body-write errors
+            // exit 1; losing only this footer exits 0.
+            let _ = writeln!(std::io::stdout(), "\n✨ Done.");
         }
         Err(e) => {
             eprintln!("\n❌ Error: {}", e);
@@ -4126,6 +4197,71 @@ Mis-typed invocations surface as errors, not surprise persists.
         assert!(
             String::from_utf8(err).unwrap().is_empty(),
             "a valid report must not warn"
+        );
+    }
+
+    /// Write sink that always fails like a consumer-closed pipe (`| head`).
+    struct BrokenPipe;
+    impl std::io::Write for BrokenPipe {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_write_report_into_text_renders_table() {
+        let report = kervan_core::engine::catalog::FederatedCatalog::new(std::sync::Arc::new(
+            kervan_core::engine::projects::ProjectRegistry::new(),
+        ));
+        let val = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async { report.fleet_status().await.unwrap() });
+        let mut out: Vec<u8> = Vec::new();
+        write_report_into(&mut out, &val, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("Kervan Fleet Catalog Status"),
+            "text mode renders the report table: {out}"
+        );
+    }
+
+    #[test]
+    fn test_write_report_into_json_renders_pretty() {
+        let report = kervan_core::engine::catalog::FederatedCatalog::new(std::sync::Arc::new(
+            kervan_core::engine::projects::ProjectRegistry::new(),
+        ));
+        let val = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async { report.fleet_status().await.unwrap() });
+        let mut out: Vec<u8> = Vec::new();
+        write_report_into(&mut out, &val, true).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("\"total_projects\""),
+            "json mode renders pretty JSON of the report: {out}"
+        );
+    }
+
+    #[test]
+    fn test_write_report_into_broken_pipe_fails_with_named_stream() {
+        let report = kervan_core::engine::catalog::FederatedCatalog::new(std::sync::Arc::new(
+            kervan_core::engine::projects::ProjectRegistry::new(),
+        ));
+        let val = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async { report.fleet_status().await.unwrap() });
+        let mut out = BrokenPipe;
+        let err = write_report_into(&mut out, &val, false).unwrap_err();
+        assert!(
+            err.contains("Failed to write fleet status table to stdout"),
+            "error must name the stream and artifact: {err}"
+        );
+        assert!(
+            err.contains("broken pipe"),
+            "error must carry the io error kind: {err}"
         );
     }
 
