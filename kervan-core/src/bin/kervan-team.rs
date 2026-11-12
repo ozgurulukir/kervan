@@ -2482,14 +2482,14 @@ async fn cmd_catalog_fleet_in(
     .await;
 
     if let Ok(val) = live_result {
-        if as_json {
-            println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
-        } else if let Ok(report) =
-            serde_json::from_value::<kervan_core::engine::catalog::FleetStatusReport>(val)
-        {
-            print!("{}", report.render_text());
-        }
+        render_fleet_result(val, as_json)?;
         return Ok(());
+    }
+    if let Err(e) = &live_result {
+        eprintln!(
+            "Warning: live daemon unreachable ({e}); aggregating from the \
+             local registry instead — output may not match the running fleet."
+        );
     }
 
     let registry = std::sync::Arc::new(kervan_core::engine::projects::ProjectRegistry::new());
@@ -2505,6 +2505,34 @@ async fn cmd_catalog_fleet_in(
         print!("{}", report.render_text());
     }
 
+    Ok(())
+}
+
+/// Render a live-daemon fleet status payload.
+///
+/// A daemon that answers OK but with a payload this CLI cannot deserialize
+/// (version skew during rolling upgrades) must not render as an empty
+/// success: the raw JSON is still printed and the skew is explained on
+/// stderr, so the operator keeps the data and the failure stays loud.
+fn render_fleet_result(val: serde_json::Value, as_json: bool) -> Result<(), String> {
+    let raw = serde_json::to_string_pretty(&val)
+        .map_err(|e| format!("Failed to serialize fleet status payload: {}", e))?;
+    if as_json {
+        println!("{}", raw);
+        return Ok(());
+    }
+    match serde_json::from_value::<kervan_core::engine::catalog::FleetStatusReport>(val) {
+        Ok(report) => print!("{}", report.render_text()),
+        Err(e) => {
+            eprintln!(
+                "Warning: daemon fleet status schema does not match this CLI \
+                 (deserialization failed: {}). Printing raw JSON instead — \
+                 upgrade the CLI binary and the daemon together.",
+                e
+            );
+            println!("{}", raw);
+        }
+    }
     Ok(())
 }
 
@@ -4006,5 +4034,35 @@ Mis-typed invocations surface as errors, not surprise persists.
             err.contains("docs/other.html"),
             "error must name the stray positional: {err}"
         );
+    }
+
+    #[test]
+    fn test_render_fleet_result_poisoned_payload_is_ok_in_text_mode() {
+        // Schema-skewed payload: the live-daemon path must not fail or render
+        // as an empty success — it warns on stderr and prints the raw JSON.
+        let val = serde_json::json!({ "unexpected_schema": true, "nodes": 42 });
+        assert!(render_fleet_result(val, false).is_ok());
+    }
+
+    #[test]
+    fn test_render_fleet_result_json_mode_passes_payload_through() {
+        let val = serde_json::json!({ "unexpected_schema": true });
+        assert!(render_fleet_result(val, true).is_ok());
+    }
+
+    #[test]
+    fn test_render_fleet_result_valid_report_renders() {
+        let report = kervan_core::engine::catalog::FederatedCatalog::new(std::sync::Arc::new(
+            kervan_core::engine::projects::ProjectRegistry::new(),
+        ));
+        // An empty registry still produces a deserializable FleetStatusReport;
+        // exercise the happy path through the same helper the CLI uses.
+        let val = serde_json::to_value(
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(async { report.fleet_status().await.unwrap() }),
+        )
+        .unwrap();
+        assert!(render_fleet_result(val, false).is_ok());
     }
 }
