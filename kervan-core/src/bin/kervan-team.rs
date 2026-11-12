@@ -1570,15 +1570,7 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let error_note = if error_count > 0 {
-        format!(", {} error(s) — see log", error_count)
-    } else {
-        String::new()
-    };
-    println!(
-        "\n✨ Pruning complete. Total files deleted: {}{}\n",
-        total_deleted, error_note
-    );
+    println!("{}", prune_summary_line(total_deleted, error_count));
     if error_count > 0 {
         return Err(format!(
             "prune hit {} error(s) — see the logged errors above; deleted so far: {}",
@@ -1586,6 +1578,23 @@ async fn cmd_catalog_prune(args: &[String]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+// Pure seam so the success-vs-error styling is regression-tested; the
+// summary prints even on the Err path, so a celebratory ✨ next to
+// "N error(s)" would read as a clean run.
+fn prune_summary_line(total_deleted: usize, error_count: usize) -> String {
+    if error_count > 0 {
+        format!(
+            "\n⚠ Prune finished with errors. Total files deleted: {}, {} error(s) — see log\n",
+            total_deleted, error_count
+        )
+    } else {
+        format!(
+            "\n✨ Pruning complete. Total files deleted: {}\n",
+            total_deleted
+        )
+    }
 }
 
 fn format_event_record(
@@ -4064,5 +4073,29 @@ Mis-typed invocations surface as errors, not surprise persists.
         )
         .unwrap();
         assert!(render_fleet_result(val, false).is_ok());
+    }
+
+    #[test]
+    fn test_prune_summary_line_error_count_never_wears_success_glyph() {
+        // The error summary prints before the command returns Err; it must not
+        // celebrate with the ✨ glyph or hide the deletion/error split.
+        let line = prune_summary_line(12, 3);
+        assert!(line.contains('⚠'), "error summary must warn: {line}");
+        assert!(
+            !line.contains('✨'),
+            "error summary must not celebrate: {line}"
+        );
+        assert!(line.contains("deleted: 12"), "must keep the count: {line}");
+        assert!(
+            line.contains("3 error(s)"),
+            "must keep the error count: {line}"
+        );
+
+        let clean = prune_summary_line(7, 0);
+        assert!(clean.contains('✨'), "clean run keeps its glyph: {clean}");
+        assert!(
+            !clean.contains("error"),
+            "clean run mentions no errors: {clean}"
+        );
     }
 }
