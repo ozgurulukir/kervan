@@ -16,6 +16,7 @@ import {
   RESET,
 } from "../../colors.js";
 import { loadConfig } from "../../config.js";
+import type { SessionCostResult } from "../../protocol/payloads.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 export const thinkCommand: CliCommand = {
@@ -167,25 +168,30 @@ export const costCommand: CliCommand = {
   description: "Show cost estimate",
   execute: async (_args: string, ctx: CliContext): Promise<void> => {
     try {
-      const result = await ctx.client.request<any>("session.cost", {});
-      const fmtCost = (v: any) =>
-        typeof v === "number" ? v.toFixed(4) : "N/A";
-      const fmtTokens = (v: any) =>
-        typeof v === "number" ? v.toLocaleString() : "0";
+      // Wire field names come from scm_session_cost (shared_client/history.rs):
+      // session_cost_usd / total_input_tokens / total_output_tokens /
+      // input_price_per_mtok / output_price_per_mtok — the old phantom
+      // session_cost / *_tokens / *_per_million reads rendered N/A forever.
+      const result = await ctx.client.request<SessionCostResult>(
+        "session.cost",
+        {},
+      );
+      const fmtCost = (v: number) => v.toFixed(4);
+      const fmtTokens = (v: number) => v.toLocaleString();
       console.log(`\n${FG_ORANGE}${BOLD}💰 Cost Estimate${RESET}`);
       console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
       console.log(
-        `  ${FG_WHITE}This session:${RESET}   ${FG_GREEN}$${fmtCost(result.session_cost)}${RESET}`,
+        `  ${FG_WHITE}This session:${RESET}   ${FG_GREEN}$${fmtCost(result.session_cost_usd)}${RESET}`,
       );
       console.log(
-        `  ${FG_WHITE}  Input:${RESET}     $${fmtCost(result.input_cost)} ${DIM}(${fmtTokens(result.input_tokens)} tokens)${RESET}`,
+        `  ${FG_WHITE}  Input:${RESET}     $${fmtCost(result.input_cost)} ${DIM}(${fmtTokens(result.total_input_tokens)} tokens)${RESET}`,
       );
       console.log(
-        `  ${FG_WHITE}  Output:${RESET}     $${fmtCost(result.output_cost)} ${DIM}(${fmtTokens(result.output_tokens)} tokens)${RESET}`,
+        `  ${FG_WHITE}  Output:${RESET}     $${fmtCost(result.output_cost)} ${DIM}(${fmtTokens(result.total_output_tokens)} tokens)${RESET}`,
       );
       console.log(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
       console.log(
-        `  ${DIM}model: ${result.model ?? "unknown"} | in $${result.input_price_per_million ?? "?"}/M | out $${result.output_price_per_million ?? "?"}/M${RESET}\n`,
+        `  ${DIM}model: ${result.model ?? "unknown"} | in $${result.input_price_per_mtok ?? "?"}/M | out $${result.output_price_per_mtok ?? "?"}/M${RESET}\n`,
       );
     } catch (err) {
       console.error(`${FG_RED}Failed to get cost estimate: ${err}${RESET}\n`);

@@ -63,89 +63,12 @@ export interface ExportResult {
   size_bytes: number;
 }
 
-export interface TaskInfo {
-  id: string;
-  description: string;
-  status: string | { Failed: string } | Record<string, unknown>;
-  prompt?: string;
-}
-
-export interface SpecInfo {
-  name: string;
-  workflow?: string;
-  type?: string;
-  task_progress?: {
-    total: number;
-    completed: number;
-    in_progress: number;
-  };
-}
-
-export interface SpecDetail {
-  name: string;
-  workflow?: string;
-  type?: string;
-  phases?: string[];
-  current_phase?: string;
-  content?: string;
-  tasks?: Array<{
-    id: string;
-    description: string;
-    status: string;
-  }>;
-  task_progress?: {
-    total: number;
-    completed: number;
-    in_progress: number;
-  };
-}
-
-export interface SpecProgress {
-  total: number;
-  completed: number;
-  in_progress: number;
-}
-
-export interface MemoryEntry {
-  id: string;
-  content: string;
-  category: string;
-  timestamp?: string;
-}
-
-export interface CronJob {
-  id: string;
-  name: string;
-  schedule: string;
-  prompt: string;
-  enabled: boolean;
-  cwd?: string;
-  last_run?: string;
-}
-
-export interface WakeSubscription {
-  id: string;
-  name: string;
-  event_pattern: string;
-  prompt: string;
-  enabled: boolean;
-  cwd?: string;
-  min_interval_secs?: number;
-  dedup_window_secs?: number;
-  quiet_hours?: string;
-  last_fired?: string;
-  last_result?: string;
-}
-
-export interface WakeHistoryEntry {
-  id: string;
-  timestamp: string;
-  subscription: string;
-  event_kind: string;
-  action: "fired" | "skipped";
-  detail?: string;
-  result?: string;
-}
+// Task/spec/cron/wake/memory wire shapes are owned by
+// protocol/payloads.ts (BackgroundTaskPayload, CronJobPayload,
+// WakeSubscriptionPayload, SpecSummaryPayload, MemoryEntry, …) — the
+// gateway-local copies that used to live here drifted from the Rust
+// handlers (blank spec names, phantom memory ids) and were removed; the
+// bridge imports the wire-true payloads directly.
 
 export interface ActiveTeamSummary {
   id: string;

@@ -57,20 +57,31 @@ import type {
   ProjectsStatusParams,
   ProjectsSwitchParams,
   ProjectsUpdateDescParams,
+  BackgroundTaskPayload,
+  CronAddResult,
+  CronJobPayload,
+  CronListResult,
   SearchHistoryParams,
   SearchHistoryResult,
   SessionCostResult,
   SessionInfoResult,
   SessionTokensResult,
   SpecEditParams,
+  SpecListResult,
   SpecNewParams,
+  SpecNewResult,
   SpecParams,
   SpecRunParams,
+  SpecRunResult,
+  SpecShowResult,
+  SpecStatusResult,
+  SpecSummaryPayload,
   SubmitMessageParams,
   SubmitMessageResult,
   TalkTailParams,
   TaskCreateParams,
   TaskCreateResult,
+  TaskListResult,
   TaskStatusParams,
   TaskStopParams,
   TaskStopResult,
@@ -79,7 +90,11 @@ import type {
   TrustMutationResult,
   TrustRevokeParams,
   WakeAddParams,
+  WakeAddResult,
+  WakeHistoryEntryPayload,
+  WakeListResult,
   WakeParams,
+  WakeStatusResult,
   TeamActionAck,
   TeamInjectStateParams,
   TeamListItem,
@@ -141,8 +156,8 @@ export interface IpcMethodMap {
 
   // ── Task Management ──
   taskCreate: { params: TaskCreateParams; result: TaskCreateResult };
-  taskList: { params: void; result: { tasks: unknown[]; count: number } };
-  taskStatus: { params: TaskStatusParams; result: unknown };
+  taskList: { params: void; result: TaskListResult };
+  taskStatus: { params: TaskStatusParams; result: BackgroundTaskPayload };
   taskStop: { params: TaskStopParams; result: TaskStopResult };
 
   // ── Long-Term Memory ──
@@ -157,30 +172,17 @@ export interface IpcMethodMap {
   memoryCleanup: { params: void; result: unknown };
 
   // ── Cron & Automation ──
-  cronAdd: { params: CronAddParams; result: unknown };
+  cronAdd: { params: CronAddParams; result: CronAddResult };
   cronRemove: { params: CronParams; result: { removed: boolean } };
   cronToggle: { params: CronParams; result: { enabled: boolean } };
-  cronList: { params: void; result: { jobs: unknown[] } };
+  cronList: { params: void; result: CronListResult };
 
   // ── Event-Driven Wake-ups ──
-  wakeAdd: { params: WakeAddParams; result: { subscription: unknown } };
+  wakeAdd: { params: WakeAddParams; result: WakeAddResult };
   wakeRemove: { params: WakeParams; result: { removed: boolean } };
   wakeToggle: { params: WakeParams; result: { enabled: boolean } };
-  wakeList: {
-    params: void;
-    result: { subscriptions: unknown[]; count: number };
-  };
-  wakeStatus: {
-    params: void;
-    result: {
-      subscriptions: unknown[];
-      count: number;
-      history: unknown[];
-      fired_total: number;
-      skipped_total: number;
-      wake_slots_available: number;
-    };
-  };
+  wakeList: { params: void; result: WakeListResult };
+  wakeStatus: { params: void; result: WakeStatusResult };
 
   // ── Projects ──
   projectsList: { params: void; result: { projects: unknown[] } };
@@ -196,11 +198,11 @@ export interface IpcMethodMap {
   export: { params: ExportParams; result: ExportResult };
 
   // ── Spec Workflow ──
-  specNew: { params: SpecNewParams; result: unknown };
-  specList: { params: void; result: { specs: unknown[] } };
-  specShow: { params: SpecParams; result: unknown };
-  specStatus: { params: SpecParams; result: unknown };
-  specRun: { params: SpecRunParams; result: unknown };
+  specNew: { params: SpecNewParams; result: SpecNewResult };
+  specList: { params: void; result: SpecListResult };
+  specShow: { params: SpecParams; result: SpecShowResult };
+  specStatus: { params: SpecParams; result: SpecStatusResult };
+  specRun: { params: SpecRunParams; result: SpecRunResult };
   specEdit: { params: SpecEditParams; result: unknown };
 
   // ── Team Collaboration ──
