@@ -19,16 +19,57 @@ cd kervan
 - Automatically builds the Rust core + installs all TS gateway dependencies
 - Automatically generates 6 launchers: `kervan`, `kervan-tui`, `kervan-web`, `kervan-telegram`, `kervan-feishu`, `kervan-whatsapp`
 
-### Windows
+### Windows (native)
+
+Native Windows runs the daemon as the `KervanDaemon` service over named-pipe
+IPC; the CLI/gateways and the service meet on a pinned rendezvous directory
+(`KERVAN_SOCKET_DIR`), so no WSL2 is required.
+
+Prerequisites (elevated PowerShell for the service step):
+
+- Rust ≥ 1.96 ([rustup](https://rustup.rs))
+- Node.js ≥ 20 and npm
+- git
 
 ```powershell
 git clone https://github.com/ozgurulukir/kervan.git
 cd kervan
-cd kervan-core
-cargo build --release
-cd ..\deploy\windows
+cd kervan-core && cargo build --release && cd ..
+npm install                    # workspace deps (one npm root)
+npm run build:cli              # ts-ipc CLI bundle (dist/kervan.mjs)
+
+# Register + start the service (admin PowerShell)
+cd deploy\windows
 PowerShell -ExecutionPolicy Bypass -File install.ps1
+# Non-interactive upgrade with an explicit daemon path:
+PowerShell -ExecutionPolicy Bypass -File install.ps1 -DaemonPath ..\..\kervan-core\target\release\kervan-core.exe -NonInteractive
+# Run the service under your user account instead of LocalSystem:
+PowerShell -ExecutionPolicy Bypass -File install.ps1 -RunAs CurrentUser
 ```
+
+Service management:
+
+```powershell
+Get-Service KervanDaemon
+Start-Service KervanDaemon
+Stop-Service KervanDaemon
+Restart-Service KervanDaemon
+```
+
+Logs: the daemon logs to stdout; start/stop errors appear in **Event Viewer →
+Windows Logs → Application**.
+
+Re-run `install.ps1` at any time to replace the service with a rebuilt binary
+(idempotent). Uninstall (keeps your data; add `-Purge` to also delete data):
+
+```powershell
+PowerShell -ExecutionPolicy Bypass -File uninstall.ps1
+```
+
+Full details and troubleshooting: [`deploy/windows/README.md`](../deploy/windows/README.md).
+
+> WSL2 alternative: the Unix daemon also runs inside WSL2 (`./install.sh`) if
+> you prefer not to use a Windows service.
 
 ---
 
