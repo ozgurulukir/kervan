@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import * as os from "node:os";
 import { describe, mock, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   abortCommand,
   allModularCommands,
@@ -11,6 +9,8 @@ import {
   CommandRegistry,
   cronCommand,
   debugCommand,
+  docCommands,
+  historyCommands,
   gitCommand,
   homeCommand,
   memoryCommand,
@@ -22,12 +22,14 @@ import {
   taskCommand,
   telemetryCommand,
   teamCommand,
+  telegramCommands,
   templateCommand,
   thinkCommand,
   toolsCommand,
   verboseCommand,
   wakeCommand,
 } from "./cli/index.js";
+import { buildCommandTable } from "./cli/commandTable.js";
 import { renderTeamResults } from "./cli/commands/teamResults.js";
 import type { TeamResultsResult } from "./protocol/payloads.js";
 import type { CliContext, CommandEntry } from "./cli/types.js";
@@ -60,7 +62,9 @@ function createMockContext(overrides: Partial<CliContext> = {}): CliContext {
     startSpinner: () => {},
     stopSpinner: () => {},
     updatePrompt: () => {},
+    stageAttachment: () => {},
     printPrompt: () => {},
+
     ...overrides,
   };
 }
@@ -2477,27 +2481,17 @@ describe("CommandRegistry", () => {
     }
   });
 
-  test("every modular command name and alias appears in the inline /help table (drift guard)", () => {
-    // cmd_help renders ONLY the inline table in cli.ts, while dispatch is
-    // served by allModularCommands. Any modular command without a display
-    // row in that table silently disappears from /help — this guard makes
-    // such drift fail loudly instead.
-    const cliSource = readFileSync(
-      fileURLToPath(new URL("./cli.ts", import.meta.url)),
-      "utf-8",
-    );
-    const tableStart = cliSource.indexOf("const commands: CommandEntry[] = [");
-    assert.ok(tableStart !== -1, "inline command table not found in cli.ts");
-    const tableEnd = cliSource.indexOf("registerInlineCompletions", tableStart);
-    assert.ok(tableEnd !== -1, "inline command table region not found");
-    const table = cliSource.slice(tableStart, tableEnd);
+  test("every modular command name and alias appears in the /help table (drift guard)", () => {
+    // cmd_help renders ONLY the display table (cli/commandTable.ts), while
+    // dispatch is served by allModularCommands. Any modular command without
+    // a display row in that table silently disappears from /help — this
+    // guard makes such drift fail loudly instead.
+    const table = buildCommandTable({
+      voice: async () => {},
+      help: async () => {},
+    });
 
-    const rowNames = new Set<string>();
-    for (const row of table.matchAll(/names:\s*\[([^\]]*)\]/g)) {
-      for (const name of row[1].matchAll(/"([^"]+)"/g)) {
-        rowNames.add(name[1]);
-      }
-    }
+    const rowNames = new Set<string>(table.flatMap((e) => e.names));
 
     const missing: string[] = [];
     for (const cmd of allModularCommands) {
@@ -2508,7 +2502,71 @@ describe("CommandRegistry", () => {
     assert.deepEqual(
       missing,
       [],
-      `/help drift — modular commands without a display row in cli.ts's inline table: ${missing.join(", ")}`,
+      `/help drift — modular commands without a display row in the command table: ${missing.join(", ")}`,
     );
+
+    // #289 contract: display-only label rows (non-dispatchable, names: [])
+    // are part of /help's output and must never be deleted.
+    const labelRows = table.filter((e) => e.names.length === 0 && e.label);
+    assert.ok(
+      labelRows.length >= 4,
+      `display-only label rows must survive (found ${labelRows.length}): ${labelRows.map((e) => e.label).join(", ")}`,
+    );
+  });
+
+  test("/doc stages the uploaded attachment through the CliContext seam", async () => {
+    const staged: Array<Record<string, unknown>> = [];
+    let prompted = 0;
+    const ctx = createMockContext({
+      stageAttachment: (att) => staged.push(att),
+      printPrompt: () => {
+        prompted += 1;
+      },
+      client: {
+        connected: true,
+        request: async () => ({
+          attachment: { id: "att-1", path: "docs/spec.pdf", kind: "pdf" },
+          file_path: "docs/spec.pdf",
+        }),
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+    });
+    await docCommands[0].execute("docs/spec.pdf", ctx);
+    assert.equal(
+      staged.length,
+      1,
+      "attachment must be staged for the next message",
+    );
+    assert.equal((staged[0] as any).id, "att-1");
+    assert.equal(prompted, 1);
+  });
+
+  test("/history delegates to the shared showHistory with a default count of 10", async () => {
+    let requested: unknown = null;
+    const ctx = createMockContext({
+      client: {
+        connected: true,
+        request: async (_method: string, params?: unknown) => {
+          requested = params;
+          return { messages: [], count: 0, total: 0 };
+        },
+        call: async () => ({}),
+        disconnect: async () => {},
+      } as any,
+    });
+    await historyCommands[0].execute("", ctx);
+    assert.deepEqual(requested, { count: 10 });
+  });
+
+  test("/telegram with no subcommand renders usage and re-prompts", async () => {
+    let prompted = 0;
+    const ctx = createMockContext({
+      printPrompt: () => {
+        prompted += 1;
+      },
+    });
+    await telegramCommands[0].execute("", ctx);
+    assert.equal(prompted, 1);
   });
 });

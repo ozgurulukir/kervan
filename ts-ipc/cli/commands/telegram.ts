@@ -1,0 +1,236 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+  BOLD,
+  DIM,
+  FG_GREEN,
+  FG_ORANGE,
+  FG_RED,
+  FG_WHITE,
+  FG_YELLOW,
+  RESET,
+} from "../../colors.js";
+import { kervanHome } from "../../config.js";
+import type { CliCommand, CliContext } from "../types.js";
+
+export const telegramCommands: CliCommand[] = [
+  {
+    name: "/telegram",
+    section: "Input & Integrations",
+    description: "Manage Telegram gateway: /telegram start|stop|status",
+    execute: async (args: string, ctx: CliContext): Promise<void> => {
+      const telegramArgs = args.trim();
+      const subCmd = telegramArgs.split(/\s+/)[0] || "";
+      // Shared helper (#181): the trimmed KERVAN_HOME resolution every
+      // surface uses, so the CLI never forks a second root from a
+      // whitespace-padded env value.
+      const homeDir = kervanHome();
+      const tgPidFile = path.join(
+        os.homedir(),
+        ".kervan",
+        "telegram-gateway.pid",
+      );
+      const tgLogFile = path.join(
+        os.homedir(),
+        ".kervan",
+        "telegram-gateway.log",
+      );
+      // The module lives three levels below the repo root
+      // (ts-ipc/cli/commands/), so the repo-relative candidate resolves to
+      // the workspace root's gateways tree.
+      const scriptDir = path.dirname(
+        new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"),
+      );
+
+      const gatewayCandidates = [
+        path.join(homeDir, "gateways", "telegram", "src", "gateway.ts"),
+        path.resolve(
+          scriptDir,
+          "..",
+          "..",
+          "..",
+          "gateways",
+          "telegram",
+          "src",
+          "gateway.ts",
+        ),
+        path.join(process.cwd(), "gateways", "telegram", "src", "gateway.ts"),
+        path.join(homeDir, "kervan-telegram", "src", "gateway.ts"),
+      ];
+      const gatewayScript =
+        gatewayCandidates.find((p) => fs.existsSync(p)) || gatewayCandidates[0];
+
+      if (subCmd === "start") {
+        // Check if already running
+        if (fs.existsSync(tgPidFile)) {
+          try {
+            const pidData = JSON.parse(fs.readFileSync(tgPidFile, "utf-8"));
+            try {
+              process.kill(pidData.pid, 0);
+              console.log(
+                `\n${FG_YELLOW}Telegram gateway already running (pid=${pidData.pid}, @${pidData.bot_username || "?"}).${RESET}\n`,
+              );
+              ctx.printPrompt();
+              return;
+            } catch {
+              /* dead process, continue */
+            }
+          } catch {
+            /* invalid pid file, continue */
+          }
+        }
+
+        if (!fs.existsSync(gatewayScript)) {
+          console.error(
+            `\n${FG_RED}Cannot start Telegram gateway: script not found at ${gatewayScript}.${RESET}\n`,
+          );
+          ctx.printPrompt();
+          return;
+        }
+
+        // Find tsx binary: hoisted workspace root first, then relative repo root, then legacy layout
+        const tsxCandidates = [
+          path.join(homeDir, "node_modules", ".bin", "tsx"),
+          path.resolve(
+            scriptDir,
+            "..",
+            "..",
+            "..",
+            "node_modules",
+            ".bin",
+            "tsx",
+          ),
+          path.join(
+            homeDir,
+            "gateways",
+            "telegram",
+            "node_modules",
+            ".bin",
+            "tsx",
+          ),
+          path.join(homeDir, "kervan-telegram", "node_modules", ".bin", "tsx"),
+        ];
+        const tsxPath =
+          tsxCandidates.find((p) => fs.existsSync(p)) ||
+          path.join(path.dirname(process.execPath), "tsx");
+
+        // Spawn gateway as detached background process
+        const logFd = fs.openSync(tgLogFile, "a");
+        try {
+          const child = spawn(process.execPath, [tsxPath, gatewayScript], {
+            cwd: homeDir,
+            stdio: ["ignore", logFd, logFd],
+            env: { ...process.env, KERVAN_TELEGRAM_CWD: process.cwd() },
+            detached: true,
+          });
+          child.on("error", (err) => {
+            console.error(
+              `${FG_RED}Failed to spawn gateway: ${err.message}${RESET}`,
+            );
+          });
+          child.unref();
+          console.log(
+            `\n${FG_GREEN}${BOLD}Telegram gateway starting...${RESET}`,
+          );
+          console.log(`${DIM}  Log: ${tgLogFile}${RESET}`);
+          console.log(`${DIM}  PID file: ${tgPidFile}${RESET}\n`);
+        } finally {
+          fs.closeSync(logFd);
+        }
+      } else if (subCmd === "stop") {
+        if (!fs.existsSync(tgPidFile)) {
+          console.log(
+            `\n${FG_YELLOW}Telegram gateway is not running (no PID file).${RESET}\n`,
+          );
+        } else {
+          try {
+            const pidData = JSON.parse(fs.readFileSync(tgPidFile, "utf-8"));
+            try {
+              process.kill(pidData.pid, "SIGTERM");
+              console.log(
+                `\n${FG_GREEN}Sent SIGTERM to Telegram gateway (pid=${pidData.pid}).${RESET}\n`,
+              );
+            } catch {
+              console.log(
+                `\n${FG_YELLOW}Process ${pidData.pid} not found. Cleaning up PID file.${RESET}\n`,
+              );
+              try {
+                fs.unlinkSync(tgPidFile);
+              } catch {}
+            }
+          } catch {
+            console.log(`\n${FG_RED}Invalid PID file.${RESET}\n`);
+          }
+        }
+      } else if (subCmd === "status") {
+        if (!fs.existsSync(tgPidFile)) {
+          console.log(
+            `\n${FG_YELLOW}Telegram gateway is not running.${RESET}\n`,
+          );
+        } else {
+          try {
+            const pidData = JSON.parse(fs.readFileSync(tgPidFile, "utf-8"));
+            let alive = false;
+            try {
+              process.kill(pidData.pid, 0);
+              alive = true;
+            } catch {}
+            if (alive) {
+              console.log(
+                `\n${FG_GREEN}${BOLD}Telegram gateway is running${RESET}`,
+              );
+              console.log(`  ${FG_WHITE}PID:${RESET}      ${pidData.pid}`);
+              if (pidData.bot_username)
+                console.log(
+                  `  ${FG_WHITE}Bot:${RESET}      @${pidData.bot_username}`,
+                );
+              if (pidData.daemon_pid)
+                console.log(
+                  `  ${FG_WHITE}Daemon:${RESET}   pid=${pidData.daemon_pid}`,
+                );
+              if (pidData.started_at)
+                console.log(
+                  `  ${FG_WHITE}Started:${RESET}  ${pidData.started_at}`,
+                );
+              console.log();
+            } else {
+              console.log(
+                `\n${FG_YELLOW}Telegram gateway is not running (stale PID file).${RESET}\n`,
+              );
+              try {
+                fs.unlinkSync(tgPidFile);
+              } catch {}
+            }
+          } catch {
+            console.log(`\n${FG_RED}Invalid PID file.${RESET}\n`);
+          }
+        }
+      } else {
+        console.log(`\n${FG_ORANGE}${BOLD}Telegram Gateway${RESET}\n`);
+        console.log(
+          `  ${FG_WHITE}/telegram start${RESET}   ${DIM}Start the Telegram gateway${RESET}`,
+        );
+        console.log(
+          `  ${FG_WHITE}/telegram stop${RESET}    ${DIM}Stop the Telegram gateway${RESET}`,
+        );
+        console.log(
+          `  ${FG_WHITE}/telegram status${RESET}  ${DIM}Check gateway status${RESET}`,
+        );
+        console.log();
+        console.log(`  ${DIM}Config in ~/.kervan/config.json:${RESET}`);
+        console.log(`  ${DIM}{${RESET}`);
+        console.log(`  ${DIM}  "telegram": {${RESET}`);
+        console.log(`  ${DIM}    "token": "123456:ABC-DEF...",${RESET}`);
+        console.log(`  ${DIM}    "allowedChatIds": [12345678]${RESET}`);
+        console.log(`  ${DIM}  }${RESET}`);
+        console.log(`  ${DIM}}${RESET}`);
+        console.log();
+        console.log(`  ${DIM}Or set TELEGRAM_BOT_TOKEN env var.${RESET}`);
+        console.log();
+      }
+      ctx.printPrompt();
+    },
+  },
+];
