@@ -70,7 +70,16 @@ export function safeDataPath(root: string, p: unknown): string | null {
   try {
     real = fs.realpathSync(resolved);
   } catch {
-    return resolved; // not on disk yet — the lexical check is all we have
+    // A dangling symlink (target missing) also makes realpath throw — fail
+    // closed there instead of trusting the lexical check, or a planted
+    // symlink could escape the root. Only a genuinely absent path may fall
+    // back to the lexical result ("not on disk yet").
+    try {
+      if (fs.lstatSync(resolved).isSymbolicLink()) return null;
+    } catch {
+      /* absent — the lexical check is all we have */
+    }
+    return resolved;
   }
   return real === base || real.startsWith(base + path.sep) ? resolved : null;
 }
