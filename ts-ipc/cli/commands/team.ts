@@ -11,42 +11,12 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
+import {
+  type TeamListItem,
+  type TeamStatusResult,
+} from "../../protocol/payloads.js";
+import { teamProgressCounts } from "../../protocol/teamCounts.js";
 import { renderTeamResults } from "./teamResults.js";
-
-interface TeamSummaryItem {
-  id: string;
-  name?: string;
-  mode: string;
-  status: string;
-  task: string;
-  total_agents: number;
-  completed_agents: number;
-  failed_agents: number;
-  total_tokens?: number;
-  total_cost_usd?: number;
-  created_at?: string;
-}
-
-interface TeamAgentDetail {
-  id: string;
-  role?: string;
-  status: string;
-  dependencies?: string[];
-  tokens?: number;
-}
-
-interface TeamStatusResponse {
-  team: {
-    id: string;
-    mode: string;
-    status: string;
-    task: string;
-    agents?: TeamAgentDetail[];
-    total_tokens?: number;
-    total_cost_usd?: number;
-  };
-  summary: TeamSummaryItem;
-}
 
 export const teamCommand: CliCommand = {
   name: "/team",
@@ -73,7 +43,7 @@ export const teamCommand: CliCommand = {
           }
           ctx.startSpinner("Fetching teams...");
           const res = (await ctx.client.call("teamList")) as {
-            teams: TeamSummaryItem[];
+            teams: TeamListItem[];
             count: number;
           };
           ctx.stopSpinner();
@@ -105,8 +75,11 @@ export const teamCommand: CliCommand = {
               const cost = t.total_cost_usd
                 ? ` | $${t.total_cost_usd.toFixed(4)}`
                 : "";
+              // AgentTeam carries no aggregate counters — derive from the
+              // roster (`agents` is omitted by the daemon when empty).
+              const counts = teamProgressCounts(t.agents);
               console.log(
-                `    ${DIM}Agents:${RESET} ${t.completed_agents}/${t.total_agents}${tokens}${cost}\n`,
+                `    ${DIM}Agents:${RESET} ${counts.completed}/${counts.total}${tokens}${cost}\n`,
               );
             }
           }
@@ -233,7 +206,7 @@ export const teamCommand: CliCommand = {
           ctx.startSpinner(`Fetching status for ${rest}...`);
           const res = (await ctx.client.call("teamStatus", {
             team_id: rest,
-          })) as TeamStatusResponse;
+          })) as TeamStatusResult;
           ctx.stopSpinner();
 
           const team = res.team;
@@ -253,7 +226,7 @@ export const teamCommand: CliCommand = {
           console.log(`  ${FG_WHITE}Task:${RESET} ${team.task}`);
           if (summary) {
             console.log(
-              `  ${FG_WHITE}Progress:${RESET} ${summary.completed_agents}/${summary.total_agents} completed${summary.failed_agents > 0 ? ` (${summary.failed_agents} failed)` : ""}`,
+              `  ${FG_WHITE}Progress:${RESET} ${summary.completed_count}/${summary.total_agents} completed${summary.failed_count > 0 ? ` (${summary.failed_count} failed)` : ""}`,
             );
           }
 
@@ -268,7 +241,7 @@ export const teamCommand: CliCommand = {
                     : a.status === "running"
                       ? FG_CYAN
                       : FG_GRAY;
-              const role = a.role ? ` ${DIM}(${a.role})${RESET}` : "";
+              const role = a.name ? ` ${DIM}(${a.name})${RESET}` : "";
               const deps =
                 a.dependencies && a.dependencies.length > 0
                   ? ` ${DIM}← [${a.dependencies.join(", ")}]${RESET}`

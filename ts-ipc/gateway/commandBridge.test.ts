@@ -108,11 +108,16 @@ describe("Gateway CommandBridge", () => {
               mode: "dag",
               status: "completed",
               task: "Run comprehensive security audit",
-              total_agents: 3,
-              completed_agents: 3,
-              failed_agents: 0,
+              // Wire-true AgentTeam shape: counts derive from the roster,
+              // there is no completed_agents/total_agents on the wire.
+              agents: [
+                { id: "agent-a", name: "recon", status: "completed" },
+                { id: "agent-b", name: "scan", status: "completed" },
+                { id: "agent-c", name: "report", status: "completed" },
+              ],
               total_tokens: 1500,
               total_cost_usd: 0.02,
+              created_at: "2026-11-12T00:00:00Z",
             },
           ],
           count: 1,
@@ -127,7 +132,10 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /dag/);
     assert.match(output, /completed/);
     assert.match(output, /Run comprehensive security audit/);
+    // Drift guard: the counts must be real numbers derived from the roster,
+    // not the "undefined/undefined" the phantom *_agents fields produced.
     assert.match(output, /3\/3/);
+    assert.doesNotMatch(output, /undefined/);
   });
 
   it("dispatches /team status and formats team card", async () => {
@@ -142,20 +150,23 @@ describe("Gateway CommandBridge", () => {
             status: "running",
             task: "Analyze dependencies",
             agents: [
-              { id: "agent-1", role: "scanner", status: "completed" },
-              { id: "agent-2", role: "verifier", status: "running" },
+              { id: "agent-1", name: "scanner", status: "completed" },
+              { id: "agent-2", name: "verifier", status: "running" },
             ],
             total_tokens: 800,
             total_cost_usd: 0.012,
           },
+          // Wire-true TeamSummary shape (engine::team::types::TeamSummary):
+          // counts are *_count fields, never completed_agents/failed_agents.
           summary: {
-            id: "team-456",
-            mode: "parallel",
-            status: "running",
-            task: "Analyze dependencies",
             total_agents: 2,
-            completed_agents: 1,
-            failed_agents: 0,
+            pending_count: 0,
+            running_count: 1,
+            completed_count: 1,
+            failed_count: 0,
+            skipped_count: 0,
+            total_tokens: 800,
+            total_cost_usd: 0.012,
           },
         };
       },
@@ -168,6 +179,9 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /PARALLEL/);
     assert.match(output, /agent-1/);
     assert.match(output, /agent-2/);
+    // Drift guard: real progress and the named agent label render.
+    assert.match(output, /1\/2 completed/);
+    assert.doesNotMatch(output, /undefined/);
   });
 
   it("dispatches /team abort and formats result", async () => {

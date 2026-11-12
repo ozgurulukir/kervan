@@ -189,19 +189,19 @@ export interface DaemonMetrics {
   lastConnectAt: Date | null;
 }
 
-export interface TeamSummary {
-  id: string;
-  name?: string;
-  mode: string;
-  status: string;
-  task: string;
-  total_agents: number;
-  completed_agents: number;
-  failed_agents: number;
-  total_tokens?: number;
-  total_cost_usd?: number;
-  created_at?: string;
-}
+// Wire-true team payload types: `TeamSummaryPayload` mirrors
+// `engine::team::types::TeamSummary` (counts are *_count, never *_agents);
+// `TeamListItem` mirrors `AgentTeam` as returned by teamList. The legacy
+// phantom fields (completed_agents/total_agents) never existed on the wire
+// and rendered as "undefined/undefined".
+export type {
+  TeamAgentSummary,
+  TeamListItem,
+  TeamStatusResult,
+  TeamSummaryPayload,
+} from "../protocol/payloads.js";
+export type { TeamSummaryPayload as TeamSummary } from "../protocol/payloads.js";
+export { teamProgressCounts } from "../protocol/teamCounts.js";
 
 export interface TeamDetail {
   id: string;
@@ -211,7 +211,7 @@ export interface TeamDetail {
   task: string;
   agents?: Array<{
     id: string;
-    role?: string;
+    name?: string;
     status: string;
     dependencies?: string[];
   }>;

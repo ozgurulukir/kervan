@@ -3344,10 +3344,10 @@ handleTabMessage = function (tab, msg) {
       esc(agent.id) +
       "</div></div>";
 
-    if (agent.role) {
+    if (agent.name) {
       html +=
-        '<div class="inspector-row"><div class="inspector-label">Role</div><div class="inspector-val">' +
-        esc(agent.role) +
+        '<div class="inspector-row"><div class="inspector-label">Name</div><div class="inspector-val">' +
+        esc(agent.name) +
         "</div></div>";
     }
 

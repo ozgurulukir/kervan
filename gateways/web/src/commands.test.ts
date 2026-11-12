@@ -167,11 +167,14 @@ describe("Web Gateway Slash Commands", () => {
                 mode: "dag",
                 status: "completed",
                 task: "Audit web gateway",
-                total_agents: 2,
-                completed_agents: 2,
-                failed_agents: 0,
+                // Wire-true AgentTeam shape (counts derive from the roster).
+                agents: [
+                  { id: "agent-a", name: "recon", status: "completed" },
+                  { id: "agent-b", name: "scan", status: "completed" },
+                ],
                 total_tokens: 600,
                 total_cost_usd: 0.01,
+                created_at: "2026-11-12T00:00:00Z",
               },
             ],
             count: 1,

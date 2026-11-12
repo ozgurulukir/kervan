@@ -27,11 +27,13 @@ import type {
   SpecProgress,
   TaskInfo,
   TeamDetail,
+  TeamListItem,
   TeamSummary,
   ToolInfo,
   WakeHistoryEntry,
   WakeSubscription,
 } from "./types.js";
+import { teamProgressCounts } from "./types.js";
 import {
   formatMcpServers,
   formatSearchResults as formatSearchResultsShared,
@@ -1849,7 +1851,7 @@ export class GatewayCommandBridge {
         case "list":
         case "ls": {
           const result = await this.client.request<{
-            teams: TeamSummary[];
+            teams: TeamListItem[];
             count: number;
           }>("teamList");
           return this.formatTeamList(result.teams || []);
@@ -1952,7 +1954,7 @@ export class GatewayCommandBridge {
     }
   }
 
-  formatTeamList(teams: TeamSummary[]): string {
+  formatTeamList(teams: TeamListItem[]): string {
     if (teams.length === 0) return "No teams found.";
     let out = `👥 ${this.formatter.bold("Teams")} (${teams.length})\n\n`;
     for (const t of teams) {
@@ -1966,7 +1968,8 @@ export class GatewayCommandBridge {
               : "⏸️";
       out += `• ${this.formatter.bold(t.id)} [${t.mode}] ${statusIcon} ${t.status}\n`;
       out += `  Task: ${this.formatter.truncate(t.task, 60)}\n`;
-      out += `  Agents: ${t.completed_agents}/${t.total_agents}`;
+      const counts = teamProgressCounts(t.agents);
+      out += `  Agents: ${counts.completed}/${counts.total}`;
       if (t.total_tokens) {
         out += ` | Tokens: ${t.total_tokens.toLocaleString()}`;
       }
@@ -1979,7 +1982,9 @@ export class GatewayCommandBridge {
   }
 
   formatTeamCard(team: TeamDetail, summary?: TeamSummary): string {
-    const status = summary?.status || team.status;
+    // The wire TeamSummary carries no status — the team's own status is
+    // the source of truth.
+    const status = team.status;
     const statusIcon =
       status === "completed"
         ? "✅"
@@ -1992,9 +1997,9 @@ export class GatewayCommandBridge {
     out += `Task: ${team.task}\n`;
 
     if (summary) {
-      out += `Agents: ${summary.completed_agents}/${summary.total_agents} completed`;
-      if (summary.failed_agents > 0) {
-        out += ` (${summary.failed_agents} failed)`;
+      out += `Agents: ${summary.completed_count}/${summary.total_agents} completed`;
+      if (summary.failed_count > 0) {
+        out += ` (${summary.failed_count} failed)`;
       }
       out += "\n";
     }
@@ -2010,7 +2015,7 @@ export class GatewayCommandBridge {
               : a.status === "running"
                 ? "⏳"
                 : "⚪";
-        const role = a.role ? ` (${a.role})` : "";
+        const role = a.name ? ` (${a.name})` : "";
         const deps =
           a.dependencies && a.dependencies.length > 0
             ? ` ← [${a.dependencies.join(", ")}]`
