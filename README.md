@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" width="120" alt="Kervan"></p>
 
-# ⛵ Kervan v2026.11.0
+# ⛵ Kervan v2026.11.1
 
 **An AI coding agent with persistent memory, multi-client access, multi-agent teams, a distributed fleet mesh, and experimental self-improvement.**
 
@@ -92,7 +92,7 @@ Kervan is structured as a monorepo combining a Rust daemon with a single-root No
 | Web             | Supported | Local browser chat UI served by the web gateway, with SmartUI panels and the catalog graph view; see [`gateways/web/`](gateways/web/).                                                                                                                                                           |
 | Linux           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on Ubuntu.                                                                                                                                                                                                                      |
 | macOS           | Supported | Rust daemon and Unix-socket IPC; CI platform smoke coverage runs on macOS.                                                                                                                                                                                                                       |
-| Windows         | Native ✓  | Named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).                                                                                                                    |
+| Windows         | Native ✓  | Named-pipe IPC + `KervanDaemon` service (`deploy/windows/`); WSL2 also works. See [`docs/USAGE.md`](docs/USAGE.md) and [`deploy/windows/README.md`](deploy/windows/README.md).                                                                                                                   |
 
 Security boundaries are defense-in-depth, not a guarantee that prompts or tool
 inputs are safe. Review generated skills before promotion and do not provide

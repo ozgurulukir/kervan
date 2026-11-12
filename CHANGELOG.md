@@ -8,13 +8,17 @@ earlier releases used Semantic Versioning (the 2026.10.13 entry was
 calendar-dated, and the 3.0.0 rebrand returned to semver with its major bump
 encoding the break).
 
-## [Unreleased]
+## [2026.11.1] — 2026-11-12
 
 ### Added
 
-- Native Windows groundwork (Faz 1): `src/platform/` module (paths/perms/IPC) and dual-transport IPC over `interprocess` local sockets — unix domain socket behavior on unix is unchanged, Windows resolves the same names onto `\\.\pipe\kervan-*` named pipes.
+- Native Windows support (first release where Windows is native): `src/platform/` module (paths/perms/IPC) and dual-transport IPC over `interprocess` local sockets — unix domain socket behavior on unix is unchanged, Windows resolves the same names onto `\\.\pipe\kervan-*` named pipes.
+- KervanDaemon Windows service (`--install-service`/`--run-as-service`, SCM shutdown) and the user-first `deploy/windows/install.ps1` (`-DaemonPath`/`-NonInteractive`/`-RunAs`, `KERVAN_SOCKET_DIR` rendezvous).
 - `deploy/windows/verify-install.ps1`: self-contained verification battery for the Windows install story (build → versions → install → rendezvous parity → user-session round-trip with fail-closed check → restart → idempotent reinstall → clean uninstall), recorded PASS/FAIL into a transcript file.
-- `scripts/package-windows.ps1`: bundles release binaries + pre-bundled CLI into `dist/kervan-<ver>-x86_64-windows.zip` (with `INSTALL.txt`); the Windows asset is now a first-class release artifact (`docs/RELEASE.md`).
+- `scripts/package-windows.ps1`: bundles release binaries + pre-bundled CLI into `dist/kervan-<ver>-x86_64-windows.zip` (with `INSTALL.txt`); the Windows asset is a first-class release artifact (`docs/RELEASE.md`).
+- type-12 IPC result protocol (#310); team-cli closed-pipe grace (#311).
+- CLI refactor batch-2 + `/help` registry module (#312).
+- test-infra green on every host (#313); web `safeDataPath` fails closed on dangling symlinks.
 
 ### Changed
 
