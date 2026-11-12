@@ -3059,63 +3059,6 @@ impl TeamExecutor {
         false
     }
 
-    /// Collect results from all completed agents in a team.
-    pub async fn collect_results(&self, team_id: &str) -> Option<HashMap<String, String>> {
-        self.teams
-            .read()
-            .await
-            .get(team_id)
-            .map(|team| team.collect_results())
-    }
-
-    /// Collect structured results from a team execution.
-    ///
-    /// Returns a TeamResults object with comprehensive metadata including
-    /// total usage, cost, duration, and per-agent results.
-    pub async fn collect_team_results(
-        &self,
-        team_id: &str,
-    ) -> Option<crate::engine::team::policy::TeamResults> {
-        use crate::engine::team::policy::{AgentResult, TeamResults};
-
-        let team = self.teams.read().await.get(team_id).cloned()?;
-
-        let mut results = TeamResults::with_team_id(team_id);
-
-        for agent in &team.agents {
-            let agent_result = match agent.status {
-                SubAgentStatus::Completed => {
-                    let mut result = AgentResult::success(
-                        agent.id.clone(),
-                        agent.result.clone().unwrap_or_default(),
-                    );
-                    result.cost_usd = agent.cost_usd;
-                    result
-                }
-                SubAgentStatus::Failed => {
-                    AgentResult::failure(agent.id.clone(), agent.error.clone().unwrap_or_default())
-                }
-                SubAgentStatus::Skipped => {
-                    let mut result =
-                        AgentResult::failure(agent.id.clone(), "Agent was skipped".to_string());
-                    result.metadata.insert(
-                        "skip_reason".to_string(),
-                        serde_json::json!(agent
-                            .metadata
-                            .get("skip_reason")
-                            .unwrap_or(&"Unknown".to_string())),
-                    );
-                    result
-                }
-                _ => continue, // Skip pending/running agents
-            };
-            results.add_result(agent_result);
-        }
-
-        results.build_combined_text();
-        Some(results)
-    }
-
     /// Get the policy for a team.
     pub fn get_team_policy(&self, team: &AgentTeam) -> crate::engine::team::policy::TeamPolicy {
         team.shared_state
