@@ -80,6 +80,7 @@ import type {
   TrustRevokeParams,
   WakeAddParams,
   WakeParams,
+  TeamActionAck,
   TeamInjectStateParams,
   TeamListItem,
   TeamParams,
@@ -210,8 +211,8 @@ export interface IpcMethodMap {
   teamAbort: { params: TeamParams; result: unknown };
   teamExecute: { params: TeamParams; result: unknown };
   teamSpawnAndRun: { params: TeamSpawnAndRunParams; result: unknown };
-  teamPause: { params: TeamParams; result: unknown };
-  teamResume: { params: TeamResumeParams; result: unknown };
+  teamPause: { params: TeamParams; result: TeamActionAck };
+  teamResume: { params: TeamResumeParams; result: TeamActionAck };
   teamInjectState: { params: TeamInjectStateParams; result: unknown };
   teamSubscribe: { params: TeamParams; result: unknown };
 

@@ -7,7 +7,7 @@
 
 import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
-import type { TeamResultsResult } from "../protocol/payloads.js";
+import type { TeamActionAck, TeamResultsResult } from "../protocol/payloads.js";
 import type {
   ActiveTeamSummary,
   CommandDefinition,
@@ -155,7 +155,7 @@ export const CANONICAL_COMMAND_REGISTRY: Record<string, CommandDefinition> = {
   "/team": {
     description: "Multi-agent team workflow orchestration",
     usage:
-      "/team list | /team run <template|task> | /team status <id> | /team results <id> | /team abort <id>",
+      "/team list | /team run <template|task> | /team status <id> | /team results <id> | /team pause <id> | /team resume <id> | /team abort <id>",
   },
   "/rate": {
     description: "Rate the last assistant response",
@@ -1947,6 +1947,25 @@ export class GatewayCommandBridge {
           }>("teamAbort", { team_id: rest });
           return `🛑 ${this.formatter.bold("Team Aborted")}: ${this.formatter.code(result.team_id)}`;
         }
+        case "pause": {
+          if (!rest) {
+            return `Usage: ${this.formatter.code("/team pause <team-id>")}`;
+          }
+          const result = await this.client.request<TeamActionAck>("teamPause", {
+            team_id: rest,
+          });
+          return `⏸️ ${this.formatter.bold("Pause requested")}: ${this.formatter.code(result.team_id)} — ${result.message}`;
+        }
+        case "resume": {
+          if (!rest) {
+            return `Usage: ${this.formatter.code("/team resume <team-id>")}`;
+          }
+          const result = await this.client.request<TeamActionAck>(
+            "teamResume",
+            { team_id: rest },
+          );
+          return `▶️ ${this.formatter.bold("Team Resumed")}: ${this.formatter.code(result.team_id)}`;
+        }
         default:
           return (
             `👥 ${this.formatter.bold("Kervan Multi-Agent Teams")}\n\n` +
@@ -1955,6 +1974,8 @@ export class GatewayCommandBridge {
             `• ${this.formatter.code("/team run <task>")} — Spawn and execute a team\n` +
             `• ${this.formatter.code("/team status <id>")} — View status and progress card\n` +
             `• ${this.formatter.code("/team results <id>")} — Per-agent results, tokens and cost\n` +
+            `• ${this.formatter.code("/team pause <id>")} — Pause at next checkpoint\n` +
+            `• ${this.formatter.code("/team resume <id>")} — Resume a paused team\n` +
             `• ${this.formatter.code("/team abort <id>")} — Stop an active team`
           );
       }
