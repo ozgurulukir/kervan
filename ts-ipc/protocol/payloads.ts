@@ -350,6 +350,59 @@ export interface TeamSpawnAndRunParams {
   project?: string;
 }
 
+/** Wire shape of `engine::team::types::SubAgent` (render-relevant subset). */
+export interface TeamAgentSummary {
+  id: string;
+  name: string;
+  status: string; // "pending" | "running" | "completed" | "failed" | "skipped"
+  dependencies?: string[]; // omitted by the daemon when empty
+  tokens_used?: number;
+  cost_usd?: number;
+}
+
+/** Wire shape of `engine::team::types::AgentTeam` (teamList result item). */
+export interface TeamListItem {
+  id: string;
+  name?: string;
+  task: string;
+  mode: string;
+  status: string;
+  /** Omitted by the daemon (`skip_serializing_if`) when the team has no agents. */
+  agents?: TeamAgentSummary[];
+  created_at: string;
+  started_at?: string;
+  completed_at?: string;
+  total_tokens: number;
+  total_cost_usd: number;
+}
+
+/** Wire shape of `engine::team::types::TeamSummary` (teamStatus summary). */
+export interface TeamSummaryPayload {
+  total_agents: number;
+  pending_count: number;
+  running_count: number;
+  completed_count: number;
+  failed_count: number;
+  skipped_count: number;
+  total_tokens: number;
+  total_cost_usd: number;
+}
+
+/** Wire shape of the `teamStatus` result. */
+export interface TeamStatusResult {
+  team: {
+    id: string;
+    name?: string;
+    task: string;
+    mode: string;
+    status: string;
+    agents?: TeamAgentSummary[];
+    total_tokens: number;
+    total_cost_usd: number;
+  };
+  summary: TeamSummaryPayload;
+}
+
 export interface TeamResumeParams {
   team_id: string;
   injected_state?: Record<string, unknown>;
