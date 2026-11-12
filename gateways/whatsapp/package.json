@@ -6,7 +6,7 @@
   "scripts": {
     "start": "tsx src/gateway.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test 'src/**/*.test.ts'",
+    "test": "tsx --test \"src/**/*.test.ts\"",
     "postinstall": "node scripts/apply-crypto-patch.cjs"
   },
   "dependencies": {
