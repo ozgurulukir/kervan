@@ -410,8 +410,12 @@ test("wizard save path preserves sibling profiles and unknown config fields", ()
       "unknown top-level fields survive the wizard save",
     );
     // The file must not be world-readable (it now carries a fresh secret).
-    const mode = fs.statSync(cfgFile).mode & 0o777;
-    assert.equal(mode, 0o600);
+    // POSIX permission bits are a stub on Windows (always 0o666), so this
+    // contract only exists on POSIX filesystems.
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(cfgFile).mode & 0o777;
+      assert.equal(mode, 0o600);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
