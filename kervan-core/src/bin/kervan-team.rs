@@ -2529,11 +2529,13 @@ fn render_fleet_result_into(
     let raw = serde_json::to_string_pretty(&val)
         .map_err(|e| format!("Failed to serialize fleet status payload: {}", e))?;
     if as_json {
-        writeln!(out, "{}", raw).map_err(|e| e.to_string())?;
+        writeln!(out, "{}", raw)
+            .map_err(|e| format!("Failed to write fleet status JSON to stdout: {}", e))?;
         return Ok(());
     }
     match serde_json::from_value::<kervan_core::engine::catalog::FleetStatusReport>(val) {
-        Ok(report) => write!(out, "{}", report.render_text()).map_err(|e| e.to_string())?,
+        Ok(report) => write!(out, "{}", report.render_text())
+            .map_err(|e| format!("Failed to write fleet status table to stdout: {}", e))?,
         Err(e) => {
             writeln!(
                 err,
@@ -2542,8 +2544,9 @@ fn render_fleet_result_into(
                  upgrade the CLI binary and the daemon together.",
                 e
             )
-            .map_err(|e| e.to_string())?;
-            writeln!(out, "{}", raw).map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Failed to write fleet status warning to stderr: {}", e))?;
+            writeln!(out, "{}", raw)
+                .map_err(|e| format!("Failed to write fleet status JSON to stdout: {}", e))?;
         }
     }
     Ok(())
