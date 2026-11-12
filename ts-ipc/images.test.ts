@@ -39,7 +39,9 @@ describe("images.ts - image saving and directory management", () => {
     testFilesToClean.push(savedPath);
 
     assert.equal(fs.existsSync(savedPath), true);
-    assert.ok(savedPath.startsWith(IMAGE_DIR));
+    // saveBase64Image resolves IMAGE_DIR, so compare against the resolved
+    // form ("/tmp/..." is a cwd-drive-relative path on Windows).
+    assert.ok(savedPath.startsWith(path.resolve(IMAGE_DIR)));
     assert.ok(savedPath.endsWith(".png"));
 
     const writtenBuffer = fs.readFileSync(savedPath);

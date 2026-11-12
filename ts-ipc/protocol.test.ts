@@ -1,8 +1,10 @@
 import { describe, it } from "node:test";
+import { unixSocketTest } from "./socketTestSupport.js";
 import * as assert from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as net from "node:net";
+import { fileURLToPath } from "node:url";
 import { ALL_IPC_METHODS, isIpcMethod, IpcClient } from "./index.js";
 
 describe("IPC Protocol Contract & Schema Parity", () => {
@@ -43,8 +45,10 @@ describe("IPC Protocol Contract & Schema Parity", () => {
   });
 
   it("Parity with Rust: ALL_IPC_METHODS matches router.rs ClientMethod definitions", () => {
+    // fileURLToPath, not .pathname: on Windows pathname is "/C:/..." which
+    // path.resolve turns into a bogus "C:\C:\..." drive-prefixed path.
     const routerPath = path.resolve(
-      path.dirname(new URL(import.meta.url).pathname),
+      path.dirname(fileURLToPath(import.meta.url)),
       "../kervan-core/src/ipc/router.rs",
     );
     assert.ok(
@@ -89,107 +93,115 @@ describe("IPC Protocol Contract & Schema Parity", () => {
     );
   });
 
-  it("IpcClient.call() sends correct JSON-RPC and receives typed result", async () => {
-    const socketPath = path.join(
-      process.cwd(),
-      `test-protocol-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.sock`,
-    );
-
-    let receivedRequest: Record<string, unknown> | null = null;
-    const server = net.createServer((socket) => {
-      let buf = "";
-      socket.on("data", (chunk) => {
-        buf += chunk.toString("utf-8");
-        const idx = buf.indexOf("\n");
-        if (idx !== -1) {
-          const line = buf.slice(0, idx).trim();
-          receivedRequest = JSON.parse(line);
-          const response = {
-            jsonrpc: "2.0",
-            id: (receivedRequest as { id: number }).id,
-            result: {
-              tools: [
-                { name: "bash", description: "Run command", type: "builtin" },
-              ],
-              count: 1,
-            },
-          };
-          socket.write(JSON.stringify(response) + "\n");
-        }
-      });
-    });
-
-    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
-
-    try {
-      const client = new IpcClient({ requestTimeoutMs: 5000 });
-      await client.connect(socketPath);
-
-      const result = await client.call("listTools");
-
-      assert.strictEqual(result.count, 1);
-      assert.strictEqual(result.tools[0].name, "bash");
-      assert.strictEqual(result.tools[0].type, "builtin");
-
-      assert.ok(receivedRequest);
-      assert.strictEqual(
-        (receivedRequest as { method: string }).method,
-        "listTools",
+  unixSocketTest(
+    "IpcClient.call() sends correct JSON-RPC and receives typed result",
+    async () => {
+      const socketPath = path.join(
+        process.cwd(),
+        `test-protocol-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.sock`,
       );
 
-      await client.disconnect();
-    } finally {
-      server.close();
-      if (fs.existsSync(socketPath)) {
-        fs.unlinkSync(socketPath);
-      }
-    }
-  });
-
-  it("IpcClient.call() with params sends payload correctly", async () => {
-    const socketPath = path.join(
-      process.cwd(),
-      `test-protocol-params-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.sock`,
-    );
-
-    let receivedPayload: unknown = null;
-    const server = net.createServer((socket) => {
-      let buf = "";
-      socket.on("data", (chunk) => {
-        buf += chunk.toString("utf-8");
-        const idx = buf.indexOf("\n");
-        if (idx !== -1) {
-          const line = buf.slice(0, idx).trim();
-          const req = JSON.parse(line);
-          receivedPayload = req.params;
-          const response = {
-            jsonrpc: "2.0",
-            id: req.id,
-            result: { hash: "abc1234", message: req.params.message },
-          };
-          socket.write(JSON.stringify(response) + "\n");
-        }
+      let receivedRequest: Record<string, unknown> | null = null;
+      const server = net.createServer((socket) => {
+        let buf = "";
+        socket.on("data", (chunk) => {
+          buf += chunk.toString("utf-8");
+          const idx = buf.indexOf("\n");
+          if (idx !== -1) {
+            const line = buf.slice(0, idx).trim();
+            receivedRequest = JSON.parse(line);
+            const response = {
+              jsonrpc: "2.0",
+              id: (receivedRequest as { id: number }).id,
+              result: {
+                tools: [
+                  { name: "bash", description: "Run command", type: "builtin" },
+                ],
+                count: 1,
+              },
+            };
+            socket.write(JSON.stringify(response) + "\n");
+          }
+        });
       });
-    });
 
-    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
 
-    try {
-      const client = new IpcClient({ requestTimeoutMs: 5000 });
-      await client.connect(socketPath);
+      try {
+        const client = new IpcClient({ requestTimeoutMs: 5000 });
+        await client.connect(socketPath);
 
-      const result = await client.call("gitCommit", { message: "feat: types" });
+        const result = await client.call("listTools");
 
-      assert.strictEqual(result.hash, "abc1234");
-      assert.strictEqual(result.message, "feat: types");
-      assert.deepStrictEqual(receivedPayload, { message: "feat: types" });
+        assert.strictEqual(result.count, 1);
+        assert.strictEqual(result.tools[0].name, "bash");
+        assert.strictEqual(result.tools[0].type, "builtin");
 
-      await client.disconnect();
-    } finally {
-      server.close();
-      if (fs.existsSync(socketPath)) {
-        fs.unlinkSync(socketPath);
+        assert.ok(receivedRequest);
+        assert.strictEqual(
+          (receivedRequest as { method: string }).method,
+          "listTools",
+        );
+
+        await client.disconnect();
+      } finally {
+        server.close();
+        if (fs.existsSync(socketPath)) {
+          fs.unlinkSync(socketPath);
+        }
       }
-    }
-  });
+    },
+  );
+
+  unixSocketTest(
+    "IpcClient.call() with params sends payload correctly",
+    async () => {
+      const socketPath = path.join(
+        process.cwd(),
+        `test-protocol-params-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.sock`,
+      );
+
+      let receivedPayload: unknown = null;
+      const server = net.createServer((socket) => {
+        let buf = "";
+        socket.on("data", (chunk) => {
+          buf += chunk.toString("utf-8");
+          const idx = buf.indexOf("\n");
+          if (idx !== -1) {
+            const line = buf.slice(0, idx).trim();
+            const req = JSON.parse(line);
+            receivedPayload = req.params;
+            const response = {
+              jsonrpc: "2.0",
+              id: req.id,
+              result: { hash: "abc1234", message: req.params.message },
+            };
+            socket.write(JSON.stringify(response) + "\n");
+          }
+        });
+      });
+
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+
+      try {
+        const client = new IpcClient({ requestTimeoutMs: 5000 });
+        await client.connect(socketPath);
+
+        const result = await client.call("gitCommit", {
+          message: "feat: types",
+        });
+
+        assert.strictEqual(result.hash, "abc1234");
+        assert.strictEqual(result.message, "feat: types");
+        assert.deepStrictEqual(receivedPayload, { message: "feat: types" });
+
+        await client.disconnect();
+      } finally {
+        server.close();
+        if (fs.existsSync(socketPath)) {
+          fs.unlinkSync(socketPath);
+        }
+      }
+    },
+  );
 });

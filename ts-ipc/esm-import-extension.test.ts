@@ -12,6 +12,7 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Files known to contain buggy relative imports */
 const AFFECTED_FILES = ["cli.ts", "index.ts"];
@@ -51,7 +52,9 @@ function isBugCondition(specifier: string): boolean {
 }
 
 describe("Property 1: Bug Condition — All relative imports include .js extension", () => {
-  const dir = path.dirname(new URL(import.meta.url).pathname);
+  // fileURLToPath, not .pathname: on Windows pathname is "/C:/..." which
+  // path.resolve turns into a bogus "C:\C:\..." drive-prefixed path.
+  const dir = path.dirname(fileURLToPath(import.meta.url));
 
   for (const file of AFFECTED_FILES) {
     it(`${file}: every relative import specifier ends with .js`, () => {
@@ -139,7 +142,7 @@ function isBareSpecifier(specifier: string): boolean {
 }
 
 describe("Property 2: Preservation — Bare specifier imports unchanged", () => {
-  const dir = path.dirname(new URL(import.meta.url).pathname);
+  const dir = path.dirname(fileURLToPath(import.meta.url));
 
   for (const file of ALL_SOURCE_FILES) {
     it(`${file}: no bare specifier has .js extension appended`, () => {
