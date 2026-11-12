@@ -9,6 +9,7 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliCommand, CliContext } from "../types.js";
+import type { CronAddResult, CronListResult } from "../../protocol/payloads.js";
 import { timeSince } from "../timeSince.js";
 
 export const cronCommand: CliCommand = {
@@ -34,7 +35,7 @@ export const cronCommand: CliCommand = {
         return;
       }
       try {
-        const result = await ctx.client.request<{ job: any }>("cronAdd", {
+        const result = await ctx.client.request<CronAddResult>("cronAdd", {
           name: nameMatch[1],
           schedule: nameMatch[2],
           prompt: nameMatch[3],
@@ -47,9 +48,7 @@ export const cronCommand: CliCommand = {
       }
     } else if (subCmd === "list" || subCmd === "") {
       try {
-        const result = await ctx.client.request<{ jobs: any[]; count: number }>(
-          "cronList",
-        );
+        const result = await ctx.client.request<CronListResult>("cronList");
         if (result.count === 0) {
           console.log(
             `\n${DIM}No cron jobs. Use /cron add to create one.${RESET}\n`,

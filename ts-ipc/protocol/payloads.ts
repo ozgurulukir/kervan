@@ -191,7 +191,6 @@ export interface TaskCreateParams {
 
 export interface TaskCreateResult {
   task_id: string;
-  status: string;
 }
 
 export interface TaskStatusParams {
@@ -205,6 +204,145 @@ export interface TaskStopParams {
 export interface TaskStopResult {
   stopped: boolean;
 }
+
+// ── Wire-true payloads: background tasks, cron, wake, spec ──
+// Shapes mirror the hand-written `json!` literals / Serialize structs in
+// kervan-core/src/shared_client/{tasks,cron,wake,spec}.rs and
+// kervan-core/src/engine/{task_manager,wake,spec_engine}.rs. Rust Option
+// fields serialize as null (no skip_serializing_if), so unwrapped Options
+// are `T | null`, never optional.
+
+export type BgTaskStatus =
+  "Running" | "Completed" | { Failed: string } | "Aborted";
+
+export interface BackgroundTaskPayload {
+  id: string;
+  description: string;
+  status: BgTaskStatus;
+  created_at: string;
+  completed_at: string | null;
+  result: string | null;
+  on_completion: string | null;
+}
+
+export interface TaskListResult {
+  tasks: BackgroundTaskPayload[];
+  count: number;
+}
+
+export interface CronJobPayload {
+  id: string;
+  name: string;
+  prompt: string;
+  schedule: string;
+  cwd: string | null;
+  enabled: boolean;
+  created_at: string;
+  last_run: string | null;
+  last_result: string | null;
+}
+
+export interface CronAddResult {
+  job: CronJobPayload;
+}
+
+export interface CronListResult {
+  jobs: CronJobPayload[];
+  count: number;
+}
+
+export interface WakeSubscriptionPayload {
+  id: string;
+  name: string;
+  event_pattern: string;
+  prompt: string;
+  cwd: string | null;
+  enabled: boolean;
+  created_at: string;
+  min_interval_secs: number;
+  dedup_window_secs: number | null;
+  quiet_hours: string | null;
+  last_fired: string | null;
+  last_result: string | null;
+}
+
+export interface WakeHistoryEntryPayload {
+  id: string;
+  timestamp: string;
+  subscription: string;
+  event_kind: string;
+  action: "fired" | "skipped";
+  detail: string | null;
+  result: string | null;
+}
+
+export interface WakeAddResult {
+  subscription: WakeSubscriptionPayload;
+}
+
+export interface WakeListResult {
+  subscriptions: WakeSubscriptionPayload[];
+  count: number;
+}
+
+export interface WakeStatusResult {
+  subscriptions: WakeSubscriptionPayload[];
+  count: number;
+  history: WakeHistoryEntryPayload[];
+  fired_total: number;
+  skipped_total: number;
+  wake_slots_available: number;
+}
+
+export type SpecWorkflow = "requirements_first" | "design_first";
+
+export type SpecPhase =
+  | "requirements"
+  | "requirements_complete"
+  | "design"
+  | "design_complete"
+  | "tasks"
+  | "tasks_complete";
+
+export type SpecType = "feature" | "bugfix";
+
+export interface SpecTaskProgress {
+  total: number;
+  completed: number;
+  in_progress: number;
+}
+
+export interface SpecSummaryPayload {
+  feature_name: string;
+  workflow: SpecWorkflow;
+  phase: SpecPhase;
+  spec_type: SpecType;
+  task_progress: SpecTaskProgress | null;
+}
+
+export interface SpecNewResult {
+  status: string;
+  feature_name: string;
+  config: {
+    workflow: SpecWorkflow;
+    phase: SpecPhase;
+    spec_type: SpecType;
+    created_at: string;
+    updated_at: string;
+  };
+}
+
+export interface SpecListResult {
+  specs: SpecSummaryPayload[];
+}
+
+export type SpecShowResult = SpecSummaryPayload;
+
+export type SpecStatusResult = SpecTaskProgress;
+
+export type SpecRunResult =
+  | { status: "ready"; task_id: string; task_description: string }
+  | { status: "all_complete"; message: string };
 
 export interface CronAddParams {
   name: string;

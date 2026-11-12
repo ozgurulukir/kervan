@@ -1091,4 +1091,182 @@ describe("Gateway CommandBridge", () => {
       }
     }
   });
+
+  // ── Wire-true payload regression tests (pass 6) ──
+  // The gateway renderers used to read phantom fields (res.crons, res.entries,
+  // res.id, s.name) that never existed on the wire — each test pins the real
+  // Rust handler shape with value assertions.
+
+  it("renders /cron list from the wire { jobs, count } shape", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "cronList");
+        return {
+          jobs: [
+            {
+              id: "job-1",
+              name: "nightly sweep",
+              prompt: "sweep the catalog",
+              schedule: "daily 03:00",
+              cwd: null,
+              enabled: true,
+              created_at: "2026-11-12T00:00:00Z",
+              last_run: null,
+              last_result: null,
+            },
+          ],
+          count: 1,
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleCron("");
+    assert.match(output, /nightly sweep/);
+    assert.match(output, /daily 03:00/);
+    assert.ok(!output.includes("No cron jobs configured."));
+  });
+
+  it("renders /memory list from the wire { memories, count } shape", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "memoryList");
+        return {
+          memories: [
+            {
+              id: "mem-9",
+              content: "deploy uses blue-green",
+              category: "fact",
+              created_at: "2026-11-12T00:00:00Z",
+            },
+          ],
+          count: 1,
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleMemory("list");
+    assert.match(output, /mem-9/);
+    assert.match(output, /deploy uses blue-green/);
+    assert.ok(!output.includes("No long-term memories stored."));
+  });
+
+  it("renders /memory add from the wire { memory, created } shape", async () => {
+    const mockClient = {
+      async request(method: string, params?: unknown) {
+        assert.equal(method, "memoryAdd");
+        assert.deepEqual(params, {
+          content: "remember this",
+          category: "general",
+        });
+        return {
+          memory: {
+            id: "mem-42",
+            content: "remember this",
+            category: "fact",
+            created_at: "2026-11-12T00:00:00Z",
+          },
+          created: true,
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleMemory("add remember this");
+    assert.match(output, /mem-42/);
+    assert.ok(!output.includes("undefined"));
+  });
+
+  it("treats { cleared: 0 } as a successful /memory clear", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "memoryClear");
+        return { cleared: 0 };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleMemory("clear");
+    assert.match(output, /All Memories Cleared/);
+    assert.match(output, /\(0\)/);
+    assert.ok(!output.includes("Failed"));
+  });
+
+  it("renders /spec list names from the wire feature_name field", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "specList");
+        return {
+          specs: [
+            {
+              feature_name: "mesh-pairing",
+              workflow: "requirements_first",
+              phase: "requirements",
+              spec_type: "feature",
+              task_progress: null,
+            },
+          ],
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleSpec("list");
+    assert.match(output, /mesh-pairing/);
+    assert.match(output, /requirements_first/);
+    assert.match(output, /feature/);
+    assert.ok(!output.includes("No specs found."));
+  });
+
+  it("renders /spec show phase from the wire phase field", async () => {
+    const mockClient = {
+      async request(method: string, params?: unknown) {
+        assert.equal(method, "specShow");
+        assert.deepEqual(params, { feature_name: "mesh-pairing" });
+        return {
+          feature_name: "mesh-pairing",
+          workflow: "requirements_first",
+          phase: "requirements_complete",
+          spec_type: "bugfix",
+          task_progress: { total: 4, completed: 1, in_progress: 1 },
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleSpec("show mesh-pairing");
+    assert.match(output, /mesh-pairing/);
+    assert.match(output, /requirements_complete/);
+    assert.match(output, /1\/4 completed/);
+  });
+
+  it("renders /tasks statuses from the externally-tagged wire enum", async () => {
+    const mockClient = {
+      async request(method: string) {
+        assert.equal(method, "taskList");
+        return {
+          tasks: [
+            {
+              id: "t1",
+              description: "compile docs",
+              status: "Running",
+              created_at: "2026-11-12T00:00:00Z",
+              completed_at: null,
+              result: null,
+              on_completion: null,
+            },
+            {
+              id: "t2",
+              description: "index assets",
+              status: { Failed: "disk full" },
+              created_at: "2026-11-12T00:00:00Z",
+              completed_at: null,
+              result: null,
+              on_completion: null,
+            },
+          ],
+          count: 2,
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.handleTasks();
+    assert.match(output, /t1.*\[Running\]/);
+    assert.match(output, /Failed: disk full/);
+  });
 });

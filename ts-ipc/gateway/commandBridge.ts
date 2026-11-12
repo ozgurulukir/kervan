@@ -7,12 +7,30 @@
 
 import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
-import type { TeamActionAck, TeamResultsResult } from "../protocol/payloads.js";
+import type {
+  BackgroundTaskPayload,
+  CronJobPayload,
+  CronListResult,
+  MemoryAddResult,
+  MemoryClearResult,
+  SpecListResult,
+  SpecNewResult,
+  SpecRunResult,
+  SpecShowResult,
+  SpecStatusResult,
+  SpecSummaryPayload,
+  SpecTaskProgress,
+  TaskListResult,
+  TeamActionAck,
+  TeamResultsResult,
+  WakeListResult,
+  WakeStatusResult,
+  WakeSubscriptionPayload,
+} from "../protocol/payloads.js";
 import type {
   ActiveTeamSummary,
   CommandDefinition,
   CompactResult,
-  CronJob,
   DaemonInfo,
   DaemonMetrics,
   ExportResult,
@@ -23,16 +41,10 @@ import type {
   PluginInfo,
   ProjectInfo,
   SkillInfo,
-  SpecDetail,
-  SpecInfo,
-  SpecProgress,
-  TaskInfo,
   TeamDetail,
   TeamListItem,
   TeamSummary,
   ToolInfo,
-  WakeHistoryEntry,
-  WakeSubscription,
 } from "./types.js";
 import { teamProgressCounts } from "./types.js";
 import {
@@ -502,24 +514,20 @@ export class GatewayCommandBridge {
     return this.formatter.truncate(out.trimEnd());
   }
 
-  formatTasks(tasks: TaskInfo[]): string {
+  formatTasks(tasks: BackgroundTaskPayload[]): string {
     if (tasks.length === 0) return "No background tasks.";
     let out = `📋 ${this.formatter.bold("Background Tasks")} (${tasks.length})\n\n`;
     for (const t of tasks) {
-      let statusStr = "unknown";
-      if (typeof t.status === "string") {
-        statusStr = t.status;
-      } else if (t.status && typeof t.status === "object") {
-        statusStr = (t.status as any).Failed
-          ? `Failed: ${(t.status as any).Failed}`
-          : (Object.keys(t.status)[0] ?? "unknown");
-      }
+      // BgTaskStatus is externally tagged on the wire: "Running" |
+      // "Completed" | { Failed: msg } | "Aborted".
+      const statusStr =
+        typeof t.status === "string" ? t.status : `Failed: ${t.status.Failed}`;
       out += `• ${this.formatter.code(t.id)} [${statusStr}]: ${t.description}\n`;
     }
     return this.formatter.truncate(out.trimEnd());
   }
 
-  formatCronList(crons: CronJob[]): string {
+  formatCronList(crons: CronJobPayload[]): string {
     if (crons.length === 0) return "No cron jobs configured.";
     let out = `⏰ ${this.formatter.bold("Scheduled Cron Jobs")} (${crons.length})\n\n`;
     for (const c of crons) {
@@ -611,13 +619,15 @@ export class GatewayCommandBridge {
     return this.formatter.truncate(out.trimEnd());
   }
 
-  formatSpecList(specs: SpecInfo[]): string {
+  formatSpecList(specs: SpecSummaryPayload[]): string {
     if (specs.length === 0) return "No specs found.";
     let out = `📋 ${this.formatter.bold("Specs")} (${specs.length})\n\n`;
     for (const s of specs) {
-      out += `• ${this.formatter.bold(s.name)}\n`;
-      if (s.workflow) out += `  Workflow: ${s.workflow}\n`;
-      if (s.type) out += `  Type: ${s.type}\n`;
+      // SpecSummary serializes feature_name/spec_type (snake_case unit
+      // enums) — the old s.name/s.type reads rendered blank labels.
+      out += `• ${this.formatter.bold(s.feature_name)}\n`;
+      out += `  Workflow: ${s.workflow}\n`;
+      out += `  Type: ${s.spec_type}\n`;
       if (s.task_progress) {
         out += `  Progress: ${s.task_progress.completed}/${s.task_progress.total} done (${s.task_progress.in_progress} in progress)\n`;
       }
@@ -626,20 +636,17 @@ export class GatewayCommandBridge {
     return this.formatter.truncate(out.trimEnd());
   }
 
-  formatSpecShow(spec: SpecDetail): string {
-    let out = `📋 ${this.formatter.bold(`Spec: ${spec.name}`)}\n\n`;
-    if (spec.workflow) out += `Workflow: ${spec.workflow}\n`;
-    if (spec.current_phase) out += `Phase: ${spec.current_phase}\n`;
+  formatSpecShow(spec: SpecSummaryPayload): string {
+    let out = `📋 ${this.formatter.bold(`Spec: ${spec.feature_name}`)}\n\n`;
+    out += `Workflow: ${spec.workflow}\n`;
+    out += `Phase: ${spec.phase}\n`;
     if (spec.task_progress) {
       out += `Tasks: ${spec.task_progress.completed}/${spec.task_progress.total} completed\n`;
-    }
-    if (spec.content) {
-      out += `\n${this.formatter.codeBlock(spec.content, "markdown")}\n`;
     }
     return this.formatter.truncate(out.trimEnd());
   }
 
-  formatSpecStatus(name: string, progress: SpecProgress): string {
+  formatSpecStatus(name: string, progress: SpecTaskProgress): string {
     return (
       `📊 ${this.formatter.bold(`Spec Status: ${name}`)}\n\n` +
       `Total: ${progress.total}\n` +
@@ -648,19 +655,11 @@ export class GatewayCommandBridge {
     );
   }
 
-  formatSpecRun(result: {
-    task_id?: string;
-    task_description?: string;
-    status: string;
-    message?: string;
-  }): string {
-    if (result.message) {
+  formatSpecRun(result: SpecRunResult): string {
+    if (result.status === "all_complete") {
       return `🚀 ${this.formatter.bold("Spec Execution")}\n\n${result.message}`;
     }
-    const description = result.task_description
-      ? `\n\n${result.task_description}`
-      : "";
-    return `🚀 ${this.formatter.bold("Next Task")}\n\nTask ID: ${this.formatter.code(result.task_id || "N/A")}${description}`;
+    return `🚀 ${this.formatter.bold("Next Task")}\n\nTask ID: ${this.formatter.code(result.task_id)}${`\n\n${result.task_description}`}`;
   }
 
   formatError(title: string, detail?: string): string {
@@ -1495,10 +1494,8 @@ export class GatewayCommandBridge {
   }
 
   async handleTasks(): Promise<string> {
-    const res = await this.client.request<{ tasks: TaskInfo[] } | TaskInfo[]>(
-      "taskList",
-    );
-    const tasks = Array.isArray(res) ? res : (res?.tasks ?? []);
+    const res = await this.client.request<TaskListResult>("taskList");
+    const tasks = res?.tasks ?? [];
     return this.formatTasks(tasks);
   }
 
@@ -1523,10 +1520,11 @@ export class GatewayCommandBridge {
     const sub = parts[0]?.toLowerCase();
 
     if (!sub || sub === "list") {
-      const res = await this.client.request<{ crons: CronJob[] } | CronJob[]>(
-        "cronList",
-      );
-      const crons = Array.isArray(res) ? res : (res?.crons ?? []);
+      // Wire shape is { jobs, count } (scm_cron_list) — the old `crons`
+      // read here made gateway /cron list always render "No cron jobs
+      // configured."
+      const res = await this.client.request<CronListResult>("cronList");
+      const crons = res?.jobs ?? [];
       return this.formatCronList(crons);
     }
 
@@ -1578,19 +1576,13 @@ export class GatewayCommandBridge {
     const sub = parts[0]?.toLowerCase();
 
     if (!sub || sub === "list") {
-      const res = await this.client.request<{
-        subscriptions: WakeSubscription[];
-      }>("wakeList");
+      const res = await this.client.request<WakeListResult>("wakeList");
       const subs = res?.subscriptions ?? [];
       return this.formatWakeList(subs);
     }
 
     if (sub === "history" || sub === "status") {
-      const res = await this.client.request<{
-        history: WakeHistoryEntry[];
-        fired_total: number;
-        skipped_total: number;
-      }>("wakeStatus");
+      const res = await this.client.request<WakeStatusResult>("wakeStatus");
       const history = res?.history ?? [];
       let out = `⚡ ${this.formatter.bold("Wake History")} (fired ${res?.fired_total ?? 0}, skipped ${res?.skipped_total ?? 0})\n\n`;
       if (history.length === 0) {
@@ -1652,7 +1644,7 @@ export class GatewayCommandBridge {
     );
   }
 
-  formatWakeList(subs: WakeSubscription[]): string {
+  formatWakeList(subs: WakeSubscriptionPayload[]): string {
     if (subs.length === 0) return "No wake subscriptions configured.";
     let out = `⚡ ${this.formatter.bold("Wake Subscriptions")} (${subs.length})\n\n`;
     for (const s of subs) {
@@ -1672,10 +1664,8 @@ export class GatewayCommandBridge {
 
     switch (sub) {
       case "list": {
-        const result = await this.client.request<
-          { specs: SpecInfo[] } | SpecInfo[]
-        >("specList");
-        const specs = Array.isArray(result) ? result : (result?.specs ?? []);
+        const result = await this.client.request<SpecListResult>("specList");
+        const specs = result?.specs ?? [];
         return this.formatSpecList(specs);
       }
       case "new": {
@@ -1689,10 +1679,10 @@ export class GatewayCommandBridge {
         const params: Record<string, string> = { feature_name: name };
         if (parts.slice(1).includes("design")) params.workflow = "design";
         if (parts.slice(1).includes("bugfix")) params.spec_type = "bugfix";
-        const result = await this.client.request<{
-          feature_name: string;
-          config: { workflow: string; phase: string };
-        }>("specNew", params);
+        const result = await this.client.request<SpecNewResult>(
+          "specNew",
+          params,
+        );
         return `✅ ${this.formatter.bold("Spec Created")}\n\nName: ${result.feature_name}\nWorkflow: ${result.config?.workflow}\nPhase: ${result.config?.phase}`;
       }
       case "show": {
@@ -1703,7 +1693,7 @@ export class GatewayCommandBridge {
             `Usage: ${this.formatter.code("/spec show <name>")}`,
           );
         }
-        const result = await this.client.request<SpecDetail>("specShow", {
+        const result = await this.client.request<SpecShowResult>("specShow", {
           feature_name: name,
         });
         return this.formatSpecShow(result);
@@ -1716,9 +1706,10 @@ export class GatewayCommandBridge {
             `Usage: ${this.formatter.code("/spec status <name>")}`,
           );
         }
-        const result = await this.client.request<SpecProgress>("specStatus", {
-          feature_name: name,
-        });
+        const result = await this.client.request<SpecStatusResult>(
+          "specStatus",
+          { feature_name: name },
+        );
         return this.formatSpecStatus(name, result);
       }
       case "run": {
@@ -1732,12 +1723,10 @@ export class GatewayCommandBridge {
         const taskId = parts[2];
         const params: Record<string, string> = { feature_name: name };
         if (taskId) params.task_id = taskId;
-        const result = await this.client.request<{
-          task_id?: string;
-          task_description?: string;
-          status: string;
-          message?: string;
-        }>("specRun", params);
+        const result = await this.client.request<SpecRunResult>(
+          "specRun",
+          params,
+        );
         return this.formatSpecRun(result);
       }
       default:
@@ -1757,10 +1746,10 @@ export class GatewayCommandBridge {
     const sub = parts[0]?.toLowerCase();
 
     if (!sub || sub === "list") {
-      const res = await this.client.request<{
-        entries: Array<{ id: string; content: string; category: string }>;
-      }>("memoryList");
-      const entries = res.entries ?? [];
+      // Wire shape is { memories, count } (scm_memory_list) — the old
+      // `entries` read made gateway /memory list always render empty.
+      const res = await this.client.request<MemoryListResult>("memoryList");
+      const entries = res?.memories ?? [];
       if (entries.length === 0) return "No long-term memories stored.";
       let out = `🧠 ${this.formatter.bold("Long-Term Memory")} (${entries.length})\n\n`;
       for (const m of entries) {
@@ -1777,11 +1766,13 @@ export class GatewayCommandBridge {
           `Usage: ${this.formatter.code("/memory add <text>")}`,
         );
       }
-      const res = await this.client.request<{
-        id: string;
-        created: boolean;
-      }>("memoryAdd", { content, category: "general" });
-      return `🧠 ${this.formatter.bold("Memory Stored")}\n\nID: ${this.formatter.code(res.id)}`;
+      // Wire shape is { memory: entry, created } (scm_memory_add) — the
+      // old `res.id` read printed "ID: undefined".
+      const res = await this.client.request<MemoryAddResult>("memoryAdd", {
+        content,
+        category: "general",
+      });
+      return `🧠 ${this.formatter.bold("Memory Stored")}\n\nID: ${this.formatter.code(res?.memory?.id ?? "unknown")}`;
     }
 
     if (sub === "delete" || sub === "rm") {
@@ -1802,12 +1793,11 @@ export class GatewayCommandBridge {
     }
 
     if (sub === "clear") {
-      const res = await this.client.request<{ cleared: boolean }>(
-        "memoryClear",
-      );
-      return res?.cleared
-        ? `🗑️ ${this.formatter.bold("All Memories Cleared")}`
-        : "⚠️ Failed to clear memory.";
+      // Wire shape is { cleared: count } (scm_memory_clear) — a number, so
+      // truthiness treated a successful clear of an empty store (0) as
+      // failure.
+      const res = await this.client.request<MemoryClearResult>("memoryClear");
+      return `🗑️ ${this.formatter.bold("All Memories Cleared")} (${res?.cleared ?? 0})`;
     }
 
     if (sub === "stats") {
