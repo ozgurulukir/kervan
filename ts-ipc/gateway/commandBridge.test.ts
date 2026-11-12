@@ -243,8 +243,9 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /agent-1/);
     assert.match(output, /Found 3 stale deps\./);
     assert.match(output, /sandbox denied network/);
-    assert.match(output, /1,200 tokens/);
-    assert.match(output, /1,500 tokens/);
+    // toLocaleString() is host-locale-dependent ("," or "." grouping) — match either.
+    assert.match(output, /1[.,]200 tokens/);
+    assert.match(output, /1[.,]500 tokens/);
     assert.doesNotMatch(output, /undefined/);
   });
 
@@ -281,6 +282,59 @@ describe("Gateway CommandBridge", () => {
     const output = await bridge.dispatch("/team", "results");
     assert.match(output, /Usage/);
     assert.match(output, /\/team results <team-id>/);
+  });
+
+  it("dispatches /team pause with the checkpoint ack", async () => {
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "teamPause");
+        assert.equal(params.team_id, "team-p1");
+        // Wire-true scm_team_pause ack (shared_client/team.rs).
+        return {
+          team_id: "team-p1",
+          paused: true,
+          message: "Pause requested for next checkpoint",
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.dispatch("/team", "pause team-p1");
+    assert.match(output, /Pause requested/);
+    assert.match(output, /team-p1/);
+    assert.match(output, /next checkpoint/);
+  });
+
+  it("dispatches /team resume with the resumed ack", async () => {
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "teamResume");
+        assert.equal(params.team_id, "team-r1");
+        return { team_id: "team-r1", resumed: true, message: "Team resumed" };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.dispatch("/team", "resume team-r1");
+    assert.match(output, /Team Resumed/);
+    assert.match(output, /team-r1/);
+  });
+
+  it("/team pause and resume without an id print usage", async () => {
+    const mockClient = {
+      async request() {
+        throw new Error(
+          "teamPause/teamResume must not be called without an id",
+        );
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const pauseOut = await bridge.dispatch("/team", "pause");
+    assert.match(pauseOut, /Usage/);
+    assert.match(pauseOut, /\/team pause <team-id>/);
+    const resumeOut = await bridge.dispatch("/team", "resume");
+    assert.match(resumeOut, /Usage/);
+    assert.match(resumeOut, /\/team resume <team-id>/);
   });
 
   it("test_gateway_defaults_to_home_session verifies default session is home", () => {

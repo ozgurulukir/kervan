@@ -408,6 +408,15 @@ export interface TeamResumeParams {
   injected_state?: Record<string, unknown>;
 }
 
+// Wire shape of the teamPause/teamResume acks
+// (shared_client/team.rs scm_team_pause / scm_team_resume).
+export interface TeamActionAck {
+  team_id: string;
+  paused?: boolean;
+  resumed?: boolean;
+  message: string;
+}
+
 export interface TeamInjectStateParams {
   team_id: string;
   state: Record<string, unknown>;

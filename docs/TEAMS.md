@@ -383,7 +383,18 @@ Stops execution of an active team.
 /team abort team-7f1c8b3e
 ```
 
-### 4.6 `/catalog`
+### 4.6 `/team pause <team-id>` and `/team resume <team-id>`
+
+Pause takes effect at the next agent checkpoint (in-flight agents finish
+their current step); resume continues a paused team. Both work like the CLI
+REPL forms.
+
+```text
+/team pause team-7f1c8b3e
+/team resume team-7f1c8b3e
+```
+
+### 4.7 `/catalog`
 
 Inspect and list assets from the central catalog:
 
