@@ -155,7 +155,7 @@ export function formatHelp(): string {
       "🔧 Tools & Extensions",
       ["/tools", "/health", "/mcp", "/skills", "/plugins"],
     ],
-    ["⚙️ Automation", ["/task", "/tasks", "/task_stop", "/cron"]],
+    ["⚙️ Automation", ["/team", "/task", "/tasks", "/task_stop", "/cron"]],
     ["📋 Spec", ["/spec"]],
     ["🚪 Gateway", ["/gateway"]],
     ["🔌 Session", ["/help", "/status", "/start"]],
@@ -205,7 +205,7 @@ export const COMMAND_REGISTRY: Record<string, CommandDef> = {
     name: "/team",
     description: "Multi-agent team workflow orchestration",
     usage:
-      "/team list | run <template|task> | status <id> | results <id> | abort <id>",
+      "/team list | run <template|task> | status <id> | results <id> | pause <id> | resume <id> | abort <id>",
     handler: makeSharedHandler("/team"),
   },
   "/compact": {

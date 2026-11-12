@@ -4,6 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   dispatchCommand,
+  formatHelp,
+  COMMAND_REGISTRY,
   parseCommand,
   type CommandContext,
 } from "./commands.js";
@@ -237,4 +239,27 @@ test("/projects status remembers the last switch across dispatchCommand calls", 
   const statusCall = ipc.calls.find((c) => c.method === "projectsStatus");
   assert.ok(statusCall, "projectsStatus should be called after a switch");
   assert.deepEqual(statusCall.params, { id_prefix: "p1" });
+});
+
+/** /team pause|resume work via the shared bridge but the local usage string
+ * and /help Automation group still hid them — keep the gateway help in sync
+ * with the canonical registry's subcommand set. */
+test("/team help surfaces every canonical subcommand", () => {
+  const teamUsage = COMMAND_REGISTRY["/team"].usage ?? "";
+  for (const sub of [
+    "list",
+    "run",
+    "status",
+    "results",
+    "pause",
+    "resume",
+    "abort",
+  ]) {
+    assert.ok(
+      teamUsage.includes(sub),
+      `/team usage must mention ${sub}: ${teamUsage}`,
+    );
+  }
+  const help = formatHelp();
+  assert.ok(help.includes("/team"), "/help must list /team");
 });
