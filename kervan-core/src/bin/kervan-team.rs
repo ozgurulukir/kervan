@@ -2485,6 +2485,12 @@ async fn cmd_catalog_fleet_in(
         render_fleet_result(val, as_json)?;
         return Ok(());
     }
+    if let Err(e) = &live_result {
+        eprintln!(
+            "Warning: live daemon unreachable ({e}); aggregating from the \
+             local registry instead — output may not match the running fleet."
+        );
+    }
 
     let registry = std::sync::Arc::new(kervan_core::engine::projects::ProjectRegistry::new());
     let fed = kervan_core::engine::catalog::FederatedCatalog::new(registry);
