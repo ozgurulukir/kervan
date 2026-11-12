@@ -200,6 +200,89 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /team-789/);
   });
 
+  it("dispatches /team results and formats per-agent outcomes", async () => {
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "teamResults");
+        assert.equal(params.team_id, "team-res-1");
+        // Wire-true TeamResultsResult shape (protocol/payloads.ts): result and
+        // error are string | null, never optional.
+        return {
+          team_id: "team-res-1",
+          status: "completed",
+          results: { "agent-1": "Found 3 stale deps." },
+          agents: [
+            {
+              id: "agent-1",
+              status: "completed",
+              result: "Found 3 stale deps.",
+              error: null,
+              tokens_used: 1200,
+              cost_usd: 0.018,
+            },
+            {
+              id: "agent-2",
+              status: "failed",
+              result: null,
+              error: "sandbox denied network",
+              tokens_used: 300,
+              cost_usd: 0.004,
+            },
+          ],
+          total_tokens: 1500,
+          total_cost_usd: 0.022,
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.dispatch("/team", "results team-res-1");
+    assert.ok(output);
+    assert.match(output, /Team Results/);
+    assert.match(output, /team-res-1/);
+    assert.match(output, /agent-1/);
+    assert.match(output, /Found 3 stale deps\./);
+    assert.match(output, /sandbox denied network/);
+    assert.match(output, /1,200 tokens/);
+    assert.match(output, /1,500 tokens/);
+    assert.doesNotMatch(output, /undefined/);
+  });
+
+  it("running team results shows the in-flight status hint", async () => {
+    const mockClient = {
+      async request(method: string, params: any) {
+        assert.equal(method, "teamResults");
+        assert.equal(params.team_id, "team-live");
+        return {
+          team_id: "team-live",
+          status: "running",
+          results: {},
+          agents: [],
+          total_tokens: 0,
+          total_cost_usd: 0,
+        };
+      },
+    };
+
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.dispatch("/team", "results team-live");
+    assert.match(output, /running/);
+    assert.match(output, /\/team status team-live/);
+    assert.match(output, /No agent results recorded\./);
+  });
+
+  it("/team results without an id prints usage", async () => {
+    const mockClient = {
+      async request() {
+        throw new Error("teamResults must not be called without an id");
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const output = await bridge.dispatch("/team", "results");
+    assert.match(output, /Usage/);
+    assert.match(output, /\/team results <team-id>/);
+  });
+
   it("test_gateway_defaults_to_home_session verifies default session is home", () => {
     const mockClient = {
       async request() {
