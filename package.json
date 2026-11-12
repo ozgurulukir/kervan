@@ -14,7 +14,8 @@
     "kervan-whatsapp": true
   },
   "overrides": {
-    "libsignal": "6.0.0"
+    "libsignal": "6.0.0",
+    "minimatch": "^11.0.1"
   },
   "scripts": {
     "prepare": "husky || exit 0",
