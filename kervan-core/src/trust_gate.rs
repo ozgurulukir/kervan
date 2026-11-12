@@ -341,8 +341,14 @@ mod trust_gate_tests {
             lines[0].contains("\"kind\":\"workspace.untrusted\""),
             "{lines:?}"
         );
-        assert!(
-            lines[0].contains(tmp.path().to_str().unwrap()),
+        // Parse instead of raw-string `contains`: JSON escapes every `\` in
+        // a Windows path, so the raw line can never contain-match the plain
+        // spelling. The record must name the CANONICAL workspace.
+        let record: serde_json::Value =
+            serde_json::from_str(&lines[0]).expect("audit record is valid JSON");
+        assert_eq!(
+            record["canonical_path"],
+            serde_json::json!(engine::trust::canonicalize(tmp.path()).to_string_lossy()),
             "record names the workspace: {lines:?}"
         );
     }

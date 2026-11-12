@@ -2,6 +2,9 @@
 // resolution, the SHA-256 registry key, origin-remote bookkeeping, and the
 // config-file lookup/grant/revoke operations. Persistence always goes
 // through the global config helpers so every other config field survives.
+// Beyond the 300-line guideline: the canonicalization rules and their
+// hermetic registry suite (tests at the end, per repo convention) are one
+// executable specification — splitting them would orphan the edge cases.
 
 use super::{
     TrustDecision, TrustGrantVia, TrustScope, TrustedWorkspace, UntrustReason, TRUST_MODEL_VERSION,
@@ -25,19 +28,66 @@ pub fn canonicalize(path: &Path) -> PathBuf {
     git_toplevel(&resolved, canonical_home().as_deref()).unwrap_or(resolved)
 }
 
+/// [`std::fs::canonicalize`] normalized to operator spelling: on Windows the
+/// std call returns verbatim `\\?\`-prefixed paths, which would otherwise
+/// leak into registry entries, audit records, the trust card, and
+/// remediation text. Stripping is safe here because canonicalize output is
+/// already normalized (no `.`/`..`, no forward slashes), so Win32
+/// re-normalization of the plain spelling is a no-op; device paths other
+/// than drive/UNC (`\\.\`, `\\?\Volume{…}`) keep their spelling. All trust
+/// paths must resolve through this wrapper (never bare `std::fs::canonicalize`)
+/// so grant-time and lookup-time digests stay comparable.
+fn fs_canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(simplify_verbatim_prefix)
+}
+
+#[cfg(windows)]
+fn simplify_verbatim_prefix(path: PathBuf) -> PathBuf {
+    const VERBATIM: &str = r"\\?\";
+    const VERBATIM_UNC: &str = r"\\?\UNC\";
+    let raw = path.as_os_str().to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(VERBATIM_UNC) {
+        // `\\?\UNC\server\share\rest` spells `\\server\share\rest`.
+        let mut plain = String::with_capacity(rest.len() + 2);
+        plain.push_str(r"\\");
+        plain.push_str(rest);
+        PathBuf::from(plain)
+    } else if let Some(rest) = raw.strip_prefix(VERBATIM) {
+        // Shape guard: only a `X:\...` drive path is verbatim-safe to strip;
+        // any other verbatim form (`\\?\Volume{…}`) keeps its spelling.
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            PathBuf::from(rest)
+        } else {
+            path
+        }
+    } else {
+        path
+    }
+}
+
+#[cfg(not(windows))]
+fn simplify_verbatim_prefix(path: PathBuf) -> PathBuf {
+    path
+}
+
 /// Resolve symlinks for the deepest existing ancestor and re-append the
 /// non-existent remainder, so a fresh (not-yet-created) workspace still
 /// canonicalizes deterministically. Only a missing component falls through
 /// to that fallback: other canonicalize errors (EACCES, ELOOP, ...) keep the
 /// raw spelling instead of re-appending un-resolved parts.
 fn resolve_existing_ancestors(abs: &Path) -> PathBuf {
-    if let Ok(p) = std::fs::canonicalize(abs) {
+    if let Ok(p) = fs_canonicalize(abs) {
         return p;
     }
     let mut remainder: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = abs.to_path_buf();
     let resolved = loop {
-        match std::fs::canonicalize(&cur) {
+        match fs_canonicalize(&cur) {
             Ok(p) => break p,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 match cur.file_name().map(|n| n.to_os_string()) {
@@ -66,7 +116,7 @@ fn canonical_home() -> Option<PathBuf> {
         .ok()
         .map(PathBuf::from)
         .filter(|p| p.components().next().is_some())?;
-    Some(std::fs::canonicalize(&home).unwrap_or(home))
+    Some(fs_canonicalize(&home).unwrap_or(home))
 }
 
 /// Nearest ancestor (including the path itself) holding a `.git` anchor —
@@ -263,7 +313,7 @@ mod tests {
     use std::process::Command;
 
     fn canon(p: &Path) -> PathBuf {
-        std::fs::canonicalize(p).unwrap()
+        fs_canonicalize(p).unwrap()
     }
 
     fn git(dir: &Path, args: &[&str]) {
@@ -324,6 +374,52 @@ mod tests {
         assert_eq!(
             canonicalize(&fresh),
             canon(&tmp.path().join("base")).join("fresh").join("deep")
+        );
+    }
+
+    /// Windows `fs::canonicalize` yields verbatim `\\?\` paths; the trust
+    /// registry must spell every persisted/displayed path the way the
+    /// operator does (regression: startup audit records carried
+    /// `\\?\C:\...`, breaking `canonical_path`-based lookups and rendering).
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_prefix_is_stripped_to_operator_spelling() {
+        // Pure-form cases, no filesystem needed.
+        assert_eq!(
+            simplify_verbatim_prefix(PathBuf::from(r"\\?\C:\ws")),
+            PathBuf::from(r"C:\ws")
+        );
+        assert_eq!(
+            simplify_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\ws")),
+            PathBuf::from(r"\\server\share\ws")
+        );
+        // Device paths other than drive/UNC keep their spelling.
+        assert_eq!(
+            simplify_verbatim_prefix(PathBuf::from(r"\\.\PhysicalDrive0")),
+            PathBuf::from(r"\\.\PhysicalDrive0")
+        );
+        assert_eq!(
+            simplify_verbatim_prefix(PathBuf::from(r"\\?\Volume{01234567-89ab}")),
+            PathBuf::from(r"\\?\Volume{01234567-89ab}")
+        );
+        assert_eq!(
+            simplify_verbatim_prefix(PathBuf::from(r"C:\already\plain")),
+            PathBuf::from(r"C:\already\plain")
+        );
+
+        // End-to-end: the canonical workspace never carries the verbatim
+        // prefix and matches raw fs canonicalize at the plain spelling
+        // (UNC-aware oracle, so a UNC %TEMP% fails only on real regressions).
+        let tmp = tempfile::TempDir::new().unwrap();
+        let c = canonicalize(tmp.path());
+        assert!(
+            !c.as_os_str().to_string_lossy().starts_with(r"\\?\"),
+            "canonical path must not carry the verbatim prefix: {c:?}"
+        );
+        let raw = std::fs::canonicalize(tmp.path()).unwrap();
+        assert_eq!(
+            c.to_string_lossy(),
+            simplify_verbatim_prefix(raw).to_string_lossy()
         );
     }
 
