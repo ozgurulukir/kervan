@@ -2524,22 +2524,38 @@ async fn cmd_catalog_fleet_in(
 /// success: the raw JSON is still printed and the skew is explained on
 /// stderr, so the operator keeps the data and the failure stays loud.
 fn render_fleet_result(val: serde_json::Value, as_json: bool) -> Result<(), String> {
+    render_fleet_result_into(&mut std::io::stdout(), &mut std::io::stderr(), val, as_json)
+}
+
+// Writer-injected core so tests can assert the actual rendered output instead
+// of only the Ok/Err shape (the printer owns no fallback behavior of its own).
+fn render_fleet_result_into(
+    out: &mut impl std::io::Write,
+    err: &mut impl std::io::Write,
+    val: serde_json::Value,
+    as_json: bool,
+) -> Result<(), String> {
     let raw = serde_json::to_string_pretty(&val)
         .map_err(|e| format!("Failed to serialize fleet status payload: {}", e))?;
     if as_json {
-        println!("{}", raw);
+        writeln!(out, "{}", raw)
+            .map_err(|e| format!("Failed to write fleet status JSON to stdout: {}", e))?;
         return Ok(());
     }
     match serde_json::from_value::<kervan_core::engine::catalog::FleetStatusReport>(val) {
-        Ok(report) => print!("{}", report.render_text()),
+        Ok(report) => write!(out, "{}", report.render_text())
+            .map_err(|e| format!("Failed to write fleet status table to stdout: {}", e))?,
         Err(e) => {
-            eprintln!(
+            writeln!(
+                err,
                 "Warning: daemon fleet status schema does not match this CLI \
                  (deserialization failed: {}). Printing raw JSON instead — \
                  upgrade the CLI binary and the daemon together.",
                 e
-            );
-            println!("{}", raw);
+            )
+            .map_err(|e| format!("Failed to write fleet status warning to stderr: {}", e))?;
+            writeln!(out, "{}", raw)
+                .map_err(|e| format!("Failed to write fleet status JSON to stdout: {}", e))?;
         }
     }
     Ok(())
@@ -4050,13 +4066,40 @@ Mis-typed invocations surface as errors, not surprise persists.
         // Schema-skewed payload: the live-daemon path must not fail or render
         // as an empty success — it warns on stderr and prints the raw JSON.
         let val = serde_json::json!({ "unexpected_schema": true, "nodes": 42 });
-        assert!(render_fleet_result(val, false).is_ok());
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        render_fleet_result_into(&mut out, &mut err, val.clone(), false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let err = String::from_utf8(err).unwrap();
+        assert!(
+            out.contains("\"unexpected_schema\": true"),
+            "raw JSON must survive the skew: {out}"
+        );
+        assert!(
+            err.contains("schema does not match"),
+            "stderr must explain the skew: {err}"
+        );
+        assert!(
+            !out.trim().is_empty(),
+            "stdout must not be an empty success"
+        );
     }
 
     #[test]
     fn test_render_fleet_result_json_mode_passes_payload_through() {
         let val = serde_json::json!({ "unexpected_schema": true });
-        assert!(render_fleet_result(val, true).is_ok());
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        render_fleet_result_into(&mut out, &mut err, val, true).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("\"unexpected_schema\": true"),
+            "json mode passes the raw payload through verbatim: {out}"
+        );
+        assert!(
+            String::from_utf8(err).unwrap().is_empty(),
+            "json mode must not warn"
+        );
     }
 
     #[test]
@@ -4072,7 +4115,18 @@ Mis-typed invocations surface as errors, not surprise persists.
                 .block_on(async { report.fleet_status().await.unwrap() }),
         )
         .unwrap();
-        assert!(render_fleet_result(val, false).is_ok());
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        render_fleet_result_into(&mut out, &mut err, val, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            !out.trim().is_empty(),
+            "a valid report renders its text table: {out}"
+        );
+        assert!(
+            String::from_utf8(err).unwrap().is_empty(),
+            "a valid report must not warn"
+        );
     }
 
     #[test]
