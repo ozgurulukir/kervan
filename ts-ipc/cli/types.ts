@@ -23,6 +23,10 @@ export interface CliContext {
   currentText: string;
   toolCount: number;
   queryStartTime: number;
+  /// Stage an attachment (e.g. from /doc) onto the next message. The
+  /// attachment list itself is REPL-loop state (consumed+reassigned by the
+  /// submit paths), so commands receive this seam instead of the list.
+  stageAttachment: (attachment: Record<string, unknown>) => void;
   startSpinner: (text: string) => void;
   stopSpinner: () => void;
   updatePrompt?: () => void;
