@@ -454,25 +454,6 @@ impl TeamConfig {
         self.worktree = Some(wt);
         self
     }
-
-    /// Set custom git author for worktree operations.
-    pub fn with_git_author(mut self, name: Option<String>, email: Option<String>) -> Self {
-        let mut wt = self.worktree.unwrap_or_default();
-        wt.git_author = Some(crate::engine::team::worktree::GitAuthorConfig { name, email });
-        self.worktree = Some(wt);
-        self
-    }
-
-    /// Set merge strategy for integrating worktree branches.
-    pub fn with_merge_strategy(
-        mut self,
-        strategy: crate::engine::team::worktree::GitMergeStrategy,
-    ) -> Self {
-        let mut wt = self.worktree.unwrap_or_default();
-        wt.merge_strategy = strategy;
-        self.worktree = Some(wt);
-        self
-    }
 }
 
 /// Manages teams of sub-agents and their execution.
@@ -3617,8 +3598,11 @@ mod tests {
         }
 
         // Inject state during wave 0 pause
-        gate.inject_state("injected_key", serde_json::json!("injected_val"))
-            .await;
+        gate.inject_states(std::collections::HashMap::from([(
+            "injected_key".to_string(),
+            serde_json::json!("injected_val"),
+        )]))
+        .await;
         gate.resume();
 
         // Wait for wave 1 pause or completed
