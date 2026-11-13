@@ -14,7 +14,19 @@ pub struct SkillInfo {
     pub path: String,
     pub source: String, // "user", "project", "managed"
     pub description: Option<String>,
+    /// Which directory convention the skill was found under (#322):
+    /// [`ORIGIN_KERVAN`] ("kervan") for the client-native `.kervan` roots
+    /// and plugin roots, [`ORIGIN_AGENTS`] ("agents") for the cross-client
+    /// `.agents/skills/` roots (agentskills.io convention). Drives
+    /// precedence and future telemetry; `#[serde(default)]` keeps
+    /// deserializing older IPC/catalog payloads that lack the field.
+    #[serde(default)]
+    pub origin: String,
 }
+
+/// Scan-root convention tags for [`SkillInfo::origin`] (#322).
+pub const ORIGIN_KERVAN: &str = "kervan";
+pub const ORIGIN_AGENTS: &str = "agents";
 
 /// Which trust domain a scanned skill belongs to (#321). Tagged from the
 /// scan ROOT — everything under `<cwd>/.kervan/...` (skills and plugin
@@ -47,7 +59,8 @@ fn audited_once(set: &'static OnceLock<Mutex<HashSet<String>>>, key: String) -> 
 }
 
 /// Scan for skills in standard directories relative to cwd and home.
-/// Skills are markdown files in .kervan/skills/ directories.
+/// Skills are markdown files in `.kervan/skills/` (client-native) and
+/// `.agents/skills/` (cross-client convention, #322) directories.
 /// Directory format: skill-name/SKILL.md or skill-name.md
 ///
 /// Legacy entry point: identical to `discover_skills_gated(cwd, None)`.
@@ -70,7 +83,18 @@ pub async fn discover_skills(cwd: &Path) -> Vec<SkillInfo> {
 /// with the same git-toplevel binding as grant time, so sessions started in
 /// nested directories hit the same registry entry.
 pub async fn discover_skills_gated(cwd: &Path, gate: Option<&TrustGateConfig>) -> Vec<SkillInfo> {
-    let scoped = discover_skills_scoped(cwd).await;
+    discover_skills_gated_with_home(cwd, gate, dirs_path().as_deref()).await
+}
+
+/// [`discover_skills_gated`] with an explicit user home — test seam that
+/// keeps user-scope prompt/catalog tests hermetic without process-global
+/// `HOME` races (#322).
+pub(crate) async fn discover_skills_gated_with_home(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+    home: Option<&Path>,
+) -> Vec<SkillInfo> {
+    let scoped = discover_skills_scoped_with_home(cwd, home).await;
     let Some(gate) = gate else {
         return sort_by_name(scoped.into_iter().map(|(skill, _)| skill).collect());
     };
@@ -84,37 +108,132 @@ pub async fn discover_skills_gated(cwd: &Path, gate: Option<&TrustGateConfig>) -
 }
 
 /// Scan all skill roots, tagging every result with its root's trust
-/// [`Scope`]. Scan order and formats are unchanged.
-async fn discover_skills_scoped(cwd: &Path) -> Vec<(SkillInfo, Scope)> {
-    let mut skills: Vec<(SkillInfo, Scope)> = Vec::new();
+/// [`Scope`]. Personal roots are scanned in the documented precedence
+/// order and deduped first-wins (#322); plugin roots are appended
+/// unchanged (no dedupe).
+pub(crate) async fn discover_skills_scoped(cwd: &Path) -> Vec<(SkillInfo, Scope)> {
+    discover_skills_scoped_with_home(cwd, dirs_path().as_deref()).await
+}
 
-    // Project skills: <cwd>/.kervan/skills/
-    let skills_dir = cwd.join(".kervan").join("skills");
-    if let Ok(entries) = scan_skills_dir(&skills_dir, "project", Scope::Project).await {
-        skills.extend(entries);
+/// [`discover_skills_scoped`] with an explicit user home — test seam that
+/// keeps user-scope tests hermetic without process-global `HOME` races.
+pub(crate) async fn discover_skills_scoped_with_home(
+    cwd: &Path,
+    home: Option<&Path>,
+) -> Vec<(SkillInfo, Scope)> {
+    // Personal roots, in the documented precedence order (#322):
+    // project scope beats user scope; within a scope the client-native
+    // `.kervan` root beats the cross-client `.agents` root. Same-name
+    // skills in later roots shadow — resolved by first-wins dedupe below.
+    let mut personal: Vec<(SkillInfo, Scope)> = Vec::new();
+
+    // Project native: <cwd>/.kervan/skills/
+    if let Ok(entries) = scan_skills_dir(
+        &cwd.join(".kervan").join("skills"),
+        "project",
+        Scope::Project,
+        ORIGIN_KERVAN,
+    )
+    .await
+    {
+        personal.extend(entries);
     }
 
-    // User skills: ~/.kervan/skills/
-    if let Some(home) = dirs_path() {
-        let user_skills = home.join(".kervan").join("skills");
-        if let Ok(entries) = scan_skills_dir(&user_skills, "user", Scope::User).await {
-            skills.extend(entries);
+    // Project cross-client: <cwd>/.agents/skills/
+    if let Ok(entries) = scan_skills_dir(
+        &cwd.join(".agents").join("skills"),
+        "project",
+        Scope::Project,
+        ORIGIN_AGENTS,
+    )
+    .await
+    {
+        personal.extend(entries);
+    }
+
+    if let Some(home) = home {
+        // User native: ~/.kervan/skills/
+        if let Ok(entries) = scan_skills_dir(
+            &home.join(".kervan").join("skills"),
+            "user",
+            Scope::User,
+            ORIGIN_KERVAN,
+        )
+        .await
+        {
+            personal.extend(entries);
         }
 
-        // Plugin skills: scan ~/.kervan/plugins/*/skills/
+        // User cross-client: ~/.agents/skills/
+        if let Ok(entries) = scan_skills_dir(
+            &home.join(".agents").join("skills"),
+            "user",
+            Scope::User,
+            ORIGIN_AGENTS,
+        )
+        .await
+        {
+            personal.extend(entries);
+        }
+    }
+
+    // First-wins dedupe across the four personal roots ONLY (#322): a
+    // same-name skill from a later root is dropped with a shadow warning.
+    let mut skills = dedupe_personal_first_wins(personal);
+
+    // Plugin skills — order and no-dedupe behavior unchanged: a plugin
+    // entry never shadows and is never shadowed, so consumers relying on
+    // per-plugin listings keep seeing every entry (#322 compat).
+    if let Some(home) = home {
         let user_plugins = home.join(".kervan").join("plugins");
         if let Ok(plugin_skills) = scan_plugin_skills(&user_plugins, Scope::User).await {
             skills.extend(plugin_skills);
         }
     }
-
-    // Project plugin skills: <cwd>/.kervan/plugins/*/skills/
     let project_plugins = cwd.join(".kervan").join("plugins");
     if let Ok(plugin_skills) = scan_plugin_skills(&project_plugins, Scope::Project).await {
         skills.extend(plugin_skills);
     }
 
     skills
+}
+
+/// First-wins dedupe across the personal scan roots (#322). The scan
+/// vector arrives in documented precedence order (project/.kervan →
+/// project/.agents → ~/.kervan → ~/.agents), so the FIRST entry under a
+/// final skill name is the precedence winner; later same-name entries are
+/// dropped, each reported with a one-line shadow warning naming the
+/// dropped path. Plugin entries never enter this function — they keep the
+/// historical no-dedupe behavior.
+fn dedupe_personal_first_wins(scoped: Vec<(SkillInfo, Scope)>) -> Vec<(SkillInfo, Scope)> {
+    let (kept, shadowed) = partition_first_wins(scoped);
+    for skill in &shadowed {
+        eprintln!(
+            "kervan skills: '{}' from {} is shadowed by an earlier scan root (precedence: project/.kervan > project/.agents > ~/.kervan > ~/.agents); dropped {}",
+            skill.name, skill.source, skill.path
+        );
+    }
+    kept
+}
+
+/// Pure first-wins partition behind [`dedupe_personal_first_wins`]:
+/// `(winners in input order, shadowed entries)`. Exposed for tests so
+/// dedupe determinism and shadowing can be pinned without capturing
+/// stderr.
+pub(crate) fn partition_first_wins(
+    scoped: Vec<(SkillInfo, Scope)>,
+) -> (Vec<(SkillInfo, Scope)>, Vec<SkillInfo>) {
+    let mut kept = Vec::with_capacity(scoped.len());
+    let mut shadowed = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (skill, scope) in scoped {
+        if seen.insert(skill.name.clone()) {
+            kept.push((skill, scope));
+        } else {
+            shadowed.push(skill);
+        }
+    }
+    (kept, shadowed)
 }
 
 /// Partition scanned skills by the workspace trust verdict (#321). Pure
@@ -192,7 +311,9 @@ async fn scan_plugin_skills(
         let plugin_name = entry.file_name().to_string_lossy().to_string();
         let skills_subdir = entry.path().join("skills");
         let source = format!("plugin:{}", plugin_name);
-        if let Ok(plugin_skills) = scan_skills_dir(&skills_subdir, &source, scope).await {
+        if let Ok(plugin_skills) =
+            scan_skills_dir(&skills_subdir, &source, scope, ORIGIN_KERVAN).await
+        {
             skills.extend(plugin_skills);
         }
     }
@@ -200,10 +321,19 @@ async fn scan_plugin_skills(
 }
 
 /// Scan a single skills directory for skill files.
+///
+/// `origin` tags the scan convention: [`ORIGIN_KERVAN`] for client-native
+/// roots (and plugin roots), [`ORIGIN_AGENTS`] for cross-client `.agents`
+/// roots (#322). Both layouts are scanned in every root: directory format
+/// `skill-name/SKILL.md` (the agentskills.io convention) and kervan's
+/// flat `skill-name.md` extension. Results are ordered deterministically —
+/// by name, directory-format before flat on a same-name tie, then path —
+/// so first-wins dedupe stays reproducible regardless of OS readdir order.
 async fn scan_skills_dir(
     dir: &Path,
     source: &str,
     scope: Scope,
+    origin: &str,
 ) -> Result<Vec<(SkillInfo, Scope)>, std::io::Error> {
     let mut skills = Vec::new();
 
@@ -224,6 +354,7 @@ async fn scan_skills_dir(
                         path: skill_file.to_string_lossy().to_string(),
                         source: source.to_string(),
                         description,
+                        origin: origin.to_string(),
                     },
                     scope,
                 ));
@@ -241,12 +372,24 @@ async fn scan_skills_dir(
                         path: path.to_string_lossy().to_string(),
                         source: source.to_string(),
                         description,
+                        origin: origin.to_string(),
                     },
                     scope,
                 ));
             }
         }
     }
+
+    skills.sort_by(|a, b| {
+        // `true` sorts after `false`, so reversing the comparison puts
+        // directory-format entries (the spec-canonical layout) first on a
+        // same-name tie within one root.
+        let is_dir_format = |s: &(SkillInfo, Scope)| s.0.path.ends_with("SKILL.md");
+        a.0.name
+            .cmp(&b.0.name)
+            .then(is_dir_format(b).cmp(&is_dir_format(a)))
+            .then_with(|| a.0.path.cmp(&b.0.path))
+    });
 
     Ok(skills)
 }
@@ -299,7 +442,20 @@ pub async fn load_skills_for_prompt_gated(
     cwd: &Path,
     gate: Option<&TrustGateConfig>,
 ) -> Option<String> {
-    let skills = discover_skills_gated(cwd, gate).await;
+    load_skills_for_prompt_gated_with_home(cwd, gate, dirs_path().as_deref()).await
+}
+
+/// [`load_skills_for_prompt_gated`] with an explicit user home — test seam
+/// mirroring [`discover_skills_scoped_with_home`]: pins what the prompt
+/// advertises hermetically, independent of the machine's real `HOME`
+/// (#322 — a real `~/.agents` skill whose description mentions "SKILL.md"
+/// made blanket prompt assertions environment-coupled).
+pub(crate) async fn load_skills_for_prompt_gated_with_home(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+    home: Option<&Path>,
+) -> Option<String> {
+    let skills = discover_skills_gated_with_home(cwd, gate, home).await;
     if skills.is_empty() {
         return None;
     }
