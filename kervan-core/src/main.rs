@@ -1280,7 +1280,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load skill prompt + long-term memory, combine into append_system_prompt
     let (combined_append_prompt, lean_subagent_prompt, memory_store, user_profile) =
-        startup::load_prompts_and_memory(&opts.cwd_str, kervan_config.teams.enabled).await;
+        startup::load_prompts_and_memory(
+            &opts.cwd_str,
+            kervan_config.teams.enabled,
+            &kervan_config.trust_gate,
+        )
+        .await;
     memory_store.set_decay_config(kervan_config.memory.clone());
 
     // Reuse existing project session or create a new one

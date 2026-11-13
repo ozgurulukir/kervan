@@ -8,6 +8,12 @@ earlier releases used Semantic Versioning (the 2026.10.13 entry was
 calendar-dated, and the 3.0.0 rebrand returned to semver with its major bump
 encoding the break).
 
+## [Unreleased]
+
+### Added
+
+- feat(skills): trust-gate project-level skill discovery — shadow-mode audit + fail-closed hiding of untrusted project skills (closes #321)
+
 ## [2026.11.1] — 2026-11-12
 
 ### Added

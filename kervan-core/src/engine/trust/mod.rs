@@ -35,7 +35,8 @@ mod policy;
 mod registry;
 
 pub use events::{
-    blocked_event, emit_to, granted_event, prompted_event, revoked_event, workspace_untrusted_event,
+    blocked_event, emit_to, granted_event, prompted_event, revoked_event, skill_blocked_event,
+    workspace_untrusted_event,
 };
 pub use policy::{
     block_message, gate, parse_trust_choice, sanitize_display, GateOutcome, TRUST_CARD_CHOICES,
