@@ -625,4 +625,296 @@ mod tests {
         assert_eq!(info.name, "old");
         assert_eq!(info.origin, "", "missing origin deserializes empty");
     }
+
+    // ---- #323: real frontmatter parsing + lenient validation ------------
+
+    /// Write a SKILL.md with arbitrary frontmatter content in a project
+    /// dir-format skill directory.
+    async fn write_dir_skill_raw(dir: &std::path::Path, name: &str, content: &str) {
+        let skill_dir = dir.join(".kervan").join("skills").join(name);
+        fs::create_dir_all(&skill_dir).await.unwrap();
+        fs::write(skill_dir.join("SKILL.md"), content)
+            .await
+            .unwrap();
+    }
+
+    /// Names of skills discovered in `dir`'s project scope (hermetic seam:
+    /// user home = an empty tempdir so the real `~/.kervan`/`~/.agents`
+    /// skills on this machine never leak into assertions).
+    async fn project_skill_names(dir: &std::path::Path, home: &std::path::Path) -> Vec<String> {
+        discover_skills_gated_with_home(dir, None, Some(home))
+            .await
+            .into_iter()
+            .map(|s| s.name)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn dir_format_missing_description_is_skipped() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "no-desc-skill",
+            "---\nname: no-desc-skill\n---\n# Body only\n",
+        )
+        .await;
+
+        let names = project_skill_names(dir.path(), home.path()).await;
+        assert!(
+            !names.contains(&"no-desc-skill".to_string()),
+            "missing-description dir skill must be skipped: {names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dir_format_empty_description_is_skipped() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "empty-desc",
+            "---\nname: empty-desc\ndescription: \"\"\n---\nbody\n",
+        )
+        .await;
+        let names = project_skill_names(dir.path(), home.path()).await;
+        assert!(!names.contains(&"empty-desc".to_string()));
+    }
+
+    #[tokio::test]
+    async fn dir_format_no_frontmatter_is_skipped() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "no-fm-skill",
+            "# Just markdown, no frontmatter\nbody\n",
+        )
+        .await;
+        let names = project_skill_names(dir.path(), home.path()).await;
+        assert!(
+            !names.contains(&"no-fm-skill".to_string()),
+            "no-frontmatter dir skill must be skipped: {names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dir_format_unterminated_frontmatter_still_parses_leniently() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "unclosed",
+            "---\nname: unclosed\ndescription: forgot the closing delimiter\n",
+        )
+        .await;
+        let names = project_skill_names(dir.path(), home.path()).await;
+        assert!(
+            names.contains(&"unclosed".to_string()),
+            "unterminated frontmatter is leniently recovered: {names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dir_format_unquoted_colon_description_regression_guard() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "colon-skill",
+            "---\nname: colon-skill\ndescription: Use when: doing X: seriously\n---\nbody\n",
+        )
+        .await;
+        let skills = discover_skills_gated_with_home(dir.path(), None, Some(home.path())).await;
+        let s = skills
+            .iter()
+            .find(|s| s.name == "colon-skill")
+            .expect("must load");
+        assert_eq!(
+            s.description.as_deref(),
+            Some("Use when: doing X: seriously")
+        );
+    }
+
+    #[tokio::test]
+    async fn dir_format_block_scalar_description_loads() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "block-scalar",
+            "---\nname: block-scalar\ndescription: >\n  folded first\n  folded second\n---\nbody\n",
+        )
+        .await;
+        let skills = discover_skills_gated_with_home(dir.path(), None, Some(home.path())).await;
+        let s = skills
+            .iter()
+            .find(|s| s.name == "block-scalar")
+            .expect("block-scalar description must load");
+        assert_eq!(s.description.as_deref(), Some("folded first folded second"));
+    }
+
+    /// Repo fixture style (#323 tripwire): description-only frontmatter,
+    /// no `name:` — must keep loading under the directory name.
+    #[tokio::test]
+    async fn dir_format_description_only_falls_back_to_dirname() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "test-skill",
+            "---\ndescription: Test skill for unit tests\n---\n\n# Test Skill\n",
+        )
+        .await;
+        let skills = discover_skills_gated_with_home(dir.path(), None, Some(home.path())).await;
+        let s = skills
+            .iter()
+            .find(|s| s.name == "test-skill")
+            .expect("description-only fixture must load via dirname fallback");
+        assert_eq!(s.description.as_deref(), Some("Test skill for unit tests"));
+    }
+
+    #[tokio::test]
+    async fn frontmatter_name_wins_over_dirname() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        // Frontmatter name ≠ dirname: warn (stderr) + LOAD under the
+        // frontmatter name (the issue-mandated preference).
+        write_dir_skill_raw(
+            dir.path(),
+            "dir-name",
+            "---\nname: fm-name\ndescription: mismatched but loadable\n---\nbody\n",
+        )
+        .await;
+        let names = project_skill_names(dir.path(), home.path()).await;
+        assert!(
+            names.contains(&"fm-name".to_string()),
+            "frontmatter name must win: {names:?}"
+        );
+        assert!(!names.contains(&"dir-name".to_string()));
+    }
+
+    #[tokio::test]
+    async fn overlong_and_invalid_frontmatter_names_warn_but_load() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "overlong",
+            &format!(
+                "---\nname: {}\ndescription: overlong but loads\n---\nbody\n",
+                "a".repeat(80)
+            ),
+        )
+        .await;
+        write_dir_skill_raw(
+            dir.path(),
+            "invalid-chars",
+            "---\nname: Bad_Name\ndescription: invalid charset but loads\n---\nbody\n",
+        )
+        .await;
+        let names = project_skill_names(dir.path(), home.path()).await;
+        assert_eq!(names.iter().filter(|n| *n == &"a".repeat(80)).count(), 1);
+        assert!(names.contains(&"Bad_Name".to_string()));
+    }
+
+    #[tokio::test]
+    async fn empty_frontmatter_name_falls_back_to_dirname() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "fallback-name",
+            "---\nname: \"\"\ndescription: empty name falls back\n---\nbody\n",
+        )
+        .await;
+        let names = project_skill_names(dir.path(), home.path()).await;
+        assert!(names.contains(&"fallback-name".to_string()));
+    }
+
+    /// Flat kervan-native files keep the legacy fallback: no frontmatter →
+    /// body fallback description; missing → still listed (the "(no
+    /// description)" render stays for flat files only).
+    #[tokio::test]
+    async fn flat_file_legacy_body_fallback_is_kept() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let skills_dir = dir.path().join(".kervan").join("skills");
+        fs::create_dir_all(&skills_dir).await.unwrap();
+        fs::write(
+            skills_dir.join("legacy-flat.md"),
+            "First body line acts as the description.\n\nMore body.\n",
+        )
+        .await
+        .unwrap();
+        fs::write(skills_dir.join("no-desc-flat.md"), "   \n")
+            .await
+            .unwrap();
+
+        let skills = discover_skills_gated_with_home(dir.path(), None, Some(home.path())).await;
+        let legacy = skills
+            .iter()
+            .find(|s| s.name == "legacy-flat")
+            .expect("flat legacy fallback kept");
+        assert_eq!(
+            legacy.description.as_deref(),
+            Some("First body line acts as the description.")
+        );
+        let no_desc = skills
+            .iter()
+            .find(|s| s.name == "no-desc-flat")
+            .expect("flat file without description still lists");
+        assert_eq!(no_desc.description, None);
+    }
+
+    #[tokio::test]
+    async fn overlong_description_is_truncated_not_skipped() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let long_desc = "d".repeat(2000);
+        write_dir_skill_raw(
+            dir.path(),
+            "long-desc",
+            &format!("---\nname: long-desc\ndescription: {long_desc}\n---\nbody\n"),
+        )
+        .await;
+        let skills = discover_skills_gated_with_home(dir.path(), None, Some(home.path())).await;
+        let s = skills
+            .iter()
+            .find(|s| s.name == "long-desc")
+            .expect("overlong description must truncate, never skip");
+        assert_eq!(
+            s.description
+                .as_deref()
+                .map(str::chars)
+                .map(Iterator::count),
+            Some(1024)
+        );
+    }
+
+    /// The real repo fixture skills (include_str!'d by skill_tool tests)
+    /// must survive the new validation: fable5-buff uses a `>` block
+    /// scalar description — pinned here against a copy of its header.
+    #[tokio::test]
+    async fn repo_fixture_block_scalar_style_still_loads() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "fable5-buff",
+            "---\nname: fable5-buff\ndescription: >\n  SUPERCHARGED reasoning mode. Triggers when the user wants expert-level, \n  deeply-analyzed, comprehensive answers.\n---\n# body\n",
+        )
+        .await;
+        let skills = discover_skills_gated_with_home(dir.path(), None, Some(home.path())).await;
+        let s = skills
+            .iter()
+            .find(|s| s.name == "fable5-buff")
+            .expect("repo block-scalar fixture style must load");
+        assert!(s
+            .description
+            .as_deref()
+            .unwrap()
+            .starts_with("SUPERCHARGED"));
+        assert!(!s.description.as_deref().unwrap().contains('\n'));
+    }
 }

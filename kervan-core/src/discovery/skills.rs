@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tokio::fs;
 
+use super::frontmatter;
 use crate::engine::trust::{self, TrustDecision, TrustGateConfig};
 use crate::mesh::events_feed::FeedEvent;
 
@@ -343,29 +344,59 @@ async fn scan_skills_dir(
         let file_type = entry.file_type().await?;
 
         if file_type.is_dir() {
-            // Directory format: skill-name/SKILL.md
+            // Directory format: skill-name/SKILL.md — the spec-canonical
+            // layout. #323 lenient validation applies here (the table in
+            // this file's header docs): no/unparsable frontmatter or a
+            // missing/empty description SKIPS the entry with one diagnostic
+            // line; name problems only WARN.
             let skill_file = path.join("SKILL.md");
             if skill_file.exists() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let description = read_skill_description(&skill_file).await;
+                let dirname = entry.file_name().to_string_lossy().to_string();
+                let (fm_name, fm_description, had_frontmatter) =
+                    read_skill_frontmatter(&skill_file).await;
+                let Some(raw_description) = fm_description else {
+                    if had_frontmatter {
+                        eprintln!(
+                            "kervan skills: skipping skill '{dirname}' ({}): missing or empty frontmatter description",
+                            skill_file.display()
+                        );
+                    } else {
+                        eprintln!(
+                            "kervan skills: skipping skill '{dirname}' ({}): no parseable frontmatter",
+                            skill_file.display()
+                        );
+                    }
+                    continue;
+                };
+                let description = frontmatter::clamp_description(&raw_description);
+                let name = resolve_dir_skill_name(
+                    fm_name.as_deref(),
+                    &dirname,
+                    &skill_file.to_string_lossy(),
+                );
                 skills.push((
                     SkillInfo {
                         name,
                         path: skill_file.to_string_lossy().to_string(),
                         source: source.to_string(),
-                        description,
+                        description: Some(description),
                         origin: origin.to_string(),
                     },
                     scope,
                 ));
             }
         } else if file_type.is_file() {
-            // File format: skill-name.md
+            // File format: skill-name.md (kervan-native legacy). #323 keeps
+            // the legacy fallback for this layout: frontmatter description
+            // or body/heading fallback; a missing description still renders
+            // as "(no description)" in the catalog.
             let name_os = entry.file_name();
             let name_str = name_os.to_string_lossy();
             if name_str.ends_with(".md") && name_str != "README.md" {
                 let name = name_str.trim_end_matches(".md").to_string();
-                let description = read_skill_description(&path).await;
+                let description = read_flat_skill_description(&path)
+                    .await
+                    .map(|raw| frontmatter::clamp_description(&raw));
                 skills.push((
                     SkillInfo {
                         name,
@@ -394,8 +425,55 @@ async fn scan_skills_dir(
     Ok(skills)
 }
 
-/// Read the first non-frontmatter line as description.
-async fn read_skill_description(path: &Path) -> Option<String> {
+/// Read + parse a directory-format skill's frontmatter (#323). Returns
+/// `(name, description, had_frontmatter)`: `name`/`description` are the
+/// frontmatter fields (`None` when absent or empty); `had_frontmatter`
+/// distinguishes "no/unparsable frontmatter" from "frontmatter without a
+/// description" so the diagnostic names the right problem. Unreadable or
+/// non-UTF-8 files report no frontmatter.
+async fn read_skill_frontmatter(path: &Path) -> (Option<String>, Option<String>, bool) {
+    let Ok(content) = fs::read_to_string(path).await else {
+        return (None, None, false);
+    };
+    let (Some(yaml), _) = frontmatter::split_frontmatter(&content) else {
+        return (None, None, false);
+    };
+    let fm = frontmatter::parse_lenient(&yaml);
+    (fm.name, fm.description, true)
+}
+
+/// Resolve the catalog name of a directory-format skill (#323, per the
+/// issue): the frontmatter `name` is PREFERRED over the directory name;
+/// a mismatch or a spec-charset violation (invalid chars / >64) only
+/// produces a one-line warning — the skill still loads under the
+/// frontmatter name. The dirname fallback fires ONLY when the frontmatter
+/// name is absent or wholly unusable (empty/whitespace), which keeps
+/// description-only fixtures (the repo's own `test_skill_list` style)
+/// loading under their directory name.
+fn resolve_dir_skill_name(fm_name: Option<&str>, dirname: &str, display_path: &str) -> String {
+    let Some(candidate) = fm_name.map(str::trim).filter(|n| !n.is_empty()) else {
+        return dirname.to_string();
+    };
+    if !frontmatter::is_valid_skill_name(candidate) {
+        eprintln!(
+            "kervan skills: '{}' frontmatter name '{}' violates the name spec (1-64 chars, lowercase alnum + hyphens, no lead/trail/double hyphen); loading anyway",
+            display_path, candidate
+        );
+    } else if candidate != dirname {
+        eprintln!(
+            "kervan skills: '{}' frontmatter name '{}' does not match directory name '{}'; loading anyway as '{}'",
+            display_path, candidate, dirname, candidate
+        );
+    }
+    candidate.to_string()
+}
+
+/// Legacy description reader for FLAT skill files (`name.md`, kept for the
+/// kervan-native layout per the #323 lenient table): frontmatter
+/// description when one parses out, else the first non-frontmatter body
+/// line / heading, truncated. Returns `None` when neither exists (the
+/// catalog then renders the flat entry as "(no description)").
+async fn read_flat_skill_description(path: &Path) -> Option<String> {
     let content = fs::read_to_string(path).await.ok()?;
     let mut in_frontmatter = false;
     for line in content.lines() {
