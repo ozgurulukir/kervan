@@ -158,7 +158,23 @@ mod tests {
         let skill_file = skills_dir.join("SKILL.md");
         fs::write(
             &skill_file,
-            "# Code Review Skill\nPerforms automated code reviews.",
+            "---\ndescription: Performs automated code reviews.\n---\n\n# Code Review Skill\nPerforms automated code reviews.",
+        )
+        .await
+        .unwrap();
+
+        // #323 lenient validation: a directory-format skill without
+        // parseable frontmatter is skipped by discovery, so it must not
+        // surface as a catalog entry (pinning that rule at this layer).
+        let frontmatterless_dir = temp
+            .path()
+            .join(".kervan")
+            .join("skills")
+            .join("no-frontmatter-fixture");
+        fs::create_dir_all(&frontmatterless_dir).await.unwrap();
+        fs::write(
+            frontmatterless_dir.join("SKILL.md"),
+            "# Frontmatterless Fixture\nNo frontmatter block here.",
         )
         .await
         .unwrap();
@@ -170,6 +186,10 @@ mod tests {
             .find(|e| e.name == "code-review")
             .expect("code-review skill should be discovered");
         assert_eq!(entry.category, IndexCategory::Skill);
+        assert!(
+            !entries.iter().any(|e| e.name == "no-frontmatter-fixture"),
+            "frontmatter-less dir-format skill should be skipped, not indexed"
+        );
 
         let status = layer.check_freshness(entry, temp.path()).await;
         assert_eq!(status, FreshnessStatus::Fresh);

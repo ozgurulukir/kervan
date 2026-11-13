@@ -1,5 +1,6 @@
 // Discovery module — scans for skills, MCP servers, and plugins
 
+pub mod frontmatter;
 pub mod mcp_config;
 pub mod mcp_config_tests;
 pub mod plugins;

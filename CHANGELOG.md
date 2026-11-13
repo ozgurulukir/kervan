@@ -13,6 +13,8 @@ encoding the break).
 ### Added
 
 - feat(skills): trust-gate project-level skill discovery — shadow-mode audit + fail-closed hiding of untrusted project skills (closes #321)
+- feat(skills): scan .agents/skills/ for cross-client skill interoperability with documented precedence (closes #322)
+- feat(skills): real YAML frontmatter parsing with lenient validation and diagnostics (closes #323)
 
 ## [2026.11.1] — 2026-11-12
 

@@ -30,6 +30,8 @@
 ├── telegram-gateway.pid             # Telegram gateway PID file
 └── telegram-gateway.log             # Telegram gateway log
 
+~/.agents/skills/                    # User-level cross-client skills (agentskills.io convention) — scanned after ~/.kervan/skills, never gated
+
 <project>/.kervan/                  # Project-level
 ├── config.json                      # Project-local config overrides (allowlist only: model, profile, turns, budgets)
 ├── KERVAN.md                       # Project instructions → system prompt
@@ -40,7 +42,11 @@
 ├── plugins/                         # Project-level plugins
 ├── backups/                         # File backups before edits
 └── todo.json                        # Project todo list
+
+<project>/.agents/skills/            # Project cross-client skills (agentskills.io convention) — trust-gated like .kervan/skills
 ```
+
+**Skill scan precedence (#322):** `<project>/.kervan/skills` → `<project>/.agents/skills` → `~/.kervan/skills` → `~/.agents/skills` → plugin `skills/` dirs. Project scope overrides user scope (the universal agentskills.io collision convention); within a scope the client-native `.kervan` root wins over the cross-client `.agents` root. Same-name collisions resolve first-wins with a one-line shadow warning; plugin entries are never deduped. Cross-client `.agents` project skills are trust-gated exactly like `.kervan` project skills (see `trust_gate`).
 
 ### `~/.kervan/config.json` — Main Configuration
 
