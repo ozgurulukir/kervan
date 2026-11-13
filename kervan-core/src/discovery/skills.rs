@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use tokio::fs;
+
+use crate::engine::trust::{self, TrustDecision, TrustGateConfig};
+use crate::mesh::events_feed::FeedEvent;
 
 /// A discovered skill
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -11,46 +16,173 @@ pub struct SkillInfo {
     pub description: Option<String>,
 }
 
+/// Which trust domain a scanned skill belongs to (#321). Tagged from the
+/// scan ROOT — everything under `<cwd>/.kervan/...` (skills and plugin
+/// skills) is [`Scope::Project`], everything under `$HOME/.kervan/...` is
+/// [`Scope::User`] — never by string-matching the serialized `source`
+/// field. User-scope skills come from the operator's own home and are
+/// never gated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Project,
+    User,
+}
+
+/// Process-global audit-once bookkeeping (#321). Shadow `workspace.untrusted`
+/// records are emitted at most once per canonical workspace, and fail-closed
+/// `trust.blocked` records at most once per (canonical workspace, skill) —
+/// discovery runs at startup AND on every Skill `__list__` call, so
+/// un-deduped emission would spam the fleet feed with identical records.
+static SHADOW_AUDITED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static BLOCKED_AUDITED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+/// Insert `key` into the dedupe set, returning true on first sight. Poison
+/// recovery keeps the audit path alive after a panicking thread.
+fn audited_once(set: &'static OnceLock<Mutex<HashSet<String>>>, key: String) -> bool {
+    let mut guard = set
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.insert(key)
+}
+
 /// Scan for skills in standard directories relative to cwd and home.
 /// Skills are markdown files in .kervan/skills/ directories.
 /// Directory format: skill-name/SKILL.md or skill-name.md
+///
+/// Legacy entry point: identical to `discover_skills_gated(cwd, None)`.
 pub async fn discover_skills(cwd: &Path) -> Vec<SkillInfo> {
-    let mut skills = Vec::new();
+    discover_skills_gated(cwd, None).await
+}
+
+/// Trust-gated skill discovery (#321). Project-scope skills are gated on
+/// workspace trust using the caller's `TrustGateConfig` snapshot:
+///
+/// | gate | project-scope skills from an untrusted workspace | user-scope skills |
+/// |---|---|---|
+/// | `None` (legacy caller) | loaded, never audited | loaded |
+/// | `enabled: false` (shadow) | loaded + one `workspace.untrusted` audit record | loaded |
+/// | `enabled: true` (fail-closed) | hidden from the catalog + `trust.blocked` audit | loaded |
+///
+/// `None` = no gate snapshot available: behave exactly as the ungated scan
+/// with zero behavior delta (this is what [`discover_skills`] delegates to).
+/// One `trust::lookup` per call, anchored on `cwd` — `lookup` canonicalizes
+/// with the same git-toplevel binding as grant time, so sessions started in
+/// nested directories hit the same registry entry.
+pub async fn discover_skills_gated(cwd: &Path, gate: Option<&TrustGateConfig>) -> Vec<SkillInfo> {
+    let scoped = discover_skills_scoped(cwd).await;
+    let Some(gate) = gate else {
+        return sort_by_name(scoped.into_iter().map(|(skill, _)| skill).collect());
+    };
+    let (skills, events) = apply_project_trust_gate(scoped, gate, cwd);
+    for event in events {
+        // Explicit-feed-less emission: the process-global feed (a no-op
+        // until the bootstrap installs it, so library tests stay hermetic).
+        trust::emit_to(None, event);
+    }
+    sort_by_name(skills)
+}
+
+/// Scan all skill roots, tagging every result with its root's trust
+/// [`Scope`]. Scan order and formats are unchanged.
+async fn discover_skills_scoped(cwd: &Path) -> Vec<(SkillInfo, Scope)> {
+    let mut skills: Vec<(SkillInfo, Scope)> = Vec::new();
 
     // Project skills: <cwd>/.kervan/skills/
     let skills_dir = cwd.join(".kervan").join("skills");
-    if let Ok(entries) = scan_skills_dir(&skills_dir, "project").await {
+    if let Ok(entries) = scan_skills_dir(&skills_dir, "project", Scope::Project).await {
         skills.extend(entries);
     }
 
     // User skills: ~/.kervan/skills/
     if let Some(home) = dirs_path() {
         let user_skills = home.join(".kervan").join("skills");
-        if let Ok(entries) = scan_skills_dir(&user_skills, "user").await {
+        if let Ok(entries) = scan_skills_dir(&user_skills, "user", Scope::User).await {
             skills.extend(entries);
         }
 
         // Plugin skills: scan ~/.kervan/plugins/*/skills/
         let user_plugins = home.join(".kervan").join("plugins");
-        if let Ok(plugin_skills) = scan_plugin_skills(&user_plugins).await {
+        if let Ok(plugin_skills) = scan_plugin_skills(&user_plugins, Scope::User).await {
             skills.extend(plugin_skills);
         }
     }
 
     // Project plugin skills: <cwd>/.kervan/plugins/*/skills/
     let project_plugins = cwd.join(".kervan").join("plugins");
-    if let Ok(plugin_skills) = scan_plugin_skills(&project_plugins).await {
+    if let Ok(plugin_skills) = scan_plugin_skills(&project_plugins, Scope::Project).await {
         skills.extend(plugin_skills);
     }
 
-    // Deterministic order regardless of filesystem readdir order: prompt
-    // builders and team sub-agents rely on stable, reproducible output.
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
     skills
 }
 
+/// Partition scanned skills by the workspace trust verdict (#321). Pure
+/// apart from the process-global audit-once dedupe sets, so tests can pin
+/// the produced audit records without a feed:
+///
+/// - `enabled && untrusted`: drop project-scope entries (fail-closed), one
+///   `trust.blocked` record per hidden skill;
+/// - `!enabled && untrusted`: keep everything (shadow), one
+///   `workspace.untrusted` record for the workspace — emitted only when
+///   project-scope skills actually exist, i.e. the record means "skills from
+///   an untrusted workspace were injected";
+/// - trusted (any scope — loading a skill is a read, so `read-only`
+///   suffices): keep everything, no records.
+pub(crate) fn apply_project_trust_gate(
+    scoped: Vec<(SkillInfo, Scope)>,
+    gate: &TrustGateConfig,
+    cwd: &Path,
+) -> (Vec<SkillInfo>, Vec<FeedEvent>) {
+    // One lookup per discovery call, anchored on the caller's cwd.
+    if !matches!(
+        trust::lookup(&gate.trusted_workspaces, cwd),
+        TrustDecision::Untrusted { .. }
+    ) {
+        return (
+            scoped.into_iter().map(|(skill, _)| skill).collect(),
+            Vec::new(),
+        );
+    }
+
+    let canonical = trust::canonicalize(cwd);
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    let sha = trust::path_sha256(&canonical);
+    let mut events = Vec::new();
+
+    if gate.enabled {
+        // Fail-closed: hide project-scope entries, audit each hidden skill
+        // once per process (repeated `__list__` calls must not re-spam).
+        let mut kept = Vec::new();
+        for (skill, scope) in scoped {
+            if scope == Scope::Project {
+                if audited_once(&BLOCKED_AUDITED, format!("{}:{}", sha, skill.name)) {
+                    events.push(trust::skill_blocked_event(
+                        &canonical_str,
+                        &sha,
+                        &skill.name,
+                    ));
+                }
+            } else {
+                kept.push(skill);
+            }
+        }
+        (kept, events)
+    } else {
+        // Shadow: keep everything (visibility unchanged), audit once.
+        let has_project_skills = scoped.iter().any(|(_, scope)| *scope == Scope::Project);
+        if has_project_skills && audited_once(&SHADOW_AUDITED, sha.clone()) {
+            events.push(trust::workspace_untrusted_event(&canonical_str, &sha));
+        }
+        (scoped.into_iter().map(|(skill, _)| skill).collect(), events)
+    }
+}
+
 /// Scan all plugins in a plugins directory for skills subdirectories.
-async fn scan_plugin_skills(plugins_dir: &Path) -> Result<Vec<SkillInfo>, std::io::Error> {
+async fn scan_plugin_skills(
+    plugins_dir: &Path,
+    scope: Scope,
+) -> Result<Vec<(SkillInfo, Scope)>, std::io::Error> {
     let mut skills = Vec::new();
     let mut entries = fs::read_dir(plugins_dir).await?;
     while let Some(entry) = entries.next_entry().await? {
@@ -60,7 +192,7 @@ async fn scan_plugin_skills(plugins_dir: &Path) -> Result<Vec<SkillInfo>, std::i
         let plugin_name = entry.file_name().to_string_lossy().to_string();
         let skills_subdir = entry.path().join("skills");
         let source = format!("plugin:{}", plugin_name);
-        if let Ok(plugin_skills) = scan_skills_dir(&skills_subdir, &source).await {
+        if let Ok(plugin_skills) = scan_skills_dir(&skills_subdir, &source, scope).await {
             skills.extend(plugin_skills);
         }
     }
@@ -68,7 +200,11 @@ async fn scan_plugin_skills(plugins_dir: &Path) -> Result<Vec<SkillInfo>, std::i
 }
 
 /// Scan a single skills directory for skill files.
-async fn scan_skills_dir(dir: &Path, source: &str) -> Result<Vec<SkillInfo>, std::io::Error> {
+async fn scan_skills_dir(
+    dir: &Path,
+    source: &str,
+    scope: Scope,
+) -> Result<Vec<(SkillInfo, Scope)>, std::io::Error> {
     let mut skills = Vec::new();
 
     let mut entries = fs::read_dir(dir).await?;
@@ -82,12 +218,15 @@ async fn scan_skills_dir(dir: &Path, source: &str) -> Result<Vec<SkillInfo>, std
             if skill_file.exists() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 let description = read_skill_description(&skill_file).await;
-                skills.push(SkillInfo {
-                    name,
-                    path: skill_file.to_string_lossy().to_string(),
-                    source: source.to_string(),
-                    description,
-                });
+                skills.push((
+                    SkillInfo {
+                        name,
+                        path: skill_file.to_string_lossy().to_string(),
+                        source: source.to_string(),
+                        description,
+                    },
+                    scope,
+                ));
             }
         } else if file_type.is_file() {
             // File format: skill-name.md
@@ -96,12 +235,15 @@ async fn scan_skills_dir(dir: &Path, source: &str) -> Result<Vec<SkillInfo>, std
             if name_str.ends_with(".md") && name_str != "README.md" {
                 let name = name_str.trim_end_matches(".md").to_string();
                 let description = read_skill_description(&path).await;
-                skills.push(SkillInfo {
-                    name,
-                    path: path.to_string_lossy().to_string(),
-                    source: source.to_string(),
-                    description,
-                });
+                skills.push((
+                    SkillInfo {
+                        name,
+                        path: path.to_string_lossy().to_string(),
+                        source: source.to_string(),
+                        description,
+                    },
+                    scope,
+                ));
             }
         }
     }
@@ -147,7 +289,17 @@ fn dirs_path() -> Option<PathBuf> {
 /// Full skill content is loaded on demand via the Skill tool.
 /// Returns None if no skills are found.
 pub async fn load_skills_for_prompt(cwd: &Path) -> Option<String> {
-    let skills = discover_skills(cwd).await;
+    load_skills_for_prompt_gated(cwd, None).await
+}
+
+/// Trust-gated variant of [`load_skills_for_prompt`] (#321): project-scope
+/// skills from an untrusted workspace are hidden when the gate is enabled,
+/// and audited in shadow mode. See [`discover_skills_gated`].
+pub async fn load_skills_for_prompt_gated(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+) -> Option<String> {
+    let skills = discover_skills_gated(cwd, gate).await;
     if skills.is_empty() {
         return None;
     }
@@ -171,7 +323,16 @@ pub async fn load_skills_for_prompt(cwd: &Path) -> Option<String> {
 /// turn. Full instructions remain one Skill tool call away.
 /// Returns None if no skills are found.
 pub async fn load_skills_for_prompt_lean(cwd: &Path) -> Option<String> {
-    let skills = discover_skills(cwd).await;
+    load_skills_for_prompt_lean_gated(cwd, None).await
+}
+
+/// Trust-gated lean variant of [`load_skills_for_prompt_lean`] (#321).
+/// See [`discover_skills_gated`] for the gating semantics.
+pub async fn load_skills_for_prompt_lean_gated(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+) -> Option<String> {
+    let skills = discover_skills_gated(cwd, gate).await;
     if skills.is_empty() {
         return None;
     }
@@ -186,6 +347,14 @@ pub async fn load_skills_for_prompt_lean(cwd: &Path) -> Option<String> {
     lines.push(format!("\nUse `Skill(skill: \"<name>\")` to load a skill's full instructions. Use `Skill(skill: \"__list__\")` to refresh this list. ({})", skills.len()));
 
     Some(lines.join("\n"))
+}
+
+/// Sort scanned skills by name for deterministic output (prompt builders
+/// and team sub-agents rely on stable, reproducible output). Kept in ONE
+/// place so every caller (legacy and gated) sees identical ordering.
+fn sort_by_name(mut skills: Vec<SkillInfo>) -> Vec<SkillInfo> {
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    skills
 }
 
 #[cfg(test)]

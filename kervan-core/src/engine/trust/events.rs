@@ -53,6 +53,16 @@ pub fn blocked_event(canonical_path: &str, path_sha: &str, reason: &str) -> Feed
         .extra("reason", serde_json::json!(reason))
 }
 
+/// `trust.blocked` audit record for a project-scope skill hidden by the
+/// fail-closed workspace trust gate (#321). Shares kind and registry key
+/// with [`blocked_event`]; `reason` distinguishes the skill-discovery
+/// refusal from the session-level ones and the `skill` extra names the
+/// hidden entry.
+pub fn skill_blocked_event(canonical_path: &str, path_sha: &str, skill_name: &str) -> FeedEvent {
+    blocked_event(canonical_path, path_sha, "skill-from-untrusted-workspace")
+        .extra("skill", serde_json::json!(skill_name))
+}
+
 /// `workspace.untrusted` shadow-mode informational record: the gate is off
 /// but an untrusted workspace was seen. Audit only — behavior is unchanged.
 pub fn workspace_untrusted_event(canonical_path: &str, path_sha: &str) -> FeedEvent {
@@ -85,6 +95,16 @@ mod tests {
             blocked_event(&entry.canonical_path, &sha, "headless").kind,
             EventKind::TrustBlocked
         );
+        let skill_event = skill_blocked_event(&entry.canonical_path, &sha, "proj-skill");
+        assert_eq!(skill_event.kind, EventKind::TrustBlocked);
+        assert_eq!(skill_event.correlation_id.as_deref(), Some(sha.as_str()));
+        assert!(skill_event
+            .extra
+            .contains(&("skill".to_string(), serde_json::json!("proj-skill"))));
+        assert!(skill_event.extra.contains(&(
+            "reason".to_string(),
+            serde_json::json!("skill-from-untrusted-workspace")
+        )));
         assert_eq!(
             workspace_untrusted_event(&entry.canonical_path, &sha).kind,
             EventKind::WorkspaceUntrusted

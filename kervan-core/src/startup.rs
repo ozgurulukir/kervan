@@ -598,7 +598,13 @@ pub(super) async fn build_engine_registry(
         // 24B: agent-facing mesh mailbox (send/inbox/reply) — late-bound via
         // MeshHandleSet so handle binding order never matters.
         Arc::new(tools::builtins::MailboxTool::new(kit.mesh.clone())),
-        Arc::new(tools::builtins::SkillTool::new(PathBuf::from(cwd_str))),
+        Arc::new(
+            tools::builtins::SkillTool::new(PathBuf::from(cwd_str))
+                // #321: project-scope skill discovery + activation is gated
+                // on the workspace trust registry (shadow = load + audit,
+                // enabled = fail-closed).
+                .with_trust_gate(kervan_config.trust_gate.clone()),
+        ),
         Arc::new(tools::builtins::EvolveTool::new(Arc::clone(
             evolution_engine,
         ))),
@@ -720,24 +726,32 @@ pub(super) fn build_team_guidance_prompt() -> String {
 pub(super) async fn load_prompts_and_memory(
     cwd_str: &str,
     teams_enabled: bool,
+    trust_gate: &engine::trust::TrustGateConfig,
 ) -> (
     Option<String>,
     Option<String>,
     Arc<engine::memory::MemoryStore>,
     Arc<engine::user_profile::UserProfileManager>,
 ) {
-    // Load skill content for system prompt injection
-    let skill_prompt =
-        kervan_core::discovery::skills::load_skills_for_prompt(std::path::Path::new(cwd_str)).await;
+    // Load skill content for system prompt injection (#321: gated on the
+    // workspace trust snapshot — untrusted project-scope skills are hidden
+    // in fail-closed mode, loaded + audited in shadow mode).
+    let skill_prompt = kervan_core::discovery::skills::load_skills_for_prompt_gated(
+        std::path::Path::new(cwd_str),
+        Some(trust_gate),
+    )
+    .await;
     if let Some(ref sp) = skill_prompt {
         eprintln!("Loaded skills into system prompt ({} chars)", sp.len());
     }
 
     // Lean names-only variant for team sub-agents (#141) — see the lean
     // combine block below.
-    let lean_skill_prompt =
-        kervan_core::discovery::skills::load_skills_for_prompt_lean(std::path::Path::new(cwd_str))
-            .await;
+    let lean_skill_prompt = kervan_core::discovery::skills::load_skills_for_prompt_lean_gated(
+        std::path::Path::new(cwd_str),
+        Some(trust_gate),
+    )
+    .await;
 
     // Load long-term memory (injected live per query — see QueryEngineConfig)
     let memory_store = Arc::new(engine::memory::MemoryStore::load());
@@ -1815,8 +1829,12 @@ mod resolve_session_tests {
             )
             .unwrap();
         }
-        let (prompt_enabled, lean_prompt, _, _) =
-            load_prompts_and_memory(dir.path().to_str().unwrap(), true).await;
+        let (prompt_enabled, lean_prompt, _, _) = load_prompts_and_memory(
+            dir.path().to_str().unwrap(),
+            true,
+            &engine::trust::TrustGateConfig::default(),
+        )
+        .await;
         let prompt_str = prompt_enabled.expect("should have prompt when teams enabled");
         assert!(prompt_str.contains("Autonomous Teams & Sub-Agent Orchestration"));
         assert!(prompt_str.contains("TeamTool"));
@@ -1849,10 +1867,46 @@ mod resolve_session_tests {
         assert!(!lean_str.contains("TeamTool"));
         assert!(lean_str.len() < prompt_str.len());
 
-        let (prompt_disabled, _, _, _) =
-            load_prompts_and_memory(dir.path().to_str().unwrap(), false).await;
+        let (prompt_disabled, _, _, _) = load_prompts_and_memory(
+            dir.path().to_str().unwrap(),
+            false,
+            &engine::trust::TrustGateConfig::default(),
+        )
+        .await;
         if let Some(p) = prompt_disabled {
             assert!(!p.contains("Autonomous Teams & Sub-Agent Orchestration"));
+        }
+    }
+
+    /// #321: the fail-closed trust gate keeps untrusted project-scope
+    /// skills out of both the full and the lean prompt fragment (the
+    /// default gate is shadow, exercised by the test above).
+    #[tokio::test]
+    async fn test_fail_closed_gate_hides_untrusted_project_skills_from_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir
+            .path()
+            .join(".kervan")
+            .join("skills")
+            .join("untrusted-proj-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: untrusted-proj-skill\ndescription: injected by the repo\n---\n\nBody.\n",
+        )
+        .unwrap();
+
+        let gate = engine::trust::TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        };
+        let (prompt, lean, _, _) =
+            load_prompts_and_memory(dir.path().to_str().unwrap(), true, &gate).await;
+        for fragment in [prompt.as_deref(), lean.as_deref()].into_iter().flatten() {
+            assert!(
+                !fragment.contains("untrusted-proj-skill"),
+                "fail-closed gate must hide untrusted project skills from the prompt"
+            );
         }
     }
 
