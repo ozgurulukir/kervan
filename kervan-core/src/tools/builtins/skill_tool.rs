@@ -239,7 +239,7 @@ impl SkillTool {
 /// A skill resolved for activation (#324): raw content, source label, the
 /// matched scan root (trust gating), the skill directory (wrapper anchor
 /// + resource listing root), and the directory-format flag — true for
-/// `<dir>/SKILL.md` layout, false for flat `<scan-root>/<name>.md`.
+///   `<dir>/SKILL.md` layout, false for flat `<scan-root>/<name>.md`.
 struct ResolvedSkill {
     content: String,
     source: String,
