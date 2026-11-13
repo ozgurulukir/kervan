@@ -1706,6 +1706,62 @@ mod context_hygiene_tests {
         assert_eq!(content.len(), 100, "result inside last 4 must stay intact");
     }
 
+    /// #324: Skill tool_results are exempt from micro-compaction — the
+    /// payload survives verbatim even when old and oversized.
+    #[test]
+    fn micro_compact_spares_skill_tool_results() {
+        let mut messages = vec![
+            user_with_result("tu_skill", 100),
+            assistant_with_tool_use("tu_skill", "Skill"),
+        ];
+        pad_to_five(&mut messages);
+        micro_compact(&mut messages, aggressive());
+        assert_eq!(
+            result_content(&messages[0]).len(),
+            100,
+            "Skill result must survive micro_compact (#324)"
+        );
+    }
+
+    /// #324: the exemption is per-tool — in the same old window a Skill
+    /// result survives while a Bash result is still placeholdered.
+    #[test]
+    fn micro_compact_spares_skill_but_placeholders_other_tools() {
+        let mut messages = vec![
+            user_with_result("tu_s", 100),
+            assistant_with_tool_use("tu_s", "Skill"),
+            user_with_result("tu_b", 100),
+            assistant_with_tool_use("tu_b", "Bash"),
+        ];
+        // Both results must sit before the last-4 window: pad to 9 so
+        // start == 5 covers index 0 (tu_s) and index 2 (tu_b).
+        pad_to_five(&mut messages);
+        for _ in 0..4 {
+            messages.push(Message {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                timestamp: old_ts(),
+                content: MessageContent::User {
+                    message: ApiUserMessage {
+                        role: "user".to_string(),
+                        content: Value::String("filler".to_string()),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
+                },
+            });
+        }
+        micro_compact(&mut messages, aggressive());
+        assert_eq!(
+            result_content(&messages[0]).len(),
+            100,
+            "Skill result untouched"
+        );
+        assert!(
+            result_content(&messages[2]).starts_with("[Old tool result cleared — Bash output, "),
+            "non-exempt tools still placeholdered"
+        );
+    }
+
     #[test]
     fn strip_orphan_blocks_drops_emptied_user_messages() {
         let mut messages = vec![

@@ -93,6 +93,14 @@ pub fn record_compact_feedback(
     );
 }
 
+/// Tool names whose tool_result payloads are exempt from micro-compaction
+/// placeholdering (#324): a skill activation carries load-bearing
+/// instructions that are small in count but expensive to lose — clearing
+/// the payload silently corrupts behavior for no meaningful size win.
+/// Scope: `micro_compact` only. API-level compaction still drops old
+/// turns; the documented recovery is re-activation via the Skill tool.
+pub const MICRO_COMPACT_EXEMPT_TOOLS: [&str; 1] = ["Skill"];
+
 /// Micro-compaction — strip large tool result payloads from old messages.
 /// Replaces large tool results with a lightweight placeholder if they are
 /// older than `cfg.min_age_secs` AND serialized larger than `cfg.min_chars`.
@@ -135,6 +143,18 @@ pub fn micro_compact(messages: &mut [Message], cfg: MicroCompactConfig) {
             if let Value::Array(blocks) = &mut message.content {
                 for block in blocks.iter_mut() {
                     if block.get("type").and_then(|v| v.as_str()) == Some("tool_result") {
+                        // #324: exempt tools (Skill) keep their payload —
+                        // dropping a skill activation silently loses the
+                        // instructions the agent is following.
+                        let exempt = block
+                            .get("tool_use_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|id| tool_names.get(id))
+                            .map(|name| MICRO_COMPACT_EXEMPT_TOOLS.contains(&name.as_str()))
+                            .unwrap_or(false);
+                        if exempt {
+                            continue;
+                        }
                         let tool_label = block
                             .get("tool_use_id")
                             .and_then(|v| v.as_str())

@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tokio::fs;
 
 use crate::discovery::skills::{discover_skills_gated, discover_skills_scoped, Scope, SkillInfo};
@@ -26,11 +28,20 @@ pub struct SkillTool {
     /// visibility only updates on restart / config reload (follow-up:
     /// re-seed the snapshot on the reload path).
     trust: Option<TrustGateConfig>,
+    /// #324: skill names activated on this instance. Advisory only — it
+    /// drives the "already activated earlier" note on repeat activation.
+    /// Content is ALWAYS re-sent in full: API-level compaction may have
+    /// dropped the earlier copy, so dedupe must never withhold it.
+    activated: Mutex<HashSet<String>>,
 }
 
 impl SkillTool {
     pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd, trust: None }
+        Self {
+            cwd,
+            trust: None,
+            activated: Mutex::new(HashSet::new()),
+        }
     }
 
     /// Attach the workspace trust gate snapshot (#321). Project-scope
@@ -103,10 +114,11 @@ impl SkillTool {
     /// catalog — so what the catalog advertises is exactly what activation
     /// resolves. This also fixes the historical asymmetry where plugin
     /// skills were listed but not loadable. Name normalization is
-    /// unchanged. Returns the raw content (incl. frontmatter), the source
-    /// label, and the matched scan ROOT so the caller can gate by
-    /// scan-root scope rather than string matching.
-    async fn find_skill_rooted(&self, name: &str) -> Option<(String, String, PathBuf)> {
+    /// unchanged. Returns the resolved skill: raw content (incl.
+    /// frontmatter — stripped at activation, #324), the source label, the
+    /// matched scan ROOT for trust gating, and the resolved FILE path /
+    /// skill directory that #324 uses to build the structured wrapper.
+    async fn find_skill_rooted(&self, name: &str) -> Option<ResolvedSkill> {
         // Normalize: strip leading slash
         let name = name.trim_start_matches('/');
         if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
@@ -140,11 +152,11 @@ impl SkillTool {
     }
 
     /// Read + re-validate a discovered entry: symlink-safe path rooted in
-    /// its scan root and size-capped. Returns `(content, source, scan
-    /// root)` — the same tuple shape the pre-#322 hand-rolled search
-    /// returned. The directory-format flag is derived from the path
-    /// (discovery appends `SKILL.md` for directory-format entries).
-    async fn read_skill_entry(&self, skill: &SkillInfo) -> Option<(String, String, PathBuf)> {
+    /// its scan root and size-capped. Returns the resolved skill (#324):
+    /// raw content (frontmatter stripped later, at activation), source
+    /// label, matched scan root, skill directory, and the directory-format
+    /// flag (discovery appends `SKILL.md` for directory-format entries).
+    async fn read_skill_entry(&self, skill: &SkillInfo) -> Option<ResolvedSkill> {
         let path = PathBuf::from(&skill.path);
         let directory_format = path.ends_with("SKILL.md");
         let root = scan_root_of(&path)?;
@@ -155,7 +167,128 @@ impl SkillTool {
         if content.len() as u64 > MAX_SKILL_BYTES {
             return None;
         }
-        Some((content, skill.source.clone(), root))
+        let skill_dir = path.parent()?.to_path_buf();
+        Some(ResolvedSkill {
+            content,
+            source: skill.source.clone(),
+            scan_root: root,
+            skill_dir,
+            directory_format,
+        })
+    }
+
+    /// #324 activation dedupe: records `name` as activated and returns
+    /// whether it had been activated before on this instance. Advisory —
+    /// repeat activation still re-sends the FULL content (API-level
+    /// compaction may have dropped the earlier copy); the caller only
+    /// prefixes an HTML-comment note.
+    fn notes_repeat_activation(&self, name: &str) -> bool {
+        !self
+            .activated
+            .lock()
+            .expect("skill activation set lock poisoned")
+            .insert(name.to_string())
+    }
+
+    /// #324: build the structured activation wrapper around the raw skill
+    /// content — frontmatter stripped via
+    /// [`crate::discovery::frontmatter::split_frontmatter`], XML-tagged
+    /// envelope with name+source attributes, a `Skill directory:` line,
+    /// a one-line `>` description when the frontmatter had one, and a
+    /// capped `<skill_resources>` listing for directory-format skills
+    /// (listing only — file contents are never eagerly read).
+    async fn build_wrapped_content(&self, name: &str, resolved: &ResolvedSkill) -> String {
+        let (yaml, body) = crate::discovery::frontmatter::split_frontmatter(&resolved.content);
+        let description = yaml
+            .as_deref()
+            .map(crate::discovery::frontmatter::parse_lenient)
+            .and_then(|fm| fm.description)
+            .filter(|d| !d.is_empty());
+
+        let mut parts: Vec<String> = Vec::new();
+        parts.push(format!(
+            "<skill_content name=\"{name}\" source=\"{}\">",
+            resolved.source
+        ));
+        parts.push(format!(
+            "Skill directory: {}",
+            display_root(&resolved.skill_dir)
+        ));
+        if let Some(desc) = description {
+            parts.push(format!("> {desc}"));
+        }
+        if resolved.directory_format {
+            let (entries, capped) = list_bundled_resources(&resolved.skill_dir).await;
+            if !entries.is_empty() {
+                parts.push("<skill_resources>".to_string());
+                for entry in entries {
+                    parts.push(format!("  <file>{entry}</file>"));
+                }
+                if capped {
+                    parts.push("<!-- listing may be incomplete -->".to_string());
+                }
+                parts.push("</skill_resources>".to_string());
+            }
+        }
+        parts.push(body.trim_start().to_string());
+        parts.push("</skill_content>".to_string());
+        parts.join("\n")
+    }
+}
+
+/// A skill resolved for activation (#324): raw content, source label, the
+/// matched scan root (trust gating), the skill directory (wrapper anchor
+/// + resource listing root), and the directory-format flag — true for
+/// `<dir>/SKILL.md` layout, false for flat `<scan-root>/<name>.md`.
+struct ResolvedSkill {
+    content: String,
+    source: String,
+    scan_root: PathBuf,
+    skill_dir: PathBuf,
+    directory_format: bool,
+}
+
+/// Bundled-resource subdirectories of a directory-format skill (#324).
+const RESOURCE_SUBDIRS: [&str; 3] = ["scripts", "references", "assets"];
+
+/// Maximum entries in the `<skill_resources>` listing (#324); beyond this
+/// the listing truncates and the caller adds the incompleteness note.
+const MAX_LISTED_ENTRIES: usize = 50;
+
+/// One-level-deep listing of a directory-format skill's bundled
+/// resources (#324): `scripts/`, `references/`, `assets/`, sorted,
+/// directory entries suffixed `/`. Returns the entries plus whether the
+/// listing was capped. LISTING ONLY: file contents are never read here
+/// (progressive disclosure — resources are read on demand via Read).
+async fn list_bundled_resources(skill_dir: &Path) -> (Vec<String>, bool) {
+    let mut entries = Vec::new();
+    for sub in RESOURCE_SUBDIRS {
+        let Ok(mut read_dir) = fs::read_dir(skill_dir.join(sub)).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = read_dir.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let suffix = match entry.file_type().await {
+                Ok(t) if t.is_dir() => "/",
+                _ => "",
+            };
+            entries.push(format!("{sub}/{name}{suffix}"));
+        }
+    }
+    entries.sort();
+    if entries.len() <= MAX_LISTED_ENTRIES {
+        return (entries, false);
+    }
+    entries.truncate(MAX_LISTED_ENTRIES);
+    (entries, true)
+}
+
+/// Best absolute display form of a path (#324 wrapper): canonicalized
+/// when possible, raw otherwise (canonicalize fails for removed paths).
+fn display_root(path: &Path) -> String {
+    match path.canonicalize() {
+        Ok(abs) => abs.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
     }
 }
 
@@ -290,12 +423,12 @@ impl Tool for SkillTool {
 
         // Load specific skill
         match self.find_skill_rooted(skill_name).await {
-            Some((content, source, root)) => {
+            Some(resolved) => {
                 // #321: activating a project-scope skill from an untrusted
                 // workspace is refused when the gate is enabled. The
                 // envelope is the standard not-found shape (hide, don't
                 // leak), but the message names the remediation command.
-                if self.project_skill_blocked(&root) {
+                if self.project_skill_blocked(&resolved.scan_root) {
                     let (canonical_str, sha) = self.canonical_workspace();
                     trust::emit_to(
                         None,
@@ -313,11 +446,21 @@ impl Tool for SkillTool {
                         is_error: true,
                     });
                 }
+                let mut content = self.build_wrapped_content(skill_name, &resolved).await;
+                if self.notes_repeat_activation(skill_name) {
+                    // #324 dedupe: same FULL content, advisory note only.
+                    // Re-send-by-design — API-level compaction may have
+                    // dropped the earlier copy, so pointer-only dedupe
+                    // risks silent instruction loss.
+                    content = format!(
+                        "<!-- skill '{skill_name}' was already activated earlier; re-sent for reference -->\n{content}"
+                    );
+                }
                 Ok(ToolResult {
                     data: json!({
                         "success": true,
                         "skill_name": skill_name,
-                        "source": source,
+                        "source": resolved.source,
                         "content": content,
                     }),
                     is_error: false,
@@ -379,10 +522,13 @@ mod tests {
         let tool = SkillTool::new(tmp.path().to_path_buf());
         let result = tool.find_skill_rooted("test-skill").await;
         assert!(result.is_some());
-        let (content, _, root) = result.unwrap();
-        assert!(content.contains("Test Skill"));
-        assert!(content.contains("Do the thing"));
-        assert_eq!(root, tmp.path().join(".kervan").join("skills"));
+        let resolved = result.unwrap();
+        assert!(resolved.content.contains("Test Skill"));
+        assert!(resolved.content.contains("Do the thing"));
+        assert_eq!(
+            resolved.scan_root,
+            tmp.path().join(".kervan").join("skills")
+        );
     }
 
     #[tokio::test]
@@ -413,18 +559,49 @@ mod tests {
             .unwrap();
 
         let tool = SkillTool::new(tmp.path().to_path_buf());
-        let result = tool.find_skill_rooted("team-orchestration").await;
+        let result = call_skill(&tool, "team-orchestration").await;
         assert!(
-            result.is_some(),
-            "team-orchestration skill should be found in hermetic tempdir"
+            !result.is_error,
+            "team-orchestration skill should activate in hermetic tempdir"
         );
-        let (content, source, root) = result.unwrap();
-        assert_eq!(source, "project");
-        assert_eq!(root, tmp.path().join(".kervan").join("skills"));
-        assert!(content.contains("name: team-orchestration"));
+        assert_eq!(result.data["source"], "project");
+        let content = result.data["content"].as_str().unwrap();
+        // #324: the activation payload is the structured wrapper —
+        // frontmatter stripped, XML envelope, Skill directory line,
+        // one-line description, body intact, closing tag.
+        assert!(
+            content.starts_with("<skill_content name=\"team-orchestration\" source=\"project\">"),
+            "wrapper opening tag: {content}"
+        );
+        let expected_dir = tmp
+            .path()
+            .join(".kervan")
+            .join("skills")
+            .join("team-orchestration");
+        let expected_dir = expected_dir
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            content.contains(&format!("Skill directory: {expected_dir}")),
+            "Skill directory line must name the skill dir: {content}"
+        );
+        assert!(
+            !content.contains("name: team-orchestration"),
+            "frontmatter yaml must be stripped from the wrapper: {content}"
+        );
+        assert!(
+            content.contains("> Design, validate, and execute multi-agent DAG teams"),
+            "one-line description from frontmatter: {content}"
+        );
         assert!(content.contains("Multi-Agent Team Orchestration"));
         assert!(content.contains("software_audit"));
         assert!(content.contains("refactor_analysis"));
+        assert!(
+            content.trim_end().ends_with("</skill_content>"),
+            "wrapper closing tag: {content}"
+        );
 
         // Also verify discovery::skills discovers it in tempdir
         let discovered = crate::discovery::skills::discover_skills(tmp.path()).await;
@@ -473,11 +650,11 @@ mod tests {
         let tool = SkillTool::new(tmp.path().to_path_buf());
         let wt_res = tool.find_skill_rooted("team-worktrees").await;
         assert!(wt_res.is_some());
-        assert!(wt_res.unwrap().0.contains("isolate_worktrees"));
+        assert!(wt_res.unwrap().content.contains("isolate_worktrees"));
 
         let cat_res = tool.find_skill_rooted("catalog-lineage").await;
         assert!(cat_res.is_some());
-        assert!(cat_res.unwrap().0.contains("CatalogTool"));
+        assert!(cat_res.unwrap().content.contains("CatalogTool"));
 
         let discovered = crate::discovery::skills::discover_skills(tmp.path()).await;
         assert!(discovered.iter().any(|s| s.name == "team-worktrees"));
@@ -516,6 +693,10 @@ mod tests {
             "remediation must name the canonical workspace: {err}"
         );
         assert!(result.data.get("content").is_none(), "no content may leak");
+        assert!(
+            !err.contains("<skill_content"),
+            "#324: no wrapper fragment may leak through the error envelope"
+        );
     }
 
     /// #321: fail-closed gate hides project skills from `__list__`.
@@ -607,28 +788,35 @@ mod tests {
         .unwrap();
 
         let tool = SkillTool::new(tmp.path().to_path_buf());
-        let (content, source, root) = tool
+        let resolved = tool
             .find_skill_rooted("duelist")
             .await
             .expect("skill must resolve");
-        assert_eq!(source, "project");
-        assert_eq!(root, tmp.path().join(".kervan").join("skills"));
+        assert_eq!(resolved.source, "project");
+        assert_eq!(
+            resolved.scan_root,
+            tmp.path().join(".kervan").join("skills")
+        );
         assert!(
-            content.contains("Native duelist"),
-            "winner must be the native copy: {content}"
+            resolved.content.contains("Native duelist"),
+            "winner must be the native copy: {}",
+            resolved.content
         );
 
         // Remove the native copy: the cross-client copy becomes the winner.
         tokio::fs::remove_dir_all(tmp.path().join(".kervan").join("skills").join("duelist"))
             .await
             .unwrap();
-        let (content, source, root) = tool
+        let resolved = tool
             .find_skill_rooted("duelist")
             .await
             .expect("cross-client copy must resolve after native removal");
-        assert_eq!(source, "project");
-        assert_eq!(root, tmp.path().join(".agents").join("skills"));
-        assert!(content.contains("AGENTS BODY MARKER"));
+        assert_eq!(resolved.source, "project");
+        assert_eq!(
+            resolved.scan_root,
+            tmp.path().join(".agents").join("skills")
+        );
+        assert!(resolved.content.contains("AGENTS BODY MARKER"));
     }
 
     /// #322: plugin skills were listed but NOT loadable before (the old
@@ -653,13 +841,13 @@ mod tests {
         .unwrap();
 
         let tool = SkillTool::new(tmp.path().to_path_buf());
-        let (content, source, root) = tool
+        let resolved = tool
             .find_skill_rooted("plug-skill")
             .await
             .expect("plugin skill must resolve");
-        assert_eq!(source, "plugin:my-plugin");
-        assert_eq!(root, plug_dir.parent().unwrap());
-        assert!(content.contains("PLUGIN BODY"));
+        assert_eq!(resolved.source, "plugin:my-plugin");
+        assert_eq!(resolved.scan_root, plug_dir.parent().unwrap());
+        assert!(resolved.content.contains("PLUGIN BODY"));
     }
 
     /// #322 keeps #321 intact: a Project-scope skill in the cross-client
@@ -758,6 +946,217 @@ mod tests {
         assert!(
             !result.is_error,
             "legacy (no gate) must resolve cross-client skills"
+        );
+    }
+
+    // ---- #324: structured activation wrapping + resources + dedupe ----
+
+    /// #324: a directory-format skill activates as a structured wrapper —
+    /// frontmatter stripped, Skill directory line, one-line description,
+    /// and a sorted one-level `<skill_resources>` listing (dirs suffixed
+    /// `/`; file contents never eagerly read).
+    #[tokio::test]
+    async fn activation_wraps_skill_with_resource_listing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".kervan").join("skills").join("res-skill");
+        tokio::fs::create_dir_all(skill_dir.join("scripts").join("deep"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(skill_dir.join("references"))
+            .await
+            .unwrap();
+        tokio::fs::create_dir_all(skill_dir.join("assets"))
+            .await
+            .unwrap();
+        tokio::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: res-skill\ndescription: Wraps resources for testing.\n---\n\n# Res Skill\n\nBODY MARKER\n",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(skill_dir.join("scripts").join("extract.py"), "print(1)\n")
+            .await
+            .unwrap();
+        tokio::fs::write(
+            skill_dir.join("scripts").join("deep").join("nested.txt"),
+            "x\n",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(skill_dir.join("references").join("REFERENCE.md"), "# ref\n")
+            .await
+            .unwrap();
+        tokio::fs::write(skill_dir.join("assets").join("logo.png"), "png\n")
+            .await
+            .unwrap();
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let result = call_skill(&tool, "res-skill").await;
+        assert!(!result.is_error);
+        let content = result.data["content"].as_str().unwrap();
+
+        assert!(
+            content.starts_with("<skill_content name=\"res-skill\" source=\"project\">"),
+            "wrapper opening tag: {content}"
+        );
+        let expected_dir = skill_dir
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            content.contains(&format!("Skill directory: {expected_dir}")),
+            "Skill directory line must name the skill dir: {content}"
+        );
+        assert!(
+            content.contains("> Wraps resources for testing."),
+            "one-line description: {content}"
+        );
+        assert!(
+            !content.contains("name: res-skill"),
+            "frontmatter yaml must be stripped: {content}"
+        );
+        assert!(
+            content.contains("BODY MARKER"),
+            "body must survive: {content}"
+        );
+        assert!(
+            content.trim_end().ends_with("</skill_content>"),
+            "closing tag: {content}"
+        );
+
+        // Resources: one level deep, sorted, directories suffixed `/`.
+        let assets = content.find("<file>assets/").expect("assets listed");
+        let references = content
+            .find("<file>references/")
+            .expect("references listed");
+        let scripts = content.find("<file>scripts/").expect("scripts listed");
+        assert!(
+            assets < references && references < scripts,
+            "entries must be sorted: {content}"
+        );
+        assert!(content.contains("<file>assets/logo.png</file>"));
+        assert!(content.contains("<file>references/REFERENCE.md</file>"));
+        assert!(content.contains("<file>scripts/extract.py</file>"));
+        assert!(
+            content.contains("<file>scripts/deep/</file>"),
+            "one-level dirs suffixed `/`: {content}"
+        );
+        assert!(
+            !content.contains("nested.txt"),
+            "listing is one level deep only: {content}"
+        );
+        assert!(
+            !content.contains("print(1)"),
+            "listing only — file contents must never be eagerly read: {content}"
+        );
+    }
+
+    /// #324: the resource listing caps at 50 entries and carries the
+    /// incompleteness note when more exist.
+    #[tokio::test]
+    async fn resource_listing_caps_at_50_with_incomplete_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".kervan").join("skills").join("cap-skill");
+        tokio::fs::create_dir_all(skill_dir.join("scripts"))
+            .await
+            .unwrap();
+        tokio::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\ndescription: Cap test.\n---\n\nBODY\n",
+        )
+        .await
+        .unwrap();
+        for i in 0..55 {
+            tokio::fs::write(
+                skill_dir.join("scripts").join(format!("s{i:03}.txt")),
+                "x\n",
+            )
+            .await
+            .unwrap();
+        }
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let result = call_skill(&tool, "cap-skill").await;
+        assert!(!result.is_error);
+        let content = result.data["content"].as_str().unwrap();
+        assert_eq!(
+            content.matches("<file>").count(),
+            50,
+            "listing caps at 50 entries: {content}"
+        );
+        assert!(
+            content.contains("<!-- listing may be incomplete -->"),
+            "capped listing carries the note: {content}"
+        );
+        assert!(
+            !content.contains("s054"),
+            "entries past the cap are truncated: {content}"
+        );
+    }
+
+    /// #324: flat-format skills wrap too, but omit the resources section.
+    #[tokio::test]
+    async fn flat_skill_wraps_without_resources_section() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(".kervan").join("skills");
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        tokio::fs::write(
+            root.join("flat-skill.md"),
+            "---\ndescription: A flat skill.\n---\n\nFLAT BODY MARKER\n",
+        )
+        .await
+        .unwrap();
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let result = call_skill(&tool, "flat-skill").await;
+        assert!(!result.is_error);
+        let content = result.data["content"].as_str().unwrap();
+        assert!(
+            content.starts_with("<skill_content name=\"flat-skill\" source=\"project\">"),
+            "flat skills still wrap: {content}"
+        );
+        assert!(content.contains("FLAT BODY MARKER"));
+        assert!(
+            !content.contains("<skill_resources>"),
+            "flat format omits the resources section: {content}"
+        );
+    }
+
+    /// #324: repeat activation re-sends the SAME full content prefixed
+    /// with the advisory note — dedupe never withholds content because
+    /// API-level compaction may have dropped the earlier copy.
+    #[tokio::test]
+    async fn repeat_activation_resends_full_content_with_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_skill(tmp.path(), "dup-skill", "A dedupe test skill.").await;
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+
+        let first = call_skill(&tool, "dup-skill").await;
+        assert!(!first.is_error);
+        let first_content = first.data["content"].as_str().unwrap();
+        assert!(first_content.starts_with("<skill_content name=\"dup-skill\""));
+        assert!(
+            !first_content.contains("already activated"),
+            "first activation carries no note: {first_content}"
+        );
+
+        let second = call_skill(&tool, "dup-skill").await;
+        assert!(!second.is_error);
+        let second_content = second.data["content"].as_str().unwrap();
+        assert!(
+            second_content.starts_with(
+                "<!-- skill 'dup-skill' was already activated earlier; re-sent for reference -->\n"
+            ),
+            "second activation is prefixed with the note: {second_content}"
+        );
+        assert!(
+            second_content.contains("<skill_content name=\"dup-skill\""),
+            "full wrapper re-sent after the note: {second_content}"
+        );
+        assert!(
+            second_content.contains("Body."),
+            "full body re-sent (not pointer-only): {second_content}"
         );
     }
 }
