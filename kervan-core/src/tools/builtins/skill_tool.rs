@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tokio::fs;
 
-use crate::discovery::skills::discover_skills_gated;
+use crate::discovery::skills::{discover_skills_gated, discover_skills_scoped, Scope, SkillInfo};
 use crate::engine::trust::{self, TrustDecision, TrustGateConfig};
 use crate::tools::trait_def::*;
 
@@ -41,6 +41,17 @@ impl SkillTool {
         self
     }
 
+    /// Whether `root` is a PROJECT-scope scan root (#321/#322): either of
+    /// the two personal project skill roots (`.kervan` and `.agents`) or
+    /// any project plugin skills directory. Everything under
+    /// `<cwd>/.kervan/...` — including plugins — is Project scope per the
+    /// #321 semantics.
+    fn is_project_scan_root(&self, root: &Path) -> bool {
+        root == self.cwd.join(".kervan").join("skills")
+            || root == self.cwd.join(".agents").join("skills")
+            || root.starts_with(self.cwd.join(".kervan").join("plugins"))
+    }
+
     /// Whether `root` is the project scan root AND the trust gate is
     /// enabled with no trust entry for this workspace (#321). Loading a
     /// skill is a read, so any trusted scope suffices. User-scope roots
@@ -53,13 +64,28 @@ impl SkillTool {
         if !gate.enabled {
             return false;
         }
-        if root != self.cwd.join(".kervan").join("skills") {
+        if !self.is_project_scan_root(root) {
             return false;
         }
         matches!(
             trust::lookup(&gate.trusted_workspaces, &self.cwd),
             TrustDecision::Untrusted { .. }
         )
+    }
+
+    /// Whether the trust gate is enabled AND this workspace is untrusted —
+    /// i.e. gated discovery hides every Project-scope skill (both personal
+    /// roots and project plugins). Cheap pre-filter before the raw-scan
+    /// fallback in [`Self::find_skill_rooted`].
+    fn project_scope_blocked(&self) -> bool {
+        let Some(gate) = self.trust.as_ref() else {
+            return false;
+        };
+        gate.enabled
+            && matches!(
+                trust::lookup(&gate.trusted_workspaces, &self.cwd),
+                TrustDecision::Untrusted { .. }
+            )
     }
 
     /// Canonical workspace + registry key for the audit records.
@@ -69,11 +95,17 @@ impl SkillTool {
         (trust::sanitize_display(&canonical.to_string_lossy()), sha)
     }
 
-    /// Find and read a specific skill by name.
-    /// Searches project (<cwd>/.kervan/skills/, takes precedence) then
-    /// user (~/.kervan/skills/). Returns the raw content (incl.
-    /// frontmatter), the source label, and the matched search ROOT so the
-    /// caller can gate by scan-root scope rather than string matching.
+    /// Find and read a specific skill by name (#322).
+    ///
+    /// Resolution is discovery-driven: the same scan roots, precedence
+    /// order (project/.kervan > project/.agents > ~/.kervan > ~/.agents >
+    /// plugins), first-wins dedupe, and trust filtering as the `__list__`
+    /// catalog — so what the catalog advertises is exactly what activation
+    /// resolves. This also fixes the historical asymmetry where plugin
+    /// skills were listed but not loadable. Name normalization is
+    /// unchanged. Returns the raw content (incl. frontmatter), the source
+    /// label, and the matched scan ROOT so the caller can gate by
+    /// scan-root scope rather than string matching.
     async fn find_skill_rooted(&self, name: &str) -> Option<(String, String, PathBuf)> {
         // Normalize: strip leading slash
         let name = name.trim_start_matches('/');
@@ -81,37 +113,62 @@ impl SkillTool {
             return None;
         }
 
-        let project_dir = self.cwd.join(".kervan").join("skills");
-        let mut search_dirs: Vec<(PathBuf, &str)> = vec![(project_dir.clone(), "project")];
-        // User-level skills
-        if let Ok(home) = std::env::var("HOME") {
-            search_dirs.push((PathBuf::from(&home).join(".kervan").join("skills"), "user"));
+        // Gated discovery: precedence-correct winner; the trust gate has
+        // already hidden blocked Project-scope skills here.
+        let skills = discover_skills_gated(&self.cwd, self.trust.as_ref()).await;
+        if let Some(skill) = skills.iter().find(|s| s.name == name) {
+            return self.read_skill_entry(skill).await;
         }
 
-        for (dir, source) in &search_dirs {
-            // Try directory format: <name>/SKILL.md
-            let skill_file = dir.join(name).join("SKILL.md");
-            if is_safe_skill_path(&skill_file, dir, true) {
-                if let Ok(content) = fs::read_to_string(&skill_file).await {
-                    if content.len() as u64 > MAX_SKILL_BYTES {
-                        return None;
-                    }
-                    return Some((content, source.to_string(), dir.clone()));
-                }
-            }
-            // Try flat file format: <name>.md
-            let flat_file = dir.join(format!("{}.md", name));
-            if is_safe_skill_path(&flat_file, dir, false) {
-                if let Ok(content) = fs::read_to_string(&flat_file).await {
-                    if content.len() as u64 > MAX_SKILL_BYTES {
-                        return None;
-                    }
-                    return Some((content, source.to_string(), dir.clone()));
+        // Not visible. With the gate enabled and this workspace untrusted,
+        // that may be a Project-scope skill the gate dropped: resolve from
+        // the raw scan (which keeps Project roots first) and return it so
+        // the caller emits the #321 remediation message + audit record
+        // instead of a plain miss. Only Project-scope entries are surfaced
+        // through this path — User-scope skills always appear in the gated
+        // list above, and a genuine miss finds nothing here either.
+        if self.project_scope_blocked() {
+            let scoped = discover_skills_scoped(&self.cwd).await;
+            if let Some((skill, scope)) = scoped.iter().find(|(s, _)| s.name == name) {
+                if *scope == Scope::Project {
+                    return self.read_skill_entry(skill).await;
                 }
             }
         }
 
         None
+    }
+
+    /// Read + re-validate a discovered entry: symlink-safe path rooted in
+    /// its scan root and size-capped. Returns `(content, source, scan
+    /// root)` — the same tuple shape the pre-#322 hand-rolled search
+    /// returned. The directory-format flag is derived from the path
+    /// (discovery appends `SKILL.md` for directory-format entries).
+    async fn read_skill_entry(&self, skill: &SkillInfo) -> Option<(String, String, PathBuf)> {
+        let path = PathBuf::from(&skill.path);
+        let directory_format = path.ends_with("SKILL.md");
+        let root = scan_root_of(&path)?;
+        if !is_safe_skill_path(&path, &root, directory_format) {
+            return None;
+        }
+        let content = fs::read_to_string(&path).await.ok()?;
+        if content.len() as u64 > MAX_SKILL_BYTES {
+            return None;
+        }
+        Some((content, skill.source.clone(), root))
+    }
+}
+
+/// Scan ROOT of a discovered skill path (#322): directory-format entries
+/// end in `SKILL.md` (root = the skill dir's parent), flat entries live
+/// directly in the root. Returns `None` only for malformed discovery
+/// paths (no parent component).
+fn scan_root_of(skill_path: &Path) -> Option<PathBuf> {
+    let parent = skill_path.parent()?;
+    if skill_path.ends_with("SKILL.md") {
+        parent.parent().map(|p| p.to_path_buf())
+    } else {
+        Some(parent.to_path_buf())
     }
 }
 
@@ -529,5 +586,178 @@ mod tests {
                 .unwrap()
                 .contains("A trusted project skill."));
         }
+    }
+
+    // ---- #322: discovery-driven resolution + .agents/skills/ roots ----
+
+    /// #322: find resolves the precedence winner — the project-native copy
+    /// beats the project cross-client copy; after the native copy is
+    /// removed, the `.agents` copy resolves with the right root.
+    #[tokio::test]
+    async fn find_skill_returns_precedence_winner() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_skill(tmp.path(), "duelist", "Native duelist").await;
+        let agents_dir = tmp.path().join(".agents").join("skills").join("duelist");
+        tokio::fs::create_dir_all(&agents_dir).await.unwrap();
+        tokio::fs::write(
+            agents_dir.join("SKILL.md"),
+            "---\ndescription: Cross-client duelist\n---\n\nAGENTS BODY MARKER\n",
+        )
+        .await
+        .unwrap();
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let (content, source, root) = tool
+            .find_skill_rooted("duelist")
+            .await
+            .expect("skill must resolve");
+        assert_eq!(source, "project");
+        assert_eq!(root, tmp.path().join(".kervan").join("skills"));
+        assert!(
+            content.contains("Native duelist"),
+            "winner must be the native copy: {content}"
+        );
+
+        // Remove the native copy: the cross-client copy becomes the winner.
+        tokio::fs::remove_dir_all(tmp.path().join(".kervan").join("skills").join("duelist"))
+            .await
+            .unwrap();
+        let (content, source, root) = tool
+            .find_skill_rooted("duelist")
+            .await
+            .expect("cross-client copy must resolve after native removal");
+        assert_eq!(source, "project");
+        assert_eq!(root, tmp.path().join(".agents").join("skills"));
+        assert!(content.contains("AGENTS BODY MARKER"));
+    }
+
+    /// #322: plugin skills were listed but NOT loadable before (the old
+    /// search loop only looked at the two personal roots). Discovery-driven
+    /// resolution fixes the asymmetry.
+    #[tokio::test]
+    async fn plugin_skill_resolvable_through_find() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plug_dir = tmp
+            .path()
+            .join(".kervan")
+            .join("plugins")
+            .join("my-plugin")
+            .join("skills")
+            .join("plug-skill");
+        tokio::fs::create_dir_all(&plug_dir).await.unwrap();
+        tokio::fs::write(
+            plug_dir.join("SKILL.md"),
+            "---\ndescription: Plugin skill\n---\n\nPLUGIN BODY\n",
+        )
+        .await
+        .unwrap();
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let (content, source, root) = tool
+            .find_skill_rooted("plug-skill")
+            .await
+            .expect("plugin skill must resolve");
+        assert_eq!(source, "plugin:my-plugin");
+        assert_eq!(root, plug_dir.parent().unwrap());
+        assert!(content.contains("PLUGIN BODY"));
+    }
+
+    /// #322 keeps #321 intact: a Project-scope skill in the cross-client
+    /// `.agents` root is refused with the remediation message when the
+    /// gate is enabled and the workspace is untrusted — no content leak.
+    #[tokio::test]
+    async fn agents_project_skill_blocked_by_trust_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents_dir = tmp
+            .path()
+            .join(".agents")
+            .join("skills")
+            .join("blocked-agents");
+        tokio::fs::create_dir_all(&agents_dir).await.unwrap();
+        tokio::fs::write(
+            agents_dir.join("SKILL.md"),
+            "---\ndescription: Gated cross-client skill\n---\n\nSECRET BODY\n",
+        )
+        .await
+        .unwrap();
+
+        let gate = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        };
+        let tool = SkillTool::new(tmp.path().to_path_buf()).with_trust_gate(gate);
+        let result = call_skill(&tool, "blocked-agents").await;
+        assert!(result.is_error);
+        let err = result.data["error"].as_str().unwrap();
+        assert!(err.contains("blocked by the workspace trust gate"), "{err}");
+        assert!(err.contains("kervan trust add"), "{err}");
+        assert!(result.data.get("content").is_none(), "no content may leak");
+    }
+
+    /// #322 keeps #321 intact: project PLUGIN skills are Project scope too
+    /// (discovery gates them, so activation refuses with remediation).
+    #[tokio::test]
+    async fn plugin_project_skill_blocked_by_trust_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plug_dir = tmp
+            .path()
+            .join(".kervan")
+            .join("plugins")
+            .join("p")
+            .join("skills")
+            .join("gated-plug");
+        tokio::fs::create_dir_all(&plug_dir).await.unwrap();
+        tokio::fs::write(
+            plug_dir.join("SKILL.md"),
+            "---\ndescription: P\n---\n\nBODY\n",
+        )
+        .await
+        .unwrap();
+
+        let gate = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        };
+        let tool = SkillTool::new(tmp.path().to_path_buf()).with_trust_gate(gate);
+        let result = call_skill(&tool, "gated-plug").await;
+        assert!(result.is_error);
+        assert!(result.data["error"]
+            .as_str()
+            .unwrap()
+            .contains("kervan trust add"));
+        assert!(result.data.get("content").is_none());
+    }
+
+    /// #322: shadow mode (default gate) and the legacy no-gate constructor
+    /// both keep cross-client project skills usable.
+    #[tokio::test]
+    async fn agents_project_skill_visible_in_shadow_and_legacy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents_dir = tmp
+            .path()
+            .join(".agents")
+            .join("skills")
+            .join("shadow-agents");
+        tokio::fs::create_dir_all(&agents_dir).await.unwrap();
+        tokio::fs::write(
+            agents_dir.join("SKILL.md"),
+            "---\ndescription: Shadow cross-client skill\n---\n\nVISIBLE\n",
+        )
+        .await
+        .unwrap();
+
+        let shadow =
+            SkillTool::new(tmp.path().to_path_buf()).with_trust_gate(TrustGateConfig::default());
+        let result = call_skill(&shadow, "shadow-agents").await;
+        assert!(!result.is_error);
+        assert_eq!(result.data["source"], "project");
+        assert!(result.data["content"].as_str().unwrap().contains("VISIBLE"));
+
+        let legacy = SkillTool::new(tmp.path().to_path_buf());
+        let result = call_skill(&legacy, "shadow-agents").await;
+        assert!(
+            !result.is_error,
+            "legacy (no gate) must resolve cross-client skills"
+        );
     }
 }

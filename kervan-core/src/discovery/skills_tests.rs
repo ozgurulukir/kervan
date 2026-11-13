@@ -26,9 +26,22 @@ mod tests {
                 path: path.to_string(),
                 source: source.to_string(),
                 description: None,
+                origin: ORIGIN_KERVAN.to_string(),
             },
             scope,
         )
+    }
+
+    /// Sorted names of kept `(SkillInfo, Scope)` tuples.
+    fn tuple_names(kept: &[(SkillInfo, Scope)]) -> Vec<&str> {
+        let mut v: Vec<&str> = kept.iter().map(|(s, _)| s.name.as_str()).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Strip the [`Scope`] tag so tests read plain `SkillInfo` fields.
+    fn plain(v: Vec<(SkillInfo, Scope)>) -> Vec<SkillInfo> {
+        v.into_iter().map(|(s, _)| s).collect()
     }
 
     /// Names of the kept skills, sorted, for set-style assertions.
@@ -172,9 +185,122 @@ mod tests {
             None => {} // nothing left to advertise at all
             Some(p) => {
                 assert!(!p.contains("failclosed-proj"), "name leaked into prompt");
-                assert!(!p.contains("SKILL.md"), "path leaked into prompt");
+                // The project skill's PATH must not leak either — assert on
+                // the skill's own path segments, NOT the bare string
+                // "SKILL.md": #322 scans the user-scope ~/.agents/skills
+                // root, and a real machine skill there (e.g. a
+                // skill-authoring skill) may legitimately mention
+                // "SKILL.md" in its description. User scope is never
+                // gated, so that text is advertised content, not a leak;
+                // the tempdir prefix can never legitimately appear.
+                assert!(
+                    !p.contains("failclosed-proj/SKILL.md"),
+                    "directory-format path leaked into prompt"
+                );
+                let prefix = tmp.path().to_string_lossy().into_owned();
+                assert!(
+                    !p.contains(prefix.as_str()),
+                    "project path leaked into prompt: {}",
+                    p
+                );
             }
         }
+    }
+
+    /// #322 regression (hermetic, via the `_with_home` seam): under
+    /// fail-closed the project skill's name AND path are hidden from the
+    /// prompt while a USER-scope skill whose description mentions
+    /// "SKILL.md" stays advertised. This is the exact shape that made the
+    /// old blanket `!prompt.contains("SKILL.md")` assert environment-
+    /// coupled: real `~/.agents` skills may describe themselves with that
+    /// string, and user scope is never gated.
+    #[tokio::test]
+    async fn failclosed_hides_project_path_but_user_descriptions_survive() {
+        let tmp = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_project_skill(tmp.path(), "leak-proj").await;
+        let user_dir = home
+            .path()
+            .join(".agents")
+            .join("skills")
+            .join("skill-author");
+        fs::create_dir_all(&user_dir).await.unwrap();
+        fs::write(
+            user_dir.join("SKILL.md"),
+            "---\nname: skill-author\ndescription: Author a SKILL.md per the agentskills.io spec.\n---\n\n# skill-author\n",
+        )
+        .await
+        .unwrap();
+
+        let gate = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        };
+        let prompt =
+            load_skills_for_prompt_gated_with_home(tmp.path(), Some(&gate), Some(home.path()))
+                .await
+                .expect("user-scope skill must keep the prompt alive");
+
+        assert!(
+            prompt.contains("skill-author"),
+            "user-scope skill must be advertised: {}",
+            prompt
+        );
+        assert!(
+            prompt.contains("SKILL.md"),
+            "user-scope description text must survive gating: {}",
+            prompt
+        );
+        assert!(!prompt.contains("leak-proj"), "project name leaked");
+        let prefix = tmp.path().to_string_lossy().into_owned();
+        assert!(
+            !prompt.contains(prefix.as_str()),
+            "project path leaked into prompt: {}",
+            prompt
+        );
+    }
+
+    /// #322 regression (hermetic): dedupe runs BEFORE the gate, so when the
+    /// precedence-winning project entry is gate-blocked the name stays
+    /// hidden entirely — the shadowed user copy is NOT resurrected into the
+    /// prompt ("gate-blocked winner stays winner").
+    #[tokio::test]
+    async fn failclosed_dedupe_blocked_winner_keeps_user_copy_hidden() {
+        let tmp = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_project_skill(tmp.path(), "duel-gate").await; // precedence winner
+        write_user_skill(home.path(), true, "duel-gate").await; // shadowed loser
+
+        let gate = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        };
+        let prompt =
+            load_skills_for_prompt_gated_with_home(tmp.path(), Some(&gate), Some(home.path()))
+                .await;
+        match prompt {
+            None => {} // no surviving skills at all
+            Some(p) => {
+                assert!(
+                    !p.contains("duel-gate"),
+                    "gate-blocked winner must stay winner (no user-copy resurrection): {}",
+                    p
+                );
+            }
+        }
+
+        // Shadow mode (gate present but disabled): the project winner is
+        // kept and the user copy stays deduped away — exactly one entry.
+        let shadow_gate = TrustGateConfig {
+            enabled: false,
+            trusted_workspaces: vec![],
+        };
+        let skills =
+            discover_skills_gated_with_home(tmp.path(), Some(&shadow_gate), Some(home.path()))
+                .await;
+        let duel: Vec<_> = skills.iter().filter(|s| s.name == "duel-gate").collect();
+        assert_eq!(duel.len(), 1, "one entry per name: {:?}", duel);
+        assert_eq!(duel[0].source, "project", "winner is the project copy");
     }
 
     /// User-scope skills are NEVER gated: even with the gate enabled and the
@@ -254,5 +380,249 @@ mod tests {
         let (kept, events) = apply_project_trust_gate(scoped, &trusted, tmp.path());
         assert_eq!(names(&kept), vec!["proj-c"]);
         assert!(events.is_empty(), "trusted workspace must not be audited");
+    }
+
+    // ---- #322: .agents/skills/ cross-client discovery ----
+
+    /// Write a cross-client project-scope skill
+    /// (`<dir>/.agents/skills/<name>/SKILL.md`).
+    async fn write_project_agents_skill(dir: &std::path::Path, name: &str) {
+        let skill_dir = dir.join(".agents").join("skills").join(name);
+        fs::create_dir_all(&skill_dir).await.unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Cross-client skill {name}\n---\n\n# {name}\n"),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Write a user-scope skill under an explicit fake home
+    /// (`agents = false` → `.kervan`, `agents = true` → `.agents`).
+    async fn write_user_skill(home: &std::path::Path, agents: bool, name: &str) {
+        let root = if agents { ".agents" } else { ".kervan" };
+        let skill_dir = home.join(root).join("skills").join(name);
+        fs::create_dir_all(&skill_dir).await.unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: User skill {name}\n---\n\n# {name}\n"),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A skill authored for another client under `.agents/skills/` shows
+    /// up in the catalog with Project scope and the `agents` origin tag.
+    #[tokio::test]
+    async fn agents_project_scope_discovered_with_origin_tag() {
+        let tmp = tempdir().unwrap();
+        write_project_agents_skill(tmp.path(), "cross-client-skill").await;
+
+        let skills = discover_skills(tmp.path()).await;
+        let s = skills
+            .iter()
+            .find(|s| s.name == "cross-client-skill")
+            .expect("cross-client skill must be discovered");
+        assert_eq!(s.source, "project");
+        assert_eq!(s.origin, ORIGIN_AGENTS);
+        assert!(
+            s.path.contains(".agents"),
+            "path must live under .agents: {}",
+            s.path
+        );
+    }
+
+    /// User-scope `~/.agents/skills/` is scanned too, tagged `user` +
+    /// `agents` — hermetic via the explicit-home seam (no process-global
+    /// HOME mutation).
+    #[tokio::test]
+    async fn agents_user_scope_discovered_with_explicit_home() {
+        let tmp = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_user_skill(home.path(), true, "user-agents-dir").await;
+        let flat_root = home.path().join(".kervan").join("skills");
+        fs::create_dir_all(&flat_root).await.unwrap();
+        fs::write(flat_root.join("user-native-flat.md"), "# Flat")
+            .await
+            .unwrap();
+
+        let skills = plain(discover_skills_scoped_with_home(tmp.path(), Some(home.path())).await);
+        let s = skills
+            .iter()
+            .find(|s| s.name == "user-agents-dir")
+            .expect("user .agents skill must be discovered");
+        assert_eq!(s.source, "user");
+        assert_eq!(s.origin, ORIGIN_AGENTS);
+
+        let flat = skills
+            .iter()
+            .find(|s| s.name == "user-native-flat")
+            .expect("user native flat skill must be discovered");
+        assert_eq!(flat.source, "user");
+        assert_eq!(flat.origin, ORIGIN_KERVAN);
+    }
+
+    /// Full precedence chain: project/.kervan > project/.agents >
+    /// ~/.kervan > ~/.agents — exactly one winner survives per name and it
+    /// is the highest-precedence root still present.
+    #[tokio::test]
+    async fn precedence_matrix_native_beats_agents_project_beats_user() {
+        let tmp = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_project_skill(tmp.path(), "duel").await;
+        write_project_agents_skill(tmp.path(), "duel").await;
+        write_user_skill(home.path(), false, "duel").await;
+        write_user_skill(home.path(), true, "duel").await;
+
+        // 1) project-native wins over everything; dedupe keeps one entry.
+        let skills = plain(discover_skills_scoped_with_home(tmp.path(), Some(home.path())).await);
+        let winners: Vec<_> = skills.iter().filter(|s| s.name == "duel").collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "first-wins dedupe keeps exactly one: {:?}",
+            winners.iter().map(|s| &s.path).collect::<Vec<_>>()
+        );
+        assert_eq!(winners[0].origin, ORIGIN_KERVAN);
+        assert!(winners[0].path.contains(".kervan"));
+
+        // 2) drop the native copy → the project cross-client copy wins.
+        fs::remove_dir_all(tmp.path().join(".kervan").join("skills").join("duel"))
+            .await
+            .unwrap();
+        let skills = plain(discover_skills_scoped_with_home(tmp.path(), Some(home.path())).await);
+        let winner = skills.iter().find(|s| s.name == "duel").unwrap();
+        assert_eq!(winner.origin, ORIGIN_AGENTS);
+        assert!(winner.path.contains(".agents"));
+        assert_eq!(winner.source, "project");
+
+        // 3) drop the project copies → user-native wins.
+        fs::remove_dir_all(tmp.path().join(".agents").join("skills").join("duel"))
+            .await
+            .unwrap();
+        let skills = plain(discover_skills_scoped_with_home(tmp.path(), Some(home.path())).await);
+        let winner = skills.iter().find(|s| s.name == "duel").unwrap();
+        assert_eq!(winner.origin, ORIGIN_KERVAN);
+        assert_eq!(winner.source, "user");
+
+        // 4) only the user cross-client copy left.
+        fs::remove_dir_all(home.path().join(".kervan").join("skills").join("duel"))
+            .await
+            .unwrap();
+        let skills = plain(discover_skills_scoped_with_home(tmp.path(), Some(home.path())).await);
+        let winner = skills.iter().find(|s| s.name == "duel").unwrap();
+        assert_eq!(winner.origin, ORIGIN_AGENTS);
+        assert_eq!(winner.source, "user");
+    }
+
+    /// First-wins dedupe is deterministic and reports every shadowed path
+    /// (the eprintln warning inputs) in scan order.
+    #[test]
+    fn dedupe_first_wins_is_deterministic_and_reports_shadowed() {
+        let mut scoped = Vec::new();
+        for (name, source, path, scope) in [
+            (
+                "duel",
+                "project",
+                "/ws/.kervan/skills/duel/SKILL.md",
+                Scope::Project,
+            ),
+            (
+                "duel",
+                "project",
+                "/ws/.agents/skills/duel/SKILL.md",
+                Scope::Project,
+            ),
+            (
+                "duel",
+                "user",
+                "/home/op/.kervan/skills/duel/SKILL.md",
+                Scope::User,
+            ),
+            (
+                "unique",
+                "user",
+                "/home/op/.agents/skills/unique/SKILL.md",
+                Scope::User,
+            ),
+        ] {
+            let mut e = entry(name, source, path, scope);
+            if path.contains("/.agents/") {
+                e.0.origin = ORIGIN_AGENTS.to_string();
+            }
+            scoped.push(e);
+        }
+
+        let (kept, shadowed) = partition_first_wins(scoped.clone());
+        assert_eq!(tuple_names(&kept), vec!["duel", "unique"]);
+        assert_eq!(
+            shadowed.len(),
+            2,
+            "both later duel copies must be reported as shadowed"
+        );
+        assert!(
+            shadowed[0].path.contains(".agents"),
+            "shadow order follows scan order: {:?}",
+            shadowed.iter().map(|s| &s.path).collect::<Vec<_>>()
+        );
+        assert!(shadowed[1].path.contains("/home/op/.kervan"));
+
+        // Determinism: identical input → identical output, twice over.
+        let (kept2, shadowed2) = partition_first_wins(scoped);
+        assert_eq!(tuple_names(&kept), tuple_names(&kept2));
+        assert_eq!(shadowed[0].path, shadowed2[0].path);
+        assert_eq!(shadowed[1].path, shadowed2[1].path);
+    }
+
+    /// Plugin entries keep the historical NO-dedupe behavior: a same-name
+    /// plugin skill stays listed alongside the personal skill (#322
+    /// compatibility constraint).
+    #[tokio::test]
+    async fn plugin_entries_keep_no_dedupe() {
+        let tmp = tempdir().unwrap();
+        write_project_skill(tmp.path(), "dupe-x").await;
+        let plug_dir = tmp
+            .path()
+            .join(".kervan")
+            .join("plugins")
+            .join("my-plugin")
+            .join("skills")
+            .join("dupe-x");
+        fs::create_dir_all(&plug_dir).await.unwrap();
+        fs::write(
+            plug_dir.join("SKILL.md"),
+            "---\nname: dupe-x\ndescription: Plugin copy\n---\n\n# dupe-x\n",
+        )
+        .await
+        .unwrap();
+
+        let skills = discover_skills(tmp.path()).await;
+        let dupes: Vec<_> = skills.iter().filter(|s| s.name == "dupe-x").collect();
+        assert_eq!(
+            dupes.len(),
+            2,
+            "plugin entries must not be deduped: {:?}",
+            dupes.iter().map(|s| &s.source).collect::<Vec<_>>()
+        );
+        assert!(dupes.iter().any(|s| s.source == "project"));
+        assert!(dupes.iter().any(|s| s.source == "plugin:my-plugin"));
+        assert_eq!(
+            dupes
+                .iter()
+                .find(|s| s.source == "plugin:my-plugin")
+                .unwrap()
+                .origin,
+            ORIGIN_KERVAN
+        );
+    }
+
+    /// `#[serde(default)]` keeps deserializing payloads that predate the
+    /// origin field (IPC/catalog compat).
+    #[test]
+    fn origin_field_serde_default_keeps_ipc_compat() {
+        let legacy = r#"{"name":"old","path":"/x/SKILL.md","source":"project","description":null}"#;
+        let info: SkillInfo = serde_json::from_str(legacy).expect("legacy payload must parse");
+        assert_eq!(info.name, "old");
+        assert_eq!(info.origin, "", "missing origin deserializes empty");
     }
 }
