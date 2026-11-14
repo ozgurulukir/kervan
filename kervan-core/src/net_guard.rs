@@ -221,11 +221,16 @@ impl HopTransport for HttpTransport {
                 .unwrap_or("unknown")
                 .to_string();
             let final_url = resp.url().to_string();
-            let body = resp
-                .bytes()
-                .await
-                .map_err(|e| format!("failed to read body: {}", e))?
-                .to_vec();
+            // Redirect bodies are never used by the loop — skip reading them
+            // so a large 302 body is not buffered into memory at all.
+            let body = if (300..400).contains(&status) {
+                Vec::new()
+            } else {
+                resp.bytes()
+                    .await
+                    .map_err(|e| format!("failed to read body: {}", e))?
+                    .to_vec()
+            };
             Ok(HopResponse {
                 status,
                 location,
