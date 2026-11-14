@@ -582,6 +582,19 @@ pub async fn execute_tool_with_permission(
                 Ok(Err(_)) => PermissionDecision::Deny, // channel closed
                 Err(_) => PermissionDecision::Deny,     // timeout → auto-deny
             };
+            match &decision {
+                PermissionDecision::Allow => {
+                    eprintln!("[permission-gate] tool='{tool_name}' decision=allow");
+                }
+                PermissionDecision::AllowAlways { rule } => {
+                    eprintln!(
+                        "[permission-gate] tool='{tool_name}' decision=allow_always rule='{rule:?}'"
+                    );
+                }
+                PermissionDecision::Deny => {
+                    eprintln!("[permission-gate] tool='{tool_name}' decision=deny");
+                }
+            }
 
             match decision {
                 PermissionDecision::Allow => {

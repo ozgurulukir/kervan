@@ -389,7 +389,7 @@ mod tests {
 
         conn.send_error(
             Some(RequestId::Number(5)),
-            -32601,
+            JSONRPC_METHOD_NOT_FOUND,
             "Method not found".into(),
         )
         .await
@@ -400,7 +400,7 @@ mod tests {
         let msg: JsonRpcMessage = serde_json::from_str(line.trim()).unwrap();
         match &msg {
             JsonRpcMessage::ErrorResponse(err) => {
-                assert_eq!(err.error.code, -32601);
+                assert_eq!(err.error.code, JSONRPC_METHOD_NOT_FOUND);
                 assert_eq!(err.error.message, "Method not found");
                 assert_eq!(err.id, Some(RequestId::Number(5)));
             }

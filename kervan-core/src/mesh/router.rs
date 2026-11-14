@@ -508,22 +508,47 @@ impl MeshStreamRouter {
         }
     }
 
+    fn decrypt_and_parse<T: serde::de::DeserializeOwned>(
+        session: &NoiseSession,
+        payload: &[u8],
+        node_id: &str,
+        stream_label: &str,
+    ) -> Option<T> {
+        let plaintext = match session.decrypt(payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] {stream_label} decrypt failed from peer '{node_id}': {e}");
+                return None;
+            }
+        };
+        match serde_json::from_slice::<T>(&plaintext) {
+            Ok(val) => Some(val),
+            Err(e) => {
+                eprintln!("[mesh-router] {stream_label} parse failed from peer '{node_id}': {e}");
+                None
+            }
+        }
+    }
+
     async fn handle_abort_frame(
         &self,
         node_id: &str,
         session: &Arc<NoiseSession>,
         frame: MeshFrame,
     ) {
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
+        let Some(signal) = Self::decrypt_and_parse::<DistributedAbortSignal>(
+            session,
+            &frame.payload,
+            node_id,
+            "abort",
+        ) else {
             return;
         };
-        if let Ok(signal) = serde_json::from_slice::<DistributedAbortSignal>(&plaintext) {
-            if self.abort.trigger_abort(&signal.execution_id).await {
-                eprintln!(
-                    "[mesh-router] Abort propagated from peer '{node_id}' for execution '{}'",
-                    signal.execution_id
-                );
-            }
+        if self.abort.trigger_abort(&signal.execution_id).await {
+            eprintln!(
+                "[mesh-router] Abort propagated from peer '{node_id}' for execution '{}'",
+                signal.execution_id
+            );
         }
     }
 
@@ -542,11 +567,21 @@ impl MeshStreamRouter {
         let Some(mailbox) = self.mailbox.read().await.clone() else {
             return;
         };
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
-            return;
+        let plaintext = match session.decrypt(&frame.payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                return;
+            }
         };
-        let Ok(envelope) = serde_json::from_slice::<MailboxEnvelope>(&plaintext) else {
-            return;
+        let envelope = match serde_json::from_slice::<MailboxEnvelope>(&plaintext) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!(
+                    "[mesh-router] inbound MailboxEnvelope parse failed from peer '{node_id}': {e}"
+                );
+                return;
+            }
         };
         let Some(peer) = self.registry.read().await.get_peer(node_id).cloned() else {
             return;
@@ -575,11 +610,21 @@ impl MeshStreamRouter {
         let Some(mailbox) = self.mailbox.read().await.clone() else {
             return;
         };
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
-            return;
+        let plaintext = match session.decrypt(&frame.payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                return;
+            }
         };
-        let Ok(ack) = serde_json::from_slice::<MailboxAck>(&plaintext) else {
-            return;
+        let ack = match serde_json::from_slice::<MailboxAck>(&plaintext) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!(
+                    "[mesh-router] inbound MailboxAck parse failed from peer '{node_id}': {e}"
+                );
+                return;
+            }
         };
         mailbox.handle_ack(node_id, &ack).await;
     }
@@ -599,11 +644,19 @@ impl MeshStreamRouter {
         let Some(handler) = self.search_handler.read().await.clone() else {
             return;
         };
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
-            return;
+        let plaintext = match session.decrypt(&frame.payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                return;
+            }
         };
-        let Ok(request) = serde_json::from_slice::<FederatedSearchRequest>(&plaintext) else {
-            return;
+        let request = match serde_json::from_slice::<FederatedSearchRequest>(&plaintext) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound FederatedSearchRequest parse failed from peer '{node_id}': {e}");
+                return;
+            }
         };
         let peer = self.registry.read().await.get_peer(node_id).cloned();
         let Some(peer) = peer else {
@@ -636,11 +689,19 @@ impl MeshStreamRouter {
         session: &Arc<NoiseSession>,
         frame: MeshFrame,
     ) {
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
-            return;
+        let plaintext = match session.decrypt(&frame.payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                return;
+            }
         };
-        let Ok(resp) = serde_json::from_slice::<FederatedSearchResponse>(&plaintext) else {
-            return;
+        let resp = match serde_json::from_slice::<FederatedSearchResponse>(&plaintext) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound FederatedSearchResponse parse failed from peer '{node_id}': {e}");
+                return;
+            }
         };
         let mut pending = self
             .pending_searches
@@ -680,11 +741,19 @@ impl MeshStreamRouter {
             return;
         };
         let max_bytes = *self.cas_max_bytes.read().await;
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
-            return;
+        let plaintext = match session.decrypt(&frame.payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                return;
+            }
         };
-        let Ok(req) = serde_json::from_slice::<FetchArtifactRequest>(&plaintext) else {
-            return;
+        let req = match serde_json::from_slice::<FetchArtifactRequest>(&plaintext) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound FetchArtifactRequest parse failed from peer '{node_id}': {e}");
+                return;
+            }
         };
         let peer = self.registry.read().await.get_peer(node_id).cloned();
         let Some(peer) = peer else {
@@ -792,11 +861,19 @@ impl MeshStreamRouter {
         session: &Arc<NoiseSession>,
         frame: MeshFrame,
     ) {
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
-            return;
+        let plaintext = match session.decrypt(&frame.payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                return;
+            }
         };
-        let Ok(chunk) = serde_json::from_slice::<ArtifactChunkFrame>(&plaintext) else {
-            return;
+        let chunk = match serde_json::from_slice::<ArtifactChunkFrame>(&plaintext) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound ArtifactChunkFrame parse failed from peer '{node_id}': {e}");
+                return;
+            }
         };
 
         let (staging, store, expected_sha) = {
@@ -948,11 +1025,19 @@ impl MeshStreamRouter {
     /// resolves a pending transfer that the serving node rejected. Acks are
     /// only honored for transfers owned by the sending peer.
     async fn resolve_cas_ack(&self, node_id: &str, session: &Arc<NoiseSession>, frame: MeshFrame) {
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
-            return;
+        let plaintext = match session.decrypt(&frame.payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                return;
+            }
         };
-        let Ok(ack) = serde_json::from_slice::<CasAck>(&plaintext) else {
-            return;
+        let ack = match serde_json::from_slice::<CasAck>(&plaintext) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound CasAck parse failed from peer '{node_id}': {e}");
+                return;
+            }
         };
         if ack.ok {
             return; // success is resolved by the final chunk handler
@@ -1220,8 +1305,12 @@ impl MeshStreamRouter {
         session: &Arc<NoiseSession>,
         frame: MeshFrame,
     ) {
-        let Ok(plaintext) = session.decrypt(&frame.payload) else {
-            return;
+        let plaintext = match session.decrypt(&frame.payload) {
+            Ok(pt) => pt,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound frame decrypt failed from peer '{node_id}': {e}");
+                return;
+            }
         };
 
         // 1. Response for one of our pending outbound calls?
@@ -1239,8 +1328,12 @@ impl MeshStreamRouter {
         }
 
         // 2. Inbound execution request for the local worker.
-        let Ok(request) = serde_json::from_slice::<MetaToolRpcRequest>(&plaintext) else {
-            return;
+        let request = match serde_json::from_slice::<MetaToolRpcRequest>(&plaintext) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[mesh-router] inbound MetaToolRpcRequest parse failed from peer '{node_id}': {e}");
+                return;
+            }
         };
         let r_self = self.clone();
         let exec_node = node_id.to_string();

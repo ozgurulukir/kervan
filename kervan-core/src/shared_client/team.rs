@@ -1,3 +1,4 @@
+use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -71,7 +72,9 @@ pub(super) async fn scm_team_spawn(
         Ok(m) => m,
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32602, e).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
+                .await;
             return ScmFlow::Continue;
         }
     };
@@ -83,7 +86,11 @@ pub(super) async fn scm_team_spawn(
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
                 let _ = conn_guard
-                    .send_error(Some(id), -32602, format!("Invalid policy: {}", e))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INVALID_PARAMS,
+                        format!("Invalid policy: {}", e),
+                    )
                     .await;
                 return ScmFlow::Continue;
             }
@@ -473,7 +480,9 @@ pub(super) async fn scm_team_spawn_and_run(
         Ok(m) => m,
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32602, e).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e)
+                .await;
             return ScmFlow::Continue;
         }
     };
@@ -484,7 +493,11 @@ pub(super) async fn scm_team_spawn_and_run(
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
                 let _ = conn_guard
-                    .send_error(Some(id), -32602, format!("Invalid policy: {}", e))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INVALID_PARAMS,
+                        format!("Invalid policy: {}", e),
+                    )
                     .await;
                 return ScmFlow::Continue;
             }
@@ -596,7 +609,11 @@ pub(super) async fn scm_team_spawn_and_run(
             Err(e) => {
                 let mut conn_guard = writer.lock().await;
                 let _ = conn_guard
-                    .send_error(Some(id), -32602, format!("Invalid team payload: {}", e))
+                    .send_error(
+                        Some(id),
+                        JSONRPC_INVALID_PARAMS,
+                        format!("Invalid team payload: {}", e),
+                    )
                     .await;
                 return ScmFlow::Continue;
             }
@@ -651,7 +668,7 @@ pub(super) async fn scm_team_spawn_and_run(
                 let _ = conn_guard
                     .send_error(
                         Some(id),
-                        -32602,
+                        JSONRPC_INVALID_PARAMS,
                         format!(
                             "Cannot resolve DAG workflow '{}'. Provide a valid DAG JSON file path or ensure it is installed in ~/.kervan/fixtures/.",
                             trimmed
