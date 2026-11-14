@@ -917,4 +917,216 @@ mod tests {
             .starts_with("SUPERCHARGED"));
         assert!(!s.description.as_deref().unwrap().contains('\n'));
     }
+
+    // ---- #333: structured skill diagnostics -----------------------------
+
+    fn skip_codes(diag: &SkillDiagnostics) -> Vec<&'static str> {
+        diag.skipped.iter().map(|s| s.reason.code()).collect()
+    }
+
+    /// (a) Directory-format skill with no parseable frontmatter → skipped
+    /// with `NoFrontmatter`, and never loaded.
+    #[tokio::test]
+    async fn diagnostics_no_frontmatter_is_collected() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "diag-nofm-unique",
+            "# just a heading, no frontmatter block\n\nbody\n",
+        )
+        .await;
+
+        let diag = discover_skills_diagnostic_with_home(dir.path(), None, Some(home.path())).await;
+
+        assert!(!diag.loaded.iter().any(|s| s.name == "diag-nofm-unique"));
+        let entry = diag
+            .skipped
+            .iter()
+            .find(|s| s.name_hint.as_deref() == Some("diag-nofm-unique"))
+            .expect("skip recorded for the frontmatterless skill");
+        assert_eq!(entry.reason, SkipReason::NoFrontmatter);
+        assert!(entry.path.ends_with("SKILL.md"));
+        // The root it came from is recorded, so the view can group it.
+        assert_eq!(
+            diag.root_for(&entry.path).map(|r| r.source.as_str()),
+            Some("project")
+        );
+        assert_eq!(diag.count("no_frontmatter"), 1);
+    }
+
+    /// (b) Frontmatter without a description → `MissingDescription`.
+    #[tokio::test]
+    async fn diagnostics_missing_description_is_collected() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "diag-nodesc-unique",
+            "---\nname: diag-nodesc-unique\n---\n\n# body\n",
+        )
+        .await;
+
+        let diag = discover_skills_diagnostic_with_home(dir.path(), None, Some(home.path())).await;
+
+        let entry = diag
+            .skipped
+            .iter()
+            .find(|s| s.name_hint.as_deref() == Some("diag-nodesc-unique"))
+            .expect("skip recorded for the descriptionless skill");
+        assert_eq!(entry.reason, SkipReason::MissingDescription);
+        assert!(diag.loaded.iter().all(|s| s.name != "diag-nodesc-unique"));
+    }
+
+    /// (c) Precedence collision → the LOSING entry is recorded as
+    /// `ShadowedByPrecedence` naming the winning path; the winner loads.
+    #[tokio::test]
+    async fn diagnostics_precedence_shadow_records_winner() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        // Winner: project/.kervan/skills (highest precedence).
+        write_dir_skill_raw(
+            dir.path(),
+            "diag-duel-unique",
+            "---\nname: diag-duel-unique\ndescription: project winner\n---\n# body\n",
+        )
+        .await;
+        // Loser: project/.agents/skills (same flat root precedence chain).
+        let agents = dir
+            .path()
+            .join(".agents")
+            .join("skills")
+            .join("diag-duel-unique");
+        fs::create_dir_all(&agents).await.unwrap();
+        fs::write(
+            agents.join("SKILL.md"),
+            "---\nname: diag-duel-unique\ndescription: agents loser\n---\n# body\n",
+        )
+        .await
+        .unwrap();
+
+        let diag = discover_skills_diagnostic_with_home(dir.path(), None, Some(home.path())).await;
+
+        let winners: Vec<_> = diag
+            .loaded
+            .iter()
+            .filter(|s| s.name == "diag-duel-unique")
+            .collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one copy loads: {:?}",
+            diag.loaded
+        );
+        assert!(
+            winners[0].path.contains(".kervan"),
+            "the kervan-native root wins: {}",
+            winners[0].path
+        );
+
+        let shadowed = diag
+            .skipped
+            .iter()
+            .find(|s| s.name_hint.as_deref() == Some("diag-duel-unique"))
+            .expect("shadowed loser recorded");
+        match &shadowed.reason {
+            SkipReason::ShadowedByPrecedence { by } => {
+                assert_eq!(by.to_string_lossy(), winners[0].path);
+            }
+            other => panic!("expected ShadowedByPrecedence, got {other:?}"),
+        }
+    }
+
+    /// (d) Fail-closed trust gate → the hidden project skill is recorded as
+    /// `TrustHidden` carrying the workspace digest, and user scope is not.
+    #[tokio::test]
+    async fn diagnostics_failclosed_records_trust_hidden() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "diag-hidden-unique",
+            "---\nname: diag-hidden-unique\ndescription: project skill\n---\n# body\n",
+        )
+        .await;
+        let gate = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: Vec::new(), // workspace deliberately untrusted
+        };
+
+        let diag =
+            discover_skills_diagnostic_with_home(dir.path(), Some(&gate), Some(home.path())).await;
+
+        assert!(
+            diag.loaded.iter().all(|s| s.name != "diag-hidden-unique"),
+            "fail-closed hides the project skill: {:?}",
+            diag.loaded
+        );
+        let hidden = diag
+            .skipped
+            .iter()
+            .find(|s| s.name_hint.as_deref() == Some("diag-hidden-unique"))
+            .expect("hidden skill recorded");
+        match &hidden.reason {
+            SkipReason::TrustHidden { workspace_sha } => {
+                assert_eq!(
+                    *workspace_sha,
+                    crate::engine::trust::path_sha256(&crate::engine::trust::canonicalize(
+                        dir.path()
+                    ))
+                );
+            }
+            other => panic!("expected TrustHidden, got {other:?}"),
+        }
+        assert_eq!(diag.count("trust_hidden"), 1);
+    }
+
+    /// (e) JSON shape: reason tags are stable machine tokens, and the
+    /// parametrized variants carry their payload.
+    #[test]
+    fn diagnostics_skip_reason_json_tags_are_stable() {
+        let plain = serde_json::to_value(SkipReason::NoFrontmatter).unwrap();
+        assert_eq!(plain["kind"], "no_frontmatter");
+        let missing = serde_json::to_value(SkipReason::MissingDescription).unwrap();
+        assert_eq!(missing["kind"], "missing_description");
+        let shadowed = serde_json::to_value(SkipReason::ShadowedByPrecedence {
+            by: std::path::PathBuf::from("/ws/a/SKILL.md"),
+        })
+        .unwrap();
+        assert_eq!(shadowed["kind"], "shadowed_by_precedence");
+        assert_eq!(shadowed["by"], "/ws/a/SKILL.md");
+        let hidden = serde_json::to_value(SkipReason::TrustHidden {
+            workspace_sha: "deadbeef".into(),
+        })
+        .unwrap();
+        assert_eq!(hidden["kind"], "trust_hidden");
+        assert_eq!(hidden["workspace_sha"], "deadbeef");
+
+        // Round-trips (IPC/catalog consumers may deserialize the snapshot).
+        let original = SkipReason::TrustHidden {
+            workspace_sha: "deadbeef".into(),
+        };
+        let back: SkipReason = serde_json::from_value(hidden).unwrap();
+        assert_eq!(back, original);
+    }
+
+    /// Diagnostics must not change discovery: the loaded set is identical
+    /// to the plain gated scan on the same tree, skips included.
+    #[tokio::test]
+    async fn diagnostics_loaded_matches_plain_discovery() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_project_skill(dir.path(), "diag-parity-unique").await;
+        write_dir_skill_raw(dir.path(), "diag-parity-broken", "# no frontmatter here\n").await;
+
+        let plain = discover_skills_gated_with_home(dir.path(), None, Some(home.path())).await;
+        let diag = discover_skills_diagnostic_with_home(dir.path(), None, Some(home.path())).await;
+
+        assert_eq!(names(&plain), names(&diag.loaded));
+        assert!(skip_codes(&diag).contains(&"no_frontmatter"));
+        // Every scanned root is reported, present or not — 4 personal roots
+        // (project/.kervan, project/.agents, ~/.kervan, ~/.agents).
+        assert_eq!(diag.roots.len(), 4, "roots: {:?}", diag.roots);
+        assert!(diag.roots.iter().any(|r| r.origin == ORIGIN_AGENTS));
+    }
 }

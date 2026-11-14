@@ -21,6 +21,7 @@ use kervan_core::{api, brand, config, engine, ipc, models, permissions, state, t
 
 mod mesh_cli;
 mod shared_client;
+mod skills_cli;
 mod startup;
 mod trust_cli;
 mod trust_gate;
@@ -1244,6 +1245,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ══════════════════════════════════════════════════════════
     if args.get(1).map(|s| s.as_str()) == Some("trust") {
         std::process::exit(trust_cli::handle(&args[2..]));
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // CLI Skills subcommands (#333: operator-facing diagnostics —
+    // "why is my skill not showing up?" without reading daemon logs)
+    // ══════════════════════════════════════════════════════════
+    if args.get(1).map(|s| s.as_str()) == Some("skills") {
+        std::process::exit(skills_cli::handle(&args[2..]).await);
     }
 
     // Parse CLI flags (--daemon, --cwd, --resume, --think, --sandbox)
