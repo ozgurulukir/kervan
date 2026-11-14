@@ -58,9 +58,11 @@
     return s;
   }
 
-  /** Pure: columns + rows → RFC-4180 CSV text (LF line breaks, plain
-   *  UTF-8, dot decimals). The header row always leads when columns are
-   *  declared; no rows → header only, no columns → no text at all. */
+  /** Pure: columns + rows → RFC-4180 CSV text (LF line breaks, UTF-8
+   *  without a BOM, dot decimals). The header row always leads when columns
+   *  are declared; no rows → header only, no columns → no text at all.
+   *  `csvText` below is what the download path actually writes (BOM + this
+   *  body), so the serializer itself stays composable and testable. */
   function toCsv(columns, rows) {
     const cols = Array.isArray(columns) ? columns : [];
     const body = (Array.isArray(rows) ? rows : []).map((r) =>
@@ -69,6 +71,20 @@
     if (!cols.length) return body.join("\n");
     const head = cols.map((c) => csvField(colLabel(c))).join(",");
     return [head].concat(body).join("\n");
+  }
+
+  /** A download this client writes is opened in a spreadsheet as often as
+   *  in an editor, and Excel reads a UTF-8 file without the mark as the
+   *  local ANSI page — which mangles exactly the non-ASCII labels the panel
+   *  renders ("Test altyapısı", "Durum"). #316 requires the mark, so the
+   *  CSV file text is BOM + the RFC-4180 body. The BOM is a byte-order
+   *  marker, not data: `toCsv` stays BOM-free so the pure serializer can be
+   *  embedded/composed, and every CSV download goes through this wrapper. */
+  const CSV_BOM = "\uFEFF";
+
+  /** Pure: the exact CSV file text a download writes (BOM + RFC-4180). */
+  function csvText(columns, rows) {
+    return CSV_BOM + toCsv(columns, rows);
   }
 
   /** Markdown cell: pipes escaped, newlines folded to a space, so a cell
@@ -138,40 +154,100 @@
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  /** Panel export affordance: two text-only buttons (built with
-   *  textContent — nothing here can turn spec text into markup).
-   *  `getModel` is read at click time, so a live panel always exports the
-   *  window it is currently showing. */
-  function exportBar(panel, getModel) {
+  /** Every format this client can emit, in button order. */
+  const EXPORT_FORMATS = ["csv", "md"];
+
+  /** Pure: opt-in gate for the export affordance (#316).
+   *  A panel exports only when its spec says `"export": true`; absent, the
+   *  renderer draws exactly what it drew before the feature existed, so no
+   *  existing spec grows buttons it never asked for. `exportFormats`
+   *  narrows the set (a bare string is tolerated); unknown names are
+   *  dropped and an unusable value falls back to every format. */
+  function exportFormats(node) {
+    const n = node && typeof node === "object" ? node : {};
+    if (n.export !== true) return [];
+    const asked = Array.isArray(n.exportFormats)
+      ? n.exportFormats
+      : typeof n.exportFormats === "string"
+        ? [n.exportFormats]
+        : EXPORT_FORMATS;
+    const out = [];
+    EXPORT_FORMATS.forEach((f) => {
+      if (asked.some((a) => lower(a) === f)) out.push(f);
+    });
+    return out.length ? out : EXPORT_FORMATS.slice();
+  }
+
+  /** Copy to the clipboard, falling back to a download when the Clipboard
+   *  API is unavailable — it needs a secure context, so a gateway served
+   *  over plain http (or an older browser) must still get the markdown out
+   *  (#316 edge case). Returns the text on success, null when the fallback
+   *  ran; both outcomes are best-effort, never a thrown error. */
+  function copyText(text, fallback) {
+    const s = String(text == null ? "" : text);
+    const nav = typeof navigator === "undefined" ? null : navigator;
+    const clip = nav && nav.clipboard;
+    const useFallback = () => {
+      if (typeof fallback === "function") fallback();
+      return null;
+    };
+    if (!clip || typeof clip.writeText !== "function") return useFallback();
+    try {
+      const p = clip.writeText(s);
+      if (p && typeof p.then === "function")
+        return p.then(
+          () => s,
+          () => useFallback(),
+        );
+      return s;
+    } catch (e) {
+      return useFallback();
+    }
+  }
+
+  /** Panel export affordance: one text-only button per opted-in format
+   *  (built with textContent — nothing here can turn spec text into
+   *  markup). `getModel` is read at click time, so a live panel always
+   *  exports the window it is currently showing. `formats` comes from
+   *  `exportFormats(node)`: an empty list means the panel never opted in,
+   *  and no bar is built at all. */
+  function exportBar(panel, formats, getModel) {
+    const wanted = Array.isArray(formats) ? formats : [];
+    if (!wanted.length) return null;
     const bar = el("div", "sui-export");
-    const add = (label, format) => {
-      const b = el("button", "sui-export-btn", label);
+    wanted.forEach((format) => {
+      const csv = format === "csv";
+      const b = el("button", "sui-export-btn", csv ? "CSV" : "MD");
       b.type = "button";
-      b.title =
-        "Download " +
-        panel +
-        " as " +
-        format.toUpperCase() +
-        " (client-side, no upload)";
+      b.title = csv
+        ? "Download " + panel + " as CSV (client-side, no upload)"
+        : "Copy " +
+          panel +
+          " as a markdown table (downloads a .md file if the clipboard is unavailable)";
       b.addEventListener("click", (ev) => {
         if (ev && ev.preventDefault) ev.preventDefault();
         const m = getModel() || {};
-        const text =
-          format === "csv"
-            ? toCsv(m.columns, m.rows)
-            : toMarkdown(m.columns, m.rows);
-        downloadText(
-          exportFilename(panel, format),
-          format === "csv"
-            ? "text/csv;charset=utf-8"
-            : "text/markdown;charset=utf-8",
-          text,
+        if (csv) {
+          // The file text, not the pure body: the BOM is what makes Excel
+          // read the panel's unicode labels as UTF-8.
+          downloadText(
+            exportFilename(panel, "csv"),
+            "text/csv;charset=utf-8",
+            csvText(m.columns, m.rows),
+          );
+          return;
+        }
+        const md = toMarkdown(m.columns, m.rows);
+        copyText(md, () =>
+          downloadText(
+            exportFilename(panel, "md"),
+            "text/markdown;charset=utf-8",
+            md,
+          ),
         );
       });
       bar.appendChild(b);
-    };
-    add("CSV", "csv");
-    add("MD", "md");
+    });
     return bar;
   }
 
@@ -436,11 +512,18 @@
       tb.appendChild(tr);
     });
     t.appendChild(tb);
-    // #316: the export reads the spec model (columns/rows), not the DOM —
-    // what an operator downloads is exactly what the table shows.
-    wrap.appendChild(
-      exportBar("table", () => ({ columns: n.columns, rows: n.rows })),
-    );
+    // #316: opt-in. The export reads the spec model (columns/rows), not the
+    // DOM — what an operator downloads is exactly what the table shows. A
+    // spec without `"export": true` renders the table alone, byte for byte
+    // what it rendered before the feature existed.
+    const formats = exportFormats(n);
+    if (formats.length)
+      wrap.appendChild(
+        exportBar("table", formats, () => ({
+          columns: n.columns,
+          rows: n.rows,
+        })),
+      );
     wrap.appendChild(t);
     return wrap;
   };
@@ -1156,6 +1239,10 @@
         isFixture: true,
         detail: null,
         tokens: Number(ex.tokens_used) || 0,
+        // #316: teleRow coerces a missing count to 0 because the panel's
+        // token bar needs a number; the flag keeps the difference so the
+        // export can leave the cell empty instead of inventing a zero.
+        tokensKnown: isFinite(Number(ex.tokens_used)) && ex.tokens_used != null,
         failed: ex.ok === false,
         node: ev.node ? nodeBadge(ev.node) : "",
         toolCalls: null,
@@ -1178,6 +1265,13 @@
     const tokens = isRollup
       ? Number(ex.tokens_total) || 0
       : Number(ex.tokens ?? inOut) || 0;
+    // #316: `tokens` is always a number (the panel's bar label needs one);
+    // tokensKnown says whether the emitter actually sent a count, so the
+    // export can write an empty cell instead of a fabricated zero.
+    const tokensKnown = isRollup
+      ? isFinite(Number(ex.tokens_total)) && ex.tokens_total != null
+      : isFinite(Number(tokens)) &&
+        (ex.tokens != null || ex.tokens_in != null || ex.tokens_out != null);
     const failed = ex.ok === false || String(ex.status ?? "") === "failed";
     return {
       ts: ev.ts,
@@ -1186,6 +1280,7 @@
       isFixture: false,
       detail,
       tokens,
+      tokensKnown,
       failed,
       node: ev.node ? nodeBadge(ev.node) : "",
       toolCalls: ex.tool_calls == null ? null : Number(ex.tool_calls) || 0,
@@ -1410,28 +1505,86 @@
     { label: "Summary" },
   ];
 
-  /** Pure: the teleRow model → export rows. Fed from the very array the
-   *  renderer draws (`map(teleRow).filter(Boolean)`), so the export mirrors
-   *  the panel — no DOM scraping, and the rotation-merged history that is
-   *  on screen is what lands in the file. Money and duration stay plain
-   *  dot-decimal numbers so spreadsheets sum them; a value the emitter
-   *  never sent is an empty cell rather than a fake zero. */
-  function teleExportRows(evs) {
-    return (Array.isArray(evs) ? evs : [])
-      .filter(Boolean)
-      .map((r) => [
-        String(r.ts == null ? "" : r.ts),
-        String(r.agent == null ? "" : r.agent),
-        r.isFixture ? "fixture" : r.isRollup ? "rollup" : "agent",
-        r.failed ? "failed" : "ok",
-        String(Number(r.tokens) || 0),
-        isFinite(r.cost) ? r.cost.toFixed(4) : "",
-        isFinite(r.ms) ? String(Math.round(r.ms)) : "",
-        Number(r.turns) ? String(Number(r.turns)) : "",
-        String(r.model || ""),
-        String(r.node || ""),
-        String(r.summary || ""),
-      ]);
+  /** #316: Status cell, decided by the renderer's own predicate. Agent and
+   *  fixture lines fail on `failed` (ok:false / status:"failed"); rollup
+   *  headers fail on `success === false` (they carry no ok flag). Reading
+   *  the same fields the badges read is what keeps the file reconcilable
+   *  with the panel: a rollup that renders a "failed" badge must not export
+   *  as "ok". */
+  function teleExportStatus(r) {
+    return r.failed || r.success === false ? "failed" : "ok";
+  }
+
+  /** Pure: one teleRow model row → one export record (cells in
+   *  TELE_EXPORT_COLUMNS order). Money, duration and turn counts stay plain
+   *  dot-decimal numbers so a spreadsheet can sum them; a value the emitter
+   *  never sent is an empty cell, never a fabricated zero — including the
+   *  token count, which the panel's bar coerces to 0 only because a bar
+   *  label cannot be blank (`tokensKnown` records what actually arrived). */
+  function teleExportRow(r) {
+    const row = r || {};
+    return [
+      String(row.ts == null ? "" : row.ts),
+      String(row.agent == null ? "" : row.agent),
+      row.isFixture ? "fixture" : row.isRollup ? "rollup" : "agent",
+      teleExportStatus(row),
+      row.tokensKnown === false ? "" : String(Number(row.tokens) || 0),
+      isFinite(row.cost) ? row.cost.toFixed(4) : "",
+      isFinite(row.ms) ? String(Math.round(row.ms)) : "",
+      Number(row.turns) ? String(Number(row.turns)) : "",
+      String(row.model || ""),
+      String(row.node || ""),
+      String(row.summary || ""),
+    ];
+  }
+
+  /** #316: marker row emitted when the panel's DOM cap hides rows. The
+   *  export is never truncated — it always carries every row in the view
+   *  window — but a file that silently out-runs the panel would be an
+   *  accounting surprise, so the last line says how many rows the panel
+   *  could not draw. */
+  function teleHiddenRow(hidden) {
+    return [
+      "",
+      "",
+      "hidden",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "… " + hidden + " rows hidden (DOM cap)",
+    ];
+  }
+
+  /** Pure: the teleRow model (newest first) → export rows, in exactly the
+   *  order the panel draws them — the same `teleGroup(evs)` descriptors the
+   *  renderer walks (rollup headers each followed by their agents_detail
+   *  children, standalone lines bare, same-agent duplicates skipped), then
+   *  the fixture spend group below them. That is why per-agent token/cost
+   *  rows appear in the file at all: they are synthesised by teleGroup, not
+   *  present in the raw event array.
+   *
+   *  `cap` is the panel's DOM cap (default TELEMETRY_MAX_ROWS, passed by
+   *  render()): when it hides rows, a final marker row says so. The data
+   *  itself is never truncated. */
+  function teleExportRows(evs, cap) {
+    const list = (Array.isArray(evs) ? evs : []).filter(Boolean);
+    const limit = Number(cap) > 0 ? Number(cap) : TELEMETRY_MAX_ROWS;
+    const groups = teleGroup(list);
+    // Fixture rows are drawn outside the task grouping (#162 item 7), as a
+    // separate spend group after it — so they land last here too.
+    const fixtures = list.filter((r) => r.isFixture);
+    const out = groups
+      .map((g) => g.row)
+      .concat(fixtures)
+      .map(teleExportRow);
+    const hidden =
+      Math.max(0, groups.length - limit) + Math.max(0, fixtures.length - limit);
+    if (hidden) out.push(teleHiddenRow(hidden));
+    return out;
   }
 
   C["telemetry"] = function (node) {
@@ -1442,10 +1595,14 @@
       el("span", "sui-feed-title", String(node.title || "Run telemetry")),
     );
     head.appendChild(chip);
-    // #316: export state is refreshed by render() from the same model the
-    // rows are drawn from; the buttons stay inert-safe until then.
+    // #316: opt-in. Without `"export": true` in the spec the head is just
+    // the title and the run chip — exactly what it rendered before the
+    // feature existed. With it, the bar serializes exportState, which
+    // render() refreshes from the same model it draws.
+    const formats = exportFormats(node);
     const exportState = { columns: TELE_EXPORT_COLUMNS, rows: [] };
-    head.appendChild(exportBar("telemetry", () => exportState));
+    if (formats.length)
+      head.appendChild(exportBar("telemetry", formats, () => exportState));
     root.appendChild(head);
     const list = el("div", "sui-timeline");
     list.appendChild(el("div", "sui-tl-empty", "loading…"));
@@ -1460,10 +1617,12 @@
         .reverse()
         .map(teleRow)
         .filter(Boolean);
-      // #316: the export model is this exact array (newest first, same
-      // rotation-merged window the panel draws) — updated before the early
-      // return so an empty view exports the header alone.
-      exportState.rows = teleExportRows(evs);
+      // #316: the export is built from this exact array through the same
+      // grouping the rows below are drawn from (teleGroup + the fixture
+      // group), so per-agent children and rollup numbers land in the file
+      // as they appear on screen. Refreshed before the early return so an
+      // empty view still exports the header row.
+      exportState.rows = teleExportRows(evs, TELEMETRY_MAX_ROWS);
       if (!evs.length) {
         list.appendChild(
           el("div", "sui-tl-empty", String(node.emptyText || "no runs yet")),
@@ -1643,11 +1802,16 @@
     teleCost,
     teleDuration,
     teleTrunc,
-    // #316: client-side export — pure serializers + the Blob download.
+    // #316: client-side export — pure serializers, the opt-in gate, the
+    // clipboard path and the Blob download.
     toCsv,
+    csvText,
     toMarkdown,
+    copyText,
+    exportFormats,
     downloadText,
     exportFilename,
+    teleExportRow,
     teleExportRows,
     teleExportColumns: TELE_EXPORT_COLUMNS,
     formSubmitPayload,

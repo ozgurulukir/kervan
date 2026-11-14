@@ -46,7 +46,8 @@
 
     <div class="demo-box">
       <div class="demo-label">
-        Örnek 1 — PR Sweep Dashboard (bugünün gerçek verisi)
+        Örnek 1 — PR Sweep Dashboard (bugünün gerçek verisi) — tabloda
+        <code>"export": true</code>: CSV indirir, MD panoya kopyalar
       </div>
       <div id="demo1"></div>
     </div>
@@ -72,6 +73,13 @@
       <div id="demo3"></div>
     </div>
 
+    <div class="demo-box">
+      <div class="demo-label">
+        Örnek 5 — export opt-in YOK (aynı tablo, buton yok: eski davranış)
+      </div>
+      <div id="demo5"></div>
+    </div>
+
     <script type="application/json" id="spec1">
       {
         "children": [
@@ -95,6 +103,8 @@
               },
               {
                 "type": "table",
+                "export": true,
+                "exportFormats": ["csv", "md"],
                 "columns": [
                   { "label": "PR", "width": 12 },
                   { "label": "Konu", "width": 48 },
@@ -309,6 +319,25 @@
       }
     </script>
 
+    <script type="application/json" id="spec5">
+      {
+        "type": "table",
+        "columns": [
+          { "label": "PR" },
+          { "label": "Konu" },
+          { "label": "Durum" }
+        ],
+        "rows": [
+          [
+            "#163",
+            "Test altyapısı refactor",
+            { "text": "APPROVE_WITH_NITS", "tone": "ok" }
+          ],
+          ["#167", "Metrics aggregation", { "text": "APPROVE", "tone": "ok" }]
+        ]
+      }
+    </script>
+
     <script>
       // Her spec'i gerçek mesaj akışındaki gibi <pre><code class="language-smartui"> olarak enjekte et,
       // sonra renderer'ı çalıştır (app.js'tekiyle birebir aynı yol).
@@ -317,6 +346,7 @@
         ["spec2", "demo2"],
         ["spec3", "demo3"],
         ["spec4", "demo4"],
+        ["spec5", "demo5"],
       ]) {
         const box = document.getElementById(did);
         const tmp = document.createElement("div");
