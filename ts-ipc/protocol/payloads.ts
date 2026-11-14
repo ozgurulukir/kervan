@@ -21,6 +21,7 @@ export interface SkillInfo {
   path: string;
   source: string;
   description?: string;
+  origin?: string;
 }
 
 export interface ListSkillsResult {

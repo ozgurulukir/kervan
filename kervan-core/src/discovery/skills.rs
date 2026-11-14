@@ -9,7 +9,7 @@ use crate::engine::trust::{self, TrustDecision, TrustGateConfig};
 use crate::mesh::events_feed::FeedEvent;
 
 /// A discovered skill
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillInfo {
     pub name: String,
     pub path: String,
@@ -251,15 +251,7 @@ pub(crate) async fn discover_skills_diagnostic_with_home(
     diag
 }
 
-/// Scan all skill roots, tagging every result with its root's trust
-/// [`Scope`]. Personal roots are scanned in the documented precedence
-/// order and deduped first-wins (#322); plugin roots are appended
-/// unchanged (no dedupe).
-pub(crate) async fn discover_skills_scoped(cwd: &Path) -> Vec<(SkillInfo, Scope)> {
-    discover_skills_scoped_with_home(cwd, dirs_path().as_deref()).await
-}
-
-/// [`discover_skills_scoped`] with an explicit user home — test seam that
+/// [`discover_skills_scoped_with_home`] with an explicit user home — test seam that
 /// keeps user-scope tests hermetic without process-global `HOME` races.
 pub(crate) async fn discover_skills_scoped_with_home(
     cwd: &Path,
@@ -270,6 +262,72 @@ pub(crate) async fn discover_skills_scoped_with_home(
     // scan that produced the catalog.
     let mut diag = SkillDiagnostics::default();
     scan_scoped_with_home(cwd, home, &mut diag).await
+}
+
+/// Outcome of resolving a skill by name against the workspace roots and trust gate (#351).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SkillResolution {
+    /// Found and allowed by policy.
+    Active(SkillInfo),
+    /// Found in project scope, but hidden because the workspace is untrusted and
+    /// the gate is enabled (fail-closed).
+    BlockedByTrustGate {
+        skill: SkillInfo,
+        canonical_workspace: String,
+        workspace_sha: String,
+    },
+}
+
+/// Resolve a single skill by name against the workspace scan roots and trust gate (#351).
+///
+/// Follows documented precedence (project/.kervan > project/.agents > ~/.kervan > ~/.agents > plugins).
+/// Returns `Some(SkillResolution::Active(skill))` if visible,
+/// `Some(SkillResolution::BlockedByTrustGate { .. })` if present in Project scope but hidden
+/// by an enabled trust gate on an untrusted workspace, and `None` if not found.
+pub async fn resolve_skill(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+    name: &str,
+) -> Option<SkillResolution> {
+    resolve_skill_with_home(cwd, dirs_path().as_deref(), gate, name).await
+}
+
+/// Hermetic seam for [`resolve_skill`]: injects `home` directory (#351).
+pub async fn resolve_skill_with_home(
+    cwd: &Path,
+    home: Option<&Path>,
+    gate: Option<&TrustGateConfig>,
+    name: &str,
+) -> Option<SkillResolution> {
+    let name = name.trim_start_matches('/');
+    if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
+        return None;
+    }
+
+    let scoped = discover_skills_scoped_with_home(cwd, home).await;
+    let (skill, scope) = scoped.into_iter().find(|(s, _)| s.name == name)?;
+
+    if scope == Scope::Project {
+        if let Some(gate_cfg) = gate {
+            if gate_cfg.enabled
+                && matches!(
+                    trust::lookup(&gate_cfg.trusted_workspaces, cwd),
+                    TrustDecision::Untrusted { .. }
+                )
+            {
+                let canonical = trust::canonicalize(cwd);
+                let canonical_str = canonical.to_string_lossy().into_owned();
+                let sha = trust::path_sha256(&canonical);
+                return Some(SkillResolution::BlockedByTrustGate {
+                    skill,
+                    canonical_workspace: canonical_str,
+                    workspace_sha: sha,
+                });
+            }
+        }
+    }
+
+    Some(SkillResolution::Active(skill))
 }
 
 /// Record a scan root in the diagnostics snapshot (#333) before scanning
@@ -808,7 +866,16 @@ pub async fn load_skills_for_prompt_lean_gated(
     cwd: &Path,
     gate: Option<&TrustGateConfig>,
 ) -> Option<String> {
-    let skills = discover_skills_gated(cwd, gate).await;
+    load_skills_for_prompt_lean_gated_with_home(cwd, dirs_path().as_deref(), gate).await
+}
+
+/// Hermetic variant of [`load_skills_for_prompt_lean_gated`] (#351).
+pub async fn load_skills_for_prompt_lean_gated_with_home(
+    cwd: &Path,
+    home: Option<&Path>,
+    gate: Option<&TrustGateConfig>,
+) -> Option<String> {
+    let skills = discover_skills_gated_with_home(cwd, gate, home).await;
     if skills.is_empty() {
         return None;
     }
@@ -820,7 +887,10 @@ pub async fn load_skills_for_prompt_lean_gated(
         lines.push(format!("- {} ({})", skill.name, skill.source));
     }
 
-    lines.push(format!("\nUse `Skill(skill: \"<name>\")` to load a skill's full instructions. Use `Skill(skill: \"__list__\")` to refresh this list. ({})", skills.len()));
+    lines.push(format!(
+        "\nUse `Skill(skill: \"<name>\")` to load a skill's full instructions. Use `Skill(skill: \"__list__\")` to refresh this list. ({})",
+        skills.len()
+    ));
 
     Some(lines.join("\n"))
 }

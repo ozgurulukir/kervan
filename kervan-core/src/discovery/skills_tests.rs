@@ -1136,4 +1136,116 @@ mod tests {
         assert_eq!(diag.roots.len(), 4, "roots: {:?}", diag.roots);
         assert!(diag.roots.iter().any(|r| r.origin == ORIGIN_AGENTS));
     }
+
+    #[tokio::test]
+    async fn resolve_skill_with_home_distinguishes_active_and_blocked() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+
+        // Project skill
+        write_project_skill(dir.path(), "proj-resolve").await;
+        // User skill
+        write_user_skill(home.path(), false, "user-resolve").await;
+
+        let enabled_gate = TrustGateConfig {
+            enabled: true,
+            allow_skill_scripts: false,
+            trusted_workspaces: vec![],
+        };
+
+        // 1. Untrusted project skill with enabled gate resolves to BlockedByTrustGate (#351)
+        let res_blocked = resolve_skill_with_home(
+            dir.path(),
+            Some(home.path()),
+            Some(&enabled_gate),
+            "proj-resolve",
+        )
+        .await
+        .expect("must resolve");
+        match res_blocked {
+            SkillResolution::BlockedByTrustGate {
+                skill,
+                canonical_workspace,
+                workspace_sha,
+            } => {
+                assert_eq!(skill.name, "proj-resolve");
+                assert!(!canonical_workspace.is_empty());
+                assert_eq!(workspace_sha.len(), 64);
+            }
+            SkillResolution::Active(_) => panic!("untrusted project skill must be blocked"),
+        }
+
+        // 2. User skill with enabled gate resolves to Active
+        let res_user = resolve_skill_with_home(
+            dir.path(),
+            Some(home.path()),
+            Some(&enabled_gate),
+            "user-resolve",
+        )
+        .await
+        .expect("must resolve");
+        match res_user {
+            SkillResolution::Active(skill) => assert_eq!(skill.name, "user-resolve"),
+            SkillResolution::BlockedByTrustGate { .. } => panic!("user skill must not be blocked"),
+        }
+
+        // 3. Trusted project skill resolves to Active
+        let trusted_gate = TrustGateConfig {
+            enabled: true,
+            allow_skill_scripts: false,
+            trusted_workspaces: vec![build_entry(
+                dir.path(),
+                TrustScope::ReadOnly,
+                TrustGrantVia::Cli,
+            )],
+        };
+        let res_trusted = resolve_skill_with_home(
+            dir.path(),
+            Some(home.path()),
+            Some(&trusted_gate),
+            "proj-resolve",
+        )
+        .await
+        .expect("must resolve");
+        assert!(matches!(res_trusted, SkillResolution::Active(_)));
+
+        // 4. Nonexistent skill resolves to None
+        assert!(resolve_skill_with_home(
+            dir.path(),
+            Some(home.path()),
+            Some(&enabled_gate),
+            "ghost",
+        )
+        .await
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn load_skills_for_prompt_lean_gated_with_home_hermetic_seam() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+
+        write_user_skill(home.path(), false, "hermetic-user-prompt").await;
+        write_project_skill(dir.path(), "hermetic-proj-prompt").await;
+
+        let enabled_gate = TrustGateConfig {
+            enabled: true,
+            allow_skill_scripts: false,
+            trusted_workspaces: vec![],
+        };
+
+        let rendered = load_skills_for_prompt_lean_gated_with_home(
+            dir.path(),
+            Some(home.path()),
+            Some(&enabled_gate),
+        )
+        .await
+        .expect("skills found");
+
+        assert!(rendered.contains("hermetic-user-prompt"));
+        assert!(
+            !rendered.contains("hermetic-proj-prompt"),
+            "untrusted project skill must be omitted"
+        );
+    }
 }
