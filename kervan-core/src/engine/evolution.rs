@@ -217,23 +217,21 @@ pub struct EvolutionEngine {
     task_count: Mutex<usize>,
     skills_dir: PathBuf,
     skill_stats: tokio::sync::Mutex<std::collections::HashMap<String, SkillStats>>,
-    trajectories: tokio::sync::Mutex<Vec<Trajectory>>,
 }
 
 impl EvolutionEngine {
     /// Create a new evolution engine.
     /// Uses global ~/.kervan/evolution/ for personal cross-project learning.
     pub fn new(_cwd: &Path) -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let base_dir = PathBuf::from(&home).join(".kervan").join(EVOLUTION_DIR);
-        let skills_dir = PathBuf::from(&home).join(".kervan").join("skills");
+        let home = crate::brand::home();
+        let base_dir = home.join(EVOLUTION_DIR);
+        let skills_dir = home.join("skills");
         let _ = std::fs::create_dir_all(&skills_dir);
         Self {
             base_dir: Mutex::new(base_dir),
             task_count: Mutex::new(0),
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
-            trajectories: tokio::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -253,15 +251,16 @@ impl EvolutionEngine {
             task_count: Mutex::new(0),
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
-            trajectories: tokio::sync::Mutex::new(Vec::new()),
         }
     }
 
     /// Record a completed interaction as a trajectory.
     /// Called after each query loop completes.
     pub async fn record_trajectory(&self, trajectory: Trajectory) {
-        let dir = self.base_dir.lock().await;
-        let _ = std::fs::create_dir_all(&*dir);
+        // Clone the base dir under a short guard scope: the state mutex must
+        // never be held across blocking file I/O.
+        let dir = self.base_dir.lock().await.clone();
+        let _ = std::fs::create_dir_all(&dir);
         let traj_path = dir.join(TRAJECTORY_FILE);
 
         if let Ok(line) = serde_json::to_string(&trajectory) {
@@ -276,8 +275,11 @@ impl EvolutionEngine {
         }
 
         // Increment task count
-        let mut count = self.task_count.lock().await;
-        *count += 1;
+        let count = {
+            let mut count = self.task_count.lock().await;
+            *count += 1;
+            *count
+        };
 
         // Check if we should trigger skill creation
         if trajectory.tool_count >= SKILL_CREATION_THRESHOLD {
@@ -292,17 +294,17 @@ impl EvolutionEngine {
         }
 
         // Check if we should trigger self-evaluation
-        if *count % SELF_EVAL_INTERVAL == 0 && *count > 0 {
+        if count % SELF_EVAL_INTERVAL == 0 && count > 0 {
             eprintln!(
                 "Evolution: self-evaluation triggered at task count {}",
-                *count
+                count
             );
             // Self-evaluation is done asynchronously by the LLM in the next interaction
             // We write a nudge file that gets picked up by the system prompt builder
             let nudge_path = dir.join("pending_eval.json");
             let nudge = serde_json::json!({
                 "type": "self_evaluation",
-                "task_count": *count,
+                "task_count": count,
                 "timestamp": chrono::Utc::now().to_rfc3339(),
             });
             if let Err(e) = std::fs::write(
@@ -397,17 +399,19 @@ impl EvolutionEngine {
         if !is_safe_skill_name(candidate_name) {
             return Err("Cannot promote skill because the candidate name is invalid. Use letters, numbers, '-' or '_'.".into());
         }
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let skills_dir = PathBuf::from(home).join(".kervan").join("skills");
+        let skills_dir = crate::brand::home().join("skills");
         let _ = std::fs::create_dir_all(&skills_dir);
 
         let skill_path = skills_dir.join(format!("{}.md", candidate_name));
         std::fs::write(&skill_path, skill_content)
             .map_err(|e| format!("Failed to write skill: {}", e))?;
 
-        // Remove the candidate file
-        let dir = self.base_dir.lock().await;
-        let candidate_path = dir
+        // Remove the candidate file — short guard scope, no I/O under the
+        // state mutex.
+        let candidate_path = self
+            .base_dir
+            .lock()
+            .await
             .join("candidates")
             .join(format!("{}.json", candidate_name));
         let _ = std::fs::remove_file(&candidate_path);
@@ -422,8 +426,9 @@ impl EvolutionEngine {
 
     /// Record a user rating for the most recent trajectory.
     pub async fn rate_last_trajectory(&self, rating: TrajectoryRating) {
-        let dir = self.base_dir.lock().await;
-        let traj_path = dir.join(TRAJECTORY_FILE);
+        // Path clone under a short guard scope — the state mutex must never
+        // be held across the blocking read/rewrite below.
+        let traj_path = self.base_dir.lock().await.join(TRAJECTORY_FILE);
 
         // Read all trajectories, update the last one, rewrite
         if let Ok(content) = std::fs::read_to_string(&traj_path) {
@@ -988,7 +993,7 @@ impl EvolutionEngine {
     }
 
     /// Stage 3: Generate improvement suggestions for a skill based on
-    /// its evaluation and recent failure trajectories.
+    /// its evaluation grade.
     pub async fn suggest_improvements(&self, skill_name: &str) -> Vec<ImprovementSuggestion> {
         let evaluation = self.evaluate_skill(skill_name).await;
         let mut suggestions = Vec::new();
@@ -1000,32 +1005,9 @@ impl EvolutionEngine {
             return suggestions; // nothing to improve
         }
 
-        // Analyze failure patterns from trajectories
-        let trajectories = self.trajectories.lock().await;
-        let mut failure_tools: std::collections::HashMap<String, u32> =
-            std::collections::HashMap::new();
-        let mut failure_keywords: std::collections::HashMap<String, u32> =
-            std::collections::HashMap::new();
-
-        for traj in trajectories.iter() {
-            // Match by user_prompt containing skill_name (Trajectory has no skill_name field)
-            if traj.user_prompt.contains(skill_name)
-                && matches!(traj.user_rating, Some(TrajectoryRating::Bad))
-            {
-                // Track which tools were used in failed trajectories
-                for action in &traj.assistant_actions {
-                    *failure_tools.entry(action.tool_name.clone()).or_insert(0) += 1;
-                }
-                // Extract keywords from user prompt (simple word split)
-                for word in traj.user_prompt.split_whitespace() {
-                    let w = word.to_lowercase();
-                    if w.len() > 4 {
-                        *failure_keywords.entry(w).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-        drop(trajectories);
+        // Grade-based suggestions: the trajectory-derived failure pattern
+        // analysis was removed — the in-memory trajectory buffer it read was
+        // never populated, so those branches could never fire (wire-or-remove).
 
         // Suggestion 1: Based on grade
         match evaluation.grade {
@@ -1062,40 +1044,9 @@ impl EvolutionEngine {
             _ => {}
         }
 
-        // Suggestion 2: Based on failure tool patterns
-        if let Some((most_failed_tool, count)) = failure_tools.iter().max_by_key(|(_, c)| *c) {
-            if *count >= 2 {
-                suggestions.push(ImprovementSuggestion {
-                    priority: 2,
-                    category: "tool_usage".into(),
-                    description: format!(
-                        "Tool '{}' appears in {} failed trajectories. Consider adjusting tool invocation strategy.",
-                        most_failed_tool, count
-                    ),
-                });
-            }
-        }
-
-        // Suggestion 3: Based on failure keywords
-        let mut sorted_keywords: Vec<_> = failure_keywords.iter().collect();
-        sorted_keywords.sort_by(|a, b| b.1.cmp(a.1));
-        if sorted_keywords.len() >= 2 {
-            let top_kw: Vec<&str> = sorted_keywords
-                .iter()
-                .take(3)
-                .map(|(k, _)| k.as_str())
-                .collect();
-            suggestions.push(ImprovementSuggestion {
-                priority: 1,
-                category: "scope".into(),
-                description: format!(
-                    "Common keywords in failures: {}. May indicate scope mismatch.",
-                    top_kw.join(", ")
-                ),
-            });
-        }
-
-        // Suggestion 4: Based on diagnostics from evaluation
+        // Diagnostics-based suggestions (formerly "Suggestion 4"; the
+        // trajectory-derived "tool_usage" and "scope" suggestions were
+        // removed with the never-populated in-memory trajectory buffer).
         for diag in &evaluation.diagnostics {
             if diag.contains("relevance") {
                 suggestions.push(ImprovementSuggestion {
