@@ -111,15 +111,24 @@ The frictionless path for first-run provider setup. The wizard writes the same
 `model_profiles` format shown above — manual editing remains fully supported.
 
 - **Presets**: `anthropic`, `openai`, `openrouter`, `glm` (Zhipu bigmodel.cn,
-  Anthropic-compatible), `deepseek`, `opencode-go` (OpenCode Go managed-inference
-  gateway), `ollama` (local), plus generic
+  Anthropic-compatible), `deepseek`, `opencode-go` (OpenCode Go — subscription
+  gateway, OpenAI-compatible), `ollama` (local), plus generic
   `custom-openai` / `custom-anthropic` endpoints. Base URL, model, and context
   window come from the preset and stay editable.
 - **OpenCode Go caveat**: `opencode-go` points `base_url` at
-  `https://opencode.ai/inference/go/openai/v1` and reads its key from
-  `OPENCODE_API_KEY`. That gateway requires the `x-opencode-session` header on
-  every request; Kervan adds it automatically for any `opencode.ai` base URL —
-  see [Provider Routing Headers](#provider-routing-headers). No extra setup.
+  `https://opencode.ai/inference/go/openai/v1`, reads its key from
+  `OPENCODE_API_KEY`, and prefills `glm-5.3-flash` with a `1_000_000` context
+  window (the gateway's own `GET /models` reports `limit.context: 1000000` for
+  that id; the ~40-model catalog including free variants such as `beam-free`
+  and `longcat-2.5-free` is listed there too). Model ids go on the wire bare
+  (`glm-5.3-flash`), not prefixed; the `opencode-go/<model-id>` form is the
+  opencode CLI's own provider-qualified spelling, so leave `model` unprefixed in
+  `config.json`. That gateway requires the `x-opencode-session` header on every
+  request; Kervan adds it automatically for any `opencode.ai` base URL — see
+  [Provider Routing Headers](#provider-routing-headers). No extra setup.
+  Its `GET /models` route answers `200` even without a key, so the wizard's
+  endpoint probe classifies the preset as `ok` (reachable) rather than
+  dead-ending on a missing models route.
 - **Environment detection**: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` already in
   the environment are detected (masked display) and offered for reuse; the
   chosen preset's own variable (`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`,

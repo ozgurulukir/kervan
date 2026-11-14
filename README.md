@@ -123,7 +123,7 @@ kervan             # start chatting
 
 The installer builds the Rust core, installs Node.js dependencies at the npm workspace root, pre-bundles the CLI (`npm run build:cli`), and creates launchers (`kervan`, `kervan-tui`, `kervan-web`, etc.) in `~/.local/bin/`.
 
-`kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
+`kervan init` walks you through provider setup: pick a preset (Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, OpenCode Go, Ollama, or a custom endpoint), enter your API key with hidden input (auto-detected from the environment when present), verify the key with a free metadata call before anything is written, and save an atomically-written, `0600` `~/.kervan/config.json`. Failed verifications never overwrite a working primary profile, and non-interactive flags (`kervan init --help`) support scripted setups.
 
 ### Windows (WSL2)
 

@@ -99,14 +99,19 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: "opencode-go",
-    label: "OpenCode Go (managed-inference gateway)",
+    // Label per issue #319's proposed preset entry.
+    label: "OpenCode Go (subscription gateway, OpenAI-compatible)",
     apiType: "openai",
     defaultBaseUrl: "https://opencode.ai/inference/go/openai/v1",
-    defaultModel: "deepseek-v4.1-flash",
-    contextWindow: 128_000,
+    // Issue #319 pins the prefill to glm-5.3-flash; the gateway's own
+    // `GET /models` reports `limit.context: 1_000_000` for that model id.
+    defaultModel: "glm-5.3-flash",
+    contextWindow: 1_000_000,
     keyRequired: true,
     keyEnvVar: "OPENCODE_API_KEY",
-    keyUrl: "https://opencode.ai",
+    // /auth redirects to the console sign-in where keys are issued — the
+    // equivalent of the other presets' key pages, unlike the marketing root.
+    keyUrl: "https://opencode.ai/auth",
   },
   {
     id: "ollama",
@@ -466,7 +471,7 @@ function printInitHelp(): void {
   );
   console.log(`${BOLD}FLAGS:${RESET}`);
   console.log(
-    `  --preset <id>         anthropic | openai | openrouter | glm | deepseek | ollama | custom-openai | custom-anthropic`,
+    `  --preset <id>         anthropic | openai | openrouter | glm | deepseek | opencode-go | ollama | custom-openai | custom-anthropic`,
   );
   console.log(`  --profile <name>      Profile name to create or update`);
   console.log(`  --api-type <type>     Protocol: anthropic | openai`);
