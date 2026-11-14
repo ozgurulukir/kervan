@@ -194,16 +194,31 @@ impl SkillTool {
     /// content — frontmatter stripped via
     /// [`crate::discovery::frontmatter::split_frontmatter`], XML-tagged
     /// envelope with name+source attributes, a `Skill directory:` line,
-    /// a one-line `>` description when the frontmatter had one, and a
-    /// capped `<skill_resources>` listing for directory-format skills
-    /// (listing only — file contents are never eagerly read).
+    /// a one-line `>` description when the frontmatter had one, an
+    /// optional `Compatibility:` line (#331), and a capped
+    /// `<skill_resources>` listing for directory-format skills (listing
+    /// only — file contents are never eagerly read).
     async fn build_wrapped_content(&self, name: &str, resolved: &ResolvedSkill) -> String {
         let (yaml, body) = crate::discovery::frontmatter::split_frontmatter(&resolved.content);
-        let description = yaml
+        // Parse the frontmatter once; the read-through accessor serves the
+        // optional fields (#323 `raw_pairs`) — `description` and
+        // `compatibility` are the only ones rendered in the wrapper.
+        let frontmatter = yaml
             .as_deref()
-            .map(crate::discovery::frontmatter::parse_lenient)
-            .and_then(|fm| fm.description)
+            .map(crate::discovery::frontmatter::parse_lenient);
+        let description = frontmatter
+            .as_ref()
+            .and_then(|fm| fm.description.clone())
             .filter(|d| !d.is_empty());
+        // #331: the agentskills.io `compatibility` field names the client/
+        // toolchain a skill was authored for, which is worth surfacing AT
+        // activation time (a skill may load fine here yet target a
+        // different toolchain). Absent or blank ⇒ no line at all, so the
+        // wrapper stays byte-identical to the #324 shape.
+        let compatibility = frontmatter
+            .as_ref()
+            .and_then(|fm| fm.optional_field("compatibility"))
+            .and_then(render_compatibility);
 
         let mut parts: Vec<String> = Vec::new();
         parts.push(format!(
@@ -216,6 +231,13 @@ impl SkillTool {
         ));
         if let Some(desc) = description {
             parts.push(format!("> {desc}"));
+        }
+        // #331 ordering: header block (tags, directory, description,
+        // compatibility) then machine-readable `<skill_resources>`, then
+        // the body — i.e. the line is emitted AFTER the `>` description
+        // and BEFORE the resource listing.
+        if let Some(compat) = compatibility {
+            parts.push(format!("Compatibility: {compat}"));
         }
         if resolved.directory_format {
             let (entries, capped) = list_bundled_resources(&resolved.skill_dir).await;
@@ -254,6 +276,31 @@ const RESOURCE_SUBDIRS: [&str; 3] = ["scripts", "references", "assets"];
 /// Maximum entries in the `<skill_resources>` listing (#324); beyond this
 /// the listing truncates and the caller adds the incompleteness note.
 const MAX_LISTED_ENTRIES: usize = 50;
+
+/// Cap on the `Compatibility:` wrapper value (#331) — the agentskills.io
+/// limit on the `compatibility` frontmatter field. Over-length values are
+/// truncated with a trailing ellipsis, never skipped: an over-long
+/// compatibility note must not cost the skill its activation (lenient rules).
+const MAX_COMPATIBILITY_LEN: usize = 500;
+
+/// #331: fold the optional `compatibility` frontmatter value into ONE
+/// renderable wrapper line — whitespace runs (block-scalar newlines
+/// included) collapse to single spaces — and cap it at
+/// [`MAX_COMPATIBILITY_LEN`] CHARS (not bytes, so multi-byte values are
+/// never split mid-codepoint), appending `…` when truncated. Returns `None`
+/// for an absent/blank value so the caller emits no line at all.
+fn render_compatibility(raw: &str) -> Option<String> {
+    let folded = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if folded.is_empty() {
+        return None;
+    }
+    if folded.chars().count() <= MAX_COMPATIBILITY_LEN {
+        return Some(folded);
+    }
+    let mut truncated: String = folded.chars().take(MAX_COMPATIBILITY_LEN).collect();
+    truncated.push('…');
+    Some(truncated)
+}
 
 /// One-level-deep listing of a directory-format skill's bundled
 /// resources (#324): `scripts/`, `references/`, `assets/`, sorted,
@@ -1158,5 +1205,235 @@ mod tests {
             second_content.contains("Body."),
             "full body re-sent (not pointer-only): {second_content}"
         );
+    }
+    // ---- #331: echo the optional `compatibility` field ----
+
+    /// #331: write a directory-format skill whose frontmatter is supplied
+    /// verbatim (so a test can attach optional fields such as
+    /// `compatibility`) with a fixed `BODY MARKER` body. Returns the skill
+    /// dir so callers can add bundled resources.
+    async fn write_verbatim_frontmatter_skill(
+        dir: &Path,
+        name: &str,
+        frontmatter: &str,
+    ) -> PathBuf {
+        let skill_dir = dir.join(".kervan").join("skills").join(name);
+        tokio::fs::create_dir_all(&skill_dir).await.unwrap();
+        let md = format!("---\n{frontmatter}\n---\n\n# {name}\n\nBODY MARKER\n");
+        tokio::fs::write(skill_dir.join("SKILL.md"), md)
+            .await
+            .unwrap();
+        skill_dir
+    }
+
+    /// #331: a non-empty `compatibility` value is echoed as ONE header line
+    /// inside `<skill_content>`, AFTER the `>` description and BEFORE
+    /// `<skill_resources>`; the JSON envelope keys are untouched.
+    #[tokio::test]
+    async fn compatibility_line_echoed_before_resources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = write_verbatim_frontmatter_skill(
+            tmp.path(),
+            "compat-skill",
+            "name: compat-skill\ndescription: Needs an external CLI.\ncompatibility: requires foo-cli >= 2.0",
+        )
+        .await;
+        tokio::fs::create_dir_all(skill_dir.join("scripts"))
+            .await
+            .unwrap();
+        tokio::fs::write(skill_dir.join("scripts").join("run.sh"), "echo hi\n")
+            .await
+            .unwrap();
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let result = call_skill(&tool, "compat-skill").await;
+        assert!(
+            !result.is_error,
+            "compatibility must never block activation"
+        );
+        // JSON result keys unchanged by #331.
+        assert_eq!(result.data["success"], true);
+        assert_eq!(result.data["skill_name"], "compat-skill");
+        assert_eq!(result.data["source"], "project");
+
+        let content = result.data["content"].as_str().unwrap();
+        let compat = content
+            .find("Compatibility: requires foo-cli >= 2.0")
+            .unwrap_or_else(|| panic!("compatibility line missing: {content}"));
+        let description = content
+            .find("> Needs an external CLI.")
+            .unwrap_or_else(|| panic!("description line missing: {content}"));
+        let resources = content
+            .find("<skill_resources>")
+            .unwrap_or_else(|| panic!("resource listing missing: {content}"));
+        assert!(
+            description < compat,
+            "compatibility goes AFTER the description line: {content}"
+        );
+        assert!(
+            compat < resources,
+            "compatibility goes BEFORE <skill_resources>: {content}"
+        );
+        assert!(content.starts_with("<skill_content name=\"compat-skill\""));
+        assert!(content.trim_end().ends_with("</skill_content>"));
+        assert!(
+            !content.contains("compatibility: requires"),
+            "raw frontmatter yaml stays stripped: {content}"
+        );
+        assert_eq!(
+            content.matches("Compatibility:").count(),
+            1,
+            "exactly one compatibility line: {content}"
+        );
+    }
+
+    /// #331: absent `compatibility` ⇒ no line, and the wrapper is
+    /// byte-identical to the #324 shape — for directory-format skills and
+    /// for flat legacy `<root>/<name>.md` files alike.
+    #[tokio::test]
+    async fn absent_compatibility_leaves_wrapper_byte_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = write_verbatim_frontmatter_skill(
+            tmp.path(),
+            "plain-skill",
+            "name: plain-skill\ndescription: Plain skill without compatibility.",
+        )
+        .await;
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let result = call_skill(&tool, "plain-skill").await;
+        assert!(!result.is_error);
+        let content = result.data["content"].as_str().unwrap();
+        assert!(
+            !content.contains("Compatibility:"),
+            "no compatibility line may appear: {content}"
+        );
+        let canonical_dir = skill_dir
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let expected = format!(
+            "<skill_content name=\"plain-skill\" source=\"project\">\n\
+             Skill directory: {canonical_dir}\n\
+             > Plain skill without compatibility.\n\
+             # plain-skill\n\
+             \n\
+             BODY MARKER\n\
+             \n\
+             </skill_content>"
+        );
+        assert_eq!(
+            content, expected,
+            "wrapper must stay byte-identical when compatibility is absent"
+        );
+
+        // Flat legacy `<root>/<name>.md`: same guarantee — no line at all.
+        let skills_root = tmp.path().join(".kervan").join("skills");
+        tokio::fs::write(
+            skills_root.join("flat-legacy.md"),
+            "---\nname: flat-legacy\ndescription: Flat legacy skill.\n---\n\nFLAT BODY\n",
+        )
+        .await
+        .unwrap();
+        let result = call_skill(&tool, "flat-legacy").await;
+        assert!(!result.is_error, "flat legacy skill must still activate");
+        let content = result.data["content"].as_str().unwrap();
+        assert!(
+            !content.contains("Compatibility:"),
+            "flat legacy wrapper carries no compatibility line: {content}"
+        );
+        assert!(content.contains("FLAT BODY"), "body intact: {content}");
+    }
+
+    /// #331: an over-length `compatibility` value truncates at 500 CHARS
+    /// (not bytes — the fixture is multi-byte) with a trailing ellipsis; it
+    /// never panics and never skips the skill.
+    #[tokio::test]
+    async fn over_long_compatibility_truncates_with_ellipsis() {
+        let tmp = tempfile::tempdir().unwrap();
+        let long_value = "é".repeat(MAX_COMPATIBILITY_LEN + 100);
+        write_verbatim_frontmatter_skill(
+            tmp.path(),
+            "long-compat",
+            &format!(
+                "name: long-compat\ndescription: Long compatibility value.\ncompatibility: {long_value}"
+            ),
+        )
+        .await;
+
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let result = call_skill(&tool, "long-compat").await;
+        assert!(
+            !result.is_error,
+            "an over-length compatibility value must not skip the skill"
+        );
+        let content = result.data["content"].as_str().unwrap();
+        let line = content
+            .lines()
+            .find(|line| line.starts_with("Compatibility: "))
+            .unwrap_or_else(|| panic!("compatibility line missing: {content}"));
+        let value = line.trim_start_matches("Compatibility: ");
+        assert!(
+            value.ends_with('…'),
+            "truncated value carries the ellipsis: {line}"
+        );
+        assert_eq!(
+            value.chars().count(),
+            MAX_COMPATIBILITY_LEN + 1,
+            "500 chars + ellipsis (chars, not bytes): {}",
+            value.len()
+        );
+        assert_eq!(
+            value.chars().filter(|c| *c == 'é').count(),
+            MAX_COMPATIBILITY_LEN,
+            "multi-byte value truncated by chars, never split mid-codepoint"
+        );
+        assert_eq!(content.matches("Compatibility:").count(), 1);
+        assert!(content.contains("BODY MARKER"), "body survives: {content}");
+    }
+
+    /// #331: cross-client weirdness survives the lenient parser (#323
+    /// rules) and lands verbatim on the single wrapper line — unquoted
+    /// colons/quotes, and a `>` block scalar folded onto one line.
+    #[tokio::test]
+    async fn weird_compatibility_value_survives_lenient_parse() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_verbatim_frontmatter_skill(
+            tmp.path(),
+            "weird-compat",
+            "name: weird-compat\ndescription: Weird compatibility value.\n\
+             compatibility: needs python >= 3.11 (set \"PYTHONPATH\", see https://example.test/a:b)",
+        )
+        .await;
+        let tool = SkillTool::new(tmp.path().to_path_buf());
+        let result = call_skill(&tool, "weird-compat").await;
+        assert!(!result.is_error);
+        let content = result.data["content"].as_str().unwrap();
+        assert!(
+            content.contains(
+                "Compatibility: needs python >= 3.11 (set \"PYTHONPATH\", see https://example.test/a:b)"
+            ),
+            "inner colons/quotes stay verbatim: {content}"
+        );
+
+        // Block scalar: folds onto ONE line (no stray newline in the header).
+        let tmp2 = tempfile::tempdir().unwrap();
+        write_verbatim_frontmatter_skill(
+            tmp2.path(),
+            "block-compat",
+            "name: block-compat\ndescription: Block scalar compatibility.\n\
+             compatibility: >\n  requires docker\n  and jq >= 1.6",
+        )
+        .await;
+        let tool2 = SkillTool::new(tmp2.path().to_path_buf());
+        let result = call_skill(&tool2, "block-compat").await;
+        assert!(!result.is_error);
+        let content = result.data["content"].as_str().unwrap();
+        assert!(
+            content.contains("Compatibility: requires docker and jq >= 1.6"),
+            "block scalar folds onto one line: {content}"
+        );
+        assert_eq!(content.matches("Compatibility:").count(), 1, "{content}");
     }
 }
