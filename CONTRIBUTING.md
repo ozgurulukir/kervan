@@ -51,6 +51,20 @@ npm test
 npm run typecheck
 ```
 
+### Workspace links (`node_modules/kervan-ipc`)
+
+The `ts-ipc` package is published as `kervan-ipc`, so npm workspaces link
+`node_modules/kervan-ipc -> ../ts-ipc`. If that link goes dangling (for example
+it still points at a scratch path from an old worktree install), the root
+`npm run typecheck`, the husky `lint-staged` hook, and parts of the
+`gateways/web` suite fail with `Cannot find module 'kervan-ipc'`. Check and
+repair it with:
+
+```bash
+scripts/check-workspace-links.sh          # report dangling node_modules symlinks
+scripts/check-workspace-links.sh --fix    # repoint node_modules/kervan-ipc -> ../ts-ipc
+```
+
 ## Quality Gates
 
 ```bash
