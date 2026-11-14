@@ -58,6 +58,8 @@ async fn test_home_workspace_write_boundary_enforcement() {
         granted_write_dirs,
         interactive: true,
         trust_scope: kervan_core::engine::trust::TrustScopeStatus::Unchecked,
+        allow_skill_scripts: false,
+        skill_script_dirs: None,
     };
     let channels = PermissionChannels::new(bridge, event_tx);
 

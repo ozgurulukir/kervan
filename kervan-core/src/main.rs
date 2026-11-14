@@ -72,6 +72,12 @@ struct SharedState {
     /// holds a clone of this very `Arc`, so writing it here re-seeds skill
     /// visibility for the already-built tool without a restart.
     skill_trust_cell: tools::builtins::SkillTrustCell,
+    /// #334: shared activated-skill-directory cell. The live registry's
+    /// `SkillTool` inserts a directory on successful activation; every
+    /// permission bridge (headless kit, per-connection engines, team kits that
+    /// clone the headless kit) reads this very `Arc`, so the read-only
+    /// bundled-script allowance follows activations without a restart.
+    skill_script_dirs: tools::builtins::SkillScriptDirs,
     /// Workspace cwd the reseed path re-runs gated skill discovery against.
     workspace_cwd: String,
     memory_store: Arc<engine::memory::MemoryStore>,
@@ -297,6 +303,12 @@ fn build_shared_engine(
             granted_write_dirs,
             interactive: true,
             trust_scope,
+            // #334: the GLOBAL knob (never project-overridable) plus the
+            // daemon's shared activation cell. Interactive sessions still run
+            // full rule resolution below the trust-scope gate, so a prompt (or
+            // a deny rule) is unaffected by the allowance.
+            allow_skill_scripts: cfg.trust_gate.allow_skill_scripts,
+            skill_script_dirs: Some(Arc::clone(&shared.skill_script_dirs)),
         }),
         sessions_dir: None,
         api_timeout_secs: cfg.network.api_timeout_secs,
@@ -1451,6 +1463,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Prune any dangling ephemeral worktrees or branches from previous crashes
     let _ = engine::team::worktree::WorktreeManager::cleanup_orphans(cwd_path).await;
 
+    // #334: ONE activated-skill-directory cell for the whole daemon. Created
+    // before the headless kit so the kit's permission bridge (below) and the
+    // tool registry's Skill tool can share it — the activation and the
+    // read-only allowance must never observe different cells.
+    let skill_script_dirs = tools::builtins::script_dirs_cell();
+
     let mut headless_kit = engine::kit::HeadlessEngineKit {
         append_system_prompt: combined_append_prompt.clone(),
         append_system_prompt_subagent: lean_subagent_prompt,
@@ -1515,6 +1533,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &declared_toolbelt,
     )
     .await;
+    // #334: stamp the global bundled-script allowance onto the headless bridge
+    // AFTER the bridge is resolved (ReadOnly ⇒ None, nothing to stamp). Team
+    // and sub-agent kits clone this kit, so stamping here reaches every
+    // headless execution path; a project-local config can never set it, because
+    // `allow_skill_scripts` is read from the GLOBAL config only.
+    if let Some(bridge) = headless_kit.permission.as_mut() {
+        bridge.allow_skill_scripts = kervan_config.trust_gate.allow_skill_scripts;
+        bridge.skill_script_dirs = Some(Arc::clone(&skill_script_dirs));
+    }
 
     // MCP eager boot connect. Each handshake RPC is bounded by
     // mcp_startup_timeout_secs, so a hung server cannot stall daemon startup;
@@ -1606,6 +1633,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &kervan_config,
         &granted_search_dirs,
         &granted_write_dirs,
+        &skill_script_dirs,
     )
     .await;
     headless_kit.task_manager = Some(Arc::clone(&task_manager));
@@ -1848,6 +1876,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         user_profile,
         combined_append_prompt,
         skill_trust_cell,
+        skill_script_dirs,
         opts.cwd_str.clone(),
         telemetry_collector,
         file_cache,

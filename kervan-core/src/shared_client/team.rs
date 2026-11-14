@@ -897,6 +897,7 @@ mod team_trust_gate_tests {
 
     fn enabled_gate() -> TrustGateConfig {
         TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: Vec::new(),
         }

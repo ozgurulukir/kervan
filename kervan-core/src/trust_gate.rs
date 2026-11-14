@@ -375,6 +375,7 @@ mod trust_gate_tests {
         let feed = opened_feed(&tmp);
         let cfg = KervanConfig {
             trust_gate: TrustGateConfig {
+                allow_skill_scripts: false,
                 enabled: true,
                 trusted_workspaces: Vec::new(),
             },
@@ -416,6 +417,7 @@ mod trust_gate_tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg = KervanConfig {
             trust_gate: TrustGateConfig {
+                allow_skill_scripts: false,
                 enabled: true,
                 trusted_workspaces: Vec::new(),
             },
@@ -456,6 +458,7 @@ mod trust_gate_tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let mut cfg = KervanConfig {
             trust_gate: TrustGateConfig {
+                allow_skill_scripts: false,
                 enabled: true,
                 trusted_workspaces: Vec::new(),
             },

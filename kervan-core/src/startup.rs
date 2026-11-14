@@ -573,10 +573,17 @@ async fn skill_names_for_registry(
 /// `reseed_skill_catalog` reaches this tool without rebuilding the registry.
 /// The cell is a required argument on purpose: a caller cannot silently
 /// register an ungated Skill tool by forgetting to seed one.
+///
+/// #334: `script_dirs` is likewise the daemon's ONE activated-skill-directory
+/// cell. The Skill tool inserts a directory on successful activation and the
+/// permission bridges read the very same `Arc`, so a mid-session activation
+/// makes that directory eligible for the read-only bundled-script allowance
+/// without a restart. Required argument for the same reason as `cell`.
 fn skill_tool_for_registry(
     cwd_str: &str,
     names: &[String],
     cell: &tools::builtins::SkillTrustCell,
+    script_dirs: &tools::builtins::SkillScriptDirs,
 ) -> Option<tools::builtins::SkillTool> {
     if names.is_empty() {
         return None;
@@ -588,7 +595,9 @@ fn skill_tool_for_registry(
             // enabled = fail-closed).
             .with_trust_gate_cell(Arc::clone(cell))
             // #332: enum-constrain the `skill` parameter to exactly these.
-            .with_known_names(names.to_vec()),
+            .with_known_names(names.to_vec())
+            // #334: record activations into the daemon's shared dir cell.
+            .with_script_dirs_cell(Arc::clone(script_dirs)),
     )
 }
 
@@ -613,6 +622,10 @@ pub(super) async fn build_engine_registry(
     kervan_config: &crate::config::KervanConfig,
     granted_search_dirs: &permissions::GrantedSearchDirs,
     granted_write_dirs: &permissions::GrantedWriteDirs,
+    // #334: the daemon's ONE activated-skill-directory cell, shared with the
+    // permission bridges so a successful activation widens the read-only
+    // allowance live.
+    skill_script_dirs: &tools::builtins::SkillScriptDirs,
 ) -> (
     tools::registry::ToolRegistryHandle,
     Arc<TaskManager>,
@@ -643,7 +656,8 @@ pub(super) async fn build_engine_registry(
     // write it). Never two cells: a second one would drift.
     let skill_trust_cell = tools::builtins::trust_cell(Some(kervan_config.trust_gate.clone()));
     let skill_names = skill_names_for_registry(cwd_str, &kervan_config.trust_gate).await;
-    let skill_tool = skill_tool_for_registry(cwd_str, &skill_names, &skill_trust_cell);
+    let skill_tool =
+        skill_tool_for_registry(cwd_str, &skill_names, &skill_trust_cell, skill_script_dirs);
     let mut core_tools: Vec<Arc<dyn tools::Tool>> = vec![
         Arc::new(bash_tool),
         Arc::new(FileReadTool::new(vec![]).with_granted_dirs(Arc::clone(granted_search_dirs))),
@@ -1236,6 +1250,10 @@ pub(super) async fn assemble_shared_state(
     // #329: the shared trust cell the live SkillTool reads, and the workspace
     // cwd the reseed path re-runs gated skill discovery against.
     skill_trust_cell: tools::builtins::SkillTrustCell,
+    // #334: the shared activated-skill-directory cell. Stored on `SharedState`
+    // so per-connection engines can stamp it onto their permission bridges
+    // and team kits inherit it from the headless kit.
+    skill_script_dirs: tools::builtins::SkillScriptDirs,
     workspace_cwd: String,
     telemetry: Option<Arc<engine::telemetry::collector::TelemetryCollector>>,
     file_cache: Arc<tokio::sync::Mutex<engine::file_cache::FileCache>>,
@@ -1348,6 +1366,7 @@ pub(super) async fn assemble_shared_state(
         // prompt in place after a config reload / trust mutation.
         skill_prompt: Arc::new(std::sync::RwLock::new(combined_append_prompt)),
         skill_trust_cell,
+        skill_script_dirs,
         workspace_cwd,
         memory_store,
         user_profile,
@@ -2061,6 +2080,7 @@ mod resolve_session_tests {
         .unwrap();
 
         let gate = engine::trust::TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -2633,13 +2653,20 @@ mod skill_tool_registration_tests {
         tools::builtins::trust_cell(Some(engine::trust::TrustGateConfig::default()))
     }
 
+    /// #334: the registry helper also takes the shared activated-skill-dir
+    /// cell; seed an empty one exactly as `main` does at startup.
+    fn script_dirs() -> tools::builtins::SkillScriptDirs {
+        tools::builtins::script_dirs_cell()
+    }
+
     /// #332 (a): zero discoverable skills ⇒ the Skill tool is NOT registered.
     /// Pre-#332 it was pushed unconditionally, so every request carried a tool
     /// whose parameters could not match anything on this workspace.
     #[test]
     fn no_discoverable_skills_omits_the_skill_tool() {
         let cell = shadow_cell();
-        let tool = skill_tool_for_registry("/tmp", &[], &cell);
+        let dirs = script_dirs();
+        let tool = skill_tool_for_registry("/tmp", &[], &cell, &dirs);
         assert!(
             tool.is_none(),
             "an empty discovery result must not register the Skill tool"
@@ -2654,7 +2681,8 @@ mod skill_tool_registration_tests {
     fn discovered_names_become_the_skill_parameter_enum() {
         let names = vec!["alpha".to_string(), "beta".to_string()];
         let cell = shadow_cell();
-        let tool = skill_tool_for_registry("/tmp", &names, &cell)
+        let dirs = script_dirs();
+        let tool = skill_tool_for_registry("/tmp", &names, &cell, &dirs)
             .expect("non-empty discovery result ⇒ Skill tool registered");
 
         let schema = tool.input_schema();
@@ -2741,6 +2769,7 @@ mod skill_catalog_reseed_tests {
         // Fail-closed gate, empty registry: the project-scope fixture must not
         // be advertised.
         let untrusted = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -2753,6 +2782,7 @@ mod skill_catalog_reseed_tests {
         // Same recompute, now trusted (`TrustGrantVia::Config` — the path a
         // `trust add` takes): the fixture is advertised.
         let trusted = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![build_entry(
                 tmp.path(),

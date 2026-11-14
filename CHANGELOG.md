@@ -12,6 +12,7 @@ encoding the break).
 
 ### Added
 
+- feat(skills): trust_gate.allow_skill_scripts opt-in for bundled skill scripts in read-only scopes, with audit events (closes #334)
 - feat(skills): structured skill diagnostics + `kervan skills status` operator view for skip/hide reasons (closes #333)
 - feat(skills): trust-gate project-level skill discovery — shadow-mode audit + fail-closed hiding of untrusted project skills (closes #321)
 - feat(skills): scan .agents/skills/ for cross-client skill interoperability with documented precedence (closes #322)

@@ -170,6 +170,7 @@ mod tests {
         write_project_skill(tmp.path(), "failclosed-proj").await;
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -233,6 +234,7 @@ mod tests {
         .unwrap();
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -272,6 +274,7 @@ mod tests {
         write_user_skill(home.path(), true, "duel-gate").await; // shadowed loser
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -292,6 +295,7 @@ mod tests {
         // Shadow mode (gate present but disabled): the project winner is
         // kept and the user copy stays deduped away — exactly one entry.
         let shadow_gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: false,
             trusted_workspaces: vec![],
         };
@@ -311,6 +315,7 @@ mod tests {
     async fn gated_user_scope_never_gated() {
         let tmp = tempdir().unwrap();
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -357,6 +362,7 @@ mod tests {
         write_project_skill(tmp.path(), "trusted-proj").await;
 
         let trusted = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![build_entry(
                 tmp.path(),
@@ -1050,6 +1056,7 @@ mod tests {
         )
         .await;
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: Vec::new(), // workspace deliberately untrusted
         };

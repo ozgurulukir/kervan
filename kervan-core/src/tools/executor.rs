@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::trait_def::*;
 use crate::engine::query_engine::EngineEvent;
+use crate::engine::trust;
 use crate::permissions::gate::PermissionDecision;
 use crate::permissions::manager::PermissionResult;
 
@@ -181,6 +182,149 @@ async fn call_tool_with_abort(
     }
 }
 
+/// Characters/sequences that make a Bash command ineligible for the #334
+/// bundled-script allowance: no chaining, no command substitution, no
+/// redirection, no newline (a second command line). Conservative on purpose —
+/// a command that can compose a second command can escape the skill
+/// directory, which is the only thing the allowance is scoped to.
+const SKILL_SCRIPT_FORBIDDEN: [&str; 9] = [";", "&&", "||", "$(", "`", ">", "<", "\n", "\r"];
+
+/// `-c` is refused outright: `bash -c '<anything>'` hands an arbitrary
+/// program to a shell, which no path-prefix check can constrain.
+const SKILL_SCRIPT_FORBIDDEN_FLAG: &str = "-c";
+
+/// Lexically normalize `.` / `..` WITHOUT touching the filesystem (the
+/// existence/canonicalize check comes later, in [`skill_script_canonical`]).
+/// Needed so `../..` escapes are caught even for paths that do not exist yet.
+fn lexical_normalize(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Split a command into whitespace-separated tokens with simple leading /
+/// trailing quotes stripped (`"/a/b.sh"` ⇒ `/a/b.sh`). Never returns empty
+/// tokens.
+fn skill_script_tokens(command: &str) -> Vec<String> {
+    command
+        .split_whitespace()
+        .map(|t| t.trim_matches('"').trim_matches('\'').to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// The path-shaped tokens of a command, or `None` when the command is
+/// ineligible for the #334 allowance at all (forbidden metacharacter, a `-c`
+/// flag, no path token, or nothing but whitespace). A "path token" is any
+/// token containing `/` or starting with `.` — flags and bare program names
+/// are ignored.
+fn skill_script_path_tokens(command: &str) -> Option<Vec<String>> {
+    if command.trim().is_empty() {
+        return None;
+    }
+    if SKILL_SCRIPT_FORBIDDEN
+        .iter()
+        .any(|needle| command.contains(needle))
+    {
+        return None;
+    }
+    let tokens = skill_script_tokens(command);
+    if tokens.iter().any(|t| t == SKILL_SCRIPT_FORBIDDEN_FLAG) {
+        return None;
+    }
+    let paths: Vec<String> = tokens
+        .into_iter()
+        .filter(|t| t.contains('/') || t.starts_with('.'))
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    Some(paths)
+}
+
+/// Canonical form of `path` for the prefix comparison: lexical `.`/`..`
+/// normalization FIRST (so traversal is removed before any filesystem
+/// question is asked), then `canonicalize` (so a symlink is resolved and the
+/// comparison is against REAL bytes). Returns `None` when the path cannot be
+/// canonicalized — i.e. it does not exist — because an unresolvable path can
+/// never be proven to be inside the activated skill directory.
+fn skill_script_canonical(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    lexical_normalize(path).canonicalize().ok()
+}
+
+/// #334 (policy B) the whole allowance decision, as a pure function.
+///
+/// Returns the ACTIVATED skill directory that the command resolves into when
+/// the invocation is permitted, `None` when it is not. The caller (the
+/// read-only trust-scope gate in [`execute_tool_with_permission`]) skips the
+/// denial only on `Some`, and emits one audit event per permitted call.
+///
+/// Rules, all of which must hold:
+/// 1. `allow_skill_scripts` (global config, default false) is true;
+/// 2. the activated-directory cell is wired and non-empty;
+/// 3. the tool is exactly `Bash`;
+/// 4. `input.command` carries no forbidden metacharacter and no `-c` flag;
+/// 5. at least one path-shaped token exists and EVERY such token is
+///    ABSOLUTE (the `<skill_content>` wrapper hands the model the absolute
+///    `Skill directory:` line, so relative paths are a contract violation);
+/// 6. every path token canonicalizes to a location under one of the
+///    canonicalized activated skill directories (symlink escapes fail here).
+pub(crate) fn skill_script_dir_allowed(
+    allow_skill_scripts: bool,
+    dirs: Option<&crate::tools::builtins::SkillScriptDirs>,
+    tool_name: &str,
+    input: &Value,
+) -> Option<std::path::PathBuf> {
+    if !allow_skill_scripts {
+        return None;
+    }
+    let dirs = dirs?;
+    if tool_name != "Bash" {
+        return None;
+    }
+    let command = input.get("command").and_then(|v| v.as_str())?;
+    let path_tokens = skill_script_path_tokens(command)?;
+
+    // Snapshot + canonicalize the activated directories (insertion already
+    // canonicalizes; re-canonicalizing keeps the check correct even if a
+    // test/caller seeded the cell by hand).
+    let activated: Vec<std::path::PathBuf> = dirs
+        .read()
+        .map(|set| set.iter().cloned().collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect();
+    if activated.is_empty() {
+        return None;
+    }
+
+    let mut matched: Option<std::path::PathBuf> = None;
+    for token in path_tokens {
+        let raw = std::path::Path::new(&token);
+        if !raw.is_absolute() {
+            // Relative path token: the contract is absolute-only.
+            return None;
+        }
+        let canonical = skill_script_canonical(raw)?;
+        let dir = activated
+            .iter()
+            .find(|dir| canonical.starts_with(dir))
+            .cloned()?;
+        matched = Some(dir);
+    }
+    matched
+}
+
 /// Execute a single tool with permission checking via PermissionManager and PermissionGate.
 ///
 /// Flow: validate → check PermissionManager → Allow/Deny/Ask branch → call tool.
@@ -220,17 +364,43 @@ pub async fn execute_tool_with_permission(
     // and granted read-only. This consult is the whole consumption side of
     // the seed the per-connection gate writes onto the bridge.
     if permission.bridge.trust_scope.enforces_read_only() && !tool.is_read_only(&request.input) {
-        return ToolExecutionResult {
+        // #334 (policy B, operator-approved): `trust_gate.allow_skill_scripts`
+        // is an OPT-IN, default-OFF, global (never project-overridable)
+        // allowance for Bash invocations that resolve EXCLUSIVELY to paths
+        // under an ACTIVATED skill's own directory. When it applies the
+        // read-only trust-scope denial is skipped (rule resolution below
+        // still runs — allow/deny/ask rules and BypassPermissions are
+        // untouched) and one `skill.script_allowed` audit event is emitted.
+        if let Some(dir) = skill_script_dir_allowed(
+            permission.bridge.allow_skill_scripts,
+            permission.bridge.skill_script_dirs.as_ref(),
+            &tool_name,
+            &request.input,
+        ) {
+            trust::emit_to(
+                None,
+                trust::skill_script_allowed_event(
+                    &dir.to_string_lossy(),
+                    request
+                        .input
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                ),
+            );
+        } else {
+            return ToolExecutionResult {
             tool_use_id,
             tool_name: tool_name.clone(),
             output: Value::String(format!(
                 "Permission denied: workspace is trusted read-only; tool '{}' mutates state. \
-                 Ask the operator to widen the scope with `kervan trust add --scope full '{}'`.",
-                tool_name,
-                context.cwd.display()
-            )),
-            is_error: true,
-        };
+                     Ask the operator to widen the scope with `kervan trust add --scope full '{}'`.",
+                    tool_name,
+                    context.cwd.display()
+                )),
+                is_error: true,
+            };
+        }
     }
 
     let perm_result = {
@@ -1369,6 +1539,10 @@ mod tests {
             granted_write_dirs: crate::permissions::GrantedWriteDirs::default(),
             interactive: true,
             trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
+            // #334: inert until a test opts in (see
+            // `allowance_off_keeps_the_read_only_denial`).
+            allow_skill_scripts: false,
+            skill_script_dirs: None,
         };
         (PermissionChannels::new(bridge, event_tx), event_rx)
     }
@@ -1503,6 +1677,288 @@ mod tests {
         // The deny precedes rule resolution: no PermissionRequest was ever
         // emitted and the gate was never parked on.
         assert!(event_rx.try_recv().is_err());
+    }
+
+    // ── #334: trust_gate.allow_skill_scripts (policy B) ──
+    //
+    // Hermetic: every path is a real file under a `tempfile::TempDir`, the
+    // directory cell is seeded by hand (no discovery, no activation) and the
+    // audit sink is the process-global feed, which is a NO-OP in library tests
+    // (`emit_global` before `init_global_at`) — so nothing is written to the
+    // developer's real `~/.kervan/events`. The event builder's kind/extras are
+    // pinned separately in `engine::trust::events::tests`.
+
+    /// A non-read-only `Bash` mock, a real script inside `dir`, and a cell
+    /// seeded with that directory. Returns (dir, cell, script_path).
+    fn activated_skill_dir() -> (
+        tempfile::TempDir,
+        crate::tools::builtins::SkillScriptDirs,
+        String,
+    ) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let skill_dir = tmp.path().join("skills").join("demo");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let script = skill_dir.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\necho ok\n").expect("write script");
+        let cell = crate::tools::builtins::script_dirs_cell();
+        cell.write()
+            .expect("cell lock")
+            .insert(skill_dir.canonicalize().expect("canonical skill dir"));
+        (
+            tmp,
+            cell,
+            script.canonicalize().unwrap().to_string_lossy().to_string(),
+        )
+    }
+
+    fn bash_input(command: &str) -> Value {
+        json!({ "command": command })
+    }
+
+    /// Knob OFF ⇒ the read-only trust-scope denial is exactly as before, even
+    /// for an absolute path under an ACTIVATED directory.
+    #[tokio::test]
+    async fn allowance_off_keeps_the_read_only_denial() {
+        let (_tmp, cell, script) = activated_skill_dir();
+        let tool = MockTool::new("Bash");
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let mut request = make_request("req-334-off", "Bash");
+        request.input = bash_input(&format!("sh {script}"));
+
+        let (mut channels, mut event_rx) =
+            make_channels(manager_ctx_with_timeout(5), PermissionGate::new());
+        channels.bridge.trust_scope = crate::engine::trust::TrustScopeStatus::Trusted(
+            crate::engine::trust::TrustScope::ReadOnly,
+        );
+        channels.bridge.allow_skill_scripts = false; // default
+        channels.bridge.skill_script_dirs = Some(cell);
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+        assert!(result.is_error, "knob off must still deny");
+        assert!(result
+            .output
+            .as_str()
+            .unwrap()
+            .contains("trusted read-only"));
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+        assert!(
+            event_rx.try_recv().is_err(),
+            "deny precedes rule resolution"
+        );
+    }
+
+    /// Knob ON + an absolute path under an ACTIVATED dir ⇒ the trust-scope
+    /// denial is skipped. The allowance skips ONLY that denial: an explicit
+    /// allow rule is still required to execute (defense in depth), which this
+    /// test seeds so the execution path itself is observable.
+    #[tokio::test]
+    async fn allowance_on_permits_an_activated_script_but_still_resolves_rules() {
+        let (_tmp, cell, script) = activated_skill_dir();
+        let tool = MockTool::new("Bash");
+        let ctx = make_context();
+        let progress = MockProgressSender;
+        let mut request = make_request("req-334-on", "Bash");
+        request.input = bash_input(&format!("sh {script}"));
+
+        // No allow rule first: the manager defaults to Ask, so the allowance
+        // alone must NOT execute — proof the trust denial is all that is
+        // skipped.
+        let (mut channels, _rx) = make_channels(manager_ctx_with_timeout(1), PermissionGate::new());
+        channels.bridge.trust_scope = crate::engine::trust::TrustScopeStatus::Trusted(
+            crate::engine::trust::TrustScope::ReadOnly,
+        );
+        channels.bridge.allow_skill_scripts = true;
+        channels.bridge.skill_script_dirs = Some(Arc::clone(&cell));
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+        assert!(
+            result.is_error,
+            "normal rule resolution must still gate the call: {}",
+            result.output
+        );
+        assert!(
+            !result
+                .output
+                .as_str()
+                .unwrap()
+                .contains("trusted read-only"),
+            "sanity: the trust-scope denial was skipped, so this failure came from \
+             rule resolution (ask timeout / fail-closed): {}",
+            result.output
+        );
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 0);
+
+        // Now with an allow rule: the call executes.
+        let mut rule_ctx = make_manager_ctx();
+        rule_ctx.ask_timeout_secs = 5;
+        rule_ctx.always_allow_rules.insert(
+            "user".to_string(),
+            vec![crate::permissions::manager::PermissionRule {
+                tool_name: "Bash".to_string(),
+                rule_content: None,
+            }],
+        );
+        let (mut channels, mut event_rx) =
+            make_channels(PermissionManager::new(rule_ctx), PermissionGate::new());
+        channels.bridge.trust_scope = crate::engine::trust::TrustScopeStatus::Trusted(
+            crate::engine::trust::TrustScope::ReadOnly,
+        );
+        channels.bridge.allow_skill_scripts = true;
+        channels.bridge.skill_script_dirs = Some(cell);
+        let tool = MockTool::new("Bash");
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
+        assert!(event_rx.try_recv().is_err(), "no prompt: the rule allowed");
+    }
+
+    /// The pure decision function: every refusal rule from the security model,
+    /// each with its own reason, in one table-driven pass.
+    #[test]
+    fn allowance_refuses_out_of_contract_invocations() {
+        let (tmp, cell, script) = activated_skill_dir();
+        let outside = tmp.path().join("outside.sh");
+        std::fs::write(&outside, "echo nope\n").unwrap();
+        let outside = outside
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let dirs = Some(&cell);
+
+        // (a) knob OFF ⇒ inert even for a perfect invocation.
+        assert_eq!(
+            skill_script_dir_allowed(false, dirs, "Bash", &bash_input(&format!("sh {script}"))),
+            None
+        );
+        // (b) no cell wired ⇒ inert.
+        assert_eq!(
+            skill_script_dir_allowed(true, None, "Bash", &bash_input(&format!("sh {script}"))),
+            None
+        );
+        // (c) wrong tool ⇒ inert.
+        assert_eq!(
+            skill_script_dir_allowed(true, dirs, "BashTool", &bash_input(&format!("sh {script}"))),
+            None
+        );
+        // (d) non-activated directory ⇒ denied.
+        assert_eq!(
+            skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&format!("sh {outside}"))),
+            None,
+            "a path outside every activated dir must be denied"
+        );
+        // (e) relative path ⇒ denied (the wrapper's contract is absolute-only).
+        assert_eq!(
+            skill_script_dir_allowed(true, dirs, "Bash", &bash_input("sh ./run.sh")),
+            None
+        );
+        // (f) traversal escaping the activated dir ⇒ denied.
+        let escape = format!("{script}/../../../outside.sh");
+        assert_eq!(
+            skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&format!("sh {escape}"))),
+            None,
+            "lexical `..` must be removed before the prefix check"
+        );
+        // (g) metacharacters / chaining / substitution / redirection ⇒ denied.
+        for cmd in [
+            format!("sh {script}; echo pwned"),
+            format!("sh {script} && echo pwned"),
+            format!("sh {script} || echo pwned"),
+            format!("sh $(echo {script})"),
+            format!("sh `echo {script}`"),
+            format!("sh {script} > /tmp/pwned"),
+            format!("sh {script} < /etc/passwd"),
+        ] {
+            assert_eq!(
+                skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&cmd)),
+                None,
+                "must refuse a composing command: {cmd}"
+            );
+        }
+        // (h) `bash -c` ⇒ denied outright.
+        assert_eq!(
+            skill_script_dir_allowed(
+                true,
+                dirs,
+                "Bash",
+                &bash_input(&format!("bash -c 'sh {script}'"))
+            ),
+            None,
+            "`-c` hands an arbitrary program to a shell"
+        );
+        // (i) nonexistent path ⇒ denied (cannot be proven inside).
+        assert_eq!(
+            skill_script_dir_allowed(true, dirs, "Bash", &bash_input("/nonexistent/kervan/x.sh")),
+            None
+        );
+        // (j) a flag-only command has no path token ⇒ denied.
+        assert_eq!(
+            skill_script_dir_allowed(true, dirs, "Bash", &bash_input("ls -la")),
+            None
+        );
+        // (k) the happy path, for contrast: absolute path under the activated
+        // dir ⇒ allowed, and it reports WHICH dir matched (the audit subject).
+        assert_eq!(
+            skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&format!("sh {script}"))),
+            Some(cell.read().unwrap().iter().next().cloned().unwrap())
+        );
+    }
+
+    /// A symlink that lives inside the activated directory but points OUTSIDE
+    /// it must be denied: the check canonicalizes, so the comparison is
+    /// against real bytes, not the link's own path.
+    #[cfg(unix)]
+    #[test]
+    fn allowance_denies_symlink_escape_from_an_activated_dir() {
+        let (tmp, cell, _script) = activated_skill_dir();
+        let outside = tmp.path().join("secret.sh");
+        std::fs::write(&outside, "echo secret\n").unwrap();
+        let activated = cell.read().unwrap().iter().next().cloned().unwrap();
+        let link = activated.join("escape.sh");
+        std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+
+        assert_eq!(
+            skill_script_dir_allowed(
+                true,
+                Some(&cell),
+                "Bash",
+                &bash_input(&format!("sh {}", link.display()))
+            ),
+            None,
+            "a symlink inside the skill dir that resolves outside it must be denied"
+        );
+    }
+
+    /// A FLAT-FILE skill grants nothing: its "directory" is the shared scan
+    /// root, so nothing is ever inserted into the cell on activation and the
+    /// allowance stays inert for the whole scan root.
+    #[test]
+    fn oversized_allowance_is_inert_without_activation() {
+        // Real layout: a scan root holding a flat skill file plus its script.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skills_root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("flat.md"), "# flat skill\n").unwrap();
+        let script = root.join("run.sh");
+        std::fs::write(&script, "echo ok\n").unwrap();
+
+        // The cell the SkillTool shares is EMPTY: flat-file activation records
+        // no directory (`directory_format` is false, so `record_script_dir`
+        // never runs) — modelled here by simply not inserting anything.
+        let cell = crate::tools::builtins::script_dirs_cell();
+        assert_eq!(
+            skill_script_dir_allowed(
+                true,
+                Some(&cell),
+                "Bash",
+                &bash_input(&format!("sh {}", script.display()))
+            ),
+            None,
+            "an empty cell (flat-file activation) must grant no execution"
+        );
     }
 
     #[tokio::test]

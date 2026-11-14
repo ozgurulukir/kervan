@@ -165,6 +165,7 @@ mod tests {
         // Even a registry hit stays pass-through in shadow mode.
         let entry = build_entry(&ws, TrustScope::ReadOnly, TrustGrantVia::Config);
         let cfg = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: false,
             trusted_workspaces: vec![entry],
         };
@@ -182,6 +183,7 @@ mod tests {
         let ws = tmp.path().join("ws");
         std::fs::create_dir_all(&ws).unwrap();
         let enabled = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: Vec::new(),
         };
@@ -204,6 +206,7 @@ mod tests {
         let ws = tmp.path().join("ws");
         std::fs::create_dir_all(&ws).unwrap();
         let enabled = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: Vec::new(),
         };
@@ -222,6 +225,7 @@ mod tests {
         let ws = tmp.path().join("ws");
         std::fs::create_dir_all(ws.join(".git")).unwrap();
         let enabled = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: Vec::new(),
         };
