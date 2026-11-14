@@ -34,7 +34,6 @@ describe("isRpcMethodAllowed", () => {
       "taskCreate",
       "taskStop",
       "teamList",
-      "teamGet",
       "catalogWhy",
       "catalogHistory",
     ];
@@ -43,6 +42,8 @@ describe("isRpcMethodAllowed", () => {
 
   test("rejects daemon mutation / trust / config surface", () => {
     for (const m of [
+      // Phantom method: no such ClientMethod exists in the daemon.
+      "teamGet",
       "config.set",
       "config.reload",
       "config.show",

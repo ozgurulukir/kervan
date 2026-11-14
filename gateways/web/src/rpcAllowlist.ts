@@ -46,7 +46,6 @@ export const RPC_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   "taskStop",
   // Graph & DAG panel
   "teamList",
-  "teamGet",
   "catalogWhy",
   "catalogHistory",
 ]);

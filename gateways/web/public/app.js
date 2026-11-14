@@ -3478,12 +3478,8 @@ handleTabMessage = function (tab, msg) {
   };
 
   btnTeamFetch.onclick = () => {
-    const tid = teamIdInput.value.trim();
-    if (tid && tid !== "active") {
-      panelRpc("teamGet", { id: tid });
-    } else {
-      panelRpc("teamList");
-    }
+    // The daemon exposes no per-id team fetch; teamList is the only source.
+    panelRpc("teamList");
   };
   teamIdInput.onkeydown = (e) => {
     if (e.key === "Enter") btnTeamFetch.click();
@@ -3745,7 +3741,7 @@ handleTabMessage = function (tab, msg) {
             }
           }
         }
-      } else if (msg.method === "teamGet" || msg.method === "teamList") {
+      } else if (msg.method === "teamList") {
         const team =
           msg.data?.team ||
           (Array.isArray(msg.data?.teams) ? msg.data.teams[0] : msg.data);

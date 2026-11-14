@@ -147,7 +147,7 @@ async function serveStatic(res: http.ServerResponse, urlPath: string) {
   // Boundary check with an explicit separator so sibling directories such as
   // "public-evil" cannot pass a bare startsWith(PUBLIC_DIR) prefix test.
   if (resolved !== PUBLIC_DIR && !resolved.startsWith(PUBLIC_DIR + path.sep)) {
-    res.writeHead(403);
+    res.writeHead(403, securityResponseHeaders());
     res.end("Forbidden");
     return;
   }
@@ -161,7 +161,7 @@ async function serveStatic(res: http.ServerResponse, urlPath: string) {
     res.end(data);
   } catch {
     console.error(`404: ${resolved}`);
-    res.writeHead(404);
+    res.writeHead(404, securityResponseHeaders());
     res.end("Not Found");
   }
 }
@@ -200,7 +200,7 @@ async function main() {
   // HTTP server
   const server = http.createServer((req, res) => {
     if (req.method !== "GET") {
-      res.writeHead(405);
+      res.writeHead(405, securityResponseHeaders());
       res.end();
       return;
     }
@@ -213,7 +213,7 @@ async function main() {
         new URL(req.url || "/", "http://localhost").pathname,
       );
     } catch {
-      res.writeHead(400);
+      res.writeHead(400, securityResponseHeaders());
       res.end("Bad Request");
       return;
     }
@@ -650,28 +650,30 @@ async function main() {
             // Strictly allowlisted — never a mutation pass-through to the
             // daemon's full RPC surface (see rpcAllowlist.ts; the mailbox
             // action below has the same fail-closed shape).
-            if (
-              typeof msg.method !== "string" ||
-              !isRpcMethodAllowed(msg.method)
-            ) {
-              console.warn(
-                `[web-auth] rejected rpc method: ${String(msg.method)}`,
-              );
+            const rpcMethod: unknown = msg.method;
+            if (typeof rpcMethod !== "string" || !isRpcMethodAllowed(rpcMethod)) {
+              // The frontend reads failures from msg.data.error; echo the
+              // method in the same shape. Log value is client-controlled —
+              // strip control chars and truncate to prevent log forgery.
+              const rejected = String(rpcMethod)
+                .replace(/[^\x20-\x7e]/g, "")
+                .slice(0, 80);
+              console.warn(`[web-auth] rejected rpc method: ${rejected}`);
               ws.send(
                 JSON.stringify({
                   type: "rpcResult",
-                  method: String(msg.method ?? ""),
-                  error: "Unsupported rpc method",
+                  method: rejected,
+                  data: { error: "Unsupported rpc method" },
                 }),
               );
               break;
             }
             // Passthrough target is daemon-defined; duration unknown → no timeout.
-            const result = await ipc.request(msg.method, msg.params, 0);
+            const result = await ipc.request(rpcMethod, msg.params, 0);
             ws.send(
               JSON.stringify({
                 type: "rpcResult",
-                method: msg.method,
+                method: rpcMethod,
                 data: result,
               }),
             );
