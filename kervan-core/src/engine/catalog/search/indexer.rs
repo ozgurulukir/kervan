@@ -100,8 +100,9 @@ pub fn build_document(
         entry.name.clone()
     } else {
         rel_path_str
-            .split('/')
-            .next_back()
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
             .unwrap_or(&rel_path_str)
             .to_string()
     };
