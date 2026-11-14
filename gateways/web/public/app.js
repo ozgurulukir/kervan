@@ -234,6 +234,24 @@ function fmtTok(n) {
 function esc(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
+// Regex-escape before building a highlighter RegExp: esc() only HTML-escapes,
+// so metacharacters like "(" make the RegExp throw (killing the whole search
+// overlay) or match wrongly.
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+// Model-controlled markdown must never reach innerHTML unsanitized: marked
+// passes raw HTML through and transcripts are downstream of fetched web
+// content (prompt injection). Degrade to escaped plain text if the
+// sanitizer CDN failed — never render marked output raw.
+function renderMarkdown(text) {
+  if (typeof DOMPurify === "undefined") {
+    return (
+      '<div class="md-plain">' + esc(text).replace(/\n/g, "<br>") + "</div>"
+    );
+  }
+  return DOMPurify.sanitize(marked.parse(text));
+}
 function showImageModal(src) {
   const m = document.createElement("div");
   m.className = "image-modal";
@@ -501,7 +519,7 @@ function renderAssistantText() {
     s = getActiveState();
   const stick = beginStick(); // pre-mutation proximity
   s._streamCache = null; // drop any incremental streaming state
-  body.innerHTML = marked.parse(s.currentText);
+  body.innerHTML = renderMarkdown(s.currentText);
   attachCodeCopyButtons(body);
   attachMediaHandlers(body);
   // 渲染 Mermaid 图表
@@ -596,7 +614,7 @@ function renderAssistantStreaming() {
   if (settleIdx > cache.settledIdx) {
     const seg = document.createElement("div");
     seg.className = "stream-segment";
-    seg.innerHTML = marked.parse(text.slice(cache.settledIdx, settleIdx));
+    seg.innerHTML = renderMarkdown(text.slice(cache.settledIdx, settleIdx));
     attachCodeCopyButtons(seg);
     attachMediaHandlers(seg);
     // P0-2: the settled slice INCLUDES what the old tail div displayed;
@@ -622,7 +640,7 @@ function renderAssistantStreaming() {
     }
     streamTailPlainRender = true;
     try {
-      cache.tailDiv.innerHTML = marked.parse(tail);
+      cache.tailDiv.innerHTML = renderMarkdown(tail);
     } finally {
       streamTailPlainRender = false;
     }
@@ -1263,10 +1281,10 @@ searchInput.addEventListener("input", () => {
               '<div class="search-hit" data-idx="' +
               i +
               '"><div class="hit-role">' +
-              h.role +
+              esc(h.role) +
               '</div><div class="hit-text">' +
-              h.snippet.replace(
-                new RegExp(esc(h.query), "gi"),
+              esc(h.snippet).replace(
+                new RegExp(escapeRegExp(esc(h.query)), "gi"),
                 (m) => "<mark>" + m + "</mark>",
               ) +
               "</div></div>",
@@ -1883,7 +1901,7 @@ function handleTabStreamEvent(tab, e, cwd, s, isActive) {
       if (isActive()) {
         ensureAssistantMessage().innerHTML +=
           '<div style="color:var(--red)">\u2717 [' +
-          (e.code || "Error") +
+          esc(String(e.code || "Error")) +
           "] " +
           esc(e.message || "") +
           "</div>";
@@ -2046,7 +2064,7 @@ function handleTabSearchHistory(msg) {
       role +
       '</div><div class="hit-text">' +
       esc(r.snippet || r.text || "").replace(
-        new RegExp(esc(msg.data.query || ""), "gi"),
+        new RegExp(escapeRegExp(esc(msg.data.query || "")), "gi"),
         (m) => "<mark>" + m + "</mark>",
       ) +
       "</div></div>";

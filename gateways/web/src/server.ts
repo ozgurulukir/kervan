@@ -36,6 +36,8 @@ import {
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
 import { isWorkspaceUntrustedError, parseTrustDecision } from "./trustCard.js";
+import { isRpcMethodAllowed } from "./rpcAllowlist.js";
+import { securityResponseHeaders } from "./securityHeaders.js";
 
 /**
  * initialize response. The additive `client_id` is this connection's
@@ -154,6 +156,7 @@ async function serveStatic(res: http.ServerResponse, urlPath: string) {
     const ext = path.extname(resolved);
     res.writeHead(200, {
       "Content-Type": MIME[ext] || "application/octet-stream",
+      ...securityResponseHeaders(),
     });
     res.end(data);
   } catch {
@@ -643,12 +646,22 @@ async function main() {
             break;
           }
           case "rpc": {
-            // Generic RPC passthrough: { action: 'rpc', method: '...', params: {...} }
-            if (typeof msg.method !== "string" || msg.method.length === 0) {
+            // RPC passthrough: { action: 'rpc', method: '...', params: {...} }
+            // Strictly allowlisted — never a mutation pass-through to the
+            // daemon's full RPC surface (see rpcAllowlist.ts; the mailbox
+            // action below has the same fail-closed shape).
+            if (
+              typeof msg.method !== "string" ||
+              !isRpcMethodAllowed(msg.method)
+            ) {
+              console.warn(
+                `[web-auth] rejected rpc method: ${String(msg.method)}`,
+              );
               ws.send(
                 JSON.stringify({
-                  type: "error",
-                  message: "Missing 'method' for rpc action",
+                  type: "rpcResult",
+                  method: String(msg.method ?? ""),
+                  error: "Unsupported rpc method",
                 }),
               );
               break;

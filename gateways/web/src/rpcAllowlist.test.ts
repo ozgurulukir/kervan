@@ -1,0 +1,70 @@
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import { RPC_ALLOWED_METHODS, isRpcMethodAllowed } from "./rpcAllowlist.js";
+
+describe("isRpcMethodAllowed", () => {
+  test("allows every method the frontend sends", () => {
+    // Sample from the management panels / tab plumbing in public/app.js.
+    const used = [
+      "session.tokens",
+      "talkTail",
+      "searchHistory",
+      "projectsList",
+      "projectsNew",
+      "config.model",
+      "switchModel",
+      "toolHealth",
+      "specList",
+      "specNew",
+      "specShow",
+      "specStatus",
+      "specRun",
+      "specEdit",
+      "gitCommit",
+      "memoryList",
+      "memoryAdd",
+      "memoryDelete",
+      "cronList",
+      "cronAdd",
+      "cronToggle",
+      "cronRemove",
+      "listMcpServers",
+      "mcpRefresh",
+      "taskList",
+      "taskCreate",
+      "taskStop",
+      "teamList",
+      "teamGet",
+      "catalogWhy",
+      "catalogHistory",
+    ];
+    for (const m of used) assert.equal(isRpcMethodAllowed(m), true, m);
+  });
+
+  test("rejects daemon mutation / trust / config surface", () => {
+    for (const m of [
+      "config.set",
+      "config.reload",
+      "config.show",
+      "trust.add",
+      "trust.revoke",
+      "trust.list",
+      "permissionResponse",
+      "submitMessage",
+      "compact",
+      "abort",
+      "mailboxList",
+      "",
+      undefined,
+      null,
+      42,
+    ]) {
+      assert.equal(isRpcMethodAllowed(m as never), false, String(m));
+    }
+  });
+
+  test("allowlist entries are unique and non-empty", () => {
+    assert.ok(RPC_ALLOWED_METHODS.size > 0);
+    assert.equal(RPC_ALLOWED_METHODS.has(""), false);
+  });
+});
