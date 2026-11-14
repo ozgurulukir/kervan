@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use super::trait_def::*;
 use crate::engine::query_engine::EngineEvent;
-use crate::engine::trust;
 use crate::permissions::gate::PermissionDecision;
 use crate::permissions::manager::PermissionResult;
 
@@ -182,190 +181,7 @@ async fn call_tool_with_abort(
     }
 }
 
-/// Characters/sequences that make a Bash command ineligible for the #334
-/// bundled-script allowance: no chaining, no piping, no backgrounding, no
-/// command/variable substitution, no escaping, no redirection, no brace
-/// expansion, no newline (a second command line). Conservative on purpose — a
-/// command that can compose a second command, feed a payload into a second
-/// interpreter, or expand into different bytes than the ones inspected can
-/// escape the skill directory, which is the only thing the allowance is scoped
-/// to.
-///
-/// `&&` / `||` are redundant now that `&` and `|` are listed; they stay as
-/// belt-and-braces so a future relaxation of the single-char entries cannot
-/// silently re-open chaining.
-const SKILL_SCRIPT_FORBIDDEN: [&str; 15] = [
-    ";", "|", "&", "&&", "||", "$", "$(", "`", ">", "<", "{", "}", "\\", "\n", "\r",
-];
-
-/// `-c` is refused outright: `bash -c '<anything>'` hands an arbitrary program
-/// to a shell, which no path-prefix check can constrain. Shells accept CLUSTERED
-/// short flags, so the check must be by shape, not by exact token: `bash -xc
-/// '<program>'` and `sh -lc '<program>'` are the same escape as `-c`, and
-/// `--command` is the long spelling of it.
-fn skill_script_forbidden_flag(token: &str) -> bool {
-    if token.starts_with("--command") {
-        return true;
-    }
-    token.strip_prefix('-').is_some_and(|rest| {
-        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphabetic()) && rest.contains('c')
-    })
-}
-
-/// Lexically normalize `.` / `..` WITHOUT touching the filesystem (the
-/// existence/canonicalize check comes later, in [`skill_script_canonical`]).
-/// Needed so `../..` escapes are caught even for paths that do not exist yet.
-fn lexical_normalize(path: &std::path::Path) -> std::path::PathBuf {
-    use std::path::Component;
-    let mut out = std::path::PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-/// Split a command into whitespace-separated tokens with simple leading /
-/// trailing quotes stripped (`"/a/b.sh"` ⇒ `/a/b.sh`). Never returns empty
-/// tokens.
-fn skill_script_tokens(command: &str) -> Vec<String> {
-    command
-        .split_whitespace()
-        .map(|t| t.trim_matches('"').trim_matches('\'').to_string())
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
-/// The path-shaped tokens of a command, or `None` when the command is
-/// ineligible for the #334 allowance at all (forbidden metacharacter, a
-/// `-c`-family flag, no path token, or nothing but whitespace). A "path token"
-/// is any token containing `/` or starting with `.` — flags and bare program
-/// names are ignored.
-fn skill_script_path_tokens(command: &str) -> Option<Vec<String>> {
-    if command.trim().is_empty() {
-        return None;
-    }
-    if SKILL_SCRIPT_FORBIDDEN
-        .iter()
-        .any(|needle| command.contains(needle))
-    {
-        return None;
-    }
-    let tokens = skill_script_tokens(command);
-    if tokens.iter().any(|t| skill_script_forbidden_flag(t)) {
-        return None;
-    }
-    let paths: Vec<String> = tokens
-        .into_iter()
-        .filter(|t| t.contains('/') || t.starts_with('.'))
-        .collect();
-    if paths.is_empty() {
-        return None;
-    }
-    Some(paths)
-}
-
-/// Canonical form of `path` for the prefix comparison: lexical `.`/`..`
-/// normalization FIRST (so traversal is removed before any filesystem
-/// question is asked), then `canonicalize` (so a symlink is resolved and the
-/// comparison is against REAL bytes). Returns `None` when the path cannot be
-/// canonicalized — i.e. it does not exist — because an unresolvable path can
-/// never be proven to be inside the activated skill directory.
-fn skill_script_canonical(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    lexical_normalize(path).canonicalize().ok()
-}
-
-/// #334 (policy B) the whole allowance decision, as a pure function.
-///
-/// Returns the ACTIVATED skill directory that the command resolves into when
-/// the invocation is permitted, `None` when it is not. The caller (the
-/// read-only trust-scope gate in [`execute_tool_with_permission`]) skips the
-/// denial only on `Some`, and emits one audit event per PERMITTED call —
-/// i.e. only once permission resolution has cleared the call for execution
-/// (see [`emit_skill_script_allowed`]).
-///
-/// Rules, all of which must hold:
-/// 1. `allow_skill_scripts` (global config, default false) is true;
-/// 2. the activated-directory cell is wired and non-empty;
-/// 3. the tool is exactly `Bash`;
-/// 4. `input.command` carries none of [`SKILL_SCRIPT_FORBIDDEN`] — no `;`,
-///    `|`, `&`, `&&`, `||`, `$`, `$(`, backtick, `>`, `<`, `{`, `}`, `\` or
-///    newline — and no `-c`-family / `--command` flag;
-/// 5. at least one path-shaped token exists and EVERY such token is
-///    ABSOLUTE (the `<skill_content>` wrapper hands the model the absolute
-///    `Skill directory:` line, so relative paths are a contract violation);
-/// 6. every path token canonicalizes to a location under one of the
-///    canonicalized activated skill directories (symlink escapes fail here).
-pub(crate) fn skill_script_dir_allowed(
-    allow_skill_scripts: bool,
-    dirs: Option<&crate::tools::builtins::SkillScriptDirs>,
-    tool_name: &str,
-    input: &Value,
-) -> Option<std::path::PathBuf> {
-    if !allow_skill_scripts {
-        return None;
-    }
-    let dirs = dirs?;
-    if tool_name != "Bash" {
-        return None;
-    }
-    let command = input.get("command").and_then(|v| v.as_str())?;
-    let path_tokens = skill_script_path_tokens(command)?;
-
-    // Snapshot + canonicalize the activated directories (insertion already
-    // canonicalizes; re-canonicalizing keeps the check correct even if a
-    // test/caller seeded the cell by hand).
-    let activated: Vec<std::path::PathBuf> = dirs
-        .read()
-        .map(|set| set.iter().cloned().collect::<Vec<_>>())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|dir| dir.canonicalize().ok())
-        .collect();
-    if activated.is_empty() {
-        return None;
-    }
-
-    let mut matched: Option<std::path::PathBuf> = None;
-    for token in path_tokens {
-        let raw = std::path::Path::new(&token);
-        if !raw.is_absolute() {
-            // Relative path token: the contract is absolute-only.
-            return None;
-        }
-        let canonical = skill_script_canonical(raw)?;
-        let dir = activated
-            .iter()
-            .find(|dir| canonical.starts_with(dir))
-            .cloned()?;
-        matched = Some(dir);
-    }
-    matched
-}
-
-/// Emit the #334 `skill.script_allowed` audit record for a call that is
-/// ACTUALLY about to execute.
-///
-/// Deliberately NOT called where the allowance is granted: the allowance only
-/// skips the read-only trust-scope denial, so a call can still be denied by a
-/// deny rule, a non-interactive bridge, or an operator "no" / ask timeout. The
-/// event means "a skill script was permitted to run", so it is emitted from the
-/// execution sites — after rule resolution (and, when prompted, after the gate
-/// decision) has cleared the call. `audit` is `None` for every non-allowance
-/// call and after the first emission, so calling this on any path is a no-op.
-fn emit_skill_script_allowed(audit: Option<(std::path::PathBuf, String)>) {
-    if let Some((dir, command)) = audit {
-        trust::emit_to(
-            None,
-            trust::skill_script_allowed_event(&dir.to_string_lossy(), &command),
-        );
-    }
-}
+use super::skill_script_policy::{emit_skill_script_allowed, skill_script_dir_allowed};
 
 /// Execute a single tool with permission checking via PermissionManager and PermissionGate.
 ///
@@ -2053,6 +1869,7 @@ mod tests {
         }
         // Not every flag containing a `c` is the escape: only a dash-prefixed
         // run of ASCII letters is (so ordinary flags stay admissible).
+        use crate::tools::skill_script_policy::skill_script_forbidden_flag;
         assert!(!skill_script_forbidden_flag("-la"));
         assert!(!skill_script_forbidden_flag("--color"));
         assert!(!skill_script_forbidden_flag("-"));
