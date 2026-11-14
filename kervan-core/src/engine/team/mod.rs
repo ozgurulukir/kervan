@@ -66,6 +66,7 @@
 //! let mut progress_rx = shared_state.subscribe_progress();
 //! ```
 
+pub mod budget;
 pub mod checkpoint;
 pub mod deliverables;
 pub mod events;
