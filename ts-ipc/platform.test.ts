@@ -142,6 +142,47 @@ describe("platform: KERVAN_SOCKET_DIR override", () => {
       else process.env.KERVAN_SOCKET_DIR = original;
     }
   });
+
+  test("override moves the discovery/meta dir but NOT the Linux fixed socket", () => {
+    if (isWindows()) return; // win32 has no stat-able fixed socket
+    const originalOverride = process.env.KERVAN_SOCKET_DIR;
+    const originalXdg = process.env.XDG_RUNTIME_DIR;
+    const xdgDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-xdg-"));
+    const overrideDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "kervan-override-"),
+    );
+    try {
+      // Linux stub: the fixed socket layout is Linux-only and must not depend
+      // on the host, so pin the platform and a throwaway XDG runtime dir.
+      stubPlatform("linux");
+      process.env.XDG_RUNTIME_DIR = xdgDir;
+      process.env.KERVAN_SOCKET_DIR = overrideDir;
+
+      assert.equal(
+        fixedSocketPath(),
+        path.join(xdgDir, "kervan.sock"),
+        "the fixed rendezvous stays $XDG_RUNTIME_DIR-rooted under the override — mirroring Rust paths.rs::fixed_socket_path, which is what the daemon actually binds",
+      );
+      assert.equal(
+        getSocketDir(),
+        overrideDir,
+        "the override still pins the discovery/meta dir (per-cwd hash sockets + *.json)",
+      );
+      assert.notEqual(
+        path.dirname(fixedSocketPath() ?? ""),
+        getSocketDir(),
+        "under the override the two dirs differ — discovery must scan both (daemonMetaDirs)",
+      );
+    } finally {
+      restorePlatform();
+      if (originalOverride === undefined) delete process.env.KERVAN_SOCKET_DIR;
+      else process.env.KERVAN_SOCKET_DIR = originalOverride;
+      if (originalXdg === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = originalXdg;
+      fs.rmSync(xdgDir, { recursive: true, force: true });
+      fs.rmSync(overrideDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("platform: resolveDaemonConnectPath (fixed-first, Rust-mirrored)", () => {
@@ -160,26 +201,40 @@ describe("platform: resolveDaemonConnectPath (fixed-first, Rust-mirrored)", () =
 
   test("posix: fixed socket file wins when present, cwd-hash fallback otherwise", () => {
     if (isWindows()) return;
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-resolve-"));
-    const original = process.env.KERVAN_SOCKET_DIR;
-    process.env.KERVAN_SOCKET_DIR = tempDir;
+    // Hermetic: both roots are throwaway dirs (the fixed rendezvous stays
+    // $XDG_RUNTIME_DIR-rooted even under KERVAN_SOCKET_DIR, so stubbing only
+    // the override would read the real host's runtime dir).
+    const originalOverride = process.env.KERVAN_SOCKET_DIR;
+    const originalXdg = process.env.XDG_RUNTIME_DIR;
+    const xdgDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-xdg-"));
+    const overrideDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "kervan-resolve-"),
+    );
     try {
-      const fixed = path.join(tempDir, "kervan.sock");
+      stubPlatform("linux");
+      process.env.XDG_RUNTIME_DIR = xdgDir;
+      process.env.KERVAN_SOCKET_DIR = overrideDir;
+
       assert.equal(
         resolveDaemonConnectPath("/some/cwd"),
-        path.join(tempDir, cwdHashSocketName("/some/cwd")),
-        "no fixed socket file yet → per-cwd fallback",
+        path.join(overrideDir, cwdHashSocketName("/some/cwd")),
+        "no fixed socket file yet → per-cwd fallback in the override dir",
       );
+      const fixed = path.join(xdgDir, "kervan.sock");
       fs.writeFileSync(fixed, "");
       assert.equal(
         resolveDaemonConnectPath("/some/cwd"),
         fixed,
-        "existing fixed socket file wins (stale-socket guard)",
+        "existing fixed socket file wins (stale-socket guard) — and it is the XDG one the daemon binds, not a fabricated override path",
       );
     } finally {
-      if (original === undefined) delete process.env.KERVAN_SOCKET_DIR;
-      else process.env.KERVAN_SOCKET_DIR = original;
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      restorePlatform();
+      if (originalOverride === undefined) delete process.env.KERVAN_SOCKET_DIR;
+      else process.env.KERVAN_SOCKET_DIR = originalOverride;
+      if (originalXdg === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = originalXdg;
+      fs.rmSync(xdgDir, { recursive: true, force: true });
+      fs.rmSync(overrideDir, { recursive: true, force: true });
     }
   });
 });

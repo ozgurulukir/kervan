@@ -12,6 +12,7 @@ import { attachControlChannel, type ControlChannel } from "./controlChannel.js";
 import {
   discoverDaemons,
   getSocketDir,
+  probeDaemonSocket,
   resolveFixedSocket as fixedSocketPath,
   type DaemonInfo,
 } from "./daemon.js";
@@ -20,6 +21,7 @@ import {
   fsProbeSupported,
   resolveDaemonConnectPath,
 } from "./platform.js";
+import { daemonSocketStatus } from "./daemonStatus.js";
 import { formatToolHealth, type ToolHealthData } from "./toolHealth.js";
 import type { SearchResult } from "./search.js";
 import type { McpRefreshResult, McpServerList } from "./mcp.js";
@@ -1127,17 +1129,18 @@ async function runDoctor(withProbe = false): Promise<void> {
   }
 
   // 4. Daemon & IPC Socket
-  const fixed = fixedSocketPath();
-  const daemons = discoverDaemons();
-  if ((fixed && fs.existsSync(fixed)) || daemons.length > 0) {
-    console.log(
-      `  ${FG_GREEN}✓${RESET} Daemon Socket: ${FG_GREEN}Active${RESET} ${DIM}(found ${daemons.length} running daemon(s))${RESET}`,
-    );
-  } else {
-    console.log(
-      `  ${FG_YELLOW}○${RESET} Daemon Socket: ${DIM}Idle (will auto-start when needed)${RESET}`,
-    );
-  }
+  // Two independent sources feed this line — a cheap connect to the socket a
+  // client would dial (the real liveness signal, never fs.existsSync) and the
+  // live count from discoverDaemons() — so they are reconciled in one place
+  // (daemonStatus.ts, issue #320). "Active" therefore means "a daemon
+  // answered", it is never printed with a zero count, and a socket file with
+  // nothing behind it reads as a stale socket *with its path* rather than as
+  // a live daemon.
+  const socketStatus = daemonSocketStatus(await probeDaemonSocket());
+  const socketColor = socketStatus.level === "active" ? FG_GREEN : FG_YELLOW;
+  console.log(
+    `  ${socketColor}${socketStatus.mark}${RESET} Daemon Socket: ${socketColor}${socketStatus.text}${RESET}`,
+  );
 
   // 5. Sandbox backend
   let hasBwrap = false;

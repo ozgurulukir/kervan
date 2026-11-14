@@ -8,12 +8,22 @@
  *     `<temp>/kervan-sockets/<name>`.
  *   - Fallback socket (per-cwd hash names): `<socket_dir()>/<name>`.
  *
+ * The one overlay on that derivation is `KERVAN_SOCKET_DIR`: a non-blank
+ * value pins `<socket_dir()>` — the directory anchoring per-cwd hash sockets
+ * and the `*.json` discovery metadata — exactly like the Rust override. It
+ * deliberately does **not** move the Linux fixed socket: `paths.rs:83-99`
+ * keeps `fixed_socket_path()` `$XDG_RUNTIME_DIR`-rooted regardless of the
+ * override, and the daemon that actually binds that socket is Rust, so a
+ * TypeScript client that fabricated a relocated rendezvous would dial a path
+ * nobody listens on (issue #320 AC3 — discovery covers both directories
+ * instead; see `daemonMetaDirs()`).
+ *
  * Windows maps the same logical socket file names onto named pipes:
  *   `\\.\pipe\kervan-<file_name>` (exactly the Rust derivation: the
  *   namespaced suffix is `kervan-<file_name>`, interprocess prepends the
  *   `\\.\pipe\` root). Named pipes cannot be stat'ed, so every
  *   `fs.existsSync` pre-check must be skipped on win32 — see
- *   `fsProbeSupported` and `connectUntilClosed`.
+ *   `fsProbeSupported`, `probeSocketAnswer` and `connectUntilClosed`.
  *
  * Derivation parity is pinned by `ts-ipc/test-vectors.json`, a shared
  * fixture also asserted by the Rust unit tests in
@@ -23,6 +33,7 @@
  */
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { SOCKET_NAME } from "./brand.js";
@@ -41,6 +52,18 @@ export function isWindows(): boolean {
 }
 
 /**
+ * `KERVAN_SOCKET_DIR` when it pins the socket root (non-blank), else `null`.
+ * The predicate behind `getSocketDir()` only: the Rust daemon applies the
+ * override to `socket_dir()`-anchored artifacts alone and keeps the Linux
+ * fixed socket `$XDG_RUNTIME_DIR`-rooted (`paths.rs:83-99`), so
+ * `fixedSocketPath()` must not consult this.
+ */
+function socketDirOverride(): string | null {
+  const override = process.env.KERVAN_SOCKET_DIR;
+  return override && override.trim().length > 0 ? override : null;
+}
+
+/**
  * Directory anchoring local-socket metadata (`<socket>.json` sibling meta
  * files written by the daemon). On unix the socket files live here too;
  * on Windows the named pipes live in the pipe namespace while this
@@ -56,9 +79,7 @@ export function isWindows(): boolean {
  * unchanged.
  */
 export function getSocketDir(): string {
-  const override = process.env.KERVAN_SOCKET_DIR;
-  if (override && override.trim().length > 0) return override;
-  return path.join(os.tmpdir(), SOCKET_DIR_NAME);
+  return socketDirOverride() ?? path.join(os.tmpdir(), SOCKET_DIR_NAME);
 }
 
 /**
@@ -116,6 +137,16 @@ export function toConnectPath(socketPath: string): string {
  *   win32: `null` — there is no stat-able socket file; discovery goes
  *   through the meta-directory scan and named pipes.
  *   Other unices: `<socket_dir>/<name>`.
+ *
+ * `KERVAN_SOCKET_DIR` is deliberately **not** honored here: the Rust daemon
+ * that binds this socket keeps the Linux fixed path `$XDG_RUNTIME_DIR`-rooted
+ * regardless of the override (`kervan-core/src/platform/paths.rs:83-99`,
+ * `docs/INTERNALS.md`, `docs/CONFIGURATION.md`). Honoring it in the TS mirror
+ * would fabricate a rendezvous nobody listens on — doctor would print Idle
+ * while the daemon answers, and clients would dial a dead path. The override
+ * only moves `getSocketDir()` (per-cwd hash sockets + discovery metadata);
+ * `daemonMetaDirs()` scans *both* directories so discovery still finds a
+ * daemon registered next to either socket.
  */
 export function fixedSocketPath(): string | null {
   if (isWindows()) return null;
@@ -195,4 +226,37 @@ export async function connectUntilClosed(
     if (isDaemonAbsentError(err)) return false;
     throw err;
   }
+}
+
+/**
+ * Cheap liveness probe: does a daemon actually *answer* at `socketPath`?
+ *
+ * This is the handshake the one-shot clients open (`net.createConnection`
+ * on the same connect path `IpcClient` dials), but deliberately sans
+ * protocol: connect, then drop the socket. A socket *file* on disk says
+ * nothing about the process behind it — a daemon killed without unlinking
+ * leaves the file behind forever — so liveness must come from a connect,
+ * never from `fs.existsSync` (issue #320 AC2).
+ *
+ * Resolves `true` the moment the connect succeeds, `false` on any failure
+ * (missing file, refused, timed out, permission denied, …). Never rejects:
+ * a probe is diagnostic, and doctor must not crash on an unusable socket.
+ * `timeoutMs` bounds a socket that accepts nothing (a full listen backlog),
+ * which would otherwise stall doctor indefinitely.
+ */
+export async function probeSocketAnswer(
+  socketPath: string,
+  timeoutMs: number = 500,
+): Promise<boolean> {
+  const connectPath = toConnectPath(socketPath);
+  return new Promise<boolean>((resolve) => {
+    const socket = net.createConnection(connectPath);
+    const finish = (answered: boolean) => {
+      socket.destroy();
+      resolve(answered);
+    };
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    socket.setTimeout(timeoutMs, () => finish(false));
+  });
 }
