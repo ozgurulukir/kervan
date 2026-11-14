@@ -73,6 +73,16 @@ export class IpcClient {
    * @returns The result field from the JSON-RPC response
    * @throws Error if the response contains an error, the request times out, or the connection is lost
    */
+  request<M extends keyof IpcMethodMap>(
+    method: M,
+    params?: IpcMethodMap[M]["params"],
+    timeoutMs?: number,
+  ): Promise<IpcMethodMap[M]["result"]>;
+  request<T = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMs?: number,
+  ): Promise<T>;
   async request<T = unknown>(
     method: string,
     params?: unknown,

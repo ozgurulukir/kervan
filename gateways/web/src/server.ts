@@ -8,7 +8,10 @@ import * as path from "path";
 import * as os from "os";
 import * as crypto from "crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import { createLogger } from "kervan-ipc/logger";
 import { isOriginAllowed } from "./origin.js";
+
+const logger = createLogger("web");
 import { discoverDaemons } from "./discovery.js";
 import {
   isMailboxMethod,
@@ -132,7 +135,7 @@ function getPublicDir(): string {
   if (fs.existsSync(path.join(candidate, "index.html")))
     return path.resolve(candidate);
   // Fallback
-  console.error("Cannot find public directory!");
+  logger.error("Cannot find public directory!");
   return path.resolve("public");
 }
 
@@ -160,7 +163,7 @@ async function serveStatic(res: http.ServerResponse, urlPath: string) {
     });
     res.end(data);
   } catch {
-    console.error(`404: ${resolved}`);
+    logger.error(`404: ${resolved}`);
     res.writeHead(404, securityResponseHeaders());
     res.end("Not Found");
   }
@@ -192,10 +195,10 @@ async function main() {
   const daemons = discoverDaemons();
   const daemon = selectNewestDaemon(daemons);
   if (!daemon) {
-    console.error("No Kervan daemon found. Start one first with: kervan");
+    logger.error("No Kervan daemon found. Start one first with: kervan");
     process.exit(1);
   }
-  console.log(`Found daemon pid=${daemon.pid} cwd=${daemon.cwd}`);
+  logger.info(`Found daemon pid=${daemon.pid} cwd=${daemon.cwd}`);
 
   // HTTP server
   const server = http.createServer((req, res) => {
@@ -223,7 +226,7 @@ async function main() {
   // Surface listen failures (e.g. port already in use) instead of letting the
   // unhandled 'error' event crash with a raw stack trace.
   server.on("error", (err: Error) => {
-    console.error(`Failed to start Kervan Web gateway: ${err.message}`);
+    logger.error(`Failed to start Kervan Web gateway: ${err.message}`);
     process.exit(1);
   });
 
@@ -237,7 +240,7 @@ async function main() {
         req.headers.host,
       )
     ) {
-      console.warn(
+      logger.warn(
         `[web-auth] 403 Forbidden WebSocket upgrade from ${req.socket.remoteAddress} (origin: ${req.headers.origin})`,
       );
       socket.write(
@@ -266,7 +269,7 @@ async function main() {
     }
 
     if (!isValidToken(token, expectedToken)) {
-      console.warn(
+      logger.warn(
         `[web-auth] 401 Unauthorized WebSocket upgrade attempt from ${req.socket.remoteAddress}`,
       );
       socket.write(
@@ -280,7 +283,7 @@ async function main() {
       /([?&])token=[^&]*/g,
       "$1token=[REDACTED]",
     );
-    console.log(`HTTP upgrade request (authenticated): ${redactedUrl}`);
+    logger.info(`HTTP upgrade request (authenticated): ${redactedUrl}`);
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req);
     });
@@ -322,7 +325,7 @@ async function main() {
       const onClose = () => finish();
       const armIdle = () => {
         idleTimer = setTimeout(() => {
-          console.warn(`[trust] card idle timeout (session=${session})`);
+          logger.warn(`[trust] card idle timeout (session=${session})`);
           if (ws.readyState === WebSocket.OPEN) ws.close();
           finish();
         }, TRUST_CARD_IDLE_MS);
@@ -332,9 +335,7 @@ async function main() {
         if (choice === null) return;
         finish();
         if (choice === "deny") {
-          console.warn(
-            `[trust] operator denied workspace (session=${session})`,
-          );
+          logger.warn(`[trust] operator denied workspace (session=${session})`);
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "trustDenied", data: { session } }));
           }
@@ -353,7 +354,7 @@ async function main() {
               scope: choice,
               via: "web",
             });
-            console.log(
+            logger.info(
               `[trust] granted ${choice} via web card (session=${session}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
             );
             if (ws.readyState === WebSocket.OPEN) {
@@ -371,7 +372,7 @@ async function main() {
             grantIpc.disconnect();
           }
         } catch (err: any) {
-          console.error(`[trust] trust.add failed: ${err?.message || err}`);
+          logger.error(`[trust] trust.add failed: ${err?.message || err}`);
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
               JSON.stringify({
@@ -398,7 +399,7 @@ async function main() {
       requestedSession === "home" || (!queryCwd && !requestedSession);
     const wsCwd = queryCwd || cwd;
     const sharedSessionId = requestedSession || (isHome ? "home" : "web");
-    console.log(
+    logger.info(
       `WebSocket client connected (cwd: ${wsCwd}, session: ${sharedSessionId})`,
     );
 
@@ -425,9 +426,9 @@ async function main() {
     const ipc = new IpcClient();
     let initResult: WebInitializeResult;
     try {
-      console.log(`Connecting to daemon socket: ${daemon.socket}`);
+      logger.info(`Connecting to daemon socket: ${daemon.socket}`);
       await ipc.connect(daemon.socket);
-      console.log("IPC connected, sending initialize...");
+      logger.info("IPC connected, sending initialize...");
       initResult = await ipc.request<WebInitializeResult>(
         "initialize",
         initParams,
@@ -439,7 +440,7 @@ async function main() {
       // interactive here: show the trust card and wait for the decision.
       const trustData = isWorkspaceUntrustedError(err);
       if (trustData) {
-        console.warn(
+        logger.warn(
           `[trust] untrusted workspace (session=${sharedSessionId}, cwd=${wsCwd}): ${trustData.canonical_path}`,
         );
         if (ws.readyState === WebSocket.OPEN) {
@@ -461,7 +462,7 @@ async function main() {
         await runTrustCardFlow(ws, daemon.socket, wsCwd, sharedSessionId);
         return;
       }
-      console.error("IPC init failed:", err.message);
+      logger.error(`IPC init failed: ${err.message}`);
       ws.send(
         JSON.stringify({
           type: "error",
@@ -480,7 +481,7 @@ async function main() {
     // Observability: knowing whether stream/event filtering is actually
     // enforced saves an entire diagnosis session when foreign/other-tab
     // events show up in a tab.
-    console.log(
+    logger.info(
       ownClientId !== null
         ? `Ownership gate ACTIVE (client_id=${ownClientId}, session=${sharedSessionId})`
         : `Ownership gate INACTIVE (legacy daemon, no client_id, session=${sharedSessionId})`,
@@ -495,7 +496,7 @@ async function main() {
 
     const notifyDaemonDown = (err: Error) => {
       if (ws.readyState === WebSocket.OPEN) {
-        console.error(`[web] daemon IPC disconnected: ${err.message}`);
+        logger.error(`[web] daemon IPC disconnected: ${err.message}`);
         ws.send(
           JSON.stringify({
             type: "error",
@@ -520,7 +521,7 @@ async function main() {
       if (
         !mayForwardTerminalEvent(params, ownClientId, pendingTurns.hasPending())
       ) {
-        console.log(
+        logger.info(
           `[ownership] dropped terminal stream event with no in-flight turn (client_id=${ownClientId})`,
         );
         return;
@@ -538,7 +539,7 @@ async function main() {
     ipc.onNotification("client_id_changed", (params) => {
       const next = (params as { client_id?: number } | null)?.client_id;
       if (typeof next === "number") {
-        console.log(
+        logger.info(
           `Daemon switched this connection to client_id=${next} (session=${sharedSessionId})`,
         );
         ownClientId = next;
@@ -651,14 +652,17 @@ async function main() {
             // daemon's full RPC surface (see rpcAllowlist.ts; the mailbox
             // action below has the same fail-closed shape).
             const rpcMethod: unknown = msg.method;
-            if (typeof rpcMethod !== "string" || !isRpcMethodAllowed(rpcMethod)) {
+            if (
+              typeof rpcMethod !== "string" ||
+              !isRpcMethodAllowed(rpcMethod)
+            ) {
               // The frontend reads failures from msg.data.error; echo the
               // method in the same shape. Log value is client-controlled —
               // strip control chars and truncate to prevent log forgery.
               const rejected = String(rpcMethod)
                 .replace(/[^\x20-\x7e]/g, "")
                 .slice(0, 80);
-              console.warn(`[web-auth] rejected rpc method: ${rejected}`);
+              logger.warn(`[web-auth] rejected rpc method: ${rejected}`);
               ws.send(
                 JSON.stringify({
                   type: "rpcResult",
@@ -714,7 +718,7 @@ async function main() {
               mailboxData,
               warnings,
             );
-            for (const warning of warnings) console.warn(warning);
+            for (const warning of warnings) logger.warn(warning);
             ws.send(
               JSON.stringify({
                 type: "mailboxResult",
@@ -770,7 +774,7 @@ async function main() {
     });
 
     ws.on("close", () => {
-      console.log("WebSocket client disconnected");
+      logger.info("WebSocket client disconnected");
       closeDataWatchers(ws);
       ipc.disconnect();
       control.close();
@@ -779,7 +783,7 @@ async function main() {
     // Every handler is wired; only now tell the browser we are ready. It
     // replies to "init" immediately (session tokens, history tail) and the
     // WebSocket discards events emitted while no listener is attached.
-    console.log("Initialize done, sending to browser");
+    logger.info("Initialize done, sending to browser");
     ws.send(
       JSON.stringify({
         type: "init",
@@ -792,17 +796,17 @@ async function main() {
 
   server.listen(port, host, () => {
     const displayUrl = `http://${host === "0.0.0.0" ? "localhost" : host}:${port}/?token=${expectedToken}`;
-    console.log(`\n⛵ Kervan Web running at ${displayUrl}`);
-    console.log(
+    logger.info(`\n⛵ Kervan Web running at ${displayUrl}`);
+    logger.info(
       `   Host: ${host} (localhost-only default; use --host 0.0.0.0 for LAN access)`,
     );
-    console.log(`   CWD: ${cwd}`);
-    console.log(`   Daemon: pid=${daemon.pid}`);
-    console.log(`   Public: ${PUBLIC_DIR}\n`);
+    logger.info(`   CWD: ${cwd}`);
+    logger.info(`   Daemon: pid=${daemon.pid}`);
+    logger.info(`   Public: ${PUBLIC_DIR}\n`);
   });
 }
 
 main().catch((err) => {
-  console.error("Fatal:", err);
+  logger.error(`Fatal: ${err}`);
   process.exit(1);
 });
