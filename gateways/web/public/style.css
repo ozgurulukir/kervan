@@ -1917,6 +1917,14 @@ input#graph-scrub-slider {
   color: var(--accent); font-size: 0.85em; cursor: pointer; transition: background 0.15s; }
 .sui-btn:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
+/* #316: panel export affordance (CSV / MD, pure client-side download) */
+.sui-export { display: flex; gap: 6px; justify-content: flex-end; margin-bottom: 6px; }
+.sui-export-btn { padding: 1px 8px; border: 1px solid var(--border); border-radius: 4px;
+  background: transparent; color: var(--accent); font-size: 0.72em; font-weight: 600;
+  letter-spacing: 0.04em; cursor: pointer; }
+.sui-export-btn:hover { border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
 .sui-kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; font-size: 0.9em; }
 .sui-kv-k { opacity: 0.65; white-space: nowrap; }
 .sui-kv-v { font-variant-numeric: tabular-nums; }
