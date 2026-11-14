@@ -582,6 +582,13 @@ QueryEngine.submit_message_with_attachments()
                 └── Skill extraction if applicable
 ```
 
+**Gateway routing:** when the resolved base URL host is `opencode.ai` (or a
+subdomain), `UnifiedClient` stamps `x-opencode-session` with the query's
+session id so the gateway can pin the conversation to one upstream and keep
+its prompt cache warm. Auxiliary calls without a conversation (for example
+connection pre-warm) reuse a client-stable UUID. The id is header-only and is
+never serialized into the request body; other providers never receive it.
+
 ### Tool-Use / Tool-Result Pairing Hygiene
 
 A user message whose `tool_result` has no matching assistant `tool_use` (and

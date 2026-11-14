@@ -23,6 +23,10 @@ pub struct OpenAiClient {
     http_client: reqwest::Client,
     api_key: String,
     base_url: String,
+    /// True when the endpoint requires `x-opencode-session`.
+    requires_session_header: bool,
+    /// Client-stable id used when a request carries no session id.
+    session_header_fallback: String,
 }
 
 impl OpenAiClient {
@@ -37,23 +41,38 @@ impl OpenAiClient {
             builder = builder.http1_only();
         }
         let http_client = builder.build().expect("Failed to build HTTP client");
+        let base_url = config
+            .base_url
+            .unwrap_or_else(|| DEFAULT_OPENAI_URL.to_string());
         Self {
             http_client,
             api_key: config.api_key,
-            base_url: config
-                .base_url
-                .unwrap_or_else(|| DEFAULT_OPENAI_URL.to_string()),
+            requires_session_header: super::is_opencode_endpoint(&base_url),
+            session_header_fallback: uuid::Uuid::new_v4().to_string(),
+            base_url,
+        }
+    }
+
+    /// Resolve the chat completions endpoint from the configured base URL.
+    fn chat_completions_url(&self) -> String {
+        if self.base_url.contains("/chat/completions") {
+            self.base_url.clone()
+        } else if self.base_url.ends_with("/v1") || self.base_url.ends_with("/v4") {
+            format!("{}/chat/completions", self.base_url)
+        } else {
+            format!("{}/v1/chat/completions", self.base_url)
         }
     }
 
     /// Pre-warm the TLS connection pool by sending a lightweight request.
     pub async fn prewarm(&self) {
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        let url = self.chat_completions_url();
         match self
             .http_client
             .post(&url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("content-type", "application/json")
+            .headers(self.session_headers(None))
             .body("{}")
             .send()
             .await
@@ -61,6 +80,18 @@ impl OpenAiClient {
             Ok(_) => eprintln!("API connection pre-warmed (OpenAI)"),
             Err(e) => eprintln!("API pre-warm failed (non-fatal): {}", e),
         }
+    }
+
+    /// Headers the OpenCode gateway requires for routing affinity.
+    fn session_headers(&self, session_id: Option<&str>) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if self.requires_session_header {
+            let value = super::opencode_session_id(session_id, &self.session_header_fallback);
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(&value) {
+                headers.insert("x-opencode-session", value);
+            }
+        }
+        headers
     }
 
     /// Convert Anthropic-format request to OpenAI chat completion request.
@@ -330,13 +361,7 @@ impl OpenAiClient {
         request: CreateMessageRequest,
     ) -> Result<OpenAiSseStream, ApiError> {
         let body = self.convert_request(&request);
-        let url = if self.base_url.contains("/chat/completions") {
-            self.base_url.clone()
-        } else if self.base_url.ends_with("/v1") || self.base_url.ends_with("/v4") {
-            format!("{}/chat/completions", self.base_url)
-        } else {
-            format!("{}/v1/chat/completions", self.base_url)
-        };
+        let url = self.chat_completions_url();
 
         let response = self
             .http_client
@@ -344,6 +369,7 @@ impl OpenAiClient {
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
+            .headers(self.session_headers(request.session_id.as_deref()))
             .json(&body)
             .send()
             .await
@@ -792,6 +818,37 @@ mod tests {
         let client = OpenAiClient::new(config);
         assert_eq!(client.api_key, "test-key");
         assert_eq!(client.base_url, "https://api.openai.com");
+    }
+
+    #[test]
+    fn opencode_endpoint_sends_session_header() {
+        let client = OpenAiClient::new(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: Some("https://opencode.ai/inference/go/openai/v1".to_string()),
+            max_retries: None,
+            api_path: None,
+        });
+        let headers = client.session_headers(Some("conv-42"));
+        assert_eq!(headers.get("x-opencode-session").unwrap(), "conv-42");
+        // Auxiliary calls with no conversation still get a routable id.
+        assert!(client
+            .session_headers(None)
+            .get("x-opencode-session")
+            .is_some());
+    }
+
+    #[test]
+    fn other_endpoints_get_no_session_header() {
+        let client = OpenAiClient::new(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: Some("https://api.z.ai/api/coding/paas/v4".to_string()),
+            max_retries: None,
+            api_path: None,
+        });
+        assert!(client
+            .session_headers(Some("conv-42"))
+            .get("x-opencode-session")
+            .is_none());
     }
 
     #[test]

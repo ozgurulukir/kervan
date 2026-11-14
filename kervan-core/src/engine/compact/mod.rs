@@ -195,6 +195,7 @@ pub async fn context_overflow_compact(
             stream: true,
             thinking: None,
             metadata: None,
+            session_id: config.session_id.clone(),
         };
         let compact_abort_rx = config.abort_rx.clone();
         let compact_api_client = Arc::clone(&config.api_client);

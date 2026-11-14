@@ -116,6 +116,22 @@ The frictionless path for first-run provider setup. The wizard writes the same
 | `--no-probe`           | Skip the verification call                   |
 | `--strict-probe`       | Abort without saving when verification fails |
 
+### Provider Routing Headers
+
+A `model_profiles.<name>.base_url` whose host is `opencode.ai` (or a
+subdomain) is treated as the OpenCode managed-inference gateway. That gateway
+requires a stable per-conversation session token on every request and rejects
+requests without it with `400 MissingSessionID`. Kervan sends the engine's
+session id as `x-opencode-session` automatically, falling back to a
+client-stable UUID for auxiliary calls that have no conversation (for example
+connection pre-warm). Kervan also identifies itself with the `kervan/1.0.0`
+User-Agent.
+
+The header is scoped to the `opencode.ai` host, so credentials and session
+ids are not sent to other providers. If you reach the gateway through a custom
+proxy domain, point `base_url` at the `opencode.ai` endpoint directly or have
+the proxy inject `x-opencode-session` itself.
+
 `kervan doctor --probe` re-runs the verification against the saved primary
 profile; plain `kervan doctor` stays offline (presence checks only).
 

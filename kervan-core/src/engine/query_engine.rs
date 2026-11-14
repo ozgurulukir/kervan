@@ -904,6 +904,7 @@ impl QueryEngine {
             stream: true,
             thinking: None,
             metadata: None,
+            session_id: self.config.session_id.clone(),
         };
 
         let stream_result = self.config.api_client.create_message_stream(request).await;

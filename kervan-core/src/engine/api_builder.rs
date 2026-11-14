@@ -397,6 +397,7 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
             })),
         },
         metadata: None,
+        session_id: config.session_id.clone(),
     }
 }
 

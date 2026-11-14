@@ -25,6 +25,10 @@ pub struct AnthropicClient {
     base_url: String,
     max_retries: u32,
     api_path: Option<String>,
+    /// True when the endpoint requires `x-opencode-session`.
+    requires_session_header: bool,
+    /// Client-stable id used when a request carries no session id.
+    session_header_fallback: String,
 }
 
 // --- Request types ---
@@ -44,6 +48,11 @@ pub struct CreateMessageRequest {
     pub thinking: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
+    /// Conversation id for provider routing affinity (currently sent as
+    /// `x-opencode-session` to the OpenCode gateway). Never serialized into
+    /// the request body.
+    #[serde(skip)]
+    pub session_id: Option<String>,
 }
 
 impl CreateMessageRequest {
@@ -73,6 +82,7 @@ impl CreateMessageRequest {
             stream: true,
             thinking: None,
             metadata: None,
+            session_id: main_request.session_id.clone(),
         }
     }
 }
@@ -339,12 +349,15 @@ impl AnthropicClient {
 
         let http_client = builder.build().expect("Failed to build HTTP client");
 
+        let base_url = config
+            .base_url
+            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self {
             http_client,
             api_key: config.api_key,
-            base_url: config
-                .base_url
-                .unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
+            requires_session_header: super::is_opencode_endpoint(&base_url),
+            session_header_fallback: uuid::Uuid::new_v4().to_string(),
+            base_url,
             max_retries: config.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
             api_path: config.api_path,
         }
@@ -380,6 +393,7 @@ impl AnthropicClient {
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
+            .headers(self.session_headers(None))
             .body("{}")
             .send()
             .await
@@ -387,6 +401,18 @@ impl AnthropicClient {
             Ok(_) => eprintln!("API connection pre-warmed (Anthropic)"),
             Err(e) => eprintln!("API pre-warm failed (non-fatal): {}", e),
         }
+    }
+
+    /// Headers the OpenCode gateway requires for routing affinity.
+    fn session_headers(&self, session_id: Option<&str>) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if self.requires_session_header {
+            let value = super::opencode_session_id(session_id, &self.session_header_fallback);
+            if let Ok(value) = reqwest::header::HeaderValue::from_str(&value) {
+                headers.insert("x-opencode-session", value);
+            }
+        }
+        headers
     }
 
     /// Sends a streaming message creation request and returns an async stream of SSE events.
@@ -430,6 +456,7 @@ impl AnthropicClient {
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
+            .headers(self.session_headers(request.session_id.as_deref()))
             .json(&request)
             .send()
             .await
@@ -766,6 +793,22 @@ mod tests {
     }
 
     #[test]
+    fn opencode_endpoint_sends_session_header() {
+        let client = AnthropicClient::new(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: Some("https://opencode.ai/inference/go/anthropic".to_string()),
+            max_retries: None,
+            api_path: None,
+        });
+        let headers = client.session_headers(Some("conv-42"));
+        assert_eq!(headers.get("x-opencode-session").unwrap(), "conv-42");
+        assert!(client
+            .session_headers(None)
+            .get("x-opencode-session")
+            .is_some());
+    }
+
+    #[test]
     fn test_client_custom_config() {
         let client = AnthropicClient::new(ApiClientConfig {
             api_key: "sk-ant-test".to_string(),
@@ -790,6 +833,7 @@ mod tests {
             stream: true,
             thinking: None,
             metadata: None,
+            session_id: None,
         };
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["model"], "claude-sonnet-4-20250514");
@@ -817,12 +861,15 @@ mod tests {
             stream: true,
             thinking: Some(serde_json::json!({"type": "enabled", "budget_tokens": 1024})),
             metadata: Some(serde_json::json!({"user_id": "test"})),
+            session_id: Some("test-session".to_string()),
         };
         let json = serde_json::to_value(&request).unwrap();
         assert!(json.get("system").is_some());
         assert!(json.get("tools").is_some());
         assert!(json.get("thinking").is_some());
         assert!(json.get("metadata").is_some());
+        // The routing session id is header-only and must never enter the body.
+        assert!(json.get("session_id").is_none());
     }
 
     // --- ApiErrorDetail tests ---

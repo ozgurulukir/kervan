@@ -1245,9 +1245,13 @@ fn maybe_spawn_session_memory_update(messages: &[Message], config: &QueryLoopCon
             let sm_arc = Arc::clone(sm);
             let api = Arc::clone(&config.api_client);
             let mdl = config.model.clone();
+            let session_id = config.session_id.clone();
             let existing = sm.get();
             tokio::spawn(async move {
-                update_session_memory_background(msgs_clone, sm_arc, api, mdl, existing).await;
+                update_session_memory_background(
+                    msgs_clone, sm_arc, api, mdl, existing, session_id,
+                )
+                .await;
             });
         }
     }
@@ -1337,6 +1341,7 @@ pub async fn update_session_memory_background(
     api_client: Arc<UnifiedClient>,
     model: String,
     existing_summary: String,
+    session_id: Option<String>,
 ) {
     let msg_count = messages.len();
     if msg_count < 4 {
@@ -1400,6 +1405,7 @@ pub async fn update_session_memory_background(
         stream: true,
         thinking: None,
         metadata: None,
+        session_id,
     };
 
     match api_client.create_message_stream(request).await {
