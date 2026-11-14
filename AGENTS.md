@@ -14,7 +14,7 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
   - `src/permissions/` — Tool permission gates, auto-allow rules, operator Consent Gate (`distributed_gate.rs`).
   - `src/tools/` — Builtin tools (`builtins/`), executor, registry, and `trait_def.rs` (`Tool`, `ToolContext`, `ExecutionLocality`).
   - `src/ipc/` — Unix domain socket JSON-RPC router (`router.rs`), event broadcasting (`events.rs`).
-  - `src/config/` — Strongly typed configuration schema (`schema.rs`), 5-tier hierarchical scoping (`hierarchy.rs`).
+  - `src/config.rs` — Strongly typed configuration schema and the 5-tier hierarchical loader (`load_hierarchical_config`).
   - `src/startup.rs` & `src/shared_client/` — Bin-crate items for daemon initialization, launch flags, and shared client helpers.
 - `ts-ipc/` — TypeScript shared IPC client library (`kervan-ipc`), CLI (`cli.ts`), TUI, and Gateway SDK (`gateway/commandBridge.ts`).
 - `gateways/` — Chat surface gateways (`telegram/`, `feishu/`, `whatsapp/`, `web/`) connecting to the daemon over `$XDG_RUNTIME_DIR/kervan.sock`.

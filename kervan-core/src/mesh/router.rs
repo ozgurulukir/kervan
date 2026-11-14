@@ -425,7 +425,11 @@ impl MeshStreamRouter {
             taken
         };
         for entry in stale_cas {
-            entry.staging.lock().unwrap().purge();
+            entry
+                .staging
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .purge();
             let _ = entry.tx.send(Err(CasTransferError::Aborted(format!(
                 "mesh connection to peer '{node_id}' dropped during CAS transfer"
             ))));
@@ -801,7 +805,12 @@ impl MeshStreamRouter {
                 Some(e) if e.node_id == node_id => e,
                 _ => return,
             };
-            let expected = entry.staging.lock().unwrap().expected_sha256().to_string();
+            let expected = entry
+                .staging
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .expected_sha256()
+                .to_string();
             (entry.staging.clone(), entry.store.clone(), expected)
         };
 
@@ -818,7 +827,7 @@ impl MeshStreamRouter {
             }
         };
 
-        let received = staging.lock().unwrap().received();
+        let received = staging.lock().unwrap_or_else(|e| e.into_inner()).received();
         let max_bytes = *self.cas_max_bytes.read().await;
         if received + data.len() as u64 > max_bytes as u64 {
             self.fail_pending(
@@ -838,7 +847,10 @@ impl MeshStreamRouter {
             let offset = chunk.offset;
             let is_last = chunk.is_last;
             tokio::task::spawn_blocking(move || {
-                staging.lock().unwrap().write_chunk(offset, &data, is_last)
+                staging
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .write_chunk(offset, &data, is_last)
             })
             .await
         };
@@ -873,7 +885,10 @@ impl MeshStreamRouter {
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&chunk.transfer_id);
                 if let Some(entry) = taken {
-                    let committed = staging.lock().unwrap().commit(&store);
+                    let committed = staging
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .commit(&store);
                     match committed {
                         Ok(path) => {
                             let _ = entry.tx.send(Ok(path));
@@ -881,7 +896,7 @@ impl MeshStreamRouter {
                                 .await;
                         }
                         Err(e) => {
-                            staging.lock().unwrap().purge();
+                            staging.lock().unwrap_or_else(|e| e.into_inner()).purge();
                             let _ = entry
                                 .tx
                                 .send(Err(CasTransferError::Internal(e.to_string())));
@@ -920,7 +935,11 @@ impl MeshStreamRouter {
             .unwrap_or_else(|e| e.into_inner())
             .remove(transfer_id);
         if let Some(entry) = taken {
-            entry.staging.lock().unwrap().purge();
+            entry
+                .staging
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .purge();
             let _ = entry.tx.send(Err(err));
         }
     }
@@ -959,7 +978,11 @@ impl MeshStreamRouter {
             }
         };
         if let Some(entry) = taken {
-            entry.staging.lock().unwrap().purge();
+            entry
+                .staging
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .purge();
             let _ = entry.tx.send(Err(err));
         }
     }

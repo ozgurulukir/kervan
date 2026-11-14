@@ -56,9 +56,10 @@ export async function createIpcConnection(
   // This is required by the backend
   try {
     await client.request("initialize", buildTuiInitParams(config), 10000);
-  } catch (err) {
-    // Log but continue - some backends may not require initialize
-    console.log("Initialize response received");
+  } catch {
+    // Continue without initialize — some backends may not require it.
+    // No console output here: this runs inside the live Ink UI, where any
+    // stray console line paints over the rendered TUI.
   }
 
   return client;
