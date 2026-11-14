@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod mcp;
 pub mod mesh;
 pub mod models;
+pub mod net_guard;
 pub mod permissions;
 pub mod platform;
 pub mod state;
