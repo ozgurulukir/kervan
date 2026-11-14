@@ -80,6 +80,14 @@
       <div id="demo5"></div>
     </div>
 
+    <div class="demo-box">
+      <div class="demo-label">
+        Örnek 6 — activity-feed + <code>"searchable": true</code> (metin araması
+        VE kind seçimi VE tone çipleri; hepsi birlikte süzer)
+      </div>
+      <div id="demo6"></div>
+    </div>
+
     <script type="application/json" id="spec1">
       {
         "children": [
@@ -338,6 +346,97 @@
       }
     </script>
 
+    <script type="application/json" id="spec6">
+      {
+        "type": "activity-feed",
+        "title": "Fleet — filtrelenebilir canlı akış",
+        "searchable": true,
+        "emptyText": "Bu demoda henüz olay yok."
+      }
+    </script>
+
+    <script>
+      // #317 demo transport. smartui-demo.html has no gateway WebSocket, so an
+      // `activity-feed` panel would answer its own data request with the
+      // "Event feed unavailable." fallback after the 8s timeout. Answer that
+      // request with a STATIC sample feed instead: the panel then runs its
+      // real pipeline (filter → cap → newest-first) over it, so the text box,
+      // the kind dropdown and the "errors only" / "warnings only" chips are
+      // all demoable offline — including the "n of m rows hidden by filter"
+      // empty state.
+      (function () {
+        const now = Date.now();
+        const ago = (min) => new Date(now - min * 60000).toISOString();
+        const sample = [
+          {
+            ts: ago(12),
+            kind: "session.wake",
+            agent: "orchestrator",
+            session: "wake-1",
+          },
+          {
+            ts: ago(9),
+            kind: "mailbox.delivered",
+            agent: "courier",
+            correlation_id: "corr-77",
+          },
+          {
+            ts: ago(7),
+            kind: "fixture.run.skip",
+            agent: "scheduler",
+            fixture: "pr-sweep",
+            reason: "hop limit reached",
+          },
+          {
+            ts: ago(6),
+            kind: "dispatch.remote",
+            agent: "reviewer",
+            node: "urn:kervan:node:abc12345",
+            correlation_id: "corr-78",
+            ok: true,
+          },
+          {
+            ts: ago(4),
+            kind: "dispatch.remote",
+            agent: "reviewer",
+            node: "urn:kervan:node:def67890",
+            correlation_id: "corr-79",
+            ok: false,
+            reason: "node_unreachable",
+          },
+          {
+            ts: ago(3),
+            kind: "mailbox.escalation",
+            agent: "courier",
+            correlation_id: "corr-80",
+          },
+          {
+            ts: ago(2),
+            kind: "trust.revoked",
+            canonical_path: "/home/demo/workspace",
+          },
+        ];
+        window.addEventListener("smartui:rpc", (e) => {
+          const m = (e && e.detail) || {};
+          if (!m.id || m.path !== "events/live.jsonl") return;
+          // Reply on the next tick: the panel installs its retry interval
+          // right after dispatching, so a synchronous reply would leak one.
+          setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent("smartui:data", {
+                detail: {
+                  id: m.id,
+                  op: "data",
+                  path: m.path,
+                  body: sample,
+                },
+              }),
+            );
+          }, 0);
+        });
+      })();
+    </script>
+
     <script>
       // Her spec'i gerçek mesaj akışındaki gibi <pre><code class="language-smartui"> olarak enjekte et,
       // sonra renderer'ı çalıştır (app.js'tekiyle birebir aynı yol).
@@ -347,6 +446,7 @@
         ["spec3", "demo3"],
         ["spec4", "demo4"],
         ["spec5", "demo5"],
+        ["spec6", "demo6"],
       ]) {
         const box = document.getElementById(did);
         const tmp = document.createElement("div");
