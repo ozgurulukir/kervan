@@ -19,6 +19,7 @@ import {
   isNonInteractiveReady,
   maskKeyDisplay,
   parseOnboardArgs,
+  providerMenuLines,
   question,
   resolveOnboardOptions,
 } from "./onboard.js";
@@ -481,5 +482,111 @@ test("detectEnvKeyByName reads the preset's own env var (regression: cross-match
   } finally {
     if (saved !== undefined) process.env.OPENROUTER_API_KEY = saved;
     else delete process.env.OPENROUTER_API_KEY;
+  }
+});
+
+test("opencode-go preset resolves, is case-insensitive, and targets the gateway", () => {
+  const preset = findPreset("opencode-go");
+  assert.ok(preset, "opencode-go must be listed in PROVIDER_PRESETS");
+
+  // Case-insensitive, exactly as `kervan init --preset OPENCODE-GO` resolves it.
+  assert.equal(findPreset("OPENCODE-GO"), preset);
+  assert.equal(findPreset("OpenCode-Go"), preset);
+
+  assert.equal(preset.apiType, "openai");
+  assert.equal(
+    preset.defaultBaseUrl,
+    "https://opencode.ai/inference/go/openai/v1",
+  );
+  // The host is load-bearing: the daemon only attaches x-opencode-session for
+  // opencode.ai (or a subdomain) — see Provider Routing Headers in the docs.
+  assert.equal(new URL(preset.defaultBaseUrl as string).host, "opencode.ai");
+  assert.ok(preset.defaultModel.trim() !== "", "default model must be set");
+  assert.equal(preset.keyRequired, true);
+  assert.equal(preset.keyEnvVar, "OPENCODE_API_KEY");
+  assert.equal(preset.keyUrl, "https://opencode.ai");
+});
+
+test("opencode-go is numbered inside the wizard's [1-N] range and renders its label", () => {
+  const idx = PROVIDER_PRESETS.findIndex((p) => p.id === "opencode-go");
+  assert.notEqual(idx, -1);
+  const oneBased = idx + 1;
+
+  // The wizard prompts `[1-${PROVIDER_PRESETS.length}]` and accepts only
+  // integers in that range, so the preset has to land inside it.
+  assert.ok(oneBased >= 1 && oneBased <= PROVIDER_PRESETS.length);
+
+  // The painted menu shows `${oneBased}  ${label}` (colours stripped).
+  const strip = (s: string) => s.replace(/\u001b\[[0-9;]*m/g, "");
+  const menu = providerMenuLines().map(strip);
+  const presetLine = menu.find((line) =>
+    line.trimStart().startsWith(`${oneBased} `),
+  );
+  assert.ok(presetLine, "preset must appear in the numbered menu");
+  assert.ok(presetLine!.includes(PROVIDER_PRESETS[idx].label));
+  assert.ok(presetLine!.includes("OpenCode Go"));
+});
+
+test("opencode-go survives the non-interactive flag path with its env key", () => {
+  const savedKey = process.env.OPENCODE_API_KEY;
+  try {
+    const preset = findPreset("opencode-go");
+    const inputs = resolveOnboardOptions(
+      parseOnboardArgs(["--preset", "opencode-go"]).options,
+    );
+    assert.equal(inputs.preset, preset);
+    assert.equal(inputs.apiType, "openai");
+    assert.equal(
+      inputs.baseUrl,
+      (preset as { defaultBaseUrl: string }).defaultBaseUrl,
+    );
+    assert.equal(inputs.model, "deepseek-v4.1-flash");
+    assert.equal(inputs.profileName, "opencode-go");
+    // A key is mandatory for this preset, so flags alone are not enough.
+    assert.equal(isNonInteractiveReady(inputs), false);
+    assert.equal(
+      isNonInteractiveReady({ ...inputs, apiKey: testKey }),
+      true,
+    );
+
+    // Env round-trip: the preset's OWN var is what the wizard reads.
+    delete process.env.OPENCODE_API_KEY;
+    assert.equal(detectEnvKeyByName(preset?.keyEnvVar), null);
+    process.env.OPENCODE_API_KEY = testKey;
+    assert.equal(detectEnvKeyByName(preset?.keyEnvVar), testKey);
+    // No cross-match with OPENAI_API_KEY.
+    assert.equal(detectEnvKey("openai") === testKey, false);
+
+    // Probe URL: an OpenAI-compatible base URL gets /models appended.
+    assert.equal(
+      buildModelsEndpoint("openai", inputs.baseUrl),
+      "https://opencode.ai/inference/go/openai/v1/models",
+    );
+
+    // Saved profile shape the wizard writes.
+    const cfg = createDefaultConfig();
+    applyProfileToConfig(
+      cfg,
+      {
+        profileName: "opencode-go",
+        apiType: inputs.apiType,
+        baseUrl: inputs.baseUrl,
+        apiKey: process.env.OPENCODE_API_KEY as string,
+        model: inputs.model,
+        contextWindow: inputs.contextWindow,
+      },
+      true,
+    );
+    const entry = cfg.model_profiles["opencode-go"];
+    assert.equal(entry.api_type, "openai");
+    assert.equal(entry.base_url, "https://opencode.ai/inference/go/openai/v1");
+    assert.equal(entry.model, "deepseek-v4.1-flash");
+    assert.equal(entry.api_key, testKey);
+    // Promoted to primary + legacy fields synced, like the wizard does.
+    assert.equal(cfg.primary_profile, "opencode-go");
+    assert.equal(entry.context_window, 128_000);
+  } finally {
+    if (savedKey !== undefined) process.env.OPENCODE_API_KEY = savedKey;
+    else delete process.env.OPENCODE_API_KEY;
   }
 });

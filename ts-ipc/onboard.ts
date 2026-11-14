@@ -98,6 +98,17 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     keyUrl: "https://platform.deepseek.com/api_keys",
   },
   {
+    id: "opencode-go",
+    label: "OpenCode Go (managed-inference gateway)",
+    apiType: "openai",
+    defaultBaseUrl: "https://opencode.ai/inference/go/openai/v1",
+    defaultModel: "deepseek-v4.1-flash",
+    contextWindow: 128_000,
+    keyRequired: true,
+    keyEnvVar: "OPENCODE_API_KEY",
+    keyUrl: "https://opencode.ai",
+  },
+  {
     id: "ollama",
     label: "Ollama (local, no API key)",
     apiType: "openai",
@@ -128,6 +139,17 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 
 export function findPreset(id: string): ProviderPreset | undefined {
   return PROVIDER_PRESETS.find((p) => p.id === id.toLowerCase());
+}
+
+/**
+ * The numbered provider menu the interactive wizard paints, one line per
+ * preset. Exported so tests can assert that a preset is both numbered inside
+ * the accepted `[1-N]` range and visible by label.
+ */
+export function providerMenuLines(): string[] {
+  return PROVIDER_PRESETS.map(
+    (p, i) => `  ${FG_CYAN}${i + 1}${RESET}  ${p.label}`,
+  );
 }
 
 // ── Options parsing & resolution ────────────────────────────────────
@@ -600,9 +622,9 @@ export async function runOnboard(args: string[]): Promise<number> {
       `  ${FG_GREEN}Detected in environment: ${detectedKeys.join(", ")}${RESET}`,
     );
   }
-  PROVIDER_PRESETS.forEach((p, i) => {
-    console.log(`  ${FG_CYAN}${i + 1}${RESET}  ${p.label}`);
-  });
+  for (const line of providerMenuLines()) {
+    console.log(line);
+  }
   const defaultPreset = anthropicEnvKey ? 1 : openaiEnvKey ? 2 : 1;
   let presetIdx = 0;
   for (;;) {

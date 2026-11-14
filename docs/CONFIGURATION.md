@@ -111,11 +111,19 @@ The frictionless path for first-run provider setup. The wizard writes the same
 `model_profiles` format shown above — manual editing remains fully supported.
 
 - **Presets**: `anthropic`, `openai`, `openrouter`, `glm` (Zhipu bigmodel.cn,
-  Anthropic-compatible), `deepseek`, `ollama` (local), plus generic
+  Anthropic-compatible), `deepseek`, `opencode-go` (OpenCode Go managed-inference
+  gateway), `ollama` (local), plus generic
   `custom-openai` / `custom-anthropic` endpoints. Base URL, model, and context
   window come from the preset and stay editable.
+- **OpenCode Go caveat**: `opencode-go` points `base_url` at
+  `https://opencode.ai/inference/go/openai/v1` and reads its key from
+  `OPENCODE_API_KEY`. That gateway requires the `x-opencode-session` header on
+  every request; Kervan adds it automatically for any `opencode.ai` base URL —
+  see [Provider Routing Headers](#provider-routing-headers). No extra setup.
 - **Environment detection**: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` already in
-  the environment are detected (masked display) and offered for reuse.
+  the environment are detected (masked display) and offered for reuse; the
+  chosen preset's own variable (`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`,
+  `OPENCODE_API_KEY`, …) is detected the same way.
 - **Verify before save**: a free authenticated metadata call
   (`GET /v1/models`, no billable completion) classifies the endpoint as
   `ok` / `auth` / `unsupported` / `client_error` / `server_error` /
@@ -149,6 +157,9 @@ session id as `x-opencode-session` automatically, falling back to a
 client-stable UUID for auxiliary calls that have no conversation (for example
 connection pre-warm). Kervan also identifies itself with the `kervan/1.0.0`
 User-Agent.
+
+`kervan init --preset opencode-go` writes exactly such a base URL, so the
+preset needs no header setup beyond the `OPENCODE_API_KEY` value.
 
 The header is scoped to the `opencode.ai` host, so credentials and session
 ids are not sent to other providers. If you reach the gateway through a custom
