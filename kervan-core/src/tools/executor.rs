@@ -183,15 +183,34 @@ async fn call_tool_with_abort(
 }
 
 /// Characters/sequences that make a Bash command ineligible for the #334
-/// bundled-script allowance: no chaining, no command substitution, no
-/// redirection, no newline (a second command line). Conservative on purpose —
-/// a command that can compose a second command can escape the skill
-/// directory, which is the only thing the allowance is scoped to.
-const SKILL_SCRIPT_FORBIDDEN: [&str; 9] = [";", "&&", "||", "$(", "`", ">", "<", "\n", "\r"];
+/// bundled-script allowance: no chaining, no piping, no backgrounding, no
+/// command/variable substitution, no escaping, no redirection, no brace
+/// expansion, no newline (a second command line). Conservative on purpose — a
+/// command that can compose a second command, feed a payload into a second
+/// interpreter, or expand into different bytes than the ones inspected can
+/// escape the skill directory, which is the only thing the allowance is scoped
+/// to.
+///
+/// `&&` / `||` are redundant now that `&` and `|` are listed; they stay as
+/// belt-and-braces so a future relaxation of the single-char entries cannot
+/// silently re-open chaining.
+const SKILL_SCRIPT_FORBIDDEN: [&str; 15] = [
+    ";", "|", "&", "&&", "||", "$", "$(", "`", ">", "<", "{", "}", "\\", "\n", "\r",
+];
 
-/// `-c` is refused outright: `bash -c '<anything>'` hands an arbitrary
-/// program to a shell, which no path-prefix check can constrain.
-const SKILL_SCRIPT_FORBIDDEN_FLAG: &str = "-c";
+/// `-c` is refused outright: `bash -c '<anything>'` hands an arbitrary program
+/// to a shell, which no path-prefix check can constrain. Shells accept CLUSTERED
+/// short flags, so the check must be by shape, not by exact token: `bash -xc
+/// '<program>'` and `sh -lc '<program>'` are the same escape as `-c`, and
+/// `--command` is the long spelling of it.
+fn skill_script_forbidden_flag(token: &str) -> bool {
+    if token.starts_with("--command") {
+        return true;
+    }
+    token.strip_prefix('-').is_some_and(|rest| {
+        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphabetic()) && rest.contains('c')
+    })
+}
 
 /// Lexically normalize `.` / `..` WITHOUT touching the filesystem (the
 /// existence/canonicalize check comes later, in [`skill_script_canonical`]).
@@ -223,10 +242,10 @@ fn skill_script_tokens(command: &str) -> Vec<String> {
 }
 
 /// The path-shaped tokens of a command, or `None` when the command is
-/// ineligible for the #334 allowance at all (forbidden metacharacter, a `-c`
-/// flag, no path token, or nothing but whitespace). A "path token" is any
-/// token containing `/` or starting with `.` — flags and bare program names
-/// are ignored.
+/// ineligible for the #334 allowance at all (forbidden metacharacter, a
+/// `-c`-family flag, no path token, or nothing but whitespace). A "path token"
+/// is any token containing `/` or starting with `.` — flags and bare program
+/// names are ignored.
 fn skill_script_path_tokens(command: &str) -> Option<Vec<String>> {
     if command.trim().is_empty() {
         return None;
@@ -238,7 +257,7 @@ fn skill_script_path_tokens(command: &str) -> Option<Vec<String>> {
         return None;
     }
     let tokens = skill_script_tokens(command);
-    if tokens.iter().any(|t| t == SKILL_SCRIPT_FORBIDDEN_FLAG) {
+    if tokens.iter().any(|t| skill_script_forbidden_flag(t)) {
         return None;
     }
     let paths: Vec<String> = tokens
@@ -266,13 +285,17 @@ fn skill_script_canonical(path: &std::path::Path) -> Option<std::path::PathBuf> 
 /// Returns the ACTIVATED skill directory that the command resolves into when
 /// the invocation is permitted, `None` when it is not. The caller (the
 /// read-only trust-scope gate in [`execute_tool_with_permission`]) skips the
-/// denial only on `Some`, and emits one audit event per permitted call.
+/// denial only on `Some`, and emits one audit event per PERMITTED call —
+/// i.e. only once permission resolution has cleared the call for execution
+/// (see [`emit_skill_script_allowed`]).
 ///
 /// Rules, all of which must hold:
 /// 1. `allow_skill_scripts` (global config, default false) is true;
 /// 2. the activated-directory cell is wired and non-empty;
 /// 3. the tool is exactly `Bash`;
-/// 4. `input.command` carries no forbidden metacharacter and no `-c` flag;
+/// 4. `input.command` carries none of [`SKILL_SCRIPT_FORBIDDEN`] — no `;`,
+///    `|`, `&`, `&&`, `||`, `$`, `$(`, backtick, `>`, `<`, `{`, `}`, `\` or
+///    newline — and no `-c`-family / `--command` flag;
 /// 5. at least one path-shaped token exists and EVERY such token is
 ///    ABSOLUTE (the `<skill_content>` wrapper hands the model the absolute
 ///    `Skill directory:` line, so relative paths are a contract violation);
@@ -325,6 +348,25 @@ pub(crate) fn skill_script_dir_allowed(
     matched
 }
 
+/// Emit the #334 `skill.script_allowed` audit record for a call that is
+/// ACTUALLY about to execute.
+///
+/// Deliberately NOT called where the allowance is granted: the allowance only
+/// skips the read-only trust-scope denial, so a call can still be denied by a
+/// deny rule, a non-interactive bridge, or an operator "no" / ask timeout. The
+/// event means "a skill script was permitted to run", so it is emitted from the
+/// execution sites — after rule resolution (and, when prompted, after the gate
+/// decision) has cleared the call. `audit` is `None` for every non-allowance
+/// call and after the first emission, so calling this on any path is a no-op.
+fn emit_skill_script_allowed(audit: Option<(std::path::PathBuf, String)>) {
+    if let Some((dir, command)) = audit {
+        trust::emit_to(
+            None,
+            trust::skill_script_allowed_event(&dir.to_string_lossy(), &command),
+        );
+    }
+}
+
 /// Execute a single tool with permission checking via PermissionManager and PermissionGate.
 ///
 /// Flow: validate → check PermissionManager → Allow/Deny/Ask branch → call tool.
@@ -363,43 +405,50 @@ pub async fn execute_tool_with_permission(
     // `Trusted(Full)` change nothing — zero delta unless the gate enforced
     // and granted read-only. This consult is the whole consumption side of
     // the seed the per-connection gate writes onto the bridge.
+    // #334 (policy B): the activated skill directory when `allow_skill_scripts`
+    // waved this call past the read-only trust-scope denial, plus the command
+    // it matched. `None` = the allowance did not apply. The audit event is NOT
+    // emitted here — see `emit_skill_script_allowed`, called at the execution
+    // sites so the record means "permitted", not merely "attempted".
+    let mut skill_script_audit: Option<(std::path::PathBuf, String)> = None;
+
     if permission.bridge.trust_scope.enforces_read_only() && !tool.is_read_only(&request.input) {
         // #334 (policy B, operator-approved): `trust_gate.allow_skill_scripts`
         // is an OPT-IN, default-OFF, global (never project-overridable)
         // allowance for Bash invocations that resolve EXCLUSIVELY to paths
         // under an ACTIVATED skill's own directory. When it applies the
-        // read-only trust-scope denial is skipped (rule resolution below
-        // still runs — allow/deny/ask rules and BypassPermissions are
-        // untouched) and one `skill.script_allowed` audit event is emitted.
-        if let Some(dir) = skill_script_dir_allowed(
+        // read-only trust-scope denial is skipped; rule resolution below still
+        // runs (allow/deny/ask rules and BypassPermissions are untouched).
+        match skill_script_dir_allowed(
             permission.bridge.allow_skill_scripts,
             permission.bridge.skill_script_dirs.as_ref(),
             &tool_name,
             &request.input,
         ) {
-            trust::emit_to(
-                None,
-                trust::skill_script_allowed_event(
-                    &dir.to_string_lossy(),
+            Some(dir) => {
+                skill_script_audit = Some((
+                    dir,
                     request
                         .input
                         .get("command")
                         .and_then(|v| v.as_str())
-                        .unwrap_or(""),
-                ),
-            );
-        } else {
-            return ToolExecutionResult {
-            tool_use_id,
-            tool_name: tool_name.clone(),
-            output: Value::String(format!(
-                "Permission denied: workspace is trusted read-only; tool '{}' mutates state. \
+                        .unwrap_or("")
+                        .to_string(),
+                ));
+            }
+            None => {
+                return ToolExecutionResult {
+                    tool_use_id,
+                    tool_name: tool_name.clone(),
+                    output: Value::String(format!(
+                        "Permission denied: workspace is trusted read-only; tool '{}' mutates state. \
                      Ask the operator to widen the scope with `kervan trust add --scope full '{}'`.",
-                    tool_name,
-                    context.cwd.display()
-                )),
-                is_error: true,
-            };
+                        tool_name,
+                        context.cwd.display()
+                    )),
+                    is_error: true,
+                };
+            }
         }
     }
 
@@ -411,6 +460,7 @@ pub async fn execute_tool_with_permission(
     match perm_result {
         PermissionResult::Allow => {
             // Direct execution
+            emit_skill_script_allowed(skill_script_audit.take());
             call_tool_and_wrap(tool, request, context, progress).await
         }
         PermissionResult::Deny { message } => ToolExecutionResult {
@@ -437,6 +487,7 @@ pub async fn execute_tool_with_permission(
                             "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
                             tool_name
                         );
+                        emit_skill_script_allowed(skill_script_audit.take());
                         return call_tool_and_wrap(tool, request, context, progress).await;
                     }
                     Some(target) => {
@@ -444,6 +495,7 @@ pub async fn execute_tool_with_permission(
                         // → the tool's own validator will accept it; skip
                         // the prompt.
                         if dir_granted(&permission.bridge.granted_dirs, &target) {
+                            emit_skill_script_allowed(skill_script_audit.take());
                             return call_tool_and_wrap(tool, request, context, progress).await;
                         }
                         search_grant = Some(target);
@@ -457,6 +509,7 @@ pub async fn execute_tool_with_permission(
                 // (config knob or a prior Always grant) → the tool accepts
                 // it; skip the prompt.
                 if dir_granted(&permission.bridge.granted_write_dirs, &target) {
+                    emit_skill_script_allowed(skill_script_audit.take());
                     return call_tool_and_wrap(tool, request, context, progress).await;
                 }
                 write_grant = Some(target);
@@ -548,6 +601,7 @@ pub async fn execute_tool_with_permission(
                         )),
                         (None, None) => None,
                     };
+                    emit_skill_script_allowed(skill_script_audit.take());
                     call_tool_and_wrap(tool, request, context, progress).await
                 }
                 PermissionDecision::AllowAlways { rule } => {
@@ -617,6 +671,7 @@ pub async fn execute_tool_with_permission(
                             crate::permissions::persist_context_to_config(&manager.get_context());
                         }
                     }
+                    emit_skill_script_allowed(skill_script_audit.take());
                     call_tool_and_wrap(tool, request, context, progress).await
                 }
                 PermissionDecision::Deny => ToolExecutionResult {
@@ -1688,27 +1743,48 @@ mod tests {
     // developer's real `~/.kervan/events`. The event builder's kind/extras are
     // pinned separately in `engine::trust::events::tests`.
 
-    /// A non-read-only `Bash` mock, a real script inside `dir`, and a cell
-    /// seeded with that directory. Returns (dir, cell, script_path).
-    fn activated_skill_dir() -> (
-        tempfile::TempDir,
-        crate::tools::builtins::SkillScriptDirs,
-        String,
-    ) {
+    /// One activated skill directory: the temp dir that owns it, its own
+    /// activated-directory cell, the canonical directory, and the canonical
+    /// `run.sh` path.
+    ///
+    /// Every fixture allocates a FRESH cell (`script_dirs_cell()` is per-call,
+    /// never a process global) and clears it again on drop, so no test can leak
+    /// an activated directory into another — a leak would silently keep the
+    /// allowance armed for whatever ran later in the same process.
+    struct ActivatedSkill {
+        tmp: tempfile::TempDir,
+        cell: crate::tools::builtins::SkillScriptDirs,
+        dir: std::path::PathBuf,
+        script: String,
+    }
+
+    impl Drop for ActivatedSkill {
+        fn drop(&mut self) {
+            if let Ok(mut set) = self.cell.write() {
+                set.clear();
+            }
+        }
+    }
+
+    fn activated_skill_dir() -> ActivatedSkill {
         let tmp = tempfile::tempdir().expect("tempdir");
         let skill_dir = tmp.path().join("skills").join("demo");
         std::fs::create_dir_all(&skill_dir).expect("create skill dir");
         let script = skill_dir.join("run.sh");
         std::fs::write(&script, "#!/bin/sh\necho ok\n").expect("write script");
         let cell = crate::tools::builtins::script_dirs_cell();
-        cell.write()
-            .expect("cell lock")
-            .insert(skill_dir.canonicalize().expect("canonical skill dir"));
-        (
+        assert!(
+            cell.read().expect("cell lock").is_empty(),
+            "the fixture must start from an empty cell: no shared global state"
+        );
+        let dir = skill_dir.canonicalize().expect("canonical skill dir");
+        cell.write().expect("cell lock").insert(dir.clone());
+        ActivatedSkill {
             tmp,
             cell,
-            script.canonicalize().unwrap().to_string_lossy().to_string(),
-        )
+            dir,
+            script: script.canonicalize().unwrap().to_string_lossy().to_string(),
+        }
     }
 
     fn bash_input(command: &str) -> Value {
@@ -1719,12 +1795,12 @@ mod tests {
     /// for an absolute path under an ACTIVATED directory.
     #[tokio::test]
     async fn allowance_off_keeps_the_read_only_denial() {
-        let (_tmp, cell, script) = activated_skill_dir();
+        let skill = activated_skill_dir();
         let tool = MockTool::new("Bash");
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-334-off", "Bash");
-        request.input = bash_input(&format!("sh {script}"));
+        request.input = bash_input(&format!("sh {}", skill.script));
 
         let (mut channels, mut event_rx) =
             make_channels(manager_ctx_with_timeout(5), PermissionGate::new());
@@ -1732,7 +1808,7 @@ mod tests {
             crate::engine::trust::TrustScope::ReadOnly,
         );
         channels.bridge.allow_skill_scripts = false; // default
-        channels.bridge.skill_script_dirs = Some(cell);
+        channels.bridge.skill_script_dirs = Some(Arc::clone(&skill.cell));
 
         let result =
             execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
@@ -1755,12 +1831,12 @@ mod tests {
     /// test seeds so the execution path itself is observable.
     #[tokio::test]
     async fn allowance_on_permits_an_activated_script_but_still_resolves_rules() {
-        let (_tmp, cell, script) = activated_skill_dir();
+        let skill = activated_skill_dir();
         let tool = MockTool::new("Bash");
         let ctx = make_context();
         let progress = MockProgressSender;
         let mut request = make_request("req-334-on", "Bash");
-        request.input = bash_input(&format!("sh {script}"));
+        request.input = bash_input(&format!("sh {}", skill.script));
 
         // No allow rule first: the manager defaults to Ask, so the allowance
         // alone must NOT execute — proof the trust denial is all that is
@@ -1770,7 +1846,7 @@ mod tests {
             crate::engine::trust::TrustScope::ReadOnly,
         );
         channels.bridge.allow_skill_scripts = true;
-        channels.bridge.skill_script_dirs = Some(Arc::clone(&cell));
+        channels.bridge.skill_script_dirs = Some(Arc::clone(&skill.cell));
         let result =
             execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
         assert!(
@@ -1806,7 +1882,7 @@ mod tests {
             crate::engine::trust::TrustScope::ReadOnly,
         );
         channels.bridge.allow_skill_scripts = true;
-        channels.bridge.skill_script_dirs = Some(cell);
+        channels.bridge.skill_script_dirs = Some(Arc::clone(&skill.cell));
         let tool = MockTool::new("Bash");
         let result =
             execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
@@ -1819,8 +1895,10 @@ mod tests {
     /// each with its own reason, in one table-driven pass.
     #[test]
     fn allowance_refuses_out_of_contract_invocations() {
-        let (tmp, cell, script) = activated_skill_dir();
-        let outside = tmp.path().join("outside.sh");
+        let skill = activated_skill_dir();
+        let script = skill.script.clone();
+        let cell = Arc::clone(&skill.cell);
+        let outside = skill.tmp.path().join("outside.sh");
         std::fs::write(&outside, "echo nope\n").unwrap();
         let outside = outside
             .canonicalize()
@@ -1863,6 +1941,8 @@ mod tests {
             "lexical `..` must be removed before the prefix check"
         );
         // (g) metacharacters / chaining / substitution / redirection ⇒ denied.
+        // Pipe & background, the `-c` family and the expansion/escape surfaces
+        // have their own dedicated tables below.
         for cmd in [
             format!("sh {script}; echo pwned"),
             format!("sh {script} && echo pwned"),
@@ -1907,23 +1987,114 @@ mod tests {
         );
     }
 
+    /// MUST-FIX (audit 1+2): `|` pipes an arbitrary payload into an
+    /// interpreter, `&` detaches the allowed script and keeps composing — both
+    /// compose a second command, so neither may be eligible.
+    #[test]
+    fn allowance_refuses_pipe_and_background_operators() {
+        let skill = activated_skill_dir();
+        let dirs = Some(&skill.cell);
+        let script = &skill.script;
+        for cmd in [
+            // pipe: payload on the left, interpreter on the right
+            format!("printf 'id' | sh -s {script}"),
+            format!("cat {script} | sh"),
+            format!("true | sh {script}"),
+            format!("sh {script} | sh"),
+            // background: the allowed script returns at once, the rest runs on
+            format!("sh {script} & id"),
+            format!("sh {script} & sh -s"),
+            format!("sh {script} &&& id"),
+        ] {
+            assert_eq!(
+                skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&cmd)),
+                None,
+                "must refuse a composing command: {cmd}"
+            );
+        }
+    }
+
+    /// MUST-FIX (audit 3): the `-c` family by SHAPE, not by exact token —
+    /// shells cluster short flags, so `-xc` / `-lc` / `-ec` are the same escape
+    /// as `-c`, and `--command` is the long spelling of it.
+    #[test]
+    fn allowance_refuses_the_c_flag_family() {
+        let skill = activated_skill_dir();
+        let dirs = Some(&skill.cell);
+        let script = &skill.script;
+        for cmd in [
+            format!("bash -c id {script}"),
+            format!("bash -c 'id' {script}"),
+            format!("bash -xc 'id' {script}"),
+            format!("sh -lc 'id' {script}"),
+            format!("bash -ec 'id' {script}"),
+            format!("sh -ic 'id' {script}"),
+            format!("bash --command 'id' {script}"),
+            format!("bash --command='id' {script}"),
+        ] {
+            assert_eq!(
+                skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&cmd)),
+                None,
+                "`-c`-family / `--command` hands an arbitrary program to a shell: {cmd}"
+            );
+        }
+        // Not every flag containing a `c` is the escape: only a dash-prefixed
+        // run of ASCII letters is (so ordinary flags stay admissible).
+        assert!(!skill_script_forbidden_flag("-la"));
+        assert!(!skill_script_forbidden_flag("--color"));
+        assert!(!skill_script_forbidden_flag("-"));
+        assert!(skill_script_forbidden_flag("-c"));
+        assert!(skill_script_forbidden_flag("-xc"));
+        assert!(skill_script_forbidden_flag("--command"));
+    }
+
+    /// MUST-FIX (audit 4): `$VAR`, `${VAR}`, brace expansion and backslash all
+    /// rewrite the command into different bytes than the ones inspected, so an
+    /// allowed-looking invocation could expand into a second command.
+    #[test]
+    fn allowance_refuses_expansion_and_escape_surfaces() {
+        let skill = activated_skill_dir();
+        let dirs = Some(&skill.cell);
+        let script = &skill.script;
+        for cmd in [
+            // variable expansion
+            format!("sh {script} $EXTRA"),
+            format!("sh {script} \"$EXTRA\""),
+            format!("sh {script} ${{EXTRA}}"),
+            format!("sh ${{EXTRA}} {script}"),
+            format!("sh {script} ${{EXTRA:-/bin/sh}}"),
+            // brace expansion
+            format!("sh {script}/{{a,b}}"),
+            format!("sh {script} {{id,whoami}}"),
+            // backslash escaping (rewrites the token stream before exec)
+            format!("sh {script}\\ id"),
+            format!("sh {script} \\$EXTRA"),
+        ] {
+            assert_eq!(
+                skill_script_dir_allowed(true, dirs, "Bash", &bash_input(&cmd)),
+                None,
+                "must refuse an expansion/escape surface: {cmd}"
+            );
+        }
+    }
+
     /// A symlink that lives inside the activated directory but points OUTSIDE
     /// it must be denied: the check canonicalizes, so the comparison is
     /// against real bytes, not the link's own path.
     #[cfg(unix)]
     #[test]
     fn allowance_denies_symlink_escape_from_an_activated_dir() {
-        let (tmp, cell, _script) = activated_skill_dir();
-        let outside = tmp.path().join("secret.sh");
+        let skill = activated_skill_dir();
+        let outside = skill.tmp.path().join("secret.sh");
         std::fs::write(&outside, "echo secret\n").unwrap();
-        let activated = cell.read().unwrap().iter().next().cloned().unwrap();
+        let activated = skill.dir.clone();
         let link = activated.join("escape.sh");
         std::os::unix::fs::symlink(&outside, &link).expect("symlink");
 
         assert_eq!(
             skill_script_dir_allowed(
                 true,
-                Some(&cell),
+                Some(&skill.cell),
                 "Bash",
                 &bash_input(&format!("sh {}", link.display()))
             ),
