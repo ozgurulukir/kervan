@@ -3,6 +3,7 @@
 pub mod builtins;
 pub mod executor;
 pub mod registry;
+pub mod skill_script_policy;
 pub mod trait_def;
 
 pub use trait_def::{
