@@ -1408,6 +1408,11 @@ async fn cmd_catalog_sync(args: &[String]) -> Result<(), String> {
     let store = kervan_core::engine::catalog::CatalogStore::open(&cat_file)
         .await
         .map_err(|e| format!("Failed to open catalog store: {}", e))?;
+    // #330: index skills through the workspace trust gate, exactly like the
+    // daemon and the Skill tool do.
+    store
+        .set_trust_gate(kervan_core::config::load_config().trust_gate)
+        .await;
 
     let report = if let Some(ref cat_str) = category {
         let cat: kervan_core::engine::catalog::IndexCategory = cat_str

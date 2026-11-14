@@ -10,7 +10,7 @@ use super::events::{
 };
 use super::export::{export_snapshot, DebouncedExporter};
 use super::freshness::FreshnessEngine;
-use super::layers::{default_layers, IndexLayer, SyncReport};
+use super::layers::{default_layers, IndexLayer, SkillLayer, SyncReport};
 use super::projection::{EngineFreshnessChecker, FreshnessProjection, ProjectionMode};
 use super::CatalogError;
 use crate::brand;
@@ -1243,6 +1243,19 @@ impl CatalogStore {
         super::history::replay::state_at(&self.log, at_spec)
     }
 
+    /// #330: attach the workspace trust gate snapshot to the skill layer, so
+    /// catalog indexing honours the same gate as the Skill tool and the
+    /// prompt injection (fail-closed hides untrusted project-scope skills;
+    /// shadow mode is unchanged; user-scope skills are never gated).
+    ///
+    /// Replaces the registered skill layer instance (registration is keyed by
+    /// `IndexLayer::category`, so this is a swap, not an append) with a gated
+    /// one built from the given snapshot.
+    pub async fn set_trust_gate(&self, gate: crate::engine::trust::TrustGateConfig) {
+        self.register_layer(Arc::new(SkillLayer::new().with_trust_gate(gate)))
+            .await;
+    }
+
     /// Register an ecosystem layer adapter (idempotent).
     pub async fn register_layer(&self, layer: Arc<dyn IndexLayer>) {
         let mut layers = self.layers.write().await;
@@ -2079,5 +2092,48 @@ mod tests {
             Some(&serde_json::json!(false))
         );
         assert!(clean_entry.metadata.get("dirty_by").is_none());
+    }
+
+    /// #330: `set_trust_gate` must SWAP the registered skill layer, not add a
+    /// second one — registration is keyed by `IndexLayer::category`, and a
+    /// duplicate would scan (and gate) skills twice.
+    #[tokio::test]
+    async fn set_trust_gate_replaces_skill_layer() {
+        let store = CatalogStore::new_in_memory();
+        let skill_layers = |layers: Vec<Arc<dyn IndexLayer>>| {
+            layers
+                .iter()
+                .filter(|l| l.category() == IndexCategory::Skill)
+                .count()
+        };
+
+        let before = {
+            let guard = store.layers.read().await;
+            skill_layers(guard.clone())
+        };
+        assert_eq!(before, 1, "default registry has exactly one skill layer");
+
+        store
+            .set_trust_gate(crate::engine::trust::TrustGateConfig {
+                enabled: true,
+                trusted_workspaces: Vec::new(),
+            })
+            .await;
+
+        let after = {
+            let guard = store.layers.read().await;
+            skill_layers(guard.clone())
+        };
+        assert_eq!(after, 1, "set_trust_gate must replace, not duplicate");
+
+        // Idempotent: re-applying the gate keeps exactly one skill layer.
+        store
+            .set_trust_gate(crate::engine::trust::TrustGateConfig::default())
+            .await;
+        let after_twice = {
+            let guard = store.layers.read().await;
+            skill_layers(guard.clone())
+        };
+        assert_eq!(after_twice, 1);
     }
 }

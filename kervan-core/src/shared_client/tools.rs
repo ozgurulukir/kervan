@@ -31,8 +31,20 @@ pub(super) async fn scm_list_tools(shared: &SharedState, writer: WriterRef<'_>, 
         .await;
 }
 
-pub(super) async fn scm_list_skills(work_cwd: &PathBuf, writer: WriterRef<'_>, id: RequestId) {
-    let s = discovery::skills::discover_skills(work_cwd).await;
+pub(super) async fn scm_list_skills(
+    shared: &SharedState,
+    work_cwd: &PathBuf,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    // #330 (Option A): the operator-facing listing honours the same workspace
+    // trust snapshot as the Skill tool and the catalog skill layer — an
+    // untrusted workspace's project-scope skills are hidden in fail-closed
+    // mode and merely audited in shadow mode. Operators audit untrusted
+    // skills via `kervan trust list` + the filesystem instead of an ungated
+    // listing shortcut.
+    let trust_gate = shared.kervan_config.read().unwrap().trust_gate.clone();
+    let s = discovery::skills::discover_skills_gated(work_cwd, Some(&trust_gate)).await;
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
         .send_response(id, serde_json::json!({"skills": s, "count": s.len()}))

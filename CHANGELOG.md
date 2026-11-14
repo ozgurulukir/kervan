@@ -17,6 +17,10 @@ encoding the break).
 - feat(skills): real YAML frontmatter parsing with lenient validation and diagnostics (closes #323)
 - feat(skills): structured activation wrapping, bundled resource listing, micro-compaction exemption, and activation dedupe (closes #324)
 
+### Changed
+
+- fix(skills): gate the catalog skill layer and scm_list_skills on workspace trust (closes #330)
+
 ## [2026.11.1] — 2026-11-12
 
 ### Added

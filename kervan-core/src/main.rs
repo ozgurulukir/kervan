@@ -1366,6 +1366,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .unwrap_or_else(|_| engine::catalog::CatalogStore::new_in_memory()),
     );
+    // #330: the catalog's skill layer indexes project-scope skills, so it
+    // honours the same workspace trust snapshot as the Skill tool.
+    catalog_store
+        .set_trust_gate(kervan_config.trust_gate.clone())
+        .await;
     let _catalog_poller =
         catalog_store.spawn_data_version_poller(std::time::Duration::from_millis(250), None);
 
