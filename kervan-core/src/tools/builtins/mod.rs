@@ -34,6 +34,9 @@ pub use memory_tool::MemoryTool;
 pub use notebook_edit_tool::NotebookEditTool;
 pub use project_note_tool::ProjectNoteTool;
 pub use skill_tool::SkillTool;
+// #329: the daemon owns one shared, swappable trust-gate snapshot cell and
+// re-seeds it on `config reload` / `trust add` / `trust revoke`.
+pub use skill_tool::{trust_cell, SkillTrustCell};
 pub use team_tool::TeamTool;
 pub use todo_write_tool::TodoWriteTool;
 pub use tool_search_tool::ToolSearchTool;

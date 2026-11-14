@@ -23,6 +23,10 @@ encoding the break).
 - fix(skills): gate the catalog skill layer and scm_list_skills on workspace trust (closes #330)
 - feat(skills): enum-constrain the Skill tool name param and omit the tool when no skills are discoverable (closes #332)
 
+### Fixed
+
+- fix(skills): re-seed the trust-gate skill snapshot and catalog prompt on config reload / trust changes (closes #329)
+
 ## [2026.11.1] — 2026-11-12
 
 ### Added

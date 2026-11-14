@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::fs;
 
 use crate::discovery::skills::{discover_skills_gated, discover_skills_scoped, Scope, SkillInfo};
@@ -18,6 +18,19 @@ const MAX_SKILL_BYTES: u64 = 256 * 1024;
 /// once, which is not the semantics of the tool).
 const LIST_SKILLS_COMMAND: &str = "__list__";
 
+/// #329: the shared, swappable workspace trust-gate snapshot. One cell is
+/// owned by the daemon (retained on its `SharedState`) and handed to the
+/// `SkillTool` at registry-build time, so a `config reload` or a live
+/// `trust add`/`revoke` can re-seed skill visibility WITHOUT a restart:
+/// the reload/trust handlers write the cell and the very next `__list__` /
+/// activation sees the fresh gate.
+pub type SkillTrustCell = Arc<RwLock<Option<TrustGateConfig>>>;
+
+/// Allocate a fresh cell seeded with `gate` (`None` = no gate snapshot).
+pub fn trust_cell(gate: Option<TrustGateConfig>) -> SkillTrustCell {
+    Arc::new(RwLock::new(gate))
+}
+
 /// SkillTool — load skill content on demand at runtime.
 ///
 /// Mirrors Claude Code's Skill tool: the agent invokes it with a skill name,
@@ -26,15 +39,14 @@ const LIST_SKILLS_COMMAND: &str = "__list__";
 /// context window), instead loading only what's needed when it's needed.
 pub struct SkillTool {
     cwd: PathBuf,
-    /// Start-time snapshot of the workspace trust gate (#321). `None` = no
-    /// gate snapshot (legacy callers, tests): discovery and activation
-    /// behave exactly as before. Project-scope skills are gated on the
-    /// workspace trust registry; user-scope skills are never gated.
-    /// Accepted limitation: the snapshot is taken at construction, so a
-    /// mid-session `trust add` unblocks sessions immediately but skill
-    /// visibility only updates on restart / config reload (follow-up:
-    /// re-seed the snapshot on the reload path).
-    trust: Option<TrustGateConfig>,
+    /// Live workspace trust-gate snapshot (#321, #329). `None` = no gate
+    /// snapshot (legacy callers, tests): discovery and activation behave
+    /// exactly as before. Project-scope skills are gated on the workspace
+    /// trust registry; user-scope skills are never gated. Behind a shared
+    /// cell, NOT a plain field: the daemon retains a clone of the same cell
+    /// and re-seeds it on `config reload` / `trust add` / `trust revoke`, so
+    /// skill visibility tracks trust changes without a restart.
+    trust: SkillTrustCell,
     /// #324: skill names activated on this instance. Advisory only — it
     /// drives the "already activated earlier" note on repeat activation.
     /// Content is ALWAYS re-sent in full: API-level compaction may have
@@ -55,7 +67,7 @@ impl SkillTool {
     pub fn new(cwd: PathBuf) -> Self {
         Self {
             cwd,
-            trust: None,
+            trust: trust_cell(None),
             activated: Mutex::new(HashSet::new()),
             known_names: Vec::new(),
         }
@@ -64,9 +76,33 @@ impl SkillTool {
     /// Attach the workspace trust gate snapshot (#321). Project-scope
     /// skills are then hidden from `__list__` and refused on activation
     /// when the gate is enabled and the workspace has no trust entry.
-    pub fn with_trust_gate(mut self, gate: TrustGateConfig) -> Self {
-        self.trust = Some(gate);
+    pub fn with_trust_gate(self, gate: TrustGateConfig) -> Self {
+        *self.trust.write().expect("skill trust cell lock poisoned") = Some(gate);
         self
+    }
+
+    /// Share an externally owned trust cell (#329) — the daemon's startup
+    /// path passes the cell it retains on `SharedState`, so re-seeding the
+    /// cell re-seeds this tool too.
+    pub fn with_trust_gate_cell(mut self, cell: SkillTrustCell) -> Self {
+        self.trust = cell;
+        self
+    }
+
+    /// The live trust cell (#329): the daemon keeps this handle to re-seed
+    /// the snapshot on config reload / trust mutations.
+    pub fn trust_cell(&self) -> SkillTrustCell {
+        Arc::clone(&self.trust)
+    }
+
+    /// Lock-read snapshot of the live gate. Cloned (the gate is small) so no
+    /// lock guard is ever held across an `await` — the discovery calls below
+    /// are async and their futures must stay `Send`.
+    fn trust_snapshot(&self) -> Option<TrustGateConfig> {
+        self.trust
+            .read()
+            .expect("skill trust cell lock poisoned")
+            .clone()
     }
 
     /// Constrain the `skill` parameter to `names` (#332). Callers pass the
@@ -114,7 +150,7 @@ impl SkillTool {
     /// are never gated, and the registry lookup runs only when a
     /// project-scope skill actually resolved.
     fn project_skill_blocked(&self, root: &Path) -> bool {
-        let Some(gate) = self.trust.as_ref() else {
+        let Some(gate) = self.trust_snapshot() else {
             return false;
         };
         if !gate.enabled {
@@ -134,7 +170,7 @@ impl SkillTool {
     /// roots and project plugins). Cheap pre-filter before the raw-scan
     /// fallback in [`Self::find_skill_rooted`].
     fn project_scope_blocked(&self) -> bool {
-        let Some(gate) = self.trust.as_ref() else {
+        let Some(gate) = self.trust_snapshot() else {
             return false;
         };
         gate.enabled
@@ -172,7 +208,7 @@ impl SkillTool {
 
         // Gated discovery: precedence-correct winner; the trust gate has
         // already hidden blocked Project-scope skills here.
-        let skills = discover_skills_gated(&self.cwd, self.trust.as_ref()).await;
+        let skills = discover_skills_gated(&self.cwd, self.trust_snapshot().as_ref()).await;
         if let Some(skill) = skills.iter().find(|s| s.name == name) {
             return self.read_skill_entry(skill).await;
         }
@@ -511,7 +547,7 @@ impl Tool for SkillTool {
             // #321: the catalog respects the workspace trust gate —
             // untrusted project-scope skills are hidden (fail-closed) or
             // listed with a shadow audit record.
-            let skills = discover_skills_gated(&self.cwd, self.trust.as_ref()).await;
+            let skills = discover_skills_gated(&self.cwd, self.trust_snapshot().as_ref()).await;
             let mut lines = Vec::new();
             lines.push(format!("# Available Skills ({})\n", skills.len()));
             for s in &skills {
@@ -1586,5 +1622,91 @@ mod tests {
         assert!(!result.is_error);
         assert_eq!(result.data["skill_name"], "__list__");
         assert!(result.data["count"].as_u64().unwrap() >= 1);
+    }
+
+    /// #329: the trust snapshot is a LIVE cell, not a construction-time
+    /// field — re-seeding it flips project-skill visibility in BOTH
+    /// directions without rebuilding the tool (the daemon-reload path).
+    /// Shadow → enabled (hide) and enabled+untrusted → trusted (show) are
+    /// the two transitions issue #329 calls out.
+    #[tokio::test]
+    async fn test_trust_cell_reseed_flips_visibility_both_ways() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_skill(tmp.path(), "reseed-probe", "Re-seed probe skill.").await;
+        let cwd = tmp.path().to_path_buf();
+
+        // Startup seed: enabled gate, workspace NOT trusted ⇒ hidden.
+        let cell = trust_cell(Some(TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        }));
+        let tool = SkillTool::new(cwd.clone()).with_trust_gate_cell(Arc::clone(&cell));
+        let listed = call_skill(&tool, "__list__").await;
+        let content = listed.data["content"].as_str().unwrap().to_string();
+        assert!(
+            !content.contains("reseed-probe"),
+            "untrusted project skill must be hidden: {content}"
+        );
+        // Activation is refused with the remediation hint.
+        let blocked = call_skill(&tool, "reseed-probe").await;
+        assert!(blocked.is_error);
+        assert!(blocked.data["error"]
+            .as_str()
+            .unwrap()
+            .contains("kervan trust add"));
+
+        // `kervan trust add` + reload: re-seed the SAME cell (what the reload
+        // handler does with `shared.kervan_config.trust_gate`).
+        *cell.write().unwrap() = Some(TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![trust::build_entry(
+                &cwd,
+                trust::TrustScope::ReadOnly,
+                trust::TrustGrantVia::Cli,
+            )],
+        });
+        let listed = call_skill(&tool, "__list__").await;
+        let content = listed.data["content"].as_str().unwrap();
+        assert!(
+            content.contains("reseed-probe"),
+            "trusted project skill must appear after re-seed: {content}"
+        );
+        let activated = call_skill(&tool, "reseed-probe").await;
+        assert!(!activated.is_error, "activation must succeed after re-seed");
+
+        // Inverse transition: fail-closed flip back to untrusted hides it
+        // again on the very next call.
+        *cell.write().unwrap() = Some(TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        });
+        let listed = call_skill(&tool, "__list__").await;
+        let content = listed.data["content"].as_str().unwrap();
+        assert!(
+            !content.contains("reseed-probe"),
+            "re-seeded untrusted gate must hide the skill again: {content}"
+        );
+    }
+
+    /// #329: `with_trust_gate_cell` shares the daemon's cell — the tool's
+    /// handle is the SAME `Arc` the reload path writes, so a seed applied to
+    /// one side is visible to the other (no divergent copies).
+    #[tokio::test]
+    async fn test_trust_cell_handle_is_shared_with_seed_caller() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cell = trust_cell(Some(TrustGateConfig::default()));
+        let tool = SkillTool::new(tmp.path().to_path_buf()).with_trust_gate_cell(Arc::clone(&cell));
+        let from_tool = tool.trust_cell();
+        assert!(Arc::ptr_eq(&cell, &from_tool));
+        *cell.write().unwrap() = None;
+        assert!(tool.trust_snapshot().is_none());
+        // `with_trust_gate` writes the cell in place (startup seed order
+        // `new().with_trust_gate_cell(cell).with_known_names(..)` is safe).
+        let tool = tool.with_trust_gate(TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        });
+        assert!(Arc::ptr_eq(&cell, &tool.trust_cell()));
+        assert!(tool.trust_snapshot().map(|g| g.enabled).unwrap_or(false));
     }
 }

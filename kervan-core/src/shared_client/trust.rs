@@ -92,9 +92,18 @@ pub(crate) fn apply_trust_revoke(
 
 /// Refresh the daemon's live `trust_gate` view from the just-written file so
 /// the mutation is visible to the per-connection gate immediately.
-fn refresh_live_trust_gate(shared: &SharedState, config_path: &Path) {
+///
+/// Returns the fresh `TrustGateConfig` (a clone of what was just installed) so
+/// the caller can hand it straight to [`crate::startup::reseed_skill_catalog`]
+/// (#329) without re-reading the config under a second lock.
+fn refresh_live_trust_gate(
+    shared: &SharedState,
+    config_path: &Path,
+) -> kervan_core::engine::trust::TrustGateConfig {
     let fresh = kervan_core::config::load_config_from(config_path);
-    shared.kervan_config.write().unwrap().trust_gate = fresh.trust_gate;
+    let gate = fresh.trust_gate;
+    shared.kervan_config.write().unwrap().trust_gate = gate.clone();
+    gate
 }
 
 pub(super) async fn scm_trust_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
@@ -133,7 +142,12 @@ pub(super) async fn scm_trust_add(
     let config_path = kervan_core::config::config_path();
     match apply_trust_add(&config_path, &path, scope, via) {
         Ok(entry) => {
-            refresh_live_trust_gate(shared, &config_path);
+            let fresh_gate = refresh_live_trust_gate(shared, &config_path);
+            // #329: re-seed the live skill trust snapshot + catalog prompt so
+            // the grant takes effect for skills too — a project-scope skill
+            // that was hidden by the fail-closed gate becomes visible without
+            // a restart.
+            crate::startup::reseed_skill_catalog(shared, &fresh_gate).await;
             let enabled = shared.kervan_config.read().unwrap().trust_gate.enabled;
             trust::emit_to(None, trust::granted_event(&entry, false));
             // Canonicalization falls back to the deepest existing ancestor,
@@ -184,7 +198,13 @@ pub(super) async fn scm_trust_revoke(
     match apply_trust_revoke(&config_path, &target) {
         Ok(removed) => {
             if let Some(ref entry) = removed {
-                refresh_live_trust_gate(shared, &config_path);
+                let fresh_gate = refresh_live_trust_gate(shared, &config_path);
+                // #329: re-seed the live skill trust snapshot + catalog prompt
+                // so a revoked workspace's project-scope skills drop out of
+                // the catalog immediately (fail-closed: the next synthetic
+                // system-prompt build no longer advertises them, and the live
+                // SkillTool refuses them on the next call).
+                crate::startup::reseed_skill_catalog(shared, &fresh_gate).await;
                 trust::emit_to(None, trust::revoked_event(entry));
             }
             let enabled = shared.kervan_config.read().unwrap().trust_gate.enabled;
