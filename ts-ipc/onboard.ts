@@ -98,6 +98,22 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     keyUrl: "https://platform.deepseek.com/api_keys",
   },
   {
+    id: "opencode-go",
+    // Label per issue #319's proposed preset entry.
+    label: "OpenCode Go (subscription gateway, OpenAI-compatible)",
+    apiType: "openai",
+    defaultBaseUrl: "https://opencode.ai/inference/go/openai/v1",
+    // Issue #319 pins the prefill to glm-5.3-flash; the gateway's own
+    // `GET /models` reports `limit.context: 1_000_000` for that model id.
+    defaultModel: "glm-5.3-flash",
+    contextWindow: 1_000_000,
+    keyRequired: true,
+    keyEnvVar: "OPENCODE_API_KEY",
+    // /auth redirects to the console sign-in where keys are issued — the
+    // equivalent of the other presets' key pages, unlike the marketing root.
+    keyUrl: "https://opencode.ai/auth",
+  },
+  {
     id: "ollama",
     label: "Ollama (local, no API key)",
     apiType: "openai",
@@ -128,6 +144,17 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 
 export function findPreset(id: string): ProviderPreset | undefined {
   return PROVIDER_PRESETS.find((p) => p.id === id.toLowerCase());
+}
+
+/**
+ * The numbered provider menu the interactive wizard paints, one line per
+ * preset. Exported so tests can assert that a preset is both numbered inside
+ * the accepted `[1-N]` range and visible by label.
+ */
+export function providerMenuLines(): string[] {
+  return PROVIDER_PRESETS.map(
+    (p, i) => `  ${FG_CYAN}${i + 1}${RESET}  ${p.label}`,
+  );
 }
 
 // ── Options parsing & resolution ────────────────────────────────────
@@ -444,7 +471,7 @@ function printInitHelp(): void {
   );
   console.log(`${BOLD}FLAGS:${RESET}`);
   console.log(
-    `  --preset <id>         anthropic | openai | openrouter | glm | deepseek | ollama | custom-openai | custom-anthropic`,
+    `  --preset <id>         anthropic | openai | openrouter | glm | deepseek | opencode-go | ollama | custom-openai | custom-anthropic`,
   );
   console.log(`  --profile <name>      Profile name to create or update`);
   console.log(`  --api-type <type>     Protocol: anthropic | openai`);
@@ -600,9 +627,9 @@ export async function runOnboard(args: string[]): Promise<number> {
       `  ${FG_GREEN}Detected in environment: ${detectedKeys.join(", ")}${RESET}`,
     );
   }
-  PROVIDER_PRESETS.forEach((p, i) => {
-    console.log(`  ${FG_CYAN}${i + 1}${RESET}  ${p.label}`);
-  });
+  for (const line of providerMenuLines()) {
+    console.log(line);
+  }
   const defaultPreset = anthropicEnvKey ? 1 : openaiEnvKey ? 2 : 1;
   let presetIdx = 0;
   for (;;) {

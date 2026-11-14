@@ -79,7 +79,7 @@ Full details and troubleshooting: [`deploy/windows/README.md`](../deploy/windows
 
 `kervan init` walks you through provider setup in under a minute:
 
-1. **Pick a provider preset** — Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, Ollama (local), or a custom Anthropic-/OpenAI-compatible endpoint. API keys already present in the environment (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) are detected and offered for reuse.
+1. **Pick a provider preset** — Anthropic, OpenAI, OpenRouter, Zhipu GLM, DeepSeek, OpenCode Go (subscription gateway, OpenAI-compatible), Ollama (local), or a custom Anthropic-/OpenAI-compatible endpoint. API keys already present in the environment (`ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) are detected and offered for reuse.
 2. **Base URL / model / context window** — prefilled from the preset; press Enter to accept.
 3. **API key** — entered with echo disabled, or reuse the detected environment key.
 4. **Verify before save** — a free authenticated metadata call (`GET /v1/models`, no billable completion) checks the endpoint and key. On failure you can retry, save anyway, or cancel; a failed verification never overwrites the existing primary profile.
