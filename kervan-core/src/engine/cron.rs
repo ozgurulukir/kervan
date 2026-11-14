@@ -573,11 +573,14 @@ mod tests {
         assert!(on_disk.contains("\"enabled\": true"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn test_concurrent_adds_persist_every_job() {
         // Regression guard for the persist-serialization fix: concurrent
         // mutators must not drop each other's writes from disk (the old
         // snapshot-outside-lock pattern lost updates under last-writer-wins).
+        // multi_thread flavor is required: on the default current-thread
+        // runtime each add_job runs atomically between awaits, so the race
+        // can never manifest and the guard would pass with the lock stripped.
         let dir = tempfile::tempdir().unwrap();
         let manager = Arc::new(CronManager::new_with_path(dir.path().join("cron.json")));
 
