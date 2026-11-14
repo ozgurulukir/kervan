@@ -52,7 +52,7 @@ children); a bare `{ "children": [...] }` renders each entry.
 | `text`          | `text`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `chart`         | `title`, `labels[]`, `values[]`, `tone` — pure CSS bars                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `form`          | `name`, `action`, `submit`, `fields[] { name, label, type: text/select/checkbox, options?, value?, placeholder? }` — submit shows inline ack feedback (sending → sent / failed; a missing ack times out to an error); acks dispatch through one shared window listener that reaps detached forms (#182), so removed forms release their listeners instead of leaking them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `activity-feed` | `title?`, `emptyText?`, `searchable?`, `searchLabel?`, `searchPlaceholder?`, `kindLabel?`, `anyKindLabel?` — live fleet feed (5s poll of `events/live.jsonl`, 200 rows), rotation-merged so visible history survives the 1 MiB log rollover (dedupe by ts/kind/correlation id); tone follows the event verdict (`ok:false` = error) and the kind, `mailbox.escalation` warns; per-event node badge + correlation threading for `mailbox.delivered`; with `"searchable": true` a client-side filter toolbar (text box + kind dropdown + "errors only" / "warnings only" chips, all ANDed) filters that in-memory window (see [Feed search](#feed-search))                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `activity-feed` | `title?`, `emptyText?`, `searchable?`, `searchLabel?`, `searchPlaceholder?`, `kindLabel?`, `anyKindLabel?`, `reactions?` — live fleet feed (5s poll of `events/live.jsonl`, 200 rows), rotation-merged so visible history survives the 1 MiB log rollover (dedupe by ts/kind/correlation id); tone follows the event verdict (`ok:false` = error) and the kind, `mailbox.escalation` warns; per-event node badge + correlation threading for `mailbox.delivered`; with `"searchable": true` a client-side filter toolbar (text box + kind dropdown + "errors only" / "warnings only" chips, all ANDed) filters that in-memory window (see [Feed search](#feed-search)); with `"reactions": true` each row grows a thumbs up / down pair whose pressed state is kept in this browser's `localStorage` (see [Feed interactions (tier 1)](#feed-interactions-tier-1))                                                                                                                                                                                                 |
 | `telemetry`     | `title?`, `emptyText?`, `export?`, `exportFormats?` — per-run token/cost view over the same feed, rotation-merged like the activity feed (#182) so spend history survives the 1 MiB rollover; renders team rollups (grouped header + per-agent child rows from `agents_detail`), standalone per-agent lines, `dispatch.remote` mesh rows (8-char node badge, burn extras when present), and a separate `fixture.run.end` spend group with its own totals (runs / cost / tokens — never mixed into the agent task rollups); with `"export": true` a `CSV` / `MD` export next to the run chip serializes those same drawn rows (rollup headers, their `agents_detail` children, standalone lines, the fixture group); **no `searchable` filter in this iteration** — #317 shipped the tier-1 filter on `activity-feed` only: telemetry rows are grouped (rollup header + `agents_detail` children + fixture group), so filtering them needs a group-aware predicate, not the per-row one the feed uses; the pure helpers stay row-level and reusable when that lands |
 
 `tone` accepts `ok`, `warn`, `error`, `info`, `accent` (case-insensitive).
@@ -258,6 +258,87 @@ Pure helpers (also exported on `window.SmartUI` for tests and reuse):
 | `feedEmptyText(v, h, t)`   | empty-state line: `n of m rows hidden by filter`, else `t`           |
 | `feedSig(view, f, hidden)` | rebuild signature: filter + visible count + newest ts + hidden       |
 
+## Feed interactions (tier 1)
+
+`activity-feed` rows can carry a **reaction** — the operator's own triage mark
+("this was useful", "this row is noise"). It is **tier 1: entirely local**,
+with zero server surface.
+
+**Opt-in.** A panel grows the affordance only when its spec asks for it —
+`"reactions": true` on the `activity-feed` node. Every spec that does not say
+so renders exactly the rows it rendered before: no bar, no listener, no
+storage read.
+
+```json
+{ "type": "activity-feed", "title": "Fleet", "reactions": true }
+```
+
+- **Fixed allowlist, no free-typed glyphs.** The set is thumbs up / thumbs
+  down (`up` / `down`). The glyph and the accessible label come from that
+  table — never from the event, never from storage — so a value written into
+  `localStorage` by hand (or by another script on the origin) can never reach
+  the DOM. Stored values outside the allowlist are dropped on read.
+- **Identity-based key.** A reaction is stored under the event identity the
+  rotation merge already dedupes on — `ts` + `kind` + `correlation_id`
+  (`reactionKey`, a named wrapper over `feedKey`). Same record read from the
+  new file generation carries the same key, so react → rotate → react the
+  same row is **one** stored value, not two.
+- **One row, at most one reaction.** Clicking a thumb stores it; clicking the
+  same thumb again clears it; clicking the other replaces it.
+- **Accessible, and no markup path.** Each thumb is a `button` with
+  `aria-pressed` and an `aria-label` set as attributes, the glyph set through
+  `textContent`; `innerHTML` is never used. A stored reaction stays visible
+  when the row is not hovered — "I already looked at this" is the point.
+- **Tone stays authoritative.** A reaction never changes the row tone:
+  `ok:false` stays red whatever the thumbs say. Reactions record operator
+  attention; they are not a verdict and not a governance signal.
+
+### Persistence tiers
+
+| Tier                            | Where the state lives                                           | Status                                                                                                                                  |
+| ------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **T1 — `localStorage`**         | `kervan.smartui.feed.reactions.v1`, this browser, this origin   | **shipped here**; zero server surface                                                                                                   |
+| **T2 — gateway reaction store** | gateway appends `events/reactions.jsonl` via a WebSocket action | follow-up; a **new write surface**, so it needs a SECURITY + trust note first (who may write, what is authenticated, how it is bounded) |
+| **T3 — daemon form channel**    | a reaction rides `[smartui:form]`                               | **rejected for v1**: it would burn a full agent turn per click                                                                          |
+
+What tier 1 is, honestly: `localStorage` is **per-browser, per-origin,
+unauthenticated, and unbounded-untrusted** — any script on the origin can read
+and rewrite it, there is no identity attached, nothing is size-bounded beyond
+the browser quota, and it does not survive a different browser or device. So it
+is **UI state only**: it must never be read as a signal by the gateway, the
+daemon, or a governance decision. Tier 2 is the answer the day reactions become
+shared or acted on — and the three injected helpers below are shaped so a
+gateway-backed store can slot in behind them without touching the render path.
+
+### How the state survives a rebuild
+
+The timeline rebuild is gated on `feedSig` (visible set + filter + hidden
+count), so the panel sometimes redraws and sometimes deliberately does not. The
+reaction state is **never** row-local:
+
+- the bar built for each drawn row is painted from the store
+  (`paintReactionBar` → `reactionState`), so a **rebuild** (fresh nodes) draws
+  the same pressed state the last one had;
+- a click goes `toggleReaction` → `saveReactions` → `repaintReactions`
+  (in place), so a **skipped** render still shows the new state — the sig does
+  not need to know about reactions;
+- the browser's `storage` event (fired only in the _other_ tabs of the origin)
+  re-reads the store and repaints, so tabs converge last-write-wins;
+- a refused store (quota, private mode, no `localStorage`) degrades to an
+  in-memory map for the page view — a reaction never throws into the render
+  path, and a corrupt document reads as `{}` instead of breaking the feed.
+
+Pure helpers, storage-injected, also exported on `window.SmartUI`:
+
+| Helper                          | Contract                                                         |
+| ------------------------------- | ---------------------------------------------------------------- |
+| `reactionKey(ev)`               | the event's storage key (`ts` / `kind` / `correlation_id`)       |
+| `reactionValue(v)`              | `v` when allowlisted, `""` otherwise                             |
+| `loadReactions(storage, ns)`    | read the map; absent / corrupt / junk / throwing store → `{}`    |
+| `toggleReaction(map, key, v)`   | same value clears, opposite replaces, returns a **new** map      |
+| `saveReactions(storage, ns, m)` | write the allowlist-filtered map; `false` when the store refuses |
+| `reactionState(map, key)`       | the allowlist + pressed flags — a bar's whole draw model         |
+
 ## Security
 
 - All dynamic content is set via `textContent` — no HTML injection path.
@@ -271,6 +352,14 @@ Pure helpers (also exported on `window.SmartUI` for tests and reuse):
   plus the date, and the downloaded/copied text is the panel model verbatim —
   nothing is inserted into the DOM (`innerHTML` is never used). CSV cells are
   additionally guarded against spreadsheet formula injection (see above).
+- Reactions add no markup path either: the thumbs are text-only `button`
+  elements whose glyph and label come from a fixed allowlist, `aria-pressed` /
+  `aria-label` are set as attributes (`textContent` for the glyph), and nothing
+  read out of `localStorage` is ever interpolated into the DOM — a stored value
+  outside the allowlist is dropped on read, so a hostile document degrades to
+  "unpressed". Remember what the store is: per-browser, per-origin,
+  unauthenticated, unbounded-untrusted, therefore UI state only — never a
+  governance signal (tier 2 needs its own trust note).
 - Link `href` values must be `http(s)`; other schemes render as inert links
   (`rel="noopener"`, `target="_blank"`).
 - File access is whitelist-bound to the data root and size-capped; error
@@ -296,11 +385,19 @@ Pure helpers (also exported on `window.SmartUI` for tests and reuse):
   `n of m rows hidden by filter` copy, the hidden counter staying truthful as
   the window grows under a filter that hides everything, and the `feedSig`
   changes that make a keystroke — or a new hidden row — actually rebuild).
+- Feed reactions: `gateways/web/src/smartuiReactions.test.ts` (the pinned
+  namespace + allowlist, `reactionKey` stability across a rotation re-read,
+  corrupt / absent / junk / throwing stores all reading as `{}`, allowlist
+  filtering on read and on write, same-value clear / opposite replace / new-map
+  semantics, the `save → load` round-trip, tone independence on an `ok:false`
+  row, and the render-level survival: a rebuild from the store, an in-place
+  repaint after a click, and a persistence round-trip — plus a source guard
+  that the bar is built from the store and never with `innerHTML`).
 - Browser pages: `/smartui-demo.html` (static component samples, including a
-  `"searchable": true` `activity-feed` over a static sample feed answered by a
-  demo-side data transport, so the toolbar and the hidden-counter empty state
-  are demoable without a gateway) and `/smartui-live-test.html?token=…`
-  (hydration + client re-render path).
+  `"searchable": true` / `"reactions": true` `activity-feed` over a static
+  sample feed answered by a demo-side data transport, so the toolbar, the
+  reactions and the hidden-counter empty state are demoable without a gateway)
+  and `/smartui-live-test.html?token=…` (hydration + client re-render path).
 
 ## See also
 
