@@ -1925,6 +1925,35 @@ input#graph-scrub-slider {
 .sui-export-btn:hover { border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
+/* #317: feed filter toolbar (tier-1, opt-in `"searchable": true`). Sits
+   inline after the panel's title/chip so the opt-in never re-flows a feed
+   that did not ask for it: text box + kind select + two tone chips, all
+   ANDed. */
+.sui-feed-tools { display: inline-flex; flex-wrap: wrap; gap: 6px;
+  align-items: center; margin-left: 8px; vertical-align: middle; }
+.sui-feed-search { width: 160px; padding: 1px 8px; vertical-align: middle;
+  border: 1px solid var(--border); border-radius: 999px; background: transparent;
+  color: inherit; font-size: 0.72em; }
+.sui-feed-search:focus { outline: none; border-color: var(--accent); }
+.sui-feed-search::placeholder { color: inherit; opacity: 0.55; }
+.sui-feed-kind { padding: 1px 6px; border: 1px solid var(--border);
+  border-radius: 999px; background: transparent; color: inherit;
+  font-size: 0.72em; cursor: pointer; }
+.sui-feed-kind:focus { outline: none; border-color: var(--accent); }
+.sui-feed-tones { display: inline-flex; gap: 4px; }
+.sui-feed-tone { padding: 1px 9px; border: 1px solid var(--border);
+  border-radius: 999px; background: transparent; color: inherit;
+  font-size: 0.72em; cursor: pointer; }
+.sui-feed-tone:hover { border-color: var(--accent); }
+.sui-feed-tone:focus { outline: none; border-color: var(--accent); }
+.sui-feed-tone[aria-pressed="true"] { border-color: var(--accent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.sui-feed-tone.sui-tone-error[aria-pressed="true"] { border-color: var(--red); color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent); }
+.sui-feed-tone.sui-tone-warn[aria-pressed="true"] { border-color: var(--yellow, #eab308);
+  color: var(--yellow, #eab308);
+  background: color-mix(in srgb, var(--yellow, #eab308) 14%, transparent); }
+
 .sui-kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; font-size: 0.9em; }
 .sui-kv-k { opacity: 0.65; white-space: nowrap; }
 .sui-kv-v { font-variant-numeric: tabular-nums; }

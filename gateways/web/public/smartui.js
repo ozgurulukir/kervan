@@ -883,6 +883,25 @@
   const FEED_PATH = "events/live.jsonl";
   const FEED_POLL_MS = 5000;
   const FEED_MAX_ROWS = 200;
+  // #317: keystrokes land as one rebuild — long enough to swallow a burst of
+  // typing, short enough that the list feels live.
+  const FEED_SEARCH_DEBOUNCE_MS = 120;
+  // #317: the kind families the toolbar offers. A value ending in `.*` is a
+  // prefix family (`fixture.run.*` matches fixture.run.end / .skip / …),
+  // anything else is an exact kind. This is a shortcut list, not a whitelist:
+  // the free-text box still matches every kind the feed carries.
+  const FEED_KIND_OPTIONS = [
+    { value: "dispatch.remote", label: "dispatch.remote" },
+    { value: "fixture.run.*", label: "fixture.run.*" },
+    { value: "mailbox.*", label: "mailbox.*" },
+    { value: "trust.*", label: "trust.*" },
+  ];
+  // #317: tone chips are mutually exclusive — `feedTone` decides the tone
+  // (so an `ok:false` dispatch.remote lands under "errors only").
+  const FEED_TONE_OPTIONS = [
+    { value: "error", label: "errors only" },
+    { value: "warn", label: "warnings only" },
+  ];
 
   /** Pure: tone class suffix for a feed event. An explicit `ok === false`
    *  means failure regardless of kind — the mesh gate and mid-flight
@@ -1015,6 +1034,190 @@
     return merged.slice(-Math.max(1, cap));
   }
 
+  // ── tier-1 feed search (#317) ───────────────────────────────
+  // Client-side only: the filter runs over the rotation-merged window the
+  // panel already holds, so a keystroke never refetches — the gateway's
+  // `?search=` / `?kind=` surface (tier 2) stays untouched, and nothing
+  // about the query leaves the page.
+
+  /** Pure: normalise a search query — trim + lowercase. Trimming means a
+   *  stray trailing space cannot hide every row; lowercasing makes the
+   *  substring match case-insensitive on both sides. */
+  function feedQuery(q) {
+    return String(q == null ? "" : q)
+      .trim()
+      .toLowerCase();
+  }
+
+  /** Pure: does one feed event match a normalised query? Case-insensitive
+   *  substring over every field the row renders — kind, agent / peer alias,
+   *  node, correlation id, the raw timestamp and the joined summary (which
+   *  also carries extras such as reason / fixture / canonical_path), so
+   *  `dispatch.remote`, a node id, a correlation id or a reason fragment all
+   *  find their row. The haystack is built and probed with `indexOf` on a
+   *  plain string: the query is never compiled as a regex (no `RegExp`
+   *  syntax to abuse, no ReDoS) and never reaches the DOM. */
+  function feedMatch(ev, q) {
+    if (!ev || typeof ev !== "object") return false;
+    if (!q) return true;
+    const hay = [
+      ev.kind,
+      ev.agent,
+      ev.alias,
+      ev.node,
+      ev.correlation_id,
+      ev.ts,
+      feedSummary(ev),
+    ]
+      .filter((v) => v != null)
+      .join("\n")
+      .toLowerCase();
+    return hay.indexOf(q) !== -1;
+  }
+
+  /** Pure: the kind predicate (#317). An empty selector matches every row;
+   *  a value ending in `.*` is a prefix family (`fixture.run.*` finds
+   *  fixture.run.end / .skip / …), anything else is an exact kind. Compared
+   *  case-insensitively against `ev.kind` only — free text still searches
+   *  everything a row renders, so the dropdown is a shortcut, not a gate. */
+  function feedKindMatch(ev, kind) {
+    const want = String(kind == null ? "" : kind)
+      .trim()
+      .toLowerCase();
+    if (!want) return true;
+    if (!ev || typeof ev !== "object") return false;
+    const have = String(ev.kind == null ? "" : ev.kind).toLowerCase();
+    if (!have) return false;
+    if (want.slice(-2) === ".*") return have.indexOf(want.slice(0, -1)) === 0;
+    return have === want;
+  }
+
+  /** Pure: the tone predicate (#317) — "errors only" / "warnings only".
+   *  Tone comes from the same `feedTone` the row colour uses, so the chip
+   *  agrees with the dot: an `ok:false` dispatch.remote counts as an error
+   *  and a `fixture.run.skip` as a warning. An empty selection matches all. */
+  function feedToneMatch(ev, tone) {
+    const want = String(tone == null ? "" : tone)
+      .trim()
+      .toLowerCase();
+    if (!want) return true;
+    if (!ev || typeof ev !== "object") return false;
+    return feedTone(ev) === want;
+  }
+
+  /** Pure: normalise the filter state (#317). Every entry point accepts
+   *  either a bare query string (the tier-1 shorthand the text box and the
+   *  pre-composition call sites use) or the composed `{ q, kind, tone }`
+   *  object; anything absent means "no constraint on this axis". Unknown
+   *  tone values degrade to "no tone" rather than hiding the feed. */
+  function feedFilterState(filter) {
+    if (filter == null || typeof filter !== "object")
+      return { q: feedQuery(filter), kind: "", tone: "" };
+    const tone = String(filter.tone == null ? "" : filter.tone)
+      .trim()
+      .toLowerCase();
+    return {
+      q: feedQuery(filter.q),
+      kind: String(filter.kind == null ? "" : filter.kind)
+        .trim()
+        .toLowerCase(),
+      tone: tone === "error" || tone === "warn" ? tone : "",
+    };
+  }
+
+  /** Pure: does this filter constrain anything? When it does not, the panel
+   *  takes the identity path — the unfiltered window IS the drawn view, the
+   *  hidden count is 0 and the empty text is the spec's own. */
+  function feedFilterActive(filter) {
+    const f = feedFilterState(filter);
+    return Boolean(f.q || f.kind || f.tone);
+  }
+
+  /** Pure: do all three predicates pass (#317)? Text AND kind AND tone —
+   *  composition is the whole point: `mailbox` + `mailbox.*` + "warnings
+   *  only" must yield escalation rows and nothing else. */
+  function feedPass(ev, filter) {
+    const f = feedFilterState(filter);
+    if (!ev || typeof ev !== "object") return false;
+    return (
+      feedMatch(ev, f.q) &&
+      feedKindMatch(ev, f.kind) &&
+      feedToneMatch(ev, f.tone)
+    );
+  }
+
+  /** Pure: filter the feed window (#317). An empty/blank/unconstrained
+   *  filter returns the input array itself — identity, no copy — so the
+   *  unfiltered path allocates and mutates nothing. Non-object rows
+   *  (unparseable lines arrive as `{ line }`, junk as anything) are left to
+   *  the view pass, exactly as before: the filter only ever removes rows. */
+  function feedFilter(rows, filter) {
+    const list = Array.isArray(rows) ? rows : [];
+    if (!feedFilterActive(filter)) return list;
+    return list.filter((ev) => feedPass(ev, filter));
+  }
+
+  /** Pure: the rows the timeline draws — the (optionally filtered) window,
+   *  junk dropped, capped to FEED_MAX_ROWS and reversed newest-first.
+   *  Order matters: the filter sees the WHOLE merged window and only then
+   *  does the DOM cap apply, so a query can still reach a row the cap would
+   *  have scrolled away — while the number of drawn rows stays bounded. */
+  function feedView(rows, filter) {
+    return feedFilter(rows, filter)
+      .filter((ev) => ev && typeof ev === "object")
+      .slice(-FEED_MAX_ROWS)
+      .reverse();
+  }
+
+  /** Pure: the panel's empty-state line (#317). `visible` rows are drawn →
+   *  nothing to say (empty string). Otherwise a filter that hid `hidden` of
+   *  the window's rows says so (`n of m rows hidden by filter`), and only a
+   *  genuinely empty feed falls back to the spec's own `emptyText`. Keeping
+   *  this pure is what makes the counter testable without a DOM: the render
+   *  passes `feedEmptyText(evs.length, hidden, node.emptyText)`. */
+  function feedEmptyText(visible, hidden, emptyText) {
+    const v = Math.max(0, Number(visible) || 0);
+    const h = Math.max(0, Number(hidden) || 0);
+    if (v > 0) return "";
+    if (h > 0)
+      return (
+        h +
+        " of " +
+        (v + h) +
+        (v + h === 1 ? " row hidden by filter" : " rows hidden by filter")
+      );
+    return String(emptyText || "No fleet events yet.");
+  }
+
+  /** Pure: the rebuild signature (#317). Between polls the panel rebuilds
+   *  its DOM only when this string changes, so it carries everything the
+   *  draw depends on: the normalised filter (query + kind + tone), the
+   *  visible set, and the hidden count.
+   *  - without the query a keystroke changed nothing the gate could see and
+   *    typing produced no re-render at all;
+   *  - without the hidden count a filter that hides EVERY row pinned the
+   *    visible set at 0 rows / no newest ts, so a growing window never
+   *    changed the signature and the "n rows hidden" line went stale. */
+  function feedSig(view, filter, hidden) {
+    const evs = Array.isArray(view) ? view : [];
+    const f = feedFilterState(filter);
+    const n = evs.length;
+    const hid = Math.max(0, Number(hidden) || 0);
+    return (
+      f.q +
+      "|" +
+      f.kind +
+      "|" +
+      f.tone +
+      "|" +
+      n +
+      ":" +
+      (n ? String(evs[0].ts) : "") +
+      "|" +
+      hid
+    );
+  }
+
   C["activity-feed"] = function (node) {
     const root = el("div", "sui-card sui-tone-default sui-feed");
     const chip = el("span", "sui-badge sui-tone-accent", "last wake —");
@@ -1023,35 +1226,140 @@
       el("span", "sui-feed-title", String(node.title || "Fleet activity")),
     );
     head.appendChild(chip);
+    // #317: tier-1 client-side filter, opt-in like the #316 export gate —
+    // only `"searchable": true` grows the head a toolbar (text box + kind
+    // dropdown + tone chips), so every spec that does not ask for it renders
+    // exactly the head it rendered before (no wrapper, no controls, no
+    // listener, and the render path below stays on the unfiltered identity
+    // branch). The toolbar sits in the head, never in the timeline list: a
+    // rebuild only replaces list children, so a re-render can neither steal
+    // focus from a control in use nor re-fire a listener.
+    // One filter object, three ANDed axes: `q` (text), `kind`, `tone`.
+    const filter = { q: "", kind: "", tone: "" };
+    let searchTimer = 0;
+    if (node.searchable === true) {
+      const tools = el("div", "sui-feed-tools");
+      const search = el("input", "sui-feed-search");
+      search.type = "search";
+      search.placeholder = String(node.searchPlaceholder || "Filter events…");
+      search.setAttribute(
+        "aria-label",
+        String(node.searchLabel || "Filter feed events"),
+      );
+      // Debounced: a burst of keystrokes costs one rebuild. Re-rendering
+      // reuses the already rotation-merged window — the search never
+      // refetches, so typing cannot generate gateway traffic.
+      search.addEventListener("input", () => {
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          searchTimer = 0;
+          if (!search.isConnected) return; // panel left the page
+          filter.q = search.value;
+          render(rows);
+        }, FEED_SEARCH_DEBOUNCE_MS);
+      });
+      tools.appendChild(search);
+
+      // Kind dropdown: `.*` values select a family, anything else an exact
+      // kind. A dropdown is a shortcut over `ev.kind`, not a whitelist — the
+      // text box still reaches every kind.
+      const kind = el("select", "sui-feed-kind");
+      kind.setAttribute(
+        "aria-label",
+        String(node.kindLabel || "Filter by event kind"),
+      );
+      const anyKind = el(
+        "option",
+        "",
+        String(node.anyKindLabel || "All kinds"),
+      );
+      anyKind.value = "";
+      kind.appendChild(anyKind);
+      for (const o of FEED_KIND_OPTIONS) {
+        const opt = el("option", "", o.label);
+        opt.value = o.value;
+        kind.appendChild(opt);
+      }
+      kind.addEventListener("change", () => {
+        filter.kind = String(kind.value || "");
+        render(rows);
+      });
+      tools.appendChild(kind);
+
+      // Tone chips: mutually exclusive, click the active one to clear it.
+      // `aria-pressed` carries the state, so the chips stay keyboard-usable
+      // and announced.
+      const tones = el("div", "sui-feed-tones");
+      const chips = [];
+      for (const t of FEED_TONE_OPTIONS) {
+        const chipBtn = el(
+          "button",
+          "sui-feed-tone sui-tone-" + t.value,
+          t.label,
+        );
+        chipBtn.type = "button";
+        chipBtn.setAttribute("aria-pressed", "false");
+        chipBtn.addEventListener("click", () => {
+          filter.tone = filter.tone === t.value ? "" : t.value;
+          for (const c of chips)
+            c.setAttribute(
+              "aria-pressed",
+              String(c === chipBtn && filter.tone === t.value),
+            );
+          render(rows);
+        });
+        chips.push(chipBtn);
+        tones.appendChild(chipBtn);
+      }
+      tools.appendChild(tones);
+      head.appendChild(tools);
+    }
     root.appendChild(head);
     const list = el("div", "sui-timeline");
     list.appendChild(el("div", "sui-tl-empty", "loading…"));
     root.appendChild(list);
 
     let lastMail = {}; // correlation_id → seen
-    let lastSig = null; // rows-length + newest ts — gates rebuilds between events
+    let lastSig = null; // visible set + filter + hidden count — gates rebuilds
     function render(rows) {
-      const evs = (Array.isArray(rows) ? rows : [])
-        .filter((ev) => ev && typeof ev === "object")
-        .slice(-FEED_MAX_ROWS)
-        .reverse();
+      // #317: filter first, cap second. `evs` is what the operator sees and
+      // what the sig describes; `win` is the unfiltered window the chip and
+      // the mailbox-delivered dispatch read, so a filter can never silence a
+      // panel refresh or make the wake chip read "no wake seen".
+      const evs = feedView(rows, filter);
+      const win = feedFilterActive(filter) ? feedView(rows, "") : evs;
+      // Rows the active filter removed from the drawn window — the number
+      // the empty state reports. It belongs in the signature: a filter that
+      // hides EVERY row pins the visible count at 0 and the newest ts at "",
+      // so without it a growing window never changed the sig and the "n rows
+      // hidden" line stayed stale.
+      const hidden = win.length - evs.length;
       // The "Ns ago" chip must tick every poll even when nothing happened,
       // but the timeline rebuild and the mailbox-delivered dispatch only
-      // fire when the row set actually changed.
-      const sig = evs.length + ":" + (evs.length ? String(evs[0].ts) : "");
+      // fire when the visible set, the filter or the hidden count changed.
+      const sig = feedSig(evs, filter, hidden);
       if (sig !== lastSig) {
         lastSig = sig;
         while (list.firstChild) list.removeChild(list.firstChild);
         if (!evs.length) {
+          // A filter that hides everything must say so: the "no events yet"
+          // empty text would be a lie about the feed, not about the filter.
+          // `feedEmptyText` owns the wording (and is unit-tested); the line
+          // is fixed text or the spec's own `emptyText` set through
+          // textContent — the query is never echoed into the DOM.
           list.appendChild(
             el(
               "div",
               "sui-tl-empty",
-              String(node.emptyText || "No fleet events yet."),
+              feedEmptyText(evs.length, hidden, node.emptyText),
             ),
           );
         }
         const mailIds = {};
+        for (const ev of win) {
+          if (ev.kind === "mailbox.delivered" && ev.correlation_id)
+            mailIds[ev.correlation_id] = true;
+        }
         for (const ev of evs) {
           const tone = feedTone(ev);
           const row = el("div", "sui-tl-item");
@@ -1080,10 +1388,9 @@
           );
           row.appendChild(body);
           list.appendChild(row);
-          if (ev.kind === "mailbox.delivered" && ev.correlation_id)
-            mailIds[ev.correlation_id] = true;
         }
-        // DOM cap: evs is sliced to FEED_MAX_ROWS before appending.
+        // DOM cap: evs is filtered then sliced to FEED_MAX_ROWS before
+        // appending, so the drawn list stays bounded whatever the query.
         const fresh = Object.keys(mailIds).filter((id) => !lastMail[id]);
         lastMail = mailIds;
         if (fresh.length) {
@@ -1099,7 +1406,7 @@
         }
       }
       let latestWake = null;
-      for (const ev of evs) {
+      for (const ev of win) {
         if (
           ev.kind === "session.wake" &&
           (!latestWake || String(ev.ts) > String(latestWake.ts))
@@ -1792,6 +2099,22 @@
     feedTrustBadge,
     nodeBadge,
     mergeFeedRows,
+    // #317: tier-1 client-side feed filter — the three ANDed predicates
+    // (text / kind / tone), the view pipeline (filter → cap → newest-first),
+    // the rebuild signature that carries the normalised filter and the hidden
+    // count, and the empty-state wording.
+    feedMatch,
+    feedKindMatch,
+    feedToneMatch,
+    feedFilterState,
+    feedFilterActive,
+    feedPass,
+    feedFilter,
+    feedView,
+    feedEmptyText,
+    feedSig,
+    feedKindOptions: FEED_KIND_OPTIONS,
+    feedToneOptions: FEED_TONE_OPTIONS,
     partitionLiveForms,
     telemetryBar,
     teleRow,
