@@ -20,6 +20,7 @@ import {
   fsProbeSupported,
   resolveDaemonConnectPath,
 } from "./platform.js";
+import { daemonSocketStatus } from "./daemonStatus.js";
 import { formatToolHealth, type ToolHealthData } from "./toolHealth.js";
 import type { SearchResult } from "./search.js";
 import type { McpRefreshResult, McpServerList } from "./mcp.js";
@@ -1127,17 +1128,22 @@ async function runDoctor(withProbe = false): Promise<void> {
   }
 
   // 4. Daemon & IPC Socket
+  // Two independent sources feed this line — the fixed socket file's mere
+  // existence, and the live count from discoverDaemons() — so they are
+  // reconciled in one place (see daemonStatus.ts, issue #320): a live count is
+  // what makes the line green, and a socket file without a live daemon reads
+  // as degraded instead of the old self-contradictory
+  // "Active (found 0 running daemon(s))".
   const fixed = fixedSocketPath();
   const daemons = discoverDaemons();
-  if ((fixed && fs.existsSync(fixed)) || daemons.length > 0) {
-    console.log(
-      `  ${FG_GREEN}✓${RESET} Daemon Socket: ${FG_GREEN}Active${RESET} ${DIM}(found ${daemons.length} running daemon(s))${RESET}`,
-    );
-  } else {
-    console.log(
-      `  ${FG_YELLOW}○${RESET} Daemon Socket: ${DIM}Idle (will auto-start when needed)${RESET}`,
-    );
-  }
+  const socketStatus = daemonSocketStatus(
+    Boolean(fixed && fs.existsSync(fixed)),
+    daemons.length,
+  );
+  const socketColor = socketStatus.level === "active" ? FG_GREEN : FG_YELLOW;
+  console.log(
+    `  ${socketColor}${socketStatus.mark}${RESET} Daemon Socket: ${socketColor}${socketStatus.text}${RESET}`,
+  );
 
   // 5. Sandbox backend
   let hasBwrap = false;
