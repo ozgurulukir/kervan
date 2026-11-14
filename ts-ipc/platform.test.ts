@@ -142,6 +142,27 @@ describe("platform: KERVAN_SOCKET_DIR override", () => {
       else process.env.KERVAN_SOCKET_DIR = original;
     }
   });
+
+  test("override pins the fixed rendezvous socket too (#320 AC3)", () => {
+    if (isWindows()) return; // win32 has no stat-able fixed socket
+    const original = process.env.KERVAN_SOCKET_DIR;
+    try {
+      process.env.KERVAN_SOCKET_DIR = "/pinned/rendezvous";
+      assert.equal(
+        fixedSocketPath(),
+        "/pinned/rendezvous/kervan.sock",
+        "rendezvous must live where discovery scans, even with XDG_RUNTIME_DIR set",
+      );
+      assert.equal(
+        path.dirname(fixedSocketPath() ?? ""),
+        getSocketDir(),
+        "fixed socket dir and socket dir must be the same under the override",
+      );
+    } finally {
+      if (original === undefined) delete process.env.KERVAN_SOCKET_DIR;
+      else process.env.KERVAN_SOCKET_DIR = original;
+    }
+  });
 });
 
 describe("platform: resolveDaemonConnectPath (fixed-first, Rust-mirrored)", () => {

@@ -127,7 +127,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "images.ts": ["fs", "path"],
   "logger.ts": ["fs"],
   "mcp.ts": [],
-  "platform.ts": ["node:crypto", "node:fs", "node:os", "node:path"],
+  "platform.ts": ["node:crypto", "node:fs", "node:net", "node:os", "node:path"],
   "security.ts": ["node:fs"],
   "toolHealth.ts": [],
   "search.ts": [],

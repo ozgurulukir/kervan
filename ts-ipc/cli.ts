@@ -12,6 +12,7 @@ import { attachControlChannel, type ControlChannel } from "./controlChannel.js";
 import {
   discoverDaemons,
   getSocketDir,
+  probeDaemonSocket,
   resolveFixedSocket as fixedSocketPath,
   type DaemonInfo,
 } from "./daemon.js";
@@ -1128,18 +1129,14 @@ async function runDoctor(withProbe = false): Promise<void> {
   }
 
   // 4. Daemon & IPC Socket
-  // Two independent sources feed this line — the fixed socket file's mere
-  // existence, and the live count from discoverDaemons() — so they are
-  // reconciled in one place (see daemonStatus.ts, issue #320): a live count is
-  // what makes the line green, and a socket file without a live daemon reads
-  // as degraded instead of the old self-contradictory
-  // "Active (found 0 running daemon(s))".
-  const fixed = fixedSocketPath();
-  const daemons = discoverDaemons();
-  const socketStatus = daemonSocketStatus(
-    Boolean(fixed && fs.existsSync(fixed)),
-    daemons.length,
-  );
+  // Two independent sources feed this line — a cheap connect to the socket a
+  // client would dial (the real liveness signal, never fs.existsSync) and the
+  // live count from discoverDaemons() — so they are reconciled in one place
+  // (daemonStatus.ts, issue #320). "Active" therefore means "a daemon
+  // answered", it is never printed with a zero count, and a socket file with
+  // nothing behind it reads as a stale socket *with its path* rather than as
+  // a live daemon.
+  const socketStatus = daemonSocketStatus(await probeDaemonSocket());
   const socketColor = socketStatus.level === "active" ? FG_GREEN : FG_YELLOW;
   console.log(
     `  ${socketColor}${socketStatus.mark}${RESET} Daemon Socket: ${socketColor}${socketStatus.text}${RESET}`,

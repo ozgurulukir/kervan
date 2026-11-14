@@ -8,6 +8,11 @@
  *   Windows: named pipes `\\.\pipe\kervan-<file_name>`; discovery metadata
  *            anchors in <temp>/kervan-sockets/*.json (pipes cannot be
  *            stat'ed, so no existsSync probes on win32).
+ *
+ * Discovery scans both the socket dir and the fixed socket's directory
+ * (`daemonMetaDirs()`), because the daemon drops its meta JSON next to the
+ * socket it bound — and `$KERVAN_SOCKET_DIR` moves both together, so the
+ * rendezvous path and the scan can never disagree (issue #320 AC3).
  */
 import * as fs from "fs";
 import * as path from "path";
@@ -15,7 +20,10 @@ import {
   fixedSocketPath as platformFixedSocketPath,
   fsProbeSupported,
   getSocketDir as platformGetSocketDir,
+  probeSocketAnswer,
+  resolveDaemonConnectPath,
 } from "./platform.js";
+import type { DaemonSocketObservation } from "./daemonStatus.js";
 import { IpcClient } from "./client.js";
 import { createLogger } from "./logger.js";
 import { isWorkspaceUntrustedError } from "./trust.js";
@@ -75,19 +83,32 @@ export function selectNewestDaemon(daemons: DaemonInfo[]): DaemonInfo | null {
 }
 
 /**
- * Scan a daemon meta directory for daemon meta files whose owning process
- * is still alive and whose socket endpoint is reachable. Defaults to the
- * platform socket dir (hermetic seam: pass a tempdir in tests, mirroring
- * the Rust `socket_dir_in` pattern).
+ * Directories the default discovery pass scans: the platform socket dir
+ * (`$KERVAN_SOCKET_DIR`, else `<temp>/kervan-sockets`) **and** the directory
+ * of the fixed rendezvous socket.
  *
- * POSIX checks the socket file exists (stale-meta regression guard, unchanged);
- * win32 skips the probe — named pipes cannot be stat'ed, liveness is the
- * `process.kill(pid, 0)` check and IpcClient.connect maps the path onto the
- * pipe.
+ * The daemon writes its meta JSON next to the socket it binds. On Linux the
+ * fixed socket lives in `$XDG_RUNTIME_DIR` — not in `socket_dir()` — so a
+ * scan rooted only at `getSocketDir()` reported a live, answering daemon as
+ * absent (issue #320). With `KERVAN_SOCKET_DIR` set, `fixedSocketPath()`
+ * resolves into that same directory, so the override relocates rendezvous
+ * and discovery together (AC3).
  */
-export function discoverDaemons(
-  dir: string = platformGetSocketDir(),
-): DaemonInfo[] {
+export function daemonMetaDirs(): string[] {
+  const dirs = [platformGetSocketDir()];
+  const fixed = platformFixedSocketPath();
+  if (fixed) dirs.push(path.dirname(fixed));
+  return [...new Set(dirs)];
+}
+
+/**
+ * Scan a single daemon meta directory for meta files whose owning process is
+ * still alive and whose socket endpoint exists. POSIX checks the socket file
+ * exists (stale-meta regression guard, unchanged); win32 skips the probe —
+ * named pipes cannot be stat'ed, liveness is the `process.kill(pid, 0)` check
+ * and IpcClient.connect maps the path onto the pipe.
+ */
+function scanMetaDir(dir: string): DaemonInfo[] {
   if (!fs.existsSync(dir)) return [];
 
   const daemons: DaemonInfo[] = [];
@@ -112,7 +133,76 @@ export function discoverDaemons(
   }
   return daemons;
 }
+
+/**
+ * Scan daemon meta directories for daemon meta files whose owning process is
+ * still alive and whose socket file exists.
+ *
+ * `dir` is the hermetic seam: pass a single directory in tests (mirroring the
+ * Rust `socket_dir_in` pattern). Omitted, discovery scans every well-known
+ * rendezvous directory — see `daemonMetaDirs()` — and de-duplicates a daemon
+ * that shows up in more than one.
+ */
+export function discoverDaemons(dir?: string): DaemonInfo[] {
+  if (dir !== undefined) return scanMetaDir(dir);
+
+  const seen = new Set<string>();
+  const daemons: DaemonInfo[] = [];
+  for (const metaDir of daemonMetaDirs()) {
+    for (const meta of scanMetaDir(metaDir)) {
+      const key = `${meta.pid}:${meta.socket}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      daemons.push(meta);
+    }
+  }
+  return daemons;
+}
 export const discoverLegacyDaemons = discoverDaemons;
+
+/**
+ * Observe the socket/registry state doctor renders — the diagnostics behind
+ * issue #320's "Daemon Socket" line.
+ *
+ * Two sources are gathered and never conflated:
+ *   1. a cheap connect (the same one-shot clients open) to the paths a client
+ *      would dial: the fixed rendezvous socket first, then the per-cwd
+ *      fallback that `resolveDaemonConnectPath` selects — `socketAnswers`
+ *      is the *only* thing that may claim a live daemon;
+ *   2. `discoverDaemons()` for the registry count.
+ *
+ * `socketFilePresent` is reported separately so a socket file with no daemon
+ * behind it can be named as stale instead of masquerading as live (AC2).
+ */
+export async function probeDaemonSocket(
+  cwd: string = process.cwd(),
+  options: { probeTimeoutMs?: number; discoveryDir?: string } = {},
+): Promise<DaemonSocketObservation> {
+  const fixedSocket = platformFixedSocketPath();
+  const connectPath = resolveDaemonConnectPath(cwd);
+
+  // Fixed rendezvous first (the machine-level single daemon), then whatever
+  // path an IPC client would actually dial for this cwd.
+  const candidates = [...new Set([fixedSocket, connectPath])].filter(
+    (candidate): candidate is string => Boolean(candidate),
+  );
+
+  let answeringSocket: string | null = null;
+  for (const candidate of candidates) {
+    if (await probeSocketAnswer(candidate, options.probeTimeoutMs)) {
+      answeringSocket = candidate;
+      break;
+    }
+  }
+
+  return {
+    socketPath: answeringSocket ?? fixedSocket ?? connectPath ?? null,
+    socketFilePresent:
+      fsProbeSupported() && Boolean(fixedSocket && fs.existsSync(fixedSocket)),
+    socketAnswers: answeringSocket !== null,
+    liveDaemons: discoverDaemons(options.discoveryDir).length,
+  };
+}
 
 export class DaemonConnector {
   private readonly sessionTag: string;
