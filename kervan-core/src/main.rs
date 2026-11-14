@@ -62,7 +62,17 @@ struct SharedState {
     _cli_resume_session_id: Option<String>,
     should_exit: Arc<AtomicBool>,
     session_registry: Arc<SessionRegistry>,
-    skill_prompt: Option<String>,
+    /// Append-system-prompt catalog fragment (skill list + user profile +
+    /// team guidance). Behind a lock so a `config reload` / `trust add` /
+    /// `trust revoke` can re-seed it in place (#329) — the next engine built
+    /// from this state sees the fresh catalog.
+    skill_prompt: Arc<std::sync::RwLock<Option<String>>>,
+    /// #329: shared workspace trust-gate cell. The live registry's `SkillTool`
+    /// holds a clone of this very `Arc`, so writing it here re-seeds skill
+    /// visibility for the already-built tool without a restart.
+    skill_trust_cell: tools::builtins::SkillTrustCell,
+    /// Workspace cwd the reseed path re-runs gated skill discovery against.
+    workspace_cwd: String,
     memory_store: Arc<engine::memory::MemoryStore>,
     user_profile: Arc<engine::user_profile::UserProfileManager>,
     /// Local telemetry recorder (None if the telemetry DB cannot be opened).
@@ -254,10 +264,13 @@ fn build_shared_engine(
         max_budget_usd: cfg.max_budget_usd,
         verbose: false,
         custom_system_prompt: None,
-        append_system_prompt: startup::resolve_append_prompt(
-            shared.skill_prompt.as_deref(),
-            &session_id,
-        ),
+        append_system_prompt: {
+            let skill_prompt = shared
+                .skill_prompt
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            startup::resolve_append_prompt(skill_prompt.as_deref(), &session_id)
+        },
         session_id: Some(session_id.clone()),
         fallback_models: cfg.fallback_models.clone(),
         max_retries_per_model: cfg.max_retries_per_model,
@@ -1573,7 +1586,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Build the live tool registry (core tools + MCP buckets + AgentTool +
     // ToolSearchTool tail).
-    let (tool_registry, task_manager) = startup::build_engine_registry(
+    let (tool_registry, task_manager, skill_trust_cell) = startup::build_engine_registry(
         &opts.cwd_str,
         &opts.sandbox_config,
         &api_client,
@@ -1825,6 +1838,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         memory_store,
         user_profile,
         combined_append_prompt,
+        skill_trust_cell,
+        opts.cwd_str.clone(),
         telemetry_collector,
         file_cache,
         tool_result_store,

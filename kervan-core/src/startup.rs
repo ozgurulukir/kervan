@@ -566,11 +566,17 @@ async fn skill_names_for_registry(
 /// discoverable skills ⇒ `None` (the Skill tool is never registered — saves
 /// its schema from every request and removes a dead tool from the model's
 /// list); otherwise `Some(tool)` carrying the discovered names as the
-/// schema `enum`, gated on the same trust snapshot.
+/// schema `enum`, gated on the shared trust snapshot in `cell`.
+///
+/// #329: the gate arrives as the daemon's shared `cell` (already seeded with
+/// the current `trust_gate`) rather than as a copied config value, so
+/// `reseed_skill_catalog` reaches this tool without rebuilding the registry.
+/// The cell is a required argument on purpose: a caller cannot silently
+/// register an ungated Skill tool by forgetting to seed one.
 fn skill_tool_for_registry(
     cwd_str: &str,
-    trust_gate: &engine::trust::TrustGateConfig,
     names: &[String],
+    cell: &tools::builtins::SkillTrustCell,
 ) -> Option<tools::builtins::SkillTool> {
     if names.is_empty() {
         return None;
@@ -580,7 +586,7 @@ fn skill_tool_for_registry(
             // #321: project-scope skill discovery + activation is gated on
             // the workspace trust registry (shadow = load + audit,
             // enabled = fail-closed).
-            .with_trust_gate(trust_gate.clone())
+            .with_trust_gate_cell(Arc::clone(cell))
             // #332: enum-constrain the `skill` parameter to exactly these.
             .with_known_names(names.to_vec()),
     )
@@ -590,6 +596,11 @@ fn skill_tool_for_registry(
 /// published by the connection manager, and the pinned tail (AgentTool with
 /// the registry view, ToolSearchTool last). Consumers snapshot per unit of
 /// work, so later MCP catalog refreshes are observed without a restart.
+///
+/// Returns the registry, the task manager and the daemon's `SkillTrustCell`
+/// (#329): the caller stores the cell on `SharedState` so `config reload` /
+/// `trust add` / `trust revoke` can re-seed the Skill tool's gate snapshot
+/// and the catalog prompt without a restart.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_engine_registry(
     cwd_str: &str,
@@ -602,7 +613,11 @@ pub(super) async fn build_engine_registry(
     kervan_config: &crate::config::KervanConfig,
     granted_search_dirs: &permissions::GrantedSearchDirs,
     granted_write_dirs: &permissions::GrantedWriteDirs,
-) -> (tools::registry::ToolRegistryHandle, Arc<TaskManager>) {
+) -> (
+    tools::registry::ToolRegistryHandle,
+    Arc<TaskManager>,
+    tools::builtins::SkillTrustCell,
+) {
     // The granted-dir allow-lists are created by the caller (main) BEFORE
     // this build: TeamTool clones the headless kit at construction, so the
     // kit's headless permission bridge must already carry the same Arcs the
@@ -622,8 +637,13 @@ pub(super) async fn build_engine_registry(
     // the one `load_prompts_and_memory` injects). Fail-closed is inherited:
     // gate-hidden project skills never appear in `discover_skills_gated`
     // output, so they cannot appear in the enum either.
+    // #329: ONE shared cell for the live gate snapshot. The registry's Skill
+    // tool takes a clone (so the tool observes re-seeds) and the daemon
+    // retains a clone on `SharedState` (so the reload/trust handlers can
+    // write it). Never two cells: a second one would drift.
+    let skill_trust_cell = tools::builtins::trust_cell(Some(kervan_config.trust_gate.clone()));
     let skill_names = skill_names_for_registry(cwd_str, &kervan_config.trust_gate).await;
-    let skill_tool = skill_tool_for_registry(cwd_str, &kervan_config.trust_gate, &skill_names);
+    let skill_tool = skill_tool_for_registry(cwd_str, &skill_names, &skill_trust_cell);
     let mut core_tools: Vec<Arc<dyn tools::Tool>> = vec![
         Arc::new(bash_tool),
         Arc::new(FileReadTool::new(vec![]).with_granted_dirs(Arc::clone(granted_search_dirs))),
@@ -724,7 +744,7 @@ pub(super) async fn build_engine_registry(
     ]);
     eprintln!("Total tools registered: {}", registry.len());
 
-    (registry, task_manager)
+    (registry, task_manager, skill_trust_cell)
 }
 
 /// Team orchestration and sub-agent delegation decision rubric for the system prompt.
@@ -786,26 +806,6 @@ pub(super) async fn load_prompts_and_memory(
     Arc<engine::memory::MemoryStore>,
     Arc<engine::user_profile::UserProfileManager>,
 ) {
-    // Load skill content for system prompt injection (#321: gated on the
-    // workspace trust snapshot — untrusted project-scope skills are hidden
-    // in fail-closed mode, loaded + audited in shadow mode).
-    let skill_prompt = kervan_core::discovery::skills::load_skills_for_prompt_gated(
-        std::path::Path::new(cwd_str),
-        Some(trust_gate),
-    )
-    .await;
-    if let Some(ref sp) = skill_prompt {
-        eprintln!("Loaded skills into system prompt ({} chars)", sp.len());
-    }
-
-    // Lean names-only variant for team sub-agents (#141) — see the lean
-    // combine block below.
-    let lean_skill_prompt = kervan_core::discovery::skills::load_skills_for_prompt_lean_gated(
-        std::path::Path::new(cwd_str),
-        Some(trust_gate),
-    )
-    .await;
-
     // Load long-term memory (injected live per query — see QueryEngineConfig)
     let memory_store = Arc::new(engine::memory::MemoryStore::load());
 
@@ -819,11 +819,58 @@ pub(super) async fn load_prompts_and_memory(
         );
     }
 
-    // Lean variant for team sub-agents: names-only skill list + profile,
-    // WITHOUT the team-orchestration guidance. Sub-agents are leaf
-    // executors (they cannot delegate), so the guidance is inherited dead
-    // weight for them; executor.rs selects this via kit.lean_subagent_context
-    // / select_subagent_append_prompt.
+    // Skill + profile + team guidance (memory rides in live per query). The
+    // gate-dependent half lives in `build_skill_prompts` so the reload/trust
+    // reseed path can recompute exactly the same fragments (#329).
+    let (combined_append_prompt, lean_append_prompt) =
+        build_skill_prompts(cwd_str, teams_enabled, trust_gate, profile_prompt).await;
+
+    (
+        combined_append_prompt,
+        lean_append_prompt,
+        memory_store,
+        profile_manager,
+    )
+}
+
+/// #329: the trust-gate-dependent half of the append system prompt, extracted
+/// from [`load_prompts_and_memory`] so a `config reload` or a live
+/// `trust add`/`revoke` can recompute the skill catalog WITHOUT rebuilding the
+/// memory store or the user-profile manager.
+///
+/// Returns `(full append prompt, lean sub-agent prompt)`. The lean variant is
+/// the names-only skill list + profile for team sub-agents (#141): sub-agents
+/// are leaf executors, so the team-orchestration guidance is dead weight for
+/// them (executor.rs selects it via `kit.lean_subagent_context`).
+///
+/// `profile_prompt` is the caller's already-rendered USER.md fragment, passed
+/// in so the reseed path reuses the daemon's live `UserProfileManager`
+/// instead of constructing a second one.
+pub(super) async fn build_skill_prompts(
+    cwd_str: &str,
+    teams_enabled: bool,
+    trust_gate: &engine::trust::TrustGateConfig,
+    profile_prompt: Option<String>,
+) -> (Option<String>, Option<String>) {
+    // #321: skill content is gated on the workspace trust snapshot —
+    // untrusted project-scope skills are hidden in fail-closed mode, loaded
+    // + audited (once, process-globally) in shadow mode.
+    let skill_prompt = kervan_core::discovery::skills::load_skills_for_prompt_gated(
+        std::path::Path::new(cwd_str),
+        Some(trust_gate),
+    )
+    .await;
+    if let Some(ref sp) = skill_prompt {
+        eprintln!("Loaded skills into system prompt ({} chars)", sp.len());
+    }
+
+    // Lean names-only variant for team sub-agents (#141).
+    let lean_skill_prompt = kervan_core::discovery::skills::load_skills_for_prompt_lean_gated(
+        std::path::Path::new(cwd_str),
+        Some(trust_gate),
+    )
+    .await;
+
     let lean_append_prompt = {
         let mut parts = Vec::new();
         if let Some(sp) = lean_skill_prompt {
@@ -839,8 +886,6 @@ pub(super) async fn load_prompts_and_memory(
         }
     };
 
-    // Combine skill + profile + team guidance into append_system_prompt (memory rides in
-    // live per query)
     let combined_append_prompt = {
         let mut parts = Vec::new();
         if let Some(sp) = skill_prompt {
@@ -859,12 +904,70 @@ pub(super) async fn load_prompts_and_memory(
         }
     };
 
-    (
-        combined_append_prompt,
-        lean_append_prompt,
-        memory_store,
-        profile_manager,
+    (combined_append_prompt, lean_append_prompt)
+}
+
+/// #329: re-seed the live skill trust snapshot + catalog prompt after a
+/// `config reload` or a `trust add` / `trust revoke`.
+///
+/// Two things are re-seeded, and only these two:
+///
+/// 1. `shared.skill_trust_cell` — the shared cell the `SkillTool` (in the
+///    live registry) reads on every `__list__` / activation call, so the
+///    **very next** skill call sees the fresh gate. No restart, no registry
+///    rebuild.
+/// 2. `shared.skill_prompt` — the append-system-prompt catalog, recomputed
+///    through the same gated loaders startup used, so the next engine built
+///    from `SharedState` advertises exactly the skills the gate now allows
+///    (and stops advertising the ones it now hides).
+///
+/// Deliberately NOT reset: the process-global audit-once sets in
+/// `discovery::skills` (`SHADOW_AUDITED` / `BLOCKED_AUDITED`). Re-seeding is
+/// an observation-path refresh, not a new trust decision, so re-emitting
+/// `workspace.untrusted` / `trust.blocked` on every reload would be audit
+/// spam on the fleet feed.
+///
+/// Known limitation (#332): the Skill tool's `skill`-parameter `enum` and the
+/// sub-agent kit's append prompt are startup snapshots — they are baked into
+/// the already-built registry / kit. Resolution re-runs gated discovery on
+/// every call, so a stale enum can only be NARROWER than reality (never
+/// wider): it can momentarily hide a newly trusted skill from the schema, but
+/// it can never make a gate-hidden skill loadable.
+pub(super) async fn reseed_skill_catalog(
+    shared: &SharedState,
+    trust_gate: &engine::trust::TrustGateConfig,
+) {
+    // (1) Live gate snapshot for the already-registered SkillTool. Scope the
+    // guard so no lock is held across the awaits below.
+    {
+        let mut guard = shared
+            .skill_trust_cell
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(trust_gate.clone());
+    }
+
+    // (2) Catalog prompt. Read the inputs first, then await the loaders.
+    let teams_enabled = shared.kervan_config.read().unwrap().teams.enabled;
+    let profile_prompt = shared.user_profile.build_prompt_fragment();
+    let (combined, _lean) = build_skill_prompts(
+        &shared.workspace_cwd,
+        teams_enabled,
+        trust_gate,
+        profile_prompt,
     )
+    .await;
+    {
+        let mut guard = shared
+            .skill_prompt
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = combined;
+    }
+    eprintln!(
+        "[skills] re-seeded the trust-gate skill snapshot + catalog prompt for {} (gate enabled: {})",
+        shared.workspace_cwd, trust_gate.enabled
+    );
 }
 
 /// Stable per-project session id for the daemon's main engine:
@@ -1130,6 +1233,10 @@ pub(super) async fn assemble_shared_state(
     memory_store: Arc<engine::memory::MemoryStore>,
     user_profile: Arc<engine::user_profile::UserProfileManager>,
     combined_append_prompt: Option<String>,
+    // #329: the shared trust cell the live SkillTool reads, and the workspace
+    // cwd the reseed path re-runs gated skill discovery against.
+    skill_trust_cell: tools::builtins::SkillTrustCell,
+    workspace_cwd: String,
     telemetry: Option<Arc<engine::telemetry::collector::TelemetryCollector>>,
     file_cache: Arc<tokio::sync::Mutex<engine::file_cache::FileCache>>,
     tool_result_store: Option<Arc<engine::tool_result_store::ToolResultStore>>,
@@ -1237,7 +1344,11 @@ pub(super) async fn assemble_shared_state(
         _cli_resume_session_id: cli_resume_session_id,
         should_exit: Arc::clone(&should_exit),
         session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
-        skill_prompt: combined_append_prompt,
+        // #329: behind a lock so `reseed_skill_catalog` can swap the catalog
+        // prompt in place after a config reload / trust mutation.
+        skill_prompt: Arc::new(std::sync::RwLock::new(combined_append_prompt)),
+        skill_trust_cell,
+        workspace_cwd,
         memory_store,
         user_profile,
         telemetry,
@@ -2510,17 +2621,25 @@ mod skill_tool_registration_tests {
     //! helper [`skill_tool_for_registry`], so both branches — omit when nothing
     //! is discoverable, enum-constrain when something is — are pinned here
     //! without standing up the full registry. Hermetic: no discovery runs, the
-    //! name list is injected and `TrustGateConfig::default()` is shadow mode.
+    //! name list is injected and the (#329) trust cell is seeded with
+    //! `TrustGateConfig::default()`, which is shadow mode.
 
     use super::*;
     use tools::Tool;
+
+    /// #329: the registry helper takes the shared swappable trust cell, so the
+    /// tests seed a one-off cell exactly as the daemon's startup does.
+    fn shadow_cell() -> tools::builtins::SkillTrustCell {
+        tools::builtins::trust_cell(Some(engine::trust::TrustGateConfig::default()))
+    }
 
     /// #332 (a): zero discoverable skills ⇒ the Skill tool is NOT registered.
     /// Pre-#332 it was pushed unconditionally, so every request carried a tool
     /// whose parameters could not match anything on this workspace.
     #[test]
     fn no_discoverable_skills_omits_the_skill_tool() {
-        let tool = skill_tool_for_registry("/tmp", &engine::trust::TrustGateConfig::default(), &[]);
+        let cell = shadow_cell();
+        let tool = skill_tool_for_registry("/tmp", &[], &cell);
         assert!(
             tool.is_none(),
             "an empty discovery result must not register the Skill tool"
@@ -2534,9 +2653,9 @@ mod skill_tool_registration_tests {
     #[test]
     fn discovered_names_become_the_skill_parameter_enum() {
         let names = vec!["alpha".to_string(), "beta".to_string()];
-        let tool =
-            skill_tool_for_registry("/tmp", &engine::trust::TrustGateConfig::default(), &names)
-                .expect("non-empty discovery result ⇒ Skill tool registered");
+        let cell = shadow_cell();
+        let tool = skill_tool_for_registry("/tmp", &names, &cell)
+            .expect("non-empty discovery result ⇒ Skill tool registered");
 
         let schema = tool.input_schema();
         assert_eq!(schema.schema_type, "object");
@@ -2574,6 +2693,78 @@ mod skill_tool_registration_tests {
         assert!(
             props.get("name").is_none(),
             "the parameter must remain `skill`: {props}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod skill_catalog_reseed_tests {
+    //! #329: `config reload` / `trust add` / `trust revoke` re-seed the catalog
+    //! prompt through [`reseed_skill_catalog`], which recomputes it with the
+    //! same gated loaders startup used. These tests pin the accept/reject
+    //! boundary of that recompute: a project-scope skill flips from hidden to
+    //! advertised purely as a function of the gate.
+    //!
+    //! Hermetic in scope, not in roots: `build_skill_prompts` scans the real
+    //! user/plugin roots too, so assertions are made on a unique fixture name
+    //! only — never on skill counts or prompt shape.
+
+    use super::*;
+    use crate::engine::trust::{build_entry, TrustGateConfig, TrustGrantVia, TrustScope};
+
+    /// Unique to this test, so a real `~/.kervan/skills` or plugin root can
+    /// never accidentally satisfy (or break) the assertion.
+    const FIXTURE: &str = "reseed-fixture-329";
+
+    async fn write_project_fixture(root: &std::path::Path) {
+        let dir = root.join(".kervan").join("skills").join(FIXTURE);
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        tokio::fs::write(
+            dir.join("SKILL.md"),
+            format!(
+                "---\nname: {FIXTURE}\ndescription: Hermetic fixture for the #329 reseed test.\n---\n\nFixture body.\n"
+            ),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// #329 acceptance criterion: after the re-seed the prompt advertises
+    /// exactly the project-scope skills the (freshly reloaded) gate allows —
+    /// hidden while the workspace is untrusted, visible once it is trusted.
+    #[tokio::test]
+    async fn reseed_advertises_project_skill_only_once_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_fixture(tmp.path()).await;
+        let cwd = tmp.path().to_string_lossy().into_owned();
+
+        // Fail-closed gate, empty registry: the project-scope fixture must not
+        // be advertised.
+        let untrusted = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![],
+        };
+        let (hidden, _lean) = build_skill_prompts(&cwd, false, &untrusted, None).await;
+        assert!(
+            !hidden.as_deref().unwrap_or_default().contains(FIXTURE),
+            "an untrusted workspace must not advertise its project skill: {hidden:?}"
+        );
+
+        // Same recompute, now trusted (`TrustGrantVia::Config` — the path a
+        // `trust add` takes): the fixture is advertised.
+        let trusted = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![build_entry(
+                tmp.path(),
+                TrustScope::ReadOnly,
+                TrustGrantVia::Config,
+            )],
+        };
+        let (shown, _lean) = build_skill_prompts(&cwd, false, &trusted, None).await;
+        let shown = shown.expect("a trusted project skill must produce a catalog prompt");
+        assert!(
+            shown.contains(FIXTURE),
+            "a trusted workspace must advertise its project skill: {shown}"
         );
     }
 }

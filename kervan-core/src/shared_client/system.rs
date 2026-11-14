@@ -176,6 +176,15 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
                 pm.set_context(perms.clone());
             }
 
+            // #329: re-seed the live skill trust snapshot + catalog prompt so a
+            // `trust_gate.*` change on disk takes effect for skills too — the
+            // already-registered SkillTool reads `shared.skill_trust_cell` on
+            // every call, so the next skill call sees the reloaded gate without
+            // a restart. The gate is cloned out of `current_cfg` so no config
+            // write guard is alive across the awaits inside the re-seed.
+            let reloaded_gate = current_cfg.trust_gate.clone();
+            crate::startup::reseed_skill_catalog(shared, &reloaded_gate).await;
+
             let mut config_json =
                 serde_json::to_value(&current_cfg).unwrap_or(serde_json::json!({}));
             mask_secret_values(&mut config_json);
