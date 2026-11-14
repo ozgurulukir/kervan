@@ -11,6 +11,13 @@ use crate::tools::trait_def::*;
 
 const MAX_SKILL_BYTES: u64 = 256 * 1024;
 
+/// #332: the catalog meta-command accepted by the `skill` parameter. It is
+/// NOT a skill name, so it rides along as one extra member of the schema
+/// `enum` rather than as a second parameter (a dedicated boolean/`all`
+/// parameter would let the model ask for an empty listing *or* a skill at
+/// once, which is not the semantics of the tool).
+const LIST_SKILLS_COMMAND: &str = "__list__";
+
 /// SkillTool — load skill content on demand at runtime.
 ///
 /// Mirrors Claude Code's Skill tool: the agent invokes it with a skill name,
@@ -33,6 +40,15 @@ pub struct SkillTool {
     /// Content is ALWAYS re-sent in full: API-level compaction may have
     /// dropped the earlier copy, so dedupe must never withhold it.
     activated: Mutex<HashSet<String>>,
+    /// #332: names that GATED discovery returned at registry-build time —
+    /// exactly the entries the `__list__` catalog would show, i.e. the
+    /// activatable set for this workspace under the current trust
+    /// snapshot. Used only to constrain the `skill` parameter as a JSON
+    /// Schema `enum`; resolution still re-runs discovery, so a stale
+    /// snapshot can never widen what is loadable. Empty = no enum
+    /// (free-text fallback for library/test callers that never ran
+    /// discovery).
+    known_names: Vec<String>,
 }
 
 impl SkillTool {
@@ -41,6 +57,7 @@ impl SkillTool {
             cwd,
             trust: None,
             activated: Mutex::new(HashSet::new()),
+            known_names: Vec::new(),
         }
     }
 
@@ -50,6 +67,34 @@ impl SkillTool {
     pub fn with_trust_gate(mut self, gate: TrustGateConfig) -> Self {
         self.trust = Some(gate);
         self
+    }
+
+    /// Constrain the `skill` parameter to `names` (#332). Callers pass the
+    /// output of the SAME gated discovery used for the catalog prompt, so
+    /// the enum carries the final normalized names the catalog shows —
+    /// never raw filenames, and never a skill the trust gate hides.
+    /// Passing an empty list leaves the historical free-text schema in
+    /// place (and the registry builder omits the tool entirely instead).
+    pub fn with_known_names(mut self, names: Vec<String>) -> Self {
+        self.known_names = names;
+        self
+    }
+
+    /// #332: the values the `skill` parameter accepts at the schema level —
+    /// the discovered skill names plus the [`LIST_SKILLS_COMMAND`] catalog
+    /// meta-command. `None` when discovery was never supplied (empty
+    /// `known_names`): the schema then stays free-text.
+    fn schema_enum_values(&self) -> Option<Vec<String>> {
+        if self.known_names.is_empty() {
+            return None;
+        }
+        let mut values = self.known_names.clone();
+        // Defensive: a skill literally named `__list__` cannot shadow the
+        // meta-command, so never emit the value twice.
+        if !values.iter().any(|n| n == LIST_SKILLS_COMMAND) {
+            values.push(LIST_SKILLS_COMMAND.to_string());
+        }
+        Some(values)
     }
 
     /// Whether `root` is a PROJECT-scope scan root (#321/#322): either of
@@ -390,14 +435,31 @@ impl Tool for SkillTool {
     }
 
     fn input_schema(&self) -> JsonSchema {
+        // #332: when discovery supplied the activatable names, the `skill`
+        // parameter becomes a JSON Schema `enum` — a hallucinated skill
+        // name is then unrepresentable in the tool call instead of costing
+        // a round trip on the not-found envelope. `__list__` is one of the
+        // allowed values (see LIST_SKILLS_COMMAND). Empty `known_names`
+        // keeps the historical free-text description verbatim so library
+        // and test callers are unaffected.
+        let skill_property = match self.schema_enum_values() {
+            Some(allowed) => json!({
+                "type": "string",
+                "enum": allowed,
+                "description": format!(
+                    "The skill to load — one of the {} skills discoverable in this workspace. Use \"{}\" to print the catalog.",
+                    self.known_names.len(),
+                    LIST_SKILLS_COMMAND
+                )
+            }),
+            None => json!({
+                "type": "string",
+                "description": "The skill name to load. E.g., \"test-driven-development\", \"using-superpowers\", \"brainstorming\". Use \"__list__\" to see all available skills."
+            }),
+        };
         JsonSchema {
             schema_type: "object".to_string(),
-            properties: Some(json!({
-                "skill": {
-                    "type": "string",
-                    "description": "The skill name to load. E.g., \"test-driven-development\", \"using-superpowers\", \"brainstorming\". Use \"__list__\" to see all available skills."
-                }
-            })),
+            properties: Some(json!({ "skill": skill_property })),
             required: Some(vec!["skill".to_string()]),
             description: Some("Load a skill's full instructions by name. Use this BEFORE starting any task — if a skill might apply, check it first. Skills give you detailed workflows for specific task types.".to_string()),
         }
@@ -445,7 +507,7 @@ impl Tool for SkillTool {
         let skill_name = input.get("skill").and_then(|v| v.as_str()).unwrap_or("");
 
         // Special: list all available skills
-        if skill_name == "__list__" {
+        if skill_name == LIST_SKILLS_COMMAND {
             // #321: the catalog respects the workspace trust gate —
             // untrusted project-scope skills are hidden (fail-closed) or
             // listed with a shadow audit record.
@@ -1435,5 +1497,94 @@ mod tests {
             "block scalar folds onto one line: {content}"
         );
         assert_eq!(content.matches("Compatibility:").count(), 1, "{content}");
+    }
+
+    // ---- #332: enum-constrained `skill` parameter -----------------------
+
+    /// #332: names supplied by discovery ⇒ the `skill` property carries a
+    /// JSON Schema `enum` with exactly those names plus the `__list__`
+    /// meta-command (no more, no fewer).
+    #[test]
+    fn schema_enum_mirrors_discovered_names_plus_list_meta() {
+        let tool = SkillTool::new(PathBuf::from("/tmp")).with_known_names(vec![
+            "team-orchestration".to_string(),
+            "catalog-lineage".to_string(),
+            "fleet-mesh".to_string(),
+        ]);
+        let schema = tool.input_schema();
+        let props = schema.properties.expect("properties present");
+        let allowed: Vec<String> = props["skill"]["enum"]
+            .as_array()
+            .expect("enum array present")
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            allowed,
+            vec![
+                "team-orchestration".to_string(),
+                "catalog-lineage".to_string(),
+                "fleet-mesh".to_string(),
+                "__list__".to_string(),
+            ],
+            "enum carries exactly the discovered names, then the meta-command"
+        );
+        // Still a required string property — the enum is an ADDITION.
+        assert_eq!(props["skill"]["type"], "string");
+        assert_eq!(schema.required, Some(vec!["skill".to_string()]));
+    }
+
+    /// #332: the meta-command is never duplicated, even if a discovered name
+    /// collides with it (defensive: `__list__` is not a valid skill name).
+    #[test]
+    fn schema_enum_does_not_duplicate_list_meta() {
+        let tool = SkillTool::new(PathBuf::from("/tmp"))
+            .with_known_names(vec!["real-skill".to_string(), "__list__".to_string()]);
+        let allowed = tool.schema_enum_values().expect("enum present");
+        assert_eq!(
+            allowed,
+            vec!["real-skill".to_string(), "__list__".to_string()]
+        );
+        assert_eq!(allowed.iter().filter(|n| *n == "__list__").count(), 1);
+    }
+
+    /// #332 legacy/library behavior: with NO discovered names the schema is
+    /// byte-identical to the pre-#332 free-text form (no `enum` key at all).
+    #[test]
+    fn schema_without_names_stays_free_text() {
+        let tool = SkillTool::new(PathBuf::from("/tmp"));
+        assert!(
+            tool.schema_enum_values().is_none(),
+            "no discovery ⇒ no enum values"
+        );
+        let schema = tool.input_schema();
+        let props = schema.properties.expect("properties present");
+        assert!(
+            props["skill"].get("enum").is_none(),
+            "free-text fallback must not emit an enum: {props}"
+        );
+        assert_eq!(props["skill"]["type"], "string");
+        assert_eq!(
+            props["skill"]["description"],
+            "The skill name to load. E.g., \"test-driven-development\", \"using-superpowers\", \"brainstorming\". Use \"__list__\" to see all available skills."
+        );
+    }
+
+    /// #332: `__list__` stays reachable through the very same parameter once
+    /// the enum is in place — the catalog meta-command must keep working.
+    #[tokio::test]
+    async fn list_meta_command_still_works_with_enum_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_skill(tmp.path(), "enum-skill", "Enum test skill.").await;
+        let tool = SkillTool::new(tmp.path().to_path_buf())
+            .with_known_names(vec!["enum-skill".to_string()]);
+        assert!(tool
+            .schema_enum_values()
+            .unwrap()
+            .contains(&"__list__".to_string()));
+        let result = call_skill(&tool, "__list__").await;
+        assert!(!result.is_error);
+        assert_eq!(result.data["skill_name"], "__list__");
+        assert!(result.data["count"].as_u64().unwrap() >= 1);
     }
 }

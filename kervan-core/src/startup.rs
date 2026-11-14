@@ -541,6 +541,51 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
     (kervan_config, api_client)
 }
 
+/// #332: the activatable skill names for this workspace under the CURRENT
+/// trust snapshot — the single discovery pass the registry build is allowed
+/// to make. Deliberately the same entry point (`discover_skills_gated`) the
+/// `__list__` catalog, the Skill tool's resolution path and the prompt
+/// builders use, so the schema `enum`, the catalog and activation can never
+/// disagree about which names exist.
+async fn skill_names_for_registry(
+    cwd_str: &str,
+    trust_gate: &engine::trust::TrustGateConfig,
+) -> Vec<String> {
+    kervan_core::discovery::skills::discover_skills_gated(
+        std::path::Path::new(cwd_str),
+        Some(trust_gate),
+    )
+    .await
+    .into_iter()
+    .map(|skill| skill.name)
+    .collect()
+}
+
+/// #332 registration decision, kept as a pure helper so the zero-skills
+/// omission is testable without standing up the whole registry: no
+/// discoverable skills ⇒ `None` (the Skill tool is never registered — saves
+/// its schema from every request and removes a dead tool from the model's
+/// list); otherwise `Some(tool)` carrying the discovered names as the
+/// schema `enum`, gated on the same trust snapshot.
+fn skill_tool_for_registry(
+    cwd_str: &str,
+    trust_gate: &engine::trust::TrustGateConfig,
+    names: &[String],
+) -> Option<tools::builtins::SkillTool> {
+    if names.is_empty() {
+        return None;
+    }
+    Some(
+        tools::builtins::SkillTool::new(PathBuf::from(cwd_str))
+            // #321: project-scope skill discovery + activation is gated on
+            // the workspace trust registry (shadow = load + audit,
+            // enabled = fail-closed).
+            .with_trust_gate(trust_gate.clone())
+            // #332: enum-constrain the `skill` parameter to exactly these.
+            .with_known_names(names.to_vec()),
+    )
+}
+
 /// Build the daemon's live tool registry: builtin head, MCP buckets
 /// published by the connection manager, and the pinned tail (AgentTool with
 /// the registry view, ToolSearchTool last). Consumers snapshot per unit of
@@ -570,6 +615,15 @@ pub(super) async fn build_engine_registry(
         Some(cfg) => BashTool::with_sandbox(Arc::clone(cfg)),
         None => BashTool::new(),
     };
+    // #332: ONE gated discovery pass decides two things — whether the Skill
+    // tool exists at all and, when it does, the exact `enum` of names its
+    // `skill` parameter accepts (the same names the `__list__` catalog and
+    // the system-prompt skill list show, because the gate snapshot below is
+    // the one `load_prompts_and_memory` injects). Fail-closed is inherited:
+    // gate-hidden project skills never appear in `discover_skills_gated`
+    // output, so they cannot appear in the enum either.
+    let skill_names = skill_names_for_registry(cwd_str, &kervan_config.trust_gate).await;
+    let skill_tool = skill_tool_for_registry(cwd_str, &kervan_config.trust_gate, &skill_names);
     let mut core_tools: Vec<Arc<dyn tools::Tool>> = vec![
         Arc::new(bash_tool),
         Arc::new(FileReadTool::new(vec![]).with_granted_dirs(Arc::clone(granted_search_dirs))),
@@ -598,17 +652,16 @@ pub(super) async fn build_engine_registry(
         // 24B: agent-facing mesh mailbox (send/inbox/reply) — late-bound via
         // MeshHandleSet so handle binding order never matters.
         Arc::new(tools::builtins::MailboxTool::new(kit.mesh.clone())),
-        Arc::new(
-            tools::builtins::SkillTool::new(PathBuf::from(cwd_str))
-                // #321: project-scope skill discovery + activation is gated
-                // on the workspace trust registry (shadow = load + audit,
-                // enabled = fail-closed).
-                .with_trust_gate(kervan_config.trust_gate.clone()),
-        ),
-        Arc::new(tools::builtins::EvolveTool::new(Arc::clone(
-            evolution_engine,
-        ))),
     ];
+    // #332: the Skill tool slot stays exactly where it was in the head list,
+    // but it is only filled when discovery found something to activate — a
+    // tool whose enum would be empty is dead weight in every request.
+    if let Some(skill_tool) = skill_tool {
+        core_tools.push(Arc::new(skill_tool));
+    }
+    core_tools.push(Arc::new(tools::builtins::EvolveTool::new(Arc::clone(
+        evolution_engine,
+    ))));
     if let Some(ref catalog) = kit.catalog {
         core_tools.push(Arc::new(tools::builtins::CatalogTool::new(Arc::clone(
             catalog,
@@ -2447,6 +2500,80 @@ mod startup_warning_tests {
         assert!(
             openai.contains("OPENAI_API_KEY") && !openai.contains("ANTHROPIC_API_KEY"),
             "openai api_type pins the openai env var: {openai}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod skill_tool_registration_tests {
+    //! #332: registration decisions for the Skill tool live in the pure
+    //! helper [`skill_tool_for_registry`], so both branches — omit when nothing
+    //! is discoverable, enum-constrain when something is — are pinned here
+    //! without standing up the full registry. Hermetic: no discovery runs, the
+    //! name list is injected and `TrustGateConfig::default()` is shadow mode.
+
+    use super::*;
+    use tools::Tool;
+
+    /// #332 (a): zero discoverable skills ⇒ the Skill tool is NOT registered.
+    /// Pre-#332 it was pushed unconditionally, so every request carried a tool
+    /// whose parameters could not match anything on this workspace.
+    #[test]
+    fn no_discoverable_skills_omits_the_skill_tool() {
+        let tool = skill_tool_for_registry("/tmp", &engine::trust::TrustGateConfig::default(), &[]);
+        assert!(
+            tool.is_none(),
+            "an empty discovery result must not register the Skill tool"
+        );
+    }
+
+    /// #332 (b): discovered names become the `skill` parameter's schema
+    /// `enum` — exactly those names plus the `__list__` meta-command — so a
+    /// hallucinated skill name is unrepresentable in the tool call instead of
+    /// costing a round trip on the not-found envelope.
+    #[test]
+    fn discovered_names_become_the_skill_parameter_enum() {
+        let names = vec!["alpha".to_string(), "beta".to_string()];
+        let tool =
+            skill_tool_for_registry("/tmp", &engine::trust::TrustGateConfig::default(), &names)
+                .expect("non-empty discovery result ⇒ Skill tool registered");
+
+        let schema = tool.input_schema();
+        assert_eq!(schema.schema_type, "object");
+        assert_eq!(
+            schema.required,
+            Some(vec!["skill".to_string()]),
+            "the parameter stays required"
+        );
+        let props = schema.properties.expect("properties present");
+        let allowed: Vec<String> = props["skill"]["enum"]
+            .as_array()
+            .expect("enum array present once names are known")
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            allowed,
+            vec![
+                "alpha".to_string(),
+                "beta".to_string(),
+                "__list__".to_string()
+            ],
+            "enum carries the discovered names verbatim, then the meta-command"
+        );
+        // The enum is closed: a name outside the discovered set is not
+        // representable (the trust-gate snapshot is what populated the list).
+        assert!(
+            !allowed.iter().any(|n| n == "gamma"),
+            "undiscovered names must not leak into the enum"
+        );
+        // Still a plain string property — the enum is an ADDITION.
+        assert_eq!(props["skill"]["type"], "string");
+        // Design decision (a) of #332: the parameter is `skill`, not the
+        // `name` the issue text used; pin it so a rename cannot slip through.
+        assert!(
+            props.get("name").is_none(),
+            "the parameter must remain `skill`: {props}"
         );
     }
 }
