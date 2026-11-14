@@ -29,6 +29,152 @@
   const lower = (v) => (typeof v === "string" ? v.toLowerCase() : v);
   const clone = (o) => JSON.parse(JSON.stringify(o));
 
+  // ── export: client-side CSV / markdown (#316) ────────────────
+  // Serializers are pure (columns + rows in, text out) plus one Blob
+  // download affordance. Nothing here talks to the gateway: a panel's own
+  // model IS the export, so an operator gets exactly what the panel shows
+  // — never a DOM scrape, never a server round-trip.
+
+  /** Flatten a cell (scalar or {text, tone}) to plain text. */
+  function cellText(cell) {
+    if (cell && typeof cell === "object")
+      return String(cell.text == null ? "" : cell.text);
+    return cell == null ? "" : String(cell);
+  }
+
+  /** Column label: `{label}` objects as documented, bare strings tolerated. */
+  function colLabel(c) {
+    return c && typeof c === "object" ? cellText(c.label) : cellText(c);
+  }
+
+  /** RFC-4180 field: embedded quotes double, and any field carrying a
+   *  quote, comma, CR or LF is wrapped in quotes. Cells a spreadsheet
+   *  would evaluate as a formula (=, +, -, @, TAB, CR) get a leading
+   *  apostrophe, so a hostile cell cannot run on open (CSV injection). */
+  function csvField(v) {
+    let s = String(v == null ? "" : v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  /** Pure: columns + rows → RFC-4180 CSV text (LF line breaks, plain
+   *  UTF-8, dot decimals). The header row always leads when columns are
+   *  declared; no rows → header only, no columns → no text at all. */
+  function toCsv(columns, rows) {
+    const cols = Array.isArray(columns) ? columns : [];
+    const body = (Array.isArray(rows) ? rows : []).map((r) =>
+      (Array.isArray(r) ? r : []).map((c) => csvField(cellText(c))).join(","),
+    );
+    if (!cols.length) return body.join("\n");
+    const head = cols.map((c) => csvField(colLabel(c))).join(",");
+    return [head].concat(body).join("\n");
+  }
+
+  /** Markdown cell: pipes escaped, newlines folded to a space, so a cell
+   *  can never break out of the table (or smuggle raw markup). */
+  function mdCell(v) {
+    return String(v == null ? "" : v)
+      .replace(/\|/g, "\\|")
+      .replace(/\r?\n/g, " ");
+  }
+
+  /** Pure: columns + rows → GitHub-flavoured markdown table. Rows are
+   *  padded to the column count so the table always renders; no columns →
+   *  "" (there is no table to align against). */
+  function toMarkdown(columns, rows) {
+    const cols = Array.isArray(columns) ? columns : [];
+    if (!cols.length) return "";
+    const width = cols.length;
+    const line = (cells) => "| " + cells.join(" | ") + " |";
+    const out = [
+      line(cols.map((c) => mdCell(colLabel(c)))),
+      line(cols.map(() => "---")),
+    ];
+    (Array.isArray(rows) ? rows : []).forEach((r) => {
+      const cells = Array.isArray(r) ? r : [];
+      const padded = [];
+      for (let i = 0; i < width; i++) padded.push(mdCell(cellText(cells[i])));
+      out.push(line(padded));
+    });
+    return out.join("\n");
+  }
+
+  /** kervan-<panel>-<YYYY-MM-DD>.<ext> (local date, dot decimals). */
+  function exportFilename(panel, format) {
+    const d = new Date();
+    const p = (x) => String(x).padStart(2, "0");
+    return (
+      "kervan-" +
+      (panel || "panel") +
+      "-" +
+      d.getFullYear() +
+      "-" +
+      p(d.getMonth() + 1) +
+      "-" +
+      p(d.getDate()) +
+      "." +
+      (format || "txt")
+    );
+  }
+
+  /** Client-side download: Blob → object URL → synthetic <a download>
+   *  click → revoke. The bytes never leave the page. */
+  function downloadText(filename, mime, text) {
+    const blob = new Blob([String(text == null ? "" : text)], {
+      type: mime || "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = String(filename || "kervan-export.txt");
+    a.rel = "noopener";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    if (a.parentNode) a.parentNode.removeChild(a);
+    // Revoke on the next tick: revoking in the same task as the click
+    // cancels the download on some browsers.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  /** Panel export affordance: two text-only buttons (built with
+   *  textContent — nothing here can turn spec text into markup).
+   *  `getModel` is read at click time, so a live panel always exports the
+   *  window it is currently showing. */
+  function exportBar(panel, getModel) {
+    const bar = el("div", "sui-export");
+    const add = (label, format) => {
+      const b = el("button", "sui-export-btn", label);
+      b.type = "button";
+      b.title =
+        "Download " +
+        panel +
+        " as " +
+        format.toUpperCase() +
+        " (client-side, no upload)";
+      b.addEventListener("click", (ev) => {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        const m = getModel() || {};
+        const text =
+          format === "csv"
+            ? toCsv(m.columns, m.rows)
+            : toMarkdown(m.columns, m.rows);
+        downloadText(
+          exportFilename(panel, format),
+          format === "csv"
+            ? "text/csv;charset=utf-8"
+            : "text/markdown;charset=utf-8",
+          text,
+        );
+      });
+      bar.appendChild(b);
+    };
+    add("CSV", "csv");
+    add("MD", "md");
+    return bar;
+  }
+
   // flat {root, elements} spec → nested tree
   function flatToTree(spec) {
     const build = (id) => {
@@ -290,6 +436,11 @@
       tb.appendChild(tr);
     });
     t.appendChild(tb);
+    // #316: the export reads the spec model (columns/rows), not the DOM —
+    // what an operator downloads is exactly what the table shows.
+    wrap.appendChild(
+      exportBar("table", () => ({ columns: n.columns, rows: n.rows })),
+    );
     wrap.appendChild(t);
     return wrap;
   };
@@ -1243,6 +1394,46 @@
     return row;
   }
 
+  /** #316: column model for the telemetry CSV/markdown export. Fixed, so
+   *  a download from two different panels lines up in a spreadsheet. */
+  const TELE_EXPORT_COLUMNS = [
+    { label: "Time" },
+    { label: "Agent" },
+    { label: "Kind" },
+    { label: "Status" },
+    { label: "Tokens" },
+    { label: "Cost USD" },
+    { label: "Duration ms" },
+    { label: "Turns" },
+    { label: "Model" },
+    { label: "Node" },
+    { label: "Summary" },
+  ];
+
+  /** Pure: the teleRow model → export rows. Fed from the very array the
+   *  renderer draws (`map(teleRow).filter(Boolean)`), so the export mirrors
+   *  the panel — no DOM scraping, and the rotation-merged history that is
+   *  on screen is what lands in the file. Money and duration stay plain
+   *  dot-decimal numbers so spreadsheets sum them; a value the emitter
+   *  never sent is an empty cell rather than a fake zero. */
+  function teleExportRows(evs) {
+    return (Array.isArray(evs) ? evs : [])
+      .filter(Boolean)
+      .map((r) => [
+        String(r.ts == null ? "" : r.ts),
+        String(r.agent == null ? "" : r.agent),
+        r.isFixture ? "fixture" : r.isRollup ? "rollup" : "agent",
+        r.failed ? "failed" : "ok",
+        String(Number(r.tokens) || 0),
+        isFinite(r.cost) ? r.cost.toFixed(4) : "",
+        isFinite(r.ms) ? String(Math.round(r.ms)) : "",
+        Number(r.turns) ? String(Number(r.turns)) : "",
+        String(r.model || ""),
+        String(r.node || ""),
+        String(r.summary || ""),
+      ]);
+  }
+
   C["telemetry"] = function (node) {
     const root = el("div", "sui-card sui-tone-default sui-feed");
     const chip = el("span", "sui-badge sui-tone-info", "— runs");
@@ -1251,6 +1442,10 @@
       el("span", "sui-feed-title", String(node.title || "Run telemetry")),
     );
     head.appendChild(chip);
+    // #316: export state is refreshed by render() from the same model the
+    // rows are drawn from; the buttons stay inert-safe until then.
+    const exportState = { columns: TELE_EXPORT_COLUMNS, rows: [] };
+    head.appendChild(exportBar("telemetry", () => exportState));
     root.appendChild(head);
     const list = el("div", "sui-timeline");
     list.appendChild(el("div", "sui-tl-empty", "loading…"));
@@ -1265,6 +1460,10 @@
         .reverse()
         .map(teleRow)
         .filter(Boolean);
+      // #316: the export model is this exact array (newest first, same
+      // rotation-merged window the panel draws) — updated before the early
+      // return so an empty view exports the header alone.
+      exportState.rows = teleExportRows(evs);
       if (!evs.length) {
         list.appendChild(
           el("div", "sui-tl-empty", String(node.emptyText || "no runs yet")),
@@ -1329,6 +1528,7 @@
         })
         .catch(() => {
           while (list.firstChild) list.removeChild(list.firstChild);
+          exportState.rows = []; // an unavailable panel exports nothing
           list.appendChild(el("div", "sui-tl-empty", "Telemetry unavailable."));
         });
     }
@@ -1443,6 +1643,13 @@
     teleCost,
     teleDuration,
     teleTrunc,
+    // #316: client-side export — pure serializers + the Blob download.
+    toCsv,
+    toMarkdown,
+    downloadText,
+    exportFilename,
+    teleExportRows,
+    teleExportColumns: TELE_EXPORT_COLUMNS,
     formSubmitPayload,
     formFeedbackNext,
   };
