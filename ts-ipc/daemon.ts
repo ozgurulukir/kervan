@@ -11,8 +11,10 @@
  *
  * Discovery scans both the socket dir and the fixed socket's directory
  * (`daemonMetaDirs()`), because the daemon drops its meta JSON next to the
- * socket it bound — and `$KERVAN_SOCKET_DIR` moves both together, so the
- * rendezvous path and the scan can never disagree (issue #320 AC3).
+ * socket it bound — and on Linux those two directories differ: the fixed
+ * rendezvous stays `$XDG_RUNTIME_DIR`-rooted while `$KERVAN_SOCKET_DIR`
+ * relocates the socket dir. Scanning both is what closes issue #320 AC3
+ * without moving the rendezvous the Rust daemon owns.
  */
 import * as fs from "fs";
 import * as path from "path";
@@ -85,14 +87,16 @@ export function selectNewestDaemon(daemons: DaemonInfo[]): DaemonInfo | null {
 /**
  * Directories the default discovery pass scans: the platform socket dir
  * (`$KERVAN_SOCKET_DIR`, else `<temp>/kervan-sockets`) **and** the directory
- * of the fixed rendezvous socket.
+ * of the fixed rendezvous socket, de-duplicated.
  *
  * The daemon writes its meta JSON next to the socket it binds. On Linux the
  * fixed socket lives in `$XDG_RUNTIME_DIR` — not in `socket_dir()` — so a
  * scan rooted only at `getSocketDir()` reported a live, answering daemon as
- * absent (issue #320). With `KERVAN_SOCKET_DIR` set, `fixedSocketPath()`
- * resolves into that same directory, so the override relocates rendezvous
- * and discovery together (AC3).
+ * absent (issue #320). The override deliberately does *not* move that fixed
+ * socket (`fixedSocketPath()` mirrors `paths.rs:83-99`), so under
+ * `KERVAN_SOCKET_DIR` the two directories differ and both must be scanned:
+ * the override dir for override-registered daemons, the fixed socket's dir
+ * for the machine-level rendezvous the Rust daemon still binds there.
  */
 export function daemonMetaDirs(): string[] {
   const dirs = [platformGetSocketDir()];

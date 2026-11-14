@@ -9,8 +9,16 @@ import {
   type DaemonSocketLevel,
   type DaemonSocketObservation,
 } from "./daemonStatus.js";
-import { discoverDaemons, probeDaemonSocket } from "./daemon.js";
-import { fixedSocketPath, isWindows } from "./platform.js";
+import {
+  daemonMetaDirs,
+  discoverDaemons,
+  probeDaemonSocket,
+} from "./daemon.js";
+import {
+  fixedSocketPath,
+  isWindows,
+  resolveDaemonConnectPath,
+} from "./platform.js";
 
 const LEVELS: DaemonSocketLevel[] = ["active", "degraded", "idle"];
 
@@ -56,16 +64,42 @@ async function closeServer(server: net.Server): Promise<void> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
-/** Run `fn` with KERVAN_SOCKET_DIR pointing at `dir`, restoring it after. */
-async function withSocketDir<T>(dir: string, fn: () => Promise<T>): Promise<T> {
-  const original = process.env.KERVAN_SOCKET_DIR;
-  process.env.KERVAN_SOCKET_DIR = dir;
+/** Run `fn` with each env var set to its value (or unset), restoring after. */
+async function withEnvVars<T>(
+  vars: Record<string, string | undefined>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const originals = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(vars)) {
+    originals.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   try {
     return await fn();
   } finally {
-    if (original === undefined) delete process.env.KERVAN_SOCKET_DIR;
-    else process.env.KERVAN_SOCKET_DIR = original;
+    for (const [key, value] of originals) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
+}
+
+/**
+ * Run `fn` with both socket roots pinned at `dir`: `KERVAN_SOCKET_DIR` (the
+ * discovery/meta dir) and — on Linux — `XDG_RUNTIME_DIR`, where the fixed
+ * rendezvous socket is rooted *regardless* of the override (mirroring Rust
+ * `paths.rs::fixed_socket_path`). Pinning both keeps a test off the host's
+ * real runtime dir, which may well hold a live daemon.
+ */
+async function withSocketDir<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  return withEnvVars(
+    {
+      KERVAN_SOCKET_DIR: dir,
+      ...(process.platform === "linux" ? { XDG_RUNTIME_DIR: dir } : {}),
+    },
+    fn,
+  );
 }
 
 function writeMeta(
@@ -266,36 +300,86 @@ describe("probeDaemonSocket: real socket round-trips (#320)", () => {
     }
   });
 
-  test("KERVAN_SOCKET_DIR set → rendezvous and discovery agree (AC3)", async () => {
-    if (isWindows()) return;
-    const dir = makeTempDir();
-    const socketPath = path.join(dir, "kervan.sock");
+  test("KERVAN_SOCKET_DIR → discovery scans the override dir AND the fixed socket dir (AC3)", async () => {
+    if (process.platform !== "linux") return; // XDG-rooted fixed socket
+    const xdgDir = makeTempDir();
+    const overrideDir = makeTempDir();
+    const socketPath = path.join(xdgDir, "kervan.sock");
     const server = await listenOn(socketPath);
     try {
-      await withSocketDir(dir, async () => {
-        assert.equal(
-          fixedSocketPath(),
-          socketPath,
-          "the override must pin the fixed rendezvous socket",
-        );
-
-        // The daemon writes its meta next to the socket it bound.
-        writeMeta(dir, "kervan.json", { pid: process.pid, socket: socketPath });
-        const discovered = discoverDaemons();
-        assert.equal(
-          discovered.length,
-          1,
-          "discovery must scan the overridden dir and find the live daemon",
-        );
-        assert.equal(discovered[0].socket, socketPath);
-
-        const status = daemonSocketStatus(await probeDaemonSocket(dir));
-        assert.equal(status.level, "active");
-        assert.equal(
-          status.text,
-          "Active (socket answering; 1 live daemon(s) discovered)",
-        );
+      // What the Rust daemon actually does: binds the fixed socket in
+      // $XDG_RUNTIME_DIR (the override does not move it) and drops its meta
+      // next to it.
+      writeMeta(xdgDir, "kervan.json", {
+        pid: process.pid,
+        socket: socketPath,
       });
+
+      await withEnvVars(
+        { KERVAN_SOCKET_DIR: overrideDir, XDG_RUNTIME_DIR: xdgDir },
+        async () => {
+          assert.equal(
+            fixedSocketPath(),
+            socketPath,
+            "the fixed rendezvous stays $XDG_RUNTIME_DIR-rooted under the override",
+          );
+          assert.deepEqual(
+            daemonMetaDirs(),
+            [overrideDir, xdgDir],
+            "discovery must scan both roots — the override dir and the fixed socket's dir",
+          );
+
+          const discovered = discoverDaemons();
+          assert.equal(discovered.length, 1, "the live daemon is found");
+          assert.equal(discovered[0].socket, socketPath);
+        },
+      );
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  test("regression: empty KERVAN_SOCKET_DIR + live daemon on the XDG socket → Active, never Idle", async () => {
+    if (process.platform !== "linux") return; // XDG-rooted fixed socket
+    const xdgDir = makeTempDir();
+    const emptyOverride = makeTempDir(); // the override points at an empty dir
+    const socketPath = path.join(xdgDir, "kervan.sock");
+    const server = await listenOn(socketPath);
+    try {
+      writeMeta(xdgDir, "kervan.json", {
+        pid: process.pid,
+        socket: socketPath,
+      });
+
+      await withEnvVars(
+        { KERVAN_SOCKET_DIR: emptyOverride, XDG_RUNTIME_DIR: xdgDir },
+        async () => {
+          assert.equal(
+            resolveDaemonConnectPath("/some/cwd"),
+            socketPath,
+            "clients must still dial the socket the daemon bound",
+          );
+
+          const observed = await probeDaemonSocket("/some/cwd");
+          assert.equal(observed.socketAnswers, true);
+          assert.equal(
+            observed.liveDaemons,
+            1,
+            "the override must not blind discovery to the fixed socket's dir",
+          );
+
+          const status = daemonSocketStatus(observed);
+          assert.equal(
+            status.level,
+            "active",
+            "a live, answering daemon must never be reported Idle",
+          );
+          assert.equal(
+            status.text,
+            "Active (socket answering; 1 live daemon(s) discovered)",
+          );
+        },
+      );
     } finally {
       await closeServer(server);
     }

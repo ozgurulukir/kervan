@@ -8,10 +8,15 @@
  *     `<temp>/kervan-sockets/<name>`.
  *   - Fallback socket (per-cwd hash names): `<socket_dir()>/<name>`.
  *
- * The one overlay on that derivation is `KERVAN_SOCKET_DIR`: when it is set
- * to a non-blank value it pins `<socket_dir()>` *and* the fixed socket, so
- * the rendezvous path and the discovery scan can never disagree about where
- * a daemon registered (issue #320 AC3).
+ * The one overlay on that derivation is `KERVAN_SOCKET_DIR`: a non-blank
+ * value pins `<socket_dir()>` — the directory anchoring per-cwd hash sockets
+ * and the `*.json` discovery metadata — exactly like the Rust override. It
+ * deliberately does **not** move the Linux fixed socket: `paths.rs:83-99`
+ * keeps `fixed_socket_path()` `$XDG_RUNTIME_DIR`-rooted regardless of the
+ * override, and the daemon that actually binds that socket is Rust, so a
+ * TypeScript client that fabricated a relocated rendezvous would dial a path
+ * nobody listens on (issue #320 AC3 — discovery covers both directories
+ * instead; see `daemonMetaDirs()`).
  *
  * Windows maps the same logical socket file names onto named pipes:
  *   `\\.\pipe\kervan-<file_name>` (exactly the Rust derivation: the
@@ -48,8 +53,10 @@ export function isWindows(): boolean {
 
 /**
  * `KERVAN_SOCKET_DIR` when it pins the socket root (non-blank), else `null`.
- * The single predicate behind both `getSocketDir()` and `fixedSocketPath()`,
- * so an override relocates the rendezvous *and* the discovery scan together.
+ * The predicate behind `getSocketDir()` only: the Rust daemon applies the
+ * override to `socket_dir()`-anchored artifacts alone and keeps the Linux
+ * fixed socket `$XDG_RUNTIME_DIR`-rooted (`paths.rs:83-99`), so
+ * `fixedSocketPath()` must not consult this.
  */
 function socketDirOverride(): string | null {
   const override = process.env.KERVAN_SOCKET_DIR;
@@ -125,23 +132,24 @@ export function toConnectPath(socketPath: string): string {
 /**
  * Preferred fixed daemon socket path for the machine-level single daemon —
  * the TypeScript mirror of Rust `paths::fixed_socket_path()`:
- *   `KERVAN_SOCKET_DIR` (non-blank): `<override>/<name>` — the override pins
- *   the rendezvous root *and* the discovery scan, so both agree.
  *   Linux: `$XDG_RUNTIME_DIR/<name>` when the runtime dir exists, else
  *   `null` (callers fall back to the per-cwd hash socket).
  *   win32: `null` — there is no stat-able socket file; discovery goes
  *   through the meta-directory scan and named pipes.
  *   Other unices: `<socket_dir>/<name>`.
  *
- * Honoring the override here is what closes issue #320 AC3: without it a
- * Linux host with `XDG_RUNTIME_DIR` set kept its rendezvous in
- * `$XDG_RUNTIME_DIR` while `discoverDaemons()` scanned `$KERVAN_SOCKET_DIR`,
- * so a live, answering daemon was reported as zero.
+ * `KERVAN_SOCKET_DIR` is deliberately **not** honored here: the Rust daemon
+ * that binds this socket keeps the Linux fixed path `$XDG_RUNTIME_DIR`-rooted
+ * regardless of the override (`kervan-core/src/platform/paths.rs:83-99`,
+ * `docs/INTERNALS.md`, `docs/CONFIGURATION.md`). Honoring it in the TS mirror
+ * would fabricate a rendezvous nobody listens on — doctor would print Idle
+ * while the daemon answers, and clients would dial a dead path. The override
+ * only moves `getSocketDir()` (per-cwd hash sockets + discovery metadata);
+ * `daemonMetaDirs()` scans *both* directories so discovery still finds a
+ * daemon registered next to either socket.
  */
 export function fixedSocketPath(): string | null {
   if (isWindows()) return null;
-  const override = socketDirOverride();
-  if (override) return path.join(override, SOCKET_NAME);
   if (process.platform === "linux") {
     const runtimeDir = process.env.XDG_RUNTIME_DIR;
     return runtimeDir && isExistingDir(runtimeDir)
