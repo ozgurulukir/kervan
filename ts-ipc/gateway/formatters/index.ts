@@ -13,5 +13,5 @@ export interface ChannelFormatter {
 
 export { plainFormatter } from "./plain.js";
 export { markdownFormatter } from "./markdown.js";
-export { telegramHtmlFormatter, escapeHtml } from "./telegramHtml.js";
+export { escapeHtml } from "./telegramHtml.js";
 export { whatsappFormatter } from "./whatsappText.js";

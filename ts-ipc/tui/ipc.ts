@@ -56,9 +56,10 @@ export async function createIpcConnection(
   // This is required by the backend
   try {
     await client.request("initialize", buildTuiInitParams(config), 10000);
-  } catch (err) {
-    // Log but continue - some backends may not require initialize
-    console.log("Initialize response received");
+  } catch {
+    // Continue without initialize — some backends may not require it.
+    // Silent by design: the removed log printed success even when the
+    // initialize request failed, which was false on this path.
   }
 
   return client;

@@ -132,6 +132,11 @@ impl NoiseSession {
     }
 
     /// Encrypts an outbound payload into a ciphertext buffer.
+    ///
+    /// Deliberately NOT poison-tolerant: the Noise transport is stateful
+    /// (cipher nonce counters). A poison means a panic mid-cipher-op, and
+    /// continuing through `into_inner()` could reuse an AEAD nonce or desync
+    /// the session — a cryptographic failure strictly worse than panicking.
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, NoiseError> {
         let mut transport = self.transport.lock().unwrap();
         let mut out = vec![0u8; plaintext.len() + 64];

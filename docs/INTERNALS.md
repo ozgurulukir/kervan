@@ -418,8 +418,8 @@ The system prompt is assembled in 5 ordered layers. The order matters for API pr
 
 **How skills & memory are loaded:**
 
-1. At daemon startup: `load_skills_for_prompt(cwd)` → discovers all skill `.md` files; `MemoryStore::load()` → reads global `~/.kervan/memory.jsonl`
-2. Skills are frozen into the append prompt at startup (they don't change mid-session)
+1. At daemon startup: `load_skills_for_prompt_gated(cwd, gate)` (`discovery/skills.rs`, wired from `startup.rs`) → discovers skill `.md` files, hides project-scope skills the workspace trust gate (§14) has not admitted, and freezes a **names-only catalog** into the prompt — full instructions load on demand through the `Skill` tool; `MemoryStore::load()` → reads global `~/.kervan/memory.jsonl`
+2. The skill catalog is frozen into the append prompt at startup (it doesn't change mid-session; a config-reload re-seed updates the live gate snapshot)
 3. Long-term memory and evolution nudges are the exception: the engine re-renders that fragment **once per query** (`query_engine.rs`), so mid-session `MemoryTool` saves and pending reviews reach the model without a restart — but they change rarely enough that the prefix cache stays warm between changes
 
 ---

@@ -64,14 +64,14 @@ impl MeshWorker {
     /// inbound executions are published into it (issue #160 item 5). Unbound
     /// (the default), no manifest is ever produced.
     pub fn set_cas_store(&self, store: Arc<CasStore>) {
-        *self.cas.write().expect("cas store lock") = Some(store);
+        *self.cas.write().unwrap_or_else(|e| e.into_inner()) = Some(store);
     }
 
     /// Binds the node's own catalog so manifest-declared publications also
     /// register an origin-side entry (publisher viewpoint, #208 W5). Unbound
     /// (the default), publications stay registration-free.
     pub fn set_catalog_store(&self, catalog: crate::engine::catalog::CatalogStore) {
-        *self.catalog.write().expect("worker catalog lock") = Some(catalog);
+        *self.catalog.write().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
     }
 
     /// Sandbox root handed to inbound executions as their cwd (None = the
@@ -176,11 +176,15 @@ impl MeshWorker {
         if request.tool_name != "subagent_task" {
             return;
         }
-        let store = self.cas.read().expect("cas store lock").clone();
+        let store = self.cas.read().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(store) = store else {
             return;
         };
-        let catalog = self.catalog.read().expect("worker catalog lock").clone();
+        let catalog = self
+            .catalog
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let origin = catalog.as_ref().map(|catalog| cas_publish::PublishOrigin {
             catalog,
             node_urn: self.identity.node_urn.as_str(),
