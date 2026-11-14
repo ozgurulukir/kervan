@@ -1,6 +1,6 @@
 //! Cron scheduler — runs periodic tasks inside the daemon.
 //!
-//! Jobs are stored in ~/.kervan/cron.json and persist across daemon restarts.
+//! Jobs are stored in `<KERVAN_HOME>/cron.json` and persist across daemon restarts.
 //! Each job runs in a fresh query session and results are broadcast to all
 //! connected clients (CLI, Telegram, WhatsApp).
 
@@ -53,6 +53,12 @@ enum Schedule {
 
 pub struct CronManager {
     jobs: Mutex<Vec<CronJob>>,
+    /// Serializes snapshot→persist sequences: every mutating method holds this
+    /// from before it snapshots state until its `save_jobs` completes, so two
+    /// concurrent mutators cannot persist interleaved snapshots (last-writer-
+    /// wins would silently drop a job from disk). This is a sequencing token,
+    /// not a state lock — the state mutex `jobs` is never held across I/O.
+    persist_lock: Mutex<()>,
     config_path: PathBuf,
     /// Broadcast channel for cron results → all clients
     result_tx: broadcast::Sender<CronResult>,
@@ -66,8 +72,10 @@ impl Default for CronManager {
 
 impl CronManager {
     pub fn new() -> Self {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let config_path = PathBuf::from(&home).join(".kervan").join(CRON_FILE);
+        // Shared home resolution: the KERVAN_HOME override wins, then
+        // ~/.kervan (brand::home) — a KERVAN_HOME-scoped environment must
+        // not leak cron state into the real home.
+        let config_path = crate::brand::home().join(CRON_FILE);
         let manager = Self::new_with_path(config_path);
         eprintln!("Cron: loaded jobs from {}", manager.config_path.display());
         manager
@@ -79,6 +87,7 @@ impl CronManager {
         let (result_tx, _) = broadcast::channel(64);
         Self {
             jobs: Mutex::new(jobs),
+            persist_lock: Mutex::new(()),
             config_path,
             result_tx,
         }
@@ -112,42 +121,57 @@ impl CronManager {
             last_result: None,
         };
 
-        let mut jobs = self.jobs.lock().await;
-        let mut persisted_jobs = jobs.clone();
+        // Persist the new list OUTSIDE the state lock: the mutex must never
+        // be held across blocking file I/O. The persist lock serializes
+        // snapshot→persist so concurrent mutators cannot interleave. On a
+        // persist failure nothing is mutated in memory, so callers see the
+        // old state.
+        let _persist = self.persist_lock.lock().await;
+        let mut persisted_jobs = self.jobs.lock().await.clone();
         persisted_jobs.push(job.clone());
         self.save_jobs(&persisted_jobs)?;
-        jobs.push(job.clone());
+        self.jobs.lock().await.push(job.clone());
         Ok(job)
     }
 
     /// Remove a job by ID.
     pub async fn remove_job(&self, id: &str) -> bool {
-        let mut jobs = self.jobs.lock().await;
-        let before = jobs.len();
-        jobs.retain(|j| j.id != id);
-        if jobs.len() < before {
-            if let Err(error) = self.save_jobs(&jobs) {
+        // Mutate under a short lock scope, persist the snapshot outside it
+        // (no blocking I/O under the mutex); the persist lock serializes the
+        // snapshot→persist sequence against the other mutators.
+        let _persist = self.persist_lock.lock().await;
+        let (removed, snapshot) = {
+            let mut jobs = self.jobs.lock().await;
+            let before = jobs.len();
+            jobs.retain(|j| j.id != id);
+            let removed = jobs.len() < before;
+            (removed, jobs.clone())
+        };
+        if removed {
+            if let Err(error) = self.save_jobs(&snapshot) {
                 eprintln!("Cron: failed to persist removed job: {error}");
             }
-            true
-        } else {
-            false
         }
+        removed
     }
 
     /// Enable/disable a job.
     pub async fn toggle_job(&self, id: &str) -> Option<bool> {
-        let mut jobs = self.jobs.lock().await;
-        let mut result = None;
-        for job in jobs.iter_mut() {
-            if job.id == id {
-                job.enabled = !job.enabled;
-                result = Some(job.enabled);
-                break;
+        let _persist = self.persist_lock.lock().await;
+        let (result, snapshot) = {
+            let mut jobs = self.jobs.lock().await;
+            let mut result = None;
+            for job in jobs.iter_mut() {
+                if job.id == id {
+                    job.enabled = !job.enabled;
+                    result = Some(job.enabled);
+                    break;
+                }
             }
-        }
+            (result, jobs.clone())
+        };
         if result.is_some() {
-            if let Err(error) = self.save_jobs(&jobs) {
+            if let Err(error) = self.save_jobs(&snapshot) {
                 eprintln!("Cron: failed to persist toggled job: {error}");
             }
         }
@@ -161,16 +185,24 @@ impl CronManager {
 
     /// Update last_run and last_result for a job.
     async fn update_job_result(&self, id: &str, result: &str) {
-        let mut jobs = self.jobs.lock().await;
-        for job in jobs.iter_mut() {
-            if job.id == id {
-                job.last_run = Some(chrono::Utc::now().to_rfc3339());
-                job.last_result = Some(result.chars().take(500).collect());
-                break;
+        let _persist = self.persist_lock.lock().await;
+        let (updated, snapshot) = {
+            let mut jobs = self.jobs.lock().await;
+            let mut updated = false;
+            for job in jobs.iter_mut() {
+                if job.id == id {
+                    job.last_run = Some(chrono::Utc::now().to_rfc3339());
+                    job.last_result = Some(result.chars().take(500).collect());
+                    updated = true;
+                    break;
+                }
             }
-        }
-        if let Err(error) = self.save_jobs(&jobs) {
-            eprintln!("Cron: failed to persist job result: {error}");
+            (updated, jobs.clone())
+        };
+        if updated {
+            if let Err(error) = self.save_jobs(&snapshot) {
+                eprintln!("Cron: failed to persist job result: {error}");
+            }
         }
     }
 
@@ -496,5 +528,89 @@ mod tests {
         atomic_write_json(&path, "[1]").unwrap();
         atomic_write_json(&path, "[2]").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "[2]");
+    }
+
+    #[tokio::test]
+    async fn test_add_job_persist_failure_keeps_memory_unchanged() {
+        // The config path's parent is a regular file, so create_dir_all (and
+        // therefore every persist) fails: add_job must propagate the error
+        // and leave the in-memory job list untouched.
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, b"").unwrap();
+        let manager = CronManager::new_with_path(blocker.join("cron.json"));
+
+        let result = manager
+            .add_job("j".into(), "p".into(), "every 1h".into(), None)
+            .await;
+        assert!(result.is_err(), "persist failure must surface");
+        assert!(manager.list_jobs().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_remove_and_toggle_roundtrip_persists() {
+        // Memory/disk round-trip guard: mutation + persist keep disk in sync.
+        // (The no-lock-across-I/O property itself is enforced by review, not
+        // mechanically here.)
+        let dir = tempfile::tempdir().unwrap();
+        let manager = CronManager::new_with_path(dir.path().join("cron.json"));
+        let job = manager
+            .add_job("j".into(), "p".into(), "every 1h".into(), None)
+            .await
+            .unwrap();
+        assert!(manager.remove_job(&job.id).await);
+        assert!(!manager.remove_job(&job.id).await);
+        assert!(manager.list_jobs().await.is_empty());
+
+        let job2 = manager
+            .add_job("j2".into(), "p".into(), "every 1h".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(manager.toggle_job(&job2.id).await, Some(false));
+        assert_eq!(manager.toggle_job(&job2.id).await, Some(true));
+        // Disk reflects the re-enabled state.
+        let on_disk = std::fs::read_to_string(dir.path().join("cron.json")).unwrap();
+        assert!(on_disk.contains("\"enabled\": true"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_concurrent_adds_persist_every_job() {
+        // Regression guard for the persist-serialization fix: concurrent
+        // mutators must not drop each other's writes from disk (the old
+        // snapshot-outside-lock pattern lost updates under last-writer-wins).
+        // multi_thread flavor is required: on the default current-thread
+        // runtime each add_job runs atomically between awaits, so the race
+        // can never manifest and the guard would pass with the lock stripped.
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(CronManager::new_with_path(dir.path().join("cron.json")));
+
+        let mut handles = Vec::new();
+        for i in 0..50 {
+            let manager = Arc::clone(&manager);
+            handles.push(tokio::spawn(async move {
+                manager
+                    .add_job(format!("job-{i}"), "p".into(), "every 1h".into(), None)
+                    .await
+                    .unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap();
+        }
+
+        let memory = manager.list_jobs().await;
+        assert_eq!(memory.len(), 50, "every concurrent add must land in memory");
+        let on_disk = std::fs::read_to_string(dir.path().join("cron.json")).unwrap();
+        let persisted: Vec<CronJob> = serde_json::from_str(&on_disk).unwrap();
+        assert_eq!(
+            persisted.len(),
+            50,
+            "every concurrent add must survive on disk"
+        );
+        let mut memory_ids: Vec<_> = memory.iter().map(|j| j.id.clone()).collect();
+        let mut disk_ids: Vec<_> = persisted.iter().map(|j| j.id.clone()).collect();
+        memory_ids.sort();
+        disk_ids.sort();
+        assert_eq!(memory_ids, disk_ids, "memory and disk must match exactly");
     }
 }
