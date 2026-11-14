@@ -1218,6 +1218,190 @@
     );
   }
 
+  // ── tier-1 feed reactions (#318) ─────────────────────────────
+  // Operator triage state ("looked at this one", "this row is noise") with
+  // ZERO server surface: the map lives in this browser's localStorage, keyed
+  // by the same event identity the rotation merge dedupes on, so a reaction
+  // follows its row across the 1 MiB rollover. The store is INJECTED into
+  // every helper (`load / toggle / save`), so the whole contract is
+  // node-testable without a DOM or a real localStorage — and tier 2 (a
+  // gateway-appended `events/reactions.jsonl`) can slot in behind the same
+  // three functions without touching the render path.
+  // Honesty about the tier: localStorage is per-browser, per-origin,
+  // UNAUTHENTICATED and unbounded-untrusted (any script on the origin, or
+  // the operator by hand, can write it). A reaction is therefore UI state
+  // only — it never becomes a governance signal, and it never touches the
+  // row's tone: `ok:false` stays red whatever the thumbs say.
+  const REACTION_NS = "kervan.smartui.feed.reactions.v1";
+  // Fixed allowlist — thumbs up / down, no free-typed glyphs. A value
+  // outside this set never reaches the DOM (the labels/glyphs come from the
+  // table, not from storage) and is dropped on read.
+  const REACTION_SET = [
+    { value: "up", glyph: "\u{1F44D}", label: "Mark useful" },
+    { value: "down", glyph: "\u{1F44E}", label: "Mark not useful" },
+  ];
+
+  /** Pure: the allowlisted form of a reaction value ("" when it is not one).
+   *  The only gate between stored data and the DOM. */
+  function reactionValue(v) {
+    const s = String(v == null ? "" : v);
+    for (const r of REACTION_SET) if (r.value === s) return s;
+    return "";
+  }
+
+  /** Pure: the storage key for one feed event — the rotation-merge identity
+   *  (ts / kind / correlation_id). A named wrapper rather than a bare reuse:
+   *  the merge key and the storage key are two contracts that happen to
+   *  agree today, and react → rotate → react the same row must stay ONE
+   *  stored value. Non-object rows have no identity to react to (""). */
+  function reactionKey(ev) {
+    if (!ev || typeof ev !== "object") return "";
+    return feedKey(ev);
+  }
+
+  /** The browser's localStorage, or null. Even the property ACCESS throws in
+   *  a partitioned / cookie-blocked context, so it is guarded; without a
+   *  store the reactions still work for this page view, in memory. */
+  function feedStorage() {
+    try {
+      return window.localStorage || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** Pure, injected storage: read the reaction map. An absent key, corrupt
+   *  JSON, a non-object body or a throwing store all degrade to `{}` — a
+   *  broken store must never break the feed — and every value is filtered
+   *  through the allowlist on the way in. */
+  function loadReactions(storage, ns) {
+    const out = {};
+    if (!storage || typeof storage.getItem !== "function") return out;
+    let raw;
+    try {
+      raw = storage.getItem(String(ns || REACTION_NS));
+    } catch (e) {
+      return out;
+    }
+    if (raw == null || raw === "") return out;
+    let parsed;
+    try {
+      parsed = JSON.parse(String(raw));
+    } catch (e) {
+      return out;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return out;
+    for (const k of Object.keys(parsed)) {
+      const v = reactionValue(parsed[k]);
+      if (k && v) out[k] = v;
+    }
+    return out;
+  }
+
+  /** Pure: toggle one row's reaction → a NEW map (the argument is never
+   *  mutated, so equality checks and tests stay honest).
+   *  - the stored value again → cleared (a second click un-reacts);
+   *  - the other value → replaces it (one row, at most one reaction);
+   *  - a value outside the allowlist → nothing stored. */
+  function toggleReaction(map, key, next) {
+    const out = {};
+    if (map && typeof map === "object" && !Array.isArray(map)) {
+      for (const k of Object.keys(map)) {
+        const v = reactionValue(map[k]);
+        if (k && v) out[k] = v;
+      }
+    }
+    if (!key) return out;
+    const want = reactionValue(next);
+    if (!want) return out;
+    if (out[key] === want) delete out[key];
+    else out[key] = want;
+    return out;
+  }
+
+  /** Pure, injected storage: write the map back, allowlist-filtered.
+   *  Returns true when the store accepted it; a full / read-only / missing
+   *  store (quota, private mode, no localStorage) returns false and the
+   *  caller keeps its in-memory map — a reaction must never throw into the
+   *  render path. */
+  function saveReactions(storage, ns, map) {
+    if (!storage || typeof storage.setItem !== "function") return false;
+    const out = {};
+    if (map && typeof map === "object" && !Array.isArray(map)) {
+      for (const k of Object.keys(map)) {
+        const v = reactionValue(map[k]);
+        if (k && v) out[k] = v;
+      }
+    }
+    try {
+      storage.setItem(String(ns || REACTION_NS), JSON.stringify(out));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** Pure: the allowlist paired with its pressed state for one row — the
+   *  whole draw model of a reaction bar. */
+  function reactionState(map, key) {
+    const cur =
+      map && typeof map === "object" && key ? String(map[key] || "") : "";
+    return REACTION_SET.map((r) => ({
+      value: r.value,
+      glyph: r.glyph,
+      label: r.label,
+      pressed: cur === r.value,
+    }));
+  }
+
+  /** Paint an already-built bar from the store. `aria-pressed` and the
+   *  pressed class are attributes of the DATA, never of the click, so the
+   *  same call draws a freshly rebuilt bar and repaints a live one. */
+  function paintReactionBar(bar, map, key) {
+    if (!bar || !bar.children) return null;
+    const state = reactionState(map, key);
+    for (let i = 0; i < state.length; i++) {
+      const btn = bar.children[i];
+      if (!btn || typeof btn.setAttribute !== "function") continue;
+      btn.setAttribute("aria-pressed", String(state[i].pressed));
+      btn.className =
+        "sui-tl-react-btn sui-react-" +
+        state[i].value +
+        (state[i].pressed ? " sui-react-on" : "");
+    }
+    return state;
+  }
+
+  /** Build one row's reaction affordance. The bar holds NO state of its own:
+   *  every draw goes through `paintReactionBar`, which re-reads the store —
+   *  that is what makes the pressed state survive the sig-gated rebuild (new
+   *  nodes) as well as an in-place repaint (same nodes). Glyph and label come
+   *  from the allowlist table, never from the event or from storage. */
+  function reactionBar(ev, map, onToggle) {
+    const key = reactionKey(ev);
+    const bar = el("span", "sui-tl-react");
+    bar.setAttribute("role", "group");
+    bar.setAttribute("aria-label", "Row reactions");
+    for (const r of REACTION_SET) {
+      const btn = el(
+        "button",
+        "sui-tl-react-btn sui-react-" + r.value,
+        r.glyph,
+      );
+      btn.type = "button";
+      btn.title = r.label;
+      btn.setAttribute("aria-label", r.label);
+      btn.setAttribute("aria-pressed", "false");
+      btn.addEventListener("click", () => {
+        if (typeof onToggle === "function") onToggle(key, r.value);
+      });
+      bar.appendChild(btn);
+    }
+    paintReactionBar(bar, map, key);
+    return bar;
+  }
+
   C["activity-feed"] = function (node) {
     const root = el("div", "sui-card sui-tone-default sui-feed");
     const chip = el("span", "sui-badge sui-tone-accent", "last wake —");
@@ -1314,6 +1498,28 @@
       tools.appendChild(tones);
       head.appendChild(tools);
     }
+    // #318: opt-in like the #316 export gate and the #317 filter — only
+    // `"reactions": true` grows rows a thumb pair, so every spec that does
+    // not ask for it draws exactly the rows it drew before (no wrapper, no
+    // listener, no storage read).
+    // The store is read ONCE here and repainted per draw; it is deliberately
+    // NOT part of the rebuild signature, because a click does not change the
+    // visible set — it repaints the drawn bars in place (`repaintReactions`)
+    // and a rebuild (which the sig still gates) re-reads the same store.
+    const reactionsOn = node.reactions === true;
+    let reactions = reactionsOn
+      ? loadReactions(feedStorage(), REACTION_NS)
+      : {};
+    // Last-write-wins across tabs: the browser fires `storage` only in the
+    // OTHER tabs of the origin, so a click elsewhere becomes visible here
+    // without waiting for a rebuild (the sig is unchanged — repaint only).
+    if (reactionsOn) {
+      window.addEventListener("storage", (e) => {
+        if (e && e.key && e.key !== REACTION_NS) return;
+        reactions = loadReactions(feedStorage(), REACTION_NS);
+        repaintReactions();
+      });
+    }
     root.appendChild(head);
     const list = el("div", "sui-timeline");
     list.appendChild(el("div", "sui-tl-empty", "loading…"));
@@ -1321,6 +1527,24 @@
 
     let lastMail = {}; // correlation_id → seen
     let lastSig = null; // visible set + filter + hidden count — gates rebuilds
+    // #318: every drawn reaction bar and the key it was drawn for. A rebuild
+    // replaces the list children (and refills this from scratch), so the
+    // array never outlives the nodes it points at; a click repaints through
+    // it, which is why a sig-skipped render still shows the new state.
+    let bars = [];
+    function repaintReactions() {
+      if (!reactionsOn) return;
+      for (const b of bars) paintReactionBar(b.bar, reactions, b.key);
+    }
+    function onReact(key, value) {
+      // toggle → persist → repaint. `toggleReaction` returns a new map, so
+      // the previous one is never mutated; the store keeps last-write-wins
+      // semantics for this origin. With no usable localStorage the map still
+      // lives for this page view (`saveReactions` just reports false).
+      reactions = toggleReaction(reactions, key, value);
+      saveReactions(feedStorage(), REACTION_NS, reactions);
+      repaintReactions();
+    }
     function render(rows) {
       // #317: filter first, cap second. `evs` is what the operator sees and
       // what the sig describes; `win` is the unfiltered window the chip and
@@ -1341,6 +1565,9 @@
       if (sig !== lastSig) {
         lastSig = sig;
         while (list.firstChild) list.removeChild(list.firstChild);
+        // #318: the old bars die with the old children — the rebuild refills
+        // this from the store, one entry per drawn row.
+        bars = [];
         if (!evs.length) {
           // A filter that hides everything must say so: the "no events yet"
           // empty text would be a lie about the feed, not about the filter.
@@ -1387,6 +1614,14 @@
             el("div", "sui-tl-summary", substInline(feedSummary(ev), ev)),
           );
           row.appendChild(body);
+          if (reactionsOn) {
+            // Built from the store, not from the event: a rebuild after a
+            // rotation, a filter change or a new row draws the pressed state
+            // that localStorage holds, never a blank affordance.
+            const bar = reactionBar(ev, reactions, onReact);
+            bars.push({ bar, key: reactionKey(ev) });
+            row.appendChild(bar);
+          }
           list.appendChild(row);
         }
         // DOM cap: evs is filtered then sliced to FEED_MAX_ROWS before
@@ -1439,6 +1674,7 @@
         })
         .catch(() => {
           lastSig = null; // force a rebuild once the feed answers again
+          bars = []; // the error line replaced every row (and its bar)
           while (list.firstChild) list.removeChild(list.firstChild);
           list.appendChild(
             el("div", "sui-tl-empty", "Event feed unavailable."),
@@ -2115,6 +2351,20 @@
     feedSig,
     feedKindOptions: FEED_KIND_OPTIONS,
     feedToneOptions: FEED_TONE_OPTIONS,
+    // #318: tier-1 feed reactions — the storage-injected helpers (load /
+    // toggle / save), the per-event storage key (`feedKey`'s identity, kept
+    // as its own name), the allowlist, and the draw model both the row loop
+    // and the tests build bars from.
+    reactionKey,
+    loadReactions,
+    toggleReaction,
+    saveReactions,
+    reactionValue,
+    reactionState,
+    reactionBar,
+    paintReactionBar,
+    reactionSet: REACTION_SET,
+    reactionNamespace: REACTION_NS,
     partitionLiveForms,
     telemetryBar,
     teleRow,
