@@ -16,6 +16,7 @@ encoding the break).
 - feat(skills): scan .agents/skills/ for cross-client skill interoperability with documented precedence (closes #322)
 - feat(skills): real YAML frontmatter parsing with lenient validation and diagnostics (closes #323)
 - feat(skills): structured activation wrapping, bundled resource listing, micro-compaction exemption, and activation dedupe (closes #324)
+- feat(skills): echo optional 'compatibility' frontmatter in the <skill_content> wrapper (closes #331)
 
 ### Changed
 
