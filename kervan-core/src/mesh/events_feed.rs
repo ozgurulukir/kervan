@@ -64,6 +64,9 @@ pub enum EventKind {
     TrustPrompted,
     TrustBlocked,
     WorkspaceUntrusted,
+    // #334: an activated skill's bundled script ran inside a read-only
+    // trusted scope under `trust_gate.allow_skill_scripts`.
+    SkillScriptAllowed,
 }
 
 impl EventKind {
@@ -84,6 +87,7 @@ impl EventKind {
             EventKind::TrustPrompted => "trust.prompted",
             EventKind::TrustBlocked => "trust.blocked",
             EventKind::WorkspaceUntrusted => "workspace.untrusted",
+            EventKind::SkillScriptAllowed => "skill.script_allowed",
         }
     }
 }

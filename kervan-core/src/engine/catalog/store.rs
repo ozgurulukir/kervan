@@ -2115,6 +2115,7 @@ mod tests {
 
         store
             .set_trust_gate(crate::engine::trust::TrustGateConfig {
+                allow_skill_scripts: false,
                 enabled: true,
                 trusted_workspaces: Vec::new(),
             })

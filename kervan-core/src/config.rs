@@ -2666,4 +2666,22 @@ mod tests {
         assert_eq!(normalized_env_dir(Some(String::new())), None);
         assert_eq!(normalized_env_dir(None), None);
     }
+
+    /// #334 (policy B): the whole `trust_gate` section is global-only.
+    ///
+    /// `allow_skill_scripts` widens the execution surface inside a read-only
+    /// trusted scope, so a repo-local `<cwd>/.kervan/config.json` must never
+    /// be able to enable it. Asserted at the SSOT allowlist, and defensively
+    /// over every key so a future `trust_gate.*` addition cannot leak in
+    /// through the `teams`/`catalog`-style section walk either.
+    #[test]
+    fn trust_gate_keys_are_not_project_overridable() {
+        assert!(!PROJECT_OVERRIDABLE_KEYS.contains(&"trust_gate.allow_skill_scripts"));
+        for key in PROJECT_OVERRIDABLE_KEYS {
+            assert!(
+                !key.starts_with("trust_gate."),
+                "no trust_gate key may be project-overridable: {key}"
+            );
+        }
+    }
 }

@@ -36,7 +36,7 @@ mod registry;
 
 pub use events::{
     blocked_event, emit_to, granted_event, prompted_event, revoked_event, skill_blocked_event,
-    workspace_untrusted_event,
+    skill_script_allowed_event, workspace_untrusted_event,
 };
 pub use policy::{
     block_message, gate, parse_trust_choice, sanitize_display, GateOutcome, TRUST_CARD_CHOICES,
@@ -115,6 +115,16 @@ pub struct TrustGateConfig {
     pub enabled: bool,
     #[serde(default)]
     pub trusted_workspaces: Vec<TrustedWorkspace>,
+    /// #334 (operator-approved policy B): opt-in allowance for Bash
+    /// invocations that resolve EXCLUSIVELY to paths under an ACTIVATED
+    /// skill's own directory, even inside a read-only trusted scope.
+    /// DEFAULT OFF. Deliberately a GLOBAL knob: like the rest of this
+    /// section it is not project-overridable, so a repo can never widen
+    /// its own execution surface. Each permitted invocation emits a
+    /// `skill.script_allowed` audit event; read-only enforcement is
+    /// otherwise unchanged.
+    #[serde(default)]
+    pub allow_skill_scripts: bool,
 }
 
 /// Why a workspace is currently untrusted.
@@ -215,6 +225,7 @@ mod tests {
         let ws = tmp.path().join("ws");
         std::fs::create_dir_all(&ws).unwrap();
         let enabled = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![build_entry(&ws, TrustScope::ReadOnly, TrustGrantVia::Cli)],
         };

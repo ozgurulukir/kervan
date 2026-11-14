@@ -31,6 +31,24 @@ pub fn trust_cell(gate: Option<TrustGateConfig>) -> SkillTrustCell {
     Arc::new(RwLock::new(gate))
 }
 
+/// #334 (policy B): the live set of directories belonging to skills that
+/// were ACTIVATED on this session. Mirrors the #329 trust-cell pattern —
+/// one cell is created at daemon startup, cloned into the `SkillTool`
+/// (which inserts on activation) and into every `PermissionBridge` (which
+/// reads it from the executor's read-only gate) — so no restart is needed
+/// and both halves always observe the same set.
+///
+/// Only DIRECTORY-FORMAT skills (`<dir>/SKILL.md`) contribute their own
+/// directory. Flat legacy files (`<scan-root>/<name>.md`) contribute
+/// NOTHING: their "directory" is the shared scan root, which would grant
+/// execution over every sibling skill.
+pub type SkillScriptDirs = Arc<RwLock<HashSet<PathBuf>>>;
+
+/// Allocate a fresh, empty activated-skill directory cell.
+pub fn script_dirs_cell() -> SkillScriptDirs {
+    Arc::new(RwLock::new(HashSet::new()))
+}
+
 /// SkillTool — load skill content on demand at runtime.
 ///
 /// Mirrors Claude Code's Skill tool: the agent invokes it with a skill name,
@@ -61,6 +79,11 @@ pub struct SkillTool {
     /// (free-text fallback for library/test callers that never ran
     /// discovery).
     known_names: Vec<String>,
+    /// #334: directories of the directory-format skills activated through
+    /// this tool, shared with the daemon's permission bridges so the
+    /// executor can allow a bundled-script Bash call in a read-only scope.
+    /// Insertion happens on SUCCESSFUL activation only.
+    script_dirs: SkillScriptDirs,
 }
 
 impl SkillTool {
@@ -70,7 +93,34 @@ impl SkillTool {
             trust: trust_cell(None),
             activated: Mutex::new(HashSet::new()),
             known_names: Vec::new(),
+            script_dirs: script_dirs_cell(),
         }
+    }
+
+    /// Share an externally owned activated-skill directory cell (#334) — the
+    /// daemon's startup path passes the same cell it stamps onto the
+    /// permission bridges, so an activation here is immediately visible to
+    /// the executor's read-only gate.
+    pub fn with_script_dirs_cell(mut self, cell: SkillScriptDirs) -> Self {
+        self.script_dirs = cell;
+        self
+    }
+
+    /// The live activated-skill directory cell (#334).
+    pub fn script_dirs_cell(&self) -> SkillScriptDirs {
+        Arc::clone(&self.script_dirs)
+    }
+
+    /// #334: record `dir` as an activated skill directory. Directory-format
+    /// skills only (the caller checks); the path is canonicalized when
+    /// possible so the executor's canonical prefix check compares like with
+    /// like.
+    fn record_script_dir(&self, dir: &Path) {
+        let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        self.script_dirs
+            .write()
+            .expect("skill script dirs cell lock poisoned")
+            .insert(canonical);
     }
 
     /// Attach the workspace trust gate snapshot (#321). Project-scope
@@ -591,6 +641,13 @@ impl Tool for SkillTool {
                         is_error: true,
                     });
                 }
+                // #334: a SUCCESSFUL activation of a directory-format skill
+                // makes that skill's own directory eligible for the
+                // read-only bundled-script allowance. Flat legacy files grant
+                // nothing — their "directory" is the shared scan root.
+                if resolved.directory_format {
+                    self.record_script_dir(&resolved.skill_dir);
+                }
                 let mut content = self.build_wrapped_content(skill_name, &resolved).await;
                 if self.notes_repeat_activation(skill_name) {
                     // #324 dedupe: same FULL content, advisory note only.
@@ -815,6 +872,7 @@ mod tests {
         write_project_skill(tmp.path(), "proj-blocked", "A blocked project skill.").await;
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -851,6 +909,7 @@ mod tests {
         write_project_skill(tmp.path(), "proj-hidden", "Hidden from the catalog.").await;
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -897,6 +956,7 @@ mod tests {
         for scope in [trust::TrustScope::ReadOnly, trust::TrustScope::Full] {
             let entry = trust::build_entry(tmp.path(), scope, trust::TrustGrantVia::Cli);
             let gate = TrustGateConfig {
+                allow_skill_scripts: false,
                 enabled: true,
                 trusted_workspaces: vec![entry],
             };
@@ -1015,6 +1075,7 @@ mod tests {
         .unwrap();
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -1048,6 +1109,7 @@ mod tests {
         .unwrap();
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         };
@@ -1637,6 +1699,7 @@ mod tests {
 
         // Startup seed: enabled gate, workspace NOT trusted ⇒ hidden.
         let cell = trust_cell(Some(TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         }));
@@ -1658,6 +1721,7 @@ mod tests {
         // `kervan trust add` + reload: re-seed the SAME cell (what the reload
         // handler does with `shared.kervan_config.trust_gate`).
         *cell.write().unwrap() = Some(TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![trust::build_entry(
                 &cwd,
@@ -1677,6 +1741,7 @@ mod tests {
         // Inverse transition: fail-closed flip back to untrusted hides it
         // again on the very next call.
         *cell.write().unwrap() = Some(TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         });
@@ -1703,6 +1768,7 @@ mod tests {
         // `with_trust_gate` writes the cell in place (startup seed order
         // `new().with_trust_gate_cell(cell).with_known_names(..)` is safe).
         let tool = tool.with_trust_gate(TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![],
         });

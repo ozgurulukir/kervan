@@ -62,6 +62,19 @@ pub struct PermissionBridge {
     /// evaluate this session (shadow mode, internal sessions). Consumed by
     /// permission resolution from Phase 2 on; Phase 1 only carries it.
     pub trust_scope: crate::engine::trust::TrustScopeStatus,
+    /// #334 (policy B): global `trust_gate.allow_skill_scripts` opt-in.
+    /// DEFAULT FALSE — when false the read-only trust-scope denial is
+    /// exactly as before. Not project-overridable: it is stamped from the
+    /// GLOBAL config, so a repo-local config can never grant itself
+    /// bundled-script execution.
+    pub allow_skill_scripts: bool,
+    /// #334: the live set of directories of ACTIVATED directory-format
+    /// skills (see [`crate::tools::builtins::SkillScriptDirs`]). Shared with
+    /// the `SkillTool`, so an activation on this session makes its
+    /// directory eligible for the read-only allowance without a restart.
+    /// `None` = no cell wired (library/test callers): the allowance is
+    /// inert.
+    pub skill_script_dirs: Option<crate::tools::builtins::SkillScriptDirs>,
 }
 
 impl PermissionBridge {
@@ -86,6 +99,11 @@ impl PermissionBridge {
             granted_write_dirs,
             interactive: false,
             trust_scope: crate::engine::trust::TrustScopeStatus::Unchecked,
+            // #334: headless bridges start with the allowance OFF; a caller
+            // holding the global config (`build_team_permission_bridge` in
+            // main) stamps the real values.
+            allow_skill_scripts: false,
+            skill_script_dirs: None,
         }
     }
 }

@@ -261,6 +261,7 @@ mod tests {
         write_gated_fixture(temp.path()).await;
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: Vec::new(),
         };
@@ -286,6 +287,7 @@ mod tests {
         write_gated_fixture(temp.path()).await;
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: true,
             trusted_workspaces: vec![build_entry(
                 temp.path(),
@@ -314,6 +316,7 @@ mod tests {
         write_gated_fixture(temp.path()).await;
 
         let gate = TrustGateConfig {
+            allow_skill_scripts: false,
             enabled: false,
             trusted_workspaces: Vec::new(),
         };

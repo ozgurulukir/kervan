@@ -63,6 +63,19 @@ pub fn skill_blocked_event(canonical_path: &str, path_sha: &str, skill_name: &st
         .extra("skill", serde_json::json!(skill_name))
 }
 
+/// `skill.script_allowed` audit record (#334): a Bash invocation whose
+/// command resolved exclusively to paths under an ACTIVATED skill's own
+/// directory was permitted inside a READ-ONLY trusted scope because the
+/// operator opted in with `trust_gate.allow_skill_scripts`. One record per
+/// permitted invocation; `command` is the truncated (200-char) command so
+/// the audit trail can be inspected without unbounded payloads.
+pub fn skill_script_allowed_event(activated_dir: &str, command: &str) -> FeedEvent {
+    let truncated: String = command.chars().take(200).collect();
+    FeedEvent::new(EventKind::SkillScriptAllowed)
+        .extra("skill_directory", serde_json::json!(activated_dir))
+        .extra("command", serde_json::json!(truncated))
+}
+
 /// `workspace.untrusted` shadow-mode informational record: the gate is off
 /// but an untrusted workspace was seen. Audit only — behavior is unchanged.
 pub fn workspace_untrusted_event(canonical_path: &str, path_sha: &str) -> FeedEvent {
@@ -109,6 +122,20 @@ mod tests {
             workspace_untrusted_event(&entry.canonical_path, &sha).kind,
             EventKind::WorkspaceUntrusted
         );
+        // #334: one audit record per permitted bundled-script invocation.
+        let long = "x".repeat(500);
+        let script_event = skill_script_allowed_event("/skills/demo", &long);
+        assert_eq!(script_event.kind, EventKind::SkillScriptAllowed);
+        assert_eq!(
+            script_event
+                .extra
+                .iter()
+                .find(|(k, _)| k == "command")
+                .and_then(|(_, v)| v.as_str())
+                .map(str::len),
+            Some(200),
+            "command must be truncated to 200 chars"
+        );
         assert_eq!(
             granted_event(&entry, false).correlation_id.as_deref(),
             Some(sha.as_str())
@@ -142,5 +169,17 @@ mod tests {
             lines[1]
         );
         assert!(lines[1].contains("\"one_shot\":true"), "{}", lines[1]);
+
+        // #334: the allowance audit line lands on the same feed.
+        emit_to(
+            Some(&feed),
+            skill_script_allowed_event("/skills/demo", "bash /skills/demo/run.sh"),
+        );
+        let content = std::fs::read_to_string(tmp.path().join("live.jsonl")).unwrap();
+        assert!(
+            content.contains("\"kind\":\"skill.script_allowed\""),
+            "{content}"
+        );
+        assert!(content.contains("/skills/demo"), "{content}");
     }
 }
