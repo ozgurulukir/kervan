@@ -14,8 +14,6 @@ use crate::tools::trait_def::*;
 
 /// Overall HTTP request timeout for page fetches.
 const FETCH_TIMEOUT_SECS: u64 = 30;
-/// Max redirects followed for a single fetch.
-const MAX_REDIRECTS: usize = 5;
 /// Response body cap — larger pages are truncated.
 const MAX_BODY_BYTES: usize = 1_048_576; // 1 MB
 /// Prompt-injection score (0.0–1.0) at or above which fetched content gets an
@@ -85,6 +83,10 @@ impl Tool for WebFetchTool {
     }
 
     fn is_read_only(&self, _input: &Value) -> bool {
+        true
+    }
+
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
         true
     }
 
@@ -192,68 +194,20 @@ async fn fetch_and_convert(
     // SSRF guard: validate the target (scheme, credentials, host range,
     // resolved addresses) and follow redirects hop-by-hop so every hop is
     // re-validated; each hop's connection is pinned to the validated
-    // address set (see net_guard).
-    let mut target = crate::net_guard::resolve_target(url)
-        .await
-        .map_err(ToolError::ExecutionFailed)?;
-    let mut hops = 0usize;
-    let response = loop {
-        let client = crate::net_guard::guarded_client(
-            &target,
-            std::time::Duration::from_secs(FETCH_TIMEOUT_SECS),
-        )
-        .map_err(ToolError::ExecutionFailed)?;
-        let resp = client
-            .get(target.url.clone())
-            .send()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("HTTP request failed: {}", e)))?;
-        if resp.status().is_redirection() {
-            hops += 1;
-            if hops > MAX_REDIRECTS {
-                return Err(ToolError::ExecutionFailed("Too many redirects".into()));
-            }
-            let loc = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| {
-                    ToolError::ExecutionFailed("Redirect without Location header".into())
-                })?;
-            let next = target.url.join(loc).map_err(|e| {
-                ToolError::ExecutionFailed(format!("Invalid redirect target: {}", e))
-            })?;
-            target = crate::net_guard::resolve_target(next.as_str())
-                .await
-                .map_err(ToolError::ExecutionFailed)?;
-            continue;
-        }
-        break resp;
-    };
+    // address set (see net_guard). The loop itself lives in net_guard —
+    // a single shared implementation for every outbound consumer.
+    let response = crate::net_guard::guarded_fetch(
+        url,
+        std::time::Duration::from_secs(FETCH_TIMEOUT_SECS),
+        max_size,
+    )
+    .await
+    .map_err(ToolError::ExecutionFailed)?;
 
-    let status = response.status().as_u16();
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
-    let final_url = response.url().to_string();
-
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read body: {}", e)))?;
-
-    if bytes.len() > max_size {
-        return Err(ToolError::ExecutionFailed(format!(
-            "Response too large: {} bytes (max {})",
-            bytes.len(),
-            max_size
-        )));
-    }
-
-    let body = String::from_utf8_lossy(&bytes).to_string();
+    let status = response.status;
+    let content_type = response.content_type;
+    let final_url = response.final_url;
+    let body = String::from_utf8_lossy(&response.body).to_string();
 
     let content = if raw || !content_type.contains("html") {
         body

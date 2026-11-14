@@ -363,10 +363,11 @@ impl TemplateEngine {
         // SSRF guard: the URL is model-supplied — loopback, private and
         // reserved hosts are not fetchable, and redirects re-validate per
         // hop (see net_guard).
-        let (_status, json) =
-            crate::net_guard::guarded_get_text(url, std::time::Duration::from_secs(30), 1_048_576)
+        let response =
+            crate::net_guard::guarded_fetch(url, std::time::Duration::from_secs(30), 1_048_576)
                 .await
-                .map_err(|(_, e)| format!("Failed to fetch URL: {}", e))?;
+                .map_err(|e| format!("Failed to fetch URL: {}", e))?;
+        let json = String::from_utf8_lossy(&response.body).to_string();
 
         self.import_template_json(&json)
     }

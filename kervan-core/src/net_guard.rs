@@ -15,11 +15,20 @@
 //! (`ClientBuilder::resolve_to_addrs`), so a DNS-rebinding switch between
 //! validation and connect cannot route the request into protected ranges.
 //!
+//! The redirect-follow loop lives here as [`guarded_fetch`]: a single shared
+//! loop for both outbound consumers (the `WebFetchTool` body fetch and
+//! template URL import), so a guard change can never be applied to one loop
+//! but not the other. The per-hop transport is injected ([`HopTransport`]),
+//! which makes the redirect re-validation logic testable hermetically — the
+//! real transport would otherwise be unconnectable from tests, because the
+//! guard correctly forbids loopback mock servers.
+//!
 //! Escaping the guard (fetching a localhost service from a local service
 //! integration, for example) is a deliberate operator decision and has no
 //! knob yet; the failure mode is fail-closed.
 
 use reqwest::Url;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -28,7 +37,7 @@ pub const MAX_GUARDED_REDIRECTS: usize = 5;
 
 /// True when the address may never be an outbound fetch destination.
 ///
-/// Covers loopback, unspecified, RFC 1918 private, CGNAT (100.64/10),
+/// Covers "this network" 0/8, loopback, RFC 1918 private, CGNAT (100.64/10),
 /// link-local (including the `169.254.169.254` metadata endpoint), IPv4
 /// multicast/reserved/benchmarking, IPv4-mapped and IPv4-compatible IPv6,
 /// IPv6 unique-local, site-local, link-local, multicast, and documentation
@@ -37,8 +46,8 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
-            o[0] == 127 // loopback
-                || o == [0, 0, 0, 0] // unspecified
+            o[0] == 0 // "this network" 0/8 — never a legitimate fetch target
+                || o[0] == 127 // loopback
                 || o[0] == 10 // RFC 1918 10/8
                 || (o[0] == 172 && (o[1] & 0xf0) == 16) // RFC 1918 172.16/12
                 || (o[0] == 192 && o[1] == 168) // RFC 1918 192.168/16
@@ -106,13 +115,18 @@ fn validate_url_parts(url: &Url) -> Result<(), String> {
 pub async fn resolve_target(raw: &str) -> Result<GuardedTarget, String> {
     let url = Url::parse(raw).map_err(|e| format!("invalid URL: {}", e))?;
     validate_url_parts(&url)?;
-    let host = url.host_str().ok_or("URL has no host")?.to_string();
+    let host_raw = url.host_str().ok_or("URL has no host")?;
+    // The `url` crate serializes IPv6 hosts bracketed ("[::1]"), which fails
+    // IpAddr parsing and DNS lookup alike; strip the brackets so literal
+    // hosts are actually classified by the guard instead of being rejected
+    // as unresolvable (the classification path must never be skipped).
+    let host = host_raw.trim_start_matches('[').trim_end_matches(']');
     let port = url
         .port_or_known_default()
         .ok_or("URL has no resolvable port")?;
     let addrs: Vec<SocketAddr> = match host.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => tokio::net::lookup_host((host.as_str(), port))
+        Err(_) => tokio::net::lookup_host((host, port))
             .await
             .map_err(|e| format!("DNS resolution failed for {}: {}", host, e))?
             .collect(),
@@ -151,173 +165,124 @@ pub fn guarded_client(
         .map_err(|e| format!("failed to build guarded HTTP client: {}", e))
 }
 
-/// Validate and fetch a URL to text, re-validating each redirect hop.
-/// Convenience wrapper for callers that just need the body (template
-/// import); the body is capped at `max_bytes` (larger → error).
-pub async fn guarded_get_text(
-    raw_url: &str,
-    timeout: Duration,
-    max_bytes: usize,
-) -> Result<(u16, String), (u16, String)> {
-    let mut current = resolve_target(raw_url).await.map_err(|e| (0, e))?;
-    let mut redirects = 0usize;
-    let response = loop {
-        let client = guarded_client(&current, timeout).map_err(|e| (0, e))?;
-        let resp = client
-            .get(current.url.clone())
-            .send()
-            .await
-            .map_err(|e| (0, format!("HTTP request failed: {}", e)))?;
-        if resp.status().is_redirection() {
-            redirects += 1;
-            if redirects > MAX_GUARDED_REDIRECTS {
-                return Err((0, "too many redirects".to_string()));
-            }
-            let loc = resp
+/// One validated hop's response, flattened from the reqwest reply so the
+/// redirect loop below never depends on transport internals.
+#[derive(Debug)]
+pub struct HopResponse {
+    pub status: u16,
+    /// `Location` header value for redirect responses.
+    pub location: Option<String>,
+    pub content_type: String,
+    pub final_url: String,
+    pub body: Vec<u8>,
+}
+
+/// Transport for one guarded hop. The production transport speaks reqwest;
+/// tests inject canned hops so the redirect re-validation logic is testable
+/// hermetically (the guard forbids loopback mock servers, so the real
+/// transport cannot be exercised from tests).
+pub trait HopTransport {
+    fn fetch(
+        &self,
+        target: &GuardedTarget,
+    ) -> impl Future<Output = Result<HopResponse, String>> + Send;
+}
+
+/// Production transport: builds a client pinned to the target's validated
+/// addresses and performs a single GET.
+pub struct HttpTransport {
+    pub timeout: Duration,
+}
+
+impl HopTransport for HttpTransport {
+    fn fetch(
+        &self,
+        target: &GuardedTarget,
+    ) -> impl Future<Output = Result<HopResponse, String>> + Send {
+        let client = guarded_client(target, self.timeout);
+        let url = target.url.clone();
+        async move {
+            let client = client?;
+            let resp = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("HTTP request failed: {}", e))?;
+            let status = resp.status().as_u16();
+            let location = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| (0, "redirect without Location header".to_string()))?;
+                .map(str::to_string);
+            let content_type = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("unknown")
+                .to_string();
+            let final_url = resp.url().to_string();
+            let body = resp
+                .bytes()
+                .await
+                .map_err(|e| format!("failed to read body: {}", e))?
+                .to_vec();
+            Ok(HopResponse {
+                status,
+                location,
+                content_type,
+                final_url,
+                body,
+            })
+        }
+    }
+}
+
+/// Validate and fetch a URL, re-validating each redirect hop through the
+/// given transport. Body is capped at `max_bytes` (larger → error).
+pub async fn guarded_fetch_with<T: HopTransport + Sync>(
+    raw_url: &str,
+    transport: &T,
+    max_bytes: usize,
+) -> Result<HopResponse, String> {
+    let mut current = resolve_target(raw_url).await?;
+    let mut redirects = 0usize;
+    loop {
+        let response = transport.fetch(&current).await?;
+        if (300..400).contains(&response.status) {
+            redirects += 1;
+            if redirects > MAX_GUARDED_REDIRECTS {
+                return Err("too many redirects".to_string());
+            }
+            let loc = response
+                .location
+                .ok_or("redirect without Location header".to_string())?;
             let next = current
                 .url
-                .join(loc)
-                .map_err(|e| (0, format!("invalid redirect target: {}", e)))?;
-            current = resolve_target(next.as_str()).await.map_err(|e| (0, e))?;
+                .join(&loc)
+                .map_err(|e| format!("invalid redirect target: {}", e))?;
+            current = resolve_target(next.as_str()).await?;
             continue;
         }
-        break resp;
-    };
-    let status = response.status().as_u16();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| (0, format!("failed to read body: {}", e)))?;
-    if bytes.len() > max_bytes {
-        return Err((
-            0,
-            format!(
+        if response.body.len() > max_bytes {
+            return Err(format!(
                 "response too large: {} bytes (max {})",
-                bytes.len(),
+                response.body.len(),
                 max_bytes
-            ),
-        ));
+            ));
+        }
+        return Ok(response);
     }
-    let body = String::from_utf8_lossy(&bytes).to_string();
-    Ok((status, body))
+}
+
+/// Validate and fetch a URL over the real HTTP transport, re-validating
+/// each redirect hop.
+pub async fn guarded_fetch(
+    raw_url: &str,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<HopResponse, String> {
+    guarded_fetch_with(raw_url, &HttpTransport { timeout }, max_bytes).await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::Ipv4Addr;
-
-    #[test]
-    fn forbidden_ipv4_ranges() {
-        for ip in [
-            "127.0.0.1",
-            "127.8.8.8",
-            "0.0.0.0",
-            "10.0.0.5",
-            "172.16.0.1",
-            "172.31.255.255",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "100.127.255.255",
-            "192.0.0.1",
-            "192.0.2.9",
-            "198.18.0.1",
-            "198.51.100.7",
-            "203.0.113.5",
-            "224.0.0.1",
-            "240.0.0.1",
-            "255.255.255.255",
-        ] {
-            let ip: Ipv4Addr = ip.parse().unwrap();
-            assert!(is_forbidden_ip(IpAddr::V4(ip)), "{} must be forbidden", ip);
-        }
-    }
-
-    #[test]
-    fn public_ipv4_allowed() {
-        for ip in [
-            "8.8.8.8",
-            "1.1.1.1",
-            "93.184.216.34",
-            "172.32.0.1",
-            "100.128.0.1",
-            "198.20.0.1",
-            "203.0.114.1",
-            "192.0.3.1",
-        ] {
-            let ip: Ipv4Addr = ip.parse().unwrap();
-            assert!(!is_forbidden_ip(IpAddr::V4(ip)), "{} must be allowed", ip);
-        }
-    }
-
-    #[test]
-    fn forbidden_ipv6_ranges() {
-        for ip in [
-            "::1",
-            "::",
-            "fe80::1",
-            "fec0::1",
-            "fc00::1",
-            "fd12::1",
-            "ff02::1",
-            "2001:db8::1",
-            "::ffff:127.0.0.1",
-            "::ffff:10.0.0.1",
-        ] {
-            let ip: IpAddr = ip.parse().unwrap();
-            assert!(is_forbidden_ip(ip), "{} must be forbidden", ip);
-        }
-    }
-
-    #[test]
-    fn public_ipv6_allowed() {
-        for ip in ["2606:4700::1111", "2001:4860:4860::8888", "2a02::1"] {
-            let ip: IpAddr = ip.parse().unwrap();
-            assert!(!is_forbidden_ip(ip), "{} must be allowed", ip);
-        }
-    }
-
-    #[tokio::test]
-    async fn rejects_non_http_schemes_and_credentials() {
-        // No network: these fail on URL parts alone.
-        assert!(resolve_target("file:///etc/passwd").await.is_err());
-        assert!(resolve_target("ftp://example.com/x").await.is_err());
-        assert!(resolve_target("http://user:pass@example.com/")
-            .await
-            .is_err());
-    }
-
-    #[tokio::test]
-    async fn rejects_forbidden_ip_literals() {
-        // Literal hosts fail on classification without any DNS round-trip.
-        for url in [
-            "http://127.0.0.1:8080/x",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://[::1]:9000/",
-            "http://192.168.1.10/admin",
-        ] {
-            assert!(
-                resolve_target(url).await.is_err(),
-                "{} must be rejected",
-                url
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn rejects_localhost_dns() {
-        // `localhost` resolves to loopback on any sane host — hermetic.
-        assert!(resolve_target("http://localhost:8080/x").await.is_err());
-    }
-
-    #[tokio::test]
-    async fn accepts_public_ip_literal() {
-        // Validation only — no request is sent.
-        assert!(resolve_target("http://8.8.8.8/dns-query").await.is_ok());
-    }
-}
+mod tests;
