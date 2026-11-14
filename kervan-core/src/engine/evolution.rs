@@ -213,7 +213,10 @@ pub struct ImprovementCycleReport {
 // ── Evolution Engine ──
 
 pub struct EvolutionEngine {
-    base_dir: Mutex<PathBuf>,
+    /// Fixed at construction (the daemon's evolution root) — never mutated,
+    /// so no mutex: guarding an immutable `PathBuf` would only invite holding
+    /// the guard across blocking I/O (invariant D).
+    base_dir: PathBuf,
     task_count: Mutex<usize>,
     skills_dir: PathBuf,
     skill_stats: tokio::sync::Mutex<std::collections::HashMap<String, SkillStats>>,
@@ -221,14 +224,15 @@ pub struct EvolutionEngine {
 
 impl EvolutionEngine {
     /// Create a new evolution engine.
-    /// Uses global ~/.kervan/evolution/ for personal cross-project learning.
+    /// Uses the daemon home root (`KERVAN_HOME` override, then `~/.kervan`)
+    /// for personal cross-project learning.
     pub fn new(_cwd: &Path) -> Self {
         let home = crate::brand::home();
         let base_dir = home.join(EVOLUTION_DIR);
         let skills_dir = home.join("skills");
         let _ = std::fs::create_dir_all(&skills_dir);
         Self {
-            base_dir: Mutex::new(base_dir),
+            base_dir,
             task_count: Mutex::new(0),
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
@@ -247,7 +251,7 @@ impl EvolutionEngine {
     pub fn with_base_dir_for_test(base_dir: std::path::PathBuf) -> Self {
         let skills_dir = base_dir.join("skills");
         Self {
-            base_dir: Mutex::new(base_dir.clone()),
+            base_dir: base_dir.clone(),
             task_count: Mutex::new(0),
             skills_dir: skills_dir.clone(),
             skill_stats: tokio::sync::Mutex::new(load_skill_stats(&skills_dir)),
@@ -257,9 +261,7 @@ impl EvolutionEngine {
     /// Record a completed interaction as a trajectory.
     /// Called after each query loop completes.
     pub async fn record_trajectory(&self, trajectory: Trajectory) {
-        // Clone the base dir under a short guard scope: the state mutex must
-        // never be held across blocking file I/O.
-        let dir = self.base_dir.lock().await.clone();
+        let dir = self.base_dir.clone();
         let _ = std::fs::create_dir_all(&dir);
         let traj_path = dir.join(TRAJECTORY_FILE);
 
@@ -389,7 +391,8 @@ impl EvolutionEngine {
     }
 
     /// Promote a skill candidate to an actual skill file.
-    /// Skills go to ~/.kervan/skills/ (personal, cross-project) by default.
+    /// Skills go to `<daemon home>/skills/` (personal, cross-project) by
+    /// default; the daemon home honors the `KERVAN_HOME` override.
     pub async fn promote_skill(
         &self,
         _cwd: &Path,
@@ -406,12 +409,8 @@ impl EvolutionEngine {
         std::fs::write(&skill_path, skill_content)
             .map_err(|e| format!("Failed to write skill: {}", e))?;
 
-        // Remove the candidate file — short guard scope, no I/O under the
-        // state mutex.
         let candidate_path = self
             .base_dir
-            .lock()
-            .await
             .join("candidates")
             .join(format!("{}.json", candidate_name));
         let _ = std::fs::remove_file(&candidate_path);
@@ -426,9 +425,7 @@ impl EvolutionEngine {
 
     /// Record a user rating for the most recent trajectory.
     pub async fn rate_last_trajectory(&self, rating: TrajectoryRating) {
-        // Path clone under a short guard scope — the state mutex must never
-        // be held across the blocking read/rewrite below.
-        let traj_path = self.base_dir.lock().await.join(TRAJECTORY_FILE);
+        let traj_path = self.base_dir.join(TRAJECTORY_FILE);
 
         // Read all trajectories, update the last one, rewrite
         if let Ok(content) = std::fs::read_to_string(&traj_path) {
@@ -458,8 +455,7 @@ impl EvolutionEngine {
 
     /// List pending skill candidates.
     pub async fn list_candidates(&self) -> Vec<SkillCandidate> {
-        let dir = self.base_dir.lock().await;
-        let candidates_dir = dir.join("candidates");
+        let candidates_dir = self.base_dir.join("candidates");
         let mut candidates = Vec::new();
 
         if let Ok(entries) = std::fs::read_dir(&candidates_dir) {
@@ -483,7 +479,7 @@ impl EvolutionEngine {
     /// reader, so parallel engine submissions can never double-consume (or
     /// both lose) the same nudge.
     pub async fn check_pending_eval(&self) -> Option<Value> {
-        let dir = self.base_dir.lock().await;
+        let dir = &self.base_dir;
         let nudge_path = dir.join("pending_eval.json");
         let consumed_path = dir.join("pending_eval.json.consumed");
         if std::fs::rename(&nudge_path, &consumed_path).is_ok() {
@@ -501,7 +497,7 @@ impl EvolutionEngine {
         let mut parts = Vec::new();
 
         // Check for pending session review (from previous session's close hook)
-        let dir = self.base_dir.lock().await;
+        let dir = &self.base_dir;
         let review_path = dir.join(PENDING_REVIEW_FILE);
         // Atomic consumption: rename wins for exactly one concurrent reader.
         let consumed_path = dir.join("pending_review.json.consumed");
@@ -605,8 +601,6 @@ impl EvolutionEngine {
                 }
             }
         }
-        drop(dir); // release lock before calling other methods
-
         // Check for pending self-evaluation
         if let Some(eval) = self.check_pending_eval().await {
             let task_count = eval.get("task_count").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -751,8 +745,8 @@ impl EvolutionEngine {
         };
 
         // ── Persist to session_summaries.jsonl ──
-        let dir = self.base_dir.lock().await;
-        let _ = std::fs::create_dir_all(&*dir);
+        let dir = &self.base_dir;
+        let _ = std::fs::create_dir_all(dir);
         let summaries_path = dir.join(SESSION_SUMMARIES_FILE);
 
         if let Ok(line) = serde_json::to_string(&summary) {
@@ -803,8 +797,7 @@ impl EvolutionEngine {
     /// Export trajectories in a format suitable for RLHF/DPO fine-tuning.
     /// Returns pairs of (prompt, chosen_response, rejected_response) where available.
     pub async fn export_training_data(&self) -> Vec<Value> {
-        let dir = self.base_dir.lock().await;
-        let traj_path = dir.join(TRAJECTORY_FILE);
+        let traj_path = self.base_dir.join(TRAJECTORY_FILE);
         let mut training_pairs = Vec::new();
 
         let content = match std::fs::read_to_string(&traj_path) {
