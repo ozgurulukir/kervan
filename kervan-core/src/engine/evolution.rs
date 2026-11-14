@@ -1612,4 +1612,31 @@ mod tests {
         assert!(second.is_none());
         let _ = std::fs::remove_dir_all(base);
     }
+
+    #[test]
+    fn compact_trajectories_if_needed_trims_to_max_lines_when_over_threshold() {
+        let dir = std::env::temp_dir().join(format!(
+            "kervan_traj_compact_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trajectories.jsonl");
+
+        // Write 10 lines, ~120 bytes total; threshold 50 bytes, max_lines 4.
+        let lines: Vec<String> = (0..10).map(|i| format!("{{\"idx\":{i}}}")).collect();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+        super::compact_trajectories_if_needed(&path, 4, 50);
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        let kept: Vec<&str> = after.lines().collect();
+        assert_eq!(kept.len(), 4);
+        assert_eq!(kept[0], "{\"idx\":6}");
+        assert_eq!(kept[3], "{\"idx\":9}");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
