@@ -256,7 +256,7 @@ pub(super) async fn handle_shared_client(
                             scm_mcp_refresh(&shared, server, &writer, id).await;
                         }
                         ClientMethod::ListSkills => {
-                            scm_list_skills(&work_cwd, &writer, id).await;
+                            scm_list_skills(&shared, &work_cwd, &writer, id).await;
                         }
                         ClientMethod::ListPlugins => {
                             scm_list_plugins(&work_cwd, &writer, id).await;

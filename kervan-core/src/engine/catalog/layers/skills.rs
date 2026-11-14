@@ -9,10 +9,20 @@ use super::super::naming::NamingTemplateEngine;
 use super::super::policy::{FreshnessStatus, StalenessReason};
 use super::super::CatalogError;
 use super::IndexLayer;
-use crate::discovery::skills::discover_skills;
+use crate::discovery::skills::discover_skills_gated;
+use crate::engine::trust::TrustGateConfig;
 
 /// Ecosystem adapter for skill definition files (`SKILL.md` or `skill.md`).
-pub struct SkillLayer;
+pub struct SkillLayer {
+    /// Snapshot of the workspace trust gate (#330). `None` = no gate snapshot
+    /// available: the layer indexes every discovered skill, exactly as the
+    /// pre-#330 behavior. `Some(gate)` = project-scope skills of an untrusted
+    /// workspace are hidden when `gate.enabled` (fail-closed) and merely
+    /// audited in shadow mode; user-scope skills are never gated. This must be
+    /// the SAME snapshot the Skill tool and the prompt injection receive, so
+    /// the guide's "hide filtered skills entirely" rule holds across surfaces.
+    trust: Option<TrustGateConfig>,
+}
 
 impl Default for SkillLayer {
     fn default() -> Self {
@@ -22,7 +32,15 @@ impl Default for SkillLayer {
 
 impl SkillLayer {
     pub fn new() -> Self {
-        Self
+        Self { trust: None }
+    }
+
+    /// Attach the workspace trust gate snapshot (#330). Mirrors
+    /// `SkillTool::with_trust_gate` so both skill surfaces are gated from one
+    /// config read at startup.
+    pub fn with_trust_gate(mut self, gate: TrustGateConfig) -> Self {
+        self.trust = Some(gate);
+        self
     }
 }
 
@@ -36,8 +54,12 @@ impl IndexLayer for SkillLayer {
         let mut entries = Vec::new();
         let project_slug = NamingTemplateEngine::detect_project_slug(project_root).await;
 
-        // Discover skills via standard discovery engine
-        let discovered = discover_skills(project_root).await;
+        // Discover skills via standard discovery engine, gated on the same
+        // workspace trust snapshot the Skill tool and prompt injection use
+        // (#330): fail-closed hides untrusted project-scope skills from the
+        // catalog entirely; shadow mode is unchanged; user-scope skills are
+        // never gated.
+        let discovered = discover_skills_gated(project_root, self.trust.as_ref()).await;
 
         for skill in discovered {
             let skill_path = PathBuf::from(&skill.path);
@@ -143,7 +165,35 @@ impl IndexLayer for SkillLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::trust::{build_entry, TrustGrantVia, TrustScope};
     use tempfile::tempdir;
+
+    /// Unique per-test skill name, so assertions never depend on how many
+    /// skills the machine's real user-scope roots contribute (`scan` uses the
+    /// real home through `discover_skills`). One shared name is fine: the
+    /// tests differ only by gate, and a given `__list__`-style count would be
+    /// environment-coupled anyway.
+    const GATED_FIXTURE: &str = "gated-fixture-330";
+
+    /// Create `<project>/.kervan/skills/gated-fixture-330/SKILL.md` with
+    /// parseable frontmatter (#323 requires it for the directory format).
+    async fn write_gated_fixture(project_root: &Path) {
+        let dir = project_root
+            .join(".kervan")
+            .join("skills")
+            .join(GATED_FIXTURE);
+        fs::create_dir_all(&dir).await.unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\ndescription: Fixture pinning the catalog skill layer to the workspace trust gate (#330).\n---\n\n# Gated Fixture 330\n\nTrust-gate fixture body.\n",
+        )
+        .await
+        .unwrap();
+    }
+
+    fn indexed(entries: &[IndexEntry], name: &str) -> bool {
+        entries.iter().any(|e| e.name == name)
+    }
 
     #[tokio::test]
     async fn test_skill_layer_scan_and_freshness() {
@@ -200,5 +250,82 @@ mod tests {
             .unwrap();
         let stale_status = layer.check_freshness(entry, temp.path()).await;
         assert!(!stale_status.is_fresh());
+    }
+
+    /// #330 (a): fail-closed. With the gate enabled and an empty registry the
+    /// workspace is untrusted, so its project-scope skills must be absent from
+    /// the catalog — not merely audited (the pre-#330 layer indexed them).
+    #[tokio::test]
+    async fn enabled_gate_hides_untrusted_project_skill() {
+        let temp = tempdir().unwrap();
+        write_gated_fixture(temp.path()).await;
+
+        let gate = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: Vec::new(),
+        };
+        let entries = SkillLayer::new()
+            .with_trust_gate(gate)
+            .scan(temp.path())
+            .await
+            .unwrap();
+
+        assert!(
+            !indexed(&entries, GATED_FIXTURE),
+            "fail-closed gate must hide an untrusted workspace's project skill from the catalog"
+        );
+    }
+
+    /// #330 (b): the same fixture appears once the workspace is trusted — the
+    /// gate hides unattested workspaces, it does not disable the layer. The
+    /// registry entry is built with `build_entry` so its canonical-sha binding
+    /// matches what `lookup` computes (git-toplevel anchored).
+    #[tokio::test]
+    async fn enabled_gate_keeps_trusted_project_skill() {
+        let temp = tempdir().unwrap();
+        write_gated_fixture(temp.path()).await;
+
+        let gate = TrustGateConfig {
+            enabled: true,
+            trusted_workspaces: vec![build_entry(
+                temp.path(),
+                TrustScope::ReadOnly,
+                TrustGrantVia::Config,
+            )],
+        };
+        let entries = SkillLayer::new()
+            .with_trust_gate(gate)
+            .scan(temp.path())
+            .await
+            .unwrap();
+
+        assert!(
+            indexed(&entries, GATED_FIXTURE),
+            "a trusted workspace's project skill must stay indexed"
+        );
+    }
+
+    /// #330 (c): shadow mode (`enabled: false`, the default) is zero-delta for
+    /// visibility — an untrusted workspace's project skills stay indexed and
+    /// only leave an audit record upstream.
+    #[tokio::test]
+    async fn shadow_gate_keeps_untrusted_project_skill_visible() {
+        let temp = tempdir().unwrap();
+        write_gated_fixture(temp.path()).await;
+
+        let gate = TrustGateConfig {
+            enabled: false,
+            trusted_workspaces: Vec::new(),
+        };
+        let entries = SkillLayer::new()
+            .with_trust_gate(gate)
+            .scan(temp.path())
+            .await
+            .unwrap();
+
+        assert!(
+            indexed(&entries, GATED_FIXTURE),
+            "shadow mode must not change catalog visibility"
+        );
     }
 }
