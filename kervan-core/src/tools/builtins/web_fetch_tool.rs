@@ -14,8 +14,6 @@ use crate::tools::trait_def::*;
 
 /// Overall HTTP request timeout for page fetches.
 const FETCH_TIMEOUT_SECS: u64 = 30;
-/// Max redirects followed for a single fetch.
-const MAX_REDIRECTS: usize = 5;
 /// Response body cap — larger pages are truncated.
 const MAX_BODY_BYTES: usize = 1_048_576; // 1 MB
 /// Prompt-injection score (0.0–1.0) at or above which fetched content gets an
@@ -24,7 +22,6 @@ const INJECTION_FLAG_THRESHOLD: f64 = 0.6;
 
 /// HTTP web fetch tool — fetches URL content and optionally converts HTML to plain text
 pub struct WebFetchTool {
-    http_client: reqwest::Client,
     max_size_bytes: usize,
     /// Flags prompt-injection patterns in fetched content. Web content is
     /// the untrusted-input vector (local files and user prompts are
@@ -40,14 +37,7 @@ impl Default for WebFetchTool {
 
 impl WebFetchTool {
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent("Kervan/1.0")
-            .timeout(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS))
-            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
-            .build()
-            .unwrap_or_default();
         Self {
-            http_client: client,
             max_size_bytes: MAX_BODY_BYTES,
             injection: crate::engine::prompt_injection::PromptInjectionDetector::default(),
         }
@@ -96,6 +86,10 @@ impl Tool for WebFetchTool {
         true
     }
 
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
     fn max_result_size_chars(&self) -> usize {
         200_000
     }
@@ -140,7 +134,7 @@ impl Tool for WebFetchTool {
 
         let abort_signal = context.abort_signal.clone();
         let result = tokio::select! {
-            r = fetch_and_convert(&self.http_client, url, raw, self.max_size_bytes) => r?,
+            r = fetch_and_convert(url, raw, self.max_size_bytes) => r?,
             _ = async {
                 let mut rx = abort_signal.as_ref().clone();
                 loop {
@@ -187,7 +181,6 @@ impl Tool for WebFetchTool {
 }
 
 async fn fetch_and_convert(
-    client: &reqwest::Client,
     url: &str,
     raw: bool,
     max_size: usize,
@@ -198,35 +191,23 @@ async fn fetch_and_convert(
         ));
     }
 
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("HTTP request failed: {}", e)))?;
+    // SSRF guard: validate the target (scheme, credentials, host range,
+    // resolved addresses) and follow redirects hop-by-hop so every hop is
+    // re-validated; each hop's connection is pinned to the validated
+    // address set (see net_guard). The loop itself lives in net_guard —
+    // a single shared implementation for every outbound consumer.
+    let response = crate::net_guard::guarded_fetch(
+        url,
+        std::time::Duration::from_secs(FETCH_TIMEOUT_SECS),
+        max_size,
+    )
+    .await
+    .map_err(ToolError::ExecutionFailed)?;
 
-    let status = response.status().as_u16();
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
-    let final_url = response.url().to_string();
-
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read body: {}", e)))?;
-
-    if bytes.len() > max_size {
-        return Err(ToolError::ExecutionFailed(format!(
-            "Response too large: {} bytes (max {})",
-            bytes.len(),
-            max_size
-        )));
-    }
-
-    let body = String::from_utf8_lossy(&bytes).to_string();
+    let status = response.status;
+    let content_type = response.content_type;
+    let final_url = response.final_url;
+    let body = String::from_utf8_lossy(&response.body).to_string();
 
     let content = if raw || !content_type.contains("html") {
         body
@@ -508,8 +489,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_rejects_non_http_url() {
-        let client = reqwest::Client::new();
-        let result = fetch_and_convert(&client, "ftp://example.com", false, 1_048_576).await;
+        let result = fetch_and_convert("ftp://example.com", false, 1_048_576).await;
         assert!(result.is_err());
         let err = format!("{}", result.unwrap_err());
         assert!(err.contains("http://") || err.contains("https://"));
@@ -517,8 +497,21 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_rejects_file_url() {
-        let client = reqwest::Client::new();
-        let result = fetch_and_convert(&client, "file:///etc/passwd", false, 1_048_576).await;
+        let result = fetch_and_convert("file:///etc/passwd", false, 1_048_576).await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_rejects_private_and_loopback_hosts() {
+        // SSRF guard: no DNS round-trips needed for IP-literal hosts.
+        for url in [
+            "http://127.0.0.1:9090/status",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]:8080/",
+            "http://10.1.2.3/",
+        ] {
+            let result = fetch_and_convert(url, false, 1_048_576).await;
+            assert!(result.is_err(), "{} must be rejected", url);
+        }
     }
 }

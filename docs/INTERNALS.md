@@ -646,6 +646,16 @@ Daemon-side attachment parsing (IPC `doc_upload`, e.g. gateway file uploads) run
 - The decompressed part is capped at 32 MiB; reads run one byte past the cap and oversize parts fail closed (zip-bomb guard layered on the 10 MB upload size gate in `doc_upload`).
 - Extraction is paragraph-only (`w:p` → `w:r` → `w:t`): table interiors (at any nesting depth), field codes (`w:instrText`), comments, and processing instructions are skipped; predefined and numeric XML entities are resolved with unknown entities failing closed; CDATA is included and must be valid UTF-8. Malformed XML or containers surface as `ParseError`.
 
+### 🌐 Outbound Fetch SSRF Guard (`net_guard`)
+
+Every outbound fetch of a model- or peer-supplied URL — `WebFetchTool` (read-only, so headless engines run it without operator approval) and `TemplateEngine::import_template_url` — validates the target before the first request and re-validates each redirect hop through `kervan-core/src/net_guard.rs`:
+
+- Only `http://` / `https://` without embedded credentials are fetchable.
+- The host must not be an IP literal in a forbidden range, and DNS names must resolve exclusively to allowed addresses: "this network" 0/8, loopback, RFC 1918, CGNAT, link-local (including cloud metadata `169.254.169.254`), IPv4 multicast/reserved/benchmarking, IPv6 unique-local/site-local/link-local/multicast/documentation, and IPv4-mapped/compatible IPv6 all fail closed. This keeps prompt-injected pages from steering the daemon at localhost services, the LAN, or instance-metadata endpoints.
+- Each hop's connection is pinned to the validated address set (`ClientBuilder::resolve_to_addrs`), so a DNS-rebinding switch between validation and connect cannot route the request into protected ranges. Redirects are followed manually through a single shared loop (`guarded_fetch` in `net_guard`), with one per-hop cap for every outbound consumer; the per-hop transport is injected (`HopTransport`), which keeps the redirect re-validation testable without a network.
+- Template names written through `scm_template_create` / `import_template_json` are validated (`create_template`) so the `{name}.json` write cannot escape the templates directory via path fragments.
+- Escaping the guard (fetching a localhost service from a local service integration) is a deliberate operator decision; there is no allowlist knob yet, and the failure mode is fail-closed.
+
 ### 8. 📦 Team Artifact Deliverables & Persistence Pipeline
 
 To maintain strict permission isolation without preventing autonomous teams from producing deliverables, `TeamExecutor` implements orchestrator-mediated artifact persistence:

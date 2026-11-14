@@ -264,6 +264,10 @@ impl TemplateEngine {
 
     /// Create a new template and save it to disk.
     pub fn create_template(&mut self, template: &Template) -> Result<(), String> {
+        // The name becomes a file path ({name}.json) and is model-supplied
+        // via scm_template_create — reject path fragments so the write stays
+        // inside the templates directory.
+        validate_template_name(&template.name)?;
         if self.templates.contains_key(&template.name) {
             return Err(format!("Template '{}' already exists", template.name));
         }
@@ -356,17 +360,14 @@ impl TemplateEngine {
 
     /// Import a template from a URL.
     pub async fn import_template_url(&mut self, url: &str) -> Result<Template, String> {
-        let client = reqwest::Client::new();
-        let response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch URL: {}", e))?;
-
-        let json = response
-            .text()
-            .await
-            .map_err(|e| format!("Failed to read response: {}", e))?;
+        // SSRF guard: the URL is model-supplied — loopback, private and
+        // reserved hosts are not fetchable, and redirects re-validate per
+        // hop (see net_guard).
+        let response =
+            crate::net_guard::guarded_fetch(url, std::time::Duration::from_secs(30), 1_048_576)
+                .await
+                .map_err(|e| format!("Failed to fetch URL: {}", e))?;
+        let json = String::from_utf8_lossy(&response.body).to_string();
 
         self.import_template_json(&json)
     }
@@ -382,6 +383,32 @@ impl Default for TemplateEngine {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Rejects template names that could escape the templates directory when
+/// used as `{name}.json` file paths: no separators, no leading dot, no
+/// traversal fragments, bounded length.
+fn validate_template_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 64 {
+        return Err(format!(
+            "Template name must be 1-64 characters (got {})",
+            name.len()
+        ));
+    }
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphanumeric() || c == '_' => {}
+        _ => return Err("Template name must start with a letter, digit or '_'".to_string()),
+    }
+    for c in name.chars() {
+        if !(c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '.' | '-')) {
+            return Err(format!(
+                "Invalid character {:?} in template name — '/', '\\', '..' and path fragments are not allowed",
+                c
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Returns the default templates directory: ~/.kervan/templates/
@@ -660,5 +687,64 @@ mod tests {
         vars2.insert("flag".to_string(), "false".to_string());
         let steps2 = engine.expand_steps(&tpl, &vars2);
         assert_eq!(steps2.len(), 1);
+    }
+
+    #[test]
+    fn template_name_validation_rejects_path_fragments() {
+        for bad in [
+            "",
+            "../evil",
+            "../../home/user/.kervan/config.json",
+            "/abs/path",
+            "a/b",
+            "a\\b",
+            ".hidden",
+            "..dots",
+            "name with <script>",
+        ] {
+            assert!(
+                validate_template_name(bad).is_err(),
+                "{:?} must be rejected",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn template_name_validation_accepts_plain_names() {
+        for good in [
+            "code-review",
+            "deploy_prod",
+            "Daily Standup",
+            "v1.2",
+            "_tmp",
+        ] {
+            assert!(
+                validate_template_name(good).is_ok(),
+                "{:?} must be accepted",
+                good
+            );
+        }
+    }
+
+    #[test]
+    fn create_template_rejects_traversal_name() {
+        let (mut engine, _dir) = test_engine();
+        let mut tpl = Template::new("../evil", "/evil");
+        tpl.trigger = "x".into();
+        assert!(engine.create_template(&tpl).is_err());
+        // Nothing was written outside the templates dir.
+        assert!(!dir_has_json(engine.templates_dir.clone()).unwrap());
+    }
+
+    /// Shallow check: no .json file exists directly in the dir.
+    fn dir_has_json(dir: std::path::PathBuf) -> std::io::Result<bool> {
+        for e in std::fs::read_dir(dir)? {
+            let p = e?.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
