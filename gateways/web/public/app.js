@@ -2886,7 +2886,6 @@ handleTabMessage = function (tab, msg) {
     teamControls = $("graph-team-controls"),
     urnInput = $("graph-urn-input"),
     btnFetch = $("btn-graph-fetch"),
-    teamIdInput = $("graph-team-id-input"),
     btnTeamFetch = $("btn-graph-team-fetch"),
     teamStatusBadge = $("graph-team-status-badge"),
     timeTravelBar = $("graph-time-travel-bar"),
@@ -3480,9 +3479,6 @@ handleTabMessage = function (tab, msg) {
   btnTeamFetch.onclick = () => {
     // The daemon exposes no per-id team fetch; teamList is the only source.
     panelRpc("teamList");
-  };
-  teamIdInput.onkeydown = (e) => {
-    if (e.key === "Enter") btnTeamFetch.click();
   };
 
   scrubSlider.oninput = () => {
