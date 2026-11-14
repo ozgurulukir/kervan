@@ -1,5 +1,6 @@
 use kervan_core::ipc;
 use kervan_core::ipc::protocol::RequestId;
+use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
 
 use super::WriterRef;
 use crate::SharedState;
@@ -210,7 +211,9 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
         }
         Err(e) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32602, e.to_string()).await;
+            let _ = conn_guard
+                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e.to_string())
+                .await;
         }
     }
 }
@@ -279,10 +282,16 @@ pub(super) async fn scm_config_set(
         Err(e) => {
             let mut conn_guard = writer.lock().await;
             let code = match e {
-                kervan_core::config::ConfigMutationError::SecretNotAllowed => -32602,
-                kervan_core::config::ConfigMutationError::UnknownKey(_) => -32602,
-                kervan_core::config::ConfigMutationError::ConfirmationRequired(_) => -32602,
-                kervan_core::config::ConfigMutationError::InvalidValue { .. } => -32602,
+                kervan_core::config::ConfigMutationError::SecretNotAllowed => {
+                    JSONRPC_INVALID_PARAMS
+                }
+                kervan_core::config::ConfigMutationError::UnknownKey(_) => JSONRPC_INVALID_PARAMS,
+                kervan_core::config::ConfigMutationError::ConfirmationRequired(_) => {
+                    JSONRPC_INVALID_PARAMS
+                }
+                kervan_core::config::ConfigMutationError::InvalidValue { .. } => {
+                    JSONRPC_INVALID_PARAMS
+                }
                 kervan_core::config::ConfigMutationError::IoError(_) => -32000,
             };
             let _ = conn_guard.send_error(Some(id), code, e.to_string()).await;

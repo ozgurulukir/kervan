@@ -38,6 +38,13 @@ impl JsonRpcResponse {
     }
 }
 
+/// JSON-RPC 2.0 standard error codes
+pub const JSONRPC_PARSE_ERROR: i32 = -32700;
+pub const JSONRPC_INVALID_REQUEST: i32 = -32600;
+pub const JSONRPC_METHOD_NOT_FOUND: i32 = -32601;
+pub const JSONRPC_INVALID_PARAMS: i32 = -32602;
+pub const JSONRPC_INTERNAL_ERROR: i32 = -32603;
+
 /// JSON-RPC 2.0 Error object
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JsonRpcError {
@@ -267,10 +274,13 @@ mod tests {
 
     #[test]
     fn test_error_response_constructor() {
-        let err =
-            JsonRpcErrorResponse::new(Some(RequestId::Number(2)), -32600, "Invalid Request".into());
+        let err = JsonRpcErrorResponse::new(
+            Some(RequestId::Number(2)),
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request".into(),
+        );
         assert_eq!(err.jsonrpc, "2.0");
-        assert_eq!(err.error.code, -32600);
+        assert_eq!(err.error.code, JSONRPC_INVALID_REQUEST);
         assert_eq!(err.error.message, "Invalid Request");
         assert!(err.error.data.is_none());
         assert_eq!(err.id, Some(RequestId::Number(2)));
@@ -278,7 +288,7 @@ mod tests {
 
     #[test]
     fn test_error_response_null_id() {
-        let err = JsonRpcErrorResponse::new(None, -32700, "Parse error".into());
+        let err = JsonRpcErrorResponse::new(None, JSONRPC_PARSE_ERROR, "Parse error".into());
         assert!(err.id.is_none());
     }
 
@@ -287,7 +297,7 @@ mod tests {
         let err = JsonRpcErrorResponse {
             jsonrpc: "2.0".to_string(),
             error: JsonRpcError {
-                code: -32601,
+                code: JSONRPC_METHOD_NOT_FOUND,
                 message: "Method not found".to_string(),
                 data: Some(json!({"detail": "unknown method"})),
             },
@@ -295,13 +305,13 @@ mod tests {
         };
         let json_str = serde_json::to_string(&err).unwrap();
         let parsed: JsonRpcErrorResponse = serde_json::from_str(&json_str).unwrap();
-        assert_eq!(parsed.error.code, -32601);
+        assert_eq!(parsed.error.code, JSONRPC_METHOD_NOT_FOUND);
         assert_eq!(parsed.error.data, Some(json!({"detail": "unknown method"})));
     }
 
     #[test]
     fn test_error_data_skipped_when_none() {
-        let err = JsonRpcErrorResponse::new(None, -32700, "Parse error".into());
+        let err = JsonRpcErrorResponse::new(None, JSONRPC_PARSE_ERROR, "Parse error".into());
         let json_str = serde_json::to_string(&err).unwrap();
         assert!(!json_str.contains("\"data\""));
     }
@@ -366,7 +376,7 @@ mod tests {
         let msg: JsonRpcMessage = serde_json::from_str(json_str).unwrap();
         match msg {
             JsonRpcMessage::ErrorResponse(err) => {
-                assert_eq!(err.error.code, -32601);
+                assert_eq!(err.error.code, JSONRPC_METHOD_NOT_FOUND);
                 assert_eq!(err.id, Some(RequestId::Number(1)));
             }
             _ => panic!("Expected ErrorResponse"),
@@ -380,7 +390,7 @@ mod tests {
         let msg: JsonRpcMessage = serde_json::from_str(json_str).unwrap();
         match msg {
             JsonRpcMessage::ErrorResponse(err) => {
-                assert_eq!(err.error.code, -32700);
+                assert_eq!(err.error.code, JSONRPC_PARSE_ERROR);
                 assert!(err.id.is_none());
             }
             _ => panic!("Expected ErrorResponse"),
@@ -554,14 +564,17 @@ mod tests {
 
     #[test]
     fn test_ndjson_roundtrip_error_response() {
-        let err =
-            JsonRpcErrorResponse::new(Some(RequestId::Number(5)), -32600, "Invalid Request".into());
+        let err = JsonRpcErrorResponse::new(
+            Some(RequestId::Number(5)),
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request".into(),
+        );
         let bytes = encode_ndjson(&err).unwrap();
         let line = std::str::from_utf8(&bytes).unwrap();
         let msg = decode_ndjson_line(line).unwrap();
         match msg {
             JsonRpcMessage::ErrorResponse(parsed) => {
-                assert_eq!(parsed.error.code, -32600);
+                assert_eq!(parsed.error.code, JSONRPC_INVALID_REQUEST);
                 assert_eq!(parsed.error.message, "Invalid Request");
             }
             _ => panic!("Expected ErrorResponse"),

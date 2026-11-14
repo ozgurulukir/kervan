@@ -274,6 +274,7 @@ impl EvolutionEngine {
             {
                 let _ = writeln!(f, "{}", line);
             }
+            compact_trajectories_if_needed(&traj_path, 500, 256 * 1024);
         }
 
         // Increment task count
@@ -1424,6 +1425,33 @@ fn slugify(s: &str) -> String {
     }
 }
 
+/// Bound `trajectories.jsonl` growth by trimming to the most recent `max_lines`
+/// once the file size exceeds `size_threshold_bytes`.
+fn compact_trajectories_if_needed(
+    traj_path: &std::path::Path,
+    max_lines: usize,
+    size_threshold_bytes: u64,
+) {
+    let Ok(meta) = std::fs::metadata(traj_path) else {
+        return;
+    };
+    if meta.len() <= size_threshold_bytes {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(traj_path) else {
+        return;
+    };
+    let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() <= max_lines {
+        return;
+    }
+    let tail = &lines[lines.len() - max_lines..];
+    let tmp_path = traj_path.with_extension("jsonl.tmp");
+    if std::fs::write(&tmp_path, tail.join("\n") + "\n").is_ok() {
+        let _ = std::fs::rename(&tmp_path, traj_path);
+    }
+}
+
 #[cfg(test)]
 mod training_export_tests {
     use super::{is_safe_skill_name, redact_training_text};
@@ -1583,5 +1611,32 @@ mod tests {
             .await;
         assert!(second.is_none());
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn compact_trajectories_if_needed_trims_to_max_lines_when_over_threshold() {
+        let dir = std::env::temp_dir().join(format!(
+            "kervan_traj_compact_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trajectories.jsonl");
+
+        // Write 10 lines, ~120 bytes total; threshold 50 bytes, max_lines 4.
+        let lines: Vec<String> = (0..10).map(|i| format!("{{\"idx\":{i}}}")).collect();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+        super::compact_trajectories_if_needed(&path, 4, 50);
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        let kept: Vec<&str> = after.lines().collect();
+        assert_eq!(kept.len(), 4);
+        assert_eq!(kept[0], "{\"idx\":6}");
+        assert_eq!(kept[3], "{\"idx\":9}");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

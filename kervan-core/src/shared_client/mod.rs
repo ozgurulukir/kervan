@@ -25,6 +25,7 @@ pub(crate) mod tools;
 pub(crate) mod trust;
 pub(crate) mod wake;
 
+use kervan_core::ipc::protocol::JSONRPC_METHOD_NOT_FOUND;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -901,7 +902,7 @@ pub(super) async fn handle_shared_client(
                 Err(e) => {
                     let mut conn_guard = writer.lock().await;
                     let _ = conn_guard
-                        .send_error(Some(id), -32601, format!("{}", e))
+                        .send_error(Some(id), JSONRPC_METHOD_NOT_FOUND, format!("{}", e))
                         .await;
                 }
             }

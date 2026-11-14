@@ -1,3 +1,4 @@
+use kervan_core::ipc::protocol::JSONRPC_INVALID_REQUEST;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -264,7 +265,11 @@ pub(super) async fn scm_permission_response(
 pub(super) async fn scm_initialize(writer: WriterRef<'_>, id: RequestId) {
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
-        .send_error(Some(id), -32600, "Already initialized".into())
+        .send_error(
+            Some(id),
+            JSONRPC_INVALID_REQUEST,
+            "Already initialized".into(),
+        )
         .await;
 }
 

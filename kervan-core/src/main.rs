@@ -5,6 +5,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+use kervan_core::ipc::protocol::{JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -552,7 +553,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             let _ = conn
                 .send_error(
                     Some(init_id),
-                    -32602,
+                    JSONRPC_INVALID_PARAMS,
                     "Invalid shared_session_id: use only letters, digits, '-' or '_' (max 128 bytes)"
                         .into(),
                 )
@@ -571,7 +572,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             let _ = conn
                 .send_error(
                     Some(init_id),
-                    -32602,
+                    JSONRPC_INVALID_PARAMS,
                     "Invalid shared_session_id: use only letters, digits, '-' or '_' (max 128 bytes)"
                         .into(),
                 )
@@ -694,7 +695,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     let _ = conn
         .send_error(
             Some(init_id),
-            -32600,
+            JSONRPC_INVALID_REQUEST,
             "shared_session_id is required".into(),
         )
         .await;
@@ -747,7 +748,7 @@ async fn lc_read_initialize(
                     let _ = conn
                         .send_error(
                             Some(req.id),
-                            -32600,
+                            JSONRPC_INVALID_REQUEST,
                             "Expected 'initialize' as first request".into(),
                         )
                         .await;
@@ -755,7 +756,11 @@ async fn lc_read_initialize(
                 }
                 Err(e) => {
                     let _ = conn
-                        .send_error(Some(req.id), -32600, format!("Invalid init: {}", e))
+                        .send_error(
+                            Some(req.id),
+                            JSONRPC_INVALID_REQUEST,
+                            format!("Invalid init: {}", e),
+                        )
                         .await;
                     return None;
                 }
@@ -786,7 +791,7 @@ async fn lc_read_initialize(
         let _ = conn
             .send_error(
                 Some(init_id),
-                -32602,
+                JSONRPC_INVALID_PARAMS,
                 "resume_session_id is not supported; use shared_session_id instead".into(),
             )
             .await;

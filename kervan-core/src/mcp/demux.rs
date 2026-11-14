@@ -2,6 +2,7 @@
 //! Pure decision logic: given the pending-request map and the live-catalog
 //! signal, decide where a message goes and what (if anything) to write back.
 
+use crate::ipc::protocol::JSONRPC_METHOD_NOT_FOUND;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -78,7 +79,7 @@ pub(crate) fn route_inbound(
             } else {
                 Some(JsonRpcMessage::ErrorResponse(JsonRpcErrorResponse::new(
                     Some(req.id.clone()),
-                    -32601,
+                    JSONRPC_METHOD_NOT_FOUND,
                     "server-to-client requests are not supported".into(),
                 )))
             }
@@ -163,7 +164,9 @@ mod tests {
             id: RequestId::Number(2),
         });
         match route(&fx, sampling) {
-            Some(JsonRpcMessage::ErrorResponse(e)) => assert_eq!(e.error.code, -32601),
+            Some(JsonRpcMessage::ErrorResponse(e)) => {
+                assert_eq!(e.error.code, JSONRPC_METHOD_NOT_FOUND)
+            }
             other => panic!("expected -32601, got {other:?}"),
         }
     }
