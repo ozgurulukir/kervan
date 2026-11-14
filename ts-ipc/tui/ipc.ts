@@ -58,8 +58,8 @@ export async function createIpcConnection(
     await client.request("initialize", buildTuiInitParams(config), 10000);
   } catch {
     // Continue without initialize — some backends may not require it.
-    // No console output here: this runs inside the live Ink UI, where any
-    // stray console line paints over the rendered TUI.
+    // Silent by design: the removed log printed success even when the
+    // initialize request failed, which was false on this path.
   }
 
   return client;
