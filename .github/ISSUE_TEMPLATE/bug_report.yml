@@ -13,7 +13,7 @@ body:
     attributes:
       label: Version / commit
       description: "`kervan-core --version`, or the commit you built from"
-      placeholder: v2026.11.1 / 054b763
+      placeholder: v2026.11.2 / 7640e66
     validations:
       required: true
   - type: dropdown

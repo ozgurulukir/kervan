@@ -10,6 +10,8 @@ encoding the break).
 
 ## [Unreleased]
 
+## [2026.11.2] — 2026-11-14
+
 ### Added
 
 - feat(skills): trust_gate.allow_skill_scripts opt-in for bundled skill scripts in read-only scopes, with audit events (closes #334)
@@ -28,6 +30,7 @@ encoding the break).
 ### Fixed
 
 - fix(skills): re-seed the trust-gate skill snapshot and catalog prompt on config reload / trust changes (closes #329)
+- fix(api): send `x-opencode-session` header to opencode.ai gateways (400 MissingSessionID hotfix); session id stays header-only and is never sent to other providers
 
 ## [2026.11.1] — 2026-11-12
 

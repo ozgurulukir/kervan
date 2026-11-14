@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.svg" width="120" alt="Kervan"></p>
 
-# ⛵ Kervan v2026.11.1
+# ⛵ Kervan v2026.11.2
 
 **An AI coding agent with persistent memory, multi-client access, multi-agent teams, a distributed fleet mesh, and experimental self-improvement.**
 
