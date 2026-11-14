@@ -119,16 +119,18 @@ The frictionless path for first-run provider setup. The wizard writes the same
   `https://opencode.ai/inference/go/openai/v1`, reads its key from
   `OPENCODE_API_KEY`, and prefills `glm-5.3-flash` with a `1_000_000` context
   window (the gateway's own `GET /models` reports `limit.context: 1000000` for
-  that id; the ~40-model catalog including free variants such as `beam-free`
-  and `longcat-2.5-free` is listed there too). Model ids go on the wire bare
+  that id; its live catalog — 30 models at the time of writing, including free
+  variants such as `beam-free` and `longcat-2.5-free` — is listed there too).
+  Model ids go on the wire bare
   (`glm-5.3-flash`), not prefixed; the `opencode-go/<model-id>` form is the
   opencode CLI's own provider-qualified spelling, so leave `model` unprefixed in
   `config.json`. That gateway requires the `x-opencode-session` header on every
   request; Kervan adds it automatically for any `opencode.ai` base URL — see
   [Provider Routing Headers](#provider-routing-headers). No extra setup.
-  Its `GET /models` route answers `200` even without a key, so the wizard's
-  endpoint probe classifies the preset as `ok` (reachable) rather than
-  dead-ending on a missing models route.
+  Its `GET /models` route exists — `200` unauthenticated, `401` for a bad key —
+  so the wizard's endpoint probe either validates it as `ok` or reports an
+  `auth` failure; it never falls into the no-models-route path, and a `401`
+  still saves the profile without promoting it over a working primary.
 - **Environment detection**: `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` already in
   the environment are detected (masked display) and offered for reuse; the
   chosen preset's own variable (`OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`,
