@@ -1925,6 +1925,15 @@ input#graph-scrub-slider {
 .sui-export-btn:hover { border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
+/* #317: feed search box (tier-1, opt-in `"searchable": true`). Sits inline
+   after the panel's title/chip so the opt-in never re-flows a feed that did
+   not ask for it. */
+.sui-feed-search { margin-left: 8px; width: 160px; padding: 1px 8px; vertical-align: middle;
+  border: 1px solid var(--border); border-radius: 999px; background: transparent;
+  color: inherit; font-size: 0.72em; }
+.sui-feed-search:focus { outline: none; border-color: var(--accent); }
+.sui-feed-search::placeholder { color: inherit; opacity: 0.55; }
+
 .sui-kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; font-size: 0.9em; }
 .sui-kv-k { opacity: 0.65; white-space: nowrap; }
 .sui-kv-v { font-variant-numeric: tabular-nums; }

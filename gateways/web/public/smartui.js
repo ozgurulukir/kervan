@@ -883,6 +883,9 @@
   const FEED_PATH = "events/live.jsonl";
   const FEED_POLL_MS = 5000;
   const FEED_MAX_ROWS = 200;
+  // #317: keystrokes land as one rebuild — long enough to swallow a burst of
+  // typing, short enough that the list feels live.
+  const FEED_SEARCH_DEBOUNCE_MS = 120;
 
   /** Pure: tone class suffix for a feed event. An explicit `ok === false`
    *  means failure regardless of kind — the mesh gate and mid-flight
@@ -1015,6 +1018,82 @@
     return merged.slice(-Math.max(1, cap));
   }
 
+  // ── tier-1 feed search (#317) ───────────────────────────────
+  // Client-side only: the filter runs over the rotation-merged window the
+  // panel already holds, so a keystroke never refetches — the gateway's
+  // `?search=` / `?kind=` surface (tier 2) stays untouched, and nothing
+  // about the query leaves the page.
+
+  /** Pure: normalise a search query — trim + lowercase. Trimming means a
+   *  stray trailing space cannot hide every row; lowercasing makes the
+   *  substring match case-insensitive on both sides. */
+  function feedQuery(q) {
+    return String(q == null ? "" : q)
+      .trim()
+      .toLowerCase();
+  }
+
+  /** Pure: does one feed event match a normalised query? Case-insensitive
+   *  substring over every field the row renders — kind, agent / peer alias,
+   *  node, correlation id, the raw timestamp and the joined summary (which
+   *  also carries extras such as reason / fixture / canonical_path), so
+   *  `dispatch.remote`, a node id, a correlation id or a reason fragment all
+   *  find their row. The haystack is built and probed with `indexOf` on a
+   *  plain string: the query is never compiled as a regex (no `RegExp`
+   *  syntax to abuse, no ReDoS) and never reaches the DOM. */
+  function feedMatch(ev, q) {
+    if (!ev || typeof ev !== "object") return false;
+    if (!q) return true;
+    const hay = [
+      ev.kind,
+      ev.agent,
+      ev.alias,
+      ev.node,
+      ev.correlation_id,
+      ev.ts,
+      feedSummary(ev),
+    ]
+      .filter((v) => v != null)
+      .join("\n")
+      .toLowerCase();
+    return hay.indexOf(q) !== -1;
+  }
+
+  /** Pure: filter the feed window (#317). An empty or whitespace-only query
+   *  returns the input array itself — identity, no copy — so the unfiltered
+   *  path allocates and mutates nothing. Non-object rows (unparseable lines
+   *  arrive as `{ line }`, junk as anything) are left to the view pass,
+   *  exactly as before: the filter only ever removes rows. */
+  function feedFilter(rows, query) {
+    const list = Array.isArray(rows) ? rows : [];
+    const q = feedQuery(query);
+    if (!q) return list;
+    return list.filter((ev) => feedMatch(ev, q));
+  }
+
+  /** Pure: the rows the timeline draws — the (optionally filtered) window,
+   *  junk dropped, capped to FEED_MAX_ROWS and reversed newest-first.
+   *  Order matters: the filter sees the WHOLE merged window and only then
+   *  does the DOM cap apply, so a query can still reach a row the cap would
+   *  have scrolled away — while the number of drawn rows stays bounded. */
+  function feedView(rows, query) {
+    return feedFilter(rows, query)
+      .filter((ev) => ev && typeof ev === "object")
+      .slice(-FEED_MAX_ROWS)
+      .reverse();
+  }
+
+  /** Pure: the rebuild signature (#317). Between polls the panel rebuilds
+   *  its DOM only when this string changes — so it must carry the
+   *  normalised query as well as the visible set: without the query a
+   *  keystroke changed nothing the gate could see and typing produced no
+   *  re-render at all. */
+  function feedSig(view, query) {
+    const evs = Array.isArray(view) ? view : [];
+    const n = evs.length;
+    return feedQuery(query) + "|" + n + ":" + (n ? String(evs[0].ts) : "");
+  }
+
   C["activity-feed"] = function (node) {
     const root = el("div", "sui-card sui-tone-default sui-feed");
     const chip = el("span", "sui-badge sui-tone-accent", "last wake —");
@@ -1023,35 +1102,81 @@
       el("span", "sui-feed-title", String(node.title || "Fleet activity")),
     );
     head.appendChild(chip);
+    // #317: tier-1 client-side search, opt-in like the #316 export gate —
+    // only `"searchable": true` grows the head an input, so every spec that
+    // does not ask for it renders exactly the head it rendered before (no
+    // wrapper, no input, no listener, and the render path below stays on the
+    // unfiltered identity branch). The input sits in the head, never in the
+    // timeline list: a rebuild only replaces list children, so a re-render
+    // can neither steal focus from the box nor re-fire the listener.
+    let query = ""; // raw input value → feedQuery() normalises per use
+    let searchTimer = 0;
+    if (node.searchable === true) {
+      const search = el("input", "sui-feed-search");
+      search.type = "search";
+      search.placeholder = String(node.searchPlaceholder || "Filter events…");
+      search.setAttribute(
+        "aria-label",
+        String(node.searchLabel || "Filter feed events"),
+      );
+      // Debounced: a burst of keystrokes costs one rebuild. Re-rendering
+      // reuses the already rotation-merged window — the search never
+      // refetches, so typing cannot generate gateway traffic.
+      search.addEventListener("input", () => {
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          searchTimer = 0;
+          if (!search.isConnected) return; // panel left the page
+          query = search.value;
+          render(rows);
+        }, FEED_SEARCH_DEBOUNCE_MS);
+      });
+      head.appendChild(search);
+    }
     root.appendChild(head);
     const list = el("div", "sui-timeline");
     list.appendChild(el("div", "sui-tl-empty", "loading…"));
     root.appendChild(list);
 
     let lastMail = {}; // correlation_id → seen
-    let lastSig = null; // rows-length + newest ts — gates rebuilds between events
+    let lastSig = null; // visible set + query — gates rebuilds between events
     function render(rows) {
-      const evs = (Array.isArray(rows) ? rows : [])
-        .filter((ev) => ev && typeof ev === "object")
-        .slice(-FEED_MAX_ROWS)
-        .reverse();
+      // #317: filter first, cap second. `evs` is what the operator sees and
+      // what the sig describes; `win` is the unfiltered window the chip and
+      // the mailbox-delivered dispatch read, so a search can never silence a
+      // panel refresh or make the wake chip read "no wake seen".
+      const evs = feedView(rows, query);
+      const win = feedQuery(query) === "" ? evs : feedView(rows, "");
       // The "Ns ago" chip must tick every poll even when nothing happened,
       // but the timeline rebuild and the mailbox-delivered dispatch only
-      // fire when the row set actually changed.
-      const sig = evs.length + ":" + (evs.length ? String(evs[0].ts) : "");
+      // fire when the visible set (or the query) actually changed.
+      const sig = feedSig(evs, query);
       if (sig !== lastSig) {
         lastSig = sig;
         while (list.firstChild) list.removeChild(list.firstChild);
         if (!evs.length) {
+          // A query that hides everything must say so: the "no events yet"
+          // empty text would be a lie about the feed, not about the filter.
+          // Both strings are fixed and set through textContent — the query
+          // itself is never echoed into the DOM.
+          const hidden = win.length;
           list.appendChild(
             el(
               "div",
               "sui-tl-empty",
-              String(node.emptyText || "No fleet events yet."),
+              feedQuery(query) !== "" && hidden
+                ? "No events match the filter (" +
+                    hidden +
+                    (hidden === 1 ? " row hidden)" : " rows hidden)")
+                : String(node.emptyText || "No fleet events yet."),
             ),
           );
         }
         const mailIds = {};
+        for (const ev of win) {
+          if (ev.kind === "mailbox.delivered" && ev.correlation_id)
+            mailIds[ev.correlation_id] = true;
+        }
         for (const ev of evs) {
           const tone = feedTone(ev);
           const row = el("div", "sui-tl-item");
@@ -1080,10 +1205,9 @@
           );
           row.appendChild(body);
           list.appendChild(row);
-          if (ev.kind === "mailbox.delivered" && ev.correlation_id)
-            mailIds[ev.correlation_id] = true;
         }
-        // DOM cap: evs is sliced to FEED_MAX_ROWS before appending.
+        // DOM cap: evs is filtered then sliced to FEED_MAX_ROWS before
+        // appending, so the drawn list stays bounded whatever the query.
         const fresh = Object.keys(mailIds).filter((id) => !lastMail[id]);
         lastMail = mailIds;
         if (fresh.length) {
@@ -1099,7 +1223,7 @@
         }
       }
       let latestWake = null;
-      for (const ev of evs) {
+      for (const ev of win) {
         if (
           ev.kind === "session.wake" &&
           (!latestWake || String(ev.ts) > String(latestWake.ts))
@@ -1792,6 +1916,12 @@
     feedTrustBadge,
     nodeBadge,
     mergeFeedRows,
+    // #317: tier-1 client-side feed search — the filter, the view pipeline
+    // (filter → cap → newest-first) and the rebuild signature that carries
+    // the normalised query.
+    feedFilter,
+    feedView,
+    feedSig,
     partitionLiveForms,
     telemetryBar,
     teleRow,

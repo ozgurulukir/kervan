@@ -52,7 +52,7 @@ children); a bare `{ "children": [...] }` renders each entry.
 | `text`          | `text`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `chart`         | `title`, `labels[]`, `values[]`, `tone` — pure CSS bars                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `form`          | `name`, `action`, `submit`, `fields[] { name, label, type: text/select/checkbox, options?, value?, placeholder? }` — submit shows inline ack feedback (sending → sent / failed; a missing ack times out to an error); acks dispatch through one shared window listener that reaps detached forms (#182), so removed forms release their listeners instead of leaking them                                                                                                                                                                                                                                                                                                                                          |
-| `activity-feed` | `title?`, `emptyText?` — live fleet feed (5s poll of `events/live.jsonl`, 200 rows), rotation-merged so visible history survives the 1 MiB log rollover (dedupe by ts/kind/correlation id); tone follows the event verdict (`ok:false` = error) and the kind, `mailbox.escalation` warns; per-event node badge + correlation threading for `mailbox.delivered`                                                                                                                                                                                                                                                                                                                                                     |
+| `activity-feed` | `title?`, `emptyText?`, `searchable?`, `searchLabel?`, `searchPlaceholder?` — live fleet feed (5s poll of `events/live.jsonl`, 200 rows), rotation-merged so visible history survives the 1 MiB log rollover (dedupe by ts/kind/correlation id); tone follows the event verdict (`ok:false` = error) and the kind, `mailbox.escalation` warns; per-event node badge + correlation threading for `mailbox.delivered`; with `"searchable": true` a client-side search box filters that in-memory window (see [Feed search](#feed-search))                                                                                                                                                                            |
 | `telemetry`     | `title?`, `emptyText?`, `export?`, `exportFormats?` — per-run token/cost view over the same feed, rotation-merged like the activity feed (#182) so spend history survives the 1 MiB rollover; renders team rollups (grouped header + per-agent child rows from `agents_detail`), standalone per-agent lines, `dispatch.remote` mesh rows (8-char node badge, burn extras when present), and a separate `fixture.run.end` spend group with its own totals (runs / cost / tokens — never mixed into the agent task rollups); with `"export": true` a `CSV` / `MD` export next to the run chip serializes those same drawn rows (rollup headers, their `agents_detail` children, standalone lines, the fixture group) |
 
 `tone` accepts `ok`, `warn`, `error`, `info`, `accent` (case-insensitive).
@@ -180,9 +180,60 @@ Pure helpers (also exported on `window.SmartUI` for tests and reuse):
 | `exportFilename(panel, format)` | `kervan-<panel>-<YYYY-MM-DD>.<ext>`                           |
 | `downloadText(name, mime, txt)` | Blob → object URL → synthetic `<a download>` click → revoke   |
 
+## Feed search
+
+`activity-feed` can carry a small search box in its head — **tier 1: entirely
+client-side**. Typing filters the rows the panel already holds (the
+rotation-merged 200-row window from `events/live.jsonl`); nothing is
+refetched, no `?search=` query reaches the gateway, and no data leaves the
+page. Server-side search over the rotated tail is explicitly out of scope
+(tier 2, separate issue).
+
+**Opt-in.** A panel renders the box only when its spec asks for it —
+`"searchable": true` on the `activity-feed` node. Every spec that does not
+say so renders exactly the head it rendered before the feature existed: no
+input, no listener, and the filter stays on its identity path.
+
+```json
+{ "type": "activity-feed", "title": "Fleet", "searchable": true }
+```
+
+- The match is a case-insensitive substring over the fields a row renders:
+  kind, agent / peer alias, node, correlation id, the raw timestamp and the
+  joined summary (which carries extras such as `reason`, `fixture`,
+  `canonical_path`). The query is trimmed, so padding is not a mismatch, and
+  it is compared as a plain string — never compiled as a regex.
+- The query is debounced (~120 ms): a burst of keystrokes costs one rebuild,
+  and a rebuild redraws the existing merged window in place (the search box
+  lives in the panel head, so focus is never stolen mid-typing).
+- The filter runs over the **whole merged window first**, and the 200-row DOM
+  cap applies afterwards: a query can reach a row the cap would have scrolled
+  away while the number of drawn rows stays bounded. Live updates keep the
+  filter applied — an incoming row either matches or is simply not drawn.
+- Rotation-merge dedupe (`feedKey`) is untouched: it runs on the merge, before
+  any filtering, so a filtered-out row is never resurrected or duplicated.
+- When a query hides every row the panel says so (`No events match the
+filter (N rows hidden)`) instead of claiming the feed is empty. The wake chip
+  and the `kervan:mailbox-delivered` dispatch read the unfiltered window, so a
+  search never makes the panel look idle or silences the mailbox refresh.
+- The rebuild signature carries the normalised query: without it a keystroke
+  changed nothing the render gate could see and typing rebuilt nothing.
+
+Pure helpers (also exported on `window.SmartUI` for tests and reuse):
+
+| Helper                | Contract                                                         |
+| --------------------- | ---------------------------------------------------------------- |
+| `feedFilter(rows, q)` | rows matching `q`; empty/blank query returns `rows` unchanged    |
+| `feedView(rows, q)`   | what the timeline draws: filter → drop junk → cap → newest first |
+| `feedSig(view, q)`    | rebuild signature: normalised query + row count + newest ts      |
+
 ## Security
 
 - All dynamic content is set via `textContent` — no HTML injection path.
+- The feed search adds no markup path either: the query is never
+  interpolated into HTML or `innerHTML` (it is compared as a plain string and
+  never echoed into the DOM — the "no events match" line is fixed text set
+  through `textContent`), and it never leaves the page.
 - The export affordance adds no markup path: the `CSV` / `MD` buttons are
   text-only `button` elements, filenames are built from a fixed panel name
   plus the date, and the downloaded/copied text is the panel model verbatim —
@@ -204,6 +255,11 @@ Pure helpers (also exported on `window.SmartUI` for tests and reuse):
   quoting, tone flattening, empty rows, formula-injection guard, markdown pipe
   escaping, the `teleRow` → rows mapping, and the Blob/download/revoke path
   under stub globals).
+- Feed search: `gateways/web/src/smartuiFeed.test.ts` (`feedFilter` identity on
+  an empty/blank query, matching across kind / agent / alias / node /
+  correlation id / ts / summary, case- and whitespace-insensitivity, no match →
+  empty, filter-before-cap over a 300-row window, and the `feedSig` change that
+  makes a keystroke actually rebuild).
 - Browser pages: `/smartui-demo.html` (static component samples) and
   `/smartui-live-test.html?token=…` (hydration + client re-render path).
 

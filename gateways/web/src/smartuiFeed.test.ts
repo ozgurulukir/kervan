@@ -21,6 +21,12 @@
 // every rollover. The merge unions the previous window with the fresh
 // body, dedupes by event identity (ts + kind + correlation_id — the feed
 // has no sequence numbers), and keeps the newest FEED_MAX_ROWS.
+//
+// #317 adds the tier-1 client-side search: feedFilter (pure substring match
+// over the fields a row renders), feedView (filter → junk drop → cap →
+// newest-first) and feedSig (the rebuild signature, which now carries the
+// normalised query — without it a keystroke changed nothing the render gate
+// could see and typing rebuilt nothing).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stubWindow } from "./smartuiTestSetup.js";
@@ -29,6 +35,9 @@ import "../public/smartui.js";
 interface FeedApi {
   feedTone: (ev: unknown) => string;
   mergeFeedRows: (prev: unknown, next: unknown, cap: number) => unknown[];
+  feedFilter: (rows: unknown, query: unknown) => unknown[];
+  feedView: (rows: unknown, query: unknown) => unknown[];
+  feedSig: (view: unknown, query: unknown) => string;
 }
 
 function loadSmartUi(): FeedApi {
@@ -172,4 +181,124 @@ test("mergeFeedRows tolerates junk bodies and framing-less rows", async () => {
     junk1,
     junk2,
   ]);
+});
+
+// ── tier-1 client-side feed search (#317) ───────────────────────
+// The panel searches the rotation-merged window it already holds: the
+// filter is pure, the query is never interpolated anywhere, and the rebuild
+// signature carries the normalised query so a keystroke actually re-renders
+// (a response of "no rebuild, nothing changed" was the trap here).
+
+test("feedFilter returns the rows array unchanged for an empty query", async () => {
+  const ui = loadSmartUi();
+  const rows = [tick(1), tick(2), tick(3)];
+  // Identity, not a copy: the unfiltered render path must stay allocation-
+  // free, and the merged window is handed straight through.
+  assert.ok(ui.feedFilter(rows, "") === rows);
+  assert.ok(ui.feedFilter(rows, "   ") === rows);
+  assert.ok(ui.feedFilter(rows, "  \t\n ") === rows);
+  assert.ok(ui.feedFilter(rows, undefined) === rows);
+  assert.ok(ui.feedFilter(rows, null) === rows);
+});
+
+test("feedFilter matches across every field the row renders", async () => {
+  const ui = loadSmartUi();
+  const row = {
+    ts: "2026-10-16T12:34:56Z",
+    kind: "dispatch.remote",
+    agent: "reviewer",
+    alias: "peer-b",
+    node: "urn:kervan:node:abc12345",
+    correlation_id: "corr-42",
+    reason: "node_unreachable",
+  };
+  const rows = [tick(1), row];
+  const hits = (q: string) => ui.feedFilter(rows, q).length;
+  assert.equal(hits("dispatch"), 1); // kind
+  assert.equal(hits("reviewer"), 1); // agent
+  assert.equal(hits("peer-b"), 1); // alias
+  assert.equal(hits("abc12345"), 1); // node (urn form)
+  assert.equal(hits("corr-42"), 1); // correlation id
+  assert.equal(hits("12:34:56"), 1); // ts, as rendered
+  assert.equal(hits("node_unreachable"), 1); // summary extras (reason)
+  // …and a match is the row itself, not a copy of the window.
+  assert.deepEqual(ui.feedFilter(rows, "corr-42"), [row]);
+});
+
+test("feedFilter is case-insensitive and trims the query", async () => {
+  const ui = loadSmartUi();
+  const rows = [
+    ev("Dispatch.Remote", { agent: "Reviewer" }),
+    ev("fixture.run.skip", { reason: "hop limit reached" }),
+  ];
+  assert.equal(ui.feedFilter(rows, "dispatch.remote").length, 1);
+  assert.equal(ui.feedFilter(rows, "DISPATCH.REMOTE").length, 1);
+  assert.equal(ui.feedFilter(rows, "  reviewer  ").length, 1);
+  assert.equal(ui.feedFilter(rows, "HOP LIMIT").length, 1);
+});
+
+test("feedFilter yields an empty list when nothing matches", async () => {
+  const ui = loadSmartUi();
+  const rows = [tick(1), tick(2)];
+  assert.deepEqual(ui.feedFilter(rows, "no-such-kind"), []);
+  // Junk bodies and non-object rows degrade like the unfiltered path.
+  assert.deepEqual(ui.feedFilter(undefined, "x"), []);
+  assert.deepEqual(ui.feedFilter([null, "x", tick(1)], "session.wake"), [
+    tick(1),
+  ]);
+});
+
+test("feedFilter runs before the DOM cap and the view stays capped", async () => {
+  const ui = loadSmartUi();
+  // 300 merged rows — more than the panel's 200-row window. The oldest row
+  // is the only match: filtering after the cap would have dropped it, so
+  // this pins "filter first, cap second".
+  const rows: unknown[] = [];
+  for (let i = 0; i < 300; i++) {
+    rows.push({
+      ts: "2026-10-16T00:" + String(i).padStart(3, "0") + ":00Z",
+      kind: i === 0 ? "legacy.marker" : "task.completed",
+    });
+  }
+  assert.deepEqual(ui.feedFilter(rows, "legacy").length, 1);
+  assert.equal(ui.feedView(rows, "legacy").length, 1);
+  assert.equal(ui.feedView(rows, "legacy")[0], rows[0]);
+  // The drawn list never grows past the cap, filtered or not…
+  assert.equal(ui.feedView(rows, "").length, 200);
+  // …and the view is newest-first, dropping non-object rows.
+  const withJunk = [tick(1), null, "x", tick(2)];
+  assert.deepEqual(ui.feedView(withJunk, ""), [tick(2), tick(1)]);
+});
+
+test("feedSig changes with the query, so typing rebuilds the list", async () => {
+  const ui = loadSmartUi();
+  const rows = [
+    tick(1, "session.wake"),
+    tick(2, "dispatch.remote"),
+    tick(3, "mailbox.delivered"),
+  ];
+  // Same rows, different query → different signature: without the query in
+  // the signature the render gate saw "nothing changed" and typing produced
+  // no rebuild at all.
+  const unfiltered = ui.feedSig(ui.feedView(rows, ""), "");
+  const dispatchOnly = ui.feedSig(ui.feedView(rows, "dispatch"), "dispatch");
+  const mailboxOnly = ui.feedSig(ui.feedView(rows, "mailbox"), "mailbox");
+  assert.notEqual(unfiltered, dispatchOnly);
+  assert.notEqual(dispatchOnly, mailboxOnly);
+  // A query that leaves the newest visible row untouched still rebuilds.
+  assert.notEqual(
+    ui.feedSig(ui.feedView(rows, ""), ""),
+    ui.feedSig(ui.feedView(rows, ""), "zz"),
+  );
+  // Normalisation: the gate fires on what the filter sees, so padding and
+  // casing do not count as a change (no pointless rebuild per keystroke).
+  assert.equal(
+    ui.feedSig(ui.feedView(rows, "dispatch"), " dispatch "),
+    ui.feedSig(ui.feedView(rows, "DISPATCH"), "DISPATCH"),
+  );
+  // And an unchanged query over an unchanged window never rebuilds.
+  assert.equal(
+    ui.feedSig(ui.feedView(rows, "dispatch"), "dispatch"),
+    ui.feedSig(ui.feedView(rows, "dispatch"), "dispatch"),
+  );
 });
