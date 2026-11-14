@@ -12,6 +12,7 @@ encoding the break).
 
 ### Added
 
+- feat(skills): structured skill diagnostics + `kervan skills status` operator view for skip/hide reasons (closes #333)
 - feat(skills): trust-gate project-level skill discovery — shadow-mode audit + fail-closed hiding of untrusted project skills (closes #321)
 - feat(skills): scan .agents/skills/ for cross-client skill interoperability with documented precedence (closes #322)
 - feat(skills): real YAML frontmatter parsing with lenient validation and diagnostics (closes #323)

@@ -41,6 +41,109 @@ pub(crate) enum Scope {
     User,
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// #333 — structured skill diagnostics
+//
+// Discovery has always reported skip/hide reasons to stderr only. In daemon
+// mode there is no TTY, so an operator cannot answer "why is my skill not
+// showing up?". These types are the machine-readable form of exactly the
+// reasons the pre-existing `eprintln!` sites report; the stderr lines stay
+// (they are the one-shot CLI fallback) and discovery semantics are
+// unchanged — this is a diagnostics-only refactor.
+// ══════════════════════════════════════════════════════════════════════
+
+/// Why a scanned skill entry did not end up in the catalog (#333). Mirrors
+/// the pre-existing stderr diagnostics one-for-one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SkipReason {
+    /// Directory-format skill whose `SKILL.md` has no parseable frontmatter
+    /// block (#323 lenient validation).
+    NoFrontmatter,
+    /// Frontmatter parsed but carries no (or an empty) `description`.
+    MissingDescription,
+    /// Lost the first-wins precedence race to an earlier scan root (#322);
+    /// `by` is the winning entry's path.
+    ShadowedByPrecedence { by: PathBuf },
+    /// Project-scope skill hidden by a fail-closed workspace trust gate
+    /// (#321); `workspace_sha` is the canonical workspace digest the gate
+    /// keyed on.
+    TrustHidden { workspace_sha: String },
+}
+
+impl SkipReason {
+    /// Stable machine token for the reason class — the string used in JSON
+    /// output, greps and dashboards (the `kind` tag for the parametrized
+    /// variants).
+    pub fn code(&self) -> &'static str {
+        match self {
+            SkipReason::NoFrontmatter => "no_frontmatter",
+            SkipReason::MissingDescription => "missing_description",
+            SkipReason::ShadowedByPrecedence { .. } => "shadowed_by_precedence",
+            SkipReason::TrustHidden { .. } => "trust_hidden",
+        }
+    }
+}
+
+/// One entry that was scanned but not loaded, with the reason (#333).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedSkill {
+    /// Path of the offending artifact: the `SKILL.md` for frontmatter
+    /// problems, the shadowed/hidden skill's own file otherwise.
+    pub path: PathBuf,
+    /// Best-effort name of the entry as it *would* have loaded — the
+    /// directory name for validation skips, the resolved skill name for
+    /// precedence/trust skips.
+    pub name_hint: Option<String>,
+    pub reason: SkipReason,
+}
+
+/// One directory that the scan pipeline read (#333). Recorded even when the
+/// directory does not exist, so the operator sees the full precedence chain
+/// and can tell "we never looked there" from "it was empty".
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScanRoot {
+    pub path: PathBuf,
+    /// Catalog `source` tag for entries from this root: "project", "user",
+    /// or "plugin:<name>".
+    pub source: String,
+    /// Scan-root convention: [`ORIGIN_KERVAN`] or [`ORIGIN_AGENTS`].
+    pub origin: String,
+    /// "project" | "user" — the trust scope entries from this root inherit.
+    pub scope: String,
+    /// Whether the directory existed at scan time.
+    pub present: bool,
+}
+
+/// Full per-scan diagnostics snapshot (#333): which roots were scanned,
+/// which skills loaded, and which entries were skipped and why.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SkillDiagnostics {
+    pub cwd: PathBuf,
+    pub roots: Vec<ScanRoot>,
+    pub loaded: Vec<SkillInfo>,
+    pub skipped: Vec<SkippedSkill>,
+}
+
+impl SkillDiagnostics {
+    /// Innermost scan root containing `path`, if any — drives the per-root
+    /// grouping of the `kervan skills status` view (and of its tests).
+    pub fn root_for(&self, path: &Path) -> Option<&ScanRoot> {
+        self.roots
+            .iter()
+            .filter(|root| path.starts_with(&root.path))
+            .max_by_key(|root| root.path.as_os_str().len())
+    }
+
+    /// Number of skipped entries with the given reason class.
+    pub fn count(&self, code: &str) -> usize {
+        self.skipped
+            .iter()
+            .filter(|entry| entry.reason.code() == code)
+            .count()
+    }
+}
+
 /// Process-global audit-once bookkeeping (#321). Shadow `workspace.untrusted`
 /// records are emitted at most once per canonical workspace, and fail-closed
 /// `trust.blocked` records at most once per (canonical workspace, skill) —
@@ -95,17 +198,57 @@ pub(crate) async fn discover_skills_gated_with_home(
     gate: Option<&TrustGateConfig>,
     home: Option<&Path>,
 ) -> Vec<SkillInfo> {
-    let scoped = discover_skills_scoped_with_home(cwd, home).await;
-    let Some(gate) = gate else {
-        return sort_by_name(scoped.into_iter().map(|(skill, _)| skill).collect());
+    // Single pipeline: the diagnostic collector IS the discovery path
+    // (#333), so the reasons an operator sees can never drift from what
+    // discovery actually did.
+    discover_skills_diagnostic_with_home(cwd, gate, home)
+        .await
+        .loaded
+}
+
+/// Diagnostics-collecting skill discovery (#333): runs exactly the same
+/// scan → first-wins dedupe → trust-gate pipeline as
+/// [`discover_skills_gated`] and returns the loaded skills *plus* every
+/// entry that was skipped or hidden, with a machine-readable reason.
+///
+/// This is the operator's answer to "why is my skill not showing up?" in
+/// daemon mode, where the pipeline's stderr lines are invisible. Discovery
+/// semantics are identical to [`discover_skills_gated`] — only the
+/// reporting channel differs.
+pub async fn discover_skills_diagnostic(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+) -> SkillDiagnostics {
+    discover_skills_diagnostic_with_home(cwd, gate, dirs_path().as_deref()).await
+}
+
+/// [`discover_skills_diagnostic`] with an explicit user home — test seam
+/// matching the other `*_with_home` variants (#322): keeps diagnostics
+/// assertions hermetic instead of coupled to the machine's real `HOME`.
+pub(crate) async fn discover_skills_diagnostic_with_home(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+    home: Option<&Path>,
+) -> SkillDiagnostics {
+    let mut diag = SkillDiagnostics {
+        cwd: cwd.to_path_buf(),
+        ..Default::default()
     };
-    let (skills, events) = apply_project_trust_gate(scoped, gate, cwd);
+    let scoped = scan_scoped_with_home(cwd, home, &mut diag).await;
+    let (skills, events) = match gate {
+        Some(gate) => apply_project_trust_gate_diagnostic(scoped, gate, cwd, &mut diag.skipped),
+        None => (
+            scoped.into_iter().map(|(skill, _)| skill).collect(),
+            Vec::new(),
+        ),
+    };
     for event in events {
         // Explicit-feed-less emission: the process-global feed (a no-op
         // until the bootstrap installs it, so library tests stay hermetic).
         trust::emit_to(None, event);
     }
-    sort_by_name(skills)
+    diag.loaded = sort_by_name(skills);
+    diag
 }
 
 /// Scan all skill roots, tagging every result with its root's trust
@@ -122,6 +265,51 @@ pub(crate) async fn discover_skills_scoped_with_home(
     cwd: &Path,
     home: Option<&Path>,
 ) -> Vec<(SkillInfo, Scope)> {
+    // Diagnostics are collected on every scan (#333) and simply dropped
+    // here — one pipeline, so collected reasons can never drift from the
+    // scan that produced the catalog.
+    let mut diag = SkillDiagnostics::default();
+    scan_scoped_with_home(cwd, home, &mut diag).await
+}
+
+/// Record a scan root in the diagnostics snapshot (#333) before scanning
+/// it, so the operator-facing view documents the precedence chain even
+/// when a root is absent or empty.
+async fn scan_root(
+    dir: &Path,
+    source: &str,
+    scope: Scope,
+    origin: &str,
+    diag: &mut SkillDiagnostics,
+) -> Vec<(SkillInfo, Scope)> {
+    diag.roots.push(ScanRoot {
+        path: dir.to_path_buf(),
+        source: source.to_string(),
+        origin: origin.to_string(),
+        scope: scope_label(scope).to_string(),
+        present: dir.is_dir(),
+    });
+    // An unreadable root is an empty root — unchanged behavior.
+    scan_skills_dir(dir, source, scope, origin, diag)
+        .await
+        .unwrap_or_default()
+}
+
+fn scope_label(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Project => "project",
+        Scope::User => "user",
+    }
+}
+
+/// Shared scan body: personal roots in precedence order, first-wins dedupe,
+/// then plugin roots (no dedupe). Every skipped entry is appended to
+/// `diag.skipped` (#333).
+async fn scan_scoped_with_home(
+    cwd: &Path,
+    home: Option<&Path>,
+    diag: &mut SkillDiagnostics,
+) -> Vec<(SkillInfo, Scope)> {
     // Personal roots, in the documented precedence order (#322):
     // project scope beats user scope; within a scope the client-native
     // `.kervan` root beats the cross-client `.agents` root. Same-name
@@ -129,72 +317,68 @@ pub(crate) async fn discover_skills_scoped_with_home(
     let mut personal: Vec<(SkillInfo, Scope)> = Vec::new();
 
     // Project native: <cwd>/.kervan/skills/
-    if let Ok(entries) = scan_skills_dir(
-        &cwd.join(".kervan").join("skills"),
-        "project",
-        Scope::Project,
-        ORIGIN_KERVAN,
-    )
-    .await
-    {
-        personal.extend(entries);
-    }
+    personal.extend(
+        scan_root(
+            &cwd.join(".kervan").join("skills"),
+            "project",
+            Scope::Project,
+            ORIGIN_KERVAN,
+            diag,
+        )
+        .await,
+    );
 
     // Project cross-client: <cwd>/.agents/skills/
-    if let Ok(entries) = scan_skills_dir(
-        &cwd.join(".agents").join("skills"),
-        "project",
-        Scope::Project,
-        ORIGIN_AGENTS,
-    )
-    .await
-    {
-        personal.extend(entries);
-    }
+    personal.extend(
+        scan_root(
+            &cwd.join(".agents").join("skills"),
+            "project",
+            Scope::Project,
+            ORIGIN_AGENTS,
+            diag,
+        )
+        .await,
+    );
 
     if let Some(home) = home {
         // User native: ~/.kervan/skills/
-        if let Ok(entries) = scan_skills_dir(
-            &home.join(".kervan").join("skills"),
-            "user",
-            Scope::User,
-            ORIGIN_KERVAN,
-        )
-        .await
-        {
-            personal.extend(entries);
-        }
+        personal.extend(
+            scan_root(
+                &home.join(".kervan").join("skills"),
+                "user",
+                Scope::User,
+                ORIGIN_KERVAN,
+                diag,
+            )
+            .await,
+        );
 
         // User cross-client: ~/.agents/skills/
-        if let Ok(entries) = scan_skills_dir(
-            &home.join(".agents").join("skills"),
-            "user",
-            Scope::User,
-            ORIGIN_AGENTS,
-        )
-        .await
-        {
-            personal.extend(entries);
-        }
+        personal.extend(
+            scan_root(
+                &home.join(".agents").join("skills"),
+                "user",
+                Scope::User,
+                ORIGIN_AGENTS,
+                diag,
+            )
+            .await,
+        );
     }
 
     // First-wins dedupe across the four personal roots ONLY (#322): a
     // same-name skill from a later root is dropped with a shadow warning.
-    let mut skills = dedupe_personal_first_wins(personal);
+    let mut skills = dedupe_personal_first_wins(personal, &mut diag.skipped);
 
     // Plugin skills — order and no-dedupe behavior unchanged: a plugin
     // entry never shadows and is never shadowed, so consumers relying on
     // per-plugin listings keep seeing every entry (#322 compat).
     if let Some(home) = home {
         let user_plugins = home.join(".kervan").join("plugins");
-        if let Ok(plugin_skills) = scan_plugin_skills(&user_plugins, Scope::User).await {
-            skills.extend(plugin_skills);
-        }
+        skills.extend(scan_plugin_skills(&user_plugins, Scope::User, diag).await);
     }
     let project_plugins = cwd.join(".kervan").join("plugins");
-    if let Ok(plugin_skills) = scan_plugin_skills(&project_plugins, Scope::Project).await {
-        skills.extend(plugin_skills);
-    }
+    skills.extend(scan_plugin_skills(&project_plugins, Scope::Project, diag).await);
 
     skills
 }
@@ -204,15 +388,33 @@ pub(crate) async fn discover_skills_scoped_with_home(
 /// project/.agents → ~/.kervan → ~/.agents), so the FIRST entry under a
 /// final skill name is the precedence winner; later same-name entries are
 /// dropped, each reported with a one-line shadow warning naming the
-/// dropped path. Plugin entries never enter this function — they keep the
-/// historical no-dedupe behavior.
-fn dedupe_personal_first_wins(scoped: Vec<(SkillInfo, Scope)>) -> Vec<(SkillInfo, Scope)> {
+/// dropped path and recorded as a [`SkipReason::ShadowedByPrecedence`]
+/// diagnostic naming the winner (#333). Plugin entries never enter this
+/// function — they keep the historical no-dedupe behavior.
+fn dedupe_personal_first_wins(
+    scoped: Vec<(SkillInfo, Scope)>,
+    skipped: &mut Vec<SkippedSkill>,
+) -> Vec<(SkillInfo, Scope)> {
     let (kept, shadowed) = partition_first_wins(scoped);
+    // Winning path per skill name, for the "shadowed by X" diagnostic.
+    let winners: std::collections::HashMap<&str, &str> = kept
+        .iter()
+        .map(|(skill, _)| (skill.name.as_str(), skill.path.as_str()))
+        .collect();
     for skill in &shadowed {
         eprintln!(
             "kervan skills: '{}' from {} is shadowed by an earlier scan root (precedence: project/.kervan > project/.agents > ~/.kervan > ~/.agents); dropped {}",
             skill.name, skill.source, skill.path
         );
+        let by = winners
+            .get(skill.name.as_str())
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        skipped.push(SkippedSkill {
+            path: PathBuf::from(&skill.path),
+            name_hint: Some(skill.name.clone()),
+            reason: SkipReason::ShadowedByPrecedence { by },
+        });
     }
     kept
 }
@@ -249,10 +451,27 @@ pub(crate) fn partition_first_wins(
 ///   an untrusted workspace were injected";
 /// - trusted (any scope — loading a skill is a read, so `read-only`
 ///   suffices): keep everything, no records.
+#[cfg(test)]
 pub(crate) fn apply_project_trust_gate(
     scoped: Vec<(SkillInfo, Scope)>,
     gate: &TrustGateConfig,
     cwd: &Path,
+) -> (Vec<SkillInfo>, Vec<FeedEvent>) {
+    // Diagnostics-free wrapper: the collector in
+    // [`apply_project_trust_gate_diagnostic`] is the single implementation.
+    apply_project_trust_gate_diagnostic(scoped, gate, cwd, &mut Vec::new())
+}
+
+/// Diagnostics-collecting form of [`apply_project_trust_gate`] (#333):
+/// every project-scope skill hidden by a fail-closed gate is appended to
+/// `skipped` as a [`SkipReason::TrustHidden`] entry, independent of the
+/// process-global audit-once dedupe (which governs FEED records, not the
+/// operator view). Trust semantics are byte-identical.
+pub(crate) fn apply_project_trust_gate_diagnostic(
+    scoped: Vec<(SkillInfo, Scope)>,
+    gate: &TrustGateConfig,
+    cwd: &Path,
+    skipped: &mut Vec<SkippedSkill>,
 ) -> (Vec<SkillInfo>, Vec<FeedEvent>) {
     // One lookup per discovery call, anchored on the caller's cwd.
     if !matches!(
@@ -283,6 +502,17 @@ pub(crate) fn apply_project_trust_gate(
                         &skill.name,
                     ));
                 }
+                // #333: the operator-facing record of the hide. Deliberately
+                // OUTSIDE the audit-once guard — a repeat scan must still
+                // explain the absence, even though the feed record is
+                // deduped.
+                skipped.push(SkippedSkill {
+                    path: PathBuf::from(&skill.path),
+                    name_hint: Some(skill.name.clone()),
+                    reason: SkipReason::TrustHidden {
+                        workspace_sha: sha.clone(),
+                    },
+                });
             } else {
                 kept.push(skill);
             }
@@ -302,23 +532,23 @@ pub(crate) fn apply_project_trust_gate(
 async fn scan_plugin_skills(
     plugins_dir: &Path,
     scope: Scope,
-) -> Result<Vec<(SkillInfo, Scope)>, std::io::Error> {
+    diag: &mut SkillDiagnostics,
+) -> Vec<(SkillInfo, Scope)> {
     let mut skills = Vec::new();
-    let mut entries = fs::read_dir(plugins_dir).await?;
-    while let Some(entry) = entries.next_entry().await? {
-        if !entry.file_type().await?.is_dir() {
+    let Ok(mut entries) = fs::read_dir(plugins_dir).await else {
+        // Unreadable/missing plugin dir: no plugin skills — unchanged.
+        return skills;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if !matches!(entry.file_type().await, Ok(t) if t.is_dir()) {
             continue;
         }
         let plugin_name = entry.file_name().to_string_lossy().to_string();
         let skills_subdir = entry.path().join("skills");
         let source = format!("plugin:{}", plugin_name);
-        if let Ok(plugin_skills) =
-            scan_skills_dir(&skills_subdir, &source, scope, ORIGIN_KERVAN).await
-        {
-            skills.extend(plugin_skills);
-        }
+        skills.extend(scan_root(&skills_subdir, &source, scope, ORIGIN_KERVAN, diag).await);
     }
-    Ok(skills)
+    skills
 }
 
 /// Scan a single skills directory for skill files.
@@ -330,11 +560,14 @@ async fn scan_plugin_skills(
 /// flat `skill-name.md` extension. Results are ordered deterministically —
 /// by name, directory-format before flat on a same-name tie, then path —
 /// so first-wins dedupe stays reproducible regardless of OS readdir order.
+/// Skipped entries are appended to `diag.skipped` (#333) alongside the
+/// existing stderr diagnostic — collection never changes what loads.
 async fn scan_skills_dir(
     dir: &Path,
     source: &str,
     scope: Scope,
     origin: &str,
+    diag: &mut SkillDiagnostics,
 ) -> Result<Vec<(SkillInfo, Scope)>, std::io::Error> {
     let mut skills = Vec::new();
 
@@ -355,17 +588,26 @@ async fn scan_skills_dir(
                 let (fm_name, fm_description, had_frontmatter) =
                     read_skill_frontmatter(&skill_file).await;
                 let Some(raw_description) = fm_description else {
-                    if had_frontmatter {
+                    // #333: the same reason the stderr line carries, in
+                    // machine-readable form — collected, not re-derived.
+                    let reason = if had_frontmatter {
                         eprintln!(
                             "kervan skills: skipping skill '{dirname}' ({}): missing or empty frontmatter description",
                             skill_file.display()
                         );
+                        SkipReason::MissingDescription
                     } else {
                         eprintln!(
                             "kervan skills: skipping skill '{dirname}' ({}): no parseable frontmatter",
                             skill_file.display()
                         );
-                    }
+                        SkipReason::NoFrontmatter
+                    };
+                    diag.skipped.push(SkippedSkill {
+                        path: skill_file.clone(),
+                        name_hint: Some(dirname.clone()),
+                        reason,
+                    });
                     continue;
                 };
                 let description = frontmatter::clamp_description(&raw_description);
