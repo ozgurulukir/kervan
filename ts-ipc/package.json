@@ -9,6 +9,7 @@
     "./client": "./client.ts",
     "./daemon": "./daemon.ts",
     "./logger": "./logger.ts",
+    "./export": "./export.ts",
     "./security": "./security.ts",
     "./trust": "./trust.ts",
     "./config": "./config.ts",
