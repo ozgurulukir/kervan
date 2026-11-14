@@ -960,6 +960,11 @@ To eliminate duplicated configuration loaders across TypeScript client surfaces,
    - `maskSecretValues()` recursively traverses configuration trees and redacts secrets, tokens, passwords, and API keys.
 5. **Gateway & Tool Consolidation**:
    - `ts-ipc/cli.ts`, `ts-ipc/tui`, `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, and `gateways/web` consume the shared SDK, ensuring coherent defaults, error handling, and permission semantics.
+6. **Web Gateway Browser-Surface Hardening (`gateways/web`)**:
+   - **RPC passthrough allowlist** (`src/rpcAllowlist.ts`): the WS `rpc` action forwards only the exact method set the frontend sends (panel reads/writes, tab plumbing, catalog/team graph) — `config.set` / `config.reload` / `trust.*` / permission internals are rejected before they reach the daemon, matching the mailbox action's fail-closed whitelist shape.
+   - **Sanitized markdown** (`public/app.js` `renderMarkdown`): assistant text is model-controlled and downstream of fetched web content, so every `marked.parse` result passes DOMPurify before any `innerHTML` assignment; if the sanitizer fails to load, rendering degrades to escaped plain text. The search overlay escapes snippets and regex-escapes queries before highlighting matches.
+   - **Pinned, SRI-hashed third-party assets** (`public/index.html`): every CDN script/stylesheet is version-pinned with an `integrity` hash (jsdelivr/cdnjs are the only origins in the CSP), and the page sets `<meta name="referrer" content="no-referrer">` so the `/?token=...` entry URL never leaks to CDN Referer headers.
+   - **Security response headers** (`src/securityHeaders.ts`): static responses carry a CSP scoped to `'self'` + the pinned CDN origins, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`; `frame-ancestors 'none'` blocks clickjacking of an authenticated operator session.
 
 ---
 
