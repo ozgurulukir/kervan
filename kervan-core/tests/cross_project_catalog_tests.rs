@@ -653,3 +653,31 @@ async fn read_only_foreign_store_isolation_rejects_mutations() {
         .await;
     assert!(prop_res.is_empty());
 }
+
+#[tokio::test]
+async fn windows_path_separators_fleet_status_and_indexer_slug_regression() {
+    let tmp = tempdir().unwrap();
+    let (_proj_a_dir, _store_a, _proj_b_dir, _store_b, registry, federated) =
+        setup_two_projects(&tmp).await;
+
+    // Register a project with Windows backslash separators (#315)
+    registry
+        .register(
+            r"C:\Users\runneradmin\AppData\Local\Temp\windows-uninit-service".to_string(),
+            "Windows Uninitialized Service".to_string(),
+        )
+        .await
+        .unwrap();
+
+    let fleet_report = federated.fleet_status().await.unwrap();
+    let uninit_status = fleet_report
+        .projects
+        .iter()
+        .find(|p| p.project_slug == "windows-uninit-service")
+        .expect("windows-path project must be reported with parsed slug in fleet");
+    assert_eq!(uninit_status.artifact_count, 0);
+    assert_eq!(
+        uninit_status.stale_reasons,
+        vec!["Catalog not initialized".to_string()]
+    );
+}

@@ -115,8 +115,10 @@ pub async fn aggregate_fleet_status(
         let cwd_path = PathBuf::from(&proj.cwd);
         let slug = proj
             .cwd
-            .split('/')
-            .next_back()
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty())
             .unwrap_or(&proj.id)
             .to_string();
 
