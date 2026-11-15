@@ -199,7 +199,7 @@ impl ClientTrustVerdict {
             "canonical_path": self.canonical_path,
             "path_sha256": self.path_sha256,
             "reason": self.reason,
-            "remediation": "grant trust on the host with `kervan trust add '<path>' [--scope full]`, then `config reload` (or restart) so a running daemon sees the entry",
+            "remediation": "in the refused workspace run `kervan trust add '<path>' [--scope full]`, then `kervan config reload` — both are workspace-independent and are not gated, and the reload makes a running daemon see the entry without a restart",
         }))
     }
 }
@@ -448,8 +448,13 @@ mod trust_gate_tests {
         assert_eq!(data["reason"], "new");
         let remediation = data["remediation"].as_str().unwrap();
         assert!(
-            remediation.contains("kervan trust add") && remediation.contains("config reload"),
+            remediation.contains("kervan trust add")
+                && remediation.contains("kervan config reload"),
             "remediation names both paths: {remediation}"
+        );
+        assert!(
+            !remediation.contains("(or restart)"),
+            "reload works in an untrusted workspace (#370), so it is not a fallback: {remediation}"
         );
     }
 

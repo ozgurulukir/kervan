@@ -76,8 +76,11 @@ pub fn gate(
 }
 
 /// Fail-closed refusal text: names the workspace, the reason, and the
-/// remediation paths (persistent grant, one-shot env for daemon startup,
-/// and the reload a running daemon needs to see the new entry).
+/// remediation sequence an operator can actually run *inside the refused
+/// workspace* — `kervan trust add '<path>'` then `kervan config reload`, both
+/// workspace-independent commands (see `crate::recovery` for the daemon-side
+/// half that lets `config reload` in without a session, #370). The env one-shot
+/// is named only for what it is: a daemon-startup grant, never a CLI switch.
 pub fn block_message(reason: &UntrustReason, canonical_path: &str) -> String {
     let canonical_path = sanitize_display(canonical_path);
     let why = match reason {
@@ -101,10 +104,11 @@ pub fn block_message(reason: &UntrustReason, canonical_path: &str) -> String {
     };
     format!(
         "workspace trust gate: refusing to run in '{canonical_path}' ({why}).\n\
-         Remediation:\n\
-         \x20 kervan trust add '{canonical_path}'            # grant persistently\n\
-         \x20 KERVAN_TRUST_WORKSPACE=1 <launch command>     # one-shot trust for this run only\n\
-         \x20 A running daemon picks up registry changes on 'config reload' or restart"
+         Remediation (both commands work in this workspace; neither is gated):\n\
+         \x20 1. kervan trust add '{canonical_path}'    # persistent grant (add --scope read-only for least privilege)\n\
+         \x20 2. kervan config reload                   # a running daemon now sees the entry; no restart needed\n\
+         \x20 Still refused? `kervan trust list` shows the registry and `kervan doctor` checks the daemon.\n\
+         \x20 KERVAN_TRUST_WORKSPACE=1 is a daemon-startup one-shot only; it does NOT affect CLI invocations."
     )
 }
 
@@ -191,9 +195,23 @@ mod tests {
         let GateOutcome::Block { message } = outcome else {
             panic!("headless untrusted must fail closed, got {outcome:?}");
         };
-        assert!(message.contains("kervan trust add"), "{message}");
+        // #370: the remediation must name the two commands that actually work
+        // from inside a refused workspace, in order, and must not advertise the
+        // env one-shot as a CLI switch.
+        let trust_add = message.find("kervan trust add").expect("names trust add");
+        let reload = message
+            .find("kervan config reload")
+            .expect("names config reload");
+        assert!(trust_add < reload, "grant first, then reload: {message}");
         assert!(message.contains("KERVAN_TRUST_WORKSPACE=1"), "{message}");
-        assert!(message.contains("config reload"), "{message}");
+        assert!(
+            message.contains("KERVAN_TRUST_WORKSPACE=1 is a daemon-startup one-shot only"),
+            "the env one-shot is daemon-startup only: {message}"
+        );
+        assert!(
+            !message.contains("KERVAN_TRUST_WORKSPACE=1 <launch command>"),
+            "must not advertise the env one-shot for CLI use: {message}"
+        );
         assert!(
             message.contains(canonicalize(&ws).to_string_lossy().as_ref()),
             "{message}"

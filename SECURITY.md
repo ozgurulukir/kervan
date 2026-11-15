@@ -112,6 +112,14 @@ never leaks a scope across teams), and re-gates each spawn/run.
   choice is **deny**.
 - **Global-config-only**: the registry and the `enabled` flag are global
   config; repo-local config cannot self-grant.
+- **Recoverable in place, without weakening the gate**: the
+  workspace-independent commands (`kervan trust add|list|revoke`,
+  `kervan config reload`, `kervan doctor`, `kervan --version`) open no
+  session, and the daemon serves `config.reload` before the IPC handshake
+  (`kervan-core/src/recovery.rs`), so a moved or untrusted workspace can be
+  recovered without a daemon restart. Nothing workspace-scoped is exempt: a
+  session, `-p` prompt, project switch or `kervan skills status` in that same
+  workspace still fails closed.
 - **Env one-shot never persists**: `KERVAN_TRUST_WORKSPACE=1` grants `full`
   for that single daemon process at startup; it is read at exactly one site,
   never written to config, and never applied to client-supplied cwds.
@@ -134,9 +142,13 @@ kervan trust revoke /srv/repo            # drop an entry (by path or sha256)
 KERVAN_TRUST_WORKSPACE=1 kervan-core     # one-shot, never persisted
 ```
 
-After CLI edits, a running daemon needs the interactive `/config reload`
-(or a restart) to see the new registry; IPC/Web grants refresh the live
-view without a reload. Mechanics, gate points, and the structured deny envelope
+After CLI edits, `kervan config reload` makes a running daemon see the new
+registry — no restart needed; IPC/Web grants refresh the live view without a
+reload. `kervan trust add|list|revoke`, `kervan config reload`,
+`kervan doctor` and `kervan --version` are workspace-independent and stay
+reachable in an untrusted or moved workspace, which is exactly what makes a
+move recoverable; `KERVAN_TRUST_WORKSPACE=1` is a daemon-startup one-shot
+only and has no effect on CLI invocations. Mechanics, gate points, and the structured deny envelope
 are documented in [INTERNALS.md](docs/INTERNALS.md) §14; the `trust_gate.*`
 config keys are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); enabling
 the gate on an existing fleet is a runbook procedure in

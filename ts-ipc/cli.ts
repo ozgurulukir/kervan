@@ -32,6 +32,8 @@ import {
   type CliContext,
 } from "./cli/index.js";
 import { showHistory } from "./cli/showHistory.js";
+import { isGlobalCommand } from "./cli/globalCommands.js";
+import { reloadDaemonConfig } from "./cli/configRecovery.js";
 import { buildCommandTable } from "./cli/commandTable.js";
 import { timeSince } from "./cli/timeSince.js";
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
@@ -822,6 +824,9 @@ function printHelp(): void {
     `  trust add|list|revoke  Manage workspace trust (add --scope full|read-only)`,
   );
   console.log(
+    `  config reload       Re-read the global config in a running daemon (works untrusted)`,
+  );
+  console.log(
     `  completion <shell>  Generate shell completion script (bash, zsh, fish)\n`,
   );
   console.log(`${BOLD}OPTIONS:${RESET}`);
@@ -1026,6 +1031,58 @@ function runTrustCommand(args: string[], binaryPath: string): number {
     return 1;
   }
   return res.status ?? 1;
+}
+
+/**
+ * One-shot `kervan config <sub>` — `reload` is the recovery command of the
+ * workspace trust gate (#370).
+ *
+ * It talks to the daemon **without** `initialize`, so the per-connection gate
+ * (which fires on the handshake with the client cwd) never sees this
+ * invocation: an operator in an untrusted or moved workspace can still make a
+ * fresh `kervan trust add` visible to a running daemon, no restart needed.
+ * See `cli/globalCommands.ts` for the exemption list this belongs to.
+ */
+async function runConfigCommand(args: string[]): Promise<number> {
+  if (args[0] !== "reload") {
+    console.error(
+      `${FG_YELLOW}Unknown 'kervan config' subcommand${args[0] ? ` '${args[0]}'` : ""}.${RESET}\n` +
+        `Use 'kervan config reload' to re-read the global config in a running daemon.`,
+    );
+    return 2;
+  }
+  const socketPath = resolveDaemonConnectPath(process.cwd());
+  const outcome = await reloadDaemonConfig(socketPath);
+  switch (outcome.status) {
+    case "reloaded": {
+      console.log(`${FG_GREEN}✓ Configuration reloaded${RESET}`);
+      for (const item of outcome.nonReloadableIgnored) {
+        console.log(
+          `  ${FG_ORANGE}⚠ Ignored (requires daemon restart):${RESET} ${item}`,
+        );
+      }
+      return 0;
+    }
+    case "no-daemon":
+      // Nothing to reload: the next daemon start reads the config from disk,
+      // so the operator's `kervan trust add` is already effective.
+      console.log(
+        `${DIM}No running daemon found — nothing to reload. ` +
+          `The next daemon start reads the config from disk.${RESET}`,
+      );
+      return 0;
+    case "stale-daemon":
+      console.error(
+        `${FG_RED}Daemon at ${socketPath} predates the pre-handshake recovery path (#370).${RESET}\n` +
+          `Restart it once; after that 'kervan config reload' works in an untrusted workspace.`,
+      );
+      return 1;
+    case "error":
+      console.error(
+        `${FG_RED}Failed to reload config: ${outcome.message}${RESET}`,
+      );
+      return 1;
+  }
 }
 
 async function runDoctor(withProbe = false): Promise<void> {
@@ -1335,6 +1392,10 @@ async function main() {
     process.exit(0);
   }
 
+  if (args[0] === "config") {
+    process.exit(await runConfigCommand(args.slice(1)));
+  }
+
   if (args[0] === "doctor") {
     await runDoctor(args.includes("--probe"));
     process.exit(0);
@@ -1342,6 +1403,17 @@ async function main() {
 
   if (args[0] === "health") {
     process.exit(await runHealthCommand(args.slice(1)));
+  }
+
+  // #370 safety net: a GLOBAL command that fell through the dispatch above
+  // would open a session and be refused by the workspace gate — exactly the
+  // deadlock this fix removes. Fail loudly instead of silently gating it.
+  if (isGlobalCommand(args)) {
+    console.error(
+      `${FG_RED}Internal error:${RESET} global command '${args[0]}' was not dispatched before the session path.\n` +
+        `This is a regression of #370 — global recovery commands must never open a session.`,
+    );
+    process.exit(2);
   }
 
   if (args[0]?.startsWith("/")) {

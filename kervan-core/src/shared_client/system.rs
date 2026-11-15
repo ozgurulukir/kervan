@@ -151,7 +151,15 @@ pub(super) async fn scm_config_show(shared: &SharedState, writer: WriterRef<'_>,
         .await;
 }
 
-pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+/// Re-read the on-disk GLOBAL config into the daemon's live state and return
+/// the JSON-RPC response body (`config` masked).
+///
+/// Split out of [`scm_config_reload`] so the pre-`initialize` recovery path
+/// (`crate::recovery`, #370) can serve the same operation on a connection that
+/// has no session and therefore no shared writer. Touches daemon-wide state
+/// only: global config, cost pricing, permission context, memory decay, and
+/// the #329 skill-trust snapshot — never a workspace file.
+pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Value, String> {
     let config_path = kervan_core::config::config_path();
     let (reload_result, updated_cfg) = {
         let mut cfg_guard = shared.kervan_config.write().unwrap();
@@ -190,7 +198,6 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
                 serde_json::to_value(&current_cfg).unwrap_or(serde_json::json!({}));
             mask_secret_values(&mut config_json);
 
-            let mut conn_guard = writer.lock().await;
             let mut resp = serde_json::json!({
                 "success": true,
                 "config": config_json,
@@ -199,6 +206,16 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
                 resp["non_reloadable_ignored"] =
                     serde_json::to_value(&outcome.non_reloadable_ignored).unwrap();
             }
+            Ok(resp)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
+    match reload_config(shared).await {
+        Ok(resp) => {
+            let mut conn_guard = writer.lock().await;
             let _ = conn_guard.send_response(id, resp).await;
             let _ = conn_guard
                 .send_notification(
@@ -209,10 +226,10 @@ pub(super) async fn scm_config_reload(shared: &SharedState, writer: WriterRef<'_
                 )
                 .await;
         }
-        Err(e) => {
+        Err(message) => {
             let mut conn_guard = writer.lock().await;
             let _ = conn_guard
-                .send_error(Some(id), JSONRPC_INVALID_PARAMS, e.to_string())
+                .send_error(Some(id), JSONRPC_INVALID_PARAMS, message)
                 .await;
         }
     }
