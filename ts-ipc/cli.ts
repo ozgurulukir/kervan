@@ -39,6 +39,7 @@ import { showHistory } from "./cli/showHistory.js";
 import { isGlobalCommand } from "./cli/globalCommands.js";
 import { reloadDaemonConfig } from "./cli/configRecovery.js";
 import { runSkillsCommand } from "./skillsCli.js";
+import { runCompletionCommand } from "./cli/completion.js";
 import { buildCommandTable } from "./cli/commandTable.js";
 import {
   oneShotHelpText,
@@ -1473,6 +1474,16 @@ async function main() {
   // different surface and is deliberately untouched.
   if (args[0] === "skills") {
     process.exit(runSkillsCommand(args.slice(1), binaryPath));
+  }
+
+  // #392: `completion` prints a shell completion script derived from
+  // ONE_SHOT_COMMANDS — pure text, no session, no daemon, so it is exempt from
+  // the workspace gate (#370) like the other global commands. It sits before
+  // the generic help fallback so `kervan completion --help` answers with its
+  // own usage (#390) and `kervan completion powershell` exits 2 with usage on
+  // stderr instead of being read as a prompt.
+  if (args[0] === "completion") {
+    process.exit(runCompletionCommand(args.slice(1)));
   }
 
   // #390: the generic top-level help is the FALLBACK — asked only after every
