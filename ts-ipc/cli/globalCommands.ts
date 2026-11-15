@@ -51,7 +51,7 @@ export const GLOBAL_COMMANDS: readonly GlobalCommand[] = [
     why: "prints the CLI version; purely local",
   },
   {
-    command: "completion <shell>",
+    command: "completion <bash|zsh|fish>",
     why: "prints a shell completion script; purely local",
   },
 ];

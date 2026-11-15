@@ -58,8 +58,19 @@ function shellQuote(text: string): string {
 
 /**
  * bash: a `complete -F` function that offers the subcommand words in the first
- * argument position and nothing afterwards. `compgen -W` is the coreutils
- * idiom, so this needs no `bash-completion` package — a bare `bash` loads it.
+ * argument position and nothing of its own afterwards. `compgen -W` is the
+ * coreutils idiom, so this needs no `bash-completion` package — a bare `bash`
+ * loads it.
+ *
+ * Word ≥ 2 must fall back to bash's own filename completion, because
+ * `kervan trust add <path>` and `kervan skills install --bundled --source <dir>`
+ * take paths. A `-F` completion function cannot *ask* for that fallback: bash
+ * only falls back when the registration carries `-o bashdefault` / `-o default`
+ * (bash(1), `complete`: "bashdefault — perform the rest of the default bash
+ * completions if the compspec generates no matches", "default — use readline's
+ * default filename completion if the compspec generates no matches"). Without
+ * the options an empty `COMPREPLY` means "no candidates", not "try filenames",
+ * so they are part of the registration rather than a nicety.
  */
 function bashScript(words: readonly string[]): string {
   return [
@@ -73,9 +84,12 @@ function bashScript(words: readonly string[]): string {
     `  if [ "\${COMP_CWORD}" -eq 1 ]; then`,
     `    COMPREPLY=( $(compgen -W '${words.join(" ")}' -- "\${cur}") )`,
     `  fi`,
+    `  # Later words add nothing here on purpose: kervan trust add <path> and`,
+    `  # kervan skills install --source <dir> want filenames, which come from the`,
+    `  # -o bashdefault -o default fallback on the registration below.`,
     `  return 0`,
     `}`,
-    `complete -F _kervan_complete kervan`,
+    `complete -F _kervan_complete -o bashdefault -o default kervan`,
     ``,
   ].join("\n");
 }
