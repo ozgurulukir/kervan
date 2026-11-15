@@ -10,6 +10,33 @@ encoding the break).
 
 ## [Unreleased]
 
+## [2026.11.3] — 2026-11-15
+
+### Added
+
+- feat(onboard): `opencode-go` provider preset in the `kervan init` wizard — GLM-5.3-flash default, 1M context, `OPENCODE_API_KEY` env detection; the `x-opencode-session` header is sent automatically for `opencode.ai` gateways (closes #319)
+- feat(smartui): opt-in (`export: true`) client-side CSV/markdown export for the telemetry and table panels — mirrors the rendered rows including per-agent detail, RFC-4180 quoting with a formula-injection guard, UTF-8 BOM, clipboard-with-download-fallback (closes #316)
+- feat(smartui): client-side feed search/filter composed with the existing kind/tone filters (closes #317)
+- feat(smartui): feed row reactions (thumbs up/down) persisted in localStorage, plus a tier-1/tier-2 persistence design note (closes #318)
+- feat(scripts): `scripts/check-workspace-links.sh` — detects and repairs dangling npm workspace links (`node_modules/kervan-ipc`), which silently break the root typecheck, the husky hook, and parts of the web suite
+
+### Changed
+
+- refactor(skills): extract the skill-script allowance policy to `skill_script_policy.rs`; dedupe trust-gate resolution, wire skill origin, add regression coverage (closes #351, #352, #361)
+- refactor(team): extract the budget/rollup subsystem from `TeamExecutor` (closes #354) and split `bin/kervan-team.rs` into modular `team_cli` components (closes #353)
+- refactor(ts): type `IpcClient.request`, migrate the web logger, consolidate export helpers
+- chore(core): JSON-RPC method constants, mesh/permission observability, bounded trajectories; poison-tolerant mesh locks, dead-code removal, docs-drift fixes
+
+### Fixed
+
+- fix(web): harden the browser surface — RPC method allowlist, sanitized markdown rendering, pinned + SRI CDN assets, security headers, error-response headers, readable RPC rejections
+- fix(core): SSRF host validation for outbound fetches (`net_guard` — IPv6 literals, shared redirect loop, never buffer an uncapped 302 body) and template-name containment
+- fix(core): never hold state mutexes across blocking file I/O; honor `KERVAN_HOME` in cron/evolution; serialize cron snapshot persistence; run the cron concurrency stress test under a multi-thread runtime
+- fix(doctor): probe socket liveness and reconcile the `Daemon Socket` line — "Active" can no longer appear with zero live daemons, a stale socket file can never fake Active, and discovery now scans both the socket dir and the fixed-socket dir (closes #320)
+- fix(catalog): handle Windows path separators in fleet status slug resolution and guard the empty fallback name (closes #315)
+- fix(skills): sanitize the canonical workspace path in `BlockedByTrustGate`
+- fix(mesh): reuse the `decrypt_and_parse` helper; cover trajectory compaction
+
 ## [2026.11.2] — 2026-11-14
 
 ### Added
