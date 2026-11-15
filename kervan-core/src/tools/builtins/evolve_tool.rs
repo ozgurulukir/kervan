@@ -278,8 +278,16 @@ Guidelines for skill creation:
             }
 
             "export_training" => {
-                let data = self.evolution.export_training_data().await;
+                let (data, summary) = self.evolution.export_training_data_with_summary().await;
                 let count = data.len();
+                if summary.rated == 0 {
+                    eprintln!(
+                        "[evolution] WARNING: training export has 0 rated trajectories \
+                         ({} rows, all neutral) — there is no preference signal to learn from. \
+                         Use /rate to rate recent runs.",
+                        summary.total
+                    );
+                }
 
                 // Also write to a file for easy access
                 let dir = context.cwd.join(".kervan").join(EVOLUTION_DIR);
@@ -299,7 +307,9 @@ Guidelines for skill creation:
                         "exported": count,
                         "path": export_path.display().to_string(),
                         "format": "jsonl",
-                        "fields": ["prompt", "response", "rating", "tool_count", "duration_ms"],
+                        "shape": "flat_labelled_rows",
+                        "fields": ["prompt", "response", "rating", "pair_id", "tool_count", "duration_ms"],
+                        "summary": summary,
                     }),
                     is_error: false,
                 })
