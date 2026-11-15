@@ -1199,3 +1199,58 @@ Single home for per-OS code so callers never branch on the target OS. Introduced
 - [Permission system](PERMISSIONS.md)
 - [Important files tour](IMPORTANT_FILES.md)
 - [Configuration reference](CONFIGURATION.md)
+
+## Bundled-skill installer (#372)
+
+`kervan-core skills install --bundled --source <dir> [--force] [--json]`
+subcommand, implemented in `kervan-core/src/skills_install.rs` (pure algorithm)
+and `kervan-core/src/skills_cli.rs` (flag parsing + report rendering). Both
+platform installers call it; **neither reimplements it** —
+`install.sh` step 7 and `deploy/windows/install.ps1` step 2b only pass
+`--source`/`KERVAN_HOME` and relay the exit code.
+
+### Algorithm
+
+1. Resolve target = `<brand::home()>/skills`; `brand::home()` returns
+   `KERVAN_HOME` verbatim (else `$HOME/.kervan`), so the installer always pins
+   `KERVAN_HOME` to the exact root it means.
+2. Read the marker fail-soft (`read_marker_fail_soft`): absent/unparsable →
+   treat every on-disk entry as user-owned.
+3. Enumerate the source tree: each directory (with `SKILL.md`) is a
+   `kind: "dir"` skill, each top-level `*.md` is a `kind: "file"` skill.
+4. Per entry, compare three hashes (source / marker / on-disk):
+   - no on-disk entry → **install**,
+   - on-disk == marker (unmodified) and source == on-disk → **current** (no
+     write),
+   - on-disk != marker (operator edit) → **preserve**: skip + copy to
+     `skills/.bundled-backup/<UTC ts>/<name>`,
+   - on-disk exists but is not in the marker → **conflict**: left untouched,
+   - `--force` → **forced**: back up then overwrite.
+5. Write the marker atomically (temp file + rename) with the source hashes of
+   everything it now owns.
+
+### Marker schema
+
+`<KERVAN_HOME>/skills/.kervan-bundled.json`:
+
+```json
+{
+  "version": "<release version>",
+  "skills": { "<name>": { "kind": "dir|file", "sha256": "<hex>" } }
+}
+```
+
+Keys are sorted for a stable diff; a directory skill's `sha256` covers its file
+tree (see `hash_dir`). `skills_install::bundled_names()` exposes the name set to
+discovery, which tags those entries `source: builtin` in `kervan skills status`
+(`docs/CONFIGURATION.md`).
+
+### Consuming the marker in the prompt (#372)
+
+`startup.rs` no longer hard-codes companion-skill names in the team rubric.
+`build_skill_prompts` collects the resolved skill names from the same gated
+discovery the `# Loaded Skills` catalog uses, and `build_team_guidance_prompt`
+renders the `Domain Skills & Modular Guidelines` bullet from
+`DOMAIN_SKILL_HINTS` filtered by that list. Nothing resolved → no bullet at
+all (no dangling `Skill(skill: "...")` references, which is what a
+skill-less Windows install used to emit).

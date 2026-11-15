@@ -1,9 +1,15 @@
 # Kervan Windows release-asset packager.
 #
-# Bundles the release binaries + pre-bundled CLI into
+# Bundles the release binaries + pre-bundled CLI + the first-party skills into
 # dist/kervan-<ver>-x86_64-windows.zip:
-#   kervan-core.exe + kervan-team.exe + kervan.mjs + INSTALL.txt
+#   kervan-core.exe + kervan-team.exe + kervan.mjs + INSTALL.txt + skills\
 # The version is read from kervan-core/Cargo.toml (single source of truth).
+#
+# Zip layout (#372): the built-in skills are staged as `skills\` at the zip
+# ROOT, next to kervan-core.exe - the exact path deploy/windows/install.ps1
+# resolves (`<extracted>\skills`) and feeds to
+# `kervan-core.exe skills install --bundled --source <extracted>\skills`.
+# Keep the two in sync: the layout is documented in INSTALL.txt as well.
 #
 # Usage (from anywhere; run after `cargo build --release` in kervan-core/
 # and `npm run build` in ts-ipc/):
@@ -24,6 +30,7 @@ $RepoPath = (Resolve-Path -LiteralPath $RepoPath).Path
 $coreExe = Join-Path $RepoPath 'kervan-core\target\release\kervan-core.exe'
 $teamExe = Join-Path $RepoPath 'kervan-core\target\release\kervan-team.exe'
 $mjs     = Join-Path $RepoPath 'ts-ipc\dist\kervan.mjs'
+$skills  = Join-Path $RepoPath '.kervan\skills'
 $distDir = Join-Path $RepoPath 'dist'
 
 foreach ($f in $coreExe, $teamExe, $mjs) {
@@ -31,6 +38,19 @@ foreach ($f in $coreExe, $teamExe, $mjs) {
         Write-Error "Missing artifact: $f — build first (cargo build --release in kervan-core/, npm run build in ts-ipc/)."
         exit 1
     }
+}
+
+# #372: a release zip without the built-in skills installs a daemon that
+# advertises zero skills (and the team rubric then dangles Skill references).
+if (-not (Test-Path -LiteralPath $skills -PathType Container)) {
+    Write-Error "Missing bundled skills tree: $skills - the repo's .kervan\skills must ship in the zip."
+    exit 1
+}
+$skillDirs = @(Get-ChildItem -LiteralPath $skills -Directory | Where-Object { -not $_.Name.StartsWith('.') })
+$skillFiles = @(Get-ChildItem -LiteralPath $skills -File -Filter '*.md')
+if (($skillDirs.Count + $skillFiles.Count) -eq 0) {
+    Write-Error "The bundled skills tree is empty: $skills"
+    exit 1
 }
 
 $cargo = Get-Content (Join-Path $RepoPath 'kervan-core\Cargo.toml') -Raw
@@ -47,12 +67,27 @@ New-Item -ItemType Directory -Path $staging | Out-Null
 Copy-Item $coreExe $staging
 Copy-Item $teamExe $staging
 Copy-Item $mjs (Join-Path $staging 'kervan.mjs')
+# `skills\` at the zip root (NOT nested under a subdir): install.ps1 points
+# --source straight at it. The marker file (.kervan-bundled.json) is NOT part
+# of the repo tree - the target install writes it.
+Copy-Item -LiteralPath $skills -Destination (Join-Path $staging 'skills') -Recurse -Force
 
 @"
 Kervan v$ver - Windows x86_64
 ==============================
 
-Contents: kervan-core.exe (daemon), kervan-team.exe, kervan.mjs (CLI).
+Contents: kervan-core.exe (daemon), kervan-team.exe, kervan.mjs (CLI),
+          skills\ (the first-party built-in skills).
+
+Built-in skills (#372): install.ps1 runs
+  kervan-core.exe skills install --bundled --source <extracted>\skills
+which writes them to $env:KERVAN_HOME\skills (default %USERPROFILE%\.kervan\skills)
+and records what it installed in $env:KERVAN_HOME\skills\.kervan-bundled.json.
+That marker is what makes `kervan-core skills status` report those entries as
+`builtin`, and what protects YOUR edits: a skill you changed is skipped (and
+backed up to skills\.bundled-backup\<timestamp>\) instead of being
+overwritten. Force a full overwrite with:
+  kervan-core.exe skills install --bundled --source <extracted>\skills --force
 
 Install as a Windows service (elevated PowerShell):
   git clone https://github.com/ozgurulukir/kervan.git
@@ -78,4 +113,6 @@ Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zip
 Remove-Item $staging -Recurse -Force
 
 Write-Host "Packaged: $zip"
+Write-Host "Skills:   skills\ ($($skillDirs.Count) dirs + $($skillFiles.Count) files) at the zip root;"
+Write-Host "          install.ps1 installs them with 'skills install --bundled'."
 Write-Host "Upload:   gh release upload v$ver `"$zip`""

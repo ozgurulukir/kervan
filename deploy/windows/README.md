@@ -191,3 +191,41 @@ Kervan 采用**单 daemon + 多客户端**架构：
 - 服务宿主以管道方式捕获子进程 stdout/stderr 但**不排空**：日志量大的 daemon 可能因管道缓冲区写满而阻塞（follow-up）。
 - 命名管道 ACL 阶段尚未实现（`perms.rs` 在 Windows 上是 no-op）；`KERVAN_SOCKET_DIR` 指向的目录对 Users 可写，多用户机器上的隔离是 follow-up。
 - 条件编译：`#[cfg(target_os = "windows")]`，Linux/macOS 编译完全不受影响。
+
+## 内置技能（Built-in skills，#372）
+
+`install.ps1` 的第 2b 步会安装内置技能，与 Unix `install.sh` 调用**同一个**
+子命令（不重复实现）：
+
+```powershell
+kervan-core.exe skills install --bundled --source <解压目录>\skills
+```
+
+- **来源**：优先 release zip 根目录的 `skills\`（由 `scripts/package-windows.ps1`
+  打包，与 `kervan-core.exe` 同级）；仓库内运行时回退到 `.kervan\skills`。
+- **目标**：`$env:KERVAN_HOME\skills`（默认 `$HOME\.kervan\skills`）。
+  `LocalSystem` 模式下**额外**写入服务级根 `C:\ProgramData\kervan\home\.kervan\skills`，
+  因为 daemon 进程读的是服务级 `KERVAN_HOME`（否则服务看不到任何技能）。
+- **标记文件**：`<skills>\.kervan-bundled.json`
+  （`{ version, skills: { <name>: { kind, sha256 } } }`）。它让
+  `kervan-core skills status` 把这些条目报告为 `source: builtin`，也是**保护你编辑**的依据：
+  内容与标记不符的技能会被**跳过**并备份到
+  `skills\.bundled-backup\<时间戳>\<name>`，绝不会被静默覆盖。
+- **`--force-bundled`**（等价 `--force`）：无视标记与编辑，先备份再覆盖：
+  `kervan-core.exe skills install --bundled --source <解压目录>\skills --force-bundled`
+- **降级行为**：找不到技能目录或子命令失败时，脚本用 `[!]` 警告说明
+  「未安装内置技能 / 无标记 / 无溯源」并**继续**安装服务（服务注册不因此中断），
+  摘要里的 `Skills:` 一行会显示实际写入的根目录。
+
+### KERVAN_HOME 布局（含技能）
+
+```
+%USERPROFILE%\.kervan\            # 用户侧（CurrentUser 模式与服务共享）
+  skills\                          # 内置技能 + 你自己写的技能
+    .kervan-bundled.json           # 安装器标记（provenance）
+    .bundled-backup\<ts>\          # 被保留的已编辑技能副本
+    team-orchestration\SKILL.md
+  config.json
+
+C:\ProgramData\kervan\home\.kervan\   # LocalSystem 模式的服务级根（同样含 skills\）
+```

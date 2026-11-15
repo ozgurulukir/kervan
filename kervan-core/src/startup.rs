@@ -761,6 +761,65 @@ pub(super) async fn build_engine_registry(
     (registry, task_manager, skill_trust_cell)
 }
 
+/// The first-party companion skills the team rubric may point a model at
+/// (#372): `(skill name, what to load it for)`.
+///
+/// Names live here, NOT baked into the rubric text: a skill that did not
+/// resolve for the session must not be advertised (see
+/// [`domain_skills_bullet`]). The list is fixed because the wording is
+/// hand-written per skill; a resolved skill outside this list is simply not
+/// name-dropped (it is still advertised by the `# Loaded Skills` catalog).
+pub(super) const DOMAIN_SKILL_HINTS: &[(&str, &str)] = &[
+    ("team-orchestration", "for multi-stage DAGs"),
+    ("team-worktrees", "for git worktree isolation"),
+    (
+        "catalog-lineage",
+        "for deliverable freshness and W3C PROV staleness diagnosis",
+    ),
+    ("fleet-mesh", "for distributed multi-host fleet operations"),
+];
+
+/// The `Domain Skills & Modular Guidelines` bullet, restricted to the
+/// companion skills that actually resolved for this session (#372).
+///
+/// `resolved_skills` are the session's discovered skill names — the very list
+/// the `# Loaded Skills` catalog is built from (gated discovery, so a
+/// trust-hidden project skill is excluded here too). An empty intersection
+/// yields `None`: the rubric then emits NO bullet at all rather than dangling
+/// `Skill(skill: "...")` references at skills the model cannot load (the
+/// symptom this issue fixed for Windows installs that shipped no bundled
+/// skills).
+pub(super) fn domain_skills_bullet(resolved_skills: &[String]) -> Option<String> {
+    let hits: Vec<(&str, &str)> = DOMAIN_SKILL_HINTS
+        .iter()
+        .copied()
+        .filter(|hint| {
+            resolved_skills
+                .iter()
+                .any(|resolved| resolved.as_str() == hint.0)
+        })
+        .collect();
+    let (last, rest) = hits.split_last()?;
+
+    let mut bullet = String::from(
+        "- **Domain Skills & Modular Guidelines:** For detailed execution workflows, load the focused companion ",
+    );
+    bullet.push_str(if hits.len() == 1 {
+        "skill: "
+    } else {
+        "skills: "
+    });
+    for hint in rest {
+        let (name, why) = *hint;
+        bullet.push_str(&format!("`Skill(skill: \"{name}\")` {why}, "));
+    }
+    if !rest.is_empty() {
+        bullet.push_str("or ");
+    }
+    bullet.push_str(&format!("`Skill(skill: \"{}\")` {}.", last.0, last.1));
+    Some(bullet)
+}
+
 /// Team orchestration and sub-agent delegation decision rubric for the system prompt.
 ///
 /// Remote-dispatch truth to keep this text pinned to: #77 landed the stream
@@ -768,7 +827,12 @@ pub(super) async fn build_engine_registry(
 /// sandbox inbound), so remote execution is live whenever the mesh is enabled;
 /// affinity/capability misses fail loudly and `fallback_local: true` is the
 /// only opt-in for local execution. See `engine/team/remote_dispatch.rs`.
-pub(super) fn build_team_guidance_prompt() -> String {
+///
+/// `resolved_skills` is the session's resolved skill names (#372): the closing
+/// domain-skills bullet is rendered from [`DOMAIN_SKILL_HINTS`] filtered by
+/// that list, and omitted entirely when none of them resolved.
+pub(super) fn build_team_guidance_prompt(resolved_skills: &[String]) -> String {
+    let mut prompt =
     "# Autonomous Teams & Sub-Agent Orchestration\n\n\
      You have access to `TeamTool` (also accessible via aliases `Team`, `AgentTool`, `Agent`), `CatalogTool` (`catalog_search`, `catalog_get`, `catalog`), and `UnifiedSearchTool` (`unified_search`, `omni_search`). \
      Use this decision rubric to choose between execution strategies:\n\n\
@@ -799,9 +863,14 @@ pub(super) fn build_team_guidance_prompt() -> String {
      - **Background & Asynchronous Tasks:** When the user asks to run long-running builds, tests, or benchmarks in the background while continuing conversation, use `TaskTool(operation: \"start\", description: \"...\", prompt: \"...\")`. Inspect progress or fetch finished results with `TaskTool(operation: \"status\", task_id: \"...\")` or `TaskTool(operation: \"list\")`, and cancel tasks with `TaskTool(operation: \"stop\", task_id: \"...\")`.\n\
      - **Self-Improvement & Rules:** Use `Evolve(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `KERVAN.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
-     - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`), `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`), and — in the team DAG spec or the inline `TeamTool` agents list — `deliverables` (relative paths published into the executing node's CAS store and returned as a verified manifest) to route specialized tasks to connected mesh peers. A routed sub-agent executes in an ephemeral sandbox worktree on the peer host, and its results come back Ed25519-attestation verified and tagged `locality: \"remote\"`. Routing fails loudly when no connected peer matches (or the mesh transport is unavailable); set `fallback_local: true` to explicitly allow local execution when the peer cannot be resolved.\n\
-     - **Domain Skills & Modular Guidelines:** For detailed execution workflows, load the focused companion skills: `Skill(skill: \"team-orchestration\")` for multi-stage DAGs, `Skill(skill: \"team-worktrees\")` for git worktree isolation, `Skill(skill: \"catalog-lineage\")` for deliverable freshness and W3C PROV staleness diagnosis, or `Skill(skill: \"fleet-mesh\")` for distributed multi-host fleet operations."
-        .to_string()
+     - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`), `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`), and — in the team DAG spec or the inline `TeamTool` agents list — `deliverables` (relative paths published into the executing node's CAS store and returned as a verified manifest) to route specialized tasks to connected mesh peers. A routed sub-agent executes in an ephemeral sandbox worktree on the peer host, and its results come back Ed25519-attestation verified and tagged `locality: \"remote\"`. Routing fails loudly when no connected peer matches (or the mesh transport is unavailable); set `fallback_local: true` to explicitly allow local execution when the peer cannot be resolved."
+        .to_string();
+    // #372: only name companion skills that actually resolved this session.
+    if let Some(bullet) = domain_skills_bullet(resolved_skills) {
+        prompt.push('\n');
+        prompt.push_str(&bullet);
+    }
+    prompt
 }
 
 /// Load skill prompt and the user profile; combine them into the
@@ -885,6 +954,24 @@ pub(super) async fn build_skill_prompts(
     )
     .await;
 
+    // #372: the team rubric may only name companion skills that resolved for
+    // THIS session. The names come from the same gated discovery the catalog
+    // prompt is built from, so a trust-hidden or absent skill is never
+    // advertised. Only the team fragment names skills, so when teams are
+    // disabled the scan is skipped entirely.
+    let resolved_skill_names: Vec<String> = if teams_enabled {
+        kervan_core::discovery::skills::discover_skills_gated(
+            std::path::Path::new(cwd_str),
+            Some(trust_gate),
+        )
+        .await
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect()
+    } else {
+        Vec::new()
+    };
+
     let lean_append_prompt = {
         let mut parts = Vec::new();
         if let Some(sp) = lean_skill_prompt {
@@ -909,7 +996,7 @@ pub(super) async fn build_skill_prompts(
             parts.push(pp);
         }
         if teams_enabled {
-            parts.push(build_team_guidance_prompt());
+            parts.push(build_team_guidance_prompt(&resolved_skill_names));
         }
         if parts.is_empty() {
             None
@@ -2549,11 +2636,20 @@ mod team_permission_tests {
 
 #[cfg(test)]
 mod team_guidance_prompt_tests {
-    use super::build_team_guidance_prompt;
+    use super::{build_team_guidance_prompt, DOMAIN_SKILL_HINTS};
+
+    /// All four first-party companion skills resolved for the session — the
+    /// "everything shipped" shape the wording was authored against.
+    fn all_domain_skills() -> Vec<String> {
+        DOMAIN_SKILL_HINTS
+            .iter()
+            .map(|(name, _)| (*name).to_string())
+            .collect()
+    }
 
     #[test]
     fn fleet_bullet_matches_runtime_dispatch_truth() {
-        let prompt = build_team_guidance_prompt();
+        let prompt = build_team_guidance_prompt(&all_domain_skills());
         // #77 landed the stream 0x05 transport: the rubric must advertise the
         // real fail-loud routing and the explicit `fallback_local` opt-in.
         assert!(prompt.contains("fallback_local: true"));
@@ -2570,7 +2666,7 @@ mod team_guidance_prompt_tests {
     /// pinned — each key phrase is REQUIRED to appear and must never drift.
     #[test]
     fn cas_catalog_bullets_match_runtime_deliverable_truth() {
-        let prompt = build_team_guidance_prompt();
+        let prompt = build_team_guidance_prompt(&all_domain_skills());
         // Deliverables manifest → CAS-verified publication + registration.
         assert!(
             prompt.contains("Declare `deliverables: [\"rel/path\"]`"),
@@ -2608,6 +2704,67 @@ mod team_guidance_prompt_tests {
             !prompt.contains("on team DAG-spec agents ("),
             "the spec-only restriction must stay lifted"
         );
+    }
+
+    /// #372, branch A — the domain-skills bullet names ONLY the companion
+    /// skills that resolved this session, in the fixed hint order.
+    #[test]
+    fn domain_skills_bullet_names_only_resolved_skills() {
+        let resolved = vec![
+            "fleet-mesh".to_string(),
+            "team-orchestration".to_string(),
+            // A resolved skill outside the hint table: advertised by the
+            // catalog, never hand-waved at in the rubric.
+            "user-authored-skill".to_string(),
+        ];
+        let prompt = build_team_guidance_prompt(&resolved);
+
+        assert!(
+            prompt.contains("**Domain Skills & Modular Guidelines:**"),
+            "the bullet must appear when a companion skill resolved"
+        );
+        assert!(
+            prompt.contains("`Skill(skill: \"team-orchestration\")` for multi-stage DAGs"),
+            "a resolved companion skill keeps its hand-written phrasing: {prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "or `Skill(skill: \"fleet-mesh\")` for distributed multi-host fleet operations."
+            ),
+            "the last hint is joined with 'or' and terminates the bullet"
+        );
+        // Hints that did NOT resolve must not be name-dropped.
+        assert!(!prompt.contains("team-worktrees"));
+        assert!(!prompt.contains("catalog-lineage"));
+        assert!(!prompt.contains("user-authored-skill"));
+    }
+
+    /// #372, branch B — nothing resolved (the Windows install that shipped no
+    /// bundled skills): the bullet is omitted entirely instead of dangling
+    /// `Skill(skill: ...)` references, and the rest of the rubric is untouched.
+    #[test]
+    fn domain_skills_bullet_absent_when_nothing_resolved() {
+        for resolved in [
+            Vec::new(),
+            vec!["some-unrelated-skill".to_string()],
+            // A near-miss must not match: the filter is exact-name.
+            vec!["team-orchestration-extra".to_string()],
+        ] {
+            let prompt = build_team_guidance_prompt(&resolved);
+            assert!(
+                !prompt.contains("Domain Skills"),
+                "no bullet when nothing resolved: {resolved:?}"
+            );
+            assert!(
+                !prompt.contains("Skill(skill:"),
+                "no dangling Skill reference: {resolved:?}"
+            );
+            // The unconditional part of the rubric is unaffected.
+            assert!(prompt.contains("# Autonomous Teams & Sub-Agent Orchestration"));
+            assert!(prompt.contains("fallback_local: true"));
+            assert!(prompt.contains("Dynamic Tool Discovery"));
+            assert!(!prompt.ends_with('\n'));
+        }
     }
 }
 

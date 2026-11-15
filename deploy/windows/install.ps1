@@ -93,6 +93,58 @@ if (-not $exe) {
 }
 Write-Ok "Daemon executable: $exe"
 
+# ── 1b. Built-in skills (#372) ──────────────────────────────────────────
+# Same installer the Unix path uses: `kervan-core skills install --bundled`
+# (ONE implementation, so the platforms cannot drift). It writes a marker
+# (`<skills>\.kervan-bundled.json`), reports those entries as `builtin` in
+# `kervan skills status`, and never silently clobbers a skill the operator
+# edited - those are skipped + backed up under `.bundled-backup\<ts>\`.
+#
+# Source: the `skills\` directory shipped next to the exe in the release zip
+# (see scripts/package-windows.ps1), or the repo's `.kervan\skills` for a
+# source install. Degrades with a loud warning: a missing skill tree must not
+# abort a service install, but it must not look like success either.
+function Install-BundledSkills([string]$SourceSkills, [string]$TargetHome) {
+    if (-not (Test-Path -LiteralPath $SourceSkills -PathType Container)) {
+        Write-Warn "no bundled skills at $SourceSkills - skipping (run from the repo, or use a release asset that ships a skills\ folder)"
+        return
+    }
+    $cliArgs = @('skills', 'install', '--bundled', '--source', $SourceSkills)
+    # Pin the target explicitly: brand::home() returns KERVAN_HOME verbatim,
+    # and the daemon may be running under a DIFFERENT KERVAN_HOME (LocalSystem
+    # mode uses the service-scoped one), so both roots get the same set.
+    $previousHome = $env:KERVAN_HOME
+    $env:KERVAN_HOME = $TargetHome
+    try {
+        & $exe @cliArgs
+        $code = $LASTEXITCODE
+    } finally {
+        $env:KERVAN_HOME = $previousHome
+    }
+    if ($code -ne 0) {
+        Write-Warn "bundled-skill install failed (exit $code) for $TargetHome\skills"
+        Write-Warn 'continuing WITHOUT bundled skills: no .kervan-bundled.json marker,'
+        Write-Warn 'no skill-edit protection, and `kervan skills status` will report every entry as user.'
+        return
+    }
+    Write-Ok "Built-in skills -> $TargetHome\skills (marker: .kervan-bundled.json)"
+}
+
+# Source tree: release-layout `skills\` beside the exe first, then the repo's
+# `.kervan\skills` (source installs / developer builds).
+$repoRoot      = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$exeDir        = Split-Path -Parent $exe
+$bundledSource = Join-Path $exeDir 'skills'
+if (-not (Test-Path -LiteralPath $bundledSource -PathType Container)) {
+    $bundledSource = Join-Path $repoRoot '.kervan\skills'
+}
+
+# Target: the operator-visible KERVAN_HOME (default $HOME\.kervan). LocalSystem
+# installs additionally seed the service-scoped KERVAN_HOME, because that is
+# what the daemon process actually reads.
+$userHome = if ($env:KERVAN_HOME) { $env:KERVAN_HOME } else { Join-Path $HOME '.kervan' }
+$targetHomes = @($userHome)
+
 # ── 2. Resolve service account + shared rendezvous directory ────────────
 # LocalSystem resolves %TEMP% as C:\Windows\Temp and ~ as the SYSTEM profile,
 # so without a pinned KERVAN_SOCKET_DIR the service's discovery metadata
@@ -119,6 +171,19 @@ New-Item -ItemType Directory -Force -Path $socketDir | Out-Null
 $env:KERVAN_SOCKET_DIR = $socketDir
 if ($serviceHome) {
     New-Item -ItemType Directory -Force -Path $serviceHome | Out-Null
+}
+
+# --- 2b. Install the bundled skills (#372) ---
+# LocalSystem runs the daemon with the service-scoped KERVAN_HOME, so the same
+# skill set is seeded there as well; otherwise the daemon would advertise no
+# skills while the operator's own CLI sees them.
+if ($serviceHome) {
+    $targetHomes += (Join-Path $serviceHome '.kervan')
+}
+$skillHomes = @()
+foreach ($skillsHome in ($targetHomes | Select-Object -Unique)) {
+    Install-BundledSkills -SourceSkills $bundledSource -TargetHome $skillsHome
+    $skillHomes += $skillsHome
 }
 
 # ── 3. Replace an existing service ──────────────────────────────────────
@@ -251,7 +316,6 @@ if ($ready) {
 }
 
 # ── 8. Post-install summary ─────────────────────────────────────────────
-$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $cliMjs   = Join-Path $repoRoot 'ts-ipc\dist\kervan.mjs'
 $healthCmd = if (Test-Path $cliMjs) { "node `"$cliMjs`" health" }
              else { "npx tsx `"$repoRoot\ts-ipc\cli.ts`" health" }
@@ -273,6 +337,11 @@ Write-Host 'Pipe:            \\.\pipe\kervan-kervan.sock'
 $rendezvousNote = if ($svcEnvFailed) { "$socketDir (UNVERIFIED - service env write failed, see warnings above)" } else { $socketDir }
 Write-Host "Rendezvous dir:  $rendezvousNote"
 Write-Host "Service config:  $configHome"
+if ($skillHomes.Count -gt 0) {
+    Write-Host "Skills:          $(($skillHomes | Select-Object -Unique) -join ', ') (marker: .kervan-bundled.json)"
+} else {
+    Write-Host 'Skills:          NONE installed (see warnings above)'
+}
 Write-Host ''
 Write-Host 'Logs: the daemon logs to stdout only; service-mode file logging is a'
 Write-Host 'follow-up. Start/stop errors: Event Viewer > Windows Logs > Application.'
