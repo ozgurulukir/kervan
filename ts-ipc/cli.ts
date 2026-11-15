@@ -40,6 +40,11 @@ import { isGlobalCommand } from "./cli/globalCommands.js";
 import { reloadDaemonConfig } from "./cli/configRecovery.js";
 import { runSkillsCommand } from "./skillsCli.js";
 import { buildCommandTable } from "./cli/commandTable.js";
+import {
+  oneShotHelpText,
+  renderOneShotCommands,
+  wantsHelp,
+} from "./cli/oneShotCommands.js";
 import { timeSince } from "./cli/timeSince.js";
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
 import * as fs from "fs";
@@ -813,33 +818,14 @@ function printHelp(): void {
   console.log(`  kervan [OPTIONS] [PROMPT]`);
   console.log(`  <command> | kervan [OPTIONS] [PROMPT]\n`);
   console.log(`${BOLD}COMMANDS:${RESET}`);
-  console.log(
-    `  init                Interactive LLM provider setup (wizard; alias: onboard)`,
-  );
-  console.log(
-    `  doctor [--probe]    Run system diagnostics (live provider check with --probe)`,
-  );
-  console.log(
-    `  health [all]        Show daemon tool health (--json for raw output)`,
-  );
-  console.log(
-    `  mesh [command]      Inspect fleet mesh, discover peers, and pair nodes`,
-  );
-  console.log(
-    `  evolution [command] Trajectory attribution: stats [--json] | export --out <path>`,
-  );
-  console.log(
-    `  skills [command]    Skills scan/install: status [--json] | install --bundled --source <dir>`,
-  );
-  console.log(
-    `  trust add|list|revoke  Manage workspace trust (add --scope full|read-only)`,
-  );
-  console.log(
-    `  config reload       Re-read the global config in a running daemon (works untrusted)`,
-  );
-  console.log(
-    `  completion <shell>  Generate shell completion script (bash, zsh, fish)\n`,
-  );
+  // The command list lives in one place (`cli/oneShotCommands.ts`) and is
+  // pinned against the dispatch chain by `oneShotCommands.test.ts`, so a new
+  // one-shot subcommand cannot be added to one surface and forgotten on the
+  // other (#390).
+  for (const line of renderOneShotCommands()) {
+    console.log(line);
+  }
+  console.log("");
   console.log(`${BOLD}OPTIONS:${RESET}`);
   console.log(
     `  -p, --prompt <text> Run one-shot prompt and exit (non-interactive)`,
@@ -1445,13 +1431,20 @@ async function main() {
     process.exit(await runOnboard(args.slice(1)));
   }
 
-  if (args.includes("-h") || args.includes("--help")) {
-    printHelp();
+  if (args.includes("-v") || args.includes("--version")) {
+    printVersion();
     process.exit(0);
   }
 
-  if (args.includes("-v") || args.includes("--version")) {
-    printVersion();
+  // #390: a KNOWN one-shot subcommand answers `--help` itself, with its own
+  // usage text, and never opens a session. This runs before the dispatch chain
+  // so the text cannot depend on daemon state; `skills` and `trust` deliberately
+  // return null here because their `--help` is forwarded to the Rust binary,
+  // which owns the authoritative usage. The generic top-level help is now a
+  // fallback, asked after the whole chain below.
+  const ownHelp = oneShotHelpText(args[0]);
+  if (ownHelp !== null && wantsHelp(args)) {
+    console.log(ownHelp);
     process.exit(0);
   }
 
@@ -1480,6 +1473,15 @@ async function main() {
   // different surface and is deliberately untouched.
   if (args[0] === "skills") {
     process.exit(runSkillsCommand(args.slice(1), binaryPath));
+  }
+
+  // #390: the generic top-level help is the FALLBACK — asked only after every
+  // one-shot dispatch above has had the chance to answer its own `--help`.
+  // Here is where `kervan --help`, `kervan -h` and `kervan <unknown> --help`
+  // land, which is exactly the pre-#390 behaviour for those forms.
+  if (args.includes("-h") || args.includes("--help")) {
+    printHelp();
+    process.exit(0);
   }
 
   // #370 safety net: a GLOBAL command that fell through the dispatch above

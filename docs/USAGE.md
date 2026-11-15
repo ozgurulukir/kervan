@@ -367,6 +367,28 @@ kervan-whatsapp         # long-running process
 /exit        (CLI-only) Exit terminal REPL
 ```
 
+### One-shot subcommands (no REPL)
+
+Every subcommand below is dispatched before the session path, so none of them
+opens a session, costs a model call, or trips the workspace trust gate. Each one
+answers `kervan <command> --help` with its **own** usage — never the top-level
+help — and exits 0:
+
+```bash
+kervan init [--preset <id> ...]     # interactive / scripted provider setup (alias: onboard)
+kervan doctor [--probe]             # local diagnostics; --probe is a free metadata call
+kervan health [all] [--json]        # daemon tool health (exit 1 if a tool is Disabled)
+kervan mesh [command]               # fleet mesh: status|peers|scan|pending|pair|approve|…
+kervan evolution [command]          # trajectory attribution: stats [--json] | export --out <p>
+kervan skills [command]             # skills scan/install: status [--json] | install --bundled
+kervan trust add|list|revoke        # workspace trust registry (add --scope full|read-only)
+kervan config reload                # re-read the global config in a running daemon
+```
+
+`kervan --help` / `-h` prints the top-level help, `kervan --version` / `-v` the
+version. `kervan trust --help` and `kervan skills --help` forward to
+`kervan-core`, which owns their authoritative usage text.
+
 The daemon's tool health is also queryable without the REPL:
 
 ```bash

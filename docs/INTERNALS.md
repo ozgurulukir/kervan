@@ -1190,6 +1190,43 @@ Single home for per-OS code so callers never branch on the target OS. Introduced
 - **`ipc.rs`** — dual transport over the `interprocess` crate (tokio feature): unix domain sockets on unix (filesystem-path local-socket name, post-bind `0600` socket file unchanged), named pipes on Windows. One wire format (newline-delimited JSON-RPC); `IpcServer`/`IpcConnection` are transport-agnostic via `tokio::io::split`. The IPC protocol, framing and unix permission behavior are invariants, not implementation details.
 - **`ts-ipc/platform.ts`** (Faz 2, node side) — the TypeScript mirror of `paths.rs`: `getSocketDir`/`fixedSocketPath`/`pipeSuffix`/`resolveConnectPath`/`toConnectPath`, plus the win32 existsSync-skip rules — named pipes cannot be stat'ed, so `fsProbeSupported` gates filesystem probes, absence surfaces from the connect itself (`isDaemonAbsentError`, `connectUntilClosed`), and `IpcClient.connect` funnels every client surface through `toConnectPath` (identity on unix, so POSIX behavior is byte-for-byte unchanged). `getSocketDir` honors `KERVAN_SOCKET_DIR` first (non-blank wins verbatim), mirroring the Rust override so service and clients resolve the same metadata root, and `resolveDaemonConnectPath` mirrors the Rust client's fixed-first resolution — on win32 one-shot clients dial the fixed pipe directly (the daemon always binds it there) instead of missing it via the per-cwd fallback. Pipe-name derivation parity is pinned by the shared fixture `ts-ipc/test-vectors.json`, read at runtime by the TS suite and compiled into `paths.rs` via `include_str!` — adding a vector requires updating both suites in the same commit.
 
+### 16. 🔒 Tool-Output Redaction (`engine/security.rs::redact_secrets`)
+
+Every tool result, command output and exported trajectory row passes through
+`redact_secrets` before anyone reads it (and again before it reaches a prompt,
+a log or the wire). It is deliberately small — seven regex rules, a marker and a
+merge — so its behaviour is stated here as it IS, not as an aspiration:
+
+- **Patterns.** `Bearer <token>`, a `key = value` rule (`api_key`, `token`,
+  `secret`, `password`, case-insensitive, `:` or `=`), `sk-…`, `ghp_…`,
+  `github_pat_…`, `AKIA…` (AWS), `xox[baprs]-…` (Slack). Adding a rule is the
+  only way to widen what counts as a secret; the span logic below never decides
+  *whether* something is a secret.
+- **One input, union of spans.** All rules are matched against the SAME input
+  text and the union of their byte spans is masked with `[REDACTED]`. A rule can
+  no longer consume a prefix of a longer secret and hand the remainder back
+  (`api_key: api_key=SECRET` used to leave `=SECRET` in the clear, #384).
+- **Overlapping keyword scan.** The `key = value` rule is matched at *every*
+  plausible start offset (an ASCII letter), not through `find_iter` — a
+  non-overlapping scan never examines a pair nested inside another pair's value
+  (`api_key: api_key: SECRET` used to leak the inner secret, #388). The span
+  union then collapses the nesting into one marker.
+- **`=` continues, `:` does not.** A keyword match's span is extended across
+  `=`-joined continuations (base64 padding, a nested pair, a nested `ghp_…`), so
+  a value that legitimately contains `=` is masked as a whole. `:` is
+  deliberately NOT a continuation joiner — it appears in prose and in URLs, so
+  `… token: abc:b` masks the pair and leaves `[REDACTED]:b` as plain text.
+  A `=` followed by a non-value byte (space, `,`, `;`, newline) ends the span.
+- **Single pass for nesting.** Nesting resolves in ONE pass (pinned by
+  `redaction_resolves_nesting_in_a_single_pass`); the loop only re-runs while a
+  pass changed something, and `MAX_REDACTION_PASSES = 8` is a termination bound
+  on adversarial input, never the mechanism.
+- **Touching, not overlapping, spans stay separate.** Two neighbouring secrets
+  keep two markers; only genuinely overlapping spans merge into one.
+- **Fail-open by construction.** An unparsable/malformed input is returned
+  unchanged rather than dropped, and masking never removes non-matched text:
+  the function is a pure `&str -> String`.
+
 ## See also
 
 - [Mesh mailbox interim-state (PR #129 fold-in)](mesh-mailbox-interim-state.md)
@@ -1266,7 +1303,11 @@ never publish a partial entry:
   user-authored skill is never silently adopted;
 - remnants of a crashed run (`*.kervan-stage-<pid>` / `*.old-<pid>`) are swept
   at the start of the next run, so the garbage can neither accumulate nor become
-  a visible skill;
+  a visible skill. The sweep is ownership-checked (#390): a remnant is only
+  removed when the entry name it shadows is a source skill of this run or a name
+  the marker already records, so an operator skill literally called
+  `alpha.old-1234` (or a flat `beta.md.kervan-stage-1234`) is left alone. Every
+  removal is logged — `kervan skills install: swept leftover '<path>'`;
 - a source tree that yields **zero** skills is a hard error and writes nothing
   (no marker, no skills), because an empty marker set would demote every
   installed builtin to a later `conflict`.
