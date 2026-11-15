@@ -177,10 +177,33 @@ if [ -d "$INSTALL_DIR/gateways/whatsapp" ]; then
 fi
 
 # 7. Built-in Skills & Templates
+# Delegates to the Rust bundled-skill installer (#372) instead of a blind
+# `cp -r`: it tracks what it installed in <skills>/.kervan-bundled.json, marks
+# those entries as `builtin` provenance in `kervan skills status`, and
+# preserves (skips + backs up) any skill you edited. `--force-bundled`
+# overwrites regardless.
+CORE_BIN="$SCRIPT_DIR/kervan-core/target/release/kervan-core"
 if [ -d "$SCRIPT_DIR/.kervan/skills" ]; then
-  mkdir -p "$INSTALL_DIR/skills"
-  cp -r "$SCRIPT_DIR/.kervan/skills/." "$INSTALL_DIR/skills/"
-  echo "✓ Built-in skills → $INSTALL_DIR/skills/"
+  # KERVAN_HOME is pinned to INSTALL_DIR so the CLI and the rest of this script
+  # always agree on the skills root, even when KERVAN_HOME was exported.
+  if KERVAN_HOME="$INSTALL_DIR" "$CORE_BIN" skills install --bundled \
+       --source "$SCRIPT_DIR/.kervan/skills"; then
+    echo "✓ Built-in skills → $INSTALL_DIR/skills/ (marker: .kervan-bundled.json)"
+  else
+    echo ""
+    echo "⚠️  ────────────────────────────────────────────────────────────────"
+    echo "⚠️  Bundled-skill installer FAILED — falling back to a plain copy."
+    echo "⚠️  In this fallback path:"
+    echo "⚠️    • there is NO .kervan-bundled.json marker"
+    echo "⚠️    • skill-edit protection is NOT active (the copy overwrites edits)"
+    echo "⚠️    • provenance is NOT active (every entry reports source: user)"
+    echo "⚠️  Re-run this installer (or '$CORE_BIN skills install --bundled"
+    echo "⚠️    --source <repo>/.kervan/skills') once the failure above is fixed."
+    echo "⚠️  ────────────────────────────────────────────────────────────────"
+    mkdir -p "$INSTALL_DIR/skills"
+    cp -r "$SCRIPT_DIR/.kervan/skills/." "$INSTALL_DIR/skills/"
+    echo "⚠️  Built-in skills → $INSTALL_DIR/skills/ (UNPROTECTED plain copy)"
+  fi
 fi
 if [ -d "$SCRIPT_DIR/kervan-core/tests/fixtures" ]; then
   mkdir -p "$INSTALL_DIR/fixtures"

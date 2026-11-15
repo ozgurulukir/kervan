@@ -582,3 +582,49 @@ rm ~/.local/bin/kervan*
 - [Features & command reference](FEATURES.md)
 - [Permission system](PERMISSIONS.md)
 - [Operations runbook](OPERATIONS_RUNBOOK.md)
+
+## What `install.sh` installs, and where (#372)
+
+`./install.sh` builds the Rust core and then lays everything into
+`${KERVAN_HOME:-$HOME/.kervan}`:
+
+| Path                                 | Contents                                                      |
+| ------------------------------------ | ------------------------------------------------------------- |
+| `bin/kervan-core`, `bin/kervan-team` | Rust daemon/team binaries                                     |
+| `ts-ipc/`, `gateways/*`              | CLI bundle + gateway sources                                  |
+| `skills/`                            | the first-party built-in skills (see below)                   |
+| `skills/.kervan-bundled.json`        | installer marker (provenance + edit protection)               |
+| `fixtures/`                          | DAG templates used by the test suite                          |
+| `workspace/KERVAN.md`                | workspace instructions with the Domain Skills Guide synced in |
+| `docs/`                              | documentation copies                                          |
+
+### The skills step
+
+Step 7 no longer `cp -r`s the tree. It runs the same installer the Windows
+path uses:
+
+```bash
+KERVAN_HOME="$INSTALL_DIR" kervan-core skills install --bundled \
+  --source "$SCRIPT_DIR/.kervan/skills"
+```
+
+So a reinstall **keeps your edits**: a bundled skill you modified is skipped
+and backed up under `skills/.bundled-backup/<timestamp>/`, and the rest is
+reported as `builtin` in `kervan skills status`. `--force-bundled` overwrites
+everything:
+
+```bash
+~/.kervan/bin/kervan-core skills install --bundled \
+  --source ~/.kervan/skills-cache --force-bundled   # or point at a fresh checkout
+```
+
+If the subcommand itself fails (e.g. a broken binary), `install.sh` prints a
+loud `⚠️` block and falls back to `cp -r`. **In that fallback path there is no
+marker**: skill-edit protection and provenance are NOT active, and the next
+`cp -r` overwrites your edits. Re-run the installer once the cause is fixed.
+
+### Overriding a built-in skill safely
+
+Put your version at `<repo>/.kervan/skills/<name>/SKILL.md` (project scope wins
+over the brand-home copy), or run the installer with `--force-bundled` and
+accept that later reinstall is not protected for that entry.
