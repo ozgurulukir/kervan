@@ -316,7 +316,7 @@ pub async fn resolve_skill_with_home(
                 )
             {
                 let canonical = trust::canonicalize(cwd);
-                let canonical_str = canonical.to_string_lossy().into_owned();
+                let canonical_str = trust::sanitize_display(&canonical.to_string_lossy());
                 let sha = trust::path_sha256(&canonical);
                 return Some(SkillResolution::BlockedByTrustGate {
                     skill,
