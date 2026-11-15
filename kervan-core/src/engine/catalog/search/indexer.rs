@@ -103,6 +103,7 @@ pub fn build_document(
             .trim_end_matches(['/', '\\'])
             .rsplit(['/', '\\'])
             .next()
+            .filter(|s| !s.is_empty())
             .unwrap_or(&rel_path_str)
             .to_string()
     };
@@ -187,5 +188,25 @@ mod tests {
         assert_eq!(doc.urn, "urn:kervan:artifact:auth:jwt.rs");
         assert!(doc.to_search_text().contains("verify_jwt"));
         assert!(doc.to_search_text().contains("Verifies token signatures"));
+    }
+
+    #[test]
+    fn test_build_document_windows_backslash_fallback_name() {
+        let temp = tempdir().unwrap();
+        let entry = IndexEntry {
+            urn: "urn:kervan:artifact:docs:design.md".to_string(),
+            category: IndexCategory::Artifact,
+            name: String::new(),
+            relative_path: PathBuf::from(r"docs\specs\design.md\"),
+            content_hash: "def456".to_string(),
+            size_bytes: 0,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: json!({}),
+        };
+
+        let doc = build_document("docs-svc", temp.path(), &entry, true, 64 * 1024);
+        assert_eq!(doc.name, "design.md");
     }
 }
