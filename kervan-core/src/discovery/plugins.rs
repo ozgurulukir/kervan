@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tokio::fs;
+
+use super::UserHomes;
 
 /// A discovered plugin
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -25,13 +27,23 @@ struct PluginManifest {
 
 /// Discover plugins from standard directories.
 /// Plugins are directories in .kervan/plugins/ containing a plugin.json manifest.
+///
+/// User plugins come from the brand home (`KERVAN_HOME`, else `~/.kervan`) and
+/// from the legacy `~/.kervan` root when it is a different directory (#371).
 pub async fn discover_plugins(cwd: &Path) -> Vec<PluginInfo> {
+    discover_plugins_with_homes(cwd, &UserHomes::from_env()).await
+}
+
+/// Hermetic twin of [`discover_plugins`] with the user homes injected (#371):
+/// the brand home (`KERVAN_HOME`) and the legacy `$HOME` base. Roots that
+/// resolve to the same directory are scanned once, so the
+/// `KERVAN_HOME`-unset case is byte-identical to the pre-#371 scan.
+pub(crate) async fn discover_plugins_with_homes(cwd: &Path, homes: &UserHomes) -> Vec<PluginInfo> {
     let mut plugins = Vec::new();
 
-    // User plugins: ~/.kervan/plugins/
-    if let Some(home) = dirs_path() {
-        let user_plugins = home.join(".kervan").join("plugins");
-        if let Ok(entries) = scan_plugins_dir(&user_plugins, "user").await {
+    // User plugins: <brand home>/plugins, then <legacy $HOME>/.kervan/plugins
+    for root in homes.kervan_roots() {
+        if let Ok(entries) = scan_plugins_dir(&root.path.join("plugins"), "user").await {
             plugins.extend(entries);
         }
     }
@@ -94,8 +106,4 @@ async fn scan_plugins_dir(dir: &Path, source: &str) -> Result<Vec<PluginInfo>, s
     }
 
     Ok(plugins)
-}
-
-fn dirs_path() -> Option<PathBuf> {
-    std::env::var("HOME").ok().map(PathBuf::from)
 }

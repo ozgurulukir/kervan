@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tokio::fs;
+
+use super::UserHomes;
 
 /// A discovered MCP server configuration.
 ///
@@ -51,28 +53,40 @@ struct McpServerEntry {
 
 /// Discover all MCP server configurations from standard locations.
 /// Reads from (first definition of a name wins):
-///   - ~/.kervan/mcp.json (user scope)
-///   - ~/.kervan/plugins/*/mcp.json (user plugins)
+///   - `<KERVAN_HOME|~/.kervan>/mcp.json` (user scope, brand home first — #371)
+///   - `~/.kervan/mcp.json` (legacy user scope, when it is a different dir)
+///   - `<user>/plugins/*/mcp.json` for each user root above (user plugins)
 ///   - .kervan/mcp.json in cwd (project scope)
 ///   - .kervan/plugins/*/mcp.json in cwd (project plugins)
 ///   - .kervan/mcp.local.json in cwd (local scope, gitignored)
 pub async fn discover_mcp_servers(cwd: &Path) -> Vec<McpServerInfo> {
-    let home = dirs_path();
-    discover_mcp_servers_in(home.as_deref(), cwd).await
+    discover_mcp_servers_with_homes(cwd, &UserHomes::from_env()).await
 }
 
 /// Hermetic twin of [`discover_mcp_servers`] with the home directory
-/// injected (tests pass a tempdir; production passes `$HOME`).
+/// injected (tests pass a tempdir; production passes `$HOME`). `home` doubles
+/// as the brand-home base (#371), i.e. the `KERVAN_HOME`-unset shape, so the
+/// brand and legacy roots collapse into one.
 pub async fn discover_mcp_servers_in(home: Option<&Path>, cwd: &Path) -> Vec<McpServerInfo> {
+    discover_mcp_servers_with_homes(cwd, &UserHomes::from_legacy_home(home)).await
+}
+
+/// [`discover_mcp_servers`] with both user homes injected (#371): the brand
+/// home (`KERVAN_HOME`) and the legacy `$HOME` base. Deduped roots, so a
+/// relocated home never double-reads the legacy files.
+pub(crate) async fn discover_mcp_servers_with_homes(
+    cwd: &Path,
+    homes: &UserHomes,
+) -> Vec<McpServerInfo> {
     let mut servers = Vec::new();
 
-    // User-level config: ~/.kervan/mcp.json
-    if let Some(home) = home {
-        let user_config = home.join(".kervan").join("mcp.json");
-        servers.extend(load_mcp_config(&user_config, "user").await);
+    // User-level config + plugin MCP configs, brand home first (#371).
+    for root in homes.kervan_roots() {
+        // User-level config: <root>/mcp.json
+        servers.extend(load_mcp_config(&root.path.join("mcp.json"), "user").await);
 
-        // Plugin MCP configs: ~/.kervan/plugins/*/mcp.json
-        servers.extend(scan_plugin_mcp(&home.join(".kervan").join("plugins")).await);
+        // Plugin MCP configs: <root>/plugins/*/mcp.json
+        servers.extend(scan_plugin_mcp(&root.path.join("plugins")).await);
     }
 
     // Project-level config: <cwd>/.kervan/mcp.json
@@ -189,8 +203,4 @@ pub(super) async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerI
             }
         })
         .collect()
-}
-
-fn dirs_path() -> Option<PathBuf> {
-    std::env::var("HOME").ok().map(PathBuf::from)
 }

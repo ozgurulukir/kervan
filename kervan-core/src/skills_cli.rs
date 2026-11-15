@@ -93,7 +93,7 @@ fn reason_detail(reason: &SkipReason) -> String {
             "frontmatter has no description (or an empty one); descriptions are required".to_string()
         }
         SkipReason::ShadowedByPrecedence { by } => format!(
-            "shadowed by an earlier scan root: {} (precedence: project/.kervan > project/.agents > ~/.kervan > ~/.agents)",
+            "shadowed by an earlier scan root: {} (precedence: project/.kervan > project/.agents > brand home <KERVAN_HOME|~/.kervan>/skills > legacy ~/.kervan/skills > ~/.agents/skills)",
             by.display()
         ),
         SkipReason::TrustHidden { workspace_sha } => format!(

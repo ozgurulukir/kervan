@@ -5,7 +5,7 @@
 ### Directory Structure
 
 ```
-~/.kervan/                          # User-level (global, cross-project)
+~/.kervan/                          # User-level (global, cross-project) — $KERVAN_HOME replaces this root entirely (#371)
 ├── config.json                      # Main configuration
 ├── memory.jsonl                     # Global long-term memory
 ├── USER.md                         # Persistent user profile (injected into the system prompt)
@@ -30,7 +30,7 @@
 ├── telegram-gateway.pid             # Telegram gateway PID file
 └── telegram-gateway.log             # Telegram gateway log
 
-~/.agents/skills/                    # User-level cross-client skills (agentskills.io convention) — scanned after ~/.kervan/skills, never gated
+~/.agents/skills/                    # User-level cross-client skills (agentskills.io convention) — scanned after the brand-home and legacy ~/.kervan/skills roots, never gated
 
 <project>/.kervan/                  # Project-level
 ├── config.json                      # Project-local config overrides (allowlist only: model, profile, turns, budgets)
@@ -46,7 +46,16 @@
 <project>/.agents/skills/            # Project cross-client skills (agentskills.io convention) — trust-gated like .kervan/skills
 ```
 
-**Skill scan precedence (#322):** `<project>/.kervan/skills` → `<project>/.agents/skills` → `~/.kervan/skills` → `~/.agents/skills` → plugin `skills/` dirs. Project scope overrides user scope (the universal agentskills.io collision convention); within a scope the client-native `.kervan` root wins over the cross-client `.agents` root. Same-name collisions resolve first-wins with a one-line shadow warning; plugin entries are never deduped. Cross-client `.agents` project skills are trust-gated exactly like `.kervan` project skills (see `trust_gate`).
+**Skill scan precedence (#322, brand home per #371):** `<project>/.kervan/skills` → `<project>/.agents/skills` → **brand home** `$KERVAN_HOME/skills` (or `~/.kervan/skills` when `KERVAN_HOME` is unset) → legacy `~/.kervan/skills` → `~/.agents/skills` → plugin `skills/` dirs (`$KERVAN_HOME/plugins/*/skills`, then `~/.kervan/plugins/*/skills`, then `<project>/.kervan/plugins/*/skills`). Project scope overrides user scope (the universal agentskills.io collision convention); within a scope the client-native `.kervan` root wins over the cross-client `.agents` root, and within user scope the brand home wins over the legacy root. Same-name collisions resolve first-wins with a one-line shadow warning; plugin entries are never deduped. Cross-client `.agents` project skills are trust-gated exactly like `.kervan` project skills (see `trust_gate`).
+
+**`KERVAN_HOME` and user-scope discovery (#371):** skill, plugin and MCP-config discovery resolve the user root through the daemon's brand home — `KERVAN_HOME` when set (trimmed; blank = unset), else `~/.kervan` — the same `brand::home()` helper cron, evolution and session state use. So a daemon started with `KERVAN_HOME=/srv/kervan` reads personal skills from `/srv/kervan/skills`, user plugins from `/srv/kervan/plugins/`, and user MCP servers from `/srv/kervan/mcp.json`.
+
+The pre-#371 `$HOME`-derived roots stay as a **legacy fallback**, scanned _after_ the brand home:
+
+- `~/.kervan/skills`, `~/.kervan/plugins/`, `~/.kervan/mcp.json` — still discovered, so an existing home keeps working after an upgrade. When the legacy root differs from the brand home and actually contains skills, discovery prints ONE `kervan skills:` line naming the legacy root and the brand-home path to move to; `kervan-core skills status` shows both roots in the precedence chain.
+- `~/.agents/skills` — unaffected: the cross-client convention has no brand-home equivalent.
+
+When `KERVAN_HOME` is unset the brand home _is_ `~/.kervan`, so the two roots are the same directory and are scanned exactly once (deduped by canonical path): no duplicate catalog entries, no spurious shadow warning, and byte-identical behaviour to before #371.
 
 ### Skill Script Execution Policy
 

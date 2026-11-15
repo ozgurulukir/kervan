@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use super::super::skills::*;
+    use super::super::UserHomes;
     use crate::engine::trust::{build_entry, TrustGateConfig, TrustGrantVia, TrustScope};
     use crate::mesh::events_feed::EventKind;
     use tempfile::tempdir;
@@ -469,8 +470,9 @@ mod tests {
     }
 
     /// Full precedence chain: project/.kervan > project/.agents >
-    /// ~/.kervan > ~/.agents — exactly one winner survives per name and it
-    /// is the highest-precedence root still present.
+    /// ~/.kervan > ~/.agents (the brand-home root of #371 collapses into
+    /// `~/.kervan` when `KERVAN_HOME` is unset) — exactly one winner survives
+    /// per name and it is the highest-precedence root still present.
     #[tokio::test]
     async fn precedence_matrix_native_beats_agents_project_beats_user() {
         let tmp = tempdir().unwrap();
@@ -1247,5 +1249,231 @@ mod tests {
             !rendered.contains("hermetic-proj-prompt"),
             "untrusted project skill must be omitted"
         );
+    }
+    // ---- #371: user-scope roots honour the brand home (KERVAN_HOME) ------
+
+    /// Write a user-scope skill under an explicit brand-home root
+    /// (`<root>/skills/<name>/SKILL.md`) — #371.
+    async fn write_brand_skill(root: &std::path::Path, name: &str) {
+        let skill_dir = root.join("skills").join(name);
+        fs::create_dir_all(&skill_dir).await.unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Test skill {name}\n---\n\n# {name}\n"),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// User-scope client-native (`…/skills`) roots recorded in the snapshot,
+    /// in scan order — the precedence chain the operator sees.
+    fn user_native_roots(diag: &SkillDiagnostics) -> Vec<std::path::PathBuf> {
+        diag.roots
+            .iter()
+            .filter(|r| {
+                r.scope == "user" && r.origin == ORIGIN_KERVAN && r.path.ends_with("skills")
+            })
+            .map(|r| r.path.clone())
+            .collect()
+    }
+
+    /// #371 acceptance: a skill installed under `KERVAN_HOME/skills` loads even
+    /// when the legacy `$HOME/.kervan/skills` root does not exist at all.
+    #[tokio::test]
+    async fn brand_home_only_skill_loads_without_legacy_root() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_brand_skill(brand.path(), "brand-only-skill").await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(names(&diag.loaded), vec!["brand-only-skill"]);
+        let loaded = &diag.loaded[0];
+        assert_eq!(loaded.source, "user");
+        assert!(
+            loaded
+                .path
+                .starts_with(brand.path().to_string_lossy().as_ref()),
+            "skill must come from the brand home: {}",
+            loaded.path
+        );
+
+        // Brand root scanned first; the absent legacy root is still recorded
+        // so the operator sees the whole chain.
+        let roots = user_native_roots(&diag);
+        assert_eq!(roots.len(), 2, "roots: {roots:?}");
+        assert_eq!(roots[0], brand.path().join("skills"));
+        assert_eq!(roots[1], legacy.path().join(".kervan").join("skills"));
+        assert_eq!(diag.count("shadowed_by_precedence"), 0);
+    }
+
+    /// #371 compat: a skill that only exists under the legacy `$HOME/.kervan`
+    /// root still loads, ONE advisory names that root and where to move it,
+    /// and the legacy root is recorded in the precedence chain.
+    #[tokio::test]
+    async fn legacy_home_skill_still_loads_and_advisory_names_the_root() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        let legacy_root = legacy.path().join(".kervan");
+        write_brand_skill(&legacy_root, "legacy-only-skill").await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(names(&diag.loaded), vec!["legacy-only-skill"]);
+        assert_eq!(diag.loaded[0].source, "user");
+        assert_eq!(diag.count("shadowed_by_precedence"), 0);
+
+        // ONE single line, naming the legacy root and the brand-home target.
+        let advisory = legacy_root_advisory(&legacy_root, brand.path());
+        assert!(!advisory.contains('\n'), "advisory must be one line");
+        assert!(
+            advisory.contains(&legacy_root.to_string_lossy().to_string()),
+            "advisory must name the legacy root: {advisory}"
+        );
+        assert!(
+            advisory.contains(&brand.path().join("skills").to_string_lossy().to_string()),
+            "advisory must name the brand-home target: {advisory}"
+        );
+        assert!(
+            advisory.contains("KERVAN_HOME"),
+            "advisory must name the override: {advisory}"
+        );
+
+        // The legacy root itself is a recorded scan root (what
+        // `kervan skills status` shows), brand root first.
+        let roots = user_native_roots(&diag);
+        assert_eq!(
+            roots,
+            vec![brand.path().join("skills"), legacy_root.join("skills")]
+        );
+    }
+
+    /// #371 no-regression: with `KERVAN_HOME` unset (`from_legacy_home` is
+    /// exactly that shape) the brand root IS the legacy root — scanned once,
+    /// so there is no duplicate entry and no bogus shadow diagnostic.
+    #[tokio::test]
+    async fn unset_kervan_home_scans_one_user_root() {
+        let cwd = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_brand_skill(&home.path().join(".kervan"), "single-root-skill").await;
+
+        let diag = discover_skills_diagnostic_with_home(cwd.path(), None, Some(home.path())).await;
+
+        assert_eq!(names(&diag.loaded), vec!["single-root-skill"]);
+        assert_eq!(
+            user_native_roots(&diag),
+            vec![home.path().join(".kervan").join("skills")],
+            "the brand and legacy roots collapse into one"
+        );
+        assert_eq!(diag.count("shadowed_by_precedence"), 0);
+    }
+
+    /// #371 dedupe is canonical, not byte-wise: a legacy `$HOME/.kervan`
+    /// symlinked to the brand home is scanned once.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_legacy_root_is_deduped_canonically() {
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        std::os::unix::fs::symlink(brand.path(), legacy.path().join(".kervan")).unwrap();
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let roots = homes.kervan_roots();
+
+        assert_eq!(roots.len(), 1, "one physical root: {roots:?}");
+        assert!(!roots[0].legacy, "the brand root is the surviving one");
+    }
+
+    /// #371 precedence: brand home beats the legacy root for a same-name
+    /// skill, with exactly ONE shadow diagnostic on the losing copy.
+    #[tokio::test]
+    async fn brand_home_wins_same_name_skill_with_one_shadow() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_brand_skill(brand.path(), "duel-skill").await;
+        write_brand_skill(&legacy.path().join(".kervan"), "duel-skill").await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(diag.loaded.len(), 1, "one winner: {:?}", diag.loaded);
+        assert!(
+            diag.loaded[0]
+                .path
+                .starts_with(brand.path().to_string_lossy().as_ref()),
+            "brand home wins: {}",
+            diag.loaded[0].path
+        );
+        assert_eq!(diag.count("shadowed_by_precedence"), 1);
+        let shadowed = diag
+            .skipped
+            .iter()
+            .find(|s| s.reason.code() == "shadowed_by_precedence")
+            .expect("shadowed legacy copy recorded");
+        assert!(shadowed.path.starts_with(legacy.path()));
+
+        let roots = user_native_roots(&diag);
+        assert_eq!(roots.len(), 2);
+        assert!(
+            roots[0].starts_with(brand.path()),
+            "brand root first: {roots:?}"
+        );
+        assert!(
+            roots[1].starts_with(legacy.path()),
+            "legacy root second: {roots:?}"
+        );
+    }
+
+    /// #371: user-scope PLUGIN skill roots follow the same rule — brand home
+    /// first, legacy `$HOME/.kervan/plugins` still honoured.
+    #[tokio::test]
+    async fn brand_home_plugin_skills_are_discovered() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        let plugin_skill = brand
+            .path()
+            .join("plugins")
+            .join("brand-plugin")
+            .join("skills")
+            .join("brand-plugin-skill");
+        fs::create_dir_all(&plugin_skill).await.unwrap();
+        fs::write(
+            plugin_skill.join("SKILL.md"),
+            "---\nname: brand-plugin-skill\ndescription: from the brand home plugin\n---\n",
+        )
+        .await
+        .unwrap();
+        // Legacy user plugin, still discovered for compatibility.
+        let legacy_skill = legacy
+            .path()
+            .join(".kervan")
+            .join("plugins")
+            .join("legacy-plugin")
+            .join("skills")
+            .join("legacy-plugin-skill");
+        fs::create_dir_all(&legacy_skill).await.unwrap();
+        fs::write(
+            legacy_skill.join("SKILL.md"),
+            "---\nname: legacy-plugin-skill\ndescription: from the legacy plugin\n---\n",
+        )
+        .await
+        .unwrap();
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let scoped = discover_skills_scoped_with_homes(cwd.path(), &homes).await;
+
+        assert_eq!(
+            tuple_names(&scoped),
+            vec!["brand-plugin-skill", "legacy-plugin-skill"]
+        );
+        assert!(scoped
+            .iter()
+            .all(|(s, scope)| s.source.starts_with("plugin:") && *scope == Scope::User));
     }
 }

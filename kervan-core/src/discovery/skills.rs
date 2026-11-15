@@ -5,6 +5,8 @@ use std::sync::{Mutex, OnceLock};
 use tokio::fs;
 
 use super::frontmatter;
+use super::UserHomes;
+use crate::brand;
 use crate::engine::trust::{self, TrustDecision, TrustGateConfig};
 use crate::mesh::events_feed::FeedEvent;
 
@@ -31,10 +33,11 @@ pub const ORIGIN_AGENTS: &str = "agents";
 
 /// Which trust domain a scanned skill belongs to (#321). Tagged from the
 /// scan ROOT — everything under `<cwd>/.kervan/...` (skills and plugin
-/// skills) is [`Scope::Project`], everything under `$HOME/.kervan/...` is
-/// [`Scope::User`] — never by string-matching the serialized `source`
-/// field. User-scope skills come from the operator's own home and are
-/// never gated.
+/// skills) is [`Scope::Project`], everything under the user roots
+/// (`<KERVAN_HOME|$HOME/.kervan>/...` since #371, plus the legacy
+/// `$HOME/.kervan/...` and `$HOME/.agents/...`) is [`Scope::User`] — never by
+/// string-matching the serialized `source` field. User-scope skills come from
+/// the operator's own home and are never gated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
     Project,
@@ -187,21 +190,38 @@ pub async fn discover_skills(cwd: &Path) -> Vec<SkillInfo> {
 /// with the same git-toplevel binding as grant time, so sessions started in
 /// nested directories hit the same registry entry.
 pub async fn discover_skills_gated(cwd: &Path, gate: Option<&TrustGateConfig>) -> Vec<SkillInfo> {
-    discover_skills_gated_with_home(cwd, gate, dirs_path().as_deref()).await
+    discover_skills_gated_with_homes(cwd, gate, &UserHomes::from_env()).await
 }
 
 /// [`discover_skills_gated`] with an explicit user home — test seam that
 /// keeps user-scope prompt/catalog tests hermetic without process-global
 /// `HOME` races (#322).
+///
+/// The injected `home` doubles as the base of the brand home (#371), i.e.
+/// the `KERVAN_HOME`-unset shape, so the brand and legacy roots collapse
+/// into one and the pre-#371 scan set is preserved. Test-only since #371:
+/// production resolves through [`UserHomes::from_env`].
+#[cfg(test)]
 pub(crate) async fn discover_skills_gated_with_home(
     cwd: &Path,
     gate: Option<&TrustGateConfig>,
     home: Option<&Path>,
 ) -> Vec<SkillInfo> {
+    discover_skills_gated_with_homes(cwd, gate, &UserHomes::from_legacy_home(home)).await
+}
+
+/// [`discover_skills_gated`] with both user homes injected (#371): the brand
+/// home (`KERVAN_HOME`) and the legacy `$HOME` base. Never reads the
+/// environment, so brand-vs-legacy precedence is testable hermetically.
+async fn discover_skills_gated_with_homes(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+    homes: &UserHomes,
+) -> Vec<SkillInfo> {
     // Single pipeline: the diagnostic collector IS the discovery path
     // (#333), so the reasons an operator sees can never drift from what
     // discovery actually did.
-    discover_skills_diagnostic_with_home(cwd, gate, home)
+    discover_skills_diagnostic_with_homes(cwd, gate, homes)
         .await
         .loaded
 }
@@ -219,22 +239,34 @@ pub async fn discover_skills_diagnostic(
     cwd: &Path,
     gate: Option<&TrustGateConfig>,
 ) -> SkillDiagnostics {
-    discover_skills_diagnostic_with_home(cwd, gate, dirs_path().as_deref()).await
+    discover_skills_diagnostic_with_homes(cwd, gate, &UserHomes::from_env()).await
 }
 
 /// [`discover_skills_diagnostic`] with an explicit user home — test seam
 /// matching the other `*_with_home` variants (#322): keeps diagnostics
 /// assertions hermetic instead of coupled to the machine's real `HOME`.
+/// Test-only since #371: production resolves through [`UserHomes::from_env`].
+#[cfg(test)]
 pub(crate) async fn discover_skills_diagnostic_with_home(
     cwd: &Path,
     gate: Option<&TrustGateConfig>,
     home: Option<&Path>,
 ) -> SkillDiagnostics {
+    discover_skills_diagnostic_with_homes(cwd, gate, &UserHomes::from_legacy_home(home)).await
+}
+
+/// Diagnostics-collecting discovery with both user homes injected (#371) —
+/// the single implementation every public entry point funnels through.
+pub(crate) async fn discover_skills_diagnostic_with_homes(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+    homes: &UserHomes,
+) -> SkillDiagnostics {
     let mut diag = SkillDiagnostics {
         cwd: cwd.to_path_buf(),
         ..Default::default()
     };
-    let scoped = scan_scoped_with_home(cwd, home, &mut diag).await;
+    let scoped = scan_scoped_with_homes(cwd, homes, &mut diag).await;
     let (skills, events) = match gate {
         Some(gate) => apply_project_trust_gate_diagnostic(scoped, gate, cwd, &mut diag.skipped),
         None => (
@@ -253,15 +285,25 @@ pub(crate) async fn discover_skills_diagnostic_with_home(
 
 /// [`discover_skills_scoped_with_home`] with an explicit user home — test seam that
 /// keeps user-scope tests hermetic without process-global `HOME` races.
+/// Test-only since #371: production resolves through [`UserHomes::from_env`].
+#[cfg(test)]
 pub(crate) async fn discover_skills_scoped_with_home(
     cwd: &Path,
     home: Option<&Path>,
+) -> Vec<(SkillInfo, Scope)> {
+    discover_skills_scoped_with_homes(cwd, &UserHomes::from_legacy_home(home)).await
+}
+
+/// Scoped discovery with both user homes injected (#371).
+pub(crate) async fn discover_skills_scoped_with_homes(
+    cwd: &Path,
+    homes: &UserHomes,
 ) -> Vec<(SkillInfo, Scope)> {
     // Diagnostics are collected on every scan (#333) and simply dropped
     // here — one pipeline, so collected reasons can never drift from the
     // scan that produced the catalog.
     let mut diag = SkillDiagnostics::default();
-    scan_scoped_with_home(cwd, home, &mut diag).await
+    scan_scoped_with_homes(cwd, homes, &mut diag).await
 }
 
 /// Outcome of resolving a skill by name against the workspace roots and trust gate (#351).
@@ -280,7 +322,8 @@ pub enum SkillResolution {
 
 /// Resolve a single skill by name against the workspace scan roots and trust gate (#351).
 ///
-/// Follows documented precedence (project/.kervan > project/.agents > ~/.kervan > ~/.agents > plugins).
+/// Follows documented precedence (project/.kervan > project/.agents > brand home
+/// `<KERVAN_HOME|~/.kervan>/skills` > legacy `~/.kervan/skills` > `~/.agents` > plugins).
 /// Returns `Some(SkillResolution::Active(skill))` if visible,
 /// `Some(SkillResolution::BlockedByTrustGate { .. })` if present in Project scope but hidden
 /// by an enabled trust gate on an untrusted workspace, and `None` if not found.
@@ -289,13 +332,25 @@ pub async fn resolve_skill(
     gate: Option<&TrustGateConfig>,
     name: &str,
 ) -> Option<SkillResolution> {
-    resolve_skill_with_home(cwd, dirs_path().as_deref(), gate, name).await
+    resolve_skill_with_homes(cwd, &UserHomes::from_env(), gate, name).await
 }
 
 /// Hermetic seam for [`resolve_skill`]: injects `home` directory (#351).
+/// `home` doubles as the brand-home base (#371), i.e. the
+/// `KERVAN_HOME`-unset shape.
 pub async fn resolve_skill_with_home(
     cwd: &Path,
     home: Option<&Path>,
+    gate: Option<&TrustGateConfig>,
+    name: &str,
+) -> Option<SkillResolution> {
+    resolve_skill_with_homes(cwd, &UserHomes::from_legacy_home(home), gate, name).await
+}
+
+/// [`resolve_skill`] with both user homes injected (#371).
+async fn resolve_skill_with_homes(
+    cwd: &Path,
+    homes: &UserHomes,
     gate: Option<&TrustGateConfig>,
     name: &str,
 ) -> Option<SkillResolution> {
@@ -304,7 +359,7 @@ pub async fn resolve_skill_with_home(
         return None;
     }
 
-    let scoped = discover_skills_scoped_with_home(cwd, home).await;
+    let scoped = discover_skills_scoped_with_homes(cwd, homes).await;
     let (skill, scope) = scoped.into_iter().find(|(s, _)| s.name == name)?;
 
     if scope == Scope::Project {
@@ -363,14 +418,21 @@ fn scope_label(scope: Scope) -> &'static str {
 /// Shared scan body: personal roots in precedence order, first-wins dedupe,
 /// then plugin roots (no dedupe). Every skipped entry is appended to
 /// `diag.skipped` (#333).
-async fn scan_scoped_with_home(
+///
+/// User scope honours the brand home (#371): the brand roots
+/// ([`UserHomes::kervan_roots`] — `<KERVAN_HOME|~/.kervan>`) are scanned
+/// BEFORE the legacy `$HOME`-derived ones, and the legacy `~/.kervan` root is
+/// dropped when it resolves to the same directory (the `KERVAN_HOME`-unset
+/// case), so nothing is scanned twice.
+async fn scan_scoped_with_homes(
     cwd: &Path,
-    home: Option<&Path>,
+    homes: &UserHomes,
     diag: &mut SkillDiagnostics,
 ) -> Vec<(SkillInfo, Scope)> {
-    // Personal roots, in the documented precedence order (#322):
+    // Personal roots, in the documented precedence order (#322 + #371):
     // project scope beats user scope; within a scope the client-native
-    // `.kervan` root beats the cross-client `.agents` root. Same-name
+    // `.kervan` root beats the cross-client `.agents` root, and within user
+    // scope the brand home beats the legacy `$HOME/.kervan` root. Same-name
     // skills in later roots shadow — resolved by first-wins dedupe below.
     let mut personal: Vec<(SkillInfo, Scope)> = Vec::new();
 
@@ -398,11 +460,25 @@ async fn scan_scoped_with_home(
         .await,
     );
 
-    if let Some(home) = home {
-        // User native: ~/.kervan/skills/
+    // User scope (#371): brand home root first, then the legacy
+    // `$HOME/.kervan` root when it is a different directory. The legacy root
+    // is still recorded as a `ScanRoot` below (via `scan_root`), so
+    // `kervan skills status` shows the compat root in the precedence chain.
+    let user_roots = homes.kervan_roots();
+    for root in &user_roots {
+        if root.legacy {
+            // ONE advisory line, and only when there is actually something in
+            // the legacy root that the operator should move.
+            if let Some(brand_root) = user_roots.iter().find(|r| !r.legacy) {
+                if root.path.join("skills").is_dir() {
+                    eprintln!("{}", legacy_root_advisory(&root.path, &brand_root.path));
+                }
+            }
+        }
+        // User native: <brand home>/skills or ~/.kervan/skills
         personal.extend(
             scan_root(
-                &home.join(".kervan").join("skills"),
+                &root.path.join("skills"),
                 "user",
                 Scope::User,
                 ORIGIN_KERVAN,
@@ -410,11 +486,14 @@ async fn scan_scoped_with_home(
             )
             .await,
         );
+    }
 
-        // User cross-client: ~/.agents/skills/
+    // User cross-client: ~/.agents/skills/ — legacy `$HOME`-derived only (the
+    // cross-client convention has no brand-home equivalent).
+    if let Some(legacy_home) = &homes.legacy {
         personal.extend(
             scan_root(
-                &home.join(".agents").join("skills"),
+                &legacy_home.join(".agents").join("skills"),
                 "user",
                 Scope::User,
                 ORIGIN_AGENTS,
@@ -424,21 +503,37 @@ async fn scan_scoped_with_home(
         );
     }
 
-    // First-wins dedupe across the four personal roots ONLY (#322): a
+    // First-wins dedupe across the personal roots ONLY (#322): a
     // same-name skill from a later root is dropped with a shadow warning.
     let mut skills = dedupe_personal_first_wins(personal, &mut diag.skipped);
 
     // Plugin skills — order and no-dedupe behavior unchanged: a plugin
     // entry never shadows and is never shadowed, so consumers relying on
-    // per-plugin listings keep seeing every entry (#322 compat).
-    if let Some(home) = home {
-        let user_plugins = home.join(".kervan").join("plugins");
-        skills.extend(scan_plugin_skills(&user_plugins, Scope::User, diag).await);
+    // per-plugin listings keep seeing every entry (#322 compat). User
+    // plugins follow the same brand-home-first rule as the skill roots
+    // (#371), deduped so the `KERVAN_HOME`-unset case scans exactly once.
+    for root in &user_roots {
+        skills.extend(scan_plugin_skills(&root.path.join("plugins"), Scope::User, diag).await);
     }
     let project_plugins = cwd.join(".kervan").join("plugins");
     skills.extend(scan_plugin_skills(&project_plugins, Scope::Project, diag).await);
 
     skills
+}
+
+/// ONE-line advisory emitted when the legacy `$HOME/.kervan` root is scanned
+/// alongside a DIFFERENT brand home (#371): names the legacy root and
+/// recommends the move. Pure so the wording is pinned by a test without
+/// capturing stderr; the same fact is visible structurally as the legacy
+/// [`ScanRoot`] entry in [`SkillDiagnostics::roots`].
+pub(crate) fn legacy_root_advisory(legacy_root: &Path, brand_root: &Path) -> String {
+    format!(
+        "kervan skills: legacy user root {} is still scanned (after the {} root {}); move its skills to {} to converge",
+        legacy_root.display(),
+        brand::env("HOME"),
+        brand_root.display(),
+        brand_root.join("skills").display(),
+    )
 }
 
 /// First-wins dedupe across the personal scan roots (#322). The scan
@@ -461,7 +556,7 @@ fn dedupe_personal_first_wins(
         .collect();
     for skill in &shadowed {
         eprintln!(
-            "kervan skills: '{}' from {} is shadowed by an earlier scan root (precedence: project/.kervan > project/.agents > ~/.kervan > ~/.agents); dropped {}",
+            "kervan skills: '{}' from {} is shadowed by an earlier scan root (precedence: project/.kervan > project/.agents > brand home <KERVAN_HOME|~/.kervan>/skills > legacy ~/.kervan/skills > ~/.agents/skills); dropped {}",
             skill.name, skill.source, skill.path
         );
         let by = winners
@@ -802,10 +897,6 @@ async fn read_flat_skill_description(path: &Path) -> Option<String> {
     None
 }
 
-fn dirs_path() -> Option<PathBuf> {
-    std::env::var("HOME").ok().map(PathBuf::from)
-}
-
 /// Load skill list (names + descriptions only) into system prompt.
 /// Full skill content is loaded on demand via the Skill tool.
 /// Returns None if no skills are found.
@@ -820,20 +911,32 @@ pub async fn load_skills_for_prompt_gated(
     cwd: &Path,
     gate: Option<&TrustGateConfig>,
 ) -> Option<String> {
-    load_skills_for_prompt_gated_with_home(cwd, gate, dirs_path().as_deref()).await
+    load_skills_for_prompt_gated_with_homes(cwd, gate, &UserHomes::from_env()).await
 }
 
 /// [`load_skills_for_prompt_gated`] with an explicit user home — test seam
 /// mirroring [`discover_skills_scoped_with_home`]: pins what the prompt
 /// advertises hermetically, independent of the machine's real `HOME`
 /// (#322 — a real `~/.agents` skill whose description mentions "SKILL.md"
-/// made blanket prompt assertions environment-coupled).
+/// made blanket prompt assertions environment-coupled). `home` doubles as
+/// the brand-home base (#371), i.e. the `KERVAN_HOME`-unset shape.
+/// Test-only since #371: production resolves through [`UserHomes::from_env`].
+#[cfg(test)]
 pub(crate) async fn load_skills_for_prompt_gated_with_home(
     cwd: &Path,
     gate: Option<&TrustGateConfig>,
     home: Option<&Path>,
 ) -> Option<String> {
-    let skills = discover_skills_gated_with_home(cwd, gate, home).await;
+    load_skills_for_prompt_gated_with_homes(cwd, gate, &UserHomes::from_legacy_home(home)).await
+}
+
+/// [`load_skills_for_prompt_gated`] with both user homes injected (#371).
+async fn load_skills_for_prompt_gated_with_homes(
+    cwd: &Path,
+    gate: Option<&TrustGateConfig>,
+    homes: &UserHomes,
+) -> Option<String> {
+    let skills = discover_skills_gated_with_homes(cwd, gate, homes).await;
     if skills.is_empty() {
         return None;
     }
@@ -866,16 +969,28 @@ pub async fn load_skills_for_prompt_lean_gated(
     cwd: &Path,
     gate: Option<&TrustGateConfig>,
 ) -> Option<String> {
-    load_skills_for_prompt_lean_gated_with_home(cwd, dirs_path().as_deref(), gate).await
+    load_skills_for_prompt_lean_gated_with_homes(cwd, &UserHomes::from_env(), gate).await
 }
 
 /// Hermetic variant of [`load_skills_for_prompt_lean_gated`] (#351).
+/// `home` doubles as the brand-home base (#371), i.e. the
+/// `KERVAN_HOME`-unset shape.
 pub async fn load_skills_for_prompt_lean_gated_with_home(
     cwd: &Path,
     home: Option<&Path>,
     gate: Option<&TrustGateConfig>,
 ) -> Option<String> {
-    let skills = discover_skills_gated_with_home(cwd, gate, home).await;
+    load_skills_for_prompt_lean_gated_with_homes(cwd, &UserHomes::from_legacy_home(home), gate)
+        .await
+}
+
+/// [`load_skills_for_prompt_lean_gated`] with both user homes injected (#371).
+async fn load_skills_for_prompt_lean_gated_with_homes(
+    cwd: &Path,
+    homes: &UserHomes,
+    gate: Option<&TrustGateConfig>,
+) -> Option<String> {
+    let skills = discover_skills_gated_with_homes(cwd, gate, homes).await;
     if skills.is_empty() {
         return None;
     }
