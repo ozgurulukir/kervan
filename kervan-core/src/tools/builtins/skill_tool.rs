@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::fs;
 
-use crate::discovery::skills::{discover_skills_gated, discover_skills_scoped, Scope, SkillInfo};
-use crate::engine::trust::{self, TrustDecision, TrustGateConfig};
+use crate::discovery::skills::{discover_skills_gated, resolve_skill, SkillInfo, SkillResolution};
+use crate::engine::trust::{self, TrustGateConfig};
 use crate::tools::trait_def::*;
 
 const MAX_SKILL_BYTES: u64 = 256 * 1024;
@@ -183,103 +183,18 @@ impl SkillTool {
         Some(values)
     }
 
-    /// Whether `root` is a PROJECT-scope scan root (#321/#322): either of
-    /// the two personal project skill roots (`.kervan` and `.agents`) or
-    /// any project plugin skills directory. Everything under
-    /// `<cwd>/.kervan/...` — including plugins — is Project scope per the
-    /// #321 semantics.
-    fn is_project_scan_root(&self, root: &Path) -> bool {
-        root == self.cwd.join(".kervan").join("skills")
-            || root == self.cwd.join(".agents").join("skills")
-            || root.starts_with(self.cwd.join(".kervan").join("plugins"))
-    }
-
-    /// Whether `root` is the project scan root AND the trust gate is
-    /// enabled with no trust entry for this workspace (#321). Loading a
-    /// skill is a read, so any trusted scope suffices. User-scope roots
-    /// are never gated, and the registry lookup runs only when a
-    /// project-scope skill actually resolved.
-    fn project_skill_blocked(&self, root: &Path) -> bool {
-        let Some(gate) = self.trust_snapshot() else {
-            return false;
-        };
-        if !gate.enabled {
-            return false;
-        }
-        if !self.is_project_scan_root(root) {
-            return false;
-        }
-        matches!(
-            trust::lookup(&gate.trusted_workspaces, &self.cwd),
-            TrustDecision::Untrusted { .. }
-        )
-    }
-
-    /// Whether the trust gate is enabled AND this workspace is untrusted —
-    /// i.e. gated discovery hides every Project-scope skill (both personal
-    /// roots and project plugins). Cheap pre-filter before the raw-scan
-    /// fallback in [`Self::find_skill_rooted`].
-    fn project_scope_blocked(&self) -> bool {
-        let Some(gate) = self.trust_snapshot() else {
-            return false;
-        };
-        gate.enabled
-            && matches!(
-                trust::lookup(&gate.trusted_workspaces, &self.cwd),
-                TrustDecision::Untrusted { .. }
-            )
-    }
-
-    /// Canonical workspace + registry key for the audit records.
-    fn canonical_workspace(&self) -> (String, String) {
-        let canonical = trust::canonicalize(&self.cwd);
-        let sha = trust::path_sha256(&canonical);
-        (trust::sanitize_display(&canonical.to_string_lossy()), sha)
-    }
-
-    /// Find and read a specific skill by name (#322).
-    ///
-    /// Resolution is discovery-driven: the same scan roots, precedence
-    /// order (project/.kervan > project/.agents > ~/.kervan > ~/.agents >
-    /// plugins), first-wins dedupe, and trust filtering as the `__list__`
-    /// catalog — so what the catalog advertises is exactly what activation
-    /// resolves. This also fixes the historical asymmetry where plugin
-    /// skills were listed but not loadable. Name normalization is
-    /// unchanged. Returns the resolved skill: raw content (incl.
-    /// frontmatter — stripped at activation, #324), the source label, the
-    /// matched scan ROOT for trust gating, and the resolved FILE path /
-    /// skill directory that #324 uses to build the structured wrapper.
+    /// Find and read a specific skill by name (#322, #351).
+    /// Delegates to discovery's `resolve_skill` (which single-owns precedence and trust gating)
+    /// and reads the entry.
+    #[cfg(test)]
     async fn find_skill_rooted(&self, name: &str) -> Option<ResolvedSkill> {
-        // Normalize: strip leading slash
-        let name = name.trim_start_matches('/');
-        if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
-            return None;
-        }
-
-        // Gated discovery: precedence-correct winner; the trust gate has
-        // already hidden blocked Project-scope skills here.
-        let skills = discover_skills_gated(&self.cwd, self.trust_snapshot().as_ref()).await;
-        if let Some(skill) = skills.iter().find(|s| s.name == name) {
-            return self.read_skill_entry(skill).await;
-        }
-
-        // Not visible. With the gate enabled and this workspace untrusted,
-        // that may be a Project-scope skill the gate dropped: resolve from
-        // the raw scan (which keeps Project roots first) and return it so
-        // the caller emits the #321 remediation message + audit record
-        // instead of a plain miss. Only Project-scope entries are surfaced
-        // through this path — User-scope skills always appear in the gated
-        // list above, and a genuine miss finds nothing here either.
-        if self.project_scope_blocked() {
-            let scoped = discover_skills_scoped(&self.cwd).await;
-            if let Some((skill, scope)) = scoped.iter().find(|(s, _)| s.name == name) {
-                if *scope == Scope::Project {
-                    return self.read_skill_entry(skill).await;
-                }
+        match resolve_skill(&self.cwd, self.trust_snapshot().as_ref(), name).await {
+            Some(SkillResolution::Active(skill)) => self.read_skill_entry(&skill).await,
+            Some(SkillResolution::BlockedByTrustGate { skill, .. }) => {
+                self.read_skill_entry(&skill).await
             }
+            None => None,
         }
-
-        None
     }
 
     /// Read + re-validate a discovered entry: symlink-safe path rooted in
@@ -302,6 +217,7 @@ impl SkillTool {
         Some(ResolvedSkill {
             content,
             source: skill.source.clone(),
+            #[cfg(test)]
             scan_root: root,
             skill_dir,
             directory_format,
@@ -396,6 +312,7 @@ impl SkillTool {
 struct ResolvedSkill {
     content: String,
     source: String,
+    #[cfg(test)]
     scan_root: PathBuf,
     skill_dir: PathBuf,
     directory_format: bool,
@@ -616,44 +533,45 @@ impl Tool for SkillTool {
             });
         }
 
-        // Load specific skill
-        match self.find_skill_rooted(skill_name).await {
-            Some(resolved) => {
-                // #321: activating a project-scope skill from an untrusted
-                // workspace is refused when the gate is enabled. The
-                // envelope is the standard not-found shape (hide, don't
-                // leak), but the message names the remediation command.
-                if self.project_skill_blocked(&resolved.scan_root) {
-                    let (canonical_str, sha) = self.canonical_workspace();
-                    trust::emit_to(
-                        None,
-                        trust::skill_blocked_event(&canonical_str, &sha, skill_name),
-                    );
+        // Load specific skill (#351: discovery is single owner of resolution & trust gating)
+        match resolve_skill(&self.cwd, self.trust_snapshot().as_ref(), skill_name).await {
+            Some(SkillResolution::BlockedByTrustGate {
+                canonical_workspace,
+                workspace_sha,
+                ..
+            }) => {
+                trust::emit_to(
+                    None,
+                    trust::skill_blocked_event(&canonical_workspace, &workspace_sha, skill_name),
+                );
+                Ok(ToolResult {
+                    data: json!({
+                        "success": false,
+                        "skill_name": skill_name,
+                        "error": format!(
+                            "Skill '{}' is blocked by the workspace trust gate (untrusted workspace). Ask the operator: kervan trust add '{}'",
+                            skill_name, canonical_workspace
+                        ),
+                    }),
+                    is_error: true,
+                })
+            }
+            Some(SkillResolution::Active(skill)) => {
+                let Some(resolved) = self.read_skill_entry(&skill).await else {
                     return Ok(ToolResult {
                         data: json!({
                             "success": false,
                             "skill_name": skill_name,
-                            "error": format!(
-                                "Skill '{}' is blocked by the workspace trust gate (untrusted workspace). Ask the operator: kervan trust add '{}'",
-                                skill_name, canonical_str
-                            ),
+                            "error": format!("Skill '{}' not found. Use Skill(skill: \"__list__\") to see available skills.", skill_name),
                         }),
                         is_error: true,
                     });
-                }
-                // #334: a SUCCESSFUL activation of a directory-format skill
-                // makes that skill's own directory eligible for the
-                // read-only bundled-script allowance. Flat legacy files grant
-                // nothing — their "directory" is the shared scan root.
+                };
                 if resolved.directory_format {
                     self.record_script_dir(&resolved.skill_dir);
                 }
                 let mut content = self.build_wrapped_content(skill_name, &resolved).await;
                 if self.notes_repeat_activation(skill_name) {
-                    // #324 dedupe: same FULL content, advisory note only.
-                    // Re-send-by-design — API-level compaction may have
-                    // dropped the earlier copy, so pointer-only dedupe
-                    // risks silent instruction loss.
                     content = format!(
                         "<!-- skill '{skill_name}' was already activated earlier; re-sent for reference -->\n{content}"
                     );

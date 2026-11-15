@@ -14,6 +14,7 @@ export interface SkillInfo {
   path: string;
   source: string; // 'project' | 'global'
   description?: string;
+  origin?: string;
 }
 
 export interface PluginInfo {

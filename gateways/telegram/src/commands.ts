@@ -24,6 +24,7 @@ export interface SkillInfo {
   path: string;
   source: string; // 'project' | 'global'
   description?: string;
+  origin?: string;
 }
 
 export interface PluginInfo {
@@ -223,7 +224,8 @@ export function formatSkills(skills: SkillInfo[], count: number): string {
   if (count === 0) return "No skills loaded.";
   let out = `📚 Loaded Skills (${count})\n\n`;
   for (const s of skills) {
-    out += `• ${s.name} [${s.source}]\n`;
+    const originTag = s.origin ? ` · ${s.origin}` : "";
+    out += `• ${s.name} [${s.source}${originTag}]\n`;
     if (s.description) {
       out += `  ${s.description}\n`;
     }

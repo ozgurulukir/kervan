@@ -422,7 +422,8 @@ export class GatewayCommandBridge {
     if (total === 0) return "No skills loaded.";
     let out = `📚 ${this.formatter.bold("Loaded Skills")} (${total})\n\n`;
     for (const s of skills) {
-      out += `• ${this.formatter.code(s.name)} [${s.source}]\n`;
+      const originTag = s.origin ? ` · ${s.origin}` : "";
+      out += `• ${this.formatter.code(s.name)} [${s.source}${originTag}]\n`;
       if (s.description) {
         out += `  ${s.description}\n`;
       }

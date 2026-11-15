@@ -24,7 +24,7 @@ const SKILL_SCRIPT_FORBIDDEN: [&str; 15] = [
 /// short flags, so the check must be by shape, not by exact token: `bash -xc
 /// '<program>'` and `sh -lc '<program>'` are the same escape as `-c`, and
 /// `--command` is the long spelling of it.
-pub(crate) fn skill_script_forbidden_flag(token: &str) -> bool {
+pub fn skill_script_forbidden_flag(token: &str) -> bool {
     if token.starts_with("--command") {
         return true;
     }
@@ -122,7 +122,7 @@ pub(crate) fn skill_script_canonical(path: &std::path::Path) -> Option<std::path
 ///    `Skill directory:` line, so relative paths are a contract violation);
 /// 6. every path token canonicalizes to a location under one of the
 ///    canonicalized activated skill directories (symlink escapes fail here).
-pub(crate) fn skill_script_dir_allowed(
+pub fn skill_script_dir_allowed(
     allow_skill_scripts: bool,
     dirs: Option<&crate::tools::builtins::SkillScriptDirs>,
     tool_name: &str,
