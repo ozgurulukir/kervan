@@ -195,14 +195,23 @@ if [ -d "$SCRIPT_DIR/.kervan/skills" ]; then
     echo "⚠️  Bundled-skill installer FAILED — falling back to a plain copy."
     echo "⚠️  In this fallback path:"
     echo "⚠️    • there is NO .kervan-bundled.json marker"
-    echo "⚠️    • skill-edit protection is NOT active (the copy overwrites edits)"
+    echo "⚠️    • skill-edit protection is NOT active (an empty root gets overwritten)"
     echo "⚠️    • provenance is NOT active (every entry reports source: user)"
     echo "⚠️  Re-run this installer (or '$CORE_BIN skills install --bundled"
     echo "⚠️    --source <repo>/.kervan/skills') once the failure above is fixed."
     echo "⚠️  ────────────────────────────────────────────────────────────────"
     mkdir -p "$INSTALL_DIR/skills"
-    cp -r "$SCRIPT_DIR/.kervan/skills/." "$INSTALL_DIR/skills/"
-    echo "⚠️  Built-in skills → $INSTALL_DIR/skills/ (UNPROTECTED plain copy)"
+    # Never a blind `cp -r` over a populated skills root (#377): that is the
+    # data-loss path #372 removed, and Windows already warns-and-skips here.
+    # Seed only an empty/absent root; otherwise leave the operator's tree alone.
+    if [ -z "$(ls -A "$INSTALL_DIR/skills" 2>/dev/null)" ]; then
+      cp -R "$SCRIPT_DIR/.kervan/skills/." "$INSTALL_DIR/skills/"
+      echo "⚠️  Built-in skills → $INSTALL_DIR/skills/ (UNPROTECTED plain copy: the target was empty)"
+    else
+      echo "⚠️  $INSTALL_DIR/skills/ is NOT empty — skipping the copy, your existing skills"
+      echo "⚠️    were left untouched (no overwrite). Fix the failure above and re-run to"
+      echo "⚠️    get the installer-managed set + marker."
+    fi
   fi
 fi
 if [ -d "$SCRIPT_DIR/kervan-core/tests/fixtures" ]; then

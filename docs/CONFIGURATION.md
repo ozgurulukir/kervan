@@ -478,6 +478,13 @@ classes, and the marker file is what tells them apart.
 - a **missing or corrupt marker means "everything is user-owned"** — the
   installer then refuses to overwrite any existing entry. The failure mode is
   always "keep the operator's files", never "clobber them".
+- a source tree that yields **zero** skills is refused outright (non-zero exit,
+  marker untouched). A packaging bug must never rewrite the marker with an empty
+  set, because that demotes every installed builtin to a permanent `conflict`;
+- the run is serialized by `<KERVAN_HOME>/skills/.kervan-bundled.lock` and each
+  skill is staged (`<name>.kervan-stage-<pid>`) and renamed into place, so a
+  crash or two concurrent installers can never leave a half-written or mixed
+  skill tree (a leftover stage/`<name>.old-<pid>` is cleaned by the next run).
 
 ### Provenance in `kervan skills status`
 

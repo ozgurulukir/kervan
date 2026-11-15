@@ -619,9 +619,19 @@ everything:
 ```
 
 If the subcommand itself fails (e.g. a broken binary), `install.sh` prints a
-loud `⚠️` block and falls back to `cp -r`. **In that fallback path there is no
-marker**: skill-edit protection and provenance are NOT active, and the next
-`cp -r` overwrites your edits. Re-run the installer once the cause is fixed.
+loud `⚠️` block and only seeds `skills/` with `cp -R` **when that root is empty
+or absent**. A populated root is left untouched (it warns and skips, exactly
+like `deploy/windows/install.ps1`), so a failed upgrade can no longer silently
+destroy your skills. **In that fallback path there is no marker**: skill-edit
+protection and provenance are NOT active. Re-run the installer once the cause is
+fixed.
+
+`skills install --bundled` itself is hardened (#377): it holds
+`skills/.kervan-bundled.lock` for the whole run, stages every skill in
+`<name>.kervan-stage-<pid>` before renaming it into place (an interruption or a
+second concurrent run leaves your tree either fully old or fully new, never
+truncated), and refuses — non-zero exit, marker byte-identical — when the
+`--source` tree yields no skills at all.
 
 ### Overriding a built-in skill safely
 
