@@ -5,6 +5,25 @@
 //! 2. Track skill usage and outcomes for refinement
 //! 3. Periodically self-evaluate and improve skills
 //! 4. Export trajectory data for future model fine-tuning (RLHF)
+//!
+//! # Secret handling — a deliberate split
+//!
+//! Credentials are masked with [`crate::engine::security::redact_secrets`]
+//! **before** anything is appended to `trajectories.jsonl`: the write path
+//! (`record_trajectory`) masks every free-text field it is handed, and the
+//! query loop masks tool input/output summaries *before* truncating them, so
+//! a partially truncated token can never survive on disk. The store therefore
+//! never holds a live token, even transiently.
+//!
+//! Absolute paths are **not** masked at write time — they are legitimately
+//! useful when inspecting local trajectories — and are stripped only on export
+//! ([`redact_training_text`]). Export still runs the secret pass as well, as
+//! defence in depth for records written before write-time masking existed.
+//!
+//! The tradeoff: masking earlier loses context (a token that only becomes
+//! recognisable from its surroundings may not match a pattern, and a masked
+//! value can no longer be inspected for debugging). That is accepted — the
+//! store is training data, not a debugging log.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,6 +66,20 @@ const TRAJECTORY_FILE: &str = "trajectories.jsonl";
 const SKILL_STATS_FILE: &str = "skill_stats.json";
 const SESSION_SUMMARIES_FILE: &str = "session_summaries.jsonl";
 const PENDING_REVIEW_FILE: &str = "pending_review.json";
+
+/// Byte budget for `trajectories.jsonl`. This is the *primary* bound: live
+/// records average ~10 KB, so a record-count cap alone left the file at ~5 MB
+/// and the byte gate permanently open, rewriting the whole store on every
+/// recorded query. Compaction now trims from the tail until the serialized
+/// file fits under this budget.
+const TRAJECTORY_BYTE_BUDGET: u64 = 256 * 1024;
+/// Secondary safety cap on the number of records kept. The byte budget is what
+/// actually bounds the file; this keeps the record count (and therefore the
+/// per-compaction parse cost) from growing without limit when records are tiny.
+const TRAJECTORY_MAX_RECORDS: usize = 500;
+/// Maximum number of auto-extracted skill candidates kept on disk. The store
+/// had reached 526 files with no expiry; the newest N are kept, oldest swept.
+const SKILL_CANDIDATE_CAP: usize = 200;
 
 // ── Data structures ──
 
@@ -210,6 +243,46 @@ pub struct ImprovementCycleReport {
     pub actions: Vec<String>,
 }
 
+/// What a training export actually contained.
+///
+/// Exists because a store with no `user_rating` at all exports a fully
+/// `neutral` set that used to be indistinguishable from a healthy export: the
+/// preference set was empty and nothing said so. `rated == 0` is the loud
+/// signal, and `neutral` is the count of rows carrying no preference.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrainingExportSummary {
+    /// Number of exported rows (one per stored trajectory).
+    pub total: usize,
+    /// Rows carrying a Good or Bad rating, i.e. usable preference signal.
+    pub rated: usize,
+    /// Rows labelled `chosen` (rated Good).
+    pub chosen: usize,
+    /// Rows labelled `rejected` (rated Bad).
+    pub rejected: usize,
+    /// Rows labelled `neutral` (rated Neutral, or never rated).
+    pub neutral: usize,
+    /// Distinct `pair_id`s — how many prompts actually have any rows.
+    pub distinct_prompts: usize,
+}
+
+impl TrainingExportSummary {
+    /// Fold one trajectory's rating into the counts.
+    fn record(&mut self, rating: &Option<TrajectoryRating>) {
+        self.total += 1;
+        match rating {
+            Some(TrajectoryRating::Good) => {
+                self.rated += 1;
+                self.chosen += 1;
+            }
+            Some(TrajectoryRating::Bad) => {
+                self.rated += 1;
+                self.rejected += 1;
+            }
+            _ => self.neutral += 1,
+        }
+    }
+}
+
 // ── Evolution Engine ──
 
 pub struct EvolutionEngine {
@@ -260,21 +333,36 @@ impl EvolutionEngine {
 
     /// Record a completed interaction as a trajectory.
     /// Called after each query loop completes.
-    pub async fn record_trajectory(&self, trajectory: Trajectory) {
+    ///
+    /// * Runs with `tool_count == 0` are **not** recorded: nothing was done, so
+    ///   they carry no training signal and only inflate the store. Every other
+    ///   outcome — including `Aborted` — is recorded: an abort is diagnostic.
+    /// * Every free-text field is secret-masked before it is serialized, so the
+    ///   store never holds a live credential (see the module header).
+    pub async fn record_trajectory(&self, mut trajectory: Trajectory) {
         let dir = self.base_dir.clone();
         let _ = std::fs::create_dir_all(&dir);
         let traj_path = dir.join(TRAJECTORY_FILE);
 
-        if let Ok(line) = serde_json::to_string(&trajectory) {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&traj_path)
-            {
-                let _ = writeln!(f, "{}", line);
+        // Zero-tool runs are noise, not training data. The task counter below
+        // still advances: skipping storage must not perturb self-eval cadence.
+        if trajectory.tool_count > 0 {
+            scrub_trajectory_secrets(&mut trajectory);
+            if let Ok(line) = serde_json::to_string(&trajectory) {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&traj_path)
+                {
+                    let _ = writeln!(f, "{}", line);
+                }
+                compact_trajectories_if_needed(
+                    &traj_path,
+                    TRAJECTORY_MAX_RECORDS,
+                    TRAJECTORY_BYTE_BUDGET,
+                );
             }
-            compact_trajectories_if_needed(&traj_path, 500, 256 * 1024);
         }
 
         // Increment task count
@@ -367,6 +455,10 @@ impl EvolutionEngine {
     }
 
     /// Save a skill candidate to the candidates directory for review/promotion.
+    ///
+    /// The directory is bounded: after every save the oldest candidates beyond
+    /// [`SKILL_CANDIDATE_CAP`] are swept, so it cannot grow without limit the
+    /// way it did before (526 files, never promoted, never cleaned).
     async fn save_skill_candidate(&self, dir: &Path, candidate: &SkillCandidate) {
         let candidates_dir = dir.join("candidates");
         if let Err(e) = std::fs::create_dir_all(&candidates_dir) {
@@ -389,6 +481,8 @@ impl EvolutionEngine {
                 );
             }
         }
+
+        sweep_skill_candidates(&candidates_dir, SKILL_CANDIDATE_CAP);
     }
 
     /// Promote a skill candidate to an actual skill file.
@@ -454,24 +548,17 @@ impl EvolutionEngine {
         }
     }
 
-    /// List pending skill candidates.
+    /// List pending skill candidates, newest first.
+    ///
+    /// Ordered by `created_at` descending (filename as a deterministic
+    /// tie-break) instead of `read_dir` order, so the useful candidates are at
+    /// the top of the list the agent sees.
     pub async fn list_candidates(&self) -> Vec<SkillCandidate> {
         let candidates_dir = self.base_dir.join("candidates");
-        let mut candidates = Vec::new();
-
-        if let Ok(entries) = std::fs::read_dir(&candidates_dir) {
-            for entry in entries.flatten() {
-                if entry.path().extension().is_some_and(|e| e == "json") {
-                    if let Ok(content) = std::fs::read_to_string(entry.path()) {
-                        if let Ok(candidate) = serde_json::from_str::<SkillCandidate>(&content) {
-                            candidates.push(candidate);
-                        }
-                    }
-                }
-            }
-        }
-
-        candidates
+        load_candidates_newest_first(&candidates_dir)
+            .into_iter()
+            .map(|(candidate, _)| candidate)
+            .collect()
     }
 
     /// Check if there's a pending self-evaluation nudge.
@@ -795,15 +882,45 @@ impl EvolutionEngine {
         );
     }
 
-    /// Export trajectories in a format suitable for RLHF/DPO fine-tuning.
-    /// Returns pairs of (prompt, chosen_response, rejected_response) where available.
+    /// Export trajectories as **flat, labelled rows**, one per trajectory.
+    ///
+    /// This is deliberately *not* a pre-paired `(prompt, chosen, rejected)`
+    /// dataset — the previous docstring claimed it was, and downstream
+    /// consumers reading that claim produced garbage. What is actually emitted
+    /// is one JSON object per stored trajectory:
+    ///
+    /// ```json
+    /// {"prompt": "...", "response": "...", "rating": "chosen|rejected|neutral",
+    ///  "tool_count": 3, "duration_ms": 1234, "pair_id": "9f2c0a1b3d4e5f60"}
+    /// ```
+    ///
+    /// * `rating` is `chosen` for a `Good` user rating, `rejected` for `Bad`,
+    ///   and `neutral` for `Neutral` or unrated.
+    /// * `pair_id` is a stable hash of the whitespace-normalised, lowercased
+    ///   prompt, so rows that answer the same question share an id and a DPO
+    ///   consumer *can* group them. Grouping — and how to break ties inside a
+    ///   group — is left to the caller; no grouping semantics are invented here.
+    ///
+    /// Use [`Self::export_training_data_with_summary`] when you also need the
+    /// counts (an all-unrated store is a real outcome worth reporting).
     pub async fn export_training_data(&self) -> Vec<Value> {
+        self.export_training_data_with_summary().await.0
+    }
+
+    /// Same as [`Self::export_training_data`], plus a [`TrainingExportSummary`]
+    /// describing what was exported — in particular `rated`, which is `0` when
+    /// the store holds no preference signal at all (an empty DPO set used to
+    /// look exactly like a successful export).
+    pub async fn export_training_data_with_summary(&self) -> (Vec<Value>, TrainingExportSummary) {
         let traj_path = self.base_dir.join(TRAJECTORY_FILE);
-        let mut training_pairs = Vec::new();
+        let mut training_rows = Vec::new();
+        let mut summary = TrainingExportSummary::default();
+        let mut pair_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         let content = match std::fs::read_to_string(&traj_path) {
             Ok(c) => c,
-            Err(_) => return training_pairs,
+            // A missing store is not an error: there is simply nothing to export.
+            Err(_) => return (training_rows, summary),
         };
 
         let trajectories: Vec<Trajectory> = content
@@ -812,8 +929,6 @@ impl EvolutionEngine {
             .filter_map(|l| serde_json::from_str(l).ok())
             .collect();
 
-        // Group by similar prompts and create preference pairs
-        // Good-rated completions are "chosen", bad-rated are "rejected"
         for traj in &trajectories {
             let actions_text: String = traj
                 .assistant_actions
@@ -847,16 +962,22 @@ impl EvolutionEngine {
                 _ => "neutral",
             };
 
-            training_pairs.push(serde_json::json!({
+            summary.record(&traj.user_rating);
+            let pair_id = prompt_pair_id(&normalise_prompt(&traj.user_prompt));
+            pair_ids.insert(pair_id.clone());
+
+            training_rows.push(serde_json::json!({
                 "prompt": redact_training_text(&traj.user_prompt),
                 "response": response,
                 "rating": rating_label,
+                "pair_id": pair_id,
                 "tool_count": traj.tool_count,
                 "duration_ms": traj.duration_ms,
             }));
         }
 
-        training_pairs
+        summary.distinct_prompts = pair_ids.len();
+        (training_rows, summary)
     }
 
     // -----------------------------------------------------------------------
@@ -1359,6 +1480,93 @@ fn redact_training_text(text: &str) -> String {
     }
 }
 
+/// Mask credentials in every free-text field of a trajectory **before** it is
+/// serialized to the store.
+///
+/// This is the write-time half of the split documented in the module header:
+/// secrets never reach disk; paths are left alone (they are useful when
+/// inspecting trajectories locally) and stripped only on export. Callers are
+/// expected to have masked already — re-running
+/// [`crate::engine::security::redact_secrets`] is effectively idempotent and
+/// makes the on-disk invariant hold regardless of caller.
+fn scrub_trajectory_secrets(trajectory: &mut Trajectory) {
+    use crate::engine::security::redact_secrets;
+    trajectory.user_prompt = redact_secrets(&trajectory.user_prompt);
+    for action in &mut trajectory.assistant_actions {
+        action.input_summary = redact_secrets(&action.input_summary);
+        action.output_summary = redact_secrets(&action.output_summary);
+    }
+    if let TrajectoryOutcome::Completed { final_text_preview } = &mut trajectory.outcome {
+        *final_text_preview = redact_secrets(final_text_preview);
+    }
+    if let TrajectoryOutcome::Error { message, .. } = &mut trajectory.outcome {
+        *message = redact_secrets(message);
+    }
+}
+
+/// Canonical form of a prompt, used for `pair_id`: collapsed whitespace,
+/// lowercased. Two prompts that differ only in layout or case are the same
+/// question and must pair together.
+fn normalise_prompt(prompt: &str) -> String {
+    prompt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Stable `pair_id` for a normalised prompt: first 16 hex chars of its SHA-256.
+///
+/// Stable across processes, runs and machines — unlike a `DefaultHasher`,
+/// whose output is only meaningful inside one build.
+fn prompt_pair_id(normalised_prompt: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(normalised_prompt.as_bytes());
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Load every readable skill candidate in `dir`, newest first.
+///
+/// Ordering key is `created_at` (the candidate's own timestamp, RFC3339 with
+/// sub-second precision) descending, with the filename as a deterministic
+/// tie-break — `read_dir` order is arbitrary, which is why the list used to
+/// surface useless candidates first. The path is returned alongside so the
+/// sweep can delete exactly what it ordered.
+fn load_candidates_newest_first(dir: &Path) -> Vec<(SkillCandidate, PathBuf)> {
+    let mut candidates: Vec<(SkillCandidate, PathBuf)> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return candidates;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|e| e == "json") {
+            continue;
+        }
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if let Ok(candidate) = serde_json::from_str::<SkillCandidate>(&content) {
+                candidates.push((candidate, path));
+            }
+        }
+    }
+    candidates.sort_by(|(a, path_a), (b, path_b)| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| path_b.file_name().cmp(&path_a.file_name()))
+    });
+    candidates
+}
+
+/// Delete the oldest candidates in `dir` beyond `cap`, keeping the newest.
+///
+/// A candidate is only ever deleted once there are at least `cap + 1` of them,
+/// so nothing newer than the cap is ever removed. Best-effort: failures are
+/// ignored (this runs on a save path and must never take the save down).
+fn sweep_skill_candidates(dir: &Path, cap: usize) {
+    for (_, path) in load_candidates_newest_first(dir).into_iter().skip(cap) {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 /// Validate a skill name before using it in a filesystem path.
 /// Only ASCII letters, digits, '-' and '_' are allowed (max 80 chars),
 /// which rules out path traversal and absolute-path injection.
@@ -1425,29 +1633,59 @@ fn slugify(s: &str) -> String {
     }
 }
 
-/// Bound `trajectories.jsonl` growth by trimming to the most recent `max_lines`
-/// once the file size exceeds `size_threshold_bytes`.
+/// Bound `trajectories.jsonl` growth, by **bytes**.
+///
+/// Trims whole records from the tail (oldest first) until the serialized file
+/// fits under `byte_budget`, with `max_records` as a secondary safety cap for
+/// stores of tiny records. Records are kept whole — a half-line would corrupt
+/// the JSONL contract — so the newest record survives even when it alone
+/// exceeds the budget.
+///
+/// Returns without touching the file when it is already under budget: that is
+/// the whole point. The previous version gated on size but trimmed by line
+/// count, so a store of 500 ~10 KB records (5 MB) was permanently over the
+/// gate and was read, parsed, re-joined and rewritten on *every* recorded
+/// query.
 fn compact_trajectories_if_needed(
     traj_path: &std::path::Path,
-    max_lines: usize,
-    size_threshold_bytes: u64,
+    max_records: usize,
+    byte_budget: u64,
 ) {
     let Ok(meta) = std::fs::metadata(traj_path) else {
         return;
     };
-    if meta.len() <= size_threshold_bytes {
+    if meta.len() <= byte_budget {
         return;
     }
     let Ok(content) = std::fs::read_to_string(traj_path) else {
         return;
     };
     let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.len() <= max_lines {
-        return;
+
+    // Walk backwards, keeping the newest records while they still fit.
+    let mut keep_from = lines.len();
+    let mut kept_bytes: u64 = 0;
+    let mut kept = 0usize;
+    while keep_from > 0 && kept < max_records {
+        let line_bytes = lines[keep_from - 1].len() as u64 + 1; // + '\n'
+        if kept_bytes + line_bytes > byte_budget {
+            break;
+        }
+        kept_bytes += line_bytes;
+        kept += 1;
+        keep_from -= 1;
     }
-    let tail = &lines[lines.len() - max_lines..];
+    // Always keep at least the newest record: dropping everything would lose
+    // the run we were just asked to record.
+    if kept == 0 {
+        keep_from = lines.len() - 1;
+    }
+    if keep_from == 0 {
+        return; // nothing to trim
+    }
+
     let tmp_path = traj_path.with_extension("jsonl.tmp");
-    if std::fs::write(&tmp_path, tail.join("\n") + "\n").is_ok() {
+    if std::fs::write(&tmp_path, lines[keep_from..].join("\n") + "\n").is_ok() {
         let _ = std::fs::rename(&tmp_path, traj_path);
     }
 }
@@ -1638,5 +1876,487 @@ mod tests {
         assert_eq!(kept[3], "{\"idx\":9}");
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+    // -----------------------------------------------------------------------
+    // #381 — trajectory store: byte-bounded compaction, write-time masking,
+    // zero-tool skip, candidate bound, honest export shape + summary.
+    // -----------------------------------------------------------------------
+
+    /// Temp directory that is never `~/.kervan`.
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("kervan-evo-{}-{}", tag, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Minimal recorded run: `tool_count` successful Bash actions.
+    fn trajectory_with(prompt: &str, tool_count: usize, outcome: TrajectoryOutcome) -> Trajectory {
+        Trajectory {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            cwd: "/tmp".to_string(),
+            user_prompt: prompt.to_string(),
+            assistant_actions: (0..tool_count)
+                .map(|i| TrajectoryAction {
+                    tool_name: "Bash".to_string(),
+                    input_summary: format!("echo {i}"),
+                    output_summary: "ok".to_string(),
+                    is_error: false,
+                })
+                .collect(),
+            outcome,
+            tool_count,
+            duration_ms: 42,
+            user_rating: None,
+        }
+    }
+
+    fn candidate_with(name: &str, created_at: &str) -> SkillCandidate {
+        SkillCandidate {
+            name: name.to_string(),
+            description: format!("candidate {name}"),
+            trigger_pattern: "when testing".to_string(),
+            procedure: "1. do the thing".to_string(),
+            source_trajectory_id: "traj-1".to_string(),
+            created_at: created_at.to_string(),
+        }
+    }
+
+    fn candidate_names_in(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// (#381.1) A store of ~10 KB records stays under the byte budget no matter
+    /// how many times it is appended to.
+    #[tokio::test]
+    async fn byte_budget_bounds_the_store_across_many_appends() {
+        let (engine, base) = test_engine();
+        let big_payload = "x".repeat(10_000);
+        let appends = 80; // 80 × ~10 KB ≈ 800 KB appended into a 256 KB budget
+
+        for i in 0..appends {
+            let mut traj = trajectory_with(&format!("prompt {i}"), 1, TrajectoryOutcome::Aborted);
+            traj.assistant_actions[0].input_summary = big_payload.clone();
+            engine.record_trajectory(traj).await;
+        }
+
+        let traj_path = base.join(TRAJECTORY_FILE);
+        let len = std::fs::metadata(&traj_path).unwrap().len();
+        assert!(
+            len <= TRAJECTORY_BYTE_BUDGET,
+            "store is {len} bytes, over the {TRAJECTORY_BYTE_BUDGET} byte budget"
+        );
+
+        // Records are trimmed whole: every surviving line must still parse, and
+        // the newest run must be the one that is still there.
+        let content = std::fs::read_to_string(&traj_path).unwrap();
+        let stored: Vec<Trajectory> = content
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("compaction must keep whole JSONL records"))
+            .collect();
+        assert!(
+            !stored.is_empty() && stored.len() < appends,
+            "expected a trimmed but non-empty store, got {} records",
+            stored.len()
+        );
+        assert_eq!(
+            stored.last().unwrap().user_prompt,
+            format!("prompt {}", appends - 1),
+            "the newest run must survive compaction"
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// (#381.1) An under-budget store is not rewritten at all — not just
+    /// "rewritten with the same bytes". A rewrite goes through tmp + rename, so
+    /// both mtime and inode would move.
+    #[test]
+    fn under_budget_store_is_not_rewritten() {
+        let dir = temp_dir("no-rewrite");
+        let path = dir.join(TRAJECTORY_FILE);
+        let original = "{\"a\":1}\n{\"b\":2}\n";
+        std::fs::write(&path, original).unwrap();
+
+        let before = std::fs::metadata(&path).unwrap();
+        // Make sure a rewrite would be visible even at coarse mtime granularity.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        super::compact_trajectories_if_needed(
+            &path,
+            TRAJECTORY_MAX_RECORDS,
+            TRAJECTORY_BYTE_BUDGET,
+        );
+
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(
+            before.modified().unwrap(),
+            after.modified().unwrap(),
+            "an under-budget store must not be rewritten (mtime changed)"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                before.ino(),
+                after.ino(),
+                "an under-budget store must not be rewritten via tmp+rename (inode changed)"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// (#381.1) A single record larger than the whole budget is still kept —
+    /// trimming to zero records would throw away the run just recorded.
+    #[test]
+    fn compaction_keeps_the_newest_record_even_when_it_alone_exceeds_the_budget() {
+        let dir = temp_dir("oversized-record");
+        let path = dir.join(TRAJECTORY_FILE);
+        std::fs::write(&path, "{\"a\":1}\n{\"huge\":\"xxxxxxxxxx\"}\n").unwrap();
+
+        super::compact_trajectories_if_needed(&path, TRAJECTORY_MAX_RECORDS, 5);
+
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, "{\"huge\":\"xxxxxxxxxx\"}\n");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// (#381.2) Secrets are masked before the bytes hit disk — asserted on the
+    /// file contents, not on an in-memory struct.
+    #[tokio::test]
+    async fn secrets_are_masked_before_bytes_reach_disk() {
+        let (engine, base) = test_engine();
+
+        let api_key = format!("api_key={}", "SUPERSECRET");
+        let openai = format!("sk-{}", "deadbeef".repeat(4)); // 32 chars, matches sk-…
+        let bearer = "Bearer abc123def456ghi789".to_string();
+        let github = format!("ghp_{}", "Ab1".repeat(12)); // exactly 36 chars
+
+        let mut traj = trajectory_with("unused", 1, TrajectoryOutcome::Aborted);
+        traj.user_prompt = format!("call the api with {api_key}");
+        traj.assistant_actions[0].input_summary = format!("{api_key} {openai} {bearer} {github}");
+        traj.assistant_actions[0].output_summary = openai.clone();
+        engine.record_trajectory(traj).await;
+
+        // Read the bytes that actually landed on disk.
+        let on_disk = std::fs::read(base.join(TRAJECTORY_FILE)).unwrap();
+        let text = String::from_utf8_lossy(&on_disk).to_string();
+
+        for secret in [
+            "SUPERSECRET",
+            "deadbeef",
+            "abc123def456ghi789",
+            "ghp_",
+            "sk-",
+        ] {
+            assert!(
+                !text.contains(secret),
+                "persisted line still contains {secret:?}: {text}"
+            );
+        }
+        assert!(!text.contains("Bearer"), "Bearer token survived: {text}");
+        assert!(
+            text.contains("[REDACTED]"),
+            "expected masking markers: {text}"
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// (#381.3) A run with no tool calls carries no signal and is not stored;
+    /// an `Aborted` run that did call tools is diagnostic and is stored.
+    #[tokio::test]
+    async fn zero_tool_runs_are_not_recorded_but_aborted_runs_with_tools_are() {
+        let (engine, base) = test_engine();
+        let traj_path = base.join(TRAJECTORY_FILE);
+
+        engine
+            .record_trajectory(trajectory_with(
+                "just chatting, no tools",
+                0,
+                TrajectoryOutcome::Completed {
+                    final_text_preview: "done".to_string(),
+                },
+            ))
+            .await;
+
+        let stored_after_chat = std::fs::read_to_string(&traj_path).unwrap_or_default();
+        assert!(
+            stored_after_chat.trim().is_empty(),
+            "a zero-tool run must not be recorded, found: {stored_after_chat}"
+        );
+
+        engine
+            .record_trajectory(trajectory_with(
+                "ctrl-c mid task",
+                1,
+                TrajectoryOutcome::Aborted,
+            ))
+            .await;
+
+        let content = std::fs::read_to_string(&traj_path).unwrap();
+        let stored: Vec<Trajectory> = content
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(stored.len(), 1, "the aborted run with tools must be kept");
+        assert!(matches!(stored[0].outcome, TrajectoryOutcome::Aborted));
+        assert_eq!(stored[0].tool_count, 1);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// (#381.4) The sweep keeps the newest N candidates and never deletes one
+    /// that is inside the cap.
+    #[test]
+    fn candidate_sweep_keeps_the_newest_n() {
+        let dir = temp_dir("candidate-sweep");
+        for (i, day) in [
+            "2020-01-01",
+            "2020-01-02",
+            "2020-01-03",
+            "2020-01-04",
+            "2020-01-05",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let candidate = candidate_with(&format!("cand-{i}"), &format!("{day}T00:00:00+00:00"));
+            let json = serde_json::to_string_pretty(&candidate).unwrap();
+            std::fs::write(dir.join(format!("cand-{i}.json")), json).unwrap();
+        }
+
+        super::sweep_skill_candidates(&dir, 3);
+
+        assert_eq!(
+            candidate_names_in(&dir),
+            vec![
+                "cand-2.json".to_string(),
+                "cand-3.json".to_string(),
+                "cand-4.json".to_string()
+            ],
+            "the newest 3 candidates must survive"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// (#381.4) `list_candidates` is newest-first, not `read_dir` order.
+    #[tokio::test]
+    async fn list_candidates_is_newest_first() {
+        let (engine, base) = test_engine();
+        let candidates_dir = base.join("candidates");
+        std::fs::create_dir_all(&candidates_dir).unwrap();
+
+        // Deliberately written oldest-name-first so `read_dir` order (arbitrary,
+        // often inode order) cannot accidentally look sorted.
+        for (name, created_at) in [
+            ("oldest", "2020-01-01T00:00:00.000000001+00:00"),
+            ("middle", "2021-01-01T00:00:00.000000001+00:00"),
+            ("newest", "2022-01-01T00:00:00.000000001+00:00"),
+        ] {
+            let json = serde_json::to_string_pretty(&candidate_with(name, created_at)).unwrap();
+            std::fs::write(candidates_dir.join(format!("{name}.json")), json).unwrap();
+        }
+
+        let listed = engine.list_candidates().await;
+        let names: Vec<&str> = listed.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["newest", "middle", "oldest"]);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// (#381.4) Saving more than the cap leaves exactly the newest
+    /// `SKILL_CANDIDATE_CAP` candidates on disk.
+    #[tokio::test]
+    async fn saving_candidates_bounds_the_directory_to_the_cap() {
+        let (engine, base) = test_engine();
+        let over = SKILL_CANDIDATE_CAP + 2;
+        let base_time = chrono::Utc::now();
+
+        for i in 0..over {
+            // Strictly increasing `created_at`, so "newest" is unambiguous.
+            let created_at = base_time - chrono::Duration::seconds((over - i) as i64);
+            let candidate = candidate_with(&format!("cand-{i:03}"), &created_at.to_rfc3339());
+            engine.save_skill_candidate(&base, &candidate).await;
+        }
+
+        let names = candidate_names_in(&base.join("candidates"));
+        assert_eq!(
+            names.len(),
+            SKILL_CANDIDATE_CAP,
+            "the candidates directory must be capped"
+        );
+        assert!(!names.contains(&"cand-000.json".to_string()));
+        assert!(!names.contains(&"cand-001.json".to_string()));
+        assert!(names.contains(&format!("cand-{:03}.json", over - 1)));
+
+        let listed = engine.list_candidates().await;
+        assert_eq!(listed.len(), SKILL_CANDIDATE_CAP);
+        assert_eq!(
+            listed.first().unwrap().name,
+            format!("cand-{:03}", over - 1)
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// (#381.5) `pair_id` is a stable function of the normalised prompt: equal
+    /// for the same prompt modulo case/whitespace, different across prompts.
+    #[tokio::test]
+    async fn export_pair_id_is_stable_for_the_same_normalised_prompt() {
+        let (engine, base) = test_engine();
+
+        engine
+            .record_trajectory(trajectory_with(
+                "Deploy   the PIPELINE",
+                1,
+                TrajectoryOutcome::Aborted,
+            ))
+            .await;
+        engine
+            .record_trajectory(trajectory_with(
+                "deploy the pipeline",
+                2,
+                TrajectoryOutcome::MaxTurns,
+            ))
+            .await;
+        engine
+            .record_trajectory(trajectory_with(
+                "roll back the pipeline",
+                1,
+                TrajectoryOutcome::Aborted,
+            ))
+            .await;
+
+        let rows = engine.export_training_data().await;
+        assert_eq!(rows.len(), 3);
+        let ids: Vec<&str> = rows
+            .iter()
+            .map(|r| r.get("pair_id").and_then(Value::as_str).expect("pair_id"))
+            .collect();
+
+        assert_eq!(ids[0], ids[1], "same normalised prompt => same pair_id");
+        assert_ne!(ids[0], ids[2], "different prompt => different pair_id");
+        assert_eq!(ids[0].len(), 16, "pair_id is a 16 hex-char digest");
+
+        // Stable: a second export and a fresh engine over the same store agree,
+        // and the value is the documented hash of the normalised prompt.
+        let again = engine.export_training_data().await;
+        assert_eq!(again[0]["pair_id"].as_str().unwrap(), ids[0]);
+        let same_engine = EvolutionEngine::with_base_dir_for_test(base.clone());
+        let reopened = same_engine.export_training_data().await;
+        assert_eq!(reopened[0]["pair_id"].as_str().unwrap(), ids[0]);
+        assert_eq!(
+            super::prompt_pair_id(&super::normalise_prompt("  deploy THE pipeline  ")),
+            ids[0]
+        );
+
+        // The rest of the row shape is unchanged.
+        for row in &rows {
+            for field in ["prompt", "response", "rating", "tool_count", "duration_ms"] {
+                assert!(row.get(field).is_some(), "missing field {field}: {row}");
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// (#381.6) An all-unrated store exports as `neutral` rows and the summary
+    /// says so — `rated == 0` instead of silence.
+    #[tokio::test]
+    async fn export_summary_counts_an_unrated_store() {
+        let (engine, base) = test_engine();
+        for i in 0..3 {
+            engine
+                .record_trajectory(trajectory_with(
+                    &format!("task {i}"),
+                    1,
+                    TrajectoryOutcome::Aborted,
+                ))
+                .await;
+        }
+
+        let (rows, summary) = engine.export_training_data_with_summary().await;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.rated, 0, "no /rate has happened yet");
+        assert_eq!(summary.chosen, 0);
+        assert_eq!(summary.rejected, 0);
+        assert_eq!(summary.neutral, 3);
+        assert_eq!(summary.distinct_prompts, 3);
+        assert!(rows.iter().all(|r| r["rating"] == "neutral"));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// (#381.6) Rated rows are counted as chosen/rejected; neutral keeps the
+    /// rest. `/rate` semantics are untouched.
+    #[tokio::test]
+    async fn export_summary_counts_rated_rows() {
+        let (engine, base) = test_engine();
+        for i in 0..3 {
+            engine
+                .record_trajectory(trajectory_with(
+                    &format!("task {i}"),
+                    1,
+                    TrajectoryOutcome::Aborted,
+                ))
+                .await;
+        }
+        engine.rate_last_trajectory(TrajectoryRating::Good).await;
+
+        let (rows, summary) = engine.export_training_data_with_summary().await;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.rated, 1);
+        assert_eq!(summary.chosen, 1);
+        assert_eq!(summary.rejected, 0);
+        assert_eq!(summary.neutral, 2);
+        assert_eq!(rows.last().unwrap()["rating"], "chosen");
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// (#381.6) An empty store is an empty export, not a panic.
+    #[tokio::test]
+    async fn export_of_an_empty_store_is_empty_and_does_not_panic() {
+        let (engine, base) = test_engine();
+
+        let (rows, summary) = engine.export_training_data_with_summary().await;
+        assert!(rows.is_empty());
+        assert_eq!(summary, TrainingExportSummary::default());
+        assert_eq!(summary.total, 0);
+        assert_eq!(summary.rated, 0);
+        assert!(engine.export_training_data().await.is_empty());
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Reading an existing store is unchanged: a legacy line (no new fields)
+    /// still parses, and only gains `pair_id` on export.
+    #[tokio::test]
+    async fn legacy_records_still_parse_and_export() {
+        let (engine, base) = test_engine();
+        std::fs::create_dir_all(&base).unwrap();
+        let legacy = r#"{"id":"legacy-1","timestamp":"2026-10-16T10:00:00+00:00","cwd":"/tmp","user_prompt":"legacy prompt","assistant_actions":[{"tool_name":"Bash","input_summary":"ls","output_summary":"ok","is_error":false}],"outcome":"Aborted","tool_count":1,"duration_ms":7,"user_rating":null}"#;
+        std::fs::write(base.join(TRAJECTORY_FILE), format!("{legacy}\n")).unwrap();
+
+        let rows = engine.export_training_data().await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["prompt"], "legacy prompt");
+        assert_eq!(rows[0]["rating"], "neutral");
+        assert!(rows[0].get("pair_id").is_some());
+
+        let _ = std::fs::remove_dir_all(base);
     }
 }

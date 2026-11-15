@@ -1182,22 +1182,22 @@ async fn execute_tool_turn(
     }
 
     // Collect per-tool actions for the query trajectory.
+    //
+    // Secrets are masked **before** the 300-char truncation: truncating first
+    // can cut a token below the recognisable length (e.g. an `sk-…` key to 15
+    // chars), which would slip a partial credential past every pattern and onto
+    // disk. Masking is `security::redact_secrets` — the single redaction
+    // routine, shared with the export pass (see the evolution module header for
+    // why paths are stripped only on export).
     for res in &tool_results {
+        let input = tool_uses
+            .iter()
+            .find(|tu| tu.id == res.tool_use_id)
+            .map(|tu| &tu.input);
         traj_actions.push(crate::engine::evolution::TrajectoryAction {
             tool_name: res.tool_name.clone(),
-            input_summary: tool_uses
-                .iter()
-                .find(|tu| tu.id == res.tool_use_id)
-                .map(|tu| serde_json::to_string(&tu.input).unwrap_or_default())
-                .unwrap_or_default()
-                .chars()
-                .take(300)
-                .collect::<String>(),
-            output_summary: serde_json::to_string(&res.output)
-                .unwrap_or_default()
-                .chars()
-                .take(300)
-                .collect::<String>(),
+            input_summary: trajectory_summary(input),
+            output_summary: trajectory_summary(Some(&res.output)),
             is_error: res.is_error,
         });
     }
@@ -1266,8 +1266,31 @@ pub use crate::engine::compact::{
 /// Maximum consecutive compact failures before the circuit breaker trips.
 const MAX_COMPACT_FAILURES: usize = 3;
 
+/// Turn a JSON payload into a trajectory action summary: secret-masked, then
+/// capped at 300 chars.
+///
+/// **The order matters.** Truncating first can cut a credential below the
+/// length its pattern requires (`sk-` needs 16 chars of key material), which
+/// would let a partial token through every redaction rule and onto disk — so
+/// masking runs first and the cap is applied to the already-masked text.
+fn trajectory_summary(value: Option<&Value>) -> String {
+    let raw = value
+        .map(|v| serde_json::to_string(v).unwrap_or_default())
+        .unwrap_or_default();
+    crate::engine::security::redact_secrets(&raw)
+        .chars()
+        .take(300)
+        .collect()
+}
+
 /// Record the whole query as one trajectory (best-effort; no-op when no
 /// evolution engine is attached). Actions are collected across tool turns.
+///
+/// Runs that used no tools are skipped — nothing happened, so there is no
+/// training signal, only file growth. Outcomes are never filtered: an
+/// `Aborted` run that did use tools is still diagnostic and is still recorded.
+/// The prompt preview is secret-masked before the 500-char cap, for the same
+/// truncation reason as the action summaries above.
 async fn record_query_trajectory(
     config: &QueryLoopConfig,
     user_prompt: &str,
@@ -1280,7 +1303,13 @@ async fn record_query_trajectory(
         return;
     };
     let tool_count = actions.len();
-    let prompt_preview: String = user_prompt.chars().take(500).collect();
+    if tool_count == 0 {
+        return;
+    }
+    let prompt_preview: String = crate::engine::security::redact_secrets(user_prompt)
+        .chars()
+        .take(500)
+        .collect();
     evolution
         .record_trajectory(Trajectory {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1834,5 +1863,46 @@ mod context_hygiene_tests {
         // Once every level is announced, even a saturated percentage is quiet
         // (percent math uses saturating_mul, so it cannot overflow).
         assert_eq!(newly_crossed_budget_level(u64::MAX, 3), None);
+    }
+}
+
+#[cfg(test)]
+mod trajectory_summary_tests {
+    use super::trajectory_summary;
+
+    /// #381.2 — a tool input carrying a credential is masked *before* the
+    /// 300-char cap, so a token straddling the cut cannot leak a prefix.
+    #[test]
+    fn trajectory_summary_masks_before_truncating() {
+        // The `sk-` key starts at ~char 290: truncating first would leave
+        // `sk-aaaaaaa` (~10 chars of key material), which no pattern matches.
+        let prefix = "p".repeat(289);
+        let key = format!("sk-{}", "a".repeat(200));
+        let value = serde_json::Value::String(format!("{prefix} {key}"));
+        let summary = trajectory_summary(Some(&value));
+
+        assert!(!summary.contains("sk-"), "leaked key material: {summary}");
+        assert!(
+            summary.contains("[REDACTED"),
+            "expected masking marker: {summary}"
+        );
+    }
+
+    /// The 300-char cap is applied to the masked text, so truncation can no
+    /// longer cut a token below the length its pattern requires.
+    #[test]
+    fn trajectory_summary_caps_at_300_chars() {
+        let value = serde_json::Value::String("z".repeat(2_000));
+        let summary = trajectory_summary(Some(&value));
+        assert_eq!(summary.chars().count(), 300);
+        // A credential near the cut is masked away rather than left partial.
+        let key = format!("Bearer {}", "b".repeat(40));
+        let value = serde_json::Value::String(format!("{} {key}", "y".repeat(280)));
+        assert!(!trajectory_summary(Some(&value)).contains("Bearer"));
+    }
+
+    #[test]
+    fn trajectory_summary_of_missing_input_is_empty() {
+        assert_eq!(trajectory_summary(None), "");
     }
 }
