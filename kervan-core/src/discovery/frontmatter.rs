@@ -220,15 +220,37 @@ fn strip_one_quote_pair(value: &str) -> &str {
 /// about the charset so operators get warned, but callers LOAD anyway —
 /// the guide deliberately relaxes these constraints for cross-client
 /// compatibility (#323).
+///
+/// A name may carry ONE optional `namespace::` prefix (#386): plugin-installed
+/// skills declare `name: stitch::extract-design-md` and are invoked by that
+/// name, so rejecting the separator warned on every load. Both halves must
+/// satisfy the bare charset rules on their own and the WHOLE name (separator
+/// included) stays ≤ 64 chars. `a::b::c`, `::b`, `a::` and `a:b` remain
+/// invalid, and a bare name is exactly as strict as before.
 pub fn is_valid_skill_name(name: &str) -> bool {
     let name = name.trim();
     if name.is_empty() || name.len() > MAX_NAME_LEN {
         return false;
     }
-    if name.starts_with('-') || name.ends_with('-') || name.contains("--") {
+    match name.split_once("::") {
+        // The leaf half of `a::b::c` still contains `::`, so it fails the
+        // charset check below — a second separator needs no special case.
+        Some((namespace, leaf)) => is_valid_name_segment(namespace) && is_valid_name_segment(leaf),
+        None => is_valid_name_segment(name),
+    }
+}
+
+/// One `namespace` or leaf segment of a skill name: 1+ chars, lowercase ASCII
+/// alnum + hyphens, no leading/trailing hyphen, no consecutive hyphens.
+fn is_valid_name_segment(segment: &str) -> bool {
+    if segment.is_empty() || segment.starts_with('-') || segment.ends_with('-') {
         return false;
     }
-    name.chars()
+    if segment.contains("--") {
+        return false;
+    }
+    segment
+        .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
@@ -461,6 +483,60 @@ mod tests {
         ] {
             assert!(!is_valid_skill_name(bad), "{bad} should be invalid");
         }
+    }
+
+    /// #386 — a plugin skill's `namespace::leaf` name is spec-valid.
+    #[test]
+    fn namespaced_names_pass_the_spec_charset() {
+        for ok in [
+            "ns::name",
+            "stitch::extract-design-md",
+            "a::b",
+            "ns-2::leaf-2",
+            "ds::chart2",
+        ] {
+            assert!(is_valid_skill_name(ok), "{ok} should be valid");
+        }
+    }
+
+    /// #386 — exactly ONE `namespace::` prefix, both halves under the bare
+    /// charset rules: a second separator, an empty half, an uppercase half and
+    /// any other `:` shape stay invalid.
+    #[test]
+    fn malformed_namespaced_names_fail_the_spec_charset() {
+        for bad in [
+            "a::b::c",
+            "::b",
+            "a::",
+            "::",
+            "ns::::name",
+            "NS::name",
+            "ns::Name",
+            "Ns::name",
+            "a:b",
+            "ns::leaf_name",
+            "ns_::leaf",
+            "-ns::leaf",
+            "ns::leaf-",
+            "ns--x::leaf",
+            "ns::le--af",
+            "ns::",
+        ] {
+            assert!(!is_valid_skill_name(bad), "{bad:?} should be invalid");
+        }
+    }
+
+    /// #386 — the 64-char cap counts the whole name, separator included.
+    #[test]
+    fn namespaced_name_total_length_is_capped_at_64() {
+        let ns = "b".repeat(3);
+        let fits = format!("{ns}::{}", "a".repeat(59)); // 3 + 2 + 59 == 64
+        assert_eq!(fits.len(), 64);
+        assert!(is_valid_skill_name(&fits), "{fits} should be valid");
+
+        let over = format!("{ns}::{}", "a".repeat(60)); // 3 + 2 + 60 == 65
+        assert_eq!(over.len(), 65);
+        assert!(!is_valid_skill_name(&over), "{over} should be invalid");
     }
 
     #[test]
