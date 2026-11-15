@@ -10,6 +10,27 @@ encoding the break).
 
 ## [Unreleased]
 
+## [2026.11.5] — 2026-11-16
+
+### Added
+
+- feat(cli): `kervan skills <status|install>` passthrough — the CLI spawns `kervan-core skills` with argv forwarded and the exit code propagated, instead of falling through to prompt mode and billing a model call for what looked like a subcommand (closes #386)
+- feat(cli): `ts-ipc/cli/oneShotCommands.ts` is the single source of truth for the one-shot subcommand list; `printHelp()` and the dispatch order both render from it, and a parity test pins it against the chain (closes #390)
+- docs(internals): §16 documents tool-output redaction as it actually behaves — pattern spans unioned with an overlapping keyword scan, `=` continuing a value while `:` deliberately does not, nesting resolved in one pass, `MAX_REDACTION_PASSES` as a defensive bound only (closes #390)
+- docs(usage): "One-shot subcommands (no REPL)" section listing every client-side command and what each does with `--help` (closes #390)
+
+### Changed
+
+- fix(security): `redact_secrets` scans the keyword rule **overlapping** at every plausible start instead of with `find_iter`, so nested and quoted pairs (`api_key: api_key: SECRET`, spaced and quoted variants) are fully masked and nesting resolves in a single pass rather than leaking behind a fixed pass budget (closes #388)
+- fix(skills): the bundled installer validates one `ns::name` prefix and normalises `::` to `-` before comparing directories, so the eight `stitch::*` skills install without a spurious conflict warning (closes #384)
+- fix(cli): `kervan <subcommand> --help` answers with **that** subcommand's help and exits 0 — the generic `-h/--help` catch-all now runs after the one-shot chain, so `skills`, `evolution`, `health`, `doctor` and `config` are no longer swallowed by the top-level help (closes #390)
+- fix(cli): help no longer advertises `completion <shell>`, which has no TS or Rust dispatch; resolving the remaining `globalCommands.ts` entry is tracked in #392 (closes #390)
+
+### Fixed
+
+- fix(skills): `sweep_residue` only removes a `<stem>.old-<pid>` / `<stem>.kervan-stage-<pid>` remnant when its stem is a managed name (shipped this release or recorded in the marker), and logs every removal — an operator skill whose name merely looks like crash residue can no longer be deleted by an install (closes #390)
+- fix(skills): `install_bundled` takes the skills lock **before** reading the marker; the reverse order let a stale marker drive the wrong install decision and break concurrent-install convergence (closes #390)
+
 ## [2026.11.4] — 2026-11-15
 
 ### Added
