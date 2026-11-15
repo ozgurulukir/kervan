@@ -20,8 +20,8 @@
  * * `mesh` renders its own subcommands in `runMeshCommand` (`cli.ts`),
  * * `trust` and `skills` FORWARD `--help` to the Rust binary, which owns the
  *   authoritative usage text (`kervan-core trust|skills --help`),
- * * `config`, `doctor`, `health` and `evolution` have no other home, so their
- *   text is below.
+ * * `config`, `doctor`, `health`, `evolution` and `completion` have no other
+ *   home, so their text is below.
  *
  * Nothing in this module opens a session, spawns a daemon or costs a model
  * call: every function here is pure text.
@@ -92,6 +92,11 @@ export const ONE_SHOT_COMMANDS: readonly OneShotCommand[] = [
     usage: "config reload",
     summary: "Re-read the global config in a running daemon (works untrusted)",
   },
+  {
+    name: "completion",
+    usage: "completion <bash|zsh|fish>",
+    summary: "Print a shell completion script (bash, zsh, fish)",
+  },
 ];
 
 /** Width of the usage column in `kervan --help` (longer usages get two spaces). */
@@ -137,6 +142,8 @@ export function oneShotHelpText(command: string | undefined): string | null {
       return healthHelp;
     case "evolution":
       return evolutionHelp;
+    case "completion":
+      return completionHelp;
     default:
       return null;
   }
@@ -179,6 +186,30 @@ export const healthHelp =
   `  all           Include every tracked tool, not just the summary\n` +
   `  --json        Print the raw toolHealth payload\n` +
   `  -h, --help    Show this help\n`;
+
+/**
+ * `kervan completion --help`. The word list these scripts carry is NOT repeated
+ * here: it is derived from [`ONE_SHOT_COMMANDS`] by `cli/completion.ts`, so a
+ * new subcommand reaches the generated scripts (and this table) at once (#392).
+ */
+export const completionHelp =
+  `\nkervan completion — print a shell completion script\n\n` +
+  `USAGE: kervan completion <bash|zsh|fish>\n\n` +
+  `Prints a completion script for the named shell on stdout and exits 0. It\n` +
+  `completes the one-shot subcommands listed by 'kervan --help', derived from\n` +
+  `the same table, so it cannot advertise a command the CLI does not dispatch.\n` +
+  `Flags are not completed: the CLI parses them ad hoc. Pure text — no session,\n` +
+  `no daemon, no model call — so it also works in an untrusted workspace.\n\n` +
+  `An unknown shell prints this usage on stderr and exits 2, so a script that\n` +
+  `forwards $SHELL cannot fail silently.\n\n` +
+  `LOAD IT:\n` +
+  `  bash:  eval "$(kervan completion bash)"\n` +
+  `  zsh:   eval "$(kervan completion zsh)"\n` +
+  `  fish:  kervan completion fish | source\n\n` +
+  `INSTALL IT:\n` +
+  `  bash:  kervan completion bash > /etc/bash_completion.d/kervan\n` +
+  `  zsh:   kervan completion zsh > "\${fpath[1]}/_kervan"\n` +
+  `  fish:  kervan completion fish > ~/.config/fish/completions/kervan.fish\n`;
 
 /**
  * `/evolution`'s usage text, re-exported so the CLI has ONE import site for

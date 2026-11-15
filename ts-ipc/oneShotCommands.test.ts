@@ -6,9 +6,11 @@
  *
  * 1. `kervan --help` carried a hand-maintained `COMMANDS:` list, so it could
  *    (and did) advertise a subcommand that had no dispatch — `completion
- *    <shell>` — and miss the ones that were added later. The list now comes
- *    from `ONE_SHOT_COMMANDS`, and these tests compare it against the dispatch
- *    chain in `cli.ts` and against `docs/USAGE.md`.
+ *    <shell>`, which PR #391 hid instead of wiring up — and miss the ones that
+ *    were added later. The list now comes from `ONE_SHOT_COMMANDS`, and these
+ *    tests compare it against the dispatch chain in `cli.ts` and against
+ *    `docs/USAGE.md`. #392 finished the job the other way round: `completion`
+ *    is implemented and is asserted to be advertised, not hidden.
  * 2. The generic `-h/--help` catch-all ran before the subcommand dispatches, so
  *    `kervan skills --help` printed the top-level help. The fix is an ORDERING
  *    fix, so it is pinned by asserting on the order in `cli.ts` (the CLI calls
@@ -30,6 +32,7 @@ import {
   renderOneShotCommands,
   wantsHelp,
 } from "./cli/oneShotCommands.js";
+import { COMPLETION_SHELLS } from "./cli/completion.js";
 import { isPureHelpRequest, runSkillsCommand } from "./skillsCli.js";
 
 /** Colors are on whenever the runner is not a TTY-detected one. */
@@ -88,14 +91,26 @@ describe("`kervan --help` command list (#390)", () => {
     );
   });
 
-  it("does not advertise `completion`, which has no dispatch anywhere", () => {
-    // Advertised in help and in globalCommands.ts, but neither this CLI nor
-    // kervan-core has a `completion` subcommand: `kervan completion bash` hit
-    // the #370 safety net and exited 2. Wiring it up is a follow-up, not part
-    // of a nit fix — so it is not advertised.
+  it("advertises `completion`, which is dispatched and works (#392)", () => {
+    // The mirror of the pre-#392 assertion: `completion <shell>` used to be
+    // listed in `globalCommands.ts` with no dispatch, so `kervan completion
+    // bash` hit the #370 safety net and exited 2, and help was edited to hide
+    // it. It is now implemented (`cli/completion.ts`), dispatched before the
+    // generic help fallback, documented in docs/USAGE.md and pinned here.
     const names = ONE_SHOT_COMMANDS.map((command) => command.name);
-    assert.ok(!names.includes("completion"));
-    assert.ok(!plain(renderOneShotCommands().join("\n")).includes("completion"));
+    assert.ok(names.includes("completion"));
+    const rows = plain(renderOneShotCommands().join("\n"));
+    assert.ok(rows.includes("  completion <bash|zsh|fish>"));
+
+    // The shells the row promises are the shells `completionScript` generates.
+    const entry = ONE_SHOT_COMMANDS.find((command) => command.name === "completion");
+    assert.ok(entry, "the table must carry a completion entry");
+    for (const shell of COMPLETION_SHELLS) {
+      assert.ok(
+        entry.usage.includes(shell),
+        `the usage '${entry.usage}' must name the '${shell}' shell`,
+      );
+    }
   });
 });
 
@@ -110,7 +125,7 @@ describe("one-shot help routing (#390)", () => {
   });
 
   it("answers help only for commands whose usage text lives in the CLI", () => {
-    const owners = ["config", "doctor", "health", "evolution"];
+    const owners = ["config", "doctor", "health", "evolution", "completion"];
     for (const name of owners) {
       assert.equal(typeof oneShotHelpText(name), "string", name);
     }
@@ -122,7 +137,13 @@ describe("one-shot help routing (#390)", () => {
   });
 
   it("prints THAT subcommand's usage, never the top-level help", () => {
-    for (const command of ["config", "doctor", "health", "evolution"]) {
+    for (const command of [
+      "config",
+      "doctor",
+      "health",
+      "evolution",
+      "completion",
+    ]) {
       const text = oneShotHelpText(command);
       assert.ok(text, `${command} must have its own help`);
       const rendered = plain(text);
@@ -169,6 +190,20 @@ describe("one-shot help routing (#390)", () => {
     assert.ok(
       fallback > skillsDispatch,
       "the generic help must be the fallback, after the skills dispatch (#390)",
+    );
+
+    // #392: `completion` dispatches before the generic help, so `kervan
+    // completion --help` answers with its own usage and `kervan completion
+    // powershell` exits 2 instead of being read as a prompt.
+    const completionDispatch = source.indexOf('if (args[0] === "completion")');
+    assert.ok(completionDispatch > 0, "the CLI must dispatch `completion`");
+    assert.ok(
+      completionDispatch < fallback,
+      "the completion dispatch must precede the generic help fallback (#392)",
+    );
+    assert.ok(
+      completionDispatch > skillsDispatch,
+      "the completion dispatch belongs next to health/evolution/skills",
     );
     // `kervan --version` stays exactly where it was: before the chain.
     const version = source.indexOf('args.includes("-v")');
