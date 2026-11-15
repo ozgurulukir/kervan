@@ -106,14 +106,14 @@ describe("/evolution renderers", () => {
     const out = plain(
       formatEvolutionStats(
         statsFixture({
-        total: 0,
-        rated: 0,
-        rated_pct: 0,
-        bytes_on_disk: 0,
-        by_outcome: {},
-        by_agent_label: {},
-        by_team_id: {},
-        by_session_id: {},
+          total: 0,
+          rated: 0,
+          rated_pct: 0,
+          bytes_on_disk: 0,
+          by_outcome: {},
+          by_agent_label: {},
+          by_team_id: {},
+          by_session_id: {},
           oldest_timestamp: null,
           newest_timestamp: null,
         }),

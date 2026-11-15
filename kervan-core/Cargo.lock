@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "kervan-core"
-version = "2026.11.3"
+version = "2026.11.4"
 dependencies = [
  "aho-corasick",
  "async-trait",

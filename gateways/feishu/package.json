@@ -1,6 +1,6 @@
 {
   "name": "kervan-feishu",
-  "version": "2026.11.3",
+  "version": "2026.11.4",
   "private": true,
   "type": "module",
   "scripts": {

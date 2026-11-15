@@ -66,13 +66,11 @@ export function parseEvolutionArgs(args: string): EvolutionInvocation {
     const rest = parts.slice(1);
     // Accept `--out <path>` (canonical) and a bare positional path.
     const flagIdx = rest.findIndex((p) => p === "--out" || p === "-o");
-    const path =
-      flagIdx >= 0 ? (rest[flagIdx + 1] ?? "") : (rest[0] ?? "");
+    const path = flagIdx >= 0 ? (rest[flagIdx + 1] ?? "") : (rest[0] ?? "");
     if (!path || path.startsWith("--")) {
       return {
         sub: "error",
-        message:
-          "export needs a destination: /evolution export --out <path>",
+        message: "export needs a destination: /evolution export --out <path>",
       };
     }
     return { sub: "export", path };
@@ -160,8 +158,10 @@ export function formatEvolutionStats(stats: EvolutionStatsResult): string {
   }
   // Unattributed records are the pre-#382 backlog; naming the size makes the
   // "is new attribution landing?" question answerable at a glance.
-  const attributed =
-    Object.values(stats.by_session_id ?? {}).reduce((a, b) => a + b, 0);
+  const attributed = Object.values(stats.by_session_id ?? {}).reduce(
+    (a, b) => a + b,
+    0,
+  );
   const unattributed = Math.max(0, stats.total - attributed);
   lines.push(`  ${FG_GRAY}─────────────────────────────────${RESET}`);
   lines.push(

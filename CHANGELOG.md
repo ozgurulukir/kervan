@@ -10,6 +10,30 @@ encoding the break).
 
 ## [Unreleased]
 
+## [2026.11.4] — 2026-11-15
+
+### Added
+
+- feat(evolution): attribute every recorded trajectory to the agent, team, session and background task that produced it — `Trajectory` gains `schema_version`, `agent_label`, `parent_turn_id`, `session_id`, `team_id` and `task_id` (all `#[serde(default)]`, so existing stores still parse); team sub-agents carry their team id and agent label, background tasks their task id (closes #382)
+- feat(evolution): `evolution.stats` and `evolution.export` IPC methods plus `kervan evolution stats|export --out <path>` in the CLI, so the trajectory store is inspectable per agent/team/session instead of being write-only (closes #382)
+- feat(evolution): export rows carry a `pair_id` (normalised-prompt digest) and the export reports a `TrainingExportSummary` (total/rated/chosen/rejected/neutral, `distinct_prompts`), so an unrated store can no longer masquerade as a preference set (closes #381)
+
+### Changed
+
+- fix(evolution): the trajectory store is byte-bounded instead of line-bounded — the old gate (256 KiB) could never be satisfied by a 500-record cap at ~10 KiB per record, so every recorded query re-read and re-wrote ~5 MB; an under-budget store is now left untouched (closes #381)
+- fix(evolution): tool-input/output summaries and the prompt preview are secret-masked at _write_ time, not only at export time (closes #381)
+- fix(evolution): runs with no tool calls are no longer recorded (closes #381)
+- fix(evolution): the skill-candidate directory is bounded to the 200 newest candidates with a sweep on save, and `list_candidates` returns newest-first (526 had accumulated unbounded) (closes #381)
+
+### Fixed
+
+- fix(skills): the bundled-skill installer is crash- and concurrency-safe — each skill is staged into `<name>.kervan-stage-<pid>` and renamed into place, a displaced tree is restored if the swap fails, crashed-run residue is swept, and the whole install runs under `.kervan-bundled.lock` with a bounded wait, so an interrupted or concurrent run can no longer leave a truncated or mixed skill tree that the installer then misreads as an operator edit (closes #377)
+- fix(skills): an empty or wrong `--source` is a hard error that leaves the marker untouched, instead of silently rewriting it to an empty set and demoting every installed builtin to a permanent `conflict` (closes #377)
+- fix(skills): the Unix install fallback only seeds an _empty_ skills root and otherwise warns and leaves the tree alone, matching the Windows behaviour instead of blind-copying over operator edits (closes #377)
+- fix(skills): the marker self-heals after an interrupted install (`Decision::Adopt` records the shipped digest when the content on disk already matches), so a crash between the last skill swap and the marker write no longer freezes future upgrades behind `preserved` (closes #379)
+- fix(core): `LOCK_POLL` is `#[cfg(unix)]`, unbreaking `-D warnings` builds for the Windows target (closes #379)
+- docs(skills): atomicity is documented as "old, absent for an instant, or new" rather than claiming a directory swap is atomic (closes #379)
+
 ## [2026.11.3] — 2026-11-15
 
 ### Added

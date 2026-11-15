@@ -1259,7 +1259,7 @@ never publish a partial entry:
 - the marker is written once, after the swaps, so a crash in between leaves the
   shipped content on disk with the previous digest recorded. The next run
   repairs that skew instead of misreading it as an operator edit: when the
-  marker *has* an entry for the name and the on-disk content equals the shipped
+  marker _has_ an entry for the name and the on-disk content equals the shipped
   content, the run **adopts** it — records the shipped digest, copies nothing,
   reports `current` — and later releases upgrade normally (#379). An entry the
   marker does not know is still a `conflict` even if its bytes match, so a
