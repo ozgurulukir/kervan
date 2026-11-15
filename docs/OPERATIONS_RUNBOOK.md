@@ -181,16 +181,19 @@ config cannot carry it — `trust_gate` is global-config-only):
 { "trust_gate": { "enabled": true } }
 ```
 
-then make the running daemon pick it up: `/config reload` inside an
-interactive `kervan` session (issues the `config.reload` IPC), or restart
-the daemon. Registry entries added via the CLI also need this reload —
-unlike web-card/IPC grants, which refresh the daemon's live view instantly.
+then make the running daemon pick it up: `kervan config reload` (it issues
+the `config.reload` IPC without opening a session, so it also works from an
+untrusted or moved workspace), `/config reload` inside an interactive
+`kervan` session, or a daemon restart. Registry entries added via the CLI
+also need this reload — unlike web-card/IPC grants, which refresh the
+daemon's live view instantly.
 
 **(d) Verify enforcement.** From an untrusted cwd, a new session must fail
 closed instead of opening:
 
 ```bash
 cd /tmp/not-trusted && kervan          # one-shot CLI refuses the workspace
+cd /tmp/not-trusted && kervan config reload   # still works: opens no session
 ```
 
 Expect the structured deny (`code: workspace_untrusted`) with the canonical

@@ -143,7 +143,7 @@ API key precedence: `model_profiles.*.api_key` > environment variables (`ANTHROP
 Configuration can be dynamically reloaded or modified at runtime without restarting the daemon:
 
 - `/config` — View current running configuration (credentials automatically masked).
-- `/config reload` — Re-read `~/.kervan/config.json` from disk, syncing models, concurrency limits, and operational knobs without gateway disconnects.
+- `/config reload` — Re-read `~/.kervan/config.json` from disk, syncing models, concurrency limits, and operational knobs without gateway disconnects. The CLI form `kervan config reload` sends the same IPC without opening a session, so it also works in an untrusted or moved workspace (see [Workspace Trust](#workspace-trust-kervan-trust)).
 - `/config set <key> <value> [--confirm]` — Atomically mutate a configuration key on disk and in memory (e.g. `/config set max_parallel_tools 12`). Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `--confirm`. **CLI-only** — gateway chat surfaces (Telegram/WhatsApp/Feishu/Web) expose `/config` `reload`/`show` only, never mutation.
 
 ---
@@ -248,7 +248,18 @@ Behavior depends on `trust_gate.enabled` (default `false`):
 - **Enabled**: the daemon refuses untrusted workspaces at startup and when a client connects with an untrusted cwd (fail-closed, with remediation). An interactive foreground launch shows a trust card whose default is _Exit_; headless runs refuse with remediation instead of auto-trusting.
 - **`KERVAN_TRUST_WORKSPACE=1`**: one-shot full trust for that daemon invocation only — never persisted, never applied to client-supplied cwds.
 
-A running daemon picks up registry changes made by `kervan trust` on `config reload` or restart (the IPC `trust.add`/`trust.list`/`trust.revoke` calls — used by the web trust card — refresh the daemon's live view without a reload; only CLI edits need the reload). See [INTERNALS.md](INTERNALS.md) §14 for the registry semantics and gate points.
+A running daemon picks up registry changes made by `kervan trust` on `kervan config reload` — no restart needed (the IPC `trust.add`/`trust.list`/`trust.revoke` calls — used by the web trust card — refresh the daemon's live view without a reload; only CLI edits need the reload).
+
+`kervan trust add|list|revoke`, `kervan config reload`, `kervan doctor` and `kervan --version` are **workspace-independent**: they open no session, so they still work when the current directory is untrusted or has moved (the case where every workspace-scoped command fails closed). That is the recovery path for a moved workspace:
+
+```bash
+cd /new/path/to/project
+kervan trust add /new/path/to/project   # persists the new canonical path
+kervan config reload                    # running daemon sees it; no restart
+kervan skills status                    # now permitted (was refused above)
+```
+
+`KERVAN_TRUST_WORKSPACE=1` is a **daemon-startup one-shot only** — it does not affect CLI invocations. See [INTERNALS.md](INTERNALS.md) §14 for the registry semantics and gate points.
 
 ### How the daemon shuts down gracefully
 

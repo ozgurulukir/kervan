@@ -21,6 +21,7 @@ use tokio::sync::Mutex as TokioMutex;
 use kervan_core::{api, brand, config, engine, ipc, models, permissions, state, tools};
 
 mod mesh_cli;
+mod recovery;
 mod shared_client;
 mod skills_cli;
 mod startup;
@@ -507,7 +508,7 @@ impl Drop for SubmitterGuard {
 async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     // Wait for initialize request (handshake + protocol/resume validation)
     let (init_id, init_cwd, init_model, init_shared_session_id) =
-        match lc_read_initialize(&mut conn).await {
+        match lc_read_initialize(&mut conn, &shared).await {
             Some(t) => t,
             None => return,
         };
@@ -701,59 +702,53 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         .await;
 }
 
-/// Read and validate the `initialize` handshake from a legacy connection.
+/// Read and validate the `initialize` handshake.
+///
+/// Requests on an allowlisted **recovery** method (`crate::recovery`, #370) are
+/// served first and the connection then keeps waiting for its handshake: those
+/// methods are workspace-independent, so a client stuck in an untrusted/moved
+/// workspace can still run the documented recovery sequence (`kervan trust add
+/// '<path>'` + `kervan config reload`) without a daemon restart. Every other
+/// non-`initialize` request is refused as before.
+///
 /// Returns `None` (after replying with the appropriate error) when the
 /// handshake fails and the connection must be dropped.
 async fn lc_read_initialize(
     conn: &mut IpcConnection,
+    shared: &SharedState,
 ) -> Option<(
     ipc::protocol::RequestId,
     PathBuf,
     Option<String>,
     Option<String>,
 )> {
-    // Wait for initialize request
-    let init_msg = match conn.recv_message().await {
-        Ok(msg) => msg,
-        Err(IpcError::ConnectionClosed) => {
-            eprintln!("Client disconnected before initialize");
-            return None;
-        }
-        Err(e) => {
-            eprintln!("Error reading init: {}", e);
-            return None;
-        }
-    };
+    let init_msg = loop {
+        let msg = match conn.recv_message().await {
+            Ok(msg) => msg,
+            Err(IpcError::ConnectionClosed) => {
+                eprintln!("Client disconnected before initialize");
+                return None;
+            }
+            Err(e) => {
+                eprintln!("Error reading init: {}", e);
+                return None;
+            }
+        };
 
-    let (
-        init_id,
-        init_cwd,
-        init_model,
-        init_resume_session_id,
-        init_shared_session_id,
-        init_protocol_version,
-    ) = match init_msg {
-        JsonRpcMessage::Request(req) => {
-            let id = req.id.clone();
-            match parse_client_method(&req) {
-                Ok(ClientMethod::Initialize {
-                    cwd: c,
-                    model: m,
-                    protocol_version: p,
-                    resume_session_id: r,
-                    shared_session_id: s,
-                    ..
-                }) => (id, c, m, r, s, p),
-                Ok(_) => {
-                    let _ = conn
-                        .send_error(
-                            Some(req.id),
-                            JSONRPC_INVALID_REQUEST,
-                            "Expected 'initialize' as first request".into(),
-                        )
-                        .await;
-                    return None;
-                }
+        match msg {
+            JsonRpcMessage::Request(req) => match parse_client_method(&req) {
+                Ok(method) => match recovery::RecoveryRpc::from_method(&method) {
+                    // #370: workspace-independent recovery RPCs do not need a
+                    // session, so serve them before the handshake and keep
+                    // waiting. The trust gate is not consulted here and does
+                    // not need to be: the allowlist cannot reach workspace
+                    // state.
+                    Some(rpc) => {
+                        recovery::serve(conn, shared, rpc, req.id.clone()).await;
+                        continue;
+                    }
+                    None => break (req, method),
+                },
                 Err(e) => {
                     let _ = conn
                         .send_error(
@@ -764,9 +759,36 @@ async fn lc_read_initialize(
                         .await;
                     return None;
                 }
-            }
+            },
+            _ => return None,
         }
+    };
+
+    let (init_request, init_method) = init_msg;
+    let init_id = init_request.id.clone();
+    let (
+        init_cwd,
+        init_model,
+        init_resume_session_id,
+        init_shared_session_id,
+        init_protocol_version,
+    ) = match init_method {
+        ClientMethod::Initialize {
+            cwd: c,
+            model: m,
+            protocol_version: p,
+            resume_session_id: r,
+            shared_session_id: s,
+            ..
+        } => (c, m, r, s, p),
         _ => {
+            let _ = conn
+                .send_error(
+                    Some(init_request.id),
+                    JSONRPC_INVALID_REQUEST,
+                    "Expected 'initialize' as first request".into(),
+                )
+                .await;
             return None;
         }
     };

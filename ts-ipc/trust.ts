@@ -10,6 +10,8 @@
  * The web gateway is the only interactive surface (it has an operator card).
  */
 
+import { workspaceUntrustedRemediation } from "./cli/globalCommands.js";
+
 export interface WorkspaceUntrustedData {
   code: "workspace_untrusted";
   canonical_path?: string;
@@ -39,8 +41,9 @@ export function isWorkspaceUntrustedError(
 
 /**
  * Operator-facing fail-closed message: what happened, which workspace, and
- * the host-side remediation. Rendered into gateway logs (and the chat error
- * path for mid-run switches).
+ * the remediation an operator can actually run (`kervan trust add '<path>'` →
+ * `kervan config reload`, both workspace-independent — #370). Rendered into
+ * gateway logs and the chat error path for mid-run switches.
  */
 export function workspaceUntrustedMessage(
   data: WorkspaceUntrustedData,
@@ -49,8 +52,7 @@ export function workspaceUntrustedMessage(
   return (
     "Workspace trust gate: refusing to run in an untrusted workspace.\n" +
     `  workspace: ${path}\n` +
-    "  remediation (on the host):\n" +
-    `    kervan trust add '${path}'    # persistent grant\n` +
-    "    then `config reload` or restart the daemon"
+    "  remediation (in that workspace — these commands are not gated):\n" +
+    workspaceUntrustedRemediation(path).join("\n")
   );
 }
