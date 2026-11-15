@@ -1,0 +1,76 @@
+//! Daemon socket resolution and IPC connection helpers for kervan-team.
+
+use std::path::{Path, PathBuf};
+
+use crate::brand;
+use crate::ipc::protocol::{JsonRpcMessage, RequestId};
+use crate::ipc::server::IpcConnection;
+
+/// Resolve the fixed daemon socket path — the same single platform
+/// resolution the daemon uses: preferred fixed location when available,
+/// otherwise the temp-dir fixed name (historical client behavior).
+pub fn resolve_daemon_socket() -> Option<PathBuf> {
+    use crate::platform::paths;
+    Some(
+        paths::fixed_socket_path(brand::SOCKET_NAME)
+            .unwrap_or_else(|| paths::socket_path(brand::SOCKET_NAME)),
+    )
+}
+
+/// Connect to the running Kervan daemon at a specific socket path.
+pub async fn connect_to_daemon_at(socket_path: &Path) -> Result<IpcConnection, String> {
+    use crate::platform::ipc;
+
+    if !socket_path.exists() {
+        return Err(format!(
+            "Daemon socket not found at {}",
+            socket_path.display()
+        ));
+    }
+
+    let stream = ipc::connect(socket_path).await.map_err(|e| {
+        format!(
+            "Failed to connect to socket {}: {}",
+            socket_path.display(),
+            e
+        )
+    })?;
+
+    let mut conn = IpcConnection::from_stream(stream);
+
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ".".to_string());
+
+    let init_params = serde_json::json!({
+        "cwd": cwd,
+        "settings": {},
+        "protocol_version": "1",
+        "shared_session_id": "kervan-team-cockpit"
+    });
+
+    conn.send_request("initialize", init_params, RequestId::Number(1))
+        .await
+        .map_err(|e| format!("Failed to send initialize request: {}", e))?;
+
+    let init_resp = conn
+        .recv_message()
+        .await
+        .map_err(|e| format!("Failed to receive initialize response: {}", e))?;
+
+    match init_resp {
+        JsonRpcMessage::Response(_) => Ok(conn),
+        JsonRpcMessage::ErrorResponse(err) => Err(format!(
+            "Daemon initialization rejected: {}",
+            err.error.message
+        )),
+        _ => Err("Unexpected response from daemon during handshake".to_string()),
+    }
+}
+
+/// Connect to the running Kervan daemon and complete initialization handshake.
+pub async fn connect_to_daemon() -> Result<IpcConnection, String> {
+    let socket_path = resolve_daemon_socket()
+        .ok_or_else(|| "Could not resolve daemon socket path".to_string())?;
+    connect_to_daemon_at(&socket_path).await
+}
