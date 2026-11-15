@@ -16,6 +16,7 @@ pub mod models;
 pub mod net_guard;
 pub mod permissions;
 pub mod platform;
+pub mod skills_install;
 pub mod state;
 pub mod team_cli;
 pub mod tools;

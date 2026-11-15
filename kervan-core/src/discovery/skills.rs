@@ -476,16 +476,15 @@ async fn scan_scoped_with_homes(
             }
         }
         // User native: <brand home>/skills or ~/.kervan/skills
-        personal.extend(
-            scan_root(
-                &root.path.join("skills"),
-                "user",
-                Scope::User,
-                ORIGIN_KERVAN,
-                diag,
-            )
-            .await,
-        );
+        let skills_dir = root.path.join("skills");
+        let mut scanned = scan_root(&skills_dir, "user", Scope::User, ORIGIN_KERVAN, diag).await;
+        if !root.legacy {
+            // #372: entries the bundled-skill installer placed here (and that
+            // the marker still claims) report `builtin` instead of `user`.
+            // Brand home only — the legacy root predates the marker.
+            tag_bundled_provenance(&mut scanned, &skills_dir);
+        }
+        personal.extend(scanned);
     }
 
     // User cross-client: ~/.agents/skills/ — legacy `$HOME`-derived only (the
@@ -534,6 +533,53 @@ pub(crate) fn legacy_root_advisory(legacy_root: &Path, brand_root: &Path) -> Str
         brand_root.display(),
         brand_root.join("skills").display(),
     )
+}
+
+/// Stamp `source: builtin` on the entries the bundled-skill installer owns
+/// (#372).
+///
+/// The marker (`<skills root>/.kervan-bundled.json`, written by
+/// [`crate::skills_install`]) is the installer's own record of what it put in
+/// the skills root, so an entry whose name is listed there is
+/// installer-managed and everything else under the root is operator-authored.
+/// Matching is by name — the same key the installer uses — with a fallback to
+/// the on-disk entry name (`<dir>/SKILL.md` → `<dir>`, `<name>.md` → `<name>`)
+/// for skills whose frontmatter `name` deliberately differs from their
+/// directory name.
+///
+/// Fail-soft by design: an absent/unreadable/corrupt marker tags nothing, so a
+/// damaged marker can only downgrade provenance to `user` — it can never
+/// invent a `builtin` claim. Trust scope is left alone (bundled skills come
+/// from the operator's own brand home and stay ungated).
+fn tag_bundled_provenance(scanned: &mut [(SkillInfo, Scope)], skills_root: &Path) {
+    if scanned.is_empty() {
+        return;
+    }
+    let Some(marker) = crate::skills_install::read_marker_fail_soft(skills_root) else {
+        return;
+    };
+    for (skill, _) in scanned.iter_mut() {
+        let named = marker.skills.contains_key(&skill.name);
+        let on_disk = on_disk_entry_name(Path::new(&skill.path))
+            .is_some_and(|name| marker.skills.contains_key(&name));
+        if named || on_disk {
+            skill.source = crate::skills_install::SOURCE_BUILTIN.to_string();
+        }
+    }
+}
+
+/// Entry name a scanned skill occupies on disk: the parent directory for
+/// directory-format skills (`<name>/SKILL.md`), the file stem otherwise
+/// (`<name>.md`). Mirrors the installer's marker keys (#372).
+pub(crate) fn on_disk_entry_name(path: &Path) -> Option<String> {
+    if path.file_name()? == "SKILL.md" {
+        return path
+            .parent()?
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+    }
+    path.file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
 }
 
 /// First-wins dedupe across the personal scan roots (#322). The scan
@@ -726,6 +772,13 @@ async fn scan_skills_dir(
 
     let mut entries = fs::read_dir(dir).await?;
     while let Some(entry) = entries.next_entry().await? {
+        // Hidden entries are never skills (#372): the bundled installer keeps
+        // its bookkeeping there (`.kervan-bundled.json`,
+        // `.bundled-backup/<ts>/<name>`), and dot-prefixed editor droppings
+        // must not turn into catalog entries.
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
         let path = entry.path();
         let file_type = entry.file_type().await?;
 

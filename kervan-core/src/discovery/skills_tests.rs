@@ -1476,4 +1476,220 @@ mod tests {
             .iter()
             .all(|(s, scope)| s.source.starts_with("plugin:") && *scope == Scope::User));
     }
+
+    // ══════════════════════════════════════════════════════════════════
+    // #372 — bundled-skill provenance (`source: builtin`)
+    // ══════════════════════════════════════════════════════════════════
+
+    /// Write `<skills root>/.kervan-bundled.json` claiming the given names.
+    async fn write_bundled_marker(brand_home: &std::path::Path, names: &[&str]) {
+        let entries: Vec<String> = names
+            .iter()
+            .map(|name| format!("    \"{name}\": {{ \"kind\": \"dir\", \"sha256\": \"00\" }}"))
+            .collect();
+        let marker = format!(
+            "{{\n  \"version\": \"2026.11.3\",\n  \"skills\": {{\n{}\n  }}\n}}\n",
+            entries.join(",\n")
+        );
+        fs::write(
+            brand_home
+                .join("skills")
+                .join(crate::skills_install::MARKER_FILE_NAME),
+            marker,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// `(name, source)` pairs from a scan, sorted by name.
+    fn sources(skills: &[SkillInfo]) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = skills
+            .iter()
+            .map(|skill| (skill.name.clone(), skill.source.clone()))
+            .collect();
+        pairs.sort();
+        pairs
+    }
+
+    /// #372 acceptance: entries the installer owns report `builtin`, entries
+    /// the operator authored in the SAME root still report `user`.
+    #[tokio::test]
+    async fn marker_listed_brand_skills_report_builtin_others_stay_user() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_brand_skill(brand.path(), "bundled-one").await;
+        write_brand_skill(brand.path(), "bundled-two").await;
+        write_brand_skill(brand.path(), "my-own-skill").await;
+        write_bundled_marker(brand.path(), &["bundled-one", "bundled-two"]).await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(
+            sources(&diag.loaded),
+            vec![
+                ("bundled-one".to_string(), "builtin".to_string()),
+                ("bundled-two".to_string(), "builtin".to_string()),
+                ("my-own-skill".to_string(), "user".to_string()),
+            ]
+        );
+        // Trust scope is untouched: bundled skills are still user scope.
+        let scoped = discover_skills_scoped_with_homes(cwd.path(), &homes).await;
+        assert!(
+            scoped.iter().all(|(_, scope)| *scope == Scope::User),
+            "provenance must not change the trust scope"
+        );
+    }
+
+    /// The marker file and the installer's backup tree are never skills.
+    #[tokio::test]
+    async fn marker_and_backup_tree_are_never_scanned_as_skills() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_brand_skill(brand.path(), "bundled-one").await;
+        write_bundled_marker(brand.path(), &["bundled-one"]).await;
+        // A backup from a previous install, complete with a SKILL.md.
+        let backup = brand
+            .path()
+            .join("skills")
+            .join(crate::skills_install::BACKUP_DIR_NAME)
+            .join("20260115T101500Z")
+            .join("bundled-one");
+        fs::create_dir_all(&backup).await.unwrap();
+        fs::write(
+            backup.join("SKILL.md"),
+            "---\nname: bundled-one\ndescription: backed up copy\n---\n",
+        )
+        .await
+        .unwrap();
+        // A dot-prefixed flat stray is not a skill either.
+        fs::write(
+            brand.path().join("skills").join(".stray.md"),
+            "---\ndescription: stray\n---\n",
+        )
+        .await
+        .unwrap();
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(
+            names(&diag.loaded),
+            vec!["bundled-one"],
+            "only the real skill loads: {:?}",
+            diag.loaded
+        );
+        assert_eq!(diag.loaded[0].source, "builtin");
+        assert_eq!(diag.skipped.len(), 0, "skipped: {:?}", diag.skipped);
+    }
+
+    /// Fail-soft: no marker → everything is `user` (pre-#372 behavior).
+    #[tokio::test]
+    async fn absent_marker_reports_every_entry_as_user() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_brand_skill(brand.path(), "bundled-one").await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(
+            sources(&diag.loaded),
+            vec![("bundled-one".to_string(), "user".to_string())]
+        );
+    }
+
+    /// Fail-soft: a corrupt marker must not fabricate `builtin` claims.
+    #[tokio::test]
+    async fn corrupt_marker_falls_back_to_user_provenance() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_brand_skill(brand.path(), "bundled-one").await;
+        fs::write(
+            brand
+                .path()
+                .join("skills")
+                .join(crate::skills_install::MARKER_FILE_NAME),
+            b"{ this is not json",
+        )
+        .await
+        .unwrap();
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(
+            sources(&diag.loaded),
+            vec![("bundled-one".to_string(), "user".to_string())],
+            "a damaged marker degrades provenance, never invents it"
+        );
+    }
+
+    /// Provenance matches the marker key even when the skill's frontmatter
+    /// name differs from its directory name (the on-disk fallback).
+    #[tokio::test]
+    async fn frontmatter_name_differing_from_dir_name_still_reports_builtin() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        let skill_dir = brand.path().join("skills").join("dir-name");
+        fs::create_dir_all(&skill_dir).await.unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: frontmatter-name\ndescription: renamed skill\n---\n",
+        )
+        .await
+        .unwrap();
+        write_bundled_marker(brand.path(), &["dir-name"]).await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(
+            sources(&diag.loaded),
+            vec![("frontmatter-name".to_string(), "builtin".to_string())],
+            "the marker keys on the on-disk entry name"
+        );
+    }
+
+    /// The legacy pre-#371 root has no marker wiring: its entries stay `user`
+    /// even if a marker happens to exist there.
+    #[tokio::test]
+    async fn legacy_root_entries_are_never_tagged_builtin() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        let legacy_root = legacy.path().join(".kervan");
+        write_brand_skill(&legacy_root, "legacy-skill").await;
+        write_bundled_marker(&legacy_root, &["legacy-skill"]).await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let diag = discover_skills_diagnostic_with_homes(cwd.path(), None, &homes).await;
+
+        assert_eq!(
+            sources(&diag.loaded),
+            vec![("legacy-skill".to_string(), "user".to_string())]
+        );
+    }
+
+    /// `on_disk_entry_name` — the mapping the provenance fallback relies on.
+    #[test]
+    fn on_disk_entry_name_matches_installer_marker_keys() {
+        assert_eq!(
+            on_disk_entry_name(std::path::Path::new(
+                "/home/u/.kervan/skills/alpha/SKILL.md"
+            )),
+            Some("alpha".to_string())
+        );
+        assert_eq!(
+            on_disk_entry_name(std::path::Path::new(
+                "/home/u/.kervan/skills/image-generation.md"
+            )),
+            Some("image-generation".to_string())
+        );
+    }
 }

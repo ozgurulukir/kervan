@@ -10,30 +10,236 @@
 //
 // Daemon-IPC aggregation of the last daemon-side scan is a documented
 // follow-up; a re-scan is correct if slightly redundant.
+//
+// #372 — `kervan-core skills install --bundled`: the bundled-skill installer.
+// The algorithm (marker, hash comparison, preserve/backup/force semantics)
+// lives in `kervan_core::skills_install` so the Unix and Windows installers
+// share one implementation; this module only parses the flags and renders the
+// report. PR 2 of #372 wires `install.sh` / `install.ps1` / packaging to it.
 
 use kervan_core::config;
 use kervan_core::discovery::skills::{
     discover_skills_diagnostic, ScanRoot, SkillDiagnostics, SkipReason,
 };
 use kervan_core::engine::trust::TrustGateConfig;
+use kervan_core::skills_install::{
+    self, default_target, install_bundled, InstallReport, InstallRequest, Outcome, SkillKind,
+};
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "usage: kervan-core skills <command>
 
 commands:
   skills status [--json] [--cwd <path>]   Show which skills loaded and why the others were skipped
-                                          (re-scans the current workspace; --json for machine output)";
+                                          (re-scans the current workspace; --json for machine output)
+  skills install --bundled --source <dir> [--force] [--json]
+                                          Install the shipped bundled skills into <brand home>/skills.
+                                          Marker-tracked (<skills>/.kervan-bundled.json): operator edits
+                                          are preserved (skipped + backed up), never silently clobbered.
+                                          --force overwrites everything (backing up first)";
 
 /// Dispatch `skills` subcommands, returning the process exit code.
 pub async fn handle(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("status") => run_status(&args[1..]).await,
+        Some("install") => run_install(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             2
         }
     }
 }
+
+// ══════════════════════════════════════════════════════════════════════
+// skills install --bundled (#372)
+// ══════════════════════════════════════════════════════════════════════
+
+/// Parsed `skills install` options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallArgs {
+    /// `--bundled`: only the bundled-set install is supported (the flag is
+    /// required so a future `skills install <name>` cannot be confused with
+    /// this mode by an installer script).
+    pub bundled: bool,
+    /// `--source <dir>`: the shipped tree to install from.
+    pub source: PathBuf,
+    /// `--force` / `--force-bundled`: overwrite regardless of marker state.
+    pub force: bool,
+    /// `--json`: machine-readable report.
+    pub json: bool,
+}
+
+/// Parse the `skills install` option set. Returns the usage error message on
+/// bad input (both `--flag value` and `--flag=value` forms are accepted, like
+/// `skills status` and `trust add`).
+pub fn parse_install_args(args: &[String]) -> Result<InstallArgs, String> {
+    let mut bundled = false;
+    let mut force = false;
+    let mut json = false;
+    let mut source: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--bundled" {
+            bundled = true;
+        } else if arg == "--force" || arg == "--force-bundled" {
+            force = true;
+        } else if arg == "--json" {
+            json = true;
+        } else if arg == "--source" {
+            i += 1;
+            match args.get(i) {
+                Some(value) => source = Some(PathBuf::from(value)),
+                None => return Err("skills install: --source requires a directory".to_string()),
+            }
+        } else if let Some(value) = arg.strip_prefix("--source=") {
+            source = Some(PathBuf::from(value));
+        } else {
+            return Err(format!("skills install: unexpected argument '{arg}'"));
+        }
+        i += 1;
+    }
+    if !bundled {
+        return Err(
+            "skills install: --bundled is required (the bundled-skill installer is the only mode)"
+                .to_string(),
+        );
+    }
+    let source = source.ok_or_else(|| {
+        "skills install: --source <dir> is required (the release tree's .kervan/skills)".to_string()
+    })?;
+    Ok(InstallArgs {
+        bundled,
+        source,
+        force,
+        json,
+    })
+}
+
+/// Production entry point: `<brand home>/skills` + [`skills_install::utc_timestamp`]
+/// + the crate's display version.
+fn run_install(args: &[String]) -> i32 {
+    let parsed = match parse_install_args(args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("{message}\n{USAGE}");
+            return 2;
+        }
+    };
+    // The target and version are resolved here (env-reading) so the actual
+    // install stays a pure function of its request — that is what keeps the
+    // tests hermetic without process-global `KERVAN_HOME` mutation.
+    install_into(
+        &parsed,
+        default_target(),
+        kervan_core::brand::display_version(),
+        skills_install::utc_timestamp(),
+    )
+}
+
+/// Install with an injected target/version/timestamp and render the report.
+/// Returns the process exit code: 0 on success, 1 on I/O failure.
+pub fn install_into(
+    args: &InstallArgs,
+    target: PathBuf,
+    version: String,
+    timestamp: String,
+) -> i32 {
+    if !args.source.is_dir() {
+        eprintln!(
+            "skills install: --source '{}' is not a directory",
+            args.source.display()
+        );
+        return 1;
+    }
+    let request = InstallRequest {
+        source: args.source.clone(),
+        target,
+        version,
+        force: args.force,
+        timestamp,
+    };
+    match install_bundled(&request) {
+        Ok(report) => {
+            if args.json {
+                match serde_json::to_string_pretty(&report) {
+                    Ok(rendered) => println!("{rendered}"),
+                    Err(error) => {
+                        eprintln!("skills install: failed to serialize report: {error}");
+                        return 1;
+                    }
+                }
+            } else {
+                print!("{}", render_install_report(&report));
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!(
+                "skills install: failed to install from '{}' into '{}': {error}",
+                request.source.display(),
+                request.target.display()
+            );
+            1
+        }
+    }
+}
+
+/// Human-readable install report: one line per skill, then the outcome
+/// summary and — when anything was left alone — the two actionable hints.
+/// Pure function of the report, so it is directly testable.
+pub fn render_install_report(report: &InstallReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "Bundled skills — {} → {} (version {}, {})\n",
+        report.source.display(),
+        report.target.display(),
+        report.version,
+        if report.forced {
+            "forced"
+        } else {
+            "safe upgrade"
+        }
+    ));
+    for skill in &report.skills {
+        let kind = match skill.kind {
+            SkillKind::Dir => "dir",
+            SkillKind::File => "file",
+        };
+        out.push_str(&format!(
+            "  {:<10} {} ({kind})\n",
+            skill.outcome.code(),
+            skill.name
+        ));
+        match (&skill.outcome, &skill.backup_path) {
+            (Outcome::Preserved, Some(backup)) => out.push_str(&format!(
+                "             your version kept; a copy is at {}\n",
+                backup.display()
+            )),
+            (Outcome::Forced, Some(backup)) => out.push_str(&format!(
+                "             overwritten; the previous version is at {}\n",
+                backup.display()
+            )),
+            _ => {}
+        }
+    }
+    out.push_str(&format!("{}\n", report.summary()));
+    if report.count(Outcome::Conflict) > 0 {
+        out.push_str(
+            "note: 'conflict' entries are not installer-managed (user-authored, or the marker is\n      absent/damaged); they were left untouched — re-run with --force to overwrite them\n",
+        );
+    }
+    if report.count(Outcome::Preserved) > 0 {
+        out.push_str(
+            "note: 'preserved' entries differ from the bundled content that was installed; your edits\n      stay in place — re-run with --force to take the bundled version\n",
+        );
+    }
+    out
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// skills status (#333)
+// ══════════════════════════════════════════════════════════════════════
 
 /// Parse the small `skills status` option set and render the report.
 async fn run_status(args: &[String]) -> i32 {
@@ -292,5 +498,181 @@ mod tests {
         assert!(text.contains("[project · kervan · absent]"), "{text}");
         assert!(text.contains("(no skills)"), "{text}");
         assert!(text.contains("0 loaded, 0 skipped"), "{text}");
+    }
+
+    // ── skills install --bundled (#372) ────────────────────────────────
+
+    /// Shipped tree: one directory skill + one flat `.md` skill.
+    fn bundled_source() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let alpha = dir.path().join("alpha");
+        std::fs::create_dir_all(&alpha).unwrap();
+        std::fs::write(
+            alpha.join("SKILL.md"),
+            "---\nname: alpha\ndescription: alpha\n---\n\nbody\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("beta.md"),
+            "---\ndescription: beta\n---\n\nbeta body\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    fn args(source: &Path, force: bool, json: bool) -> InstallArgs {
+        InstallArgs {
+            bundled: true,
+            source: source.to_path_buf(),
+            force,
+            json,
+        }
+    }
+
+    #[test]
+    fn parses_the_documented_install_flag_forms() {
+        let parsed = parse_install_args(&[
+            "--bundled".to_string(),
+            "--source".to_string(),
+            "/tmp/bundled".to_string(),
+            "--force".to_string(),
+            "--json".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            InstallArgs {
+                bundled: true,
+                source: PathBuf::from("/tmp/bundled"),
+                force: true,
+                json: true,
+            }
+        );
+
+        // `--flag=value` form + `--force-bundled` alias (issue wording).
+        let parsed = parse_install_args(&[
+            "--bundled".to_string(),
+            "--source=/tmp/bundled".to_string(),
+            "--force-bundled".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.source, PathBuf::from("/tmp/bundled"));
+        assert!(parsed.force);
+        assert!(!parsed.json);
+    }
+
+    #[test]
+    fn install_flag_errors_are_explicit() {
+        let missing_bundled =
+            parse_install_args(&["--source".to_string(), "/tmp/x".to_string()]).unwrap_err();
+        assert!(
+            missing_bundled.contains("--bundled is required"),
+            "{missing_bundled}"
+        );
+
+        let missing_source = parse_install_args(&["--bundled".to_string()]).unwrap_err();
+        assert!(
+            missing_source.contains("--source <dir> is required"),
+            "{missing_source}"
+        );
+
+        let dangling =
+            parse_install_args(&["--bundled".to_string(), "--source".to_string()]).unwrap_err();
+        assert!(
+            dangling.contains("--source requires a directory"),
+            "{dangling}"
+        );
+
+        let unknown =
+            parse_install_args(&["--bundled".to_string(), "--recon-flag".to_string()]).unwrap_err();
+        assert!(unknown.contains("unexpected argument"), "{unknown}");
+    }
+
+    #[test]
+    fn install_into_writes_skills_and_the_marker() {
+        let source = bundled_source();
+        let target = tempfile::tempdir().unwrap();
+
+        let code = install_into(
+            &args(source.path(), false, false),
+            target.path().to_path_buf(),
+            "2026.11.3".to_string(),
+            "20260115T101500Z".to_string(),
+        );
+
+        assert_eq!(code, 0);
+        assert!(target.path().join("alpha/SKILL.md").is_file());
+        assert!(target.path().join("beta.md").is_file());
+        let marker = std::fs::read_to_string(
+            target
+                .path()
+                .join(kervan_core::skills_install::MARKER_FILE_NAME),
+        )
+        .unwrap();
+        assert!(marker.contains("\"version\": \"2026.11.3\""), "{marker}");
+        assert!(marker.contains("\"alpha\""), "{marker}");
+        assert!(marker.contains("\"kind\": \"file\""), "{marker}");
+    }
+
+    #[test]
+    fn install_into_fails_on_a_missing_source_directory() {
+        let target = tempfile::tempdir().unwrap();
+        let code = install_into(
+            &args(Path::new("/nonexistent/kervan/bundled"), false, false),
+            target.path().to_path_buf(),
+            "2026.11.3".to_string(),
+            "20260115T101500Z".to_string(),
+        );
+        assert_eq!(code, 1, "missing --source must be a hard failure");
+    }
+
+    #[test]
+    fn install_report_renders_every_outcome_and_the_hints() {
+        let source = bundled_source();
+        let target = tempfile::tempdir().unwrap();
+        install_into(
+            &args(source.path(), false, false),
+            target.path().to_path_buf(),
+            "2026.11.3".to_string(),
+            "20260115T101500Z".to_string(),
+        );
+        // Edit one bundled skill, and leave a user-authored collision behind.
+        std::fs::write(target.path().join("alpha/SKILL.md"), "operator edit").unwrap();
+
+        let report = install_bundled(&InstallRequest {
+            source: source.path().to_path_buf(),
+            target: target.path().to_path_buf(),
+            version: "2026.11.3".to_string(),
+            force: false,
+            timestamp: "20260115T101500Z".to_string(),
+        })
+        .unwrap();
+        let text = render_install_report(&report);
+
+        assert!(text.contains("Bundled skills —"), "{text}");
+        assert!(text.contains("preserved  alpha (dir)"), "{text}");
+        assert!(text.contains("current    beta (file)"), "{text}");
+        assert!(text.contains("your version kept; a copy is at"), "{text}");
+        assert!(text.contains("1 preserved"), "{text}");
+        assert!(text.contains("--force"), "{text}");
+    }
+
+    #[test]
+    fn install_report_is_json_serializable() {
+        let source = bundled_source();
+        let target = tempfile::tempdir().unwrap();
+        let report = install_bundled(&InstallRequest {
+            source: source.path().to_path_buf(),
+            target: target.path().to_path_buf(),
+            version: "2026.11.3".to_string(),
+            force: false,
+            timestamp: "20260115T101500Z".to_string(),
+        })
+        .unwrap();
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["forced"], false);
+        assert_eq!(json["version"], "2026.11.3");
+        assert_eq!(json["skills"].as_array().unwrap().len(), 2);
+        assert_eq!(json["skills"][0]["outcome"], "installed");
     }
 }
