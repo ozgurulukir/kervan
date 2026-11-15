@@ -626,12 +626,16 @@ destroy your skills. **In that fallback path there is no marker**: skill-edit
 protection and provenance are NOT active. Re-run the installer once the cause is
 fixed.
 
-`skills install --bundled` itself is hardened (#377): it holds
+`skills install --bundled` itself is hardened (#377, #379): it holds
 `skills/.kervan-bundled.lock` for the whole run, stages every skill in
 `<name>.kervan-stage-<pid>` before renaming it into place (an interruption or a
-second concurrent run leaves your tree either fully old or fully new, never
-truncated), and refuses — non-zero exit, marker byte-identical — when the
-`--source` tree yields no skills at all.
+second concurrent run leaves each skill either the old content, absent for an
+instant, or the new content — never truncated and never a mix of the two), and
+refuses — non-zero exit, marker byte-identical — when the `--source` tree yields
+no skills at all. If a run is interrupted after the skills were swapped in but
+before the marker was rewritten, the next run notices that the content on disk
+is already the shipped content, records it and reports `current`, so a crash
+never freezes a skill behind a false `preserved`.
 
 ### Overriding a built-in skill safely
 

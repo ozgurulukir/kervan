@@ -1222,8 +1222,16 @@ platform installers call it; **neither reimplements it** —
    - no on-disk entry → **install**,
    - on-disk == marker (unmodified) and source == on-disk → **current** (no
      write),
-   - on-disk != marker (operator edit) → **preserve**: skip + copy to
-     `skills/.bundled-backup/<UTC ts>/<name>`,
+   - on-disk == marker (unmodified) and source != on-disk → **install**
+     (upgrade in place),
+   - on-disk != marker but source == on-disk → **adopt** (#379): an interrupted
+     run already swapped the shipped content in and died before the marker was
+     rewritten, so nothing is copied and the shipped digest is recorded; reports
+     **current**. Only reachable for a name the marker knows — an unmarked entry
+     stays a **conflict** even when its bytes match,
+   - on-disk != marker and source != on-disk (operator edit) → **preserve**:
+     skip + copy to `skills/.bundled-backup/<UTC ts>/<name>`, old marker entry
+     kept,
    - on-disk exists but is not in the marker → **conflict**: left untouched,
    - `--force` → **forced**: back up then overwrite.
 5. Write the marker atomically (temp file + rename) with the source hashes of
@@ -1241,10 +1249,21 @@ never publish a partial entry:
   run waits up to 10s and then fails with the lock path — it never interleaves;
 - each skill is copied into a sibling `<name>.kervan-stage-<pid>` (dir) or
   `<name>.md.kervan-stage-<pid>` (flat) and then `rename`d into place, so the
-  live entry is always entirely the old content or entirely the new one. An
-  existing directory skill is renamed to `<name>.old-<pid>` first (and restored
-  if the swap fails); a flat skill is renamed straight over the file (atomic on
-  POSIX and NTFS);
+  live entry is always the old content, absent for an instant, or the new
+  content — never a mix of the two. An existing directory skill is renamed to
+  `<name>.old-<pid>` first (and restored if the swap fails), which is where that
+  sub-millisecond absent window comes from (`RENAME_EXCHANGE` is not used); the
+  content is always installer-owned, so the next run restores or re-installs it.
+  A flat skill is renamed straight over the file (atomic on POSIX and NTFS), so
+  it has no window at all;
+- the marker is written once, after the swaps, so a crash in between leaves the
+  shipped content on disk with the previous digest recorded. The next run
+  repairs that skew instead of misreading it as an operator edit: when the
+  marker *has* an entry for the name and the on-disk content equals the shipped
+  content, the run **adopts** it — records the shipped digest, copies nothing,
+  reports `current` — and later releases upgrade normally (#379). An entry the
+  marker does not know is still a `conflict` even if its bytes match, so a
+  user-authored skill is never silently adopted;
 - remnants of a crashed run (`*.kervan-stage-<pid>` / `*.old-<pid>`) are swept
   at the start of the next run, so the garbage can neither accumulate nor become
   a visible skill;

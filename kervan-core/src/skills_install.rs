@@ -62,13 +62,14 @@
 //! the same name recorded in the marker (the content the installer last put
 //! there), `source` = the freshly shipped content.
 //!
-//! | on disk | marker | on-disk vs marker | source vs marker | action | report |
+//! | on disk | marker | on-disk vs marker | on-disk vs shipped | action | report |
 //! |---|---|---|---|---|---|
 //! | absent | any | — | — | copy in | [`Outcome::Installed`] |
-//! | present | absent (name not in marker) | — | — | **leave alone** (user-authored name collision) | [`Outcome::Conflict`] |
+//! | present | absent (name not in marker) | — | — | **leave alone** (user-authored name collision, even if the bytes happen to match) | [`Outcome::Conflict`] |
 //! | present | present | equal | equal | nothing (idempotent reinstall) | [`Outcome::Current`] |
 //! | present | present | equal | differs | upgrade in place (unmodified installer copy, new release) | [`Outcome::Installed`] |
-//! | present | present | differs | any | **editor's copy stays**; their tree is backed up, old marker entry kept | [`Outcome::Preserved`] |
+//! | present | present | differs | equal | **adopt**: an interrupted run already swapped the shipped content in but never rewrote the marker — record the shipped digest, write nothing | [`Outcome::Current`] |
+//! | present | present | differs | differs | **editor's copy stays**; their tree is backed up, old marker entry kept | [`Outcome::Preserved`] |
 //! | any of the above | — | — | — | `--force`: back up whatever is there, then overwrite | [`Outcome::Forced`] |
 //!
 //! Two consequences worth stating out loud:
@@ -96,9 +97,21 @@
 //!   destination name. For a directory skill that already exists, the live tree
 //!   is first renamed to `<name>.old-<pid>`, the staged tree is renamed into
 //!   place, and the `.old` tree is deleted best-effort — so the visible entry is
-//!   always *entirely* the old content or *entirely* the new one. A flat skill
-//!   is renamed straight over the existing file (atomic on POSIX and on NTFS):
-//!   no old copy, no window.
+//!   always the old content, absent for an instant, or the new content, and
+//!   never a mix of the two. (`RENAME_EXCHANGE` is not used, hence that
+//!   sub-millisecond window in which the name does not exist; the content is
+//!   installer-owned and the next run restores or re-installs, so it is benign.)
+//!   A flat skill is renamed straight over the existing file (atomic on POSIX
+//!   and on NTFS): no old copy, no window.
+//! * **Marker self-heal.** The marker is written once, AFTER the swaps, so a
+//!   crash in between leaves the shipped content on disk with the previous
+//!   digest recorded. The next run must not read that as an operator edit: when
+//!   the marker *has* an entry for the name and the on-disk content equals the
+//!   shipped content, [`Decision::Adopt`] records the shipped digest and copies
+//!   nothing (#379). An entry the marker does NOT know stays a
+//!   [`Outcome::Conflict`] even if its bytes match — a user-authored skill is
+//!   never silently adopted. There is no similar skew for a partially copied
+//!   tree, because the stage entry means no partial tree is ever visible.
 //! * **Residue sweep.** Remnants of a crashed run (`*.kervan-stage-<pid>` /
 //!   `*.old-<pid>` other than our own pid) are removed at the start of the next
 //!   run, so garbage never accumulates and never becomes a visible skill.
@@ -151,7 +164,10 @@ pub const LOCK_FILE_NAME: &str = ".kervan-bundled.lock";
 /// How long a run waits for a concurrent installer before failing.
 pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Poll interval while waiting for the lock.
+/// Poll interval for the unix `flock(2)` poll loop in [`lock_exclusive`] — the
+/// non-unix lock is a documented no-op, so this is unix-only (a Windows build
+/// would otherwise carry a dead constant, #379).
+#[cfg(unix)]
 const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// Infix of the sibling entry a skill is copied into before it is renamed onto
@@ -449,7 +465,8 @@ pub enum Outcome {
     /// being upgraded to newer shipped content.
     Installed,
     /// Unmodified installer copy and the shipped content is identical — no
-    /// write happened.
+    /// write happened. Also the report for an adopted tree (the shipped
+    /// content was already on disk but the marker had lagged behind, #379).
     Current,
     /// The operator edited a bundled skill: their tree was backed up and left
     /// in place.
@@ -566,6 +583,10 @@ enum Decision {
     Install,
     /// Unmodified installer copy, identical shipped content — no write.
     Current,
+    /// The on-disk content already equals the shipped content but the marker
+    /// still holds an older digest (an interrupted run left the swap done and
+    /// the marker unwritten, #379): record the shipped digest, write nothing.
+    Adopt,
     /// The operator edited the bundled skill: back it up, leave it in place.
     Preserve,
     /// A user-authored entry owns the name: leave it alone.
@@ -600,8 +621,16 @@ fn decide(
         return Decision::Conflict;
     };
     if on_disk != marker.sha256 {
-        // Differs from what the installer last wrote → operator edit.
-        return Decision::Preserve;
+        // An interruption can leave the shipped content on disk while the
+        // marker still holds the previous digest; adopt it instead of calling
+        // it an edit. Only reachable for a name the marker DOES know about —
+        // an unmarked (user-authored) entry never gets here, so a user skill
+        // that happens to match the shipped bytes stays a `conflict` (#379).
+        return if on_disk == shipped {
+            Decision::Adopt
+        } else {
+            Decision::Preserve
+        };
     }
     if marker.sha256 == shipped {
         Decision::Current
@@ -686,6 +715,13 @@ pub fn install_bundled(request: &InstallRequest) -> std::io::Result<InstallRepor
                     next.skills.insert(source.name.clone(), marker.clone());
                 }
             }
+            // The shipped content is already on disk but the marker lagged
+            // behind a crash between the swap and `write_marker` (#379): touch
+            // nothing, just record the shipped digest so the skew heals and
+            // the next release upgrades normally.
+            Decision::Adopt => {
+                next.skills.insert(source.name.clone(), source.entry());
+            }
             // Operator edit: back up their tree, keep it, and keep the old
             // marker entry so the next release re-detects the divergence
             // instead of silently freezing the operator's copy.
@@ -723,7 +759,8 @@ pub fn install_bundled(request: &InstallRequest) -> std::io::Result<InstallRepor
         }
         let outcome = match decision {
             Decision::Install | Decision::Force => Outcome::Installed,
-            Decision::Current => Outcome::Current,
+            // `Adopt` writes nothing, so it reports exactly like `Current`.
+            Decision::Current | Decision::Adopt => Outcome::Current,
             Decision::Conflict => Outcome::Conflict,
             // All `Preserve` reports were pushed above and `continue`d.
             Decision::Preserve => Outcome::Preserved,
@@ -1065,6 +1102,15 @@ mod tests {
             decide(Some("ccc"), Some(&entry), "aaa", false),
             Decision::Preserve
         );
+        // present + differs from the marker BUT equals the shipped content →
+        // adopt (an interrupted run left the swap done and the marker stale).
+        assert_eq!(
+            decide(Some("bbb"), Some(&entry), "bbb", false),
+            Decision::Adopt
+        );
+        // …and the adopt row requires a marker entry: an unmarked, identical
+        // on-disk entry is still a user-authored conflict, never an adopt.
+        assert_eq!(decide(Some("bbb"), None, "bbb", false), Decision::Conflict);
         // --force wins over every marker-based branch
         assert_eq!(
             decide(Some("aaa"), Some(&entry), "aaa", true),
@@ -1833,5 +1879,180 @@ mod tests {
         // ...and the provenance layer still tags them `builtin`.
         assert!(bundled_names(target.path()).contains("alpha"));
         assert!(bundled_names(target.path()).contains("beta"));
+    }
+
+    // ── #379: marker self-heal after an interrupted install ────────────
+
+    #[test]
+    fn interrupted_install_self_heals_marker_instead_of_reporting_preserved() {
+        let source = bundled_source();
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+        let marker_v1 = read_marker_fail_soft(target.path()).unwrap();
+
+        // Next release: new alpha body. The run gets as far as renaming the new
+        // tree into place, then dies BEFORE `write_marker` — so the disk holds
+        // the v2 shipped content while the marker still holds the v1 digest.
+        write_dir_skill(source.path(), "alpha", "alpha body v2");
+        let installed_alpha = target.path().join("alpha");
+        remove_existing(&installed_alpha).unwrap();
+        copy_dir(&source.path().join("alpha"), &installed_alpha).unwrap();
+        write_marker(target.path(), &marker_v1).expect("re-state the pre-crash marker");
+
+        let shipped_v2 = hash_skill(&source.path().join("alpha")).unwrap().unwrap();
+        let on_disk_v2 = hash_skill(&installed_alpha).unwrap().unwrap();
+        assert_eq!(on_disk_v2, shipped_v2, "the swap completed on disk");
+        assert_ne!(
+            marker_v1.skills["alpha"].sha256, on_disk_v2,
+            "the marker must be stale for this test to mean anything"
+        );
+
+        let skill_mtime_before = std::fs::metadata(installed_alpha.join("SKILL.md"))
+            .unwrap()
+            .modified()
+            .unwrap();
+
+        // The self-heal: nothing is copied, the shipped digest is recorded, and
+        // the run reports `current` instead of `preserved`.
+        let healed = install_bundled(&request(source.path(), target.path())).unwrap();
+
+        assert_eq!(
+            outcome_of(&healed, "alpha"),
+            Outcome::Current,
+            "{}",
+            healed.summary()
+        );
+        assert_eq!(healed.count(Outcome::Preserved), 0, "{}", healed.summary());
+        assert_eq!(
+            healed
+                .skills
+                .iter()
+                .find(|skill| skill.name == "alpha")
+                .and_then(|skill| skill.sha256.clone()),
+            Some(shipped_v2.clone()),
+            "the report carries the shipped digest"
+        );
+        // Disk untouched...
+        assert_eq!(
+            std::fs::metadata(installed_alpha.join("SKILL.md"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            skill_mtime_before,
+            "an adopt must not rewrite the skill"
+        );
+        // ...and the marker now records what is actually installed.
+        assert_eq!(
+            read_marker_fail_soft(target.path()).unwrap().skills["alpha"].sha256,
+            shipped_v2
+        );
+
+        // A following release upgrades normally — no longer frozen behind a
+        // spurious `preserved`.
+        write_dir_skill(source.path(), "alpha", "alpha body v3");
+        let upgraded = install_bundled(&request(source.path(), target.path())).unwrap();
+        assert_eq!(
+            outcome_of(&upgraded, "alpha"),
+            Outcome::Installed,
+            "{}",
+            upgraded.summary()
+        );
+        assert_eq!(
+            upgraded.count(Outcome::Preserved),
+            0,
+            "{}",
+            upgraded.summary()
+        );
+        let v3_on_disk = std::fs::read_to_string(installed_alpha.join("SKILL.md")).unwrap();
+        assert!(v3_on_disk.contains("alpha body v3"), "{v3_on_disk}");
+        assert_eq!(
+            read_marker_fail_soft(target.path()).unwrap().skills["alpha"].sha256,
+            hash_skill(&installed_alpha).unwrap().unwrap()
+        );
+    }
+
+    #[test]
+    fn user_authored_skill_identical_to_shipped_is_still_conflict() {
+        let source = bundled_source();
+        let shipped_alpha = hash_skill(&source.path().join("alpha")).unwrap().unwrap();
+
+        // (a) No marker at all, and the user's entry is byte-identical to the
+        // shipped skill: proximity to the shipped bytes must never be read as
+        // "the installer probably put that there".
+        let target = tempdir().unwrap();
+        let user_alpha = target.path().join("alpha");
+        copy_dir(&source.path().join("alpha"), &user_alpha).unwrap();
+        assert_eq!(
+            hash_skill(&user_alpha).unwrap().unwrap(),
+            shipped_alpha,
+            "the fixture must be byte-identical to the shipped skill"
+        );
+
+        let report = install_bundled(&request(source.path(), target.path())).unwrap();
+
+        assert_eq!(
+            outcome_of(&report, "alpha"),
+            Outcome::Conflict,
+            "{}",
+            report.summary()
+        );
+        let alpha_report = report
+            .skills
+            .iter()
+            .find(|skill| skill.name == "alpha")
+            .unwrap();
+        assert_eq!(alpha_report.sha256, None, "nothing was adopted");
+        assert_eq!(alpha_report.backup_path, None, "nothing was written");
+        // The user's tree is still exactly what it was...
+        assert_eq!(
+            hash_skill(&user_alpha).unwrap().unwrap(),
+            shipped_alpha,
+            "the user's tree must be untouched"
+        );
+        // ...the name is not in the marker, and no backup was taken.
+        let marker = read_marker_fail_soft(target.path()).unwrap();
+        assert!(
+            !marker.skills.contains_key("alpha"),
+            "a conflict must not be recorded: {:?}",
+            marker.skills.keys().collect::<Vec<_>>()
+        );
+        assert!(!bundled_names(target.path()).contains("alpha"));
+        assert!(!target.path().join(BACKUP_DIR_NAME).exists());
+        // The rest of the run still installs normally.
+        assert_eq!(outcome_of(&report, "beta"), Outcome::Installed);
+
+        // (b) A marker that simply does not list the name behaves the same,
+        // even though every other entry is installer-managed.
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+        let mut without_alpha = read_marker_fail_soft(target.path()).unwrap();
+        without_alpha.skills.remove("alpha");
+        write_marker(target.path(), &without_alpha).unwrap();
+
+        let report = install_bundled(&request(source.path(), target.path())).unwrap();
+
+        assert_eq!(
+            outcome_of(&report, "alpha"),
+            Outcome::Conflict,
+            "{}",
+            report.summary()
+        );
+        assert_eq!(
+            outcome_of(&report, "beta"),
+            Outcome::Current,
+            "{}",
+            report.summary()
+        );
+        assert_eq!(
+            hash_skill(&target.path().join("alpha")).unwrap().unwrap(),
+            shipped_alpha
+        );
+        assert!(
+            !read_marker_fail_soft(target.path())
+                .unwrap()
+                .skills
+                .contains_key("alpha"),
+            "an unmarked entry is never adopted into the marker"
+        );
     }
 }
