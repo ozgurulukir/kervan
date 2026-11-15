@@ -535,9 +535,16 @@ impl RedactionRules {
 /// with `=` padding) is masked as a whole and the nesting depth does not cost
 /// extra passes.
 ///
+/// Candidate spans come from an **overlapping** scan (#388): `find_iter` is
+/// non-overlapping, so a pair nested inside another pair's value
+/// (`api_key: api_key: SECRET`) was never examined and its value survived. The
+/// keyword rule is matched at every plausible start offset, and the span union
+/// collapses the nesting.
+///
 /// The pass re-runs to a fixed point — normally stopping after the first pass
-/// because masking only ever removes matchable text — with
-/// [`MAX_REDACTION_PASSES`] as a hard cap so adversarial input cannot loop.
+/// because masking only ever removes matchable text. Nesting is resolved in a
+/// *single* pass (pinned by `redaction_resolves_nesting_in_a_single_pass`), so
+/// [`MAX_REDACTION_PASSES`] is a defensive bound, not the mechanism.
 pub fn redact_secrets(input: &str) -> String {
     redact_with_pass_cap(input, MAX_REDACTION_PASSES).0
 }
@@ -568,14 +575,25 @@ fn redact_with_pass_cap(input: &str, max_passes: usize) -> (String, usize) {
 fn mask_one_pass(text: &str, rules: &RedactionRules) -> Option<String> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (idx, re) in rules.patterns.iter().enumerate() {
-        for m in re.find_iter(text) {
-            let start = m.start();
-            let end = if idx == rules.keyword {
-                extend_keyword_span(text, m.end())
-            } else {
-                m.end()
-            };
-            spans.push((start, end));
+        if idx == rules.keyword {
+            // Overlapping scan (#388). `find_iter` is non-overlapping, so a pair
+            // nested inside an earlier match's value — `api_key: api_key: SECRET`
+            // — is never a candidate and its value used to survive. Anchoring
+            // `find_at` at every plausible keyword start finds the inner pair
+            // too; the span union below then collapses the nesting into one
+            // marker. The pre-filter keeps the scan O(candidates) instead of
+            // O(n) regex attempts at every character boundary.
+            for offset in keyword_candidate_offsets(text) {
+                if let Some(found) = re.find_at(text, offset) {
+                    if found.start() == offset {
+                        spans.push((offset, extend_keyword_span(text, found.end())));
+                    }
+                }
+            }
+        } else {
+            for m in re.find_iter(text) {
+                spans.push((m.start(), m.end()));
+            }
         }
     }
     if spans.is_empty() {
@@ -609,6 +627,15 @@ fn mask_one_pass(text: &str, rules: &RedactionRules) -> Option<String> {
 /// (`[A-Za-z0-9_.\-]`).
 fn is_pair_value_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_' || byte == b'-'
+}
+
+/// Byte offsets where the keyword rule can possibly start: an ASCII letter.
+/// Cheap pre-filter for the overlapping scan (#388) so it attempts a match only
+/// at plausible positions, never at every character boundary.
+fn keyword_candidate_offsets(text: &str) -> impl Iterator<Item = usize> + '_ {
+    text.char_indices()
+        .filter(|(_, ch)| ch.is_ascii_alphabetic())
+        .map(|(offset, _)| offset)
 }
 
 /// Extend a `key=value` match over `=`-joined continuations.
@@ -911,6 +938,83 @@ mod tests {
         assert!(!gh.contains("ghp_"), "{gh}");
         assert!(!gh.contains("abcdefghij"), "{gh}");
         assert!(gh.ends_with(" tail"), "{gh}");
+    }
+
+    /// A pair nested inside another pair's value is masked even when the inner
+    /// separator is `:` or the inner value is quoted or spaced (#388): the
+    /// candidate scan is overlapping, so a keyword token that starts inside an
+    /// already-matched span is still found.
+    #[test]
+    fn redaction_masks_pairs_nested_behind_a_colon_or_quote() {
+        let cases = [
+            "api_key: api_key: SECRETVALUE1",
+            "secret=api_key: SECRETVALUE2",
+            "api_key: api_key = SECRETVALUE3",
+            "api_key: api_key=\"SECRETVALUE4\"",
+            "token: secret=password: SECRETVALUE5",
+            "token: secret=password=\"SECRETVALUE6\"",
+        ];
+        for input in cases {
+            let out = redact_secrets(input);
+            assert!(
+                !out.contains("SECRETVALUE"),
+                "nested value survived for {input:?}: {out}"
+            );
+        }
+    }
+
+    /// Nesting is resolved in ONE pass: the fixed-point loop is a defensive
+    /// bound, not the mechanism (#388). If a future change makes nesting need a
+    /// second pass, this fails instead of silently leaning on the loop.
+    #[test]
+    fn redaction_resolves_nesting_in_a_single_pass() {
+        let cases = [
+            "api_key: api_key: SECRETVALUE1",
+            "secret=api_key: SECRETVALUE2",
+            "api_key: api_key = SECRETVALUE3",
+            "api_key: api_key=\"SECRETVALUE4\"",
+            "token: secret=password: SECRETVALUE5",
+            "secret=api_key=ghp_abcdefghijklmnopqrstuvwxyz0123456789 tail",
+        ];
+        for input in cases {
+            let (out, passes) = redact_with_pass_cap(input, MAX_REDACTION_PASSES);
+            assert_eq!(
+                passes, 1,
+                "nesting needed {passes} passes for {input:?}: {out}"
+            );
+        }
+    }
+
+    /// Prose that merely contains a colon must survive untouched (#388).
+    #[test]
+    fn redaction_leaves_prose_with_colons_untouched() {
+        for input in [
+            "time: 12:30",
+            "https://a.b/c:d",
+            "note: this is fine",
+            "see key: value above",
+        ] {
+            assert_eq!(redact_secrets(input), input, "over-masked {input:?}");
+        }
+    }
+
+    /// A 10 KB adversarial input masks in bounded time (#388): the overlapping
+    /// scan must stay cheap. Generous ceiling so the test is never flaky.
+    #[test]
+    fn redaction_of_ten_kilobytes_is_bounded() {
+        let input = "api_key: ".repeat(1000);
+        let started = std::time::Instant::now();
+        let out = redact_secrets(&input);
+        let elapsed = started.elapsed();
+        assert!(
+            !out.contains("api_key"),
+            "keyword survived: {}",
+            &out[..40.min(out.len())]
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "10 KB took {elapsed:?}"
+        );
     }
 
     /// Every shape the pattern-by-pattern pass already masked stays masked.
