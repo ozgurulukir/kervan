@@ -48,10 +48,23 @@ export function skillsArgv(args: readonly string[]): string[] {
 }
 
 /**
+ * True when the operator asked for help and nothing else: exactly one argument,
+ * `-h` or `--help`. `kervan-core skills --help` is a Rust clap-style usage
+ * request, which exits non-zero; the CLI normalises that to 0 so `kervan skills
+ * --help` reads as a successful help request (#390) while every other non-zero
+ * (`skills install` failing, an unknown flag) stays a failure.
+ */
+export function isPureHelpRequest(args: readonly string[]): boolean {
+  return args.length === 1 && (args[0] === "-h" || args[0] === "--help");
+}
+
+/**
  * Run `kervan-core skills …` and return its exit code.
  *
  * 1 when the binary could not be run at all (missing/unbuilt) or died without
- * an exit status, so callers never mistake "never ran" for success.
+ * an exit status, so callers never mistake "never ran" for success. A pure
+ * `--help` invocation exits 0 even though the Rust side reports a usage error
+ * (#390).
  */
 export function runSkillsCommand(
   args: readonly string[],
@@ -71,6 +84,11 @@ export function runSkillsCommand(
       `${FG_RED}❌ The kervan-core binary at '${binaryPath}' ended without an exit status${RESET}`,
     );
     return 1;
+  }
+  if (isPureHelpRequest(args) && res.status !== 0) {
+    // The Rust usage text has already been printed by the child (stdio is
+    // inherited); only the code disagrees with what the operator asked for.
+    return 0;
   }
   return res.status;
 }

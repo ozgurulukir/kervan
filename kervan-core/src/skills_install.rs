@@ -114,7 +114,12 @@
 //!   tree, because the stage entry means no partial tree is ever visible.
 //! * **Residue sweep.** Remnants of a crashed run (`*.kervan-stage-<pid>` /
 //!   `*.old-<pid>` other than our own pid) are removed at the start of the next
-//!   run, so garbage never accumulates and never becomes a visible skill.
+//!   run, so garbage never accumulates and never becomes a visible skill. The
+//!   sweep only claims remnants it can prove are its own (#390): the entry name
+//!   it shadows must be a source skill of this run or a name the marker already
+//!   records. An operator skill that merely *looks* like a leftover
+//!   (`foo.old-1234`, `bar.md.kervan-stage-1234`) is left untouched, and every
+//!   removal is logged to stderr instead of being silent.
 //! * **Lock.** `<skills root>/.kervan-bundled.lock` is held for the whole of
 //!   [`install_bundled`], so two concurrent installers serialize instead of
 //!   interleaving their copies. Contention waits up to [`LOCK_WAIT`] and then
@@ -345,37 +350,92 @@ fn lock_exclusive(
     Ok(())
 }
 
+/// Names this run may legitimately claim as its own: every source skill being
+/// installed plus every name the previous marker recorded. The marker half
+/// matters because a skill that dropped out of this release still leaves
+/// remnants behind — its name is installer-managed even though nothing is being
+/// installed under it anymore.
+fn managed_names(sources: &[SourceSkill], previous: Option<&BundledMarker>) -> HashSet<String> {
+    let mut names: HashSet<String> = sources.iter().map(|source| source.name.clone()).collect();
+    if let Some(marker) = previous {
+        names.extend(marker.skills.keys().cloned());
+    }
+    names
+}
+
 /// Remove `*.kervan-stage-<pid>` / `*.old-<pid>` remnants left by a crashed
 /// run (#377). Runs under the install lock, so any remnant that is not our own
 /// pid belongs to a run that is no longer alive. Best effort: a remnant we
 /// cannot delete is reported, never fatal — it is not part of the install.
-fn sweep_residue(skills_root: &Path) -> std::io::Result<()> {
+///
+/// **Ownership check (#390).** A remnant is only swept when [`is_owned_residue`]
+/// says the name it shadows is one this run manages (`managed` = source names ∪
+/// marker names). Without that check an operator skill literally called
+/// `foo.old-1234`, or a flat `bar.md.kervan-stage-1234`, would be deleted by a
+/// sweep that cannot tell it from a crash leftover.
+///
+/// Every removal is logged to stderr and returned, so the log and the return
+/// value can never disagree; tests assert on the returned list because stderr is
+/// not capturable in-process.
+fn sweep_residue(skills_root: &Path, managed: &HashSet<String>) -> std::io::Result<Vec<PathBuf>> {
     let own_pid = std::process::id();
+    let mut swept: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(skills_root)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_owned_residue(&name, managed) {
+            continue;
+        }
         match residue_owner(&name) {
             Some(pid) if pid != own_pid => {
                 let path = entry.path();
-                if let Err(error) = remove_existing(&path) {
-                    eprintln!(
+                match remove_existing(&path) {
+                    Ok(()) => {
+                        eprintln!("kervan skills install: swept leftover '{}'", path.display());
+                        swept.push(path);
+                    }
+                    Err(error) => eprintln!(
                         "kervan skills install: could not remove leftover '{}': {error}",
                         path.display()
-                    );
+                    ),
                 }
             }
             _ => {}
         }
     }
-    Ok(())
+    Ok(swept)
 }
 
 /// `Some(pid)` when `name` is a staging / displaced remnant of this installer.
 fn residue_owner(name: &str) -> Option<u32> {
+    residue_parts(name).map(|(_, pid)| pid)
+}
+
+/// `Some((stem, pid))` when `name` is a staging / displaced remnant of this
+/// installer — the stem being the entry name it shadows.
+fn residue_parts(name: &str) -> Option<(&str, u32)> {
     [STAGE_INFIX, OLD_INFIX].iter().find_map(|infix| {
         name.rsplit_once(infix)
-            .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
+            .and_then(|(stem, suffix)| suffix.parse::<u32>().ok().map(|pid| (stem, pid)))
     })
+}
+
+/// True when `name` is a remnant this installer is allowed to delete: it looks
+/// like one of our temporaries AND the name it shadows is managed this run.
+///
+/// The stem carries the `.md` suffix for a flat skill's stage entry
+/// (`<name>.md.kervan-stage-<pid>`), so both spellings are accepted — a
+/// directory-skill remnant matches the bare name, a flat-skill one matches it
+/// with or without the suffix.
+fn is_owned_residue(name: &str, managed: &HashSet<String>) -> bool {
+    let Some((stem, _pid)) = residue_parts(name) else {
+        return false;
+    };
+    if managed.contains(stem) {
+        return true;
+    }
+    stem.strip_suffix(".md")
+        .is_some_and(|bare| managed.contains(bare))
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -668,14 +728,20 @@ pub fn install_bundled(request: &InstallRequest) -> std::io::Result<InstallRepor
     }
     std::fs::create_dir_all(&request.target)?;
 
-    // One installer at a time per skills root (#377), and any remnant a crashed
-    // run left behind goes before we add ours.
+    // One installer at a time per skills root (#377) — the lock is taken FIRST so
+    // the marker read below can never observe a concurrent run's half-finished
+    // state.
     let _lock = SkillsLock::acquire(&request.target)?;
-    sweep_residue(&request.target)?;
 
     // Old marker (if any) → the "installer-managed" set. `None` means every
-    // on-disk entry is treated as user-owned.
+    // on-disk entry is treated as user-owned. Read before the sweep because the
+    // marker is half of the sweep's ownership check (#390).
     let previous = read_marker_fail_soft(&request.target);
+
+    // Any remnant a crashed run left behind goes before we add ours — but only
+    // the ones whose stem this run provably owns (#390). The sweep logs each
+    // removal; the returned list is what the tests assert on.
+    let _swept = sweep_residue(&request.target, &managed_names(&sources, previous.as_ref()))?;
 
     let mut next = BundledMarker {
         version: request.version.clone(),
@@ -1614,6 +1680,158 @@ mod tests {
         assert_eq!(residue_owner("alpha"), None);
         assert_eq!(residue_owner("image-generation"), None);
         assert_eq!(residue_owner("alpha.kervan-stage-x"), None);
+    }
+
+    // ── #390: the sweep only claims remnants it can prove are its own ──
+
+    /// The managed set a run would compute for `source` with no marker yet.
+    fn managed_for(source: &Path) -> HashSet<String> {
+        managed_names(&read_source_skills(source).unwrap(), None)
+    }
+
+    #[test]
+    fn residue_stem_is_the_entry_name_the_remnant_shadows() {
+        // Directory-skill temporaries shadow the bare name; a flat skill's stage
+        // entry carries the `.md` suffix the writer gives it.
+        assert_eq!(residue_parts("alpha.kervan-stage-42"), Some(("alpha", 42)));
+        assert_eq!(residue_parts("alpha.old-42"), Some(("alpha", 42)));
+        assert_eq!(
+            residue_parts("beta.md.kervan-stage-42"),
+            Some(("beta.md", 42))
+        );
+        assert_eq!(residue_parts("alpha"), None);
+        assert_eq!(residue_parts("alpha.old-x"), None);
+    }
+
+    #[test]
+    fn a_residue_is_owned_only_when_its_stem_is_managed() {
+        let managed: HashSet<String> = ["alpha".to_string(), "beta".to_string()]
+            .into_iter()
+            .collect();
+
+        assert!(is_owned_residue("alpha.kervan-stage-42", &managed));
+        assert!(is_owned_residue("alpha.old-42", &managed));
+        // Flat skill: the stage entry is `<name>.md.kervan-stage-<pid>`.
+        assert!(is_owned_residue("beta.md.kervan-stage-42", &managed));
+        assert!(is_owned_residue("beta.old-42", &managed));
+
+        // #390: these are operator skills that merely LOOK like leftovers.
+        assert!(!is_owned_residue("foo.old-1234", &managed));
+        assert!(!is_owned_residue("bar.md.kervan-stage-1234", &managed));
+        // Not a remnant at all.
+        assert!(!is_owned_residue("alpha", &managed));
+    }
+
+    #[test]
+    fn unknown_stem_remnants_survive_a_sweep_and_are_not_reported() {
+        let source = tempdir().unwrap();
+        write_dir_skill(source.path(), "alpha", "alpha body");
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+
+        // Two operator skills whose names end in what the installer stamps on
+        // its own temporaries: a directory called `foo.old-1234` and a flat
+        // `bar.md.kervan-stage-1234`. Neither stem is managed by this run.
+        let lookalike_dir = target.path().join("foo.old-1234");
+        std::fs::create_dir_all(&lookalike_dir).unwrap();
+        std::fs::write(lookalike_dir.join("SKILL.md"), "operator content\n").unwrap();
+        let lookalike_file = target.path().join("bar.md.kervan-stage-1234");
+        std::fs::write(&lookalike_file, "operator flat skill\n").unwrap();
+
+        let managed = managed_for(source.path());
+        let swept = sweep_residue(target.path(), &managed).unwrap();
+
+        assert!(
+            swept.is_empty(),
+            "an unowned name must never be reported as swept: {swept:?}"
+        );
+        assert!(lookalike_dir.is_dir(), "operator directory skill deleted");
+        assert!(lookalike_file.is_file(), "operator flat skill deleted");
+
+        // And a real install run leaves them alone too.
+        install_bundled(&request(source.path(), target.path())).unwrap();
+        assert!(
+            lookalike_dir.is_dir(),
+            "install run deleted an unowned entry"
+        );
+        assert!(
+            lookalike_file.is_file(),
+            "install run deleted an unowned entry"
+        );
+    }
+
+    #[test]
+    fn known_stem_remnants_are_swept_and_reported() {
+        let source = tempdir().unwrap();
+        write_dir_skill(source.path(), "alpha", "alpha body");
+        write_flat_skill(source.path(), "beta", "beta body");
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+
+        // A crashed run's garbage for names this run does manage.
+        let foreign = std::process::id() + 1;
+        let stage_dir = target.path().join(format!("alpha{}{foreign}", STAGE_INFIX));
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        let flat_stage = target
+            .path()
+            .join(format!("beta.md{}{foreign}", STAGE_INFIX));
+        std::fs::write(&flat_stage, "partial\n").unwrap();
+        let displaced = target.path().join(format!("alpha{}{foreign}", OLD_INFIX));
+        std::fs::create_dir_all(&displaced).unwrap();
+
+        let swept = sweep_residue(target.path(), &managed_for(source.path())).unwrap();
+
+        let mut names: Vec<String> = swept
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                format!("alpha{}{foreign}", STAGE_INFIX),
+                format!("alpha{}{foreign}", OLD_INFIX),
+                format!("beta.md{}{foreign}", STAGE_INFIX),
+            ],
+            "every owned remnant is swept (and each one logged)"
+        );
+        for path in &swept {
+            assert!(!path.exists(), "{} survived the sweep", path.display());
+        }
+    }
+
+    #[test]
+    fn a_marker_name_is_managed_even_when_this_release_no_longer_ships_it() {
+        let source = tempdir().unwrap();
+        write_dir_skill(source.path(), "alpha", "alpha body");
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+
+        // Pretend a previous release installed `legacy` (recorded in the
+        // marker) and this one dropped it: its remnant is still ours.
+        let mut marker = read_marker_fail_soft(target.path()).unwrap();
+        marker.skills.insert(
+            "legacy".to_string(),
+            BundledEntry {
+                kind: SkillKind::Dir,
+                sha256: "0".repeat(64),
+            },
+        );
+        write_marker(target.path(), &marker).unwrap();
+
+        let foreign = std::process::id() + 1;
+        let remnant = target.path().join(format!("legacy{}{foreign}", OLD_INFIX));
+        std::fs::create_dir_all(&remnant).unwrap();
+
+        let managed = managed_names(
+            &read_source_skills(source.path()).unwrap(),
+            read_marker_fail_soft(target.path()).as_ref(),
+        );
+        assert!(managed.contains("legacy"));
+        let swept = sweep_residue(target.path(), &managed).unwrap();
+
+        assert_eq!(swept, vec![remnant.clone()]);
+        assert!(!remnant.exists());
     }
 
     #[cfg(unix)]
