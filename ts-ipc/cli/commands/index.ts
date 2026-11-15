@@ -1,6 +1,7 @@
 import type { CliCommand } from "../types.js";
 import { cronCommands } from "./cron.js";
 import { docCommands } from "./doc.js";
+import { evolutionCommands } from "./evolution.js";
 import { historyCommands } from "./history.js";
 import { findCommands } from "./find.js";
 import { gitCommands } from "./git.js";
@@ -32,6 +33,7 @@ export * from "./project.js";
 export * from "./permissions.js";
 export * from "./cron.js";
 export * from "./doc.js";
+export * from "./evolution.js";
 export * from "./history.js";
 export * from "./telegram.js";
 export * from "./wake.js";
@@ -62,4 +64,5 @@ export const allModularCommands: CliCommand[] = [
   ...specCommands,
   ...docCommands,
   ...telegramCommands,
+  ...evolutionCommands,
 ];

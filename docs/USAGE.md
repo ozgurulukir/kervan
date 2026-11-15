@@ -355,6 +355,7 @@ kervan-whatsapp         # long-running process
 /back        Return to the previous project session after /projects or /home
 /health      Tool health overview (/health all for every tracked tool)
 /rate        Rate the last interaction (good|bad|neutral) for preference data
+/evolution   (CLI-only) Trajectory attribution: /evolution [stats [--json]|export --out <path>]
 /telemetry   (CLI-only) Telemetry recording: /telemetry [status|on|off|stats|trends|export] (local telemetry DB)
 /search      Search conversation history: /search <query> [limit]
 /find        Omni-discovery across memory, decisions, and deliverables: /find <query> [--scope all|memory|deliverable|decision|incident] [--cross-project] [--limit N]

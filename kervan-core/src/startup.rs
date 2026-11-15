@@ -1560,6 +1560,10 @@ pub(super) fn build_headless_runner(
                 max_tokens_budget: None,
                 parent_turn_id: None,
                 agent_label: Some(label.to_string()),
+                // The sub-agent label is attribution only; team/task ids are
+                // stamped by the team executor and task manager (#382).
+                team_id: None,
+                task_id: None,
                 session_memory: None,
                 file_cache: headless_kit.file_cache.clone(),
                 tool_result_store: headless_kit.tool_result_store.clone(),

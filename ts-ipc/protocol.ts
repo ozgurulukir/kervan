@@ -141,6 +141,8 @@ export const ALL_IPC_METHODS: readonly IpcMethodName[] = [
   "trust.revoke",
 
   "evolution.rateTrajectory",
+  "evolution.stats",
+  "evolution.export",
 
   // Session Metrics & Config
   "session.tokens",

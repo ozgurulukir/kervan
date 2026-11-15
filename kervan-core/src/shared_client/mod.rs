@@ -708,6 +708,12 @@ pub(super) async fn handle_shared_client(
                         ClientMethod::EvolutionRateTrajectory { rating } => {
                             scm_evolution_rate_trajectory(&shared, &writer, id, rating).await;
                         }
+                        ClientMethod::EvolutionStats => {
+                            scm_evolution_stats(&shared, &writer, id).await;
+                        }
+                        ClientMethod::EvolutionExport { path } => {
+                            scm_evolution_export(&shared, &writer, id, path).await;
+                        }
 
                         // ── Session Info / Token / Cost handlers (P2-2) ──
                         ClientMethod::SessionTokens => {

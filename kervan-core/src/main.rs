@@ -293,6 +293,8 @@ fn build_shared_engine(
         memory_store: Some(Arc::clone(&shared.memory_store)),
         parent_turn_id: None,
         agent_label: None,
+        team_id: None,
+        task_id: None,
         session_memory: Some(Arc::new(
             crate::engine::session_memory::SessionMemory::load(&session_id),
         )),

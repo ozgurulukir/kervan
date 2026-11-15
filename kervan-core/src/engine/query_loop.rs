@@ -1291,14 +1291,18 @@ fn trajectory_summary(value: Option<&Value>) -> String {
 /// `Aborted` run that did use tools is still diagnostic and is still recorded.
 /// The prompt preview is secret-masked before the 500-char cap, for the same
 /// truncation reason as the action summaries above.
-async fn record_query_trajectory(
+///
+/// Attribution (#382) is copied straight off the config, which is the only
+/// place that knows whether this run is an ordinary session, a team
+/// sub-agent or a background task.
+pub(crate) async fn record_query_trajectory(
     config: &QueryLoopConfig,
     user_prompt: &str,
     actions: Vec<crate::engine::evolution::TrajectoryAction>,
     outcome: crate::engine::evolution::TrajectoryOutcome,
     duration_ms: u64,
 ) {
-    use crate::engine::evolution::Trajectory;
+    use crate::engine::evolution::{Trajectory, TRAJECTORY_SCHEMA_VERSION};
     let Some(evolution) = config.evolution.as_ref() else {
         return;
     };
@@ -1321,6 +1325,12 @@ async fn record_query_trajectory(
             tool_count,
             duration_ms,
             user_rating: None,
+            schema_version: TRAJECTORY_SCHEMA_VERSION,
+            agent_label: config.agent_label.clone(),
+            parent_turn_id: config.parent_turn_id,
+            session_id: config.session_id.clone(),
+            team_id: config.team_id.clone(),
+            task_id: config.task_id.clone(),
         })
         .await;
 }

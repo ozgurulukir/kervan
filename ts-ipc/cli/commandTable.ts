@@ -247,6 +247,11 @@ export function buildCommandTable(
       help: "Rate the last interaction: /rate <good|bad|neutral>",
     },
     {
+      names: ["/evolution"],
+      section: "Session & Info",
+      help: "Trajectory attribution: /evolution [stats [--json]|export --out <path>]",
+    },
+    {
       names: ["/cost"],
       section: "Session & Info",
       help: "Show cost estimate",

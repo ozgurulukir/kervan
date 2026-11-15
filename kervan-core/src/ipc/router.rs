@@ -368,6 +368,12 @@ pub enum ClientMethod {
     TrustRevoke { target: String },
     #[serde(rename = "evolution.rateTrajectory")]
     EvolutionRateTrajectory { rating: String },
+    /// Aggregate view over the trajectory store (#382). Read-only.
+    #[serde(rename = "evolution.stats")]
+    EvolutionStats,
+    /// Write the training JSONL to a caller-supplied path (#382).
+    #[serde(rename = "evolution.export")]
+    EvolutionExport { path: String },
 
     // ── Tool Health RPC ──
     #[serde(rename = "toolHealth")]
@@ -785,6 +791,20 @@ mod tests {
                 assert!(!enabled);
             }
             _ => panic!("Expected TelemetrySetEnabled"),
+        }
+    }
+
+    #[test]
+    fn test_parse_evolution_stats_and_export() {
+        let req = make_request("evolution.stats", json!({}));
+        let parsed = parse_client_method(&req).expect("stats parses");
+        assert!(matches!(parsed, ClientMethod::EvolutionStats));
+
+        let req = make_request("evolution.export", json!({"path": "/tmp/train.jsonl"}));
+        let parsed = parse_client_method(&req).expect("export parses");
+        match parsed {
+            ClientMethod::EvolutionExport { path } => assert_eq!(path, "/tmp/train.jsonl"),
+            _ => panic!("Expected EvolutionExport"),
         }
     }
 
