@@ -1,8 +1,23 @@
 #[cfg(test)]
 mod tests {
     use super::super::mcp_config::*;
+    use super::super::UserHomes;
+    use std::path::Path;
     use tempfile::tempdir;
     use tokio::fs;
+
+    /// Write a one-server `mcp.json` at `<dir>/mcp.json` (#371).
+    async fn write_mcp_config(dir: &Path, name: &str) {
+        fs::create_dir_all(dir).await.unwrap();
+        fs::write(
+            dir.join("mcp.json"),
+            format!(
+                r#"{{"mcpServers": {{"{name}": {{"command": "{name}-bin", "type": "stdio"}}}}}}"#
+            ),
+        )
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn test_discover_mcp_servers_empty() {
@@ -238,5 +253,76 @@ mod tests {
                 server.name
             );
         }
+    }
+    /// #371: the user MCP config root follows the brand home (`KERVAN_HOME`),
+    /// so `<KERVAN_HOME>/mcp.json` is discovered by a relocated daemon.
+    #[tokio::test]
+    async fn brand_home_mcp_config_is_honoured() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_mcp_config(brand.path(), "brand-server").await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let servers = discover_mcp_servers_with_homes(cwd.path(), &homes).await;
+
+        assert_eq!(servers.len(), 1, "only the brand server: {servers:?}");
+        assert_eq!(servers[0].name, "brand-server");
+        assert_eq!(servers[0].source, "user");
+        assert!(servers[0]
+            .config_path
+            .starts_with(brand.path().to_string_lossy().as_ref()));
+    }
+
+    /// #371 compat: the legacy `$HOME/.kervan/mcp.json` root is still honoured.
+    #[tokio::test]
+    async fn legacy_home_mcp_config_is_still_honoured() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_mcp_config(&legacy.path().join(".kervan"), "legacy-server").await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let servers = discover_mcp_servers_with_homes(cwd.path(), &homes).await;
+
+        assert_eq!(servers.len(), 1, "only the legacy server: {servers:?}");
+        assert_eq!(servers[0].name, "legacy-server");
+        assert_eq!(servers[0].source, "user");
+    }
+
+    /// #371 precedence + dedupe: the brand home is read first, so a name
+    /// defined in both roots resolves to the brand definition (first-wins)
+    /// and the legacy root is never read twice.
+    #[tokio::test]
+    async fn brand_home_wins_over_legacy_for_duplicate_names() {
+        let cwd = tempdir().unwrap();
+        let brand = tempdir().unwrap();
+        let legacy = tempdir().unwrap();
+        write_mcp_config(brand.path(), "duel-server").await;
+        write_mcp_config(&legacy.path().join(".kervan"), "duel-server").await;
+
+        let homes = UserHomes::new(Some(brand.path()), Some(legacy.path()));
+        let servers = discover_mcp_servers_with_homes(cwd.path(), &homes).await;
+
+        assert_eq!(servers.len(), 1, "first definition wins: {servers:?}");
+        assert_eq!(servers[0].command.as_deref(), Some("duel-server-bin"));
+        assert!(servers[0]
+            .config_path
+            .starts_with(brand.path().to_string_lossy().as_ref()));
+    }
+
+    /// #371 dedupe: with `KERVAN_HOME` unset (brand home == legacy home) the
+    /// user config is read exactly once.
+    #[tokio::test]
+    async fn equal_brand_and_legacy_homes_read_user_config_once() {
+        let cwd = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_mcp_config(&home.path().join(".kervan"), "once-server").await;
+
+        let homes = UserHomes::from_legacy_home(Some(home.path()));
+        let servers = discover_mcp_servers_with_homes(cwd.path(), &homes).await;
+
+        assert_eq!(servers.len(), 1, "read once: {servers:?}");
+        assert_eq!(servers[0].name, "once-server");
     }
 }
