@@ -898,22 +898,53 @@ async fn read_skill_frontmatter(path: &Path) -> (Option<String>, Option<String>,
 /// name is absent or wholly unusable (empty/whitespace), which keeps
 /// description-only fixtures (the repo's own `test_skill_list` style)
 /// loading under their directory name.
+///
+/// Namespaced names (#386) compare against the directory with `::`
+/// normalised to `-`, so a plugin skill in its matching directory is silent.
 fn resolve_dir_skill_name(fm_name: Option<&str>, dirname: &str, display_path: &str) -> String {
     let Some(candidate) = fm_name.map(str::trim).filter(|n| !n.is_empty()) else {
         return dirname.to_string();
     };
-    if !frontmatter::is_valid_skill_name(candidate) {
-        eprintln!(
-            "kervan skills: '{}' frontmatter name '{}' violates the name spec (1-64 chars, lowercase alnum + hyphens, no lead/trail/double hyphen); loading anyway",
-            display_path, candidate
-        );
-    } else if candidate != dirname {
-        eprintln!(
-            "kervan skills: '{}' frontmatter name '{}' does not match directory name '{}'; loading anyway as '{}'",
-            display_path, candidate, dirname, candidate
-        );
+    if let Some(diagnostic) = dir_skill_name_diagnostic(candidate, dirname, display_path) {
+        eprintln!("{diagnostic}");
     }
     candidate.to_string()
+}
+
+/// Diagnostic for a directory-format skill whose frontmatter `name` disagrees
+/// with the spec or with the directory. `None` means the load is silent.
+///
+/// Split out of [`resolve_dir_skill_name`] so the decision is testable without
+/// capturing stderr, and so the two warning shapes stay distinguishable:
+/// spec violation vs dirname mismatch.
+pub(super) fn dir_skill_name_diagnostic(
+    candidate: &str,
+    dirname: &str,
+    display_path: &str,
+) -> Option<String> {
+    if !frontmatter::is_valid_skill_name(candidate) {
+        return Some(format!(
+            "kervan skills: '{}' frontmatter name '{}' violates the name spec (1-64 chars, lowercase alnum + hyphens, optional 'ns::' prefix, no lead/trail/double hyphen); loading anyway",
+            display_path, candidate
+        ));
+    }
+    // A namespaced name maps onto its plugin's directory shape (#386):
+    // `stitch::extract-design-md` lives in `stitch-extract-design-md`, so the
+    // separator is normalised away before the mismatch check. Genuine
+    // mismatches still warn.
+    if normalise_namespaced_name(candidate) != dirname {
+        return Some(format!(
+            "kervan skills: '{}' frontmatter name '{}' does not match directory name '{}'; loading anyway as '{}'",
+            display_path, candidate, dirname, candidate
+        ));
+    }
+    None
+}
+
+/// `ns::leaf` → `ns-leaf`, the directory-naming convention plugin installers
+/// use for namespaced skills (#386).
+fn normalise_namespaced_name(name: &str) -> String {
+    name.replace("::", "-")
 }
 
 /// Legacy description reader for FLAT skill files (`name.md`, kept for the

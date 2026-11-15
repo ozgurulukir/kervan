@@ -374,6 +374,16 @@ kervan health            # one-shot tool health summary (exit 1 if a tool is Dis
 kervan health all --json # full per-tool table as raw JSON
 ```
 
+The skill catalog is a **local filesystem scan**, so it is reachable without a
+daemon too (argv is forwarded verbatim to `kervan-core skills …`; warnings stay
+on stderr, so `--json` output is pure):
+
+```bash
+kervan skills status                        # what the catalog scans, per scope
+kervan skills status --json --cwd <path>    # machine-readable scan of <path>
+kervan skills install --bundled --source .kervan/skills  # (re)install the bundled set
+```
+
 ---
 
 ## 6. Verifying the daemon Is Running

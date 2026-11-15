@@ -38,6 +38,7 @@ import {
 import { showHistory } from "./cli/showHistory.js";
 import { isGlobalCommand } from "./cli/globalCommands.js";
 import { reloadDaemonConfig } from "./cli/configRecovery.js";
+import { runSkillsCommand } from "./skillsCli.js";
 import { buildCommandTable } from "./cli/commandTable.js";
 import { timeSince } from "./cli/timeSince.js";
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
@@ -828,6 +829,9 @@ function printHelp(): void {
     `  evolution [command] Trajectory attribution: stats [--json] | export --out <path>`,
   );
   console.log(
+    `  skills [command]    Skills scan/install: status [--json] | install --bundled --source <dir>`,
+  );
+  console.log(
     `  trust add|list|revoke  Manage workspace trust (add --scope full|read-only)`,
   );
   console.log(
@@ -1466,6 +1470,16 @@ async function main() {
 
   if (args[0] === "evolution") {
     process.exit(await runEvolutionCommand(args.slice(1)));
+  }
+
+  // #386: `skills` is a local filesystem scan/installer, not daemon state, so
+  // it forwards argv to the Rust subcommand. Without this dispatch the string
+  // fell through to the prompt path and was answered by the model — a
+  // diagnostics command that cost a model call and never scanned anything.
+  // The in-session `/skills` slash command (`/skills` inside the REPL) is a
+  // different surface and is deliberately untouched.
+  if (args[0] === "skills") {
+    process.exit(runSkillsCommand(args.slice(1), binaryPath));
   }
 
   // #370 safety net: a GLOBAL command that fell through the dispatch above

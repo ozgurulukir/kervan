@@ -472,29 +472,177 @@ impl<'a> Iterator for MemchrIter<'a> {
 
 use std::sync::OnceLock;
 
-static REDACTION_REGEXES: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+/// Placeholder that replaces a masked span.
+const REDACTION_MARKER: &str = "[REDACTED]";
+
+/// Hard cap on masking passes. A pass only repeats while it changed something,
+/// and span extension already handles nesting in one pass, so the normal case
+/// is a single pass. The cap is the termination guarantee on adversarial input
+/// (see `redaction_terminates_on_adversarial_input`).
+const MAX_REDACTION_PASSES: usize = 8;
+
+/// The `key = value` rule, kept apart from the credential-shaped rules so a
+/// pass can span-extend exactly its matches (#384).
+const KEYWORD_PATTERN: &str =
+    r#"(?i)(?:api[_-]?key|token|secret|password)\s*[:=]\s*['"]?([A-Za-z0-9_.\-]+)['"]?"#;
+
+/// Every redaction rule, unchanged from the pre-#384 list — the fix is in how
+/// the spans are combined, not in what counts as a secret.
+const REDACTION_PATTERNS: [&str; 7] = [
+    r"(?i)Bearer\s+[A-Za-z0-9_.\-]{6,}",
+    KEYWORD_PATTERN,
+    r"sk-[A-Za-z0-9_-]{16,}",
+    r"ghp_[A-Za-z0-9]{36}",
+    r"github_pat_[A-Za-z0-9_]{22,}",
+    r"AKIA[0-9A-Z]{16}",
+    r"xox[baprs]-[A-Za-z0-9_-]{10,}",
+];
+
+/// Compiled rules plus the index of [`KEYWORD_PATTERN`] inside them.
+struct RedactionRules {
+    patterns: Vec<regex::Regex>,
+    /// Index into `patterns` of the `key = value` rule; its matches are
+    /// span-extended over `=`-joined continuations.
+    keyword: usize,
+}
+
+static REDACTION_RULES: OnceLock<RedactionRules> = OnceLock::new();
+
+impl RedactionRules {
+    fn build() -> Self {
+        let keyword = REDACTION_PATTERNS
+            .iter()
+            .position(|pat| *pat == KEYWORD_PATTERN)
+            .expect("the keyword rule is part of REDACTION_PATTERNS");
+        RedactionRules {
+            patterns: REDACTION_PATTERNS
+                .iter()
+                .filter_map(|pat| regex::Regex::new(pat).ok())
+                .collect(),
+            keyword,
+        }
+    }
+}
 
 /// Redact sensitive API keys, tokens, credentials, and passwords from strings.
+///
+/// **Span-aware (#384).** Every rule is matched against the *same* input and
+/// the union of their byte spans is masked, so one rule can no longer consume a
+/// prefix of a longer secret and hand the remainder back to the caller:
+/// `api_key: api_key=SECRET` used to mask the outer pair and leave `=SECRET` in
+/// the clear. The `key=value` rule additionally extends its span over
+/// `=`-joined continuations, so a value that is itself a pair (or a base64 blob
+/// with `=` padding) is masked as a whole and the nesting depth does not cost
+/// extra passes.
+///
+/// The pass re-runs to a fixed point — normally stopping after the first pass
+/// because masking only ever removes matchable text — with
+/// [`MAX_REDACTION_PASSES`] as a hard cap so adversarial input cannot loop.
 pub fn redact_secrets(input: &str) -> String {
-    let regexes = REDACTION_REGEXES.get_or_init(|| {
-        let patterns = [
-            r"(?i)Bearer\s+[A-Za-z0-9_.\-]{6,}",
-            r#"(?i)(?:api[_-]?key|token|secret|password)\s*[:=]\s*['"]?([A-Za-z0-9_.\-]+)['"]?"#,
-            r"sk-[A-Za-z0-9_-]{16,}",
-            r"ghp_[A-Za-z0-9]{36}",
-            r"github_pat_[A-Za-z0-9_]{22,}",
-            r"AKIA[0-9A-Z]{16}",
-            r"xox[baprs]-[A-Za-z0-9_-]{10,}",
-        ];
-        patterns
-            .iter()
-            .filter_map(|pat| regex::Regex::new(pat).ok())
-            .collect()
-    });
+    redact_with_pass_cap(input, MAX_REDACTION_PASSES).0
+}
 
-    regexes.iter().fold(input.to_string(), |acc, re| {
-        re.replace_all(&acc, "[REDACTED]").into_owned()
-    })
+/// The masking loop: returns the masked text and how many passes it consumed.
+/// Split out of [`redact_secrets`] so tests can assert the cap is respected
+/// rather than merely assumed.
+fn redact_with_pass_cap(input: &str, max_passes: usize) -> (String, usize) {
+    let rules = REDACTION_RULES.get_or_init(RedactionRules::build);
+    let mut text = input.to_string();
+    let mut passes = 0usize;
+    while passes < max_passes {
+        let Some(masked) = mask_one_pass(&text, rules) else {
+            break; // nothing matched: already a fixed point
+        };
+        passes += 1;
+        if masked == text {
+            break; // matched, but the replacement is byte-identical
+        }
+        text = masked;
+    }
+    (text, passes)
+}
+
+/// One masking pass: collect the byte spans of every rule's matches, merge the
+/// overlapping ones, and replace each merged span with [`REDACTION_MARKER`].
+/// `None` when no rule matched at all.
+fn mask_one_pass(text: &str, rules: &RedactionRules) -> Option<String> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (idx, re) in rules.patterns.iter().enumerate() {
+        for m in re.find_iter(text) {
+            let start = m.start();
+            let end = if idx == rules.keyword {
+                extend_keyword_span(text, m.end())
+            } else {
+                m.end()
+            };
+            spans.push((start, end));
+        }
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    spans.sort_unstable();
+
+    // Union of the spans. Overlapping spans collapse into a single marker;
+    // merely touching spans stay separate so two neighbouring secrets keep two
+    // markers, as they did when the rules ran one after another.
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end) in merged {
+        out.push_str(&text[cursor..start]);
+        out.push_str(REDACTION_MARKER);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    Some(out)
+}
+
+/// Byte class of a `key=value` value — mirrors the keyword rule's value class
+/// (`[A-Za-z0-9_.\-]`).
+fn is_pair_value_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_' || byte == b'-'
+}
+
+/// Extend a `key=value` match over `=`-joined continuations.
+///
+/// The keyword rule's value class excludes `=`, so `api_key: api_key=SECRET`
+/// matched only `api_key: api_key`. Continuing across a `=` that is followed by
+/// another value run pulls the whole pair into one span — "a value that
+/// legitimately contains `=`" (base64, a nested pair, a nested `ghp_…`) is then
+/// masked as a whole and nothing of the inner value survives. A trailing `=`
+/// run (`…ZA==` base64 padding, `api_key=`) is consumed too; a `=` followed by a
+/// non-value byte (space, `,`, `;`, newline) ends the span so surrounding prose
+/// is left alone. `:` is deliberately not a continuation joiner — it appears in
+/// prose and in URLs.
+///
+/// Only ASCII bytes are ever consumed, so the returned index is a char boundary.
+fn extend_keyword_span(text: &str, end: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut cursor = end;
+    while bytes.get(cursor) == Some(&b'=') {
+        let mut after_eq = cursor;
+        while bytes.get(after_eq) == Some(&b'=') {
+            after_eq += 1;
+        }
+        if bytes.get(after_eq).copied().is_some_and(is_pair_value_byte) {
+            cursor = after_eq;
+            while bytes.get(cursor).copied().is_some_and(is_pair_value_byte) {
+                cursor += 1;
+            }
+        } else {
+            // Trailing `=` padding belongs to the value; stop after it.
+            return after_eq;
+        }
+    }
+    cursor
 }
 
 // ---------------------------------------------------------------------------
@@ -737,5 +885,132 @@ mod tests {
         assert!(!redacted.contains("sk-ant-api03"));
         assert!(!redacted.contains("ghp_123456"));
         assert!(redacted.contains("[REDACTED]"));
+    }
+    // === Span-aware redaction (#384) ======================================
+
+    /// The reviewer's repro: a keyword used as another key's *value* must not
+    /// hand the inner value back in the clear.
+    #[test]
+    fn redaction_masks_a_keyword_used_as_another_keys_value() {
+        let out = redact_secrets("api_key: api_key=s3cr3tValue");
+        assert!(!out.contains("s3cr3tValue"), "inner value survived: {out}");
+        assert_eq!(out, "[REDACTED]");
+
+        // The same shape with a prefix (`x-api_key=…`) keeps the prefix.
+        let prefixed = redact_secrets("x-api_key=s3cr3tValue");
+        assert!(!prefixed.contains("s3cr3tValue"), "{prefixed}");
+        assert_eq!(prefixed, "x-[REDACTED]");
+
+        // Nested three deep, and a nested credential-shaped rule.
+        let nested = redact_secrets("token: secret=password=s3cr3tValue tail");
+        assert!(!nested.contains("s3cr3tValue"), "{nested}");
+        assert!(!nested.contains("password="), "{nested}");
+        assert!(nested.ends_with(" tail"), "{nested}");
+
+        let gh = redact_secrets("secret=api_key=ghp_abcdefghijklmnopqrstuvwxyz0123456789 tail");
+        assert!(!gh.contains("ghp_"), "{gh}");
+        assert!(!gh.contains("abcdefghij"), "{gh}");
+        assert!(gh.ends_with(" tail"), "{gh}");
+    }
+
+    /// Every shape the pattern-by-pattern pass already masked stays masked.
+    #[test]
+    fn redaction_keeps_every_previously_masked_shape_masked() {
+        let cases: [(&str, &str); 9] = [
+            ("api_key=s3cr3tValue", "[REDACTED]"),
+            ("token: s3cr3tValue", "[REDACTED]"),
+            ("password = \"s3cr3tValue\"", "[REDACTED]"),
+            (
+                "Authorization: Bearer abcdefghijklmnopqrstuvwx",
+                "Authorization: [REDACTED]",
+            ),
+            ("sk-abcdefghijklmnopqrstuv", "[REDACTED]"),
+            ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "[REDACTED]"),
+            (
+                "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz",
+                "[REDACTED]",
+            ),
+            ("AKIAIOSFODNN7EXAMPLE", "[REDACTED]"),
+            ("xoxb-1234567890-abcdefg", "[REDACTED]"),
+        ];
+        for (input, expected) in cases {
+            let out = redact_secrets(input);
+            assert_eq!(out, expected, "input: {input}");
+            assert!(!out.contains("s3cr3tValue"), "leak for {input}: {out}");
+        }
+    }
+
+    /// A value that legitimately contains `=` (base64 padding) is masked as a
+    /// whole, and prose after the pair is left intact.
+    #[test]
+    fn redaction_masks_a_value_that_contains_equals() {
+        let padded = redact_secrets("api_key=YWJjZA== rest");
+        assert!(!padded.contains("YWJjZA"), "{padded}");
+        assert_eq!(padded, "[REDACTED] rest");
+
+        // A bare `key=` with no value at all matches nothing — preserved from
+        // the pre-#384 behaviour (the value class needs at least one char).
+        assert_eq!(redact_secrets("api_key="), "api_key=");
+
+        // A `=` that does not join a value ends the span: prose survives.
+        let prose = redact_secrets("the api_key=abc, then more text");
+        assert!(!prose.contains("=abc"), "{prose}");
+        assert_eq!(prose, "the [REDACTED], then more text");
+
+        // Multibyte text around the pair must not be split mid-char.
+        let unicode = redact_secrets("clé: api_key=s3cr3tValue — fin");
+        assert!(!unicode.contains("s3cr3tValue"), "{unicode}");
+        assert!(
+            unicode.contains("clé: ") && unicode.ends_with(" — fin"),
+            "{unicode}"
+        );
+    }
+
+    /// Masking is a fixed point: re-running it changes nothing, which is what
+    /// the write-time + export-time double scrub in `evolution.rs` assumes.
+    #[test]
+    fn redaction_is_idempotent() {
+        for input in [
+            "api_key: api_key=s3cr3tValue",
+            "Authorization: Bearer abcdefghijklmnopqrstuvwx",
+            "no secrets here",
+            "",
+            "api_key=",
+        ] {
+            let once = redact_secrets(input);
+            let twice = redact_secrets(&once);
+            assert_eq!(once, twice, "not idempotent for {input:?}");
+        }
+    }
+
+    /// Adversarial input terminates and respects the fixed-point cap.
+    #[test]
+    fn redaction_terminates_on_adversarial_input() {
+        let adversarial = [
+            format!("api_key={}", "api_key=".repeat(64)),
+            "secret=token=password=".repeat(20),
+            format!("token: {}", "=".repeat(100)),
+            "\"password='".to_string(),
+            "===".repeat(100),
+            format!("sk-{}", "-".repeat(500)),
+            "x".repeat(10_000),
+        ];
+        for input in adversarial {
+            let (once, passes) = redact_with_pass_cap(&input, MAX_REDACTION_PASSES);
+            assert!(
+                passes <= MAX_REDACTION_PASSES,
+                "pass cap exhausted ({passes} > {MAX_REDACTION_PASSES}) for {:?}",
+                input.chars().take(40).collect::<String>()
+            );
+            let (twice, again) = redact_with_pass_cap(&once, MAX_REDACTION_PASSES);
+            assert_eq!(once, twice, "not a fixed point for {input:.40?}");
+            assert!(again <= MAX_REDACTION_PASSES);
+        }
+
+        // A zero-pass budget must still return input unchanged (the cap is the
+        // only bound on the loop, so it must be honoured literally).
+        let (untouched, passes) = redact_with_pass_cap("api_key=s3cr3tValue", 0);
+        assert_eq!(untouched, "api_key=s3cr3tValue");
+        assert_eq!(passes, 0);
     }
 }

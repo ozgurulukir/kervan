@@ -1692,4 +1692,78 @@ mod tests {
             Some("image-generation".to_string())
         );
     }
+    /// #386 — a namespaced skill name in the directory its plugin created is
+    /// SILENT: `stitch::extract-design-md` normalises to
+    /// `stitch-extract-design-md`, so no spec and no mismatch warning.
+    #[test]
+    fn namespaced_skill_in_matching_directory_is_silent() {
+        assert_eq!(
+            dir_skill_name_diagnostic(
+                "stitch::extract-design-md",
+                "stitch-extract-design-md",
+                "/home/u/.kervan/skills/stitch-extract-design-md/SKILL.md",
+            ),
+            None,
+            "a namespaced name matching its directory must not warn"
+        );
+    }
+
+    /// #386 — a genuine dirname mismatch still warns, and says both names.
+    #[test]
+    fn genuine_directory_mismatch_still_warns() {
+        let warning = dir_skill_name_diagnostic("fm-name", "dir-name", "/p/SKILL.md")
+            .expect("mismatch must warn");
+        assert!(
+            warning.contains("does not match directory name"),
+            "{warning}"
+        );
+        assert!(warning.contains("fm-name"), "{warning}");
+        assert!(warning.contains("dir-name"), "{warning}");
+    }
+
+    /// #386 — a namespaced name that does NOT match its directory still warns.
+    #[test]
+    fn namespaced_name_with_wrong_directory_still_warns() {
+        let warning =
+            dir_skill_name_diagnostic("stitch::extract-design-md", "other-dir", "/p/SKILL.md")
+                .expect("a namespaced name in the wrong directory must warn");
+        assert!(
+            warning.contains("does not match directory name"),
+            "{warning}"
+        );
+    }
+
+    /// #386 — an invalid namespaced form still hits the spec warning, not the
+    /// mismatch one (the branches stay distinct).
+    #[test]
+    fn invalid_namespaced_name_still_hits_the_spec_warning() {
+        for bad in ["a::b::c", "::b", "a::", "NS::name", "ns::Name"] {
+            let warning = dir_skill_name_diagnostic(bad, "anything", "/p/SKILL.md")
+                .unwrap_or_else(|| panic!("{bad:?} must warn"));
+            assert!(
+                warning.contains("violates the name spec"),
+                "{bad:?}: {warning}"
+            );
+        }
+    }
+
+    /// #386 — end to end through the scanner: the namespaced name is what the
+    /// catalog exposes, and it comes from the frontmatter, not the directory.
+    #[tokio::test]
+    async fn namespaced_skill_loads_under_its_namespaced_name() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        write_dir_skill_raw(
+            dir.path(),
+            "stitch-extract-design-md",
+            "---\nname: stitch::extract-design-md\ndescription: namespaced skill\n---\nbody\n",
+        )
+        .await;
+        let names = project_skill_names(dir.path(), home.path()).await;
+        assert!(
+            names.contains(&"stitch::extract-design-md".to_string()),
+            "namespaced name must be the catalog name: {names:?}"
+        );
+        assert!(!names.contains(&"stitch-extract-design-md".to_string()));
+    }
 }
