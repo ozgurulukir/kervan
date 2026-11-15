@@ -48,6 +48,65 @@ pub struct TaskManager {
     wake: Option<Arc<crate::engine::wake::WakeManager>>,
 }
 
+/// Build the engine config for one background-task run.
+///
+/// Extracted from the spawn closure so the attribution stamp (#382) is
+/// testable without running a query.
+fn task_engine_config(
+    task_id: &str,
+    kit: &crate::engine::kit::HeadlessEngineKit,
+    tools: Vec<Arc<dyn Tool>>,
+    api_client: Arc<UnifiedClient>,
+    model: String,
+    cwd: std::path::PathBuf,
+) -> QueryEngineConfig {
+    QueryEngineConfig {
+        tool_health: Some(Arc::clone(&kit.tool_health)),
+        cwd,
+        tool_registry: None,
+        tools,
+        excluded_tools: vec![],
+        api_client,
+        model,
+        thinking_config: ThinkingConfig::Disabled,
+        // Same per-agent turn budget as team sub-agents: recon +
+        // edit + verify needs dozens of rounds, not a handful. No
+        // dollar cap by default — spend is bounded by the turn
+        // limit alone unless max_budget_usd is configured on the
+        // daemon.
+        max_turns: Some(crate::engine::team::policy::default_max_turns()),
+        max_budget_usd: kit.max_budget_usd,
+        verbose: false,
+        custom_system_prompt: Some(
+            "You are a background task agent. Complete the given task efficiently.".to_string(),
+        ),
+        append_system_prompt: kit.append_system_prompt.clone(),
+        session_id: None,
+        fallback_models: kit.fallback_models.clone(),
+        max_retries_per_model: kit.max_retries_per_model,
+        context_window: kit.context_window,
+        auto_compact_threshold_ratio: kit.auto_compact_threshold_ratio,
+        max_tokens: kit.max_tokens,
+        micro_compact: kit.micro_compact,
+        max_tokens_budget: None,
+        parent_turn_id: None,
+        // #382: the trajectory recorded for this run is attributable to
+        // the background task that spawned it.
+        agent_label: Some(format!("background-task:{task_id}")),
+        team_id: None,
+        task_id: Some(task_id.to_string()),
+        session_memory: None,
+        file_cache: kit.file_cache.clone(),
+        tool_result_store: kit.tool_result_store.clone(),
+        permission: None,
+        telemetry: kit.telemetry.clone(),
+        evolution: kit.evolution.clone(),
+        memory_store: kit.memory_store.clone(),
+        sessions_dir: kit.sessions_dir.clone(),
+        api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
+    }
+}
+
 impl TaskManager {
     /// Create a new TaskManager.
     pub fn new(
@@ -149,48 +208,7 @@ impl TaskManager {
             // The inline completion hook runs its follow-up in the same
             // workspace as the task it shadows.
             let task_cwd = cwd.to_string_lossy().to_string();
-            let config = QueryEngineConfig {
-                tool_health: Some(Arc::clone(&kit.tool_health)),
-                cwd,
-                tool_registry: None,
-                tools,
-                excluded_tools: vec![],
-                api_client,
-                model,
-                thinking_config: ThinkingConfig::Disabled,
-                // Same per-agent turn budget as team sub-agents: recon +
-                // edit + verify needs dozens of rounds, not a handful. No
-                // dollar cap by default — spend is bounded by the turn
-                // limit alone unless max_budget_usd is configured on the
-                // daemon.
-                max_turns: Some(crate::engine::team::policy::default_max_turns()),
-                max_budget_usd: kit.max_budget_usd,
-                verbose: false,
-                custom_system_prompt: Some(
-                    "You are a background task agent. Complete the given task efficiently."
-                        .to_string(),
-                ),
-                append_system_prompt: kit.append_system_prompt.clone(),
-                session_id: None,
-                fallback_models: kit.fallback_models.clone(),
-                max_retries_per_model: kit.max_retries_per_model,
-                context_window: kit.context_window,
-                auto_compact_threshold_ratio: kit.auto_compact_threshold_ratio,
-                max_tokens: kit.max_tokens,
-                micro_compact: kit.micro_compact,
-                max_tokens_budget: None,
-                parent_turn_id: None,
-                agent_label: None,
-                session_memory: None,
-                file_cache: kit.file_cache.clone(),
-                tool_result_store: kit.tool_result_store.clone(),
-                permission: None,
-                telemetry: kit.telemetry.clone(),
-                evolution: kit.evolution.clone(),
-                memory_store: kit.memory_store.clone(),
-                sessions_dir: kit.sessions_dir.clone(),
-                api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
-            };
+            let config = task_engine_config(&tid, &kit, tools, api_client, model, cwd);
 
             let mut engine = QueryEngine::new(config);
             let mut rx = engine.submit_message(prompt).await;
@@ -775,5 +793,30 @@ mod tests {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+    // ── #382: trajectory attribution on background tasks ────────────────
+
+    #[test]
+    fn background_task_config_carries_task_id() {
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let api_client = make_api_client();
+        let config = super::task_engine_config(
+            "ab12cd34",
+            &kit,
+            vec![],
+            api_client,
+            "claude-sonnet-4-20250514".to_string(),
+            std::path::PathBuf::from("/tmp"),
+        );
+
+        assert_eq!(config.task_id.as_deref(), Some("ab12cd34"));
+        assert!(
+            config.team_id.is_none(),
+            "a background task is not a team sub-agent"
+        );
+        assert_eq!(
+            config.agent_label.as_deref(),
+            Some("background-task:ab12cd34")
+        );
     }
 }

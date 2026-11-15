@@ -65,6 +65,8 @@ proptest! {
             token_counter: Arc::new(tokio::sync::Mutex::new(kervan_core::engine::token_counter::TokenCounter::new(200_000, 0.7))),
             parent_turn_id: None,
             agent_label: None,
+            team_id: None,
+            task_id: None,
             session_memory: None,
             compact_fail_count: 0,
             recent_messages_for_rules: vec![],

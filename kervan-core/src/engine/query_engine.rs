@@ -62,6 +62,11 @@ pub struct QueryEngineConfig {
     pub parent_turn_id: Option<u32>,
     /// For sub-agents: a short label describing the task (shown in CLI).
     pub agent_label: Option<String>,
+    /// Team run id when this engine is a team sub-agent (#382). Stamped onto
+    /// the recorded trajectory so team work is attributable.
+    pub team_id: Option<String>,
+    /// Background task id when this engine is a background task agent (#382).
+    pub task_id: Option<String>,
     /// Session memory for rolling summaries (optional — only created when session_id is set).
     pub session_memory: Option<Arc<SessionMemory>>,
     /// Shared file cache for reducing redundant file reads.
@@ -1226,6 +1231,8 @@ impl QueryEngine {
             token_counter: Arc::clone(&self.token_counter),
             parent_turn_id: self.config.parent_turn_id,
             agent_label: self.config.agent_label.clone(),
+            team_id: self.config.team_id.clone(),
+            task_id: self.config.task_id.clone(),
             session_memory: self.config.session_memory.as_ref().map(Arc::clone),
             compact_fail_count: self.compact_fail_count,
             recent_messages_for_rules: self.messages.clone(),
@@ -1301,6 +1308,10 @@ pub struct QueryLoopConfig {
     pub parent_turn_id: Option<u32>,
     /// For sub-agents: a short label describing the task (shown in CLI).
     pub agent_label: Option<String>,
+    /// Team run id for team sub-agents (#382) — trajectory attribution.
+    pub team_id: Option<String>,
+    /// Background task id for background-task agents (#382).
+    pub task_id: Option<String>,
     /// Session memory (cloned Arc for the spawned task).
     pub session_memory: Option<Arc<SessionMemory>>,
     /// Consecutive compact failures — shared with the engine for circuit breaker.
@@ -1515,6 +1526,8 @@ mod tests {
             max_tokens_budget: None,
             parent_turn_id: None,
             agent_label: None,
+            team_id: None,
+            task_id: None,
             session_memory: None,
             file_cache: None,
             tool_result_store: None,
@@ -2318,6 +2331,60 @@ mod tests {
 
     // --- Thinking config in build_api_request tests ---
 
+    // ── #382: trajectory attribution on the record path ─────────────────
+
+    #[tokio::test]
+    async fn record_query_trajectory_stamps_attribution_from_config() {
+        let base =
+            std::env::temp_dir().join(format!("kervan-traj-attrib-{}", uuid::Uuid::new_v4()));
+        let engine = Arc::new(
+            crate::engine::evolution::EvolutionEngine::with_base_dir_for_test(base.clone()),
+        );
+        let mut config = make_loop_config("claude-sonnet-4-20250514");
+        config.evolution = Some(Arc::clone(&engine));
+        config.session_id = Some("sess-42".to_string());
+        config.agent_label = Some("sub-agent:builder".to_string());
+        config.team_id = Some("team-7".to_string());
+        config.task_id = Some("task-9".to_string());
+        config.parent_turn_id = Some(3);
+
+        // One real tool action: #381's zero-tool skip means a run with no
+        // tool activity is never written, so attribution can only be observed
+        // on a run that actually did something.
+        crate::engine::query_loop::record_query_trajectory(
+            &config,
+            "do the thing",
+            vec![crate::engine::evolution::TrajectoryAction {
+                tool_name: "Bash".to_string(),
+                input_summary: "echo hi".to_string(),
+                output_summary: "hi".to_string(),
+                is_error: false,
+            }],
+            crate::engine::evolution::TrajectoryOutcome::Completed {
+                final_text_preview: "ok".to_string(),
+            },
+            12,
+        )
+        .await;
+
+        let store = base.join("trajectories.jsonl");
+        let line = std::fs::read_to_string(&store).unwrap();
+        let traj: crate::engine::evolution::Trajectory =
+            serde_json::from_str(line.lines().next().expect("one trajectory written")).unwrap();
+
+        assert_eq!(
+            traj.schema_version,
+            crate::engine::evolution::TRAJECTORY_SCHEMA_VERSION
+        );
+        assert_eq!(traj.session_id.as_deref(), Some("sess-42"));
+        assert_eq!(traj.agent_label.as_deref(), Some("sub-agent:builder"));
+        assert_eq!(traj.team_id.as_deref(), Some("team-7"));
+        assert_eq!(traj.task_id.as_deref(), Some("task-9"));
+        assert_eq!(traj.parent_turn_id, Some(3));
+        assert_eq!(traj.user_prompt, "do the thing");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     fn make_loop_config(model: &str) -> QueryLoopConfig {
         let (_abort_tx, abort_rx) = watch::channel(false);
         QueryLoopConfig {
@@ -2346,6 +2413,8 @@ mod tests {
             )),
             parent_turn_id: None,
             agent_label: None,
+            team_id: None,
+            task_id: None,
             session_memory: None,
             compact_fail_count: 0,
             recent_messages_for_rules: vec![],
@@ -2614,6 +2683,8 @@ mod cleanup_pass0_tests {
             max_tokens_budget: None,
             parent_turn_id: None,
             agent_label: None,
+            team_id: None,
+            task_id: None,
             session_memory: None,
             file_cache: None,
             tool_result_store: None,

@@ -352,6 +352,57 @@ pub(super) async fn scm_evolution_rate_trajectory(
         .await;
 }
 
+/// `evolution.stats` (#382): read-only aggregate over the trajectory store.
+/// A missing/empty store returns zeroes, never an error — the panel exists to
+/// answer "is attribution happening at all?".
+pub(super) async fn scm_evolution_stats(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let stats = shared.evolution_engine.trajectory_stats().await;
+    let mut payload = serde_json::to_value(&stats).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("success".to_string(), serde_json::json!(true));
+    }
+    let mut conn_guard = writer.lock().await;
+    let _ = conn_guard.send_response(id, payload).await;
+}
+
+/// `evolution.export { path }` (#382): write the training JSONL and report the
+/// counts. Row building and redaction live in `export_training_data` — this
+/// handler only forwards the request.
+pub(super) async fn scm_evolution_export(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+    path: String,
+) {
+    let export = shared
+        .evolution_engine
+        .export_training_data_to(std::path::Path::new(&path))
+        .await;
+    let mut conn_guard = writer.lock().await;
+    match export {
+        Ok(result) => {
+            let _ = conn_guard
+                .send_response(
+                    id,
+                    serde_json::json!({
+                        "success": true,
+                        "path": result.path,
+                        "rows": result.rows,
+                        "rated_rows": result.rated_rows,
+                    }),
+                )
+                .await;
+        }
+        Err(e) => {
+            let _ = conn_guard.send_error(Some(id), -32000, e).await;
+        }
+    }
+}
+
 /// Recursively mask string values under secret-bearing keys (api_key /
 /// token / secret / password) anywhere in the config tree — including the
 /// flattened `extra` map, where third-party sections like `telegram` keep

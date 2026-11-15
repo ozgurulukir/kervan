@@ -59,6 +59,8 @@ pub async fn call_api_with_fallback(
         token_counter: Arc::clone(&config.token_counter),
         parent_turn_id: None,
         agent_label: None,
+        team_id: None,
+        task_id: None,
         session_memory: config.session_memory.as_ref().map(Arc::clone),
         compact_fail_count: config.compact_fail_count,
         recent_messages_for_rules: messages.clone(),

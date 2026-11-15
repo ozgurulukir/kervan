@@ -83,7 +83,18 @@ const SKILL_CANDIDATE_CAP: usize = 200;
 
 // ── Data structures ──
 
+/// Attribution schema version stamped on newly recorded trajectories.
+/// Records written before attribution existed carry no `schema_version`
+/// field and deserialize as `0` (see every `#[serde(default)]` below), so the
+/// legacy lines already on disk stay readable.
+pub const TRAJECTORY_SCHEMA_VERSION: u32 = 1;
+
 /// A recorded interaction trajectory for RLHF training data.
+///
+/// Every attribution field is `#[serde(default)]`: a line written by
+/// pre-#382 code (which knew none of them) must still deserialize — the
+/// operator's live store is full of those, and a single unparsable line
+/// silently drops out of `export_training_data`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Trajectory {
     pub id: String,
@@ -96,6 +107,54 @@ pub struct Trajectory {
     pub duration_ms: u64,
     /// User signal: was this interaction successful? None = not rated.
     pub user_rating: Option<TrajectoryRating>,
+    /// Attribution schema version: 0 = legacy record, no attribution.
+    #[serde(default)]
+    pub schema_version: u32,
+    /// Sub-agent label (`sub-agent:<role>`), None for ordinary sessions.
+    #[serde(default)]
+    pub agent_label: Option<String>,
+    /// Parent session turn that spawned this run (sub-agents only).
+    #[serde(default)]
+    pub parent_turn_id: Option<u32>,
+    /// Session the run belonged to.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Team run id (team sub-agents only).
+    #[serde(default)]
+    pub team_id: Option<String>,
+    /// Background task id (background-task agents only).
+    #[serde(default)]
+    pub task_id: Option<String>,
+}
+
+/// Aggregate view over the trajectory store — what `evolution.stats` returns.
+/// Counts are keyed by attribution value; unattributed records appear in
+/// `total` but under no key (their sum is therefore <= `total`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TrajectoryStats {
+    pub total: usize,
+    /// Records that could not be parsed (legacy-corrupt lines, etc.).
+    pub unparsable_lines: usize,
+    pub by_outcome: std::collections::BTreeMap<String, usize>,
+    pub by_agent_label: std::collections::BTreeMap<String, usize>,
+    pub by_team_id: std::collections::BTreeMap<String, usize>,
+    pub by_session_id: std::collections::BTreeMap<String, usize>,
+    /// Records carrying a user rating.
+    pub rated: usize,
+    /// `rated / total * 100`, 0.0 on an empty store.
+    pub rated_pct: f64,
+    pub bytes_on_disk: u64,
+    pub oldest_timestamp: Option<String>,
+    pub newest_timestamp: Option<String>,
+}
+
+/// Result of writing the training JSONL to a caller-supplied path.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrajectoryExport {
+    pub path: String,
+    pub rows: usize,
+    /// Rows carrying a preference signal (`chosen`/`rejected`).
+    pub rated_rows: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -980,6 +1039,101 @@ impl EvolutionEngine {
         (training_rows, summary)
     }
 
+    /// Write the training JSONL to `path` and report what was written.
+    ///
+    /// Rows come from [`Self::export_training_data`] verbatim — redaction and
+    /// row building happen there and nowhere else (a second copy of the
+    /// masking logic would silently drift).
+    pub async fn export_training_data_to(&self, path: &Path) -> Result<TrajectoryExport, String> {
+        let rows = self.export_training_data().await;
+        let rated_rows = rows
+            .iter()
+            .filter(|row| row.get("rating").and_then(|r| r.as_str()) != Some("neutral"))
+            .count();
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    return Err(format!(
+                        "could not create export directory {}: {}",
+                        parent.display(),
+                        e
+                    ));
+                }
+            }
+        }
+
+        let mut body = String::new();
+        for row in &rows {
+            body.push_str(&serde_json::to_string(row).map_err(|e| e.to_string())?);
+            body.push('\n');
+        }
+        std::fs::write(path, body)
+            .map_err(|e| format!("could not write export file {}: {}", path.display(), e))?;
+
+        Ok(TrajectoryExport {
+            path: path.to_string_lossy().to_string(),
+            rows: rows.len(),
+            rated_rows,
+        })
+    }
+
+    /// Aggregate the trajectory store by outcome and by attribution.
+    ///
+    /// Advisory read: a missing store is an all-zero report, never an error,
+    /// and unparsable lines are counted instead of failing the whole read.
+    pub async fn trajectory_stats(&self) -> TrajectoryStats {
+        let traj_path = self.base_dir.join(TRAJECTORY_FILE);
+        let mut stats = TrajectoryStats {
+            bytes_on_disk: std::fs::metadata(&traj_path).map(|m| m.len()).unwrap_or(0),
+            ..TrajectoryStats::default()
+        };
+
+        let content = match std::fs::read_to_string(&traj_path) {
+            Ok(c) => c,
+            Err(_) => return stats,
+        };
+
+        for line in content.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(traj) = serde_json::from_str::<Trajectory>(line) else {
+                stats.unparsable_lines += 1;
+                continue;
+            };
+            stats.total += 1;
+            *stats
+                .by_outcome
+                .entry(trajectory_outcome_key(&traj.outcome).to_string())
+                .or_insert(0) += 1;
+            if let Some(label) = traj.agent_label.as_deref() {
+                *stats.by_agent_label.entry(label.to_string()).or_insert(0) += 1;
+            }
+            if let Some(team) = traj.team_id.as_deref() {
+                *stats.by_team_id.entry(team.to_string()).or_insert(0) += 1;
+            }
+            if let Some(session) = traj.session_id.as_deref() {
+                *stats.by_session_id.entry(session.to_string()).or_insert(0) += 1;
+            }
+            if traj.user_rating.is_some() {
+                stats.rated += 1;
+            }
+            // RFC3339 timestamps in UTC sort lexicographically in
+            // chronological order, so no date parsing is needed here.
+            stats.oldest_timestamp = Some(match stats.oldest_timestamp.take() {
+                Some(current) if current <= traj.timestamp => current,
+                _ => traj.timestamp.clone(),
+            });
+            stats.newest_timestamp = Some(match stats.newest_timestamp.take() {
+                Some(current) if current >= traj.timestamp => current,
+                _ => traj.timestamp.clone(),
+            });
+        }
+
+        if stats.total > 0 {
+            stats.rated_pct = (stats.rated as f64 / stats.total as f64) * 100.0;
+        }
+        stats
+    }
+
     // -----------------------------------------------------------------------
     // Phase 2 #8: Skill Self-Improvement Loop (5-stage cycle)
     //   1. Collect  — record_trajectory (already exists)
@@ -1470,6 +1624,16 @@ fn load_skill_stats(skills_dir: &Path) -> std::collections::HashMap<String, Skil
         .unwrap_or_default()
 }
 
+/// Stable label for an outcome in `TrajectoryStats::by_outcome`.
+fn trajectory_outcome_key(outcome: &TrajectoryOutcome) -> &'static str {
+    match outcome {
+        TrajectoryOutcome::Completed { .. } => "completed",
+        TrajectoryOutcome::MaxTurns => "max_turns",
+        TrajectoryOutcome::Aborted => "aborted",
+        TrajectoryOutcome::Error { .. } => "error",
+    }
+}
+
 fn redact_training_text(text: &str) -> String {
     let intermediate = crate::engine::security::redact_secrets(text);
     let path_pattern = r"(?i)(?:/home/|/Users/|[A-Za-z]:\\Users\\)[^\s]+";
@@ -1747,6 +1911,12 @@ mod tests {
                 tool_count: 1,
                 duration_ms: 1234,
                 user_rating: None,
+                schema_version: TRAJECTORY_SCHEMA_VERSION,
+                agent_label: None,
+                parent_turn_id: None,
+                session_id: None,
+                team_id: None,
+                task_id: None,
             })
             .await;
 
@@ -1877,6 +2047,7 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
     // -----------------------------------------------------------------------
     // #381 — trajectory store: byte-bounded compaction, write-time masking,
     // zero-tool skip, candidate bound, honest export shape + summary.
@@ -1890,6 +2061,9 @@ mod tests {
     }
 
     /// Minimal recorded run: `tool_count` successful Bash actions.
+    ///
+    /// Written at the current schema version but with no attribution — the
+    /// shape a run produced before #382 wired the config through.
     fn trajectory_with(prompt: &str, tool_count: usize, outcome: TrajectoryOutcome) -> Trajectory {
         Trajectory {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1908,6 +2082,12 @@ mod tests {
             tool_count,
             duration_ms: 42,
             user_rating: None,
+            schema_version: TRAJECTORY_SCHEMA_VERSION,
+            agent_label: None,
+            parent_turn_id: None,
+            session_id: None,
+            team_id: None,
+            task_id: None,
         }
     }
 
@@ -2357,6 +2537,232 @@ mod tests {
         assert_eq!(rows[0]["rating"], "neutral");
         assert!(rows[0].get("pair_id").is_some());
 
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    // ── #382: attribution ────────────────────────────────────────────────
+
+    /// The exact line pre-#382 code wrote (real shape from the operator's
+    /// store, prompt truncated). No attribution keys at all.
+    const LEGACY_LINE: &str = r#"{"id":"1f0a1c9e-1111-4a2b-9f00-2b7c6d5e4f31","timestamp":"2026-04-02T09:14:03.512841+00:00","cwd":"/home/aristo/Projects/kervan","user_prompt":"implement issue 381 store fixes for trajectory compaction and redaction of…","assistant_actions":[{"tool_name":"Bash","input_summary":"cargo test --lib","output_summary":"ok. 1204 passed","is_error":false}],"outcome":{"Completed":{"final_text_preview":"Done."}},"tool_count":1,"duration_ms":48213,"user_rating":null}"#;
+
+    #[test]
+    fn legacy_trajectory_line_deserializes_without_attribution() {
+        let traj: Trajectory = serde_json::from_str(LEGACY_LINE)
+            .expect("a pre-#382 line must still deserialize (serde defaults)");
+        assert_eq!(traj.schema_version, 0, "legacy records are schema 0");
+        assert!(traj.agent_label.is_none());
+        assert!(traj.parent_turn_id.is_none());
+        assert!(traj.session_id.is_none());
+        assert!(traj.team_id.is_none());
+        assert!(traj.task_id.is_none());
+        assert_eq!(traj.tool_count, 1);
+        assert!(traj.user_rating.is_none());
+        // The same legacy line still produces an export row.
+        assert_eq!(redact_training_text("/home/alice/x"), "[REDACTED]");
+    }
+
+    #[tokio::test]
+    async fn legacy_store_line_still_exports() {
+        let (engine, base) = test_engine();
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join(TRAJECTORY_FILE), format!("{LEGACY_LINE}\n")).unwrap();
+
+        let rows = engine.export_training_data().await;
+        assert_eq!(rows.len(), 1, "legacy line must still export");
+        assert_eq!(rows[0]["rating"], "neutral");
+
+        let stats = engine.trajectory_stats().await;
+        assert_eq!(stats.total, 1);
+        assert_eq!(stats.unparsable_lines, 0);
+        assert_eq!(stats.by_outcome.get("completed"), Some(&1));
+        assert!(
+            stats.by_agent_label.is_empty(),
+            "legacy record has no agent"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// An attributed run carrying one tool action.
+    ///
+    /// The single action matters: #381's zero-tool skip drops runs with no
+    /// tool activity at the store boundary, and these tests are about what a
+    /// *recorded* run looks like after #382 stamps attribution on it.
+    fn attributed_trajectory(
+        agent_label: Option<&str>,
+        team_id: Option<&str>,
+        session_id: Option<&str>,
+        task_id: Option<&str>,
+        rating: Option<TrajectoryRating>,
+    ) -> Trajectory {
+        Trajectory {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            cwd: "/tmp".to_string(),
+            user_prompt: "do the thing".to_string(),
+            assistant_actions: vec![TrajectoryAction {
+                tool_name: "Bash".to_string(),
+                input_summary: "echo hi".to_string(),
+                output_summary: "hi".to_string(),
+                is_error: false,
+            }],
+            outcome: TrajectoryOutcome::Completed {
+                final_text_preview: "done".to_string(),
+            },
+            tool_count: 1,
+            duration_ms: 5,
+            user_rating: rating,
+            schema_version: TRAJECTORY_SCHEMA_VERSION,
+            agent_label: agent_label.map(str::to_string),
+            parent_turn_id: Some(7),
+            session_id: session_id.map(str::to_string),
+            team_id: team_id.map(str::to_string),
+            task_id: task_id.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn attribution_round_trips_through_serialization() {
+        let traj = attributed_trajectory(
+            Some("sub-agent:builder"),
+            Some("team-run-42"),
+            Some("sess-9"),
+            Some("task-abc123"),
+            Some(TrajectoryRating::Good),
+        );
+        let line = serde_json::to_string(&traj).unwrap();
+        let back: Trajectory = serde_json::from_str(&line).unwrap();
+
+        assert_eq!(back.schema_version, TRAJECTORY_SCHEMA_VERSION);
+        assert_eq!(back.agent_label.as_deref(), Some("sub-agent:builder"));
+        assert_eq!(back.team_id.as_deref(), Some("team-run-42"));
+        assert_eq!(back.session_id.as_deref(), Some("sess-9"));
+        assert_eq!(back.task_id.as_deref(), Some("task-abc123"));
+        assert_eq!(back.parent_turn_id, Some(7));
+        assert!(matches!(back.user_rating, Some(TrajectoryRating::Good)));
+    }
+
+    #[tokio::test]
+    async fn trajectory_stats_aggregate_by_attribution() {
+        let (engine, base) = test_engine();
+        // Two agents on one team, one rated; plus an unattributed session.
+        engine
+            .record_trajectory(attributed_trajectory(
+                Some("sub-agent:builder"),
+                Some("team-1"),
+                Some("sess-1"),
+                None,
+                Some(TrajectoryRating::Good),
+            ))
+            .await;
+        engine
+            .record_trajectory(attributed_trajectory(
+                Some("sub-agent:builder"),
+                Some("team-1"),
+                Some("sess-1"),
+                None,
+                None,
+            ))
+            .await;
+        engine
+            .record_trajectory(attributed_trajectory(
+                Some("sub-agent:reviewer"),
+                Some("team-1"),
+                Some("sess-2"),
+                None,
+                None,
+            ))
+            .await;
+        engine
+            .record_trajectory(attributed_trajectory(
+                None,
+                None,
+                Some("sess-3"),
+                None,
+                None,
+            ))
+            .await;
+
+        let stats = engine.trajectory_stats().await;
+        assert_eq!(stats.total, 4);
+        assert_eq!(stats.unparsable_lines, 0);
+        assert_eq!(stats.by_outcome.get("completed"), Some(&4));
+        assert_eq!(stats.by_agent_label.get("sub-agent:builder"), Some(&2));
+        assert_eq!(stats.by_agent_label.get("sub-agent:reviewer"), Some(&1));
+        assert_eq!(stats.by_agent_label.len(), 2, "unattributed is not a key");
+        assert_eq!(stats.by_team_id.get("team-1"), Some(&3));
+        assert_eq!(stats.by_session_id.get("sess-1"), Some(&2));
+        assert_eq!(stats.by_session_id.get("sess-2"), Some(&1));
+        assert_eq!(stats.by_session_id.get("sess-3"), Some(&1));
+        assert_eq!(stats.rated, 1);
+        assert!((stats.rated_pct - 25.0).abs() < 1e-9);
+        assert!(stats.bytes_on_disk > 0);
+        assert!(stats.oldest_timestamp.is_some());
+        assert!(stats.newest_timestamp.is_some());
+        assert!(stats.oldest_timestamp <= stats.newest_timestamp);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn trajectory_stats_on_empty_store_is_zero_not_error() {
+        let (engine, base) = test_engine();
+        let stats = engine.trajectory_stats().await;
+        assert_eq!(stats.total, 0);
+        assert_eq!(stats.rated, 0);
+        assert_eq!(stats.rated_pct, 0.0);
+        assert_eq!(stats.bytes_on_disk, 0);
+        assert!(stats.by_outcome.is_empty());
+        assert!(stats.by_agent_label.is_empty());
+        assert!(stats.by_team_id.is_empty());
+        assert!(stats.by_session_id.is_empty());
+        assert!(stats.oldest_timestamp.is_none());
+        assert!(stats.newest_timestamp.is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn export_training_data_to_writes_file_and_returns_counts() {
+        let (engine, base) = test_engine();
+        engine
+            .record_trajectory(attributed_trajectory(
+                Some("sub-agent:builder"),
+                Some("team-1"),
+                Some("sess-1"),
+                None,
+                Some(TrajectoryRating::Good),
+            ))
+            .await;
+        engine
+            .record_trajectory(attributed_trajectory(
+                None,
+                None,
+                Some("sess-2"),
+                None,
+                None,
+            ))
+            .await;
+
+        let out = base.join("export").join("training.jsonl");
+        let result = engine.export_training_data_to(&out).await.unwrap();
+        assert_eq!(result.rows, 2);
+        assert_eq!(result.rated_rows, 1);
+        assert_eq!(result.path, out.to_string_lossy());
+
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(written.lines().count(), 2);
+        let first: Value = serde_json::from_str(written.lines().next().unwrap()).unwrap();
+        assert_eq!(first["rating"], "chosen");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn export_training_data_to_empty_store_writes_empty_file() {
+        let (engine, base) = test_engine();
+        let out = base.join("nothing.jsonl");
+        let result = engine.export_training_data_to(&out).await.unwrap();
+        assert_eq!(result.rows, 0);
+        assert_eq!(result.rated_rows, 0);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "");
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -743,6 +743,42 @@ export interface ConfigSetResult {
   value: unknown;
 }
 
+// ── Evolution: trajectory attribution (#382) ──
+//
+// Wire shape is `TrajectoryStats` in kervan-core/src/engine/evolution.rs.
+// Counts are keyed by attribution value; a record with no attribution value
+// appears in `total` but under no key, so the per-key sums are <= `total`.
+
+export interface EvolutionStatsResult {
+  success: boolean;
+  total: number;
+  /** Lines in the store that failed to parse (counted, never fatal). */
+  unparsable_lines: number;
+  by_outcome: Record<string, number>;
+  by_agent_label: Record<string, number>;
+  by_team_id: Record<string, number>;
+  by_session_id: Record<string, number>;
+  rated: number;
+  /** `rated / total * 100`; 0 on an empty store. */
+  rated_pct: number;
+  bytes_on_disk: number;
+  oldest_timestamp: string | null;
+  newest_timestamp: string | null;
+}
+
+export interface EvolutionExportParams {
+  /** Destination path for the training JSONL; parent dirs are created. */
+  path: string;
+}
+
+export interface EvolutionExportResult {
+  success: boolean;
+  path: string;
+  rows: number;
+  /** Rows carrying a preference signal (not `neutral`). */
+  rated_rows: number;
+}
+
 // ── Workspace Trust (Phase 2) ──
 
 export type TrustScopeName = "full" | "read-only";

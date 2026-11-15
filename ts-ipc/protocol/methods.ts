@@ -28,6 +28,9 @@ import type {
   CronParams,
   DocUploadParams,
   DocUploadResult,
+  EvolutionExportParams,
+  EvolutionExportResult,
+  EvolutionStatsResult,
   ExportParams,
   ExportResult,
   FreshnessReport,
@@ -279,6 +282,11 @@ export interface IpcMethodMap {
   "evolution.rateTrajectory": {
     params: { rating: string };
     result: { success: boolean; [key: string]: unknown };
+  };
+  "evolution.stats": { params: void; result: EvolutionStatsResult };
+  "evolution.export": {
+    params: EvolutionExportParams;
+    result: EvolutionExportResult;
   };
 
   // ── Session Metrics & Config ──

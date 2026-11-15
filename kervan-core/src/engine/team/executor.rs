@@ -250,6 +250,74 @@ pub struct TeamExecutor {
     trust_scope: crate::engine::trust::TrustScopeStatus,
 }
 
+/// Build the engine config for one team sub-agent run.
+///
+/// Extracted from the spawn path so the attribution stamp (#382) — team run
+/// id + agent label — is asserted by a unit test instead of being buried in a
+/// closure that needs a live model to reach.
+#[allow(clippy::too_many_arguments)]
+fn subagent_engine_config(
+    kit: &crate::engine::kit::HeadlessEngineKit,
+    cwd: PathBuf,
+    filtered_tools: Vec<Arc<dyn Tool>>,
+    api_client: Arc<UnifiedClient>,
+    model: String,
+    max_turns: u32,
+    max_budget: Option<f64>,
+    max_tokens_budget: Option<u64>,
+    custom_system_prompt: String,
+    resolved_session_id: &str,
+    role_label: &str,
+    team_id_for_record: Option<String>,
+) -> QueryEngineConfig {
+    QueryEngineConfig {
+        tool_registry: None,
+        tool_health: Some(std::sync::Arc::clone(&kit.tool_health)),
+        cwd,
+        tools: filtered_tools,
+        excluded_tools: vec![],
+        api_client,
+        model,
+        thinking_config: ThinkingConfig::Disabled,
+        max_turns: Some(max_turns),
+        max_budget_usd: max_budget,
+        verbose: false,
+        custom_system_prompt: Some(custom_system_prompt),
+        append_system_prompt: select_subagent_append_prompt(
+            kit.lean_subagent_context,
+            &kit.append_system_prompt,
+            &kit.append_system_prompt_subagent,
+        ),
+        session_id: Some(resolved_session_id.to_string()),
+        fallback_models: kit.fallback_models.clone(),
+        max_retries_per_model: kit.max_retries_per_model,
+        context_window: kit.context_window,
+        auto_compact_threshold_ratio: kit.auto_compact_threshold_ratio,
+        max_tokens: kit.max_tokens,
+        micro_compact: kit.micro_compact,
+        max_tokens_budget,
+        parent_turn_id: None,
+        // #382: attribution — the agent label always identifies the
+        // sub-agent, the team id identifies the run it belongs to.
+        agent_label: Some(format!("sub-agent:{}", role_label)),
+        team_id: team_id_for_record,
+        task_id: None,
+        session_memory: None,
+        file_cache: kit.file_cache.clone(),
+        tool_result_store: kit.tool_result_store.clone(),
+        // Headless rule source from teams.tool_permissions (None under
+        // the read_only default): lets sub-agents use tools covered by
+        // the operator's allow rules or bypass, while an uncovered Ask
+        // still fails closed instead of prompting.
+        permission: kit.permission.clone(),
+        telemetry: kit.telemetry.clone(),
+        evolution: kit.evolution.clone(),
+        memory_store: kit.memory_store.clone(),
+        sessions_dir: kit.sessions_dir.clone(),
+        api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
+    }
+}
+
 impl TeamExecutor {
     /// Stamp the caller's workspace trust scope onto a kit clone for agent
     /// execution. See [`Self::trust_scope`].
@@ -2444,50 +2512,25 @@ impl TeamExecutor {
         // ids contain dashes, so the round-trip is ambiguous). Routes budget
         // telemetry into the team event stream and parents the agent's
         // persisted session under the team.
+        // #382: the recorded trajectory needs the team run id (the events
+        // path defaults a missing id to ""), so keep it before the unwrap.
+        let team_id_for_record = team_id.as_ref().filter(|t| !t.is_empty()).cloned();
         let team_id_for_events = team_id.unwrap_or_default();
 
-        let config = QueryEngineConfig {
-            tool_registry: None,
-            tool_health: Some(std::sync::Arc::clone(&kit.tool_health)),
+        let config = subagent_engine_config(
+            &kit,
             cwd,
-            tools: filtered_tools,
-            excluded_tools: vec![],
+            filtered_tools,
             api_client,
             model,
-            thinking_config: ThinkingConfig::Disabled,
-            max_turns: Some(max_turns),
-            max_budget_usd: max_budget,
-            verbose: false,
-            custom_system_prompt: Some(custom_system_prompt),
-            append_system_prompt: select_subagent_append_prompt(
-                kit.lean_subagent_context,
-                &kit.append_system_prompt,
-                &kit.append_system_prompt_subagent,
-            ),
-            session_id: Some(resolved_session_id.clone()),
-            fallback_models: kit.fallback_models.clone(),
-            max_retries_per_model: kit.max_retries_per_model,
-            context_window: kit.context_window,
-            auto_compact_threshold_ratio: kit.auto_compact_threshold_ratio,
-            max_tokens: kit.max_tokens,
-            micro_compact: kit.micro_compact,
+            max_turns,
+            max_budget,
             max_tokens_budget,
-            parent_turn_id: None,
-            agent_label: Some(format!("sub-agent:{}", role_label)),
-            session_memory: None,
-            file_cache: kit.file_cache.clone(),
-            tool_result_store: kit.tool_result_store.clone(),
-            // Headless rule source from teams.tool_permissions (None under
-            // the read_only default): lets sub-agents use tools covered by
-            // the operator's allow rules or bypass, while an uncovered Ask
-            // still fails closed instead of prompting.
-            permission: kit.permission.clone(),
-            telemetry: kit.telemetry.clone(),
-            evolution: kit.evolution.clone(),
-            memory_store: kit.memory_store.clone(),
-            sessions_dir: kit.sessions_dir.clone(),
-            api_timeout_secs: kit.api_timeout_secs.unwrap_or(0),
-        };
+            custom_system_prompt,
+            &resolved_session_id,
+            &role_label,
+            team_id_for_record,
+        );
 
         let mut engine = QueryEngine::new(config);
         let mut rx = engine.submit_message(prompt).await;
@@ -3882,5 +3925,50 @@ mod team_budget_tests {
         }
         let errors = drain_errors(&mut rx);
         assert_eq!(errors.len(), 1, "the wave-zero denial: {errors:?}");
+    }
+    // ── #382: trajectory attribution on spawned sub-agents ──────────────
+
+    #[test]
+    fn subagent_config_carries_team_id_and_agent_label() {
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let config = super::subagent_engine_config(
+            &kit,
+            PathBuf::from("/tmp"),
+            vec![],
+            make_api_client(),
+            "claude-sonnet-4-20250514".to_string(),
+            3,
+            None,
+            None,
+            "You are a sub-agent".to_string(),
+            "team-run-123:builder",
+            "builder",
+            Some("team-run-123".to_string()),
+        );
+
+        assert_eq!(config.team_id.as_deref(), Some("team-run-123"));
+        assert_eq!(config.agent_label.as_deref(), Some("sub-agent:builder"));
+        assert!(
+            config.task_id.is_none(),
+            "a team sub-agent is not a background task"
+        );
+
+        // Non-team sub-agents (AgentTool) keep their label and gain no team id.
+        let solo = super::subagent_engine_config(
+            &kit,
+            PathBuf::from("/tmp"),
+            vec![],
+            make_api_client(),
+            "claude-sonnet-4-20250514".to_string(),
+            3,
+            None,
+            None,
+            "You are a sub-agent".to_string(),
+            "solo",
+            "explorer",
+            None,
+        );
+        assert!(solo.team_id.is_none());
+        assert_eq!(solo.agent_label.as_deref(), Some("sub-agent:explorer"));
     }
 }

@@ -760,6 +760,8 @@ mod tests {
             micro_compact: MicroCompactConfig::default(),
             max_tokens_budget: None,
             agent_label: None,
+            team_id: None,
+            task_id: None,
             session_memory,
             file_cache: None,
             tool_result_store: None,

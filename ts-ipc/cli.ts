@@ -28,7 +28,11 @@ import type { McpRefreshResult, McpServerList } from "./mcp.js";
 import {
   CommandRegistry,
   allModularCommands,
+  evolutionExport,
+  evolutionHelp,
+  evolutionStats,
   meshCommand,
+  parseEvolutionArgs,
   type CliContext,
 } from "./cli/index.js";
 import { showHistory } from "./cli/showHistory.js";
@@ -821,6 +825,9 @@ function printHelp(): void {
     `  mesh [command]      Inspect fleet mesh, discover peers, and pair nodes`,
   );
   console.log(
+    `  evolution [command] Trajectory attribution: stats [--json] | export --out <path>`,
+  );
+  console.log(
     `  trust add|list|revoke  Manage workspace trust (add --scope full|read-only)`,
   );
   console.log(
@@ -1009,6 +1016,58 @@ async function runMeshCommand(args: string[]): Promise<number> {
     stopSpinner();
     const message = err instanceof Error ? err.message : String(err);
     console.error(`❌ Mesh command failed: ${message}`);
+    return 1;
+  } finally {
+    client.disconnect();
+  }
+}
+
+/**
+ * One-shot `kervan evolution [stats|export]`: read the daemon's trajectory
+ * attribution (#382) without a chat session. Read-mostly — `stats` is
+ * read-only, `export` writes the (already redacted) training JSONL to the
+ * operator-supplied path. Renderers are shared with the `/evolution` REPL
+ * command so both surfaces print the same layout.
+ */
+async function runEvolutionCommand(args: string[]): Promise<number> {
+  const invocation = parseEvolutionArgs(args.join(" "));
+  if (invocation.sub === "help" || invocation.sub === "error") {
+    console.log(evolutionHelp);
+    if (invocation.sub === "error") {
+      console.error(`${FG_YELLOW}${invocation.message}${RESET}`);
+      return 1;
+    }
+    return 0;
+  }
+
+  const socketPath = resolveDaemonConnectPath(process.cwd());
+  // POSIX: stat the socket file. win32: skip — the path is a named pipe,
+  // which cannot be stat'ed; absence surfaces from the connect itself.
+  if (fsProbeSupported() && !fs.existsSync(socketPath)) {
+    console.error("❌ No running daemon found. Start one with: kervan");
+    return 1;
+  }
+  const client = new IpcClient({ requestTimeoutMs: 30_000 });
+  try {
+    if (!(await connectUntilClosed(client, socketPath))) {
+      console.error("❌ No running daemon found. Start one with: kervan");
+      return 1;
+    }
+    await client.request("initialize", {
+      cwd: process.cwd(),
+      settings: {},
+      shared_session_id: "evolution-control",
+    });
+
+    if (invocation.sub === "stats") {
+      console.log(await evolutionStats(client, { json: invocation.json }));
+    } else {
+      console.log(await evolutionExport(client, invocation.path));
+    }
+    return 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`❌ Evolution command failed: ${message}`);
     return 1;
   } finally {
     client.disconnect();
@@ -1403,6 +1462,10 @@ async function main() {
 
   if (args[0] === "health") {
     process.exit(await runHealthCommand(args.slice(1)));
+  }
+
+  if (args[0] === "evolution") {
+    process.exit(await runEvolutionCommand(args.slice(1)));
   }
 
   // #370 safety net: a GLOBAL command that fell through the dispatch above
