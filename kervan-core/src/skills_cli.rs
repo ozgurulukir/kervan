@@ -626,6 +626,85 @@ mod tests {
         assert_eq!(code, 1, "missing --source must be a hard failure");
     }
 
+    // ── #377: usage text + empty-source refusal ────────────────────────
+
+    #[test]
+    fn usage_lists_the_install_subcommand() {
+        // `kervan-core skills` prints USAGE whenever the subcommand is missing
+        // or unknown, so `install` has to be discoverable there (#377 defect 4).
+        let status_line = USAGE
+            .lines()
+            .position(|line| line.trim_start().starts_with("skills status"))
+            .expect("usage lists `skills status`");
+        let install_line = USAGE
+            .lines()
+            .position(|line| line.trim_start().starts_with("skills install"))
+            .expect("usage lists `skills install`");
+        assert!(
+            USAGE.contains("skills install --bundled --source <dir>"),
+            "the documented flag set must be spelled out: {USAGE}"
+        );
+        // Both entries are described in the same block: the short command line
+        // keeps its description inline, the longer `install` line wraps it onto
+        // the following indented lines.
+        let status_text = USAGE
+            .lines()
+            .nth(status_line)
+            .expect("status line in range");
+        assert!(
+            status_text.contains("Show which skills loaded"),
+            "status entry is described: {status_text}"
+        );
+        let install_description = USAGE
+            .lines()
+            .skip(install_line + 1)
+            .take_while(|line| line.starts_with(' '))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            install_description
+                .contains("Install the shipped bundled skills into <brand home>/skills"),
+            "install entry is described, got: {install_description:?}"
+        );
+    }
+
+    #[test]
+    fn install_into_an_empty_source_exits_non_zero_and_writes_no_marker() {
+        let target = tempfile::tempdir().unwrap();
+        let empty = tempfile::tempdir().unwrap();
+
+        // Populate first, so we can prove the refused run changed nothing.
+        let source = bundled_source();
+        assert_eq!(
+            install_into(
+                &args(source.path(), false, false),
+                target.path().to_path_buf(),
+                "2026.11.3".to_string(),
+                "20260115T101500Z".to_string(),
+            ),
+            0
+        );
+        let marker = target
+            .path()
+            .join(kervan_core::skills_install::MARKER_FILE_NAME);
+        let marker_before = std::fs::read(&marker).unwrap();
+
+        let code = install_into(
+            &args(empty.path(), false, true),
+            target.path().to_path_buf(),
+            "2026.11.3".to_string(),
+            "20260115T101500Z".to_string(),
+        );
+
+        assert_eq!(code, 1, "an empty source must exit non-zero");
+        assert_eq!(
+            std::fs::read(&marker).unwrap(),
+            marker_before,
+            "a refused run must leave the marker byte-identical"
+        );
+        assert!(target.path().join("alpha/SKILL.md").is_file());
+    }
+
     #[test]
     fn install_report_renders_every_outcome_and_the_hints() {
         let source = bundled_source();

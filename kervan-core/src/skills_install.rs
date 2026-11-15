@@ -84,6 +84,39 @@
 //!   release re-detects the divergence and backs the edit up again instead of
 //!   silently freezing the skill at the operator's version.
 //!
+//! ## Interruption and concurrency safety (#377)
+//!
+//! `decide()` classifies by content hash alone, so it cannot tell "the
+//! installer's own partial write" from "the operator edited this". The writer
+//! therefore never exposes a partial tree in the first place:
+//!
+//! * **Stage + rename.** A skill is copied into a sibling
+//!   `<name>.kervan-stage-<pid>` (dir skill) or
+//!   `<name>.md.kervan-stage-<pid>` (flat skill) and only then renamed onto the
+//!   destination name. For a directory skill that already exists, the live tree
+//!   is first renamed to `<name>.old-<pid>`, the staged tree is renamed into
+//!   place, and the `.old` tree is deleted best-effort — so the visible entry is
+//!   always *entirely* the old content or *entirely* the new one. A flat skill
+//!   is renamed straight over the existing file (atomic on POSIX and on NTFS):
+//!   no old copy, no window.
+//! * **Residue sweep.** Remnants of a crashed run (`*.kervan-stage-<pid>` /
+//!   `*.old-<pid>` other than our own pid) are removed at the start of the next
+//!   run, so garbage never accumulates and never becomes a visible skill.
+//! * **Lock.** `<skills root>/.kervan-bundled.lock` is held for the whole of
+//!   [`install_bundled`], so two concurrent installers serialize instead of
+//!   interleaving their copies. Contention waits up to [`LOCK_WAIT`] and then
+//!   fails with the lock path in the message — never an unbounded spin.
+//!   `flock(2)` is used on unix (the kernel drops it when the process dies, so
+//!   it cannot go stale); on non-unix targets the primitive is a documented
+//!   no-op and the stage+rename step alone carries the guarantee.
+//!
+//! ## Empty source refusal (#377)
+//!
+//! A source tree that yields **zero** skills is a hard error and writes nothing
+//! — no marker, no skills. Anything else would silently demote every installed
+//! builtin (an empty marker set makes every on-disk entry a later `conflict`,
+//! i.e. permanently user-owned, never upgraded again).
+//!
 //! ## Provenance
 //!
 //! [`bundled_names`] is the discovery-side view of the marker:
@@ -109,6 +142,26 @@ pub const MARKER_FILE_NAME: &str = ".kervan-bundled.json";
 /// Sub-directory of the skills root that receives pre-overwrite backups:
 /// `<skills root>/.bundled-backup/<UTC timestamp>/<name>`.
 pub const BACKUP_DIR_NAME: &str = ".bundled-backup";
+
+/// Advisory lock file, relative to the skills root, held for the whole of
+/// [`install_bundled`] so two concurrent runs serialize instead of
+/// interleaving their copies (#377).
+pub const LOCK_FILE_NAME: &str = ".kervan-bundled.lock";
+
+/// How long a run waits for a concurrent installer before failing.
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Poll interval while waiting for the lock.
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Infix of the sibling entry a skill is copied into before it is renamed onto
+/// its real name: `<name>.kervan-stage-<pid>` (dir) / `<name>.md.kervan-stage-<pid>`
+/// (flat). Also the prefix of the residue sweep (#377).
+const STAGE_INFIX: &str = ".kervan-stage-";
+
+/// Infix of the transient name a live directory skill is renamed to while the
+/// staged tree is renamed into place: `<name>.old-<pid>` (#377).
+const OLD_INFIX: &str = ".old-";
 
 /// Catalog `source` tag for marker-managed skills (#372). The discovery layer
 /// stamps it on entries whose name appears in the marker, replacing the
@@ -176,6 +229,137 @@ fn write_marker(skills_root: &Path, marker: &BundledMarker) -> std::io::Result<(
     let mut rendered = serde_json::to_vec_pretty(marker)?;
     rendered.push(b'\n');
     fs_atomic::write_atomic(&marker_path(skills_root), &rendered)
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Install lock (#377)
+// ══════════════════════════════════════════════════════════════════════
+
+/// `<skills root>/.kervan-bundled.lock`.
+pub fn lock_path(skills_root: &Path) -> PathBuf {
+    skills_root.join(LOCK_FILE_NAME)
+}
+
+/// Exclusive lock over one skills root, released when the guard is dropped
+/// (and, on unix, by the kernel if the process dies — it cannot go stale).
+#[derive(Debug)]
+struct SkillsLock {
+    /// The lock is the open file description; holding it IS the lock.
+    _file: std::fs::File,
+}
+
+impl SkillsLock {
+    /// Take the lock, waiting up to [`LOCK_WAIT`] for a concurrent run.
+    fn acquire(skills_root: &Path) -> std::io::Result<Self> {
+        Self::acquire_within(skills_root, LOCK_WAIT)
+    }
+
+    fn acquire_within(skills_root: &Path, wait: std::time::Duration) -> std::io::Result<Self> {
+        let path = lock_path(skills_root);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)?;
+        lock_exclusive(&file, &path, wait)?;
+        Ok(Self { _file: file })
+    }
+}
+
+/// Bounded-wait exclusive lock on an already-open file.
+///
+/// `flock(2)` on unix: `LOCK_EX | LOCK_NB` in a poll loop, so a second
+/// installer waits (up to `wait`) instead of interleaving, and a crashed holder
+/// releases automatically. `EWOULDBLOCK`/`EINTR` mean "someone else has it,
+/// keep waiting"; anything else is a real I/O error and is surfaced.
+#[cfg(unix)]
+fn lock_exclusive(
+    file: &std::fs::File,
+    path: &Path,
+    wait: std::time::Duration,
+) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        // SAFETY: `file` owns a valid descriptor for the duration of the call
+        // and `flock` only needs the fd, not any Rust-side invariant.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        let contended = matches!(
+            error.raw_os_error(),
+            Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN || code == libc::EINTR
+        );
+        if !contended {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!("could not lock '{}': {error}", path.display()),
+            ));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                format!(
+                    "another bundled-skill install is running: '{}' stayed locked for {}s \
+                     (wait for it to finish, or remove the lock file if its process is gone)",
+                    path.display(),
+                    wait.as_secs()
+                ),
+            ));
+        }
+        std::thread::sleep(LOCK_POLL);
+    }
+}
+
+/// Non-unix: no dependency-free advisory lock primitive is in this crate, so
+/// the lock is a no-op and *stage + rename is the whole guarantee* (#377): a
+/// concurrent run can still interleave whole-skill swaps, but each swap is
+/// atomic and one version always wins outright — never a mixed tree, never a
+/// truncated one.
+#[cfg(not(unix))]
+fn lock_exclusive(
+    _file: &std::fs::File,
+    _path: &Path,
+    _wait: std::time::Duration,
+) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Remove `*.kervan-stage-<pid>` / `*.old-<pid>` remnants left by a crashed
+/// run (#377). Runs under the install lock, so any remnant that is not our own
+/// pid belongs to a run that is no longer alive. Best effort: a remnant we
+/// cannot delete is reported, never fatal — it is not part of the install.
+fn sweep_residue(skills_root: &Path) -> std::io::Result<()> {
+    let own_pid = std::process::id();
+    for entry in std::fs::read_dir(skills_root)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match residue_owner(&name) {
+            Some(pid) if pid != own_pid => {
+                let path = entry.path();
+                if let Err(error) = remove_existing(&path) {
+                    eprintln!(
+                        "kervan skills install: could not remove leftover '{}': {error}",
+                        path.display()
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `Some(pid)` when `name` is a staging / displaced remnant of this installer.
+fn residue_owner(name: &str) -> Option<u32> {
+    [STAGE_INFIX, OLD_INFIX].iter().find_map(|infix| {
+        name.rsplit_once(infix)
+            .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
+    })
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -429,12 +613,36 @@ fn decide(
 
 /// Install the bundled skills (algorithm table in the module docs).
 ///
-/// Errors only on I/O failure that would make the report a lie (unreadable
-/// source tree, failed copy, failed marker write). A malformed individual
-/// source entry is skipped with a stderr line, never a hard error.
+/// Errors on I/O failure that would make the report a lie (unreadable source
+/// tree, failed copy, failed marker write) and on a source tree that yields no
+/// skills at all — that one would demote every installed builtin, so it writes
+/// nothing (#377). A malformed individual source entry is skipped with a stderr
+/// line, never a hard error.
+///
+/// Safe to call from two threads / two processes on the same target: the whole
+/// run happens under [`SkillsLock`], so runs serialize (#377).
 pub fn install_bundled(request: &InstallRequest) -> std::io::Result<InstallReport> {
     let sources = read_source_skills(&request.source)?;
+    // Nothing to install is a hard error, checked BEFORE anything is created or
+    // written: an empty marker rewrite would silently turn every installed
+    // builtin into a later `conflict` (permanently user-owned, never upgraded
+    // again). This is the packaging-bug / wrong `--source` seat belt.
+    if sources.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "source tree '{}' contains no skills — refusing to install (this would demote \
+                 installed skills)",
+                request.source.display()
+            ),
+        ));
+    }
     std::fs::create_dir_all(&request.target)?;
+
+    // One installer at a time per skills root (#377), and any remnant a crashed
+    // run left behind goes before we add ours.
+    let _lock = SkillsLock::acquire(&request.target)?;
+    sweep_residue(&request.target)?;
 
     // Old marker (if any) → the "installer-managed" set. `None` means every
     // on-disk entry is treated as user-owned.
@@ -620,20 +828,70 @@ fn read_source_skills(source: &Path) -> std::io::Result<Vec<SourceSkill>> {
     Ok(skills)
 }
 
-/// Copy the shipped entry over whatever is at the target name. Directory
-/// skills replace the whole tree (so files deleted upstream disappear), which
-/// requires removing the old directory first — callers have already backed up
-/// whatever was there when it mattered.
+/// Copy the shipped entry over whatever is at the target name, without ever
+/// exposing a partial tree (#377).
+///
+/// The content is materialized in a sibling stage entry first; only then does it
+/// replace the destination:
+///
+/// * **dir skill, nothing there** — rename the stage onto the name. One atomic
+///   step.
+/// * **dir skill, entry present** — rename the live tree to `<name>.old-<pid>`,
+///   rename the stage onto the name, then delete the `.old` tree (best effort:
+///   a leftover is swept by the next run). If the second rename fails the old
+///   tree is put back, so the name is never left empty.
+/// * **flat skill** — `rename` the staged file over the existing one, which is
+///   atomic on POSIX and on NTFS (Rust maps it to `MoveFileEx(..,
+///   MOVEFILE_REPLACE_EXISTING)`). No old copy, no window.
+///
+/// Directory skills replace the whole tree (so files deleted upstream
+/// disappear) — callers have already backed up whatever mattered.
 fn copy_into_place(source: &SourceSkill, target: &Path) -> std::io::Result<()> {
+    let pid = std::process::id();
     let destination = target.join(source_entry_file_name(source));
     match source.kind {
         SkillKind::Dir => {
-            if destination.symlink_metadata().is_ok() {
-                remove_existing(&destination)?;
+            let stage = target.join(format!("{}{}{pid}", source.name, STAGE_INFIX));
+            if stage.symlink_metadata().is_ok() {
+                remove_existing(&stage)?;
             }
-            copy_dir(&source.path, &destination)
+            copy_dir(&source.path, &stage)?;
+            if destination.symlink_metadata().is_err() {
+                return std::fs::rename(&stage, &destination);
+            }
+            let displaced = target.join(format!("{}{}{pid}", source.name, OLD_INFIX));
+            if displaced.symlink_metadata().is_ok() {
+                remove_existing(&displaced)?;
+            }
+            std::fs::rename(&destination, &displaced)?;
+            match std::fs::rename(&stage, &destination) {
+                Ok(()) => {
+                    if let Err(error) = remove_existing(&displaced) {
+                        // Not fatal: the new tree is live, the remnant is only
+                        // garbage and the next run sweeps it.
+                        eprintln!(
+                            "kervan skills install: could not remove replaced tree '{}': {error}",
+                            displaced.display()
+                        );
+                    }
+                    Ok(())
+                }
+                Err(error) => {
+                    // Put the operator's tree back: the name must never be
+                    // left empty.
+                    let _ = std::fs::rename(&displaced, &destination);
+                    Err(error)
+                }
+            }
         }
-        SkillKind::File => std::fs::copy(&source.path, &destination).map(|_| ()),
+        SkillKind::File => {
+            let stage = target.join(format!("{}.md{}{pid}", source.name, STAGE_INFIX));
+            if stage.symlink_metadata().is_ok() {
+                remove_existing(&stage)?;
+            }
+            std::fs::copy(&source.path, &stage)?;
+            std::fs::rename(&stage, &destination)
+        }
     }
 }
 
@@ -1270,5 +1528,310 @@ mod tests {
         assert_eq!(stamp.len(), 16, "{stamp}");
         assert!(stamp.ends_with('Z'), "{stamp}");
         assert!(!stamp.contains(':'), "colons are illegal on Windows");
+    }
+
+    // ── #377: interruption, concurrency and empty sources ──────────────
+
+    /// Directory skill with `files` numbered `scripts/*.txt` siblings, so a
+    /// copy takes long enough to observe and a mixed tree is detectable.
+    fn write_bulk_dir_skill(root: &Path, name: &str, body: &str, files: usize) {
+        write_dir_skill(root, name, body);
+        let scripts = root.join(name).join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for index in 0..files {
+            std::fs::write(
+                scripts.join(format!("s{index:03}.txt")),
+                format!("{body} file {index}\n"),
+            )
+            .unwrap();
+        }
+    }
+
+    /// Entry names in `root` that look like this installer's temporaries.
+    fn residue_entries(root: &Path) -> Vec<String> {
+        let mut found: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| residue_owner(name).is_some())
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn residue_detection_matches_only_installer_temporaries() {
+        assert_eq!(residue_owner("alpha.kervan-stage-42"), Some(42));
+        assert_eq!(residue_owner("beta.md.kervan-stage-42"), Some(42));
+        assert_eq!(residue_owner("alpha.old-7"), Some(7));
+        // Real skill names are never mistaken for temporaries.
+        assert_eq!(residue_owner("alpha"), None);
+        assert_eq!(residue_owner("image-generation"), None);
+        assert_eq!(residue_owner("alpha.kervan-stage-x"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_contention_is_bounded_and_names_the_lock_path() {
+        let target = tempdir().unwrap();
+        let held = SkillsLock::acquire(target.path()).unwrap();
+        assert!(lock_path(target.path()).is_file(), "lock file created");
+
+        let error =
+            SkillsLock::acquire_within(target.path(), std::time::Duration::from_millis(120))
+                .expect_err("a held lock must not be granted");
+        assert!(
+            error.to_string().contains(LOCK_FILE_NAME),
+            "the error must name the lock path: {error}"
+        );
+
+        // Released → the same call succeeds again (no stale state).
+        drop(held);
+        SkillsLock::acquire_within(target.path(), std::time::Duration::from_millis(120))
+            .expect("lock is available again once released");
+    }
+
+    #[test]
+    fn crashed_stage_is_never_the_visible_skill_and_residue_is_swept() {
+        let source = tempdir().unwrap();
+        write_bulk_dir_skill(source.path(), "alpha", "v1", 3);
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+
+        // Simulate a run that died mid-swap: a half-written stage (truncated
+        // SKILL.md, no sibling scripts) plus a displaced old tree, both stamped
+        // with a pid that is not ours.
+        let foreign = std::process::id() + 1;
+        let stage = target.path().join(format!("alpha{}{foreign}", STAGE_INFIX));
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("SKILL.md"), "---\nname: alpha\n").unwrap();
+        let displaced = target.path().join(format!("alpha{}{foreign}", OLD_INFIX));
+        std::fs::create_dir_all(&displaced).unwrap();
+        std::fs::write(displaced.join("SKILL.md"), "stale tree\n").unwrap();
+        assert_eq!(residue_entries(target.path()).len(), 2, "fixture staged");
+
+        // Next release: an unmodified installer copy is upgraded in place.
+        write_bulk_dir_skill(source.path(), "alpha", "v2", 3);
+        let report = install_bundled(&request(source.path(), target.path())).unwrap();
+
+        assert_eq!(outcome_of(&report, "alpha"), Outcome::Installed);
+        // The visible skill is exactly the shipped tree — not the truncated
+        // stage, not the displaced tree.
+        assert_eq!(
+            hash_skill(&target.path().join("alpha")).unwrap().unwrap(),
+            hash_skill(&source.path().join("alpha")).unwrap().unwrap()
+        );
+        let visible = std::fs::read_to_string(target.path().join("alpha/SKILL.md")).unwrap();
+        assert!(visible.contains("v2"), "{visible}");
+        assert!(
+            target.path().join("alpha/scripts/s000.txt").is_file(),
+            "the full tree is present, not the truncated stage"
+        );
+        // And the crash's garbage is gone instead of accumulating forever.
+        assert!(
+            residue_entries(target.path()).is_empty(),
+            "residue left behind: {:?}",
+            residue_entries(target.path())
+        );
+    }
+
+    #[test]
+    fn a_live_skill_is_never_observed_partially_written() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let source = tempdir().unwrap();
+        write_bulk_dir_skill(source.path(), "alpha", "v1", 300);
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+        let alpha = target.path().join("alpha");
+        let old_body = std::fs::read(alpha.join("SKILL.md")).unwrap();
+
+        write_bulk_dir_skill(source.path(), "alpha", "v2", 300);
+        let new_body = std::fs::read(source.path().join("alpha/SKILL.md")).unwrap();
+        let new_hash = hash_skill(&source.path().join("alpha")).unwrap().unwrap();
+        assert_ne!(old_body, new_body, "fixture must really differ");
+
+        // Two observables a reader can trust, unlike a path-walk hash (which
+        // can itself straddle a rename):
+        //   * a directory's entry list is either complete or the open fails —
+        //     nothing ever writes files INTO a live skill directory, so a live
+        //     `scripts/` always holds all 300 entries;
+        //   * a live `SKILL.md` is one complete file, old or new, never a
+        //     truncated prefix of either.
+        // Both were violated by the pre-#377 remove-then-copy-in-place.
+        let violations: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let violations = Arc::clone(&violations);
+            let stop = Arc::clone(&stop);
+            let alpha = alpha.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(entries) = std::fs::read_dir(alpha.join("scripts")) {
+                        let count = entries.filter_map(Result::ok).count();
+                        if count != 300 {
+                            violations
+                                .lock()
+                                .unwrap()
+                                .push(format!("live scripts/ held {count} of 300 files"));
+                        }
+                    }
+                    if let Ok(bytes) = std::fs::read(alpha.join("SKILL.md")) {
+                        if bytes != old_body && bytes != new_body {
+                            violations
+                                .lock()
+                                .unwrap()
+                                .push("live SKILL.md was neither version".to_string());
+                        }
+                    }
+                }
+            })
+        };
+
+        let report = install_bundled(&request(source.path(), target.path())).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        watcher.join().unwrap();
+
+        assert_eq!(outcome_of(&report, "alpha"), Outcome::Installed);
+        let violations = violations.lock().unwrap();
+        assert!(violations.is_empty(), "{}", violations.join("; "));
+        assert_eq!(
+            hash_skill(&alpha).unwrap().unwrap(),
+            new_hash,
+            "the swap ends on the new version"
+        );
+        assert!(
+            residue_entries(target.path()).is_empty(),
+            "residue left behind: {:?}",
+            residue_entries(target.path())
+        );
+    }
+
+    #[test]
+    fn concurrent_installs_of_different_content_end_on_exactly_one_version() {
+        let source_a = tempdir().unwrap();
+        write_bulk_dir_skill(source_a.path(), "alpha", "a file", 300);
+        write_bulk_dir_skill(source_a.path(), "beta", "a file", 300);
+        let source_b = tempdir().unwrap();
+        write_bulk_dir_skill(source_b.path(), "alpha", "b file", 300);
+        write_bulk_dir_skill(source_b.path(), "beta", "b file", 300);
+        let hash_a = hash_skill(&source_a.path().join("alpha")).unwrap().unwrap();
+        let hash_b = hash_skill(&source_b.path().join("alpha")).unwrap().unwrap();
+        assert_ne!(hash_a, hash_b, "fixture must really differ");
+
+        let target = tempdir().unwrap();
+        // Several rounds, each with a small stagger so the two copies really do
+        // overlap in time: without the install lock these interleave and leave
+        // a tree that hashes to neither version.
+        for round in 0..4 {
+            let spawn = |source: PathBuf| {
+                let target = target.path().to_path_buf();
+                std::thread::spawn(move || install_bundled(&request(&source, &target)))
+            };
+            let first = spawn(source_a.path().to_path_buf());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let second = spawn(source_b.path().to_path_buf());
+            first.join().unwrap().unwrap();
+            second.join().unwrap().unwrap();
+
+            // Exactly one version, never an interleaving of the two.
+            let final_hash = hash_skill(&target.path().join("alpha")).unwrap().unwrap();
+            assert!(
+                final_hash == hash_a || final_hash == hash_b,
+                "concurrent installs produced a mixed tree (round {round})"
+            );
+            // ...and the marker agrees with the tree that won, so the next run
+            // classifies it as installer-managed instead of an operator edit.
+            let marker = read_marker_fail_soft(target.path()).unwrap();
+            assert_eq!(
+                marker.skills["alpha"].sha256, final_hash,
+                "marker must describe the tree that is actually on disk (round {round})"
+            );
+            let beta_on_disk = hash_skill(&target.path().join("beta")).unwrap().unwrap();
+            assert!(
+                beta_on_disk == hash_skill(&source_a.path().join("beta")).unwrap().unwrap()
+                    || beta_on_disk == hash_skill(&source_b.path().join("beta")).unwrap().unwrap(),
+                "concurrent installs produced a mixed `beta` tree (round {round})"
+            );
+            assert!(
+                residue_entries(target.path()).is_empty(),
+                "residue left behind: {:?}",
+                residue_entries(target.path())
+            );
+        }
+
+        // No `--force` needed to recover: a verification install recognises the
+        // entry as installer-managed (current or upgrade), never as an edit.
+        let verify = install_bundled(&request(source_a.path(), target.path())).unwrap();
+        let outcome = outcome_of(&verify, "alpha");
+        assert!(
+            outcome == Outcome::Current || outcome == Outcome::Installed,
+            "verification install reported {outcome:?}: {}",
+            verify.summary()
+        );
+        assert_eq!(verify.count(Outcome::Preserved), 0, "{}", verify.summary());
+        assert_eq!(verify.count(Outcome::Conflict), 0, "{}", verify.summary());
+    }
+
+    #[test]
+    fn empty_source_is_a_hard_error_and_leaves_the_marker_byte_identical() {
+        let source = bundled_source();
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+        let marker_before = std::fs::read(marker_path(target.path())).unwrap();
+
+        // An explicitly empty tree (packaging bug / wrong --source).
+        let empty = tempdir().unwrap();
+        let error = install_bundled(&request(empty.path(), target.path()))
+            .expect_err("an empty source must not install");
+        assert!(
+            error.to_string().contains("contains no skills"),
+            "message must explain the refusal: {error}"
+        );
+
+        assert_eq!(
+            std::fs::read(marker_path(target.path())).unwrap(),
+            marker_before,
+            "the marker must be byte-identical after a refused run"
+        );
+        // The installed skills themselves are untouched too.
+        assert!(target.path().join("alpha/SKILL.md").is_file());
+        assert!(target.path().join("beta.md").is_file());
+
+        // A tree with entries but no *skills* (no SKILL.md, no .md) is the same
+        // case: still nothing to install.
+        let junk = tempdir().unwrap();
+        std::fs::create_dir_all(junk.path().join("not-a-skill")).unwrap();
+        std::fs::write(junk.path().join("notes.txt"), "ignored").unwrap();
+        install_bundled(&request(junk.path(), target.path()))
+            .expect_err("a skill-less source must not install");
+        assert_eq!(
+            std::fs::read(marker_path(target.path())).unwrap(),
+            marker_before
+        );
+    }
+
+    #[test]
+    fn a_refused_empty_source_keeps_the_installed_set_installer_managed() {
+        let source = bundled_source();
+        let target = tempdir().unwrap();
+        install_bundled(&request(source.path(), target.path())).unwrap();
+
+        let empty = tempdir().unwrap();
+        install_bundled(&request(empty.path(), target.path())).expect_err("refused");
+
+        // The next real run still sees the entries as installer-managed: the
+        // `{}` marker an unguarded run would have written is what used to turn
+        // every one of them into a permanent `conflict`.
+        let report = install_bundled(&request(source.path(), target.path())).unwrap();
+        assert_eq!(outcome_of(&report, "alpha"), Outcome::Current);
+        assert_eq!(outcome_of(&report, "beta"), Outcome::Current);
+        assert_eq!(report.count(Outcome::Conflict), 0, "{}", report.summary());
+        assert_eq!(report.count(Outcome::Preserved), 0, "{}", report.summary());
+
+        // ...and the provenance layer still tags them `builtin`.
+        assert!(bundled_names(target.path()).contains("alpha"));
+        assert!(bundled_names(target.path()).contains("beta"));
     }
 }

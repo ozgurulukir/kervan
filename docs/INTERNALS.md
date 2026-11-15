@@ -1229,6 +1229,29 @@ platform installers call it; **neither reimplements it** —
 5. Write the marker atomically (temp file + rename) with the source hashes of
    everything it now owns.
 
+### Crash, concurrency and empty-source hardening (#377)
+
+`decide()` classifies purely by content hash, so it cannot distinguish the
+installer's own partial write from an operator edit — the writer must therefore
+never publish a partial entry:
+
+- the whole run holds `<KERVAN_HOME>/skills/.kervan-bundled.lock`
+  (`flock(2)` on unix, released by the kernel if the process dies; a no-op on
+  non-unix targets, where stage+rename alone carries the guarantee). A second
+  run waits up to 10s and then fails with the lock path — it never interleaves;
+- each skill is copied into a sibling `<name>.kervan-stage-<pid>` (dir) or
+  `<name>.md.kervan-stage-<pid>` (flat) and then `rename`d into place, so the
+  live entry is always entirely the old content or entirely the new one. An
+  existing directory skill is renamed to `<name>.old-<pid>` first (and restored
+  if the swap fails); a flat skill is renamed straight over the file (atomic on
+  POSIX and NTFS);
+- remnants of a crashed run (`*.kervan-stage-<pid>` / `*.old-<pid>`) are swept
+  at the start of the next run, so the garbage can neither accumulate nor become
+  a visible skill;
+- a source tree that yields **zero** skills is a hard error and writes nothing
+  (no marker, no skills), because an empty marker set would demote every
+  installed builtin to a later `conflict`.
+
 ### Marker schema
 
 `<KERVAN_HOME>/skills/.kervan-bundled.json`:
