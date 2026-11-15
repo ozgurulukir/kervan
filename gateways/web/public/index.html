@@ -94,40 +94,105 @@
         <div id="tab-bar"></div>
         <div id="content-split">
           <div id="messages"></div>
-          <button id="jump-latest" class="jump-latest hidden" type="button" aria-label="Scroll to latest">↓ Latest</button>
+          <button
+            id="jump-latest"
+            class="jump-latest hidden"
+            type="button"
+            aria-label="Scroll to latest"
+          >
+            ↓ Latest
+          </button>
           <div id="graph-panel" class="hidden">
             <div class="graph-header">
               <div class="graph-title-group">
                 <span class="graph-title">📊 Graph &amp; DAG</span>
                 <div class="graph-mode-toggle">
-                  <button id="btn-graph-mode-causal" class="graph-mode-btn active">Causality Graph</button>
-                  <button id="btn-graph-mode-team" class="graph-mode-btn">Team Task DAG</button>
+                  <button
+                    id="btn-graph-mode-causal"
+                    class="graph-mode-btn active"
+                  >
+                    Causality Graph
+                  </button>
+                  <button id="btn-graph-mode-team" class="graph-mode-btn">
+                    Team Task DAG
+                  </button>
                 </div>
               </div>
               <div class="graph-actions">
-                <button id="btn-graph-split" class="graph-btn" title="Toggle Split / Full-width">◨ Split</button>
-                <button id="btn-graph-export-svg" class="graph-btn" title="Export SVG">💾 SVG</button>
-                <button id="btn-graph-copy-mermaid" class="graph-btn" title="Copy Mermaid Markdown">📋 Copy</button>
-                <button id="btn-close-graph" class="graph-btn" title="Close">✕</button>
+                <button
+                  id="btn-graph-split"
+                  class="graph-btn"
+                  title="Toggle Split / Full-width"
+                >
+                  ◨ Split
+                </button>
+                <button
+                  id="btn-graph-export-svg"
+                  class="graph-btn"
+                  title="Export SVG"
+                >
+                  💾 SVG
+                </button>
+                <button
+                  id="btn-graph-copy-mermaid"
+                  class="graph-btn"
+                  title="Copy Mermaid Markdown"
+                >
+                  📋 Copy
+                </button>
+                <button id="btn-close-graph" class="graph-btn" title="Close">
+                  ✕
+                </button>
               </div>
             </div>
             <div class="graph-controls-bar">
               <div id="graph-causal-controls" class="graph-control-group">
-                <input id="graph-urn-input" type="text" placeholder="Artifact URN or path (e.g. urn:kervan:artifact:...)" />
-                <button id="btn-graph-fetch" class="graph-primary-btn">Fetch Graph</button>
+                <input
+                  id="graph-urn-input"
+                  type="text"
+                  placeholder="Artifact URN or path (e.g. urn:kervan:artifact:...)"
+                />
+                <button id="btn-graph-fetch" class="graph-primary-btn">
+                  Fetch Graph
+                </button>
               </div>
               <div id="graph-team-controls" class="graph-control-group hidden">
-                <button id="btn-graph-team-fetch" class="graph-primary-btn">Track Team</button>
-                <span id="graph-team-status-badge" class="graph-badge">Idle</span>
+                <button id="btn-graph-team-fetch" class="graph-primary-btn">
+                  Track Team
+                </button>
+                <span id="graph-team-status-badge" class="graph-badge"
+                  >Idle</span
+                >
               </div>
             </div>
             <div id="graph-time-travel-bar" class="graph-scrubber-bar">
-              <button id="btn-scrub-prev" class="scrub-btn" title="Previous event">◀</button>
+              <button
+                id="btn-scrub-prev"
+                class="scrub-btn"
+                title="Previous event"
+              >
+                ◀
+              </button>
               <div class="scrub-slider-container">
-                <input id="graph-scrub-slider" type="range" min="1" max="1" value="1" disabled />
+                <input
+                  id="graph-scrub-slider"
+                  type="range"
+                  min="1"
+                  max="1"
+                  value="1"
+                  disabled
+                />
               </div>
-              <button id="btn-scrub-next" class="scrub-btn" title="Next event">▶</button>
-              <button id="btn-scrub-live" class="scrub-btn active" title="Current (Live Head)">⚡ Live</button>
+              <button id="btn-scrub-next" class="scrub-btn" title="Next event">
+                ▶
+              </button>
+              <button
+                id="btn-scrub-live"
+                class="scrub-btn active"
+                title="Current (Live Head)"
+              >
+                ⚡ Live
+              </button>
               <span id="graph-seq-badge" class="scrub-badge">Seq: - / -</span>
               <span id="graph-timestamp-badge" class="scrub-badge dim"></span>
             </div>
@@ -144,10 +209,15 @@
                 Enter an artifact URN or select a team DAG to visualize.
               </div>
             </div>
-            <div id="graph-inspector-drawer" class="graph-inspector-drawer hidden">
+            <div
+              id="graph-inspector-drawer"
+              class="graph-inspector-drawer hidden"
+            >
               <div class="inspector-header">
                 <span id="inspector-node-title">Node Details</span>
-                <button id="btn-close-inspector" class="inspector-close-btn">✕</button>
+                <button id="btn-close-inspector" class="inspector-close-btn">
+                  ✕
+                </button>
               </div>
               <div id="inspector-body" class="inspector-body"></div>
             </div>
@@ -156,15 +226,31 @@
             <div class="mailbox-header">
               <div class="mailbox-title-group">
                 <span class="mailbox-title">📬 Mailbox</span>
-                <span id="mailbox-status-badge" class="mailbox-badge">Idle</span>
+                <span id="mailbox-status-badge" class="mailbox-badge"
+                  >Idle</span
+                >
               </div>
               <div class="mailbox-actions">
-                <button id="btn-mailbox-refresh" class="mailbox-btn" title="Refresh">⟳ Refresh</button>
-                <button id="btn-mailbox-close" class="mailbox-btn" title="Close">✕</button>
+                <button
+                  id="btn-mailbox-refresh"
+                  class="mailbox-btn"
+                  title="Refresh"
+                >
+                  ⟳ Refresh
+                </button>
+                <button
+                  id="btn-mailbox-close"
+                  class="mailbox-btn"
+                  title="Close"
+                >
+                  ✕
+                </button>
               </div>
             </div>
             <div class="mailbox-folder-tabs">
-              <button class="mailbox-tab active" data-folder="inbox">Inbox</button>
+              <button class="mailbox-tab active" data-folder="inbox">
+                Inbox
+              </button>
               <button class="mailbox-tab" data-folder="outbox">Outbox</button>
               <button class="mailbox-tab" data-folder="queued">Queued</button>
               <button class="mailbox-tab" data-folder="expired">Expired</button>
@@ -172,7 +258,9 @@
             </div>
             <div id="mailbox-panes" class="mailbox-panes">
               <div id="mailbox-list" class="mailbox-list">
-                <div class="mailbox-empty">Select a folder to browse messages.</div>
+                <div class="mailbox-empty">
+                  Select a folder to browse messages.
+                </div>
               </div>
               <div id="mailbox-reading" class="mailbox-reading">
                 <div class="mailbox-empty">Select a message to read.</div>

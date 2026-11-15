@@ -52,7 +52,9 @@ describe("assistant markdown sanitization", () => {
     assert.ok(renderStart >= 0, "renderMarkdown wrapper must exist");
     const renderEnd = code.indexOf("\nfunction ", renderStart + 1);
     const renderBody =
-      renderEnd === -1 ? code.slice(renderStart) : code.slice(renderStart, renderEnd);
+      renderEnd === -1
+        ? code.slice(renderStart)
+        : code.slice(renderStart, renderEnd);
     for (const match of code.matchAll(/marked\.parse\(/g)) {
       const at = match.index ?? 0;
       assert.ok(
