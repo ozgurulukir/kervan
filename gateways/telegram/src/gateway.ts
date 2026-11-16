@@ -606,16 +606,21 @@ async function main() {
               os.tmpdir(),
               `kervan-img-${Date.now()}-${index}.${ext}`,
             );
-            fs.writeFileSync(tmpFile, img.buffer);
-            const cap =
-              caption ||
-              (index === 0
-                ? "📸 Image generated"
-                : `📸 Image generated (${index + 1})`);
-            await sendPhoto(chatId, tmpFile, { caption: cap });
             try {
-              fs.unlinkSync(tmpFile);
-            } catch {}
+              fs.writeFileSync(tmpFile, img.buffer);
+              const cap =
+                caption ||
+                (index === 0
+                  ? "📸 Image generated"
+                  : `📸 Image generated (${index + 1})`);
+              await sendPhoto(chatId, tmpFile, { caption: cap });
+            } finally {
+              try {
+                fs.unlinkSync(tmpFile);
+              } catch {
+                // Already gone or never written.
+              }
+            }
           }
 
           let sent = false;
@@ -682,23 +687,26 @@ async function main() {
               /"data"\s*:\s*"([A-Za-z0-9+/=]{1000,})"/,
             );
             if (b64Match) {
+              const tmpFile = path.join(
+                os.tmpdir(),
+                `kervan-img-${Date.now()}.png`,
+              );
               try {
-                const tmpFile = path.join(
-                  os.tmpdir(),
-                  `kervan-img-${Date.now()}.png`,
-                );
                 fs.writeFileSync(tmpFile, Buffer.from(b64Match[1], "base64"));
                 await sendPhoto(chatId, tmpFile, {
                   caption: "📸 Image generated",
                 });
-                try {
-                  fs.unlinkSync(tmpFile);
-                } catch {}
                 sent = true;
               } catch (err) {
                 logger.error(
                   `Failed to extract/send image from truncated output: ${err}`,
                 );
+              } finally {
+                try {
+                  fs.unlinkSync(tmpFile);
+                } catch {
+                  // Already gone or never written.
+                }
               }
             }
           }
