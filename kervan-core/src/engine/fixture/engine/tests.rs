@@ -396,27 +396,6 @@ fn state_reload_prevents_refire() {
 }
 
 #[test]
-fn corrupt_state_starts_fresh() {
-    let dir = temp_state_dir("corrupt");
-    let state = dir.join(".state.json");
-    std::fs::write(&state, "{not json at all").unwrap();
-    let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
-    let mut engine = engine_with(
-        &[scheduled_spec(
-            "brief-every-hour",
-            ScheduleSpec::EveryHours(1),
-        )],
-        dispatcher.clone(),
-        state.clone(),
-    );
-    engine.set_enabled(true);
-    // Fresh state → due immediately despite the corrupt file.
-    let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
-    assert_eq!(report.fired.len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn queue_then_tick_fires_queued_fixture_once() {
     let dir = temp_state_dir("queue-tick");
     let mut engine = engine_with(
@@ -594,4 +573,106 @@ fn queue_trigger_refuses_when_disabled() {
     engine.set_enabled(true);
     let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
     assert!(report.fired.is_empty());
+}
+
+// ── Issue #418: corrupt / torn run state must not re-fire every schedule ──
+
+/// A corrupt `.state.json` is quarantined (`.corrupt` backup) and schedule
+/// fires are SKIPPED, not replayed from an empty last-run map.
+#[test]
+fn corrupt_state_quarantines_schedule_fires() {
+    let dir = temp_state_dir("corrupt");
+    let state = dir.join(".state.json");
+    std::fs::write(&state, "{ not valid json !!").expect("write corrupt state");
+
+    let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+    let mut engine = engine_with(
+        &[scheduled_spec(
+            "brief-every-hour",
+            ScheduleSpec::EveryHours(1),
+        )],
+        dispatcher.clone(),
+        state.clone(),
+    );
+    engine.set_enabled(true);
+    let report = engine.tick(utc(2026, 7, 14, 9, 0, 0));
+    assert!(
+        report.fired.is_empty(),
+        "unknown last-run state must not re-fire schedules, got {:?}",
+        report.fired
+    );
+    assert_eq!(dispatcher.count(), 0);
+    assert_eq!(report.skipped.len(), 1);
+    assert!(report.skipped[0].1.contains("quarantined"));
+    // The corrupt bytes survive in the quarantine backup for diagnosis.
+    let backup = dir.join(".state.json.corrupt");
+    assert!(backup.exists(), "corrupt state must be quarantined");
+    assert!(std::fs::read_to_string(&backup)
+        .expect("backup readable")
+        .contains("not valid json"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An event-triggered fire still runs while quarantined and its persist
+/// heals the state — the next tick fires due schedules again.
+#[test]
+fn event_fire_heals_quarantined_state() {
+    let dir = temp_state_dir("heal");
+    let state = dir.join(".state.json");
+    std::fs::write(&state, "definitely not json").expect("write corrupt state");
+
+    let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+    let mut engine = engine_with(
+        &[
+            scheduled_spec("brief-every-hour", ScheduleSpec::EveryHours(1)),
+            triggered_spec("mailbox-duty", TriggerSpec::MailboxDelivered),
+        ],
+        dispatcher.clone(),
+        state.clone(),
+    );
+    engine.set_enabled(true);
+    engine.queue_trigger(TriggerSpec::MailboxDelivered, None);
+    let now = utc(2026, 7, 14, 9, 0, 0);
+
+    // Tick 1: schedule quarantined, event trigger still fires and rewrites
+    // the state file.
+    let report1 = engine.tick(now);
+    assert!(report1.fired.contains(&"mailbox-duty".to_string()));
+    assert!(report1
+        .skipped
+        .iter()
+        .any(|(id, reason)| id == "brief-every-hour" && reason.contains("quarantined")));
+
+    // Tick 2: state file is valid again, schedule fires normally.
+    let report2 = engine.tick(now + chrono::Duration::hours(2));
+    assert_eq!(report2.fired, vec!["brief-every-hour".to_string()]);
+    assert!(report2.skipped.is_empty());
+    let body = std::fs::read_to_string(&state).expect("state rewritten");
+    assert!(body.contains("brief-every-hour"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A valid state file written through the atomic path loads normally —
+/// the persisted last-run suppresses an early re-fire.
+#[test]
+fn persisted_state_still_suppresses_refire_after_atomic_write() {
+    let dir = temp_state_dir("atomic-persist");
+    let state = dir.join(".state.json");
+    let dispatcher = std::sync::Arc::new(RecordingDispatcher::new());
+    let mut engine = engine_with(
+        &[scheduled_spec(
+            "brief-every-hour",
+            ScheduleSpec::EveryHours(1),
+        )],
+        dispatcher.clone(),
+        state.clone(),
+    );
+    engine.set_enabled(true);
+    let now = utc(2026, 7, 14, 9, 0, 0);
+    assert_eq!(engine.tick(now).fired, vec!["brief-every-hour".to_string()]);
+    assert_eq!(
+        engine.tick(now + chrono::Duration::minutes(30)).fired.len(),
+        0
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

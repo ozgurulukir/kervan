@@ -59,6 +59,13 @@ pub struct FixtureEngine {
     context_fn: std::sync::Arc<dyn Fn() -> FixtureContext + Send + Sync>,
     hop: std::sync::Mutex<HopTracker>,
     enabled: bool,
+    /// Set when the persisted state file existed but could not be parsed
+    /// (torn write, hand edit). With last_run unknown, schedule fires are
+    /// quarantined — treating "unknown" as "everything is due" would
+    /// re-fire every scheduled fixture after one crash. Event-triggered
+    /// fires still run (explicit requests, not schedule replay) and their
+    /// persist heals the state, lifting the quarantine.
+    state_suspect: bool,
     /// Monotonic run counter so every dispatched run carries a unique
     /// `run_id`, even when two fires land in the same second.
     run_seq: u64,
@@ -90,6 +97,7 @@ impl FixtureEngine {
             context_fn,
             hop: std::sync::Mutex::new(HopTracker::default()),
             enabled: false,
+            state_suspect: false,
             run_seq: 0,
             trigger_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         };
@@ -104,6 +112,7 @@ impl FixtureEngine {
     pub fn with_state_path(mut self, p: std::path::PathBuf) -> Self {
         self.state_path = p;
         self.last_run.clear();
+        self.state_suspect = false;
         self.load_state();
         self
     }
@@ -119,17 +128,34 @@ impl FixtureEngine {
     }
 
     /// Best-effort load of `{ "fixture-id": "rfc3339", ... }` run state. A
-    /// missing file is the normal first boot (no-op); a corrupt one resets
-    /// to empty state with a warning (fail-open on state — governance gates
-    /// still apply on every fire).
+    /// missing file is the normal first boot (no-op). A corrupt one is
+    /// quarantined (`<state>.corrupt` backup) and marks the state suspect:
+    /// last-run times are unknown, so schedule fires are skipped rather
+    /// than treating every fixture as due — one torn write must not
+    /// re-fire every schedule (issue #418). Governance gates still apply
+    /// on every fire.
     fn load_state(&mut self) {
         let Ok(content) = std::fs::read_to_string(&self.state_path) else {
             return;
         };
         let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&content)
         else {
-            eprintln!("[fixture] state corrupt, starting fresh");
+            eprintln!(
+                "[fixture] ERROR: run state at {} is corrupt (torn write or bad edit); \
+                 quarantining it and SKIPPING schedule fires until the state is rewritten. \
+                 Event-triggered fixtures still fire and will heal the state.",
+                self.state_path.display()
+            );
             self.last_run.clear();
+            self.state_suspect = true;
+            let backup = self.state_path.with_extension("json.corrupt");
+            if let Err(e) = std::fs::rename(&self.state_path, &backup) {
+                eprintln!(
+                    "[fixture] WARNING: could not quarantine corrupt state to {}: {}",
+                    backup.display(),
+                    e
+                );
+            }
             return;
         };
         for (id, value) in map {
@@ -142,17 +168,20 @@ impl FixtureEngine {
     }
 
     /// Best-effort persist of `last_run` (same shape as [`Self::load_state`]).
-    fn persist_state(&self) {
+    /// Atomic write via temp file + rename: a crash or ENOSPC mid-write must
+    /// never tear the state file — a torn file would quarantine every
+    /// schedule (see [`Self::load_state`]). A successful rewrite clears the
+    /// corrupt-state quarantine.
+    fn persist_state(&mut self) {
         let mut map = serde_json::Map::new();
         for (id, dt) in &self.last_run {
             map.insert(id.clone(), serde_json::Value::String(dt.to_rfc3339()));
         }
         match serde_json::to_string_pretty(&map) {
-            Ok(body) => {
-                if let Err(e) = std::fs::write(&self.state_path, body) {
-                    eprintln!("[fixture] WARNING: could not persist run state: {e}");
-                }
-            }
+            Ok(body) => match crate::fs_atomic::write_atomic(&self.state_path, body.as_bytes()) {
+                Ok(()) => self.state_suspect = false,
+                Err(e) => eprintln!("[fixture] WARNING: could not persist run state: {e}"),
+            },
             Err(e) => eprintln!("[fixture] WARNING: could not serialize run state: {e}"),
         }
     }
@@ -232,6 +261,10 @@ impl FixtureEngine {
         if !self.enabled {
             return report;
         }
+        // Snapshot the quarantine flag before any event fire can heal the
+        // state: a schedule whose last run is unknown must not replay inside
+        // the same tick that happens to heal the file.
+        let quarantined = self.state_suspect;
         // Drain queued event triggers (24D D1c-ii) before schedule checks so a
         // notify delivered since the last tick fires in this tick. A poisoned
         // queue mutex drops the batch rather than wedging the loop.
@@ -258,7 +291,18 @@ impl FixtureEngine {
             })
             .cloned()
             .collect();
+        // Quarantine: with the persisted last-run state unreadable we cannot
+        // tell what already fired, so schedule fires are skipped — not
+        // replayed from an empty map. An event-triggered fire rewrites the
+        // state and lifts the quarantine for subsequent ticks.
         for spec in &due {
+            if quarantined {
+                report.skipped.push((
+                    spec.id.clone(),
+                    "run state unreadable (quarantined); refusing to re-fire schedules until the state is rewritten".to_string(),
+                ));
+                continue;
+            }
             let chain = format!("sched:{}:{}", spec.id, now.timestamp_millis());
             match self.fire(spec, now, &chain) {
                 Ok(id) => report.fired.push(id),
