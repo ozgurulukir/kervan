@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 
 use crate::infra::sandbox_config::SandboxConfig;
 use crate::tools::trait_def::*;
@@ -58,7 +59,15 @@ impl BashTool {
     }
 
     const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-    const MAX_OUTPUT_BYTES: usize = 1_048_576;
+
+    /// Per-stream output cap. Aligned with the executor's tool-result
+    /// threshold (`tool_output_threshold_chars`, default 200 KB): the
+    /// executor truncates tool output at that threshold anyway, so
+    /// buffering more only risks memory for content discarded downstream.
+    /// Applied as a RUNNING cap while the child runs, not after exit.
+    fn output_cap_bytes() -> usize {
+        crate::config::tool_output_threshold()
+    }
 
     /// Build the actual command parts to execute.
     /// Returns (program, args) — either sandboxed or direct.
@@ -192,7 +201,16 @@ impl Tool for BashTool {
             cmd.env_remove(key);
         }
 
-        let child = cmd
+        // Spawn the child as its own process-group leader so abort/timeout
+        // can signal the whole tree with `kill(-pid)` — otherwise
+        // descendants (`make`, `cargo test`, `a && b`) survive the kill of
+        // the direct PID and keep mutating the workspace. Windows has no
+        // process groups here; a Job-object tree kill is out of scope and
+        // the direct-PID `kill_on_drop` backstop still applies.
+        #[cfg(unix)]
+        cmd.process_group(0);
+
+        let mut child = cmd
             .kill_on_drop(true)
             .current_dir(&context.cwd)
             .stdout(std::process::Stdio::piped())
@@ -210,16 +228,51 @@ impl Tool for BashTool {
                 ))
             })?;
 
-        // Get child PID so we can kill it from the abort branch
+        // Get child PID so we can kill its process group from the abort and
+        // timeout paths (on unix the group id equals the child PID).
         let child_id = child.id();
+        let output_cap = Self::output_cap_bytes();
+
+        // Take the pipes and read them incrementally with a hard running
+        // cap — never `wait_with_output()`, which drains both pipes fully
+        // into memory and only truncates after exit (one `yes` OOMs the
+        // daemon before any truncation runs).
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
 
         // Race: wait for child vs timeout vs abort signal
         let abort_signal = context.abort_signal.clone();
         let result = tokio::select! {
             r = async {
-                match tokio::time::timeout(timeout_duration, child.wait_with_output()).await {
-                    Ok(Ok(output)) => Ok(output),
-                    Ok(Err(e)) => Err(ToolError::ExecutionFailed(format!("Command execution failed: {}", e))),
+                match tokio::time::timeout(timeout_duration, async {
+                    let mut stdout_bytes = Vec::new();
+                    let mut stderr_bytes = Vec::new();
+                    let (stdout_res, stderr_res) = tokio::join!(
+                        read_capped(stdout_pipe, output_cap, &mut stdout_bytes),
+                        read_capped(stderr_pipe, output_cap, &mut stderr_bytes),
+                    );
+                    let (stdout_capped, stderr_capped) = match (stdout_res, stderr_res) {
+                        (Ok(a), Ok(b)) => (a, b),
+                        (Err(e), _) | (_, Err(e)) => return Err(e),
+                    };
+                    if stdout_capped || stderr_capped {
+                        // A capped writer would block forever on the full
+                        // pipe; kill the tree (group-wide) before waiting
+                        // for the exit status.
+                        kill_process_tree(child_id);
+                    }
+                    let status = child.wait().await?;
+                    Ok((status, stdout_bytes, stderr_bytes, stdout_capped, stderr_capped))
+                })
+                .await
+                {
+                    Ok(Ok((status, out, err, out_capped, err_capped))) => {
+                        Ok((status, out, err, out_capped, err_capped))
+                    }
+                    Ok(Err(e)) => Err(ToolError::ExecutionFailed(format!(
+                        "Command execution failed: {}",
+                        e
+                    ))),
                     Err(_) => Err(ToolError::Timeout(timeout_ms)),
                 }
             } => r,
@@ -236,35 +289,28 @@ impl Tool for BashTool {
                         std::future::pending::<()>().await;
                     }
                 }
-            } => {
-                // Kill the child process by PID securely (ensure pid > 0 to prevent killing process group 0).
-                // Unix: SIGKILL. Windows: process-tree kill lands with the
-                // native shell backend (platform Faz 2); abort still surfaces.
-                #[cfg(unix)]
-                if let Some(pid) = child_id {
-                    if pid > 0 {
-                        unsafe { libc::kill(pid as i32, libc::SIGKILL); }
-                    }
-                }
-                #[cfg(not(unix))]
-                let _ = child_id;
-                Err(ToolError::Aborted)
-            }
+            } => Err(ToolError::Aborted),
         };
 
+        // Abort and timeout must not leave orphaned descendants behind:
+        // the `kill_on_drop` backstop only signals the direct child.
+        if matches!(result, Err(ToolError::Aborted) | Err(ToolError::Timeout(_))) {
+            kill_process_tree(child_id);
+        }
+
         match result {
-            Ok(output) => {
-                let raw_stdout = String::from_utf8_lossy(&output.stdout);
-                let raw_stderr = String::from_utf8_lossy(&output.stderr);
+            Ok((status, stdout_bytes, stderr_bytes, stdout_capped, stderr_capped)) => {
+                let raw_stdout = String::from_utf8_lossy(&stdout_bytes);
+                let raw_stderr = String::from_utf8_lossy(&stderr_bytes);
                 let stdout = crate::engine::security::redact_secrets(&raw_stdout);
                 let stderr = crate::engine::security::redact_secrets(&raw_stderr);
 
-                let exit_code = output.status.code().unwrap_or(-1);
-                let is_error = !output.status.success();
+                let exit_code = status.code().unwrap_or(-1);
+                let is_error = !status.success();
 
                 // Include sandbox info in output when sandboxed
-                let stdout = truncate_output(&stdout, Self::MAX_OUTPUT_BYTES);
-                let stderr = truncate_output(&stderr, Self::MAX_OUTPUT_BYTES);
+                let stdout = truncate_output(&stdout, output_cap, stdout_capped);
+                let stderr = truncate_output(&stderr, output_cap, stderr_capped);
                 let combined = if stderr.is_empty() {
                     stdout.clone()
                 } else if stdout.is_empty() {
@@ -300,13 +346,51 @@ impl Tool for BashTool {
     }
 }
 
-fn truncate_output(output: &str, max_bytes: usize) -> String {
-    if output.len() <= max_bytes {
+/// Read `reader` into `buf` with a hard running cap: at most `cap + 1`
+/// bytes are ever buffered. Returns true when the cap was reached (more
+/// output may follow — the caller kills the child so a writer blocked on
+/// the full pipe cannot hang the read).
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(
+    reader: Option<R>,
+    cap: usize,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<bool> {
+    let Some(reader) = reader else {
+        return Ok(false);
+    };
+    let mut limited = reader.take((cap as u64) + 1);
+    limited.read_to_end(buf).await?;
+    Ok(buf.len() > cap)
+}
+
+/// Kill the child's whole process tree. On unix the child is spawned as a
+/// process-group leader (`process_group(0)`), so `kill(-pid, SIGKILL)`
+/// reaches every descendant (`make`, `cargo test`, `a && b`), not just the
+/// direct child. Windows: no process groups here — a Job-object tree kill
+/// is out of scope; the direct-PID `kill_on_drop` backstop still applies.
+fn kill_process_tree(child_id: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = child_id {
+        if pid > 0 {
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child_id;
+}
+
+/// Bound `output` at `max_bytes` and mark truncation. `hit_cap` forces the
+/// marker even when redaction shrank the captured bytes below the cap, so
+/// a capped result is always reported as truncated.
+fn truncate_output(output: &str, max_bytes: usize, hit_cap: bool) -> String {
+    if output.len() <= max_bytes && !hit_cap {
         return output.to_string();
     }
 
-    let mut end = max_bytes;
-    while !output.is_char_boundary(end) {
+    let mut end = max_bytes.min(output.len());
+    while end > 0 && !output.is_char_boundary(end) {
         end -= 1;
     }
     format!(
@@ -422,8 +506,134 @@ mod tests {
 
     #[test]
     fn test_truncate_output_preserves_utf8_and_marks_output() {
-        let output = truncate_output("aébc", 2);
+        let output = truncate_output("aébc", 2, false);
         assert_eq!(output, "a\n[output truncated at 2 bytes]");
+    }
+
+    #[test]
+    fn test_truncate_output_marks_capped_result_even_below_cap() {
+        // Redaction can shrink the captured bytes below the cap; the
+        // hit_cap flag must still mark the result as truncated.
+        let output = truncate_output("short", 200_000, true);
+        assert_eq!(output, "short\n[output truncated at 200000 bytes]");
+    }
+
+    // --- Output cap + process-group regression tests (issue #416) ---
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_bash_output_cap_bounds_captured_bytes_and_marks_truncation() {
+        let tool = BashTool::new();
+        let ctx = make_context();
+        let progress = NoopProgress;
+
+        // 300 KB of output, well above the 200 KB default cap but far below
+        // the historical 1 MiB unbounded-drain risk.
+        let result = tool
+            .call(
+                json!({"command": "yes spam | head -c 300000", "timeout": 10000}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+
+        let stdout = result.data.get("stdout").unwrap().as_str().unwrap();
+        let cap = BashTool::output_cap_bytes();
+        assert!(
+            stdout.contains("[output truncated at"),
+            "capped output must be marked truncated: len={}",
+            stdout.len()
+        );
+        assert!(
+            stdout.len() <= cap + 64,
+            "captured stdout must stay near the cap: len={} cap={}",
+            stdout.len(),
+            cap
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_bash_endless_stream_is_killed_at_cap_not_run_to_timeout() {
+        // Regression for issue #416 defect 1: `yes` streams forever. Before
+        // the fix the daemon buffered every byte until the command timed
+        // out; now the cap kills the child and the call returns promptly.
+        let tool = BashTool::new();
+        let ctx = make_context();
+        let progress = NoopProgress;
+
+        let result = tool
+            .call(json!({"command": "yes", "timeout": 20000}), &ctx, &progress)
+            .await
+            .expect("`yes` must be terminated at the output cap, not run to timeout");
+
+        let stdout = result.data.get("stdout").unwrap().as_str().unwrap();
+        assert!(stdout.contains("[output truncated at"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_bash_abort_kills_whole_process_group() {
+        // Regression for issue #416 defect 2: the background loop runs in a
+        // subshell (a descendant of the bash child). Killing only the direct
+        // PID orphans it and the log keeps growing; the group kill must end
+        // it too.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let log = tmp.path().join("log");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let ctx = ToolContext {
+            cwd: tmp.path().to_path_buf(),
+            abort_signal: Arc::new(rx),
+            ..make_context()
+        };
+        let tool = BashTool::new();
+        let progress = NoopProgress;
+        let command = format!(
+            "while true; do echo x >> {}; sleep 0.05; done & echo started; wait",
+            log.display()
+        );
+
+        let handle = tokio::spawn(async move {
+            tool.call(
+                json!({"command": command, "timeout": 30000}),
+                &ctx,
+                &progress,
+            )
+            .await
+        });
+
+        // Wait until the background loop is producing output.
+        let mut started = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if tokio::fs::metadata(&log)
+                .await
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+            {
+                started = true;
+                break;
+            }
+        }
+        assert!(started, "background loop never started writing");
+
+        tx.send(true).expect("abort receiver alive");
+        let result = handle
+            .await
+            .expect("tool task joins")
+            .expect_err("aborted command returns Err");
+        assert!(matches!(result, ToolError::Aborted));
+
+        // The loop must be dead: the log stops growing.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let size_a = tokio::fs::metadata(&log).await.unwrap().len();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let size_b = tokio::fs::metadata(&log).await.unwrap().len();
+        assert_eq!(
+            size_a, size_b,
+            "background loop survived the abort — process group was not killed"
+        );
     }
 
     // --- Sandbox integration tests ---
