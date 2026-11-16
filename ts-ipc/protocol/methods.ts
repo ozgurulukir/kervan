@@ -55,6 +55,11 @@ import type {
   MemoryDeleteResult,
   MemoryListResult,
   MemoryStatsResult,
+  MeshPairResult,
+  MeshPeersResult,
+  MeshPendingResult,
+  MeshScanResult,
+  MeshStatusResult,
   PermissionResponseParams,
   ProjectsNewParams,
   ProjectsStatusParams,
@@ -339,22 +344,22 @@ export interface IpcMethodMap {
   // ── Distributed Fleet Mesh (Plan 23A - 23E) ──
   meshStatus: {
     params: Record<string, unknown> | void;
-    result: Record<string, unknown>;
+    result: MeshStatusResult;
   };
   meshPeers: {
     params: { filter?: string; tier?: string } | void;
-    result: { peers: Array<Record<string, unknown>> };
+    result: MeshPeersResult;
   };
   meshPending: {
     params: void | Record<string, unknown>;
-    result: { pending: Array<Record<string, unknown>> };
+    result: MeshPendingResult;
   };
   meshScan: {
     params:
       void | { probe?: boolean; timeout_ms?: number } | Record<string, unknown>;
-    result: { discovered: Array<Record<string, unknown>> };
+    result: MeshScanResult;
   };
-  meshPair: { params: { endpoint: string }; result: Record<string, unknown> };
+  meshPair: { params: { endpoint: string }; result: MeshPairResult };
   meshApproveConsent: {
     params: { node_id: string; tier?: string };
     result: Record<string, unknown>;

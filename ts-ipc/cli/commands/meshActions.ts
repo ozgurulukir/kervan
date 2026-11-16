@@ -11,25 +11,19 @@ import {
   RESET,
 } from "../../colors.js";
 import type { CliContext } from "../types.js";
+import type { MeshDiscoveredPeer } from "../../protocol/payloads.js";
+import {
+  findDiscoveredPeer,
+  formatDiscoveredEndpoints,
+  normalizeMeshDiscovered,
+  normalizeMeshPeers,
+  normalizeMeshPending,
+  resolveDiscoveredEndpoint,
+} from "../../mesh/format.js";
 
 export async function handleMeshStatus(ctx: CliContext): Promise<void> {
   ctx.startSpinner("Querying fleet mesh status...");
-  const res = (await ctx.client.call("meshStatus", {})) as {
-    enabled: boolean;
-    node_id: string;
-    node_urn: string;
-    alias: string;
-    bind_addr: string;
-    listen_port: number;
-    active_peer_count: number;
-    pending_consent_count: number;
-    pinned_peer_count: number;
-    discovery_enabled?: boolean;
-    discovered_peer_count?: number;
-    bridge_active_peer_count?: number;
-    bridge_forwarded_event_count?: number;
-    bridge_received_event_count?: number;
-  };
+  const res = await ctx.client.call("meshStatus", {});
   ctx.stopSpinner();
 
   console.log(`\n${FG_ORANGE}${BOLD}Fleet Mesh Topology Status${RESET}\n`);
@@ -66,11 +60,10 @@ export async function handleMeshStatus(ctx: CliContext): Promise<void> {
 
 export async function handleMeshPeers(ctx: CliContext): Promise<void> {
   ctx.startSpinner("Fetching trusted mesh peers...");
-  const res = (await ctx.client.call("meshPeers", {})) as
-    { peers: Array<any> } | Array<any>;
+  const res = await ctx.client.call("meshPeers", {});
   ctx.stopSpinner();
 
-  const peers = Array.isArray(res) ? res : ((res as any)?.peers ?? []);
+  const peers = normalizeMeshPeers(res);
   if (peers.length === 0) {
     console.log(
       `\n${DIM}No mesh peers registered in mesh_peers.json.${RESET}\n`,
@@ -114,15 +107,13 @@ export async function handleMeshScan(
       ? "Scanning local network for mesh peers (probing reachability)..."
       : "Scanning local network for mesh peers (no probe)...",
   );
-  const res = (await ctx.client.call("meshScan", {
+  const res = await ctx.client.call("meshScan", {
     probe,
     timeout_ms: timeoutMs,
-  })) as { discovered: Array<any> } | Array<any>;
+  });
   ctx.stopSpinner();
 
-  const discovered = Array.isArray(res)
-    ? res
-    : ((res as any)?.discovered ?? []);
+  const discovered = normalizeMeshDiscovered(res);
   if (discovered.length === 0) {
     console.log(
       `\n${DIM}No active peers discovered on local subnet.${RESET}\n`,
@@ -134,7 +125,7 @@ export async function handleMeshScan(
     `\n${FG_GREEN}${BOLD}Discovered Mesh Candidates${RESET} ${DIM}(${discovered.length} found)${RESET}\n`,
   );
   for (const p of discovered) {
-    const ep = p.endpoints?.join(", ") || p.endpoint || "unknown";
+    const ep = formatDiscoveredEndpoints(p);
     const reach =
       p.reachability === "verified_reachable"
         ? `${FG_GREEN}[REACHABLE]${RESET}`
@@ -153,11 +144,10 @@ export async function handleMeshScan(
 
 export async function handleMeshPending(ctx: CliContext): Promise<void> {
   ctx.startSpinner("Checking pending Consent Gate candidates...");
-  const res = (await ctx.client.call("meshPending", {})) as
-    { pending: Array<any> } | Array<any>;
+  const res = await ctx.client.call("meshPending", {});
   ctx.stopSpinner();
 
-  const pending = Array.isArray(res) ? res : ((res as any)?.pending ?? []);
+  const pending = normalizeMeshPending(res);
   if (pending.length === 0) {
     console.log(
       `\n${DIM}No pending peers waiting at the Consent Gate.${RESET}\n`,
@@ -194,24 +184,17 @@ export async function handleMeshPair(
   let endpoint = target;
   if (!target.includes(":")) {
     ctx.startSpinner(`Resolving alias '${target}' via mesh scan...`);
-    let discovered: Array<any> = [];
+    let discovered: MeshDiscoveredPeer[] = [];
     try {
-      const scanRes = (await ctx.client.call("meshScan", {
+      const scanRes = await ctx.client.call("meshScan", {
         probe: false,
-      })) as any;
-      discovered = Array.isArray(scanRes)
-        ? scanRes
-        : (scanRes?.discovered ?? []);
+      });
+      discovered = normalizeMeshDiscovered(scanRes);
     } catch {
       // ignore scan error on lookup
     }
-    const match = discovered.find(
-      (p: any) =>
-        p.alias?.toLowerCase() === target.toLowerCase() ||
-        p.node_id === target ||
-        p.node_urn === target,
-    );
-    const candidateEp = match?.endpoints?.[0] || match?.endpoint;
+    const match = findDiscoveredPeer(discovered, target);
+    const candidateEp = match ? resolveDiscoveredEndpoint(match) : undefined;
     if (candidateEp) {
       endpoint = candidateEp;
     } else {
