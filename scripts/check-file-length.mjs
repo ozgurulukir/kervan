@@ -59,9 +59,13 @@ for (const file of files) {
   if (lines <= MAX_LINES) continue;
   const allowed = allowlist[file];
   if (allowed === undefined) {
-    failures.push(`${file}: ${lines} lines (exceeds ${MAX_LINES}-line limit and is not allowlisted)`);
+    failures.push(
+      `${file}: ${lines} lines (exceeds ${MAX_LINES}-line limit and is not allowlisted)`,
+    );
   } else if (lines > allowed) {
-    failures.push(`${file}: grew from ${allowed} to ${lines} lines (ratchet violation)`);
+    failures.push(
+      `${file}: grew from ${allowed} to ${lines} lines (ratchet violation)`,
+    );
   }
 }
 
