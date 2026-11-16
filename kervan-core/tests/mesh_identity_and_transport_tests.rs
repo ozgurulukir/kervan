@@ -59,12 +59,14 @@ fn test_cryptographic_attestation_envelope() {
     assert_eq!(envelope.executing_node_urn, id_worker.node_urn);
 
     // 1. Legitimate verification succeeds
-    assert!(envelope.verify(&vk, payload, None).is_ok());
+    assert!(envelope
+        .verify(&vk, payload, &id_worker.node_urn, None)
+        .is_ok());
 
     // 2. Tampered payload is rejected
     let tampered = br#"{"tool":"bash","output":"malicious injection","exit_code":0}"#;
     assert!(matches!(
-        envelope.verify(&vk, tampered, None),
+        envelope.verify(&vk, tampered, &id_worker.node_urn, None),
         Err(AttestationError::PayloadHashMismatch { .. })
     ));
 
@@ -72,7 +74,7 @@ fn test_cryptographic_attestation_envelope() {
     let id_imposter = NodeIdentity::generate(Some("imposter".to_string()));
     let vk_imposter = id_imposter.verifying_key().expect("Imposter key");
     assert!(matches!(
-        envelope.verify(&vk_imposter, payload, None),
+        envelope.verify(&vk_imposter, payload, &id_worker.node_urn, None),
         Err(AttestationError::InvalidSignature { .. })
     ));
 }

@@ -27,6 +27,10 @@ use tokio_util::codec::Framed;
 pub const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum cumulative duration allowed for the entire mutual handshake (30s).
 pub const HANDSHAKE_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum lifetime of a pending consent entry (issue #413): an unapproved
+/// candidate held at the Consent Gate expires after 10 minutes and must
+/// re-handshake. Pruned synchronously on every insert.
+pub const PENDING_CONSENT_TTL_SECS: u64 = 600;
 
 /// Candidate peer awaiting operator Consent Gate approval.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,6 +48,10 @@ pub struct MeshServerState {
     pub registry: Arc<RwLock<PeerRegistry>>,
     pub scrubber: Arc<WireScrubber>,
     pub pending_consent: Arc<RwLock<PendingConsentMap>>,
+    /// Capacity bound for `pending_consent` (honours `mesh.max_peers`).
+    pub pending_consent_max: usize,
+    /// Lifetime of a pending consent entry (`PENDING_CONSENT_TTL_SECS`).
+    pub pending_consent_ttl_secs: u64,
     pub active_sessions: Arc<RwLock<HashMap<String, Arc<NoiseSession>>>>,
     pub event_bridge: Arc<RwLock<Option<Arc<super::bridge::MeshEventBridge>>>>,
     /// Multi-stream inbound router (Streams 0x03/0x05/0x07). When set it owns
@@ -93,6 +101,8 @@ impl MeshTransportServer {
             registry: registry.into_shared_registry(),
             scrubber: Arc::new(scrubber),
             pending_consent: Arc::new(RwLock::new(HashMap::new())),
+            pending_consent_max: config.max_peers.max(1),
+            pending_consent_ttl_secs: PENDING_CONSENT_TTL_SECS,
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
             event_bridge: Arc::new(RwLock::new(None)),
             stream_router: Arc::new(RwLock::new(None)),
@@ -182,23 +192,14 @@ impl MeshTransportServer {
             .collect()
     }
 
-    /// Looks up pending consent item by SAS PIN, node URN, alias, or node ID.
-    pub async fn find_pending_node_id(&self, identifier: &str) -> Option<String> {
-        let q = identifier.trim();
-        let stripped = q.strip_prefix("urn:kervan:node:").unwrap_or(q);
+    /// Resolves a pending consent candidate from an exact node id, exact URN,
+    /// exact SAS code, or a case-insensitive alias / >=8-hex node-id prefix
+    /// that matches EXACTLY ONE pending entry (issue #412). Ambiguous prefix
+    /// or alias matches are refused with an error naming the candidates —
+    /// never resolved by map iteration order.
+    pub async fn find_pending_node_id(&self, identifier: &str) -> Result<Option<String>, String> {
         let pending = self.state.pending_consent.read().await;
-
-        for (node_id, (item, _)) in pending.iter() {
-            if item.sas_code == q
-                || node_id == stripped
-                || item.candidate_peer.node_urn == q
-                || item.candidate_peer.alias.eq_ignore_ascii_case(q)
-                || (stripped.len() >= 8 && node_id.starts_with(stripped))
-            {
-                return Some(node_id.clone());
-            }
-        }
-        None
+        resolve_pending_identifier(&pending, identifier)
     }
 
     /// Operator Consent Gate approval by SAS PIN, URN, alias, or node ID.
@@ -207,21 +208,27 @@ impl MeshTransportServer {
         identifier: &str,
         trust_tier: TrustTier,
     ) -> Result<MeshPeer, io::Error> {
-        let node_id = self.find_pending_node_id(identifier).await.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("No pending consent found matching '{identifier}'"),
-            )
-        })?;
+        let node_id = match self.find_pending_node_id(identifier).await {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("No pending consent found matching '{identifier}'"),
+                ))
+            }
+            Err(msg) => return Err(io::Error::new(io::ErrorKind::InvalidInput, msg)),
+        };
         self.approve_consent(&node_id, trust_tier).await
     }
 
     /// Operator Consent Gate rejection by SAS PIN, URN, alias, or node ID.
-    pub async fn reject_consent_flexible(&self, identifier: &str) -> bool {
-        if let Some(node_id) = self.find_pending_node_id(identifier).await {
-            self.reject_consent(&node_id).await
-        } else {
-            false
+    /// Returns `Err` on an ambiguous identifier: refusal must be explicit,
+    /// never decided by iteration order.
+    pub async fn reject_consent_flexible(&self, identifier: &str) -> Result<bool, io::Error> {
+        match self.find_pending_node_id(identifier).await {
+            Ok(Some(node_id)) => Ok(self.reject_consent(&node_id).await),
+            Ok(None) => Ok(false),
+            Err(msg) => Err(io::Error::new(io::ErrorKind::InvalidInput, msg)),
         }
     }
 
@@ -691,11 +698,26 @@ async fn handle_incoming_connection_inner(
                 .unwrap_or_default()
                 .as_secs(),
         };
-        state
-            .pending_consent
-            .write()
-            .await
-            .insert(peer.node_id.clone(), (item, session.clone()));
+        // Insert-time maintenance (issue #413): expired candidates are pruned
+        // and the capacity bound (mesh.max_peers) is enforced by evicting the
+        // oldest candidates — the map can no longer grow at handshake rate.
+        // Admit and insert share one write acquisition so concurrent
+        // first-encounters cannot slip past the bound.
+        {
+            let mut pending = state.pending_consent.write().await;
+            let evicted = admit_pending_consent(
+                &mut pending,
+                state.pending_consent_ttl_secs,
+                state.pending_consent_max,
+                item.created_at,
+            );
+            for evicted_node in &evicted {
+                eprintln!(
+                    "[mesh] Consent Gate candidate '{evicted_node}' evicted (expired or capacity bound)"
+                );
+            }
+            pending.insert(peer.node_id.clone(), (item, session.clone()));
+        }
 
         // Notify client of quarantined Consent Gate status
         let ack = session
@@ -757,4 +779,280 @@ async fn handle_incoming_connection_inner(
     }
 
     Ok(())
+}
+
+/// Collects the pending node ids whose item satisfies `pred`.
+fn matching_pending_ids(
+    pending: &PendingConsentMap,
+    pred: impl Fn(&str, &PendingConsentItem) -> bool,
+) -> Vec<String> {
+    pending
+        .iter()
+        .filter(|(id, (item, _))| pred(id.as_str(), item))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Core of [`MeshTransportServer::find_pending_node_id`]: exact node id, exact
+/// URN, exact SAS code, or a unique case-insensitive alias / >=8-hex prefix.
+/// Ambiguous matches return `Err` naming every candidate instead of picking
+/// one by map iteration order (issue #412).
+fn resolve_pending_identifier(
+    pending: &PendingConsentMap,
+    identifier: &str,
+) -> Result<Option<String>, String> {
+    let q = identifier.trim();
+    let stripped = q.strip_prefix("urn:kervan:node:").unwrap_or(q);
+
+    // Exact node id and exact URN are unambiguous by construction.
+    for (node_id, (item, _)) in pending.iter() {
+        if node_id == stripped || item.candidate_peer.node_urn == q {
+            return Ok(Some(node_id.clone()));
+        }
+    }
+
+    // SAS code match (exact); a collision between two pending handshakes
+    // is refused rather than approved by chance.
+    let sas_hits = matching_pending_ids(pending, |_, item| item.sas_code == q);
+    // Case-insensitive alias match (exact alias only, no prefixing).
+    let alias_hits = matching_pending_ids(pending, |_, item| {
+        item.candidate_peer.alias.eq_ignore_ascii_case(q)
+    });
+    // Hex node-id prefix match (minimum 8 chars).
+    let prefix_hits = if stripped.len() >= 8 {
+        matching_pending_ids(pending, |id, _| id.starts_with(stripped))
+    } else {
+        Vec::new()
+    };
+
+    for (label, hits) in [
+        ("SAS code", sas_hits),
+        ("alias", alias_hits),
+        ("node-id prefix", prefix_hits),
+    ] {
+        match hits.len() {
+            0 => continue,
+            1 => return Ok(Some(hits.into_iter().next().expect("len checked"))),
+            _ => {
+                let mut listed = hits.clone();
+                listed.sort();
+                return Err(format!(
+                    "'{identifier}' matches {} pending consent candidates by {label} ({}); use the full node id, URN, or SAS code to disambiguate",
+                    listed.len(),
+                    listed.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Insert-time maintenance for the pending-consent map (issue #413): prunes
+/// entries older than `ttl_secs` and, while still at or above `max`, evicts
+/// the oldest candidates (deterministic tie-break on node id). Returns the
+/// evicted node ids in eviction order. Synchronous by design — no background
+/// sweep task is needed because every insert pays for the prune.
+fn admit_pending_consent(
+    pending: &mut PendingConsentMap,
+    ttl_secs: u64,
+    max: usize,
+    now: u64,
+) -> Vec<String> {
+    let mut evicted = Vec::new();
+    let expired: Vec<String> = pending
+        .iter()
+        .filter(|(_, (item, _))| now.saturating_sub(item.created_at) >= ttl_secs)
+        .map(|(node_id, _)| node_id.clone())
+        .collect();
+    for node_id in expired {
+        pending.remove(&node_id);
+        evicted.push(node_id);
+    }
+    while pending.len() > max {
+        let oldest = pending
+            .iter()
+            .min_by_key(|(_, (item, _))| (item.created_at, item.candidate_peer.node_id.clone()))
+            .map(|(node_id, _)| node_id.clone());
+        match oldest {
+            Some(node_id) => {
+                pending.remove(&node_id);
+                evicted.push(node_id);
+            }
+            None => break,
+        }
+    }
+    evicted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::noise::establish_in_memory_session_pair;
+
+    fn test_session() -> Arc<NoiseSession> {
+        let a = NodeIdentity::generate(Some("session-a".to_string()));
+        let b = NodeIdentity::generate(Some("session-b".to_string()));
+        let (session, _) = establish_in_memory_session_pair(&a, &b);
+        Arc::new(session)
+    }
+
+    fn pending_item(
+        node_id: &str,
+        created_at: u64,
+    ) -> (String, (PendingConsentItem, Arc<NoiseSession>)) {
+        let candidate = MeshPeer {
+            node_id: node_id.to_string(),
+            node_urn: format!("urn:kervan:node:{node_id}"),
+            alias: format!("alias-{node_id}"),
+            public_key_base64: "test-key".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec![],
+            first_seen_at: created_at,
+            last_seen_at: created_at,
+            pinned_at: 0,
+            allowed_projects: vec![],
+            last_seen_seq: 0,
+        };
+        (
+            node_id.to_string(),
+            (
+                PendingConsentItem {
+                    candidate_peer: candidate,
+                    sas_code: format!("00{node_id}-000"),
+                    remote_addr: "127.0.0.1:9".to_string(),
+                    created_at,
+                },
+                test_session(),
+            ),
+        )
+    }
+
+    /// Issue #412: exact identifiers resolve; an alias or >=8-hex prefix that
+    /// matches multiple pending candidates is refused with an error naming
+    /// them — never resolved by HashMap iteration order.
+    #[test]
+    fn pending_identifier_resolution_refuses_ambiguity() {
+        let mut map: PendingConsentMap = PendingConsentMap::new();
+        let (ka, va) = pending_item("aaaaaaaa1111", 1);
+        let (kb, vb) = pending_item("aaaaaaaa2222", 2);
+        map.insert(ka, va);
+        map.insert(kb, vb);
+        // Distinct SAS codes for the two candidates.
+        map.get_mut("aaaaaaaa1111").unwrap().0.sas_code = "111-111".to_string();
+        map.get_mut("aaaaaaaa2222").unwrap().0.sas_code = "222-222".to_string();
+
+        // Exact node id, exact URN, and exact SAS resolve.
+        assert_eq!(
+            resolve_pending_identifier(&map, "aaaaaaaa1111")
+                .unwrap()
+                .as_deref(),
+            Some("aaaaaaaa1111")
+        );
+        assert_eq!(
+            resolve_pending_identifier(&map, "urn:kervan:node:aaaaaaaa2222")
+                .unwrap()
+                .as_deref(),
+            Some("aaaaaaaa2222")
+        );
+        assert_eq!(
+            resolve_pending_identifier(&map, "222-222")
+                .unwrap()
+                .as_deref(),
+            Some("aaaaaaaa2222")
+        );
+
+        // Shared alias across two candidates: refused, not order-resolved.
+        map.get_mut("aaaaaaaa1111").unwrap().0.candidate_peer.alias = "shared".to_string();
+        map.get_mut("aaaaaaaa2222").unwrap().0.candidate_peer.alias = "shared".to_string();
+        let err = resolve_pending_identifier(&map, "shared").unwrap_err();
+        assert!(err.contains("2 pending consent candidates"), "{err}");
+        assert!(
+            err.contains("aaaaaaaa1111") && err.contains("aaaaaaaa2222"),
+            "{err}"
+        );
+
+        // Shared 8-hex prefix: refused the same way.
+        let err = resolve_pending_identifier(&map, "aaaaaaaa").unwrap_err();
+        assert!(err.contains("node-id prefix"), "{err}");
+
+        // Unique alias still resolves.
+        map.get_mut("aaaaaaaa2222").unwrap().0.candidate_peer.alias = "unique-b".to_string();
+        assert_eq!(
+            resolve_pending_identifier(&map, "UNIQUE-B")
+                .unwrap()
+                .as_deref(),
+            Some("aaaaaaaa2222"),
+            "alias matching is case-insensitive"
+        );
+
+        // Unique prefix still resolves.
+        assert_eq!(
+            resolve_pending_identifier(&map, "aaaaaaaa1")
+                .unwrap()
+                .as_deref(),
+            Some("aaaaaaaa1111")
+        );
+
+        // No match anywhere: None, no error.
+        assert!(resolve_pending_identifier(&map, "ffffffff")
+            .unwrap()
+            .is_none());
+        // Short prefixes (< 8 hex) never match.
+        assert!(resolve_pending_identifier(&map, "aaaaaa")
+            .unwrap()
+            .is_none());
+    }
+
+    /// Issue #413: expired candidates are pruned on insert, so the Consent
+    /// Gate map cannot accumulate stale unapproved handshakes.
+    #[test]
+    fn pending_consent_prune_drops_expired_entries() {
+        let now = 1_000_000u64;
+        let mut map: PendingConsentMap = PendingConsentMap::new();
+        let (k1, v1) = pending_item("node-old", now - PENDING_CONSENT_TTL_SECS - 1);
+        let (k2, v2) = pending_item("node-fresh", now - 1);
+        map.insert(k1, v1);
+        map.insert(k2, v2);
+
+        let evicted = admit_pending_consent(&mut map, PENDING_CONSENT_TTL_SECS, 32, now);
+
+        assert_eq!(evicted, vec!["node-old".to_string()]);
+        assert!(!map.contains_key("node-old"));
+        assert!(map.contains_key("node-fresh"));
+    }
+
+    /// Issue #413: at capacity the oldest candidate is evicted (never the
+    /// newest), honouring `mesh.max_peers` so an unauthenticated LAN host
+    /// cannot grow the map at handshake rate until OOM.
+    #[test]
+    fn pending_consent_cap_evicts_oldest_first() {
+        let now = 1_000_000u64;
+        let mut map: PendingConsentMap = PendingConsentMap::new();
+        for (i, age) in [50u64, 40, 30].iter().enumerate() {
+            let (k, v) = pending_item(&format!("node-{i}"), now - age);
+            map.insert(k, v);
+        }
+
+        let evicted = admit_pending_consent(&mut map, PENDING_CONSENT_TTL_SECS, 2, now);
+
+        assert_eq!(evicted, vec!["node-0".to_string()]);
+        assert!(!map.contains_key("node-0"));
+        assert!(map.contains_key("node-1"));
+        assert!(map.contains_key("node-2"));
+    }
+
+    /// Issue #413: a zero-capacity configuration still admits exactly one
+    /// candidate (the bound never collapses to zero slots).
+    #[test]
+    fn pending_consent_cap_floor_is_one() {
+        let now = 1_000_000u64;
+        let mut map: PendingConsentMap = PendingConsentMap::new();
+        let (k, v) = pending_item("node-a", now);
+        map.insert(k, v);
+
+        let evicted = admit_pending_consent(&mut map, PENDING_CONSENT_TTL_SECS, 0, now);
+
+        assert_eq!(evicted, vec!["node-a".to_string()]);
+        assert!(map.is_empty());
+    }
 }

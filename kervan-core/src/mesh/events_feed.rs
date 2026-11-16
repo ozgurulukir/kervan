@@ -57,6 +57,9 @@ pub enum EventKind {
     FixtureRunSkip,
     TaskCompleted,
     DispatchRemote,
+    // #412: one audit record per inbound meta-tool execution attempt on a
+    // node (granted or refused by the tier/tenant gates).
+    RemoteToolExecuted,
     // Workspace trust gate (Phase 1, shadow mode). Additive kinds — feed
     // consumers key on the `kind` string and must tolerate unknown values.
     TrustGranted,
@@ -82,6 +85,7 @@ impl EventKind {
             EventKind::FixtureRunSkip => "fixture.run.skip",
             EventKind::TaskCompleted => "task.completed",
             EventKind::DispatchRemote => "dispatch.remote",
+            EventKind::RemoteToolExecuted => "remote_tool.executed",
             EventKind::TrustGranted => "trust.granted",
             EventKind::TrustRevoked => "trust.revoked",
             EventKind::TrustPrompted => "trust.prompted",

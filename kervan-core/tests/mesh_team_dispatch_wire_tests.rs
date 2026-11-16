@@ -179,7 +179,10 @@ fn pin_record(
         node_urn: peer.node_urn.clone(),
         alias: peer.alias.clone(),
         public_key_base64: peer.public_key_base64.clone(),
-        trust_tier: TrustTier::Worker,
+        // Issue #412: inbound meta-tool execution requires Director or above —
+        // the fixtures drive `subagent_task` on the executor, so the caller is
+        // pinned at director tier.
+        trust_tier: TrustTier::Director,
         endpoints: endpoint.into_iter().collect(),
         first_seen_at: 100,
         last_seen_at: 100,
@@ -197,7 +200,7 @@ fn capability_for(node: &MeshNode) -> RemoteNodeCapability {
         node.identity.alias.clone(),
         vec!["cargo".to_string()],
     )
-    .with_trust_tier(TrustTier::Worker)
+    .with_trust_tier(TrustTier::Director)
 }
 
 /// Starts the executor (caller pinned with `grants`), then the caller with the

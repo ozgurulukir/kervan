@@ -225,12 +225,22 @@ async fn test_cryptographic_attestation_and_anti_tampering() {
 
     // Verify with genuine key and payload
     assert!(envelope
-        .verify(&worker_id.verifying_key().unwrap(), authentic_payload, None)
+        .verify(
+            &worker_id.verifying_key().unwrap(),
+            authentic_payload,
+            &worker_id.node_urn,
+            None
+        )
         .is_ok());
 
     // Tampered payload fails verification
     let tampered_payload = b"malicious injected payload";
-    let verify_err = envelope.verify(&worker_id.verifying_key().unwrap(), tampered_payload, None);
+    let verify_err = envelope.verify(
+        &worker_id.verifying_key().unwrap(),
+        tampered_payload,
+        &worker_id.node_urn,
+        None,
+    );
     assert!(
         verify_err.is_err(),
         "Tampered payload must fail cryptographic verification"
@@ -239,7 +249,7 @@ async fn test_cryptographic_attestation_and_anti_tampering() {
     // Mismatched node public key fails verification
     let rogue_id = NodeIdentity::generate(Some("rogue-node".to_string()));
     let rogue_key = rogue_id.verifying_key().unwrap();
-    let rogue_verify = envelope.verify(&rogue_key, authentic_payload, None);
+    let rogue_verify = envelope.verify(&rogue_key, authentic_payload, &worker_id.node_urn, None);
     assert!(
         rogue_verify.is_err(),
         "Rogue verifying key must reject authentic signature"
@@ -551,7 +561,12 @@ async fn test_mesh_worker_execution_and_abort_handling() {
     let payload_bytes = serde_json::to_vec(&resp.result).unwrap();
     assert!(resp
         .attestation
-        .verify(&worker_id.verifying_key().unwrap(), &payload_bytes, None)
+        .verify(
+            &worker_id.verifying_key().unwrap(),
+            &payload_bytes,
+            &worker_id.node_urn,
+            None
+        )
         .is_ok());
 }
 

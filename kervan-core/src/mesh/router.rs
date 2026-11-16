@@ -15,12 +15,14 @@
 //    calls (anti-replay at the transport layer, in addition to envelope
 //    verification at the caller). Outbound federated-search queries correlate
 //    responses by `request_id` under the same pending-call contract.
-// 3. Inbound `subagent_task` requests verify the caller's tenant boundary
-//    (`peer.allows_project`) against the live pinned registry and fail closed
-//    with an attested error envelope when refused. Inbound federated-search
-//    requests from peers absent from the pinned registry are dropped, and
-//    per-item project filtering plus secret scrubbing happen on the answering
-//    node before any bytes leave it.
+// 3. Inbound execution requests are gated structurally on EVERY request
+//    (issue #412): the caller must be a pinned peer at or above
+//    `MIN_INBOUND_EXECUTION_TIER`, and a declared `project_slug` must pass the
+//    tenant boundary (`peer.allows_project`, fail-closed). Refused requests
+//    and executed ones each emit a `remote_tool.executed` audit event.
+//    Inbound federated-search requests from peers absent from the pinned
+//    registry are dropped, and per-item project filtering plus secret
+//    scrubbing happen on the answering node before any bytes leave it.
 // 4. Worker execution failures are answered with signed error envelopes so
 //    the caller's attestation contract stays intact end-to-end.
 
@@ -32,6 +34,7 @@ use super::cas::{
     CasStagingReceiver, CasStore, CasTransferError, ChunkOutcome, FetchArtifactRequest,
     CAS_CHUNK_SIZE, CAS_MAX_TRANSFER_BYTES,
 };
+use super::events_feed::{emit_global, EventKind, FeedEvent};
 use super::framing::{
     MeshFrame, MeshFrameCodec, MeshFrameType, ABORT_SIGNAL_STREAM_ID, AGENT_MAILBOX_STREAM_ID,
     CAS_STREAM_ID, EVENT_BUS_STREAM_ID, FEDERATED_SEARCH_STREAM_ID, META_TOOL_STREAM_ID,
@@ -41,7 +44,7 @@ use super::mailbox::{
     AgentMailbox, MailboxAck, MailboxEnvelope, MailboxError, MailboxWireDispatcher,
 };
 use super::noise::{HandshakeOutcome, NoiseSession};
-use super::peers::PeerRegistry;
+use super::peers::{PeerRegistry, TrustTier};
 use super::search::{
     FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
@@ -66,6 +69,13 @@ use tokio_util::codec::Framed;
 /// Default wall-clock ceiling for one cross-host meta-tool call (sub-agent
 /// runs are long; the caller-side abort frame is the early-exit path).
 pub const DEFAULT_META_TOOL_TIMEOUT_SECS: u64 = 30 * 60;
+
+/// Minimum trust tier a pinned peer needs to drive ANY inbound meta-tool
+/// execution on this node (issue #412). Remote execution spawns a full agent
+/// with the host's non-excluded toolbelt, so `Observer` (read-only telemetry)
+/// and `Worker` (executes tasks *assigned to it*) do not qualify; the mailbox
+/// path gates by per-kind `min_tier`, this path gates by one execution floor.
+pub const MIN_INBOUND_EXECUTION_TIER: TrustTier = TrustTier::Director;
 
 /// Async local-search closure answering inbound federated queries. The daemon
 /// binds this to the same memory/catalog layers [`crate::tools::builtins::UnifiedSearchTool`]
@@ -1293,6 +1303,7 @@ impl MeshStreamRouter {
     async fn execute_inbound_request(self: Arc<Self>, node_id: &str, request: MetaToolRpcRequest) {
         let worker = self.worker.read().await.clone();
         let Some(worker) = worker else {
+            self.emit_inbound_execution_audit(node_id, &request, "refused", "no worker sandbox");
             let _ = self
                 .send_attested_error(
                     node_id,
@@ -1303,13 +1314,15 @@ impl MeshStreamRouter {
             return;
         };
 
-        if request.tool_name == "subagent_task" {
-            if let Err(msg) = self.check_tenant(node_id, &request).await {
-                let _ = self
-                    .send_attested_error(node_id, &request.call_id, &msg)
-                    .await;
-                return;
-            }
+        // Structural gate stack, applied to EVERY inbound execution request
+        // (issue #412): trust tier first, then the tenant boundary. Neither
+        // gate keys on the tool name.
+        if let Err(msg) = self.gate_inbound_execution(node_id, &request).await {
+            self.emit_inbound_execution_audit(node_id, &request, "refused", &msg);
+            let _ = self
+                .send_attested_error(node_id, &request.call_id, &msg)
+                .await;
+            return;
         }
 
         let abort_rx = self.abort.register(&request.call_id).await;
@@ -1323,6 +1336,22 @@ impl MeshStreamRouter {
 
         let outcome = worker.execute_request(request.clone(), &ctx).await;
         self.abort.unregister(&request.call_id).await;
+
+        self.emit_inbound_execution_audit(
+            node_id,
+            &request,
+            "granted",
+            &match &outcome {
+                Ok(resp) => {
+                    if resp.result.is_error {
+                        "executed: tool error".to_string()
+                    } else {
+                        "executed".to_string()
+                    }
+                }
+                Err(e) => format!("execution failed: {e}"),
+            },
+        );
 
         let response = match outcome {
             Ok(resp) => resp,
@@ -1343,36 +1372,75 @@ impl MeshStreamRouter {
         }
     }
 
-    /// Verifies the caller peer is tenant-authorized for the requested project.
-    async fn check_tenant(
+    /// One fleet-feed audit record per inbound meta-tool execution attempt
+    /// (granted or refused), so remote-driven work is always traceable.
+    fn emit_inbound_execution_audit(
+        &self,
+        node_id: &str,
+        request: &MetaToolRpcRequest,
+        outcome: &str,
+        detail: &str,
+    ) {
+        emit_global(
+            FeedEvent::new(EventKind::RemoteToolExecuted)
+                .node(node_id)
+                .correlation_id(request.call_id.clone())
+                .extra("tool", serde_json::json!(request.tool_name))
+                .extra("outcome", serde_json::json!(outcome))
+                .extra("detail", serde_json::json!(detail)),
+        );
+    }
+
+    /// Structural gate for every inbound execution (issue #412):
+    /// 1. The caller must be a pinned peer whose trust tier reaches
+    ///    [`MIN_INBOUND_EXECUTION_TIER`].
+    /// 2. A request that declares a `project_slug` (any tool) must be tenant-
+    ///    authorized for that project (`peer.allows_project`, fail-closed);
+    ///    `subagent_task` additionally requires the slug to be present, since
+    ///    its sandbox/publication contract is project-scoped.
+    async fn gate_inbound_execution(
         &self,
         caller_node_id: &str,
         request: &MetaToolRpcRequest,
     ) -> Result<(), String> {
-        let project = request
-            .input
-            .get("project_slug")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        if project.is_empty() {
-            return Err(
-                "subagent_task request is missing 'project_slug'; refusing remote execution"
-                    .to_string(),
-            );
-        }
-        let allowed = {
+        let (tier, project_allowed) = {
             let reg = self.registry.read().await;
-            reg.get_peer(caller_node_id)
-                .map(|p| p.allows_project(project))
-                .unwrap_or(false)
+            let Some(peer) = reg.get_peer(caller_node_id) else {
+                return Err(format!(
+                    "peer '{caller_node_id}' is not pinned in the registry; refusing remote execution"
+                ));
+            };
+            let project = request
+                .input
+                .get("project_slug")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if request.tool_name == "subagent_task" && project.is_empty() {
+                return Err(
+                    "subagent_task request is missing 'project_slug'; refusing remote execution"
+                        .to_string(),
+                );
+            }
+            let allowed = project.is_empty() || peer.allows_project(project);
+            (peer.trust_tier, allowed)
         };
-        if allowed {
-            Ok(())
-        } else {
-            Err(format!(
-                "peer '{caller_node_id}' is not authorized for project '{project}' on this node (tenant boundary, fail-closed)"
-            ))
+        if tier.rank() < MIN_INBOUND_EXECUTION_TIER.rank() {
+            return Err(format!(
+                "trust tier '{tier}' is below the '{}' minimum for remote tool execution (fail-closed)",
+                MIN_INBOUND_EXECUTION_TIER
+            ));
         }
+        if !project_allowed {
+            let project = request
+                .input
+                .get("project_slug")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            return Err(format!(
+                "peer '{caller_node_id}' is not authorized for project '{project}' on this node (tenant boundary, fail-closed)"
+            ));
+        }
+        Ok(())
     }
 
     async fn send_attested_error(
@@ -1748,6 +1816,7 @@ impl MailboxWireDispatcher for MeshMailboxDispatcher {
 mod tests {
     use super::super::framing::FEDERATED_SEARCH_STREAM_ID;
     use super::super::noise::establish_in_memory_session_pair;
+    use super::super::peers::MeshPeer;
     use super::*;
 
     fn test_router(alias: &str) -> Arc<MeshStreamRouter> {
@@ -1902,5 +1971,153 @@ mod tests {
             1,
             "only the disconnected node's slots are purged"
         );
+    }
+
+    fn pinned_peer(id: &NodeIdentity, tier: TrustTier, projects: &[&str]) -> MeshPeer {
+        MeshPeer {
+            node_id: id.node_id.clone(),
+            node_urn: id.node_urn.clone(),
+            alias: id.alias.clone(),
+            public_key_base64: id.public_key_base64.clone(),
+            trust_tier: tier,
+            endpoints: vec![],
+            first_seen_at: 1,
+            last_seen_at: 1,
+            pinned_at: 1,
+            allowed_projects: projects.iter().map(|p| (*p).to_string()).collect(),
+            last_seen_seq: 0,
+        }
+    }
+
+    fn meta_request(tool: &str, project_slug: Option<&str>) -> MetaToolRpcRequest {
+        let mut input = serde_json::Map::new();
+        if let Some(slug) = project_slug {
+            input.insert("project_slug".to_string(), serde_json::json!(slug));
+        }
+        MetaToolRpcRequest {
+            call_id: "call-gate".to_string(),
+            tool_name: tool.to_string(),
+            input: serde_json::Value::Object(input),
+            caller_node_urn: "urn:kervan:node:caller".to_string(),
+            locality: crate::tools::trait_def::ExecutionLocality::Local,
+            timestamp: 1,
+        }
+    }
+
+    async fn pin_peer(router: &MeshStreamRouter, peer: &MeshPeer) {
+        router
+            .registry
+            .write()
+            .await
+            .pin_peer(peer.clone())
+            .expect("pin peer");
+    }
+
+    /// Issue #412: inbound meta-tool execution is gated on trust tier — an
+    /// Observer/Worker peer is refused where it previously drove the full
+    /// agent toolbelt, and only Director+ passes.
+    #[tokio::test]
+    async fn test_inbound_execution_gate_requires_director_tier() {
+        let router = test_router("tier-gate");
+        let peer_id = NodeIdentity::generate(Some("worker-peer".to_string()));
+
+        // Unpinned peers fail closed.
+        let err = router
+            .gate_inbound_execution(
+                &peer_id.node_id,
+                &meta_request("subagent_task", Some("proj")),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("not pinned"), "{err}");
+
+        pin_peer(
+            &router,
+            &pinned_peer(&peer_id, TrustTier::Worker, &["proj"]),
+        )
+        .await;
+        let err = router
+            .gate_inbound_execution(
+                &peer_id.node_id,
+                &meta_request("subagent_task", Some("proj")),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("below the"), "tier gate must refuse: {err}");
+
+        let director = NodeIdentity::generate(Some("director-peer".to_string()));
+        pin_peer(
+            &router,
+            &pinned_peer(&director, TrustTier::Director, &["proj"]),
+        )
+        .await;
+        assert!(
+            router
+                .gate_inbound_execution(&director.node_id, &meta_request("dummy_echo", None))
+                .await
+                .is_ok(),
+            "director-tier peer passes the tier gate"
+        );
+    }
+
+    /// Issue #412: the tenant boundary is structural — it applies to every
+    /// inbound execution with a declared project, not only to a
+    /// `tool_name == "subagent_task"` string compare, and `subagent_task`
+    /// cannot skip it by omitting the slug.
+    #[tokio::test]
+    async fn test_inbound_execution_gate_is_structural_tenant_check() {
+        let router = test_router("tenant-gate");
+        let peer_id = NodeIdentity::generate(Some("scoped-peer".to_string()));
+        // Empty allowed_projects (the new first-encounter default) fails closed.
+        pin_peer(&router, &pinned_peer(&peer_id, TrustTier::Director, &[])).await;
+
+        let err = router
+            .gate_inbound_execution(
+                &peer_id.node_id,
+                &meta_request("subagent_task", Some("proj")),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("not authorized"), "{err}");
+
+        // The same refusal for a NON-subagent tool declaring a project.
+        let err = router
+            .gate_inbound_execution(&peer_id.node_id, &meta_request("other_tool", Some("proj")))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("not authorized"),
+            "tenant gate must apply to every tool: {err}"
+        );
+
+        // subagent_task without a slug is refused outright.
+        let err = router
+            .gate_inbound_execution(&peer_id.node_id, &meta_request("subagent_task", None))
+            .await
+            .unwrap_err();
+        assert!(err.contains("missing 'project_slug'"), "{err}");
+
+        // Scoped to an allowed project, the gate passes.
+        let scoped = NodeIdentity::generate(Some("scoped-ok".to_string()));
+        pin_peer(
+            &router,
+            &pinned_peer(&scoped, TrustTier::Director, &["proj-x"]),
+        )
+        .await;
+        assert!(router
+            .gate_inbound_execution(
+                &scoped.node_id,
+                &meta_request("subagent_task", Some("proj-x"))
+            )
+            .await
+            .is_ok());
+        let err = router
+            .gate_inbound_execution(
+                &scoped.node_id,
+                &meta_request("subagent_task", Some("proj-y")),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("not authorized"), "{err}");
     }
 }
