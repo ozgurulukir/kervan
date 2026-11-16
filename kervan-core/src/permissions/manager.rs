@@ -30,6 +30,9 @@ pub struct ToolPermissionContext {
     /// project cwd. Interactive "Always allow" grants on out-of-cwd search
     /// prompts append here (live, and persisted when `persist_grants`), and
     /// the executor consults the same list before deciding to prompt.
+    /// Entries are whatever scope the prompt named — a directory for
+    /// directory prompts, the exact file for single-file approvals (issue
+    /// #417: approving one file must never widen to its parent).
     #[serde(default)]
     pub additional_search_dirs: Vec<String>,
     /// Extra directories the FileWrite/FileEdit tools may WRITE beyond the
@@ -37,7 +40,8 @@ pub struct ToolPermissionContext {
     /// by interactive "Always allow" grants on out-of-cwd write prompts
     /// (live, and persisted when `persist_grants`); whole-tool allow rules
     /// never extend it, so an auto-allowed tool still cannot escape the
-    /// write boundary.
+    /// write boundary. A single-file approval records exactly that file —
+    /// never its parent directory (issue #417).
     #[serde(default)]
     pub additional_write_dirs: Vec<String>,
     pub always_allow_rules: ToolPermissionRulesBySource,

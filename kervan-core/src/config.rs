@@ -1311,12 +1311,9 @@ pub fn load_config_from(path: &std::path::Path) -> KervanConfig {
         }
     };
 
-    // Normalize: auto-migrate old format to profiles if needed
-    normalize_profiles(&mut config);
-    // Sync new format back to old format for backward compatibility
-    sync_profiles_to_legacy(&mut config);
-    // Sync gateway fields between top-level flat format and gateways struct
-    sync_gateways(&mut config);
+    // Normalize: auto-migrate old format to profiles if needed, sync the
+    // active profile back to the legacy fields, and reconcile gateway shapes.
+    finalize_config(&mut config);
     // Elevate legacy extra["permissions"] if config.permissions was omitted
     if config.permissions.is_none() {
         if let Some(perms_val) = config.extra.remove("permissions") {
@@ -1403,6 +1400,23 @@ pub fn sync_profiles_to_legacy(config: &mut KervanConfig) {
             config.fallback_models.push(fallback_profile.model.clone());
         }
     }
+}
+
+/// Shared post-parse finalization (issue #420): auto-migrate legacy model
+/// fields into profiles, sync the active profile back to the legacy
+/// top-level fields, then reconcile the gateway shapes. EVERY entry point
+/// that turns parsed JSON into live config must run this — otherwise a
+/// profiles-only edit is inert (the daemon reads `model`, `context_window`,
+/// `max_retries_per_model`, … from the legacy top-level fields), and a
+/// profiles-only file without a top-level `"model"` resets the live model
+/// to the serde default. Used by `load_config_from`,
+/// `load_hierarchical_config`, `reload_config_from_path`, and
+/// `apply_config_mutation` so the profile format behaves identically
+/// before and after a restart.
+pub fn finalize_config(config: &mut KervanConfig) {
+    normalize_profiles(config);
+    sync_profiles_to_legacy(config);
+    sync_gateways(config);
 }
 
 /// Save the default configuration to ~/.kervan/config.json.
@@ -1833,10 +1847,8 @@ pub fn load_hierarchical_config(
         }
     }
 
-    // Final synchronization
-    normalize_profiles(&mut cfg);
-    sync_profiles_to_legacy(&mut cfg);
-    sync_gateways(&mut cfg);
+    // Final synchronization (normalize profiles, sync to legacy, gateways)
+    finalize_config(&mut cfg);
 
     cfg
 }
@@ -1844,7 +1856,9 @@ pub fn load_hierarchical_config(
 /// Errors occurring during runtime configuration mutation (`config.set`).
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ConfigMutationError {
-    #[error("Modifying secrets via config.set is prohibited for security. Please edit ~/.kervan/config.json directly.")]
+    #[error(
+        "Modifying secrets via config.set is prohibited for security. Please edit ~/.kervan/config.json directly."
+    )]
     SecretNotAllowed,
     #[error("Unknown or unmodifiable configuration key '{0}'")]
     UnknownKey(String),
@@ -1929,6 +1943,9 @@ pub fn is_allowed_config_key(key: &str) -> bool {
             | "api_type"
             | "teams.tool_permissions"
             | "wake.webhook_bind"
+            // The bare block key (set/replace the whole permissions object);
+            // is_privileged_config_key already requires confirm: true for it.
+            | "permissions"
     ) || lower.starts_with("catalog.")
         || lower.starts_with("teams.")
         || lower.starts_with("search.")
@@ -2024,6 +2041,29 @@ fn normalize_gateway_mutation_key(key: &str) -> String {
     parts.join(".")
 }
 
+/// A legacy top-level key edit captured before the profile→legacy sync, so
+/// it can be written through to the active profile (issue #420). When
+/// profiles are in use the profile is the source of truth; the fields
+/// mirror the ones `sync_profiles_to_legacy` re-derives.
+#[derive(Default)]
+struct LegacyProfileEdit {
+    model: Option<String>,
+    api_type: Option<String>,
+    context_window: Option<u64>,
+    auto_compact_threshold_ratio: Option<f64>,
+    max_retries_per_model: Option<u32>,
+}
+
+impl LegacyProfileEdit {
+    fn has_edit(&self) -> bool {
+        self.model.is_some()
+            || self.api_type.is_some()
+            || self.context_window.is_some()
+            || self.auto_compact_threshold_ratio.is_some()
+            || self.max_retries_per_model.is_some()
+    }
+}
+
 /// Apply a mutation to `cfg`, validating keys, permissions, and deserialization.
 /// Also updates any corresponding process-wide atomics (`max_parallel_tools`,
 /// `bash_max_timeout_ms`, `tool_output_threshold_chars`).
@@ -2087,8 +2127,57 @@ pub fn apply_config_mutation(
         detail: e.to_string(),
     })?;
 
-    // Sync gateways bidirectionally
-    sync_gateways(&mut new_cfg);
+    // Capture legacy-key edits BEFORE finalize_config re-derives the legacy
+    // top-level fields from the active profile (issue #420): with profiles
+    // in use the profile is the source of truth, so an edit to a legacy key
+    // (`config.set model`, `context_window`, …) must WRITE THROUGH to the
+    // active profile — the same reverse sync `apply_project_key`'s "model"
+    // arm and the `KERVAN_MODEL` env handling perform. Without this, the
+    // profile→legacy sync would silently undo the mutation.
+    let mut edit = LegacyProfileEdit::default();
+    match key {
+        "model" => edit.model = Some(new_cfg.model.clone()),
+        "api_type" => edit.api_type = Some(new_cfg.api_type.clone()),
+        "context_window" => edit.context_window = Some(new_cfg.context_window),
+        "auto_compact_threshold_ratio" => {
+            edit.auto_compact_threshold_ratio = Some(new_cfg.auto_compact_threshold_ratio)
+        }
+        "max_retries_per_model" => edit.max_retries_per_model = Some(new_cfg.max_retries_per_model),
+        _ => {}
+    }
+
+    // Same finalization as the loaders (issue #420): profile edits (e.g.
+    // `config.set primary_profile`) must sync profile values into the
+    // legacy top-level fields so the live state and the persisted file stay
+    // consistent — the legacy fields are what every new connection reads.
+    finalize_config(&mut new_cfg);
+
+    // Write a legacy-key edit through to the active profile, then re-derive
+    // the legacy fields so both representations agree.
+    if edit.has_edit() {
+        if let Some(p) = new_cfg
+            .primary_profile
+            .as_ref()
+            .and_then(|name| new_cfg.model_profiles.get_mut(name))
+        {
+            if let Some(m) = edit.model {
+                p.model = m;
+            }
+            if let Some(t) = edit.api_type {
+                p.api_type = t;
+            }
+            if let Some(w) = edit.context_window {
+                p.context_window = w;
+            }
+            if let Some(r) = edit.auto_compact_threshold_ratio {
+                p.auto_compact_threshold_ratio = r;
+            }
+            if let Some(n) = edit.max_retries_per_model {
+                p.max_retries_per_model = n;
+            }
+        }
+        sync_profiles_to_legacy(&mut new_cfg);
+    }
 
     // Update live atomics if applicable
     if key == "max_parallel_tools" {
@@ -2120,7 +2209,11 @@ pub fn reload_config_from_path(
         .map_err(|e| ConfigReloadError::InvalidJson(e.to_string()))?;
 
     apply_env_override(&mut new_cfg);
-    sync_gateways(&mut new_cfg);
+    // Same finalization as the startup loader (issue #420): without
+    // normalize_profiles + sync_profiles_to_legacy a profiles-only edit is
+    // inert, and a profiles-only file without a top-level "model" resets
+    // the live model to the serde default.
+    finalize_config(&mut new_cfg);
 
     let mut non_reloadable_ignored = Vec::new();
     if current.wake.webhook_bind != new_cfg.wake.webhook_bind {
@@ -2857,5 +2950,144 @@ mod tests {
         };
         let empty_dbg = format!("{empty_profile:?}");
         assert!(empty_dbg.contains("api_key: None"));
+    }
+
+    // ── Issue #420: profile->legacy sync must run on EVERY live-config path ──
+
+    /// `config reload` applies profile edits: a profiles-only file (no
+    /// top-level "model") must move the live legacy fields onto the primary
+    /// profile's values — not leave them stale (profiles-only edit inert) nor
+    /// reset them to the serde defaults (hardcoded model).
+    #[test]
+    fn reload_applies_profiles_only_edit() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+
+        // Running daemon state: legacy model "old-model" (no profiles).
+        let initial = KervanConfig {
+            model: "old-model".to_string(),
+            ..Default::default()
+        };
+        initial.save_to(&path).unwrap();
+        let mut running = initial.clone();
+
+        // Profiles-only on-disk edit: primary profile carries a new model; the
+        // file has NO top-level "model" field.
+        let profiles_only = serde_json::json!({
+            "model_profiles": {
+                "primary": {
+                    "model": "new-model",
+                    "api_type": "anthropic",
+                    "context_window": 200_000,
+                    "max_retries_per_model": 5
+                }
+            },
+            "primary_profile": "primary"
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&profiles_only).unwrap()).unwrap();
+
+        let outcome = reload_config_from_path(&mut running, &path).unwrap();
+        assert!(outcome.non_reloadable_ignored.is_empty());
+        assert_eq!(
+            running.model, "new-model",
+            "profiles-only reload must sync the legacy model field"
+        );
+        assert_eq!(running.context_window, 200_000);
+        assert_eq!(running.max_retries_per_model, 5);
+    }
+
+    /// `config.set primary_profile` switches the live legacy fields to the new
+    /// profile's values, so the persisted file and the running state agree.
+    #[test]
+    fn mutation_of_primary_profile_syncs_legacy_fields() {
+        let mut cfg = KervanConfig::default();
+        cfg.model_profiles.insert(
+            "fast".to_string(),
+            ModelProfile {
+                model: "fast-model".to_string(),
+                api_type: "anthropic".to_string(),
+                api_key: None,
+                base_url: None,
+                context_window: 128_000,
+                auto_compact_threshold_ratio: 0.8,
+                max_retries_per_model: 1,
+                unit_price: None,
+            },
+        );
+
+        let res = apply_config_mutation(
+            &mut cfg,
+            "primary_profile",
+            serde_json::json!("fast"),
+            false,
+        );
+        assert!(
+            res.is_ok(),
+            "primary_profile mutation must succeed: {res:?}"
+        );
+        assert_eq!(cfg.primary_profile.as_deref(), Some("fast"));
+        assert_eq!(
+            cfg.model, "fast-model",
+            "live legacy model must follow the new primary profile"
+        );
+        assert_eq!(cfg.context_window, 128_000);
+        assert_eq!(cfg.max_retries_per_model, 1);
+    }
+
+    /// The bare `permissions` block key is settable via config.set (behind the
+    /// privileged confirm gate, like `permissions.*` leaves).
+    #[test]
+    fn bare_permissions_key_is_allowed_and_privileged() {
+        assert!(is_allowed_config_key("permissions"));
+        assert!(is_privileged_config_key("permissions"));
+
+        let mut cfg = KervanConfig::default();
+        let res = apply_config_mutation(&mut cfg, "permissions", serde_json::json!({}), true);
+        assert!(res.is_ok(), "bare permissions block must mutate: {res:?}");
+        assert!(cfg.permissions.is_some());
+    }
+
+    /// A legacy-key edit (`config.set model`) on a profiles-based config writes
+    /// THROUGH to the active profile: the profile is the source of truth, so
+    /// the profile→legacy sync in finalize_config must not silently undo the
+    /// mutation — both representations end up agreeing.
+    #[test]
+    fn legacy_model_edit_writes_through_to_active_profile() {
+        let mut cfg = KervanConfig {
+            primary_profile: Some("primary".to_string()),
+            ..Default::default()
+        };
+        cfg.model_profiles.insert(
+            "primary".to_string(),
+            ModelProfile {
+                model: "old-model".to_string(),
+                api_type: "anthropic".to_string(),
+                api_key: None,
+                base_url: None,
+                context_window: 200_000,
+                auto_compact_threshold_ratio: 0.7,
+                max_retries_per_model: 2,
+                unit_price: None,
+            },
+        );
+
+        let res =
+            apply_config_mutation(&mut cfg, "model", serde_json::json!("edited-model"), false);
+        assert!(res.is_ok(), "legacy model mutation must succeed: {res:?}");
+        assert_eq!(cfg.model, "edited-model");
+        assert_eq!(
+            cfg.model_profiles.get("primary").unwrap().model,
+            "edited-model",
+            "legacy model edit must reach the active profile"
+        );
+
+        let res =
+            apply_config_mutation(&mut cfg, "context_window", serde_json::json!(64_000), false);
+        assert!(res.is_ok());
+        assert_eq!(cfg.context_window, 64_000);
+        assert_eq!(
+            cfg.model_profiles.get("primary").unwrap().context_window,
+            64_000
+        );
     }
 }

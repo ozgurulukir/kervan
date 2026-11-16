@@ -137,19 +137,34 @@ impl FreshnessEngine {
                 let head_commit = self.detect_git_head(cwd).await;
                 if let Some(ref head_sha) = head_commit {
                     if head_sha != base_commit {
-                        let changed_files =
-                            self.get_git_diff_cached(cwd, base_commit, head_sha).await;
-                        let affected_files: Vec<String> = changed_files
-                            .into_iter()
-                            .filter(|p| matches_scope(p, &policy.scope_paths))
-                            .collect();
+                        match self.get_git_diff_cached(cwd, base_commit, head_sha).await {
+                            Some(changed_files) => {
+                                let affected_files: Vec<String> = changed_files
+                                    .into_iter()
+                                    .filter(|p| matches_scope(p, &policy.scope_paths))
+                                    .collect();
 
-                        if !affected_files.is_empty() {
-                            return FreshnessStatus::Stale(StalenessReason::GitDelta {
-                                base_sha: base_commit.clone(),
-                                head_sha: head_sha.clone(),
-                                affected_files,
-                            });
+                                if !affected_files.is_empty() {
+                                    return FreshnessStatus::Stale(StalenessReason::GitDelta {
+                                        base_sha: base_commit.clone(),
+                                        head_sha: head_sha.clone(),
+                                        affected_files,
+                                    });
+                                }
+                            }
+                            None => {
+                                // Indeterminate diff (git spawn failure or
+                                // non-zero exit — index.lock contention,
+                                // shallow clone, pruned commit). Never report
+                                // Fresh here: an unproven "nothing changed"
+                                // would pin a provably stale deliverable at
+                                // Fresh for the daemon's lifetime.
+                                return FreshnessStatus::Stale(StalenessReason::PolicyViolation {
+                                    message: format!(
+                                        "git diff {base_commit}..{head_sha} could not be determined; freshness is indeterminate (treated as stale)"
+                                    ),
+                                });
+                            }
                         }
                     }
                 }
@@ -242,19 +257,25 @@ impl FreshnessEngine {
         modified
     }
 
-    /// Memoized `git diff --name-only <base>..<head>` call.
+    /// Memoized `git diff --name-only <base>..<head>` call. `None` means the
+    /// diff could not be determined (spawn failure or non-zero git exit —
+    /// e.g. an `index.lock` held by a concurrent agent, a shallow clone
+    /// missing the base commit, a pruned commit). A failure is NEVER cached
+    /// under `(base_sha, head_sha)`: an indeterminate answer must be retried
+    /// on the next check instead of pinning "no files changed" for the
+    /// daemon's lifetime.
     pub async fn get_git_diff_cached(
         &self,
         cwd: &Path,
         base_sha: &str,
         head_sha: &str,
-    ) -> Vec<String> {
+    ) -> Option<Vec<String>> {
         let cache_key = (base_sha.to_string(), head_sha.to_string());
 
         {
             let cache = self.diff_cache.read().await;
             if let Some(files) = cache.get(&cache_key) {
-                return files.clone();
+                return Some(files.clone());
             }
         }
 
@@ -265,25 +286,38 @@ impl FreshnessEngine {
             .arg(&diff_range)
             .current_dir(cwd)
             .output()
-            .await;
+            .await
+            .ok()?;
 
-        let files = match res {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                text.lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty())
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
+        if !res.status.success() {
+            eprintln!(
+                "[freshness] git diff {diff_range} failed ({}): {} — freshness left indeterminate",
+                res.status,
+                String::from_utf8_lossy(&res.stderr).trim()
+            );
+            return None;
+        }
+
+        let text = String::from_utf8_lossy(&res.stdout);
+        let files: Vec<String> = text
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
 
         {
             let mut cache = self.diff_cache.write().await;
             cache.insert(cache_key, files.clone());
         }
 
-        files
+        Some(files)
+    }
+
+    /// Number of memoized diff results (test seam: proves failures are not
+    /// cached while determinate results are).
+    #[cfg(test)]
+    fn diff_cache_len(&self) -> usize {
+        self.diff_cache.try_read().map(|c| c.len()).unwrap_or(0)
     }
 
     /// Non-git filesystem scanner checking modification times against created_at.
@@ -732,6 +766,139 @@ mod tests {
             ),
             "sha-anchored entry must still detect tampered bytes, got {:?}",
             tampered
+        );
+    }
+
+    /// Issue #418: a failed `git diff` (here: the base sha does not exist —
+    /// shallow clone, pruned commit, or a bad provenance entry) must NOT be
+    /// reported as Fresh. An indeterminate diff is stale-safe
+    /// PolicyViolation, never "nothing changed".
+    #[tokio::test]
+    async fn test_failed_git_diff_reports_indeterminate_not_fresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo_dir = temp.path();
+        let run_git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo_dir)
+                .output()
+                .expect("failed to execute git")
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        std::fs::write(repo_dir.join("src.rs"), "pub fn a() {}").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "Initial commit"]);
+        let artifact = repo_dir.join("out.html");
+        std::fs::write(&artifact, "<html>report</html>").unwrap();
+        let entry = IndexEntry {
+            urn: "urn:kervan:artifact:test:indeterminate".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Report".to_string(),
+            relative_path: PathBuf::from("out.html"),
+            content_hash: IndexEntry::compute_sha256(b"<html>report</html>"),
+            size_bytes: 19,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance {
+                // A base commit git cannot resolve: the diff fails.
+                git_commit: Some("0".repeat(40)),
+                git_branch: None,
+                ..Default::default()
+            },
+            metadata: serde_json::json!({}),
+        };
+        let policy = FreshnessPolicy {
+            ttl_secs: None,
+            invalidate_on_branch_change: false,
+            check_working_tree: false,
+            ..Default::default()
+        };
+
+        let engine = FreshnessEngine::new();
+        let status = engine.check_freshness(&entry, repo_dir, &policy).await;
+        match status {
+            FreshnessStatus::Stale(StalenessReason::PolicyViolation { message }) => {
+                assert!(
+                    message.contains("indeterminate"),
+                    "expected indeterminate-diff message, got: {message}"
+                );
+            }
+            other => panic!(
+                "Expected PolicyViolation for failed git diff, got {:?}",
+                other
+            ),
+        }
+    }
+
+    /// Issue #418: the diff cache stores only determinate results — a failed
+    /// diff returns `None` (and leaves the cache empty) so a transient git
+    /// failure is retried instead of sticking as "no files changed"; a
+    /// successful diff is memoized under its (base, head) key.
+    #[tokio::test]
+    async fn test_failed_git_diff_is_not_cached() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = FreshnessEngine::new();
+
+        // Outside any git repository the diff cannot be determined.
+        let failed = engine.get_git_diff_cached(temp.path(), "aaa", "bbb").await;
+        assert!(failed.is_none(), "indeterminate diff must return None");
+        assert_eq!(
+            engine.diff_cache_len(),
+            0,
+            "a failed diff must never be cached"
+        );
+
+        // Second failure is a fresh attempt (not a memoized empty answer).
+        let failed_again = engine.get_git_diff_cached(temp.path(), "aaa", "bbb").await;
+        assert!(failed_again.is_none());
+        assert_eq!(engine.diff_cache_len(), 0);
+    }
+
+    /// The determinate arm still memoizes: the same (base, head) pair is
+    /// computed once and served from the cache afterwards.
+    #[tokio::test]
+    async fn test_successful_git_diff_is_cached() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo_dir = temp.path();
+        let run_git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo_dir)
+                .output()
+                .expect("failed to execute git")
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        std::fs::write(repo_dir.join("a.rs"), "fn a() {}").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "c1"]);
+        let head1 = String::from_utf8_lossy(&run_git(&["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_string();
+        std::fs::write(repo_dir.join("a.rs"), "fn a_changed() {}").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "c2"]);
+        let head2 = String::from_utf8_lossy(&run_git(&["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_string();
+
+        let engine = FreshnessEngine::new();
+        let first = engine.get_git_diff_cached(repo_dir, &head1, &head2).await;
+        assert_eq!(first, Some(vec!["a.rs".to_string()]));
+        assert_eq!(engine.diff_cache_len(), 1, "determinate result memoized");
+
+        // The cached answer is served for the same key even if the repo
+        // directory becomes unreadable for git afterwards.
+        let cached = engine
+            .get_git_diff_cached(&temp.path().join("gone"), &head1, &head2)
+            .await;
+        assert_eq!(
+            cached,
+            Some(vec!["a.rs".to_string()]),
+            "same key must be served from the cache"
         );
     }
 }

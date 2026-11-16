@@ -180,9 +180,17 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
                 .memory_store
                 .set_decay_config(current_cfg.memory.clone());
 
-            if let Some(ref perms) = current_cfg.permissions {
+            {
+                // Apply the whole permissions block live — including its
+                // REMOVAL (issue #420): a deleted block resets to the
+                // fail-safe default context (Default mode, no rules, no
+                // extra dirs) instead of leaving the old rules active
+                // until restart.
                 let pm = shared.permission_manager.write().await;
-                pm.set_context(perms.clone());
+                let ctx = current_cfg.permissions.clone().unwrap_or_else(
+                    kervan_core::permissions::manager::ToolPermissionContext::default,
+                );
+                pm.set_context(ctx);
             }
 
             // #329: re-seed the live skill trust snapshot + catalog prompt so a
@@ -269,9 +277,15 @@ pub(super) async fn scm_config_set(
         Ok(ret_val) => {
             if let Some(new_cfg) = updated_cfg {
                 shared.memory_store.set_decay_config(new_cfg.memory.clone());
-                if let Some(ref perms) = new_cfg.permissions {
+                {
+                    // Same contract as config.reload (issue #420): the
+                    // permissions block applies live in BOTH directions —
+                    // a set/replace and a removal both take effect here.
                     let pm = shared.permission_manager.write().await;
-                    pm.set_context(perms.clone());
+                    let ctx = new_cfg.permissions.clone().unwrap_or_else(
+                        kervan_core::permissions::manager::ToolPermissionContext::default,
+                    );
+                    pm.set_context(ctx);
                 }
             }
             let mut val_for_resp = ret_val;

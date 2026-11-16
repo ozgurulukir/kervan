@@ -473,9 +473,12 @@ field on the `permission_request` event; every gateway renders it, e.g.
 
 - **Allow** grants that exact target for the single call (one-shot, removed
   when the call finishes).
-- **Always allow** grants the target's **parent directory** — recorded live
-  in `additional_write_dirs` and persisted to config when `persist_grants`
-  is on. Never the whole tool.
+- **Always allow** grants the target **itself** — recorded live in
+  `additional_write_dirs` and persisted to config when `persist_grants` is
+  on. The prompt's `target_path` names exactly what gets granted: approving
+  one file never widens to its parent directory (a directory is granted
+  wholesale only when the target itself is a directory). Never the whole
+  tool.
 - Whole-tool allow rules (`FileWrite → *`) still skip the prompt but can
   **never** extend the write boundary: without an interactive grant the
   validator rejects the path as before.
@@ -487,8 +490,9 @@ field on the `permission_request` event; every gateway renders it, e.g.
   grants from `GrantedWriteDirs`).
 - `FileRead` is wired into the read flow: an out-of-boundary read prompts
   like a Glob/Grep search — **Allow** grants the file for the call,
-  **Always allow** grants the file's parent directory into
-  `additional_search_dirs`. Known gap: in `Plan` mode FileRead matches the
+  **Always allow** grants the exact file path into `additional_search_dirs`
+  (siblings keep prompting; issue #417: the grant is never widened to the
+  parent directory). Known gap: in `Plan` mode FileRead matches the
   read-only name heuristic and takes the direct path, so out-of-cwd reads
   still fail silently there (pre-existing; by design of Plan-mode
   read-only auto-allow).

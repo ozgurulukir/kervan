@@ -653,6 +653,21 @@ The tool execution engine (`kervan-core/src/tools/executor.rs`) routes and runs 
 | **Batch Resolution Index** | `ToolMap` hash index for multiple requests (`requests.len() > 1`)       | Replaces $O(N \times M)$ linear scans with $O(1)$ hash map lookups.                        |
 | **Search Boundary Cache**  | Fast-path empty checks and slice comparisons in `dir_granted`           | Minimizes lock holding time on `GrantedSearchDirs` during parallel tool execution.         |
 
+**Out-of-cwd grant scoping (issue #417):** an interactive "Always allow" on an
+out-of-cwd target grants EXACTLY the path the prompt showed — approving a
+single file (FileRead / FileWrite / FileEdit / NotebookEdit) records that file
+path in `additional_search_dirs` / `additional_write_dirs` (live, and persisted
+when `persist_grants`), never its parent directory; a whole directory is
+granted only when the target itself is a directory (Glob/Grep `path`). The
+prompt's `target_path` therefore always names the granted scope. `dir_granted`
+and the tools' boundary validators treat an exact file entry as covering that
+file only — siblings re-prompt. The `Bash` tool bounds captured output with a
+running per-stream cap aligned with `tool_output_threshold` (default 200 KB),
+killing the child once a stream reaches the cap instead of buffering until
+exit, and spawns the command as its own process-group leader on unix so
+abort/timeout signal the whole tree (`kill(-pid, SIGKILL)`) rather than
+orphaning descendants like `make` or `a && b` (issue #416).
+
 ### 📎 Document Upload Hardening (`docx_extract`)
 
 Daemon-side attachment parsing (IPC `doc_upload`, e.g. gateway file uploads) runs on the crate-internal DOCX extractor (`kervan-core/src/docx_extract/`), not a third-party OOXML library, because the input is untrusted:

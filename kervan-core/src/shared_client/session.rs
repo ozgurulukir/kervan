@@ -204,7 +204,9 @@ pub(super) async fn scm_shutdown(
 ) -> ScmFlow {
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, serde_json::json!("ok")).await;
-    // Shutdown terminates the daemon for all clients
+    // Shutdown terminates the daemon for all clients. The graceful work
+    // (persist_all + MCP teardown) runs in main.rs after the accept loop
+    // breaks on this flag — see `startup::graceful_stop` (issue #419).
     eprintln!("Shutdown requested — setting should_exit flag");
     shared.should_exit.store(true, Ordering::Relaxed);
     ScmFlow::Break

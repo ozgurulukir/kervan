@@ -1878,6 +1878,24 @@ fn start_fixture_engine(shared: &SharedState) {
     }
 }
 
+/// Graceful shutdown work shared by every daemon exit path (issue #419):
+/// persist every live session snapshot, then tear down MCP child processes.
+/// Order matters — sessions are persisted first; MCP teardown happens last
+/// because `process::exit` paths skip destructors, so the manager's
+/// kill_on_drop never fires on those routes.
+///
+/// Note: this does NOT replicate the per-connection `lc_session_close` work
+/// (evolution `on_session_close`, telemetry, user-profile session stats,
+/// session-memory summary). Completed turns are already durable via the
+/// per-terminal-event snapshot writer; in-flight turns and out-of-turn
+/// state are covered by `persist_all`.
+pub(super) async fn graceful_stop(shared: &SharedState) {
+    eprintln!("[daemon] graceful shutdown: persisting sessions...");
+    shared.session_registry.persist_all().await;
+    shared.mcp_manager.shutdown_all().await;
+    eprintln!("[daemon] graceful shutdown: sessions persisted, MCP servers stopped");
+}
+
 /// Start memory cleanup scheduler and install the graceful-shutdown signal
 /// handlers (SIGTERM/SIGINT; Windows SCM monitor on Windows).
 pub(super) fn start_background_tasks(shared: &SharedState) {
@@ -1900,8 +1918,7 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
     // On shutdown signal, persist all sessions to disk before exiting.
     // ══════════════════════════════════════════════════════════
     {
-        let registry = Arc::clone(&shared.session_registry);
-        let mcp_manager = Arc::clone(&shared.mcp_manager);
+        let shared = shared.clone();
         tokio::spawn(async move {
             use tokio::signal;
 
@@ -1925,10 +1942,7 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
             }
 
             eprintln!("[daemon] received shutdown signal, persisting sessions...");
-            registry.persist_all().await;
-            // process::exit skips destructors, so MCP children must be killed
-            // explicitly — kill_on_drop never fires on this path.
-            mcp_manager.shutdown_all().await;
+            graceful_stop(&shared).await;
             eprintln!("[daemon] shutdown complete, exiting");
             std::process::exit(0);
         });
@@ -1943,15 +1957,13 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
     // ══════════════════════════════════════════════════════════
     #[cfg(target_os = "windows")]
     {
-        let reg = Arc::clone(&shared.session_registry);
-        let mcp_manager = Arc::clone(&shared.mcp_manager);
+        let shared = shared.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 if crate::windows_service::is_shutdown_requested() {
                     eprintln!("[daemon] Windows SCM requested shutdown, persisting sessions...");
-                    let _ = reg.persist_all().await;
-                    mcp_manager.shutdown_all().await;
+                    graceful_stop(&shared).await;
                     eprintln!("[daemon] shutdown complete, exiting");
                     std::process::exit(0);
                 }

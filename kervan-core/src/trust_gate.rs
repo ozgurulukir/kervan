@@ -165,25 +165,33 @@ pub struct ClientTrustVerdict {
     /// Fail-closed refusal message when the gate is enabled and the
     /// workspace is untrusted. The caller sends it as the initialize error.
     pub blocked: Option<String>,
-    /// Canonical (git-toplevel-resolved) workspace path, present when the
-    /// gate evaluated the workspace and blocked it.
+    /// Canonical (git-toplevel-resolved) workspace path, present whenever
+    /// the gate evaluated the workspace — on pass too (issue #417: the
+    /// approved object is the canonical path, so the verdict that seeds the
+    /// session names it, letting callers bind the session cwd to what the
+    /// operator actually approved instead of the raw client-supplied value).
+    /// `None` only when the gate never evaluated the path.
     pub canonical_path: Option<String>,
     /// SHA-256 registry key of the canonical workspace path (matches
-    /// `trust.list` entries), present when blocked.
+    /// `trust.list` entries), present whenever the gate evaluated the
+    /// workspace (pass or block) so audits line up with the registry.
     pub path_sha256: Option<String>,
     /// Machine-readable untrust reason (`new`, `remote_changed`, `moved`,
-    /// `model_version`), present when blocked.
+    /// `model_version`), present only when blocked.
     pub reason: Option<&'static str>,
 }
 
 impl ClientTrustVerdict {
-    /// Pass verdict (shadow pass or trusted allow).
-    fn pass(scope: engine::trust::TrustScopeStatus) -> Self {
+    /// Pass verdict (shadow pass or trusted allow). Carries the canonical
+    /// path and its registry key so the session can bind its cwd to the
+    /// exact object the gate approved (issue #417, P3 defence-in-depth).
+    fn pass(scope: engine::trust::TrustScopeStatus, cwd: &Path) -> Self {
+        let canonical = engine::trust::canonicalize(cwd);
         Self {
             scope,
             blocked: None,
-            canonical_path: None,
-            path_sha256: None,
+            canonical_path: Some(canonical.to_string_lossy().into_owned()),
+            path_sha256: Some(engine::trust::path_sha256(&canonical)),
             reason: None,
         }
     }
@@ -224,10 +232,10 @@ pub fn gate_client_workspace(
                     ),
                 );
             }
-            ClientTrustVerdict::pass(engine::trust::TrustScopeStatus::Unchecked)
+            ClientTrustVerdict::pass(engine::trust::TrustScopeStatus::Unchecked, cwd)
         }
         GateOutcome::Allow { scope, .. } => {
-            ClientTrustVerdict::pass(engine::trust::TrustScopeStatus::Trusted(scope))
+            ClientTrustVerdict::pass(engine::trust::TrustScopeStatus::Trusted(scope), cwd)
         }
         GateOutcome::NeedsPrompt {
             reason,
@@ -407,9 +415,21 @@ mod trust_gate_tests {
             engine::trust::TrustScopeStatus::Unchecked,
             "shadow mode seeds nothing (zero behavior delta)"
         );
-        // Shadow pass carries no structured deny payload.
-        assert!(verdict.canonical_path.is_none());
+        // Shadow pass carries no structured deny payload...
         assert!(verdict.error_data().is_none());
+        // ...but it DOES name the canonical workspace it evaluated
+        // (issue #417: the approved object is the canonical path, so the
+        // verdict carries it for the session-cwd binding and audits).
+        let canonical = verdict
+            .canonical_path
+            .as_deref()
+            .expect("pass verdict names the canonical workspace");
+        assert_eq!(
+            Path::new(canonical),
+            engine::trust::canonicalize(tmp.path())
+        );
+        assert_eq!(verdict.path_sha256.as_deref().map(str::len), Some(64));
+        assert!(verdict.reason.is_none(), "a pass has no untrust reason");
     }
 
     #[test]
@@ -477,6 +497,7 @@ mod trust_gate_tests {
         // A trusted workspace passes and seeds its scope onto the bridge.
         let entry =
             engine::trust::build_entry(tmp.path(), TrustScope::ReadOnly, TrustGrantVia::Cli);
+        let entry_sha = entry.path_sha256.clone();
         cfg.trust_gate.trusted_workspaces.push(entry);
         let verdict = gate_client_workspace(&cfg.trust_gate, tmp.path());
         assert!(verdict.blocked.is_none());
@@ -484,5 +505,16 @@ mod trust_gate_tests {
             verdict.scope,
             engine::trust::TrustScopeStatus::Trusted(TrustScope::ReadOnly)
         );
+        // The pass verdict names the canonical workspace it approved
+        // (issue #417) so callers can bind the session cwd to it.
+        let canonical = verdict
+            .canonical_path
+            .as_deref()
+            .expect("trusted pass carries the canonical path");
+        assert_eq!(
+            Path::new(canonical),
+            engine::trust::canonicalize(tmp.path())
+        );
+        assert_eq!(verdict.path_sha256, Some(entry_sha));
     }
 }
