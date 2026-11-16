@@ -63,6 +63,7 @@ pub mod subagent_task;
 pub use subagent_task::SubagentTaskTool;
 pub mod cron_tool_tests;
 pub mod evolve_tool_tests;
+pub mod image_gen_tool_tests;
 pub mod memory_tool_tests;
 pub mod project_note_tool_tests;
 pub mod project_tool_tests;
