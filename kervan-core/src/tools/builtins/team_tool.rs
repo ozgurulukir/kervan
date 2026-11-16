@@ -352,174 +352,7 @@ impl Tool for TeamTool {
     fn input_schema(&self) -> JsonSchema {
         JsonSchema {
             schema_type: "object".to_string(),
-            properties: Some(json!({
-                "task": {
-                    "type": "string",
-                    "description": "The overall mission or objective for the sub-agent team to accomplish."
-                },
-                "prompt": {
-                    "type": "string",
-                    "description": "Legacy alias for 'task'. Used when delegating a single task to a sub-agent."
-                },
-                "mode": {
-                    "type": "string",
-                    "enum": ["parallel", "sequence", "dag"],
-                    "description": "Execution mode: 'parallel' runs independent agents concurrently; 'sequence' chains agents step-by-step passing intermediate state; 'dag' runs in topological dependency waves. Default is 'parallel'."
-                },
-                "template": {
-                    "type": "string",
-                    "enum": ["software_audit", "refactor_analysis", "test_coverage"],
-                    "description": "Optional pre-configured team workflow template."
-                },
-                "agents": {
-                    "type": "array",
-                    "description": "List of specialized sub-agent definitions to compose the team. Required for custom DAGs.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {
-                                "type": "string",
-                                "description": "Unique agent identifier (e.g. 'sec_auditor', 'test_runner')."
-                            },
-                            "role": {
-                                "type": "string",
-                                "description": "Human-readable role or title (e.g. 'Security Auditor')."
-                            },
-                            "prompt": {
-                                "type": "string",
-                                "description": "Task instructions for this specific sub-agent."
-                            },
-                            "dependencies": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Agent IDs that must complete before this agent runs (for DAG mode)."
-                            },
-                            "allowed_tools": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Optional tool whitelist for least-privilege access (e.g. ['FileReadTool', 'GrepTool'])."
-                            },
-                            "max_turns": {
-                                "type": "integer",
-                                "description": "Maximum tool turns for this sub-agent."
-                            },
-                            "max_tokens": {
-                                "type": "integer",
-                                "description": "Optional token cap for this sub-agent, overriding the team-level limit (use for cheap recon agents; leave unset for tool-heavy work)."
-                            },
-                            "timeout_secs": {
-                                "type": "integer",
-                                "description": "Optional wall-clock timeout in seconds for this sub-agent, overriding the team-level timeout."
-                            },
-                            "output_file": {
-                                "type": "string",
-                                "description": "Optional relative destination path (e.g. 'docs/history/audit.md') where this sub-agent's deliverable will be saved, versioned, and cataloged. If the agent writes this path itself, the final-message harvest is skipped so agent-authored content is never overwritten (an ArtifactConflict warning is emitted)."
-                            },
-                            "deliverables": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Optional RELATIVE paths (e.g. ['out/report.md']) this sub-agent declares it will produce. On fleet-mesh remote dispatch they are published into the executing node's CAS store, sha-verified, and returned as a {path, urn, sha256} manifest that the caller materializes and registers sha-anchored in its catalog. An absent or empty list means no publication. Local runs ignore the list."
-                            },
-                            "node_affinity": {
-                                "type": "string",
-                                "description": "Optional target node affinity for fleet execution (node alias or URN). If the node is unavailable, execution fails loudly unless fallback_local: true."
-                            },
-                            "required_capabilities": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Optional hardware/toolchain capability tags required on the executing host (e.g. ['cuda', 'cargo'])."
-                            },
-                            "fallback_local": {
-                                "type": "boolean",
-                                "description": "Optional: When true, allows falling back to local execution if node affinity or capabilities cannot be matched. Default is false (fail loudly)."
-                            }
-                        },
-                        "required": ["id", "prompt"]
-                    }
-                },
-                "node_affinity": {
-                    "type": "string",
-                    "description": "Optional default node affinity for all sub-agents in the team."
-                },
-                "required_capabilities": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional default required capabilities for all sub-agents in the team."
-                },
-                "fallback_local": {
-                    "type": "boolean",
-                    "description": "Optional default fallback_local flag for all sub-agents. When false (default), unmatched affinity fails loudly."
-                },
-                "count": {
-                    "type": "integer",
-                    "description": "For parallel mode without explicit agent definitions, number of parallel workers to spawn (default 1)."
-                },
-                "project": {
-                    "type": "string",
-                    "description": "Optional: target project name, ID prefix, or directory path to execute the sub-agent team in. When provided, the team runs isolated in the target project workspace. Tip: Use ProjectTool(operation: 'list') to discover available workspaces."
-                },
-                "max_turns": {
-                    "type": "integer",
-                    "description": "Default maximum turns per sub-agent (default 10)."
-                },
-                "policy": {
-                    "type": "object",
-                    "properties": {
-                        "max_tokens_per_agent": {
-                            "type": "integer",
-                            "description": "Token cap per sub-agent. Omit to inherit teams.max_tokens_per_agent (default: no token cap)."
-                        },
-                        "max_cost_per_agent": {
-                            "type": "number",
-                            "description": "Cost cap in USD per sub-agent. Omit to inherit teams.max_cost_per_agent (default $1.00)."
-                        },
-                        "agent_timeout_secs": {
-                            "type": "integer",
-                            "description": "Wall-clock timeout in seconds per sub-agent. Omit to inherit teams.agent_timeout_secs (default 900s)."
-                        }
-                    },
-                    "description": "Optional per-call execution limits for sub-agents, overriding the teams config. Raise budgets for tool-heavy work (edit files, run tests) that dies at tight caps."
-                },
-                "if_stale": {
-                    "type": "boolean",
-                    "description": "Optional: If true, checks if all declared agent output_file or deliverables artifacts are already fresh on disk. If all are fresh, skips execution immediately to save tokens."
-                },
-                "on_completion": {
-                    "type": "string",
-                    "description": "Optional completion hook: the name of an existing wake subscription to trigger when the team reaches terminal status, OR any other text, which runs as a follow-up prompt in a fresh session seeded with the team outcome."
-                },
-                "deliverables": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    },
-                    "description": "Optional target deliverable file paths to verify for freshness when if_stale is true."
-                },
-                "required_deliverables": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    },
-                    "description": "Optional list of required deliverable URNs (e.g. cross-project dependencies). Execution pauses or fails with an actionable error if any deliverable is missing or stale."
-                },
-                "isolate_worktrees": {
-                    "type": "boolean",
-                    "description": "Optional: When true, parallel tasks in DAG or parallel waves execute inside isolated ephemeral git worktrees, preventing working tree collisions and automatically merging non-conflicting changes on completion."
-                },
-                "git_merge_strategy": {
-                    "type": "string",
-                    "enum": ["commit", "squash"],
-                    "description": "Optional: Strategy when merging worktree branches back into the working branch. 'commit' (default) creates a merge/fast-forward commit. 'squash' stages changes in the working tree without committing, giving the user full staging and commit ownership."
-                },
-                "git_author": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "email": { "type": "string" }
-                    },
-                    "description": "Optional: Custom git author for task commits. If omitted, inherits user identity from `git config user.name` and `git config user.email`."
-                }
-            })),
+            properties: Some(build_team_tool_properties()),
             required: None,
             description: Some(
                 "Orchestrate a team of specialized sub-agents in parallel, sequence, or DAG dependency mode. \
@@ -694,18 +527,15 @@ impl Tool for TeamTool {
             .ok_or_else(|| ToolError::ExecutionFailed("Missing task description".into()))?
             .to_string();
 
-        let mode_str = input
+        let mode = match input
             .get("mode")
             .and_then(|v| v.as_str())
-            .unwrap_or("parallel");
-
-        let mode = match mode_str {
+            .unwrap_or("parallel")
+        {
             "sequence" => TeamMode::Sequence,
             "dag" => TeamMode::Dag,
             _ => TeamMode::Parallel,
         };
-
-        let model = context.model.clone();
 
         let target_project_name = input
             .get("project")
@@ -717,9 +547,6 @@ impl Tool for TeamTool {
             .resolve_target_project(target_project_name.as_deref(), &context.cwd)
             .await?;
 
-        // Deliverables produced in a target project must be cataloged in
-        // that project's own store; the freshness/required-deliverable gates
-        // below must consult the same store the executor will write to.
         let mut team_kit = self.kit.clone();
         if let Some(target_store) = self.catalog_store_for_target(&cwd_path).await {
             team_kit.catalog = Some(target_store);
@@ -728,9 +555,8 @@ impl Tool for TeamTool {
             team_kit.memory_store = Some(store);
         }
 
-        // Build TeamConfig
         let team_id = format!("team-{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let mut team = AgentTeam::new(team_id.clone(), task.clone())
+        let mut team = AgentTeam::new(team_id, task.clone())
             .with_mode(mode)
             .with_cwd(cwd_path.to_string_lossy().to_string());
         if let Some(hook) = input
@@ -755,333 +581,21 @@ impl Tool for TeamTool {
             max_tokens: None,
             max_time_secs: self.config.max_team_duration_secs,
         });
+        team.worktree = parse_worktree_config(&self.config, &input);
 
-        let isolate_worktrees = input
-            .get("isolate_worktrees")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(self.config.isolate_worktrees);
-
-        if isolate_worktrees {
-            let merge_strategy = input
-                .get("git_merge_strategy")
-                .and_then(|v| v.as_str())
-                .map(|s| match s {
-                    "squash" => crate::engine::team::worktree::GitMergeStrategy::Squash,
-                    _ => crate::engine::team::worktree::GitMergeStrategy::Commit,
-                })
-                .unwrap_or(self.config.git_merge_strategy);
-
-            let custom_author = input
-                .get("git_author")
-                .and_then(|v| {
-                    let name = v
-                        .get("name")
-                        .and_then(|n| n.as_str())
-                        .map(|s| s.to_string());
-                    let email = v
-                        .get("email")
-                        .and_then(|e| e.as_str())
-                        .map(|s| s.to_string());
-                    if name.is_some() || email.is_some() {
-                        Some(crate::engine::team::worktree::GitAuthorConfig { name, email })
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| self.config.git_author.clone());
-
-            team.worktree = Some(crate::engine::team::worktree::WorktreeConfig {
-                enabled: true,
-                merge_strategy,
-                git_author: custom_author,
-                ..Default::default()
-            });
-        }
-
-        // Top-level fleet routing defaults
-        let top_affinity = input
-            .get("node_affinity")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let top_caps: Vec<String> = input
-            .get("required_capabilities")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let top_fallback = input
-            .get("fallback_local")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        // Check if a template is requested
-        if let Some(template_name) = input.get("template").and_then(|v| v.as_str()) {
-            apply_template(&mut team, template_name, &task);
-        } else if let Some(agents_val) = input.get("agents").and_then(|v| v.as_array()) {
-            // User-specified custom sub-agents / custom DAG
-            for (idx, agent_val) in agents_val.iter().enumerate() {
-                let id = agent_val
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| format!("agent-{}", idx + 1));
-                let prompt = agent_val
-                    .get("prompt")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let role = agent_val
-                    .get("role")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&id)
-                    .to_string();
-
-                let mut sub_agent = SubAgent::new(id, prompt).with_name(role.clone());
-                sub_agent.metadata.insert("role".to_string(), role);
-
-                let node_affinity = agent_val
-                    .get("node_affinity")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .or_else(|| top_affinity.clone());
-                if let Some(aff) = node_affinity {
-                    sub_agent = sub_agent.with_node_affinity(aff);
-                }
-
-                let agent_caps: Vec<String> = agent_val
-                    .get("required_capabilities")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                            .collect()
-                    })
-                    .unwrap_or_else(|| top_caps.clone());
-                if !agent_caps.is_empty() {
-                    sub_agent = sub_agent.with_required_capabilities(agent_caps);
-                }
-
-                let fallback_local = agent_val
-                    .get("fallback_local")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(top_fallback);
-                sub_agent = sub_agent.with_fallback_local(fallback_local);
-
-                if let Some(deps) = agent_val.get("dependencies").and_then(|v| v.as_array()) {
-                    for dep in deps {
-                        if let Some(dep_str) = dep.as_str() {
-                            sub_agent = sub_agent.with_dependency(dep_str);
-                        }
-                    }
-                }
-
-                if let Some(tools) = agent_val.get("allowed_tools").and_then(|v| v.as_array()) {
-                    let tool_list: Vec<&str> = tools.iter().filter_map(|v| v.as_str()).collect();
-                    if !tool_list.is_empty() {
-                        sub_agent
-                            .metadata
-                            .insert("allowed_tools".to_string(), tool_list.join(","));
-                    }
-                }
-
-                if let Some(turns) = agent_val.get("max_turns").and_then(|v| v.as_u64()) {
-                    sub_agent
-                        .metadata
-                        .insert("max_turns".to_string(), turns.to_string());
-                }
-
-                if let Some(tokens) = agent_val.get("max_tokens").and_then(|v| v.as_u64()) {
-                    sub_agent
-                        .metadata
-                        .insert("max_tokens".to_string(), tokens.to_string());
-                }
-
-                if let Some(secs) = agent_val.get("timeout_secs").and_then(|v| v.as_u64()) {
-                    sub_agent
-                        .metadata
-                        .insert("timeout_secs".to_string(), secs.to_string());
-                }
-
-                if let Some(out_file) = agent_val.get("output_file").and_then(|v| v.as_str()) {
-                    sub_agent.output_file = Some(out_file.to_string());
-                }
-
-                // Issue #222: the inline agents[] list must carry `deliverables`
-                // into the same SubAgent field the spec routes deserialize, so an
-                // interactive dispatch gets the same CAS publication + sha-anchored
-                // registration on remote runs. Same parse semantics as the
-                // request-level list (strings only, blank entries dropped); absent
-                // or empty stays no publication. Local runs ignore the list.
-                sub_agent.deliverables =
-                    crate::mesh::cas_publish::requested_deliverables(agent_val);
-
-                team.add_agent(sub_agent);
-            }
-        } else {
-            // Default / Legacy fallback: spawn parallel agent(s)
-            let count = input
-                .get("count")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1)
-                .min(self.config.max_subagents_per_team as u64) as usize;
-
-            if count <= 1 {
-                let mut single = SubAgent::new("worker-1", task.clone()).with_name("Worker");
-                single
-                    .metadata
-                    .insert("role".to_string(), "Worker".to_string());
-                if let Some(ref aff) = top_affinity {
-                    single = single.with_node_affinity(aff.clone());
-                }
-                if !top_caps.is_empty() {
-                    single = single.with_required_capabilities(top_caps.clone());
-                }
-                single = single.with_fallback_local(top_fallback);
-                team.add_agent(single);
-            } else {
-                for i in 1..=count {
-                    let id = format!("worker-{}", i);
-                    let mut agent = SubAgent::new(&id, format!("{} (sub-task {})", task, i))
-                        .with_name(format!("Worker {}", i));
-                    agent
-                        .metadata
-                        .insert("role".to_string(), format!("Worker {}", i));
-                    if let Some(ref aff) = top_affinity {
-                        agent = agent.with_node_affinity(aff.clone());
-                    }
-                    if !top_caps.is_empty() {
-                        agent = agent.with_required_capabilities(top_caps.clone());
-                    }
-                    agent = agent.with_fallback_local(top_fallback);
-                    team.add_agent(agent);
-                }
-            }
-        }
-
-        // Verify required deliverables gate (e.g. cross-project dependencies)
-        if let Some(req_delivs) = input
-            .get("required_deliverables")
-            .and_then(|v| v.as_array())
+        populate_team_agents(&self.config, &mut team, &input, &task);
+        verify_required_deliverables(&team_kit.catalog, &input, &cwd_path).await?;
+        if let Some(skipped) =
+            check_stale_deliverables_skip(&team, &team_kit.catalog, &input, &cwd_path).await
         {
-            if let Some(ref catalog) = team_kit.catalog {
-                for req in req_delivs {
-                    if let Some(urn_str) = req.as_str() {
-                        let trimmed = urn_str.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        match catalog.get(trimmed).await {
-                            Some(_entry) => {
-                                let status = catalog
-                                    .check_freshness(trimmed, &cwd_path, None)
-                                    .await
-                                    .unwrap_or(crate::engine::catalog::FreshnessStatus::Fresh);
-                                if !status.is_fresh() {
-                                    return Err(ToolError::ExecutionFailed(format!(
-                                        "Cannot execute team because required deliverable '{}' is stale: {:?}. Ensure the upstream deliverable is rebuilt and fresh before proceeding.",
-                                        trimmed, status
-                                    )));
-                                }
-                            }
-                            None => {
-                                return Err(ToolError::ExecutionFailed(format!(
-                                    "Cannot execute team because required deliverable '{}' was not found in catalog. Ensure the upstream team or project has generated this deliverable.",
-                                    trimmed
-                                )));
-                            }
-                        }
-                    }
-                }
-            } else if !req_delivs.is_empty() {
-                return Err(ToolError::ExecutionFailed(
-                    "Cannot verify required_deliverables because catalog is unavailable."
-                        .to_string(),
-                ));
-            }
+            return Ok(skipped);
         }
 
-        let if_stale = input
-            .get("if_stale")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        if if_stale {
-            let mut output_files: Vec<String> = team
-                .agents
-                .iter()
-                .filter_map(|a| {
-                    a.output_file
-                        .clone()
-                        .or_else(|| a.metadata.get("output_file").cloned())
-                })
-                .collect();
-
-            if let Some(delivs) = input.get("deliverables").and_then(|v| v.as_array()) {
-                for d in delivs.iter().filter_map(|v| v.as_str()) {
-                    output_files.push(d.to_string());
-                }
-            }
-
-            output_files.sort();
-            output_files.dedup();
-
-            if !output_files.is_empty() {
-                if let Some(ref catalog) = team_kit.catalog {
-                    let mut all_fresh = true;
-                    let mut fresh_files = Vec::new();
-                    for rel_file in &output_files {
-                        let path = std::path::Path::new(rel_file);
-                        let p1 = path.strip_prefix(&cwd_path).unwrap_or(path);
-                        let clean_p = p1.strip_prefix("./").unwrap_or(p1);
-                        let freshness = match catalog
-                            .find_freshness_by_path(clean_p, &cwd_path, None)
-                            .await
-                        {
-                            Some(s) => Some(s),
-                            None => catalog.find_freshness_by_path(path, &cwd_path, None).await,
-                        };
-                        match freshness {
-                            Some(status) if status.is_fresh() => {
-                                fresh_files.push(rel_file.clone());
-                            }
-                            _ => {
-                                all_fresh = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    if all_fresh && fresh_files.len() == output_files.len() {
-                        return Ok(ToolResult {
-                            data: serde_json::json!({
-                                "status": "skipped",
-                                "message": "Team execution skipped: all target deliverable artifacts are already fresh.",
-                                "team_id": team.id,
-                                "mode": team.mode.to_string(),
-                                "deliverables": fresh_files,
-                            }),
-                            is_error: false,
-                        });
-                    }
-                }
-            }
-        }
-
-        // Anti-forkbomb guarantee: Sub-agents NEVER inherit TeamTool, AgentTool, or ToolSearchTool.
-        // We pass tools to TeamExecutor using resolve_without:
         let subagent_tools =
             self.tools
                 .resolve_without(&["TeamTool", "AgentTool", "ToolSearchTool"]);
-
         let policy = build_team_policy(&self.config, &input);
 
-        // Budget telemetry has no live TeamEvent sink on this path (the
-        // daemon has no team cockpit attached to a tool call), so the
-        // executor's event stream is drained into a buffer and surfaced in
-        // this tool's output instead.
         let (event_tx, event_rx) = tokio::sync::broadcast::channel(64);
         let warnings: Arc<std::sync::Mutex<Vec<(String, String)>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1091,169 +605,505 @@ impl Tool for TeamTool {
             Arc::clone(&self.api_client),
             subagent_tools,
             cwd_path.clone(),
-            model,
+            context.model.clone(),
             policy,
             team_kit,
         )
         .with_telemetry_emit(self.config.telemetry_emit)
         .with_event_sender(event_tx);
 
-        // Execute team
         let result = executor.execute(team).await;
         drop(executor);
-        // All senders are gone; the drainer exits after flushing what it saw.
         let _ = drainer.await;
         let budget_warnings = warnings.lock().map(|w| w.clone()).unwrap_or_default();
 
-        // Format user-facing output
-        let status_emoji = if result.success { "✅" } else { "❌" };
-        let proj_badge = if let Some(ref lbl) = effective_project_label {
-            format!(" [{}]", lbl)
-        } else if let Some(ref p) = target_project_name {
-            format!(" [{}]", p)
-        } else {
-            String::new()
-        };
-        let mut output = format!(
-            "### {} Team Execution Result [{}{}]\n\n\
-             - **Status:** {}\n\
-             - **Mode:** {}\n\
-             - **Duration:** {:.2}s\n\
-             - **Total Tokens:** {}\n\
-             - **Total Cost:** ${:.4}\n\n\
-             #### Agent Outcomes:\n",
-            status_emoji,
-            result.team.id,
-            proj_badge,
-            result.team.status,
-            result.team.mode,
-            result.duration_ms as f64 / 1000.0,
-            result.team.total_tokens,
-            result.team.total_cost_usd,
-        );
+        Ok(format_team_result(
+            &result,
+            &cwd_path,
+            effective_project_label.as_deref(),
+            target_project_name.as_deref(),
+            &budget_warnings,
+        ))
+    }
+}
 
-        for agent in &result.team.agents {
-            let agent_icon = match agent.status {
-                SubAgentStatus::Completed => "✅",
-                SubAgentStatus::Failed => "❌",
-                SubAgentStatus::Skipped => "⏭️",
-                _ => "⏳",
-            };
-            let locality_badge = if let Some(loc) = agent.metadata.get("execution_locality") {
-                if loc == "remote" {
-                    let alias = agent
-                        .metadata
-                        .get("executing_node_alias")
-                        .map(|s| s.as_str())
-                        .unwrap_or("remote");
-                    let urn = agent
-                        .metadata
-                        .get("executing_node_urn")
-                        .map(|s| s.as_str())
-                        .unwrap_or("");
-                    let attestation = agent
-                        .metadata
-                        .get("attestation_status")
-                        .map(|s| s.as_str())
-                        .unwrap_or("unverified");
-                    format!(
-                        " [Locality: Remote @ {} ({}) | Attestation: {}]",
-                        alias, urn, attestation
-                    )
-                } else {
-                    " [Locality: Local]".to_string()
+fn agent_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "Unique agent identifier (e.g. 'sec_auditor', 'test_runner')." },
+            "role": { "type": "string", "description": "Human-readable role or title (e.g. 'Security Auditor')." },
+            "prompt": { "type": "string", "description": "Task instructions for this specific sub-agent." },
+            "dependencies": { "type": "array", "items": { "type": "string" }, "description": "Agent IDs that must complete before this agent runs (for DAG mode)." },
+            "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Optional tool whitelist for least-privilege access (e.g. ['FileReadTool', 'GrepTool'])." },
+            "max_turns": { "type": "integer", "description": "Maximum tool turns for this sub-agent." },
+            "max_tokens": { "type": "integer", "description": "Optional token cap for this sub-agent, overriding the team-level limit (use for cheap recon agents; leave unset for tool-heavy work)." },
+            "timeout_secs": { "type": "integer", "description": "Optional wall-clock timeout in seconds for this sub-agent, overriding the team-level timeout." },
+            "output_file": { "type": "string", "description": "Optional relative destination path (e.g. 'docs/history/audit.md') where this sub-agent's deliverable will be saved, versioned, and cataloged." },
+            "deliverables": { "type": "array", "items": { "type": "string" }, "description": "Optional RELATIVE paths (e.g. ['out/report.md']) this sub-agent declares it will produce. On fleet-mesh remote dispatch they are published into the executing node's CAS store, sha-verified, and returned as a {path, urn, sha256} manifest that the caller materializes and registers sha-anchored in its catalog. An absent or empty list means no publication. Local runs ignore the list." },
+            "node_affinity": { "type": "string", "description": "Optional target node affinity for fleet execution (node alias or URN)." },
+            "required_capabilities": { "type": "array", "items": { "type": "string" }, "description": "Optional hardware/toolchain capability tags required on the executing host (e.g. ['cuda', 'cargo'])." },
+            "fallback_local": { "type": "boolean", "description": "Optional: When true, allows falling back to local execution if node affinity or capabilities cannot be matched." }
+        },
+        "required": ["id", "prompt"]
+    })
+}
+
+fn build_team_tool_properties() -> Value {
+    json!({
+        "task": { "type": "string", "description": "The overall mission or objective for the sub-agent team to accomplish." },
+        "prompt": { "type": "string", "description": "Legacy alias for 'task'. Used when delegating a single task to a sub-agent." },
+        "mode": { "type": "string", "enum": ["parallel", "sequence", "dag"], "description": "Execution mode: 'parallel', 'sequence', or 'dag'. Default is 'parallel'." },
+        "template": { "type": "string", "enum": ["software_audit", "refactor_analysis", "test_coverage"], "description": "Optional pre-configured team workflow template." },
+        "agents": { "type": "array", "description": "List of specialized sub-agent definitions to compose the team. Required for custom DAGs.", "items": agent_item_schema() },
+        "node_affinity": { "type": "string", "description": "Optional default node affinity for all sub-agents in the team." },
+        "required_capabilities": { "type": "array", "items": { "type": "string" }, "description": "Optional default required capabilities for all sub-agents in the team." },
+        "fallback_local": { "type": "boolean", "description": "Optional default fallback_local flag for all sub-agents." },
+        "count": { "type": "integer", "description": "For parallel mode without explicit agent definitions, number of parallel workers to spawn (default 1)." },
+        "project": { "type": "string", "description": "Optional: target project name, ID prefix, or directory path to execute the sub-agent team in." },
+        "max_turns": { "type": "integer", "description": "Default maximum turns per sub-agent (default 10)." },
+        "policy": {
+            "type": "object",
+            "properties": {
+                "max_tokens_per_agent": { "type": "integer", "description": "Token cap per sub-agent." },
+                "max_cost_per_agent": { "type": "number", "description": "Cost cap in USD per sub-agent." },
+                "agent_timeout_secs": { "type": "integer", "description": "Wall-clock timeout in seconds per sub-agent." }
+            },
+            "description": "Optional per-call execution limits for sub-agents, overriding the teams config."
+        },
+        "if_stale": { "type": "boolean", "description": "Optional: Skip execution if all declared target deliverables are already fresh on disk." },
+        "on_completion": { "type": "string", "description": "Optional completion hook: wake subscription name or follow-up prompt." },
+        "deliverables": { "type": "array", "items": { "type": "string" }, "description": "Optional target deliverable file paths to verify for freshness when if_stale is true." },
+        "required_deliverables": { "type": "array", "items": { "type": "string" }, "description": "Optional list of required deliverable URNs." },
+        "isolate_worktrees": { "type": "boolean", "description": "Optional: Run parallel tasks inside isolated ephemeral git worktrees." },
+        "git_merge_strategy": { "type": "string", "enum": ["commit", "squash"], "description": "Optional: Strategy when merging worktree branches back into the working branch." },
+        "git_author": {
+            "type": "object",
+            "properties": { "name": { "type": "string" }, "email": { "type": "string" } },
+            "description": "Optional: Custom git author for task commits."
+        }
+    })
+}
+
+fn parse_worktree_config(
+    config: &TeamsConfig,
+    input: &Value,
+) -> Option<crate::engine::team::worktree::WorktreeConfig> {
+    let isolate_worktrees = input
+        .get("isolate_worktrees")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(config.isolate_worktrees);
+    if !isolate_worktrees {
+        return None;
+    }
+    let merge_strategy = input
+        .get("git_merge_strategy")
+        .and_then(|v| v.as_str())
+        .map(|s| match s {
+            "squash" => crate::engine::team::worktree::GitMergeStrategy::Squash,
+            _ => crate::engine::team::worktree::GitMergeStrategy::Commit,
+        })
+        .unwrap_or(config.git_merge_strategy);
+    let custom_author = input
+        .get("git_author")
+        .and_then(|v| {
+            let name = v.get("name").and_then(|n| n.as_str()).map(str::to_string);
+            let email = v.get("email").and_then(|e| e.as_str()).map(str::to_string);
+            (name.is_some() || email.is_some())
+                .then_some(crate::engine::team::worktree::GitAuthorConfig { name, email })
+        })
+        .or_else(|| config.git_author.clone());
+    Some(crate::engine::team::worktree::WorktreeConfig {
+        enabled: true,
+        merge_strategy,
+        git_author: custom_author,
+        ..Default::default()
+    })
+}
+
+fn populate_team_agents(config: &TeamsConfig, team: &mut AgentTeam, input: &Value, task: &str) {
+    let top_affinity = input
+        .get("node_affinity")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let top_caps: Vec<String> = input
+        .get("required_capabilities")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let top_fallback = input
+        .get("fallback_local")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if let Some(template_name) = input.get("template").and_then(|v| v.as_str()) {
+        apply_template(team, template_name, task);
+        return;
+    }
+
+    if let Some(agents_val) = input.get("agents").and_then(|v| v.as_array()) {
+        for (idx, agent_val) in agents_val.iter().enumerate() {
+            let id = agent_val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("agent-{}", idx + 1));
+            let prompt = agent_val
+                .get("prompt")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let role = agent_val
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&id)
+                .to_string();
+
+            let mut sub_agent = SubAgent::new(id, prompt).with_name(role.clone());
+            sub_agent.metadata.insert("role".to_string(), role);
+            if let Some(aff) = agent_val
+                .get("node_affinity")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| top_affinity.clone())
+            {
+                sub_agent = sub_agent.with_node_affinity(aff);
+            }
+            let agent_caps: Vec<String> = agent_val
+                .get("required_capabilities")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_else(|| top_caps.clone());
+            if !agent_caps.is_empty() {
+                sub_agent = sub_agent.with_required_capabilities(agent_caps);
+            }
+            sub_agent = sub_agent.with_fallback_local(
+                agent_val
+                    .get("fallback_local")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(top_fallback),
+            );
+            if let Some(deps) = agent_val.get("dependencies").and_then(|v| v.as_array()) {
+                for dep in deps.iter().filter_map(|d| d.as_str()) {
+                    sub_agent = sub_agent.with_dependency(dep);
                 }
-            } else if let Some(fb) = agent.metadata.get("affinity_fallback_local") {
-                format!(" [Locality: Local (Fallback: {})]", fb)
-            } else {
-                String::new()
-            };
-            output.push_str(&format!(
-                "\n**{} [{}] ({})**{}\n",
-                agent_icon, agent.id, agent.name, locality_badge
+            }
+            if let Some(tools) = agent_val.get("allowed_tools").and_then(|v| v.as_array()) {
+                let tool_list: Vec<&str> = tools.iter().filter_map(|v| v.as_str()).collect();
+                if !tool_list.is_empty() {
+                    sub_agent
+                        .metadata
+                        .insert("allowed_tools".to_string(), tool_list.join(","));
+                }
+            }
+            for key in ["max_turns", "max_tokens", "timeout_secs"] {
+                if let Some(val) = agent_val.get(key).and_then(|v| v.as_u64()) {
+                    sub_agent.metadata.insert(key.to_string(), val.to_string());
+                }
+            }
+            if let Some(out_file) = agent_val.get("output_file").and_then(|v| v.as_str()) {
+                sub_agent.output_file = Some(out_file.to_string());
+            }
+            sub_agent.deliverables = crate::mesh::cas_publish::requested_deliverables(agent_val);
+            team.add_agent(sub_agent);
+        }
+        return;
+    }
+
+    let count = input
+        .get("count")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .min(config.max_subagents_per_team as u64) as usize;
+    let total = count.max(1);
+    for i in 1..=total {
+        let (id, prompt, role) = if total == 1 {
+            (
+                "worker-1".to_string(),
+                task.to_string(),
+                "Worker".to_string(),
+            )
+        } else {
+            (
+                format!("worker-{i}"),
+                format!("{task} (sub-task {i})"),
+                format!("Worker {i}"),
+            )
+        };
+        let mut agent = SubAgent::new(&id, prompt).with_name(role.clone());
+        agent.metadata.insert("role".to_string(), role);
+        if let Some(ref aff) = top_affinity {
+            agent = agent.with_node_affinity(aff.clone());
+        }
+        if !top_caps.is_empty() {
+            agent = agent.with_required_capabilities(top_caps.clone());
+        }
+        agent = agent.with_fallback_local(top_fallback);
+        team.add_agent(agent);
+    }
+}
+
+async fn verify_required_deliverables(
+    catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
+    input: &Value,
+    cwd_path: &std::path::Path,
+) -> Result<(), ToolError> {
+    let Some(req_delivs) = input
+        .get("required_deliverables")
+        .and_then(|v| v.as_array())
+    else {
+        return Ok(());
+    };
+    let Some(catalog) = catalog else {
+        if !req_delivs.is_empty() {
+            return Err(ToolError::ExecutionFailed(
+                "Cannot verify required_deliverables because catalog is unavailable.".to_string(),
             ));
-            if agent
+        }
+        return Ok(());
+    };
+    for trimmed in req_delivs
+        .iter()
+        .filter_map(|r| r.as_str().map(str::trim))
+        .filter(|s| !s.is_empty())
+    {
+        match catalog.get(trimmed).await {
+            Some(_) => {
+                let status = catalog
+                    .check_freshness(trimmed, cwd_path, None)
+                    .await
+                    .unwrap_or(crate::engine::catalog::FreshnessStatus::Fresh);
+                if !status.is_fresh() {
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "Cannot execute team because required deliverable '{}' is stale: {:?}. Ensure the upstream deliverable is rebuilt and fresh before proceeding.",
+                        trimmed, status
+                    )));
+                }
+            }
+            None => {
+                return Err(ToolError::ExecutionFailed(format!(
+                    "Cannot execute team because required deliverable '{}' was not found in catalog. Ensure the upstream team or project has generated this deliverable.",
+                    trimmed
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn check_stale_deliverables_skip(
+    team: &AgentTeam,
+    catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
+    input: &Value,
+    cwd_path: &std::path::Path,
+) -> Option<ToolResult> {
+    if !input
+        .get("if_stale")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let mut output_files: Vec<String> = team
+        .agents
+        .iter()
+        .filter_map(|a| {
+            a.output_file
+                .clone()
+                .or_else(|| a.metadata.get("output_file").cloned())
+        })
+        .collect();
+    if let Some(delivs) = input.get("deliverables").and_then(|v| v.as_array()) {
+        for d in delivs.iter().filter_map(|v| v.as_str()) {
+            output_files.push(d.to_string());
+        }
+    }
+    output_files.sort();
+    output_files.dedup();
+    if output_files.is_empty() {
+        return None;
+    }
+    let catalog = catalog.as_ref()?;
+    let mut fresh_files = Vec::new();
+    for rel_file in &output_files {
+        let path = std::path::Path::new(rel_file);
+        let p1 = path.strip_prefix(cwd_path).unwrap_or(path);
+        let clean_p = p1.strip_prefix("./").unwrap_or(p1);
+        let freshness = match catalog
+            .find_freshness_by_path(clean_p, cwd_path, None)
+            .await
+        {
+            Some(s) => Some(s),
+            None => catalog.find_freshness_by_path(path, cwd_path, None).await,
+        };
+        match freshness {
+            Some(status) if status.is_fresh() => fresh_files.push(rel_file.clone()),
+            _ => return None,
+        }
+    }
+    Some(ToolResult {
+        data: json!({
+            "status": "skipped",
+            "message": "Team execution skipped: all target deliverable artifacts are already fresh.",
+            "team_id": team.id,
+            "mode": team.mode.to_string(),
+            "deliverables": fresh_files,
+        }),
+        is_error: false,
+    })
+}
+
+fn format_team_result(
+    result: &crate::engine::team::executor::TeamResult,
+    cwd_path: &std::path::Path,
+    effective_project_label: Option<&str>,
+    target_project_name: Option<&str>,
+    budget_warnings: &[(String, String)],
+) -> ToolResult {
+    let status_emoji = if result.success { "✅" } else { "❌" };
+    let proj_badge = effective_project_label
+        .or(target_project_name)
+        .map(|lbl| format!(" [{lbl}]"))
+        .unwrap_or_default();
+    let mut output = format!(
+        "### {} Team Execution Result [{}{}]\n\n\
+         - **Status:** {}\n\
+         - **Mode:** {}\n\
+         - **Duration:** {:.2}s\n\
+         - **Total Tokens:** {}\n\
+         - **Total Cost:** ${:.4}\n\n\
+         #### Agent Outcomes:\n",
+        status_emoji,
+        result.team.id,
+        proj_badge,
+        result.team.status,
+        result.team.mode,
+        result.duration_ms as f64 / 1000.0,
+        result.team.total_tokens,
+        result.team.total_cost_usd,
+    );
+
+    for agent in &result.team.agents {
+        let agent_icon = match agent.status {
+            SubAgentStatus::Completed => "✅",
+            SubAgentStatus::Failed => "❌",
+            SubAgentStatus::Skipped => "⏭️",
+            _ => "⏳",
+        };
+        let locality_badge = match agent.metadata.get("execution_locality").map(String::as_str) {
+            Some("remote") => {
+                let alias = agent
+                    .metadata
+                    .get("executing_node_alias")
+                    .map(String::as_str)
+                    .unwrap_or("remote");
+                let urn = agent
+                    .metadata
+                    .get("executing_node_urn")
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let attestation = agent
+                    .metadata
+                    .get("attestation_status")
+                    .map(String::as_str)
+                    .unwrap_or("unverified");
+                format!(" [Locality: Remote @ {alias} ({urn}) | Attestation: {attestation}]")
+            }
+            Some(_) => " [Locality: Local]".to_string(),
+            None => agent
                 .metadata
+                .get("affinity_fallback_local")
+                .map(|fb| format!(" [Locality: Local (Fallback: {fb})]"))
+                .unwrap_or_default(),
+        };
+        output.push_str(&format!(
+            "\n**{} [{}] ({})**{}\n",
+            agent_icon, agent.id, agent.name, locality_badge
+        ));
+        if agent
+            .metadata
+            .get("budget_exhausted")
+            .map(|v| v == "true")
+            .unwrap_or(false)
+        {
+            output.push_str(
+                "*💸 Budget exhausted mid-task — the agent spent its limit before finishing; \
+                 re-dispatch the remaining handoff steps with a raised policy.*\n",
+            );
+        }
+        if let Some(ref res) = agent.result {
+            output.push_str(&format!("{}\n", res.trim()));
+        } else if let Some(ref err) = agent.error {
+            output.push_str(&format!("*Error:* {}\n", err));
+        }
+    }
+
+    if !budget_warnings.is_empty() {
+        output.push_str("\n#### Budget Pressure During Run:\n");
+        for (agent_id, message) in budget_warnings {
+            output.push_str(&format!("- **{}**: {}\n", agent_id, message));
+        }
+    }
+
+    if !result.team.shared_state.data.is_empty() {
+        output.push_str("\n#### Shared State Key-Values:\n");
+        for (k, v) in &result.team.shared_state.data {
+            if !k.starts_with("agent_") && k != "error" {
+                output.push_str(&format!("- `{}`: {}\n", k, v));
+            }
+        }
+    }
+
+    if let Some(ref err) = result.error {
+        output.push_str(&format!("\n⚠️ **Team Error:** {}\n", err));
+    }
+
+    let mut data_obj = json!({
+        "content": output,
+        "team_id": result.team.id,
+        "success": result.success,
+        "duration_ms": result.duration_ms,
+        "total_tokens": result.team.total_tokens,
+        "total_cost_usd": result.team.total_cost_usd,
+        "status": result.team.status.to_string(),
+        "target_cwd": cwd_path.to_string_lossy(),
+    });
+    let budget_exhausted_agents: Vec<&str> = result
+        .team
+        .agents
+        .iter()
+        .filter(|a| {
+            a.metadata
                 .get("budget_exhausted")
                 .map(|v| v == "true")
                 .unwrap_or(false)
-            {
-                output.push_str(
-                    "*💸 Budget exhausted mid-task — the agent spent its limit before finishing; \
-                     re-dispatch the remaining handoff steps with a raised policy.*\n",
-                );
-            }
-            if let Some(ref res) = agent.result {
-                output.push_str(&format!("{}\n", res.trim()));
-            } else if let Some(ref err) = agent.error {
-                output.push_str(&format!("*Error:* {}\n", err));
-            }
-        }
-
-        if !budget_warnings.is_empty() {
-            output.push_str("\n#### Budget Pressure During Run:\n");
-            for (agent_id, message) in &budget_warnings {
-                output.push_str(&format!("- **{}**: {}\n", agent_id, message));
-            }
-        }
-
-        if !result.team.shared_state.data.is_empty() {
-            output.push_str("\n#### Shared State Key-Values:\n");
-            for (k, v) in &result.team.shared_state.data {
-                if !k.starts_with("agent_") && k != "error" {
-                    output.push_str(&format!("- `{}`: {}\n", k, v));
-                }
-            }
-        }
-
-        if let Some(ref err) = result.error {
-            output.push_str(&format!("\n⚠️ **Team Error:** {}\n", err));
-        }
-
-        let mut data_obj = json!({
-            "content": output,
-            "team_id": result.team.id,
-            "success": result.success,
-            "duration_ms": result.duration_ms,
-            "total_tokens": result.team.total_tokens,
-            "total_cost_usd": result.team.total_cost_usd,
-            "status": result.team.status.to_string(),
-            "target_cwd": cwd_path.to_string_lossy(),
-        });
-        // Structured signal for orchestrators: which agents died at their
-        // resource budget (re-dispatch surgically instead of blind).
-        let budget_exhausted_agents: Vec<&str> = result
-            .team
-            .agents
-            .iter()
-            .filter(|a| {
-                a.metadata
-                    .get("budget_exhausted")
-                    .map(|v| v == "true")
-                    .unwrap_or(false)
-            })
-            .map(|a| a.id.as_str())
-            .collect();
-        if !budget_exhausted_agents.is_empty() {
-            data_obj["budget_exhausted_agents"] = json!(budget_exhausted_agents);
-        }
-        if !budget_warnings.is_empty() {
-            data_obj["budget_warnings"] = json!(budget_warnings
-                .iter()
-                .map(|(agent_id, message)| json!({"agent_id": agent_id, "message": message}))
-                .collect::<Vec<_>>());
-        }
-        if let Some(ref p) = effective_project_label
-            .as_ref()
-            .or(target_project_name.as_ref())
-        {
-            data_obj["project"] = json!(p);
-        }
-
-        Ok(ToolResult {
-            data: data_obj,
-            is_error: !result.success,
         })
+        .map(|a| a.id.as_str())
+        .collect();
+    if !budget_exhausted_agents.is_empty() {
+        data_obj["budget_exhausted_agents"] = json!(budget_exhausted_agents);
+    }
+    if !budget_warnings.is_empty() {
+        data_obj["budget_warnings"] = json!(budget_warnings
+            .iter()
+            .map(|(agent_id, message)| json!({"agent_id": agent_id, "message": message}))
+            .collect::<Vec<_>>());
+    }
+    if let Some(p) = effective_project_label.or(target_project_name) {
+        data_obj["project"] = json!(p);
+    }
+
+    ToolResult {
+        data: data_obj,
+        is_error: !result.success,
     }
 }
 

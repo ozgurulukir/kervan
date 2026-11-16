@@ -28,6 +28,7 @@ pub mod wake_webhook;
 // Moved to the leaf `infra` module; re-exported for backward-compatible paths.
 pub use crate::infra::file_cache;
 pub mod session_memory;
+pub mod session_memory_bg;
 pub mod session_persistence;
 pub mod token_counter;
 pub use crate::infra::tool_result_store;

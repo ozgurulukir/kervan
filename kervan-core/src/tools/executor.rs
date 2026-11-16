@@ -189,6 +189,292 @@ use super::skill_script_policy::{emit_skill_script_allowed, skill_script_dir_all
 /// Ask branch: read-only tools proceed without prompting (same as the direct
 /// path); mutating tools send a PermissionRequest event and wait on the gate
 /// for the user's decision, auto-denying after the context's `ask_timeout_secs`.
+fn tool_error_result(
+    tool_use_id: String,
+    tool_name: String,
+    message: String,
+) -> ToolExecutionResult {
+    ToolExecutionResult {
+        tool_use_id,
+        tool_name,
+        output: Value::String(message),
+        is_error: true,
+    }
+}
+
+fn check_read_only_trust_scope(
+    tool: &dyn Tool,
+    request: &ToolUseRequest,
+    context: &ToolContext,
+    permission: &PermissionChannels,
+) -> Result<Option<(std::path::PathBuf, String)>, ToolExecutionResult> {
+    if !permission.bridge.trust_scope.enforces_read_only() || tool.is_read_only(&request.input) {
+        return Ok(None);
+    }
+    let tool_name = tool.name();
+    match skill_script_dir_allowed(
+        permission.bridge.allow_skill_scripts,
+        permission.bridge.skill_script_dirs.as_ref(),
+        tool_name,
+        &request.input,
+    ) {
+        Some(dir) => Ok(Some((
+            dir,
+            request
+                .input
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+        ))),
+        None => Err(tool_error_result(
+            request.id.clone(),
+            tool_name.to_string(),
+            format!(
+                "Permission denied: workspace is trusted read-only; tool '{}' mutates state. \
+                 Ask the operator to widen the scope with `kervan trust add --scope full '{}'`.",
+                tool_name,
+                context.cwd.display()
+            ),
+        )),
+    }
+}
+
+enum AskResolution {
+    ProceedDirectly,
+    PromptRequired {
+        search_grant: Option<std::path::PathBuf>,
+        write_grant: Option<std::path::PathBuf>,
+    },
+}
+
+fn resolve_ask_boundary(
+    tool: &dyn Tool,
+    request: &ToolUseRequest,
+    context: &ToolContext,
+    permission: &PermissionChannels,
+) -> AskResolution {
+    let tool_name = tool.name();
+    if tool.is_read_only(&request.input) {
+        match out_of_cwd_search_target(tool_name, &request.input, &context.cwd) {
+            None => {
+                eprintln!(
+                    "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
+                    tool_name
+                );
+                AskResolution::ProceedDirectly
+            }
+            Some(target) if dir_granted(&permission.bridge.granted_dirs, &target) => {
+                AskResolution::ProceedDirectly
+            }
+            Some(target) => AskResolution::PromptRequired {
+                search_grant: Some(target),
+                write_grant: None,
+            },
+        }
+    } else if let Some(target) = out_of_cwd_write_target(tool_name, &request.input, &context.cwd) {
+        if dir_granted(&permission.bridge.granted_write_dirs, &target) {
+            AskResolution::ProceedDirectly
+        } else {
+            AskResolution::PromptRequired {
+                search_grant: None,
+                write_grant: Some(target),
+            }
+        }
+    } else {
+        AskResolution::PromptRequired {
+            search_grant: None,
+            write_grant: None,
+        }
+    }
+}
+
+async fn record_dir_grant(
+    granted_dirs: &crate::permissions::GrantedSearchDirs,
+    manager_lock: &tokio::sync::RwLock<crate::permissions::manager::PermissionManager>,
+    grant_dir: std::path::PathBuf,
+    is_write: bool,
+    persist_grants: bool,
+) {
+    push_granted_dir(granted_dirs, grant_dir.clone());
+    let dir_str = grant_dir.to_string_lossy().to_string();
+    let manager = manager_lock.write().await;
+    manager.update_context(|c| {
+        let list = if is_write {
+            &mut c.additional_write_dirs
+        } else {
+            &mut c.additional_search_dirs
+        };
+        if !list.contains(&dir_str) {
+            list.push(dir_str.clone());
+        }
+    });
+    if persist_grants {
+        crate::permissions::persist_context_to_config(&manager.get_context());
+    }
+}
+
+async fn record_allow_always_grant(
+    permission: &PermissionChannels,
+    tool_name: &str,
+    rule: Option<String>,
+    search_grant: Option<std::path::PathBuf>,
+    write_grant: Option<std::path::PathBuf>,
+    persist_grants: bool,
+) {
+    if let Some(dir) = search_grant {
+        let grant_dir = if tool_name == "FileRead" {
+            dir.parent().map(|p| p.to_path_buf()).unwrap_or(dir)
+        } else {
+            dir
+        };
+        record_dir_grant(
+            &permission.bridge.granted_dirs,
+            &permission.bridge.manager,
+            grant_dir,
+            false,
+            persist_grants,
+        )
+        .await;
+    } else if let Some(dir) = write_grant {
+        let grant_dir = dir.parent().map(|p| p.to_path_buf()).unwrap_or(dir);
+        record_dir_grant(
+            &permission.bridge.granted_write_dirs,
+            &permission.bridge.manager,
+            grant_dir,
+            true,
+            persist_grants,
+        )
+        .await;
+    } else {
+        let manager = permission.bridge.manager.write().await;
+        manager.add_allow_always_rule("user", tool_name, rule);
+        if persist_grants {
+            crate::permissions::persist_context_to_config(&manager.get_context());
+        }
+    }
+}
+
+async fn prompt_and_resolve_ask(
+    tool: &dyn Tool,
+    request: &ToolUseRequest,
+    context: &ToolContext,
+    permission: &PermissionChannels,
+    progress: &dyn ProgressSender,
+    mut skill_script_audit: Option<(std::path::PathBuf, String)>,
+) -> ToolExecutionResult {
+    let tool_name = tool.name().to_string();
+    let tool_use_id = request.id.clone();
+
+    let (search_grant, write_grant) = match resolve_ask_boundary(tool, request, context, permission)
+    {
+        AskResolution::ProceedDirectly => {
+            emit_skill_script_allowed(skill_script_audit.take());
+            return call_tool_and_wrap(tool, request, context, progress).await;
+        }
+        AskResolution::PromptRequired {
+            search_grant,
+            write_grant,
+        } => (search_grant, write_grant),
+    };
+
+    if !permission.bridge.interactive {
+        let remedy = if search_grant.is_some() || write_grant.is_some() {
+            "Extend the boundary via permissions.additional_search_dirs / permissions.additional_write_dirs"
+        } else {
+            "Cover it with an allow rule (permissions.always_allow_rules)"
+        };
+        return tool_error_result(
+            tool_use_id,
+            tool_name.clone(),
+            format!(
+                "Permission denied: tool '{}' requires user approval and this engine runs non-interactive (no permission prompt channel). {remedy}, or raise teams.tool_permissions to 'inherit' or 'bypass'",
+                tool_name
+            ),
+        );
+    }
+
+    let (ask_timeout, persist_grants) = {
+        let manager = permission.bridge.manager.read().await;
+        let ctx = manager.get_context();
+        (ctx.ask_timeout_duration(), ctx.persist_grants)
+    };
+    let target_path = search_grant
+        .as_ref()
+        .or(write_grant.as_ref())
+        .map(|p| p.to_string_lossy().to_string());
+
+    let _ = permission
+        .event_tx
+        .send(EngineEvent::PermissionRequest {
+            tool_name: tool_name.clone(),
+            input: request.input.clone(),
+            tool_use_id: tool_use_id.clone(),
+            ask_timeout_secs: ask_timeout.as_secs().max(1),
+            target_path,
+        })
+        .await;
+
+    let rx = permission.bridge.gate.request(&tool_use_id);
+    let decision = match tokio::time::timeout(ask_timeout, rx).await {
+        Ok(Ok(decision)) => decision,
+        Ok(Err(_)) | Err(_) => PermissionDecision::Deny,
+    };
+
+    match &decision {
+        PermissionDecision::Allow => {
+            eprintln!("[permission-gate] tool='{tool_name}' decision=allow");
+        }
+        PermissionDecision::AllowAlways { rule } => {
+            eprintln!("[permission-gate] tool='{tool_name}' decision=allow_always rule='{rule:?}'");
+        }
+        PermissionDecision::Deny => {
+            eprintln!("[permission-gate] tool='{tool_name}' decision=deny");
+        }
+    }
+
+    match decision {
+        PermissionDecision::Allow => {
+            let _grant_guard = match (search_grant, write_grant) {
+                (Some(dir), _) => Some(OneShotGrantGuard::push(
+                    &permission.bridge.granted_dirs,
+                    dir,
+                )),
+                (None, Some(dir)) => Some(OneShotGrantGuard::push(
+                    &permission.bridge.granted_write_dirs,
+                    dir,
+                )),
+                (None, None) => None,
+            };
+            emit_skill_script_allowed(skill_script_audit.take());
+            call_tool_and_wrap(tool, request, context, progress).await
+        }
+        PermissionDecision::AllowAlways { rule } => {
+            record_allow_always_grant(
+                permission,
+                &tool_name,
+                rule,
+                search_grant,
+                write_grant,
+                persist_grants,
+            )
+            .await;
+            emit_skill_script_allowed(skill_script_audit.take());
+            call_tool_and_wrap(tool, request, context, progress).await
+        }
+        PermissionDecision::Deny => tool_error_result(
+            tool_use_id,
+            tool_name,
+            "Permission denied by user".to_string(),
+        ),
+    }
+}
+
+/// Execute a single tool call with permission checking.
+///
+/// Read-only tools and Allow-ruled tools execute directly (along the fast
+/// path); mutating tools send a PermissionRequest event and wait on the gate
+/// for the user's decision, auto-denying after the context's `ask_timeout_secs`.
 pub async fn execute_tool_with_permission(
     tool: &dyn Tool,
     request: &ToolUseRequest,
@@ -199,75 +485,22 @@ pub async fn execute_tool_with_permission(
     let tool_name = tool.name().to_string();
     let tool_use_id = request.id.clone();
 
-    // Step 1: Validate input
-    let validation = tool.validate_input(&request.input, context).await;
-    if let ValidationResult::Invalid { message, .. } = validation {
-        return ToolExecutionResult {
+    if let ValidationResult::Invalid { message, .. } =
+        tool.validate_input(&request.input, context).await
+    {
+        return tool_error_result(
             tool_use_id,
             tool_name,
-            output: Value::String(format!("Validation error: {}", message)),
-            is_error: true,
-        };
+            format!("Validation error: {message}"),
+        );
     }
 
-    // Step 2: Check permissions via PermissionManager.
-    // The read guard is scoped so it is never held across the await below —
-    // the permission/* IPC handlers need the manager's write lock meanwhile.
+    let skill_script_audit = match check_read_only_trust_scope(tool, request, context, permission) {
+        Ok(audit) => audit,
+        Err(err_result) => return err_result,
+    };
+
     let input_description = serde_json::to_string(&request.input).ok();
-
-    // Workspace trust scope (Phase 2): a session seeded `Trusted(ReadOnly)`
-    // denies every mutating tool at the permission layer, before rule
-    // resolution. `Unchecked` (shadow mode, internal sessions) and
-    // `Trusted(Full)` change nothing — zero delta unless the gate enforced
-    // and granted read-only. This consult is the whole consumption side of
-    // the seed the per-connection gate writes onto the bridge.
-    // #334 (policy B): the activated skill directory when `allow_skill_scripts`
-    // waved this call past the read-only trust-scope denial, plus the command
-    // it matched. `None` = the allowance did not apply. The audit event is NOT
-    // emitted here — see `emit_skill_script_allowed`, called at the execution
-    // sites so the record means "permitted", not merely "attempted".
-    let mut skill_script_audit: Option<(std::path::PathBuf, String)> = None;
-
-    if permission.bridge.trust_scope.enforces_read_only() && !tool.is_read_only(&request.input) {
-        // #334 (policy B, operator-approved): `trust_gate.allow_skill_scripts`
-        // is an OPT-IN, default-OFF, global (never project-overridable)
-        // allowance for Bash invocations that resolve EXCLUSIVELY to paths
-        // under an ACTIVATED skill's own directory. When it applies the
-        // read-only trust-scope denial is skipped; rule resolution below still
-        // runs (allow/deny/ask rules and BypassPermissions are untouched).
-        match skill_script_dir_allowed(
-            permission.bridge.allow_skill_scripts,
-            permission.bridge.skill_script_dirs.as_ref(),
-            &tool_name,
-            &request.input,
-        ) {
-            Some(dir) => {
-                skill_script_audit = Some((
-                    dir,
-                    request
-                        .input
-                        .get("command")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                ));
-            }
-            None => {
-                return ToolExecutionResult {
-                    tool_use_id,
-                    tool_name: tool_name.clone(),
-                    output: Value::String(format!(
-                        "Permission denied: workspace is trusted read-only; tool '{}' mutates state. \
-                     Ask the operator to widen the scope with `kervan trust add --scope full '{}'`.",
-                        tool_name,
-                        context.cwd.display()
-                    )),
-                    is_error: true,
-                };
-            }
-        }
-    }
-
     let perm_result = {
         let manager = permission.bridge.manager.read().await;
         manager.check_permission(&tool_name, input_description.as_deref())
@@ -275,241 +508,24 @@ pub async fn execute_tool_with_permission(
 
     match perm_result {
         PermissionResult::Allow => {
-            // Direct execution
-            emit_skill_script_allowed(skill_script_audit.take());
+            emit_skill_script_allowed(skill_script_audit);
             call_tool_and_wrap(tool, request, context, progress).await
         }
-        PermissionResult::Deny { message } => ToolExecutionResult {
+        PermissionResult::Deny { message } => tool_error_result(
             tool_use_id,
             tool_name,
-            output: Value::String(format!("Permission denied: {}", message)),
-            is_error: true,
-        },
+            format!("Permission denied: {message}"),
+        ),
         PermissionResult::Ask { .. } => {
-            // Read-only tools are never worth a prompt: the manager defaults
-            // to Ask for everything, and prompting for reads would regress
-            // the daemon UX (the direct path lets read-only Ask through too).
-            //
-            // Exception: a Glob/Grep request whose `path` resolves outside
-            // the project cwd (and outside the granted/search-allowed dirs)
-            // MUST prompt — reads through those tools are how an agent
-            // looks around the rest of the filesystem.
-            let mut search_grant: Option<std::path::PathBuf> = None;
-            let mut write_grant: Option<std::path::PathBuf> = None;
-            if tool.is_read_only(&request.input) {
-                match out_of_cwd_search_target(&tool_name, &request.input, &context.cwd) {
-                    None => {
-                        eprintln!(
-                            "[permissions] WARN: Ask permission on read-only tool '{}'; proceeding without confirmation",
-                            tool_name
-                        );
-                        emit_skill_script_allowed(skill_script_audit.take());
-                        return call_tool_and_wrap(tool, request, context, progress).await;
-                    }
-                    Some(target) => {
-                        // Pre-approved (config knob or a prior Always grant)
-                        // → the tool's own validator will accept it; skip
-                        // the prompt.
-                        if dir_granted(&permission.bridge.granted_dirs, &target) {
-                            emit_skill_script_allowed(skill_script_audit.take());
-                            return call_tool_and_wrap(tool, request, context, progress).await;
-                        }
-                        search_grant = Some(target);
-                        // Fall through to the interactive prompt below.
-                    }
-                }
-            } else if let Some(target) =
-                out_of_cwd_write_target(&tool_name, &request.input, &context.cwd)
-            {
-                // The write validator would reject this target. Pre-approved
-                // (config knob or a prior Always grant) → the tool accepts
-                // it; skip the prompt.
-                if dir_granted(&permission.bridge.granted_write_dirs, &target) {
-                    emit_skill_script_allowed(skill_script_audit.take());
-                    return call_tool_and_wrap(tool, request, context, progress).await;
-                }
-                write_grant = Some(target);
-                // Fall through to the interactive prompt below — an
-                // out-of-boundary write needs an explicit human decision,
-                // which is also the only thing that can extend the write
-                // boundary (whole-tool allow rules never do).
-            }
-
-            // A headless bridge (only team sub-agents carry one today; cron
-            // and background tasks run permission-None on the direct path)
-            // has no human to answer a prompt: an uncovered Ask fails
-            // closed immediately instead of parking on the gate for
-            // ask_timeout_secs. Pre-approved paths (allow rules, granted
-            // dirs) never reach this point — they returned above.
-            if !permission.bridge.interactive {
-                // The remedy differs by ask flavor: a boundary extension
-                // (search_grant/write_grant set) can only be widened by a
-                // granted dir — a whole-tool allow rule never does.
-                let remedy = if search_grant.is_some() || write_grant.is_some() {
-                    "Extend the boundary via permissions.additional_search_dirs / permissions.additional_write_dirs"
-                } else {
-                    "Cover it with an allow rule (permissions.always_allow_rules)"
-                };
-                return ToolExecutionResult {
-                    tool_use_id,
-                    tool_name: tool_name.clone(),
-                    output: Value::String(format!(
-                        "Permission denied: tool '{}' requires user approval and this engine runs non-interactive (no permission prompt channel). {remedy}, or raise teams.tool_permissions to 'inherit' or 'bypass'",
-                        tool_name
-                    )),
-                    is_error: true,
-                };
-            }
-
-            // Live knob read: every prompt uses the current config values
-            // (config `extra["permissions"]`), so setAskTimeout /
-            // setPersistGrants take effect without an engine restart.
-            let (ask_timeout, persist_grants) = {
-                let manager = permission.bridge.manager.read().await;
-                let ctx = manager.get_context();
-                (ctx.ask_timeout_duration(), ctx.persist_grants)
-            };
-
-            // Resolved out-of-boundary target (when the prompt exists because
-            // of one) so gateways can show the real path.
-            let target_path = search_grant
-                .as_ref()
-                .or(write_grant.as_ref())
-                .map(|p| p.to_string_lossy().to_string());
-
-            // Send PermissionRequest event to clients — carrying the exact
-            // auto-deny window this ask is parked under, so gateway prompts
-            // can mirror the daemon's schedule instead of guessing.
-            let _ = permission
-                .event_tx
-                .send(EngineEvent::PermissionRequest {
-                    tool_name: tool_name.clone(),
-                    input: request.input.clone(),
-                    tool_use_id: tool_use_id.clone(),
-                    ask_timeout_secs: ask_timeout.as_secs().max(1),
-                    target_path,
-                })
-                .await;
-
-            // Wait for user response, auto-denying after the timeout
-            let rx = permission.bridge.gate.request(&tool_use_id);
-            let decision = match tokio::time::timeout(ask_timeout, rx).await {
-                Ok(Ok(decision)) => decision,
-                Ok(Err(_)) => PermissionDecision::Deny, // channel closed
-                Err(_) => PermissionDecision::Deny,     // timeout → auto-deny
-            };
-            match &decision {
-                PermissionDecision::Allow => {
-                    eprintln!("[permission-gate] tool='{tool_name}' decision=allow");
-                }
-                PermissionDecision::AllowAlways { rule } => {
-                    eprintln!(
-                        "[permission-gate] tool='{tool_name}' decision=allow_always rule='{rule:?}'"
-                    );
-                }
-                PermissionDecision::Deny => {
-                    eprintln!("[permission-gate] tool='{tool_name}' decision=deny");
-                }
-            }
-
-            match decision {
-                PermissionDecision::Allow => {
-                    // One-shot grant: the approved dir is pushed for exactly
-                    // this call. The guard removes it BY IDENTITY on drop, so
-                    // concurrent one-shot grants (tools run in parallel) can
-                    // never pop each other's entry, and a dropped future still
-                    // cleans up after itself.
-                    let _grant_guard = match (search_grant, write_grant) {
-                        (Some(dir), _) => Some(OneShotGrantGuard::push(
-                            &permission.bridge.granted_dirs,
-                            dir,
-                        )),
-                        (None, Some(dir)) => Some(OneShotGrantGuard::push(
-                            &permission.bridge.granted_write_dirs,
-                            dir,
-                        )),
-                        (None, None) => None,
-                    };
-                    emit_skill_script_allowed(skill_script_audit.take());
-                    call_tool_and_wrap(tool, request, context, progress).await
-                }
-                PermissionDecision::AllowAlways { rule } => {
-                    if let Some(dir) = search_grant.clone() {
-                        // Directory-scoped "Always allow": record the granted
-                        // dir (live + persisted) instead of the client's
-                        // whole-tool rule, so only this directory opens up.
-                        // For FileRead the target is a FILE, so grant its
-                        // parent directory — sibling reads in the same
-                        // location must not re-prompt.
-                        let grant_dir = if tool_name == "FileRead" {
-                            dir.parent()
-                                .map(|p| p.to_path_buf())
-                                .unwrap_or_else(|| dir.clone())
-                        } else {
-                            dir.clone()
-                        };
-                        push_granted_dir(&permission.bridge.granted_dirs, grant_dir.clone());
-                        let dir_str = grant_dir.to_string_lossy().to_string();
-                        {
-                            let manager = permission.bridge.manager.write().await;
-                            manager.update_context(|c| {
-                                if !c.additional_search_dirs.contains(&dir_str) {
-                                    c.additional_search_dirs.push(dir_str.clone());
-                                }
-                            });
-                            // The write guard doubles as the serialization point
-                            // against the permission.* RPC handlers that save
-                            // the same file.
-                            if persist_grants {
-                                crate::permissions::persist_context_to_config(
-                                    &manager.get_context(),
-                                );
-                            }
-                        }
-                    } else if let Some(dir) = write_grant.clone() {
-                        // Directory-scoped "Always allow" for writes: open the
-                        // target's PARENT directory (never the whole tool) in
-                        // the write-grant list, so an approved location keeps
-                        // working while the boundary stays intact elsewhere.
-                        let grant_dir = dir
-                            .parent()
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_else(|| dir.clone());
-                        push_granted_dir(&permission.bridge.granted_write_dirs, grant_dir.clone());
-                        let dir_str = grant_dir.to_string_lossy().to_string();
-                        {
-                            let manager = permission.bridge.manager.write().await;
-                            manager.update_context(|c| {
-                                if !c.additional_write_dirs.contains(&dir_str) {
-                                    c.additional_write_dirs.push(dir_str.clone());
-                                }
-                            });
-                            if persist_grants {
-                                crate::permissions::persist_context_to_config(
-                                    &manager.get_context(),
-                                );
-                            }
-                        }
-                    } else {
-                        let manager = permission.bridge.manager.write().await;
-                        manager.add_allow_always_rule("user", &tool_name, rule);
-                        // The write guard doubles as the serialization point
-                        // against the permission.* RPC handlers that save
-                        // the same file.
-                        if persist_grants {
-                            crate::permissions::persist_context_to_config(&manager.get_context());
-                        }
-                    }
-                    emit_skill_script_allowed(skill_script_audit.take());
-                    call_tool_and_wrap(tool, request, context, progress).await
-                }
-                PermissionDecision::Deny => ToolExecutionResult {
-                    tool_use_id,
-                    tool_name,
-                    output: Value::String("Permission denied by user".to_string()),
-                    is_error: true,
-                },
-            }
+            prompt_and_resolve_ask(
+                tool,
+                request,
+                context,
+                permission,
+                progress,
+                skill_script_audit,
+            )
+            .await
         }
     }
 }
