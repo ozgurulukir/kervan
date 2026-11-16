@@ -767,20 +767,27 @@ async function main() {
           }
           // Then send images
           for (const img of images) {
+            const tmpFile = path.join(
+              os.tmpdir(),
+              `kervan-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
+            );
             try {
-              const tmpFile = path.join(
-                os.tmpdir(),
-                `kervan-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
-              );
               fs.writeFileSync(tmpFile, img.buffer);
               await sendPhoto(chatId, tmpFile, {
                 caption: img.caption || undefined,
               });
-              fs.unlinkSync(tmpFile);
             } catch (err) {
               logger.error(
                 `Failed to send photo (${img.buffer.length} bytes): ${err}`,
               );
+            } finally {
+              // Always remove the temp file, even when the send failed,
+              // so failed sends do not leak temp PNGs.
+              try {
+                fs.unlinkSync(tmpFile);
+              } catch {
+                // Already gone or never written.
+              }
             }
           }
         }
