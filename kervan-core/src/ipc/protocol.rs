@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Current IPC protocol version supported by the daemon.
+pub const IPC_PROTOCOL_VERSION: &str = "1";
+
 /// Request ID - can be number or string
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(untagged)]

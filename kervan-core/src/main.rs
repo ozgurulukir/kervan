@@ -9,7 +9,7 @@ use kervan_core::ipc::protocol::{JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-pub(crate) const IPC_PROTOCOL_VERSION: &str = "1";
+pub(crate) use ipc::protocol::IPC_PROTOCOL_VERSION;
 /// Poll interval while waiting for a turn's submit-drain task to finish.
 const SUBMIT_DRAIN_POLL_MS: u64 = 100;
 /// Poll interval for the service supervisor watching the daemon subprocess.
@@ -37,9 +37,7 @@ use engine::query_engine::{EngineEvent, QueryEngine, QueryEngineConfig, Thinking
 use engine::shared_session::{ClientId, SessionRegistry, SharedSession};
 use engine::task_manager::TaskManager;
 use ipc::events::{engine_event_params_with_owner, engine_event_to_notification};
-use ipc::protocol::JsonRpcMessage;
-use ipc::router::{parse_client_method, ClientMethod};
-use ipc::server::{IpcConnection, IpcError, IpcWriter};
+use ipc::server::{IpcConnection, IpcWriter};
 use permissions::gate::PermissionGate;
 use permissions::PermissionBridge;
 use state::manager::StateManager;
@@ -509,8 +507,19 @@ impl Drop for SubmitterGuard {
 /// with independent conversation history.
 async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     // Wait for initialize request (handshake + protocol/resume validation)
+    let (init_request, init_method) = loop {
+        let (req, method) = match ipc::lifecycle::lc_read_next_init_request(&mut conn).await {
+            Some(pair) => pair,
+            None => return,
+        };
+        if let Some(rpc) = recovery::RecoveryRpc::from_method(&method) {
+            recovery::serve(&mut conn, &shared, rpc, req.id.clone()).await;
+            continue;
+        }
+        break (req, method);
+    };
     let (init_id, init_cwd, init_model, init_shared_session_id) =
-        match lc_read_initialize(&mut conn, &shared).await {
+        match ipc::lifecycle::lc_validate_initialize(&mut conn, init_request, init_method).await {
             Some(t) => t,
             None => return,
         };
@@ -631,9 +640,14 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         }
 
         // ── Resume session history: snapshot-first, legacy transcript fallback ──
-        let resumed =
-            lc_restore_session_history(&session, is_new, resumed, &work_cwd, &session_id_clone)
-                .await;
+        let resumed = ipc::lifecycle::lc_restore_session_history(
+            &session,
+            is_new,
+            resumed,
+            &work_cwd,
+            &session_id_clone,
+        )
+        .await;
 
         let (client_id, broadcast_rx) = session.add_client().await;
         let msg_count = session.engine_read().await.get_messages().len();
@@ -680,8 +694,13 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
         }
 
         // Client disconnect handling (Task 6.1)
-        lc_session_close(
-            &shared_clone,
+        ipc::lifecycle::lc_session_close(
+            ipc::lifecycle::SessionCloseDeps {
+                session_registry: &shared_clone.session_registry,
+                evolution_engine: &shared_clone.evolution_engine,
+                user_profile: &shared_clone.user_profile,
+                telemetry: shared_clone.telemetry.as_ref(),
+            },
             &session,
             client_id,
             &session_id_clone,
@@ -702,458 +721,6 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             "shared_session_id is required".into(),
         )
         .await;
-}
-
-/// Read and validate the `initialize` handshake.
-///
-/// Requests on an allowlisted **recovery** method (`crate::recovery`, #370) are
-/// served first and the connection then keeps waiting for its handshake: those
-/// methods are workspace-independent, so a client stuck in an untrusted/moved
-/// workspace can still run the documented recovery sequence (`kervan trust add
-/// '<path>'` + `kervan config reload`) without a daemon restart. Every other
-/// non-`initialize` request is refused as before.
-///
-/// Returns `None` (after replying with the appropriate error) when the
-/// handshake fails and the connection must be dropped.
-async fn lc_read_initialize(
-    conn: &mut IpcConnection,
-    shared: &SharedState,
-) -> Option<(
-    ipc::protocol::RequestId,
-    PathBuf,
-    Option<String>,
-    Option<String>,
-)> {
-    let init_msg = loop {
-        let msg = match conn.recv_message().await {
-            Ok(msg) => msg,
-            Err(IpcError::ConnectionClosed) => {
-                eprintln!("Client disconnected before initialize");
-                return None;
-            }
-            Err(e) => {
-                eprintln!("Error reading init: {}", e);
-                return None;
-            }
-        };
-
-        match msg {
-            JsonRpcMessage::Request(req) => match parse_client_method(&req) {
-                Ok(method) => match recovery::RecoveryRpc::from_method(&method) {
-                    // #370: workspace-independent recovery RPCs do not need a
-                    // session, so serve them before the handshake and keep
-                    // waiting. The trust gate is not consulted here and does
-                    // not need to be: the allowlist cannot reach workspace
-                    // state.
-                    Some(rpc) => {
-                        recovery::serve(conn, shared, rpc, req.id.clone()).await;
-                        continue;
-                    }
-                    None => break (req, method),
-                },
-                Err(e) => {
-                    let _ = conn
-                        .send_error(
-                            Some(req.id),
-                            JSONRPC_INVALID_REQUEST,
-                            format!("Invalid init: {}", e),
-                        )
-                        .await;
-                    return None;
-                }
-            },
-            _ => return None,
-        }
-    };
-
-    let (init_request, init_method) = init_msg;
-    let init_id = init_request.id.clone();
-    let (
-        init_cwd,
-        init_model,
-        init_resume_session_id,
-        init_shared_session_id,
-        init_protocol_version,
-    ) = match init_method {
-        ClientMethod::Initialize {
-            cwd: c,
-            model: m,
-            protocol_version: p,
-            resume_session_id: r,
-            shared_session_id: s,
-            ..
-        } => (c, m, r, s, p),
-        _ => {
-            let _ = conn
-                .send_error(
-                    Some(init_request.id),
-                    JSONRPC_INVALID_REQUEST,
-                    "Expected 'initialize' as first request".into(),
-                )
-                .await;
-            return None;
-        }
-    };
-
-    if let Some(protocol_version) = init_protocol_version {
-        if protocol_version != IPC_PROTOCOL_VERSION {
-            let _ = conn
-                .send_error(
-                    Some(init_id),
-                    -32001,
-                    format!(
-                        "Incompatible IPC protocol version '{}'; daemon supports '{}'. Upgrade the client or daemon.",
-                        protocol_version, IPC_PROTOCOL_VERSION
-                    ),
-                )
-                .await;
-            return None;
-        }
-    }
-
-    if init_resume_session_id.is_some() {
-        let _ = conn
-            .send_error(
-                Some(init_id),
-                JSONRPC_INVALID_PARAMS,
-                "resume_session_id is not supported; use shared_session_id instead".into(),
-            )
-            .await;
-        return None;
-    }
-
-    Some((init_id, init_cwd, init_model, init_shared_session_id))
-}
-
-/// Restore session history for a shared session: snapshot-first, legacy
-/// transcript fallback. Returns the final `resumed` flag.
-///
-/// Inspired by Claude Code: load pre-written summary + recent tail,
-/// NEVER rebuild the full history or do on-demand API summarization.
-async fn lc_restore_session_history(
-    session: &Arc<SharedSession>,
-    is_new: bool,
-    mut resumed: bool,
-    work_cwd: &PathBuf,
-    session_id: &str,
-) -> bool {
-    let current_msg_count = session.engine_read().await.get_messages().len();
-    if (is_new || current_msg_count == 0) && !resumed {
-        let cwd_str_for_resume = work_cwd.to_string_lossy().to_string();
-        // Surface-scoped resume: only this session's own transcript, never
-        // another surface's (telegram must not inherit the web session).
-        if let Some(rid) =
-            engine::transcript::find_latest_session_for_cwd(&cwd_str_for_resume, session_id)
-        {
-            match engine::transcript::TranscriptWriter::load_async(&rid).await {
-                Ok(entries) => {
-                    let entry_count = entries.len();
-                    let old_summary_obj = crate::engine::session_memory::SessionMemory::load(&rid);
-                    let old_summary = old_summary_obj.get();
-                    let has_summary = old_summary_obj.is_available();
-
-                    // ── Three-tier loading strategy ──
-                    let messages = if has_summary {
-                        // Tier 1 (best): pre-written summary exists
-                        // Load summary + last 200 entries only — instant
-                        let tail_size = 200.min(entry_count);
-                        eprintln!("Session resume: loading pre-written summary + {} recent entries (of {} total)",
-                            tail_size, entry_count);
-                        engine::transcript::rebuild_messages_from_transcript_limited(
-                            &entries,
-                            tail_size,
-                            Some(&old_summary),
-                        )
-                    } else if entry_count <= 400 {
-                        // Tier 2: small session, no summary — safe to rebuild all
-                        eprintln!(
-                            "Session resume: small session ({} entries), rebuilding all",
-                            entry_count
-                        );
-                        engine::transcript::rebuild_messages_from_transcript(&entries)
-                    } else {
-                        // Tier 3 (fallback): large session with NO summary
-                        // Don't rebuild all (would cause 10-min auto-compact).
-                        // Load last 200 entries with a warning header instead.
-                        let tail_size = 200.min(entry_count);
-                        eprintln!(
-                            "WARNING: Large session ({} entries) with no pre-written summary. \
-                             Loading only last {} entries. Context from earlier turns may be lost. \
-                             (Summary will be generated during this session for next time.)",
-                            entry_count, tail_size
-                        );
-                        let mut msgs = engine::transcript::rebuild_messages_from_transcript_limited(
-                            &entries, tail_size, None,
-                        );
-
-                        // Prepend a warning so the LLM knows context is incomplete
-                        if !msgs.is_empty() {
-                            let warning = crate::models::message::Message {
-                                uuid: uuid::Uuid::new_v4().to_string(),
-                                timestamp: chrono::Utc::now().to_rfc3339(),
-                                content: crate::models::message::MessageContent::System {
-                                    subtype: crate::models::message::SystemSubtype::CompactBoundary,
-                                    content: format!(
-                                        "[Session resumed — {} earlier conversation entries were omitted because no summary was available. \
-                                         The current session will generate one for next time.]",
-                                        entry_count - tail_size
-                                    ),
-                                },
-                            };
-                            msgs.insert(0, warning);
-                        }
-                        msgs
-                    };
-
-                    if !messages.is_empty() {
-                        let mut engine = session.engine_write().await;
-                        engine.set_messages(messages);
-
-                        // Load and apply persisted token baseline
-                        engine.load_token_baseline(&rid).await;
-
-                        // Seed the new session's memory with the old summary
-                        engine.seed_session_memory(&old_summary);
-
-                        eprintln!(
-                            "Resumed session {} ({} entries → {} messages)",
-                            rid,
-                            entry_count,
-                            engine.get_messages().len()
-                        );
-                        resumed = true;
-                    }
-                }
-                Err(e) => eprintln!("Failed to resume session {}: {}", rid, e),
-            }
-        }
-    }
-    resumed
-}
-
-/// Handle client disconnect for the last client of a shared session (Task 6.1):
-/// session-close evolution hook, heuristic session memory, final persistence,
-/// and session removal.
-async fn lc_session_close(
-    shared: &SharedState,
-    session: &Arc<SharedSession>,
-    client_id: ClientId,
-    session_id: &str,
-    hook_cwd: &str,
-) {
-    let is_last = session.remove_client(client_id).await;
-    let cleanup_guard = if is_last {
-        shared
-            .session_registry
-            .acquire_last_client_cleanup(session_id, session)
-            .await
-    } else {
-        None
-    };
-    if is_last && cleanup_guard.is_some() {
-        // ── Session-close evolution hook ──
-        // Extract structured summary before removing the session.
-        {
-            let engine = session.engine_read().await;
-            let messages = engine.get_messages();
-            let usage = engine.get_usage().clone();
-            let model = engine.get_model().to_string();
-            let messages_clone = messages.to_vec();
-            drop(engine);
-
-            // Estimate session duration from first and last message timestamps
-            let duration_secs = if let [first, .., last] = messages_clone.as_slice() {
-                let first_ts = &first.timestamp;
-                let last_ts = &last.timestamp;
-                (|| -> Option<u64> {
-                    let t1 = chrono::DateTime::parse_from_rfc3339(first_ts).ok()?;
-                    let t2 = chrono::DateTime::parse_from_rfc3339(last_ts).ok()?;
-                    Some((t2 - t1).num_seconds().max(0) as u64)
-                })()
-                .unwrap_or(0)
-            } else {
-                0
-            };
-
-            // Estimate total cost from token usage (Claude Sonnet pricing)
-            let estimated_cost = (usage.input_tokens as f64 * 3.0e-6)
-                + (usage.output_tokens as f64 * 15.0e-6)
-                + (usage.cache_read_input_tokens.unwrap_or(0) as f64 * 0.3e-6);
-
-            // ── Save session memory on close if not yet written ──
-            // This ensures that even if the background updater never ran
-            // (e.g., short session), the next startup will have a summary.
-            {
-                let engine = session.engine_read().await;
-                if let Some(ref sm) = engine.get_session_memory() {
-                    if !sm.is_available() && messages_clone.len() >= 4 {
-                        eprintln!(
-                            "Session close: generating heuristic session memory ({} messages)",
-                            messages_clone.len()
-                        );
-
-                        let mut summary_parts = vec!["# Session Summary".to_string()];
-
-                        // Extract user messages as task list
-                        let mut task_descriptions = Vec::new();
-                        for msg in &messages_clone {
-                            if let crate::models::message::MessageContent::User {
-                                message, ..
-                            } = &msg.content
-                            {
-                                if let serde_json::Value::String(s) = &message.content {
-                                    let first_line = s.lines().next().unwrap_or("");
-                                    if !first_line.is_empty() && first_line.len() < 200 {
-                                        task_descriptions.push(first_line.to_string());
-                                    }
-                                }
-                            }
-                        }
-
-                        if !task_descriptions.is_empty() {
-                            summary_parts.push("## Tasks Discussed".to_string());
-                            for (i, task) in task_descriptions.iter().take(20).enumerate() {
-                                summary_parts.push(format!("{}. {}", i + 1, task));
-                            }
-                        }
-
-                        summary_parts.push(format!(
-                            "\n## Stats\n- Messages: {}\n- Duration: {}s\n- Cost: ${:.4}",
-                            messages_clone.len(),
-                            duration_secs,
-                            estimated_cost
-                        ));
-
-                        let summary = summary_parts.join("\n");
-                        sm.update(summary);
-                        eprintln!("Session memory saved on close ({} chars)", sm.get().len());
-                    }
-                }
-            }
-
-            shared
-                .evolution_engine
-                .on_session_close(
-                    session_id,
-                    hook_cwd,
-                    &model,
-                    &messages_clone,
-                    &usage,
-                    estimated_cost,
-                    duration_secs,
-                )
-                .await;
-
-            // Merge this session's stats into the persistent user profile
-            // (~/.kervan/USER.md). Turns = user messages; tools_used counts
-            // ToolUse blocks across assistant messages.
-            {
-                use crate::models::message::MessageContent;
-                use std::collections::BTreeMap;
-                let mut turns = 0u64;
-                let mut tool_counts: BTreeMap<String, u32> = BTreeMap::new();
-                for msg in &messages_clone {
-                    match &msg.content {
-                        // Synthetic tool-result/system injections are not
-                        // turns — same semantics as the search backfill.
-                        MessageContent::User { is_meta, .. } if !*is_meta => turns += 1,
-                        MessageContent::Assistant { message, .. } => {
-                            for block in &message.content {
-                                if let crate::models::message::ContentBlock::ToolUse {
-                                    name, ..
-                                } = block
-                                {
-                                    *tool_counts.entry(name.clone()).or_insert(0) += 1;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                let tools_total: u32 = tool_counts.values().sum();
-                shared
-                    .user_profile
-                    .merge_session_stats(&engine::user_profile::SessionStats {
-                        turns,
-                        cost_usd: estimated_cost,
-                        tools_used: tool_counts.into_iter().collect(),
-                        duration_secs: duration_secs as f64,
-                        // Task-type classification is not implemented; left
-                        // empty rather than guessed.
-                        task_types: Vec::new(),
-                    });
-                shared.user_profile.save();
-
-                // Session-level telemetry (same values as the profile merge).
-                if let Some(ref telemetry) = shared.telemetry {
-                    let now = chrono::Utc::now().timestamp();
-                    let total_tokens = usage.input_tokens + usage.output_tokens;
-                    if let Err(e) = telemetry.record_session(
-                        session_id,
-                        now - duration_secs as i64,
-                        now,
-                        turns,
-                        total_tokens,
-                        estimated_cost,
-                        tools_total as u64,
-                        // File-change counting is not wired; honest zero.
-                        0,
-                    ) {
-                        eprintln!("Telemetry record_session failed: {}", e);
-                    }
-                }
-
-                // Finalize the cross-session search index: the query loop
-                // stubbed this row (foreign key for message indexing); the
-                // upsert here fills in the final turn count, cost and end
-                // time.
-                let now_rfc3339 = chrono::Utc::now().to_rfc3339();
-                let started_rfc3339 = (chrono::Utc::now()
-                    - chrono::Duration::seconds(duration_secs as i64))
-                .to_rfc3339();
-                if let Ok(db) = engine::cross_session_db::CrossSessionDb::new() {
-                    let summary = engine::cross_session_db::SessionIndex {
-                        id: session_id.to_string(),
-                        cwd: hook_cwd.to_string(),
-                        model,
-                        started_at: started_rfc3339,
-                        ended_at: now_rfc3339,
-                        turn_count: turns as i32,
-                        cost_usd: estimated_cost,
-                    };
-                    if let Err(e) = db.index_session(summary) {
-                        eprintln!(
-                            "[cross-session] WARNING: session summary not indexed: {}",
-                            e
-                        );
-                    }
-                }
-            }
-        }
-
-        match shared.session_registry.persist_session(session_id).await {
-            Ok(()) => {
-                if session_id != "home" {
-                    shared
-                        .session_registry
-                        .remove_after_last_client_cleanup(session_id)
-                        .await;
-                    eprintln!(
-                        "Shared session '{}' removed (last client disconnected)",
-                        session_id
-                    );
-                } else {
-                    eprintln!(
-                        "Home session 'home' persisted and kept resident in memory (persistent)",
-                    );
-                }
-            }
-            Err(error) => eprintln!(
-                "[daemon] WARNING: keeping session '{}' in memory because final persistence failed: {}",
-                session_id, error
-            ),
-        }
-    }
 }
 
 /// Run the daemon under a Windows service context.
@@ -1942,7 +1509,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             })
             .await;
-        let _ = lc_restore_session_history(&home_session, is_new, resumed, &home_cwd, "home").await;
+        let _ = ipc::lifecycle::lc_restore_session_history(
+            &home_session,
+            is_new,
+            resumed,
+            &home_cwd,
+            "home",
+        )
+        .await;
     }
 
     // Start cron scheduler, event-driven wake system, memory cleanup, and
