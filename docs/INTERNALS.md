@@ -108,6 +108,7 @@ A per-session rolling summary that persists across the lifetime of a session —
 | **Refresh interval** | Every **10 messages** after the last update                                                                           |
 | **Stall protection** | The interval baseline re-anchors when history shrinks (compaction used to freeze updates for the rest of the session) |
 | **Trigger sites**    | After tool-call turns AND on text-only final turns                                                                    |
+| **Concurrency**      | Single in-flight summariser (atomic gate): iterations inside the update window skip spawning, so duplicate billed calls can't pile up and out-of-order completion can't rewind the baseline |
 | **Thread safety**    | `std::sync::Mutex` — safe to share via `Arc<SessionMemory>`                                                           |
 | **Persistence**      | Written to disk on every `update()` call                                                                              |
 
@@ -184,6 +185,15 @@ Compaction is tried from cheapest to most expensive:
 │     as API messages → cache prefix reuse on provider side       │
 │   • Summary input truncated to 60,000 chars (~15K tokens)       │
 │   • Circuit breaker: skipped after 3 consecutive failures       │
+├─────────────────────────────────────────────────────────────────┤
+│ Boundary rendering + timeout guards (all compact levels)        │
+│   • The CompactBoundary summary is rendered into every          │
+│     subsequent API request as a user turn — dropping it in      │
+│     the wire-shaping pass used to discard the summary while     │
+│     the summarisation call was still billed                     │
+│   • Compact + session-summary API calls are bounded by the      │
+│     main call timeout (api_timeout_secs, default 5 min): a      │
+│     stalled provider used to hang the turn with Ctrl+C ignored  │
 ├─────────────────────────────────────────────────────────────────┤
 │ Level 4: reactive_compact  (FREE, last resort)                  │
 │   • Groups messages into turns, drops oldest 20%                │
