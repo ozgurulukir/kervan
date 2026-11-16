@@ -255,7 +255,9 @@ function renderMarkdown(text) {
 function showImageModal(src) {
   const m = document.createElement("div");
   m.className = "image-modal";
-  m.innerHTML = '<img src="' + src + '">';
+  const img = document.createElement("img");
+  img.src = src;
+  m.appendChild(img);
   m.onclick = () => m.remove();
   document.body.appendChild(m);
 }
