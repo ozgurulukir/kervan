@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+use super::backup::backup_file_before_write;
 use super::path_utils::resolve_and_validate_path;
 use crate::tools::trait_def::*;
 
@@ -71,7 +72,10 @@ impl Tool for NotebookEditTool {
     }
 
     fn prompt(&self) -> String {
-        "Edit Jupyter notebook cells. Supports insert, replace, delete, and move operations."
+        "Edit Jupyter notebook cells. Supports insert, replace, delete, and move operations. \
+         Note: the notebook is re-serialised as canonical JSON after every edit — object keys \
+         are re-sorted and the file is re-indented — so the formatting of unmodified cells is \
+         normalised for the whole file, not just the edited cell."
             .to_string()
     }
 
@@ -166,7 +170,15 @@ impl Tool for NotebookEditTool {
         let output = serde_json::to_string_pretty(&notebook)
             .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize: {}", e)))?;
 
-        tokio::fs::write(&resolved, output)
+        // Backup the on-disk notebook before touching it, matching the
+        // FileWrite/FileEdit siblings (.kervan/backups/).
+        if let Err(e) = backup_file_before_write(&resolved, &context.cwd).await {
+            eprintln!("Warning: failed to backup notebook: {}", e);
+        }
+
+        // Atomic replace (temp file + rename) so a crash, kill or ENOSPC
+        // mid-write can never leave a truncated or zero-length notebook.
+        crate::fs_atomic::write_atomic_async(resolved.clone(), output.into_bytes())
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write notebook: {}", e)))?;
 
@@ -495,5 +507,76 @@ mod tests {
         assert!(!err
             .to_string()
             .contains("outside the allowed working directories"));
+    }
+
+    fn write_sample_notebook(path: &std::path::Path) -> String {
+        let original = serde_json::to_string_pretty(&sample_notebook()).unwrap();
+        std::fs::write(path, &original).unwrap();
+        original
+    }
+
+    #[tokio::test]
+    async fn test_edit_creates_backup_of_original_notebook() {
+        let cwd = TempDir::new().unwrap();
+        let tool = NotebookEditTool::new();
+        let ctx = make_tool_context(cwd.path());
+        let progress = NoopProgress;
+
+        let target = cwd.path().join("nb.ipynb");
+        let original = write_sample_notebook(&target);
+
+        tool.call(boundary_input(&target), &ctx, &progress)
+            .await
+            .unwrap();
+
+        let backup_dir = cwd.path().join(".kervan").join("backups");
+        let entries: Vec<_> = std::fs::read_dir(&backup_dir)
+            .expect("backup dir must exist after a mutating notebook edit")
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0]
+            .file_name()
+            .to_string_lossy()
+            .starts_with("nb.ipynb_"));
+        let backup_content = std::fs::read_to_string(entries[0].path()).unwrap();
+        assert_eq!(backup_content, original);
+    }
+
+    #[tokio::test]
+    async fn test_edit_writes_complete_valid_notebook() {
+        let cwd = TempDir::new().unwrap();
+        let tool = NotebookEditTool::new();
+        let ctx = make_tool_context(cwd.path());
+        let progress = NoopProgress;
+
+        let target = cwd.path().join("nb.ipynb");
+        write_sample_notebook(&target);
+
+        tool.call(boundary_input(&target), &ctx, &progress)
+            .await
+            .unwrap();
+
+        let written = std::fs::read_to_string(&target).unwrap();
+        assert!(!written.is_empty(), "notebook must not be left truncated");
+        let parsed: Value = serde_json::from_str(&written)
+            .expect("written notebook must be valid JSON after the atomic write");
+        let cells = parsed["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 3);
+        assert_eq!(cells[0]["source"], json!(["print(\"hi\")"]));
+    }
+
+    #[test]
+    fn test_prompt_documents_renormalisation() {
+        let tool = NotebookEditTool::new();
+        let prompt = tool.prompt();
+        assert!(
+            prompt.contains("re-serialised"),
+            "prompt must document the canonical JSON re-serialisation"
+        );
+        assert!(
+            prompt.contains("re-sorted"),
+            "prompt must warn that key order of unmodified cells is normalised"
+        );
     }
 }
