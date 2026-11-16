@@ -1365,7 +1365,12 @@ async function executeOneShot(
           tool_use_id: params.tool_use_id,
           decision: "allow",
         });
-      } catch {}
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        process.stderr.write(
+          `[warn] permissionResponse failed for ${String(params.tool_use_id ?? "")}: ${msg}\n`,
+        );
+      }
     }
   });
 

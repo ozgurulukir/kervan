@@ -65,3 +65,53 @@ describe("assistant markdown sanitization", () => {
     assert.match(code, /DOMPurify\.sanitize\(/);
   });
 });
+
+describe("web server helpers", () => {
+  test("isValidToken performs constant-time equality check", async () => {
+    const { isValidToken } = await import("./server.js");
+    assert.equal(isValidToken("secret-123", "secret-123"), true);
+    assert.equal(isValidToken("secret-124", "secret-123"), false);
+    assert.equal(isValidToken("short", "secret-123"), false);
+    assert.equal(isValidToken("", "secret-123"), false);
+    assert.equal(isValidToken(null, "secret-123"), false);
+    assert.equal(isValidToken(undefined, "secret-123"), false);
+  });
+
+  test("createHttpHandler enforces GET, decodes pathname, and rejects malformed URLs", async () => {
+    const { createHttpHandler } = await import("./server.js");
+    const served: string[] = [];
+    const handler = createHttpHandler(async (_res, urlPath) => {
+      served.push(urlPath);
+    });
+
+    const makeRes = () => {
+      const state = {
+        status: 0,
+        headers: {} as Record<string, unknown>,
+        body: "",
+      };
+      const res = {
+        writeHead(status: number, headers: Record<string, unknown>) {
+          state.status = status;
+          state.headers = headers;
+        },
+        end(chunk?: string) {
+          state.body = chunk ?? "";
+        },
+      } as unknown as import("http").ServerResponse;
+      return { res, state };
+    };
+
+    const postRes = makeRes();
+    handler({ method: "POST", url: "/" } as any, postRes.res);
+    assert.equal(postRes.state.status, 405);
+
+    const badRes = makeRes();
+    handler({ method: "GET", url: "/%E0%A4%A" } as any, badRes.res);
+    assert.equal(badRes.state.status, 400);
+
+    const okRes = makeRes();
+    handler({ method: "GET", url: "/index.html?token=abc" } as any, okRes.res);
+    assert.deepEqual(served, ["/index.html"]);
+  });
+});

@@ -173,3 +173,22 @@ test("discoverDaemons: win32 skips the existsSync probe (pipes cannot be stat'ed
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test("probeDaemonSocket: returns observation with socketAnswers=false when no daemon listens", async () => {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-probe-"));
+  const origRuntime = process.env.XDG_RUNTIME_DIR;
+  process.env.XDG_RUNTIME_DIR = tempDir;
+  try {
+    const { probeDaemonSocket } = await import("./daemon.js");
+    const obs = await probeDaemonSocket(tempDir, {
+      probeTimeoutMs: 50,
+      discoveryDir: tempDir,
+    });
+    assert.equal(obs.socketAnswers, false);
+    assert.equal(obs.liveDaemons, 0);
+  } finally {
+    if (origRuntime === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = origRuntime;
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
