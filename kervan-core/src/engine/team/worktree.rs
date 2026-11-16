@@ -5,6 +5,7 @@
 //! and performing pre-flight conflict checks before merging changes back.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::executor::TeamError;
@@ -314,6 +315,21 @@ impl WorktreeManager {
                 TeamError::new("GIT_IO_ERROR", format!("Failed to log branch diff: {}", e))
             })?;
 
+        // A failing `git log` (missing branch, corrupt ref, ...) is an error,
+        // never "no changes": treating it as empty history would fall through
+        // to the success path and destroy the worktree.
+        if !log.success() {
+            return Err(TeamError::new(
+                "GIT_LOG_FAILED",
+                format!(
+                    "Failed to inspect history of '{}' relative to '{}': {}",
+                    source_branch,
+                    target_branch,
+                    log.stderr.trim()
+                ),
+            ));
+        }
+
         if log.stdout.trim().is_empty() {
             return Ok(MergeOutcome::NoChanges);
         }
@@ -368,8 +384,11 @@ impl WorktreeManager {
                 })?;
 
                 if !squash.success() {
-                    let _ = run_command_async("git", &["reset", "--hard", "HEAD"], Some(repo_root))
-                        .await;
+                    // `git merge --squash` refuses before mutating anything, so
+                    // the failure branch is the dirty-tree branch by definition.
+                    // Never `reset --hard` here: repo_root is the operator's
+                    // live checkout and a reset would discard their staged and
+                    // unstaged changes. Propagate the error untouched.
                     return Err(TeamError::new(
                         "SQUASH_MERGE_FAILED",
                         squash.stderr.trim().to_string(),
@@ -496,6 +515,12 @@ impl WorktreeManager {
     }
 
     /// Prune orphaned worktrees and dangling branches in `.kervan/worktrees/`.
+    ///
+    /// Preservation rules: a worktree checkout or its branch is kept whenever
+    /// it may hold agent work — commits not reachable from any non-worktree
+    /// branch, or uncommitted changes on disk. Only provably-merged or
+    /// untouched residue (crashed runs whose work was already integrated) is
+    /// deleted. When in doubt, keep and warn.
     pub async fn cleanup_orphans(repo_root: &Path) -> Result<usize, TeamError> {
         if !Self::is_git_repo(repo_root).await {
             return Ok(0);
@@ -504,50 +529,154 @@ impl WorktreeManager {
         let base_dir = repo_root.join(".kervan").join("worktrees");
         let mut pruned = 0;
 
+        // Branches whose commits live nowhere else must survive: deleting
+        // them would drop the agent's committed work beyond recovery.
+        let mut preserved_branches = Self::find_unmerged_worktree_branches(repo_root).await;
+
         if base_dir.exists() {
             if let Ok(mut entries) = tokio::fs::read_dir(&base_dir).await {
                 while let Ok(Some(entry)) = entries.next_entry().await {
                     let path = entry.path();
-                    if path.is_dir() {
-                        let path_str = path.to_string_lossy().to_string();
-                        let _ = run_command_async(
-                            "git",
-                            &["worktree", "remove", "--force", &path_str],
-                            Some(repo_root),
-                        )
-                        .await;
-                        let _ = tokio::fs::remove_dir_all(&path).await;
-                        pruned += 1;
+                    if !path.is_dir() {
+                        continue;
                     }
+                    let branch = Self::branch_at(&path).await;
+                    if branch
+                        .as_deref()
+                        .is_some_and(|b| preserved_branches.contains(b))
+                    {
+                        // Keep the checkout of an unmerged branch so the
+                        // operator can inspect and merge it manually.
+                        continue;
+                    }
+                    if Self::has_uncommitted_changes(&path).await {
+                        if let Some(ref branch) = branch {
+                            preserved_branches.insert(branch.clone());
+                        }
+                        eprintln!(
+                            "[team] Preserving worktree '{}' (uncommitted changes present)",
+                            path.display()
+                        );
+                        continue;
+                    }
+                    let path_str = path.to_string_lossy().to_string();
+                    let _ = run_command_async(
+                        "git",
+                        &["worktree", "remove", "--force", &path_str],
+                        Some(repo_root),
+                    )
+                    .await;
+                    let _ = tokio::fs::remove_dir_all(&path).await;
+                    pruned += 1;
                 }
             }
         }
 
         let _ = run_command_async("git", &["worktree", "prune"], Some(repo_root)).await;
 
-        // Delete all dangling kervan/worktree/* branches
-        if let Ok(branches_out) = run_command_async(
+        // Delete only kervan/worktree/* branches without unique work left.
+        let branch_tips = Self::local_branch_tips(repo_root).await;
+        for (branch, _) in branch_tips {
+            if !branch.starts_with("kervan/worktree/") || preserved_branches.contains(&branch) {
+                continue;
+            }
+            let _ = run_command_async("git", &["branch", "-D", &branch], Some(repo_root)).await;
+        }
+
+        Ok(pruned)
+    }
+
+    /// Whether the checkout at `path` has staged or unstaged changes
+    /// (including untracked files). Unreadable or non-git paths report clean.
+    pub async fn has_uncommitted_changes(path: &Path) -> bool {
+        match run_command_async("git", &["status", "--porcelain"], Some(path)).await {
+            Ok(output) => output.success() && !output.stdout.trim().is_empty(),
+            Err(_) => false,
+        }
+    }
+
+    /// Resolve the branch checked out at `path`, if `path` is a git working tree.
+    async fn branch_at(path: &Path) -> Option<String> {
+        let output = run_command_async("git", &["rev-parse", "--abbrev-ref", "HEAD"], Some(path))
+            .await
+            .ok()?;
+        if !output.success() {
+            return None;
+        }
+        let branch = output.stdout.trim().to_string();
+        if branch.is_empty() {
+            None
+        } else {
+            Some(branch)
+        }
+    }
+
+    /// List all local branches as `(name, tip sha)` pairs.
+    async fn local_branch_tips(repo_root: &Path) -> Vec<(String, String)> {
+        let output = match run_command_async(
             "git",
             &[
                 "for-each-ref",
-                "--format=%(refname:short)",
-                "refs/heads/kervan/worktree/",
+                "--format=%(objectname) %(refname:short)",
+                "refs/heads/",
             ],
             Some(repo_root),
         )
         .await
         {
-            for branch in branches_out
-                .stdout
-                .lines()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-            {
-                let _ = run_command_async("git", &["branch", "-D", branch], Some(repo_root)).await;
+            Ok(o) if o.success() => o,
+            _ => return Vec::new(),
+        };
+        output
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let (tip, name) = line.trim().split_once(' ')?;
+                Some((name.to_string(), tip.to_string()))
+            })
+            .collect()
+    }
+
+    /// Collect `kervan/worktree/*` branches that carry commits not reachable
+    /// from any non-worktree branch (i.e. their work was never merged).
+    async fn find_unmerged_worktree_branches(repo_root: &Path) -> HashSet<String> {
+        let branch_tips = Self::local_branch_tips(repo_root).await;
+        // Compare against stable branches only: sibling worktree branches are
+        // themselves candidates for deletion, so they must not mask each
+        // other's unmerged commits.
+        let stable_tips: Vec<&str> = branch_tips
+            .iter()
+            .filter(|(name, _)| !name.starts_with("kervan/worktree/"))
+            .map(|(_, tip)| tip.as_str())
+            .collect();
+
+        let mut unmerged = HashSet::new();
+        for (name, tip) in &branch_tips {
+            if !name.starts_with("kervan/worktree/") {
+                continue;
+            }
+            if Self::has_commits_outside(repo_root, tip, &stable_tips).await {
+                unmerged.insert(name.clone());
+                eprintln!(
+                    "[team] Preserving unmerged worktree branch '{name}' (commits not reachable from any branch)"
+                );
             }
         }
+        unmerged
+    }
 
-        Ok(pruned)
+    /// Whether `tip` has commits not reachable from any of `other_tips`.
+    /// Fails closed (reports unmerged) when git cannot decide.
+    async fn has_commits_outside(repo_root: &Path, tip: &str, other_tips: &[&str]) -> bool {
+        if other_tips.is_empty() {
+            return true;
+        }
+        let mut args = vec!["rev-list", tip, "--not"];
+        args.extend_from_slice(other_tips);
+        match run_command_async("git", &args, Some(repo_root)).await {
+            Ok(output) => output.success() && !output.stdout.trim().is_empty(),
+            Err(_) => true,
+        }
     }
 
     /// Sanitize an identifier for safe filesystem path and git branch name usage.
@@ -583,5 +712,193 @@ impl WorktreeManager {
             }
         }
         files
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Create a throwaway git repo with one commit (containing `f.txt`) on `main`.
+    async fn init_repo() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let init = run_command_async("git", &["init", "-b", "main"], Some(&root))
+            .await
+            .unwrap();
+        assert!(init.success(), "git init failed: {}", init.stderr);
+        std::fs::write(root.join("f.txt"), "base\n").unwrap();
+        git_commit(&root, "init").await;
+        (dir, root)
+    }
+
+    /// Stage everything and commit with a fixed hermetic identity.
+    async fn git_commit(root: &Path, message: &str) {
+        let add = run_command_async("git", &["add", "-A"], Some(root))
+            .await
+            .unwrap();
+        assert!(add.success(), "git add failed: {}", add.stderr);
+        let commit = run_command_async(
+            "git",
+            &[
+                "-c",
+                "user.name=Kervan Test",
+                "-c",
+                "user.email=test@kervan.local",
+                "commit",
+                "-m",
+                message,
+            ],
+            Some(root),
+        )
+        .await
+        .unwrap();
+        assert!(commit.success(), "git commit failed: {}", commit.stderr);
+    }
+
+    async fn git_status(root: &Path) -> String {
+        let status = run_command_async("git", &["status", "--porcelain"], Some(root))
+            .await
+            .unwrap();
+        status.stdout
+    }
+
+    async fn branch_exists(root: &Path, branch: &str) -> bool {
+        let refname = format!("refs/heads/{}", branch);
+        let out = run_command_async("git", &["rev-parse", "--verify", &refname], Some(root))
+            .await
+            .unwrap();
+        out.success()
+    }
+
+    #[tokio::test]
+    async fn squash_merge_failure_leaves_operator_checkout_intact() {
+        // #410: a failed squash merge must not `reset --hard` the operator's
+        // checkout. The failure branch is the dirty-tree branch by definition.
+        let (_dir, root) = init_repo().await;
+
+        let wt = WorktreeManager::create_worktree(&root, "t", "a", None)
+            .await
+            .unwrap();
+        std::fs::write(wt.path.join("f.txt"), "agent edit\n").unwrap();
+        assert!(WorktreeManager::commit_task(&wt.path, "agent change", None)
+            .await
+            .unwrap()
+            .is_some());
+
+        // Operator has an uncommitted modification to the same file.
+        std::fs::write(root.join("f.txt"), "operator edit\n").unwrap();
+
+        let target = WorktreeManager::get_current_branch(&root).await.unwrap();
+        let outcome = WorktreeManager::merge_task_branch(
+            &root,
+            &target,
+            &wt.branch_name,
+            GitMergeStrategy::Squash,
+            None,
+        )
+        .await;
+
+        let err = outcome.expect_err("squash over a dirty checkout must fail");
+        assert_eq!(err.code, "SQUASH_MERGE_FAILED");
+        assert_eq!(
+            std::fs::read_to_string(root.join("f.txt")).unwrap(),
+            "operator edit\n",
+            "operator's unstaged change must survive the failed squash"
+        );
+        assert!(
+            git_status(&root).await.contains("M f.txt"),
+            "operator's modification must still be present"
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_task_branch_errors_when_history_lookup_fails() {
+        // #410: a failing `git log` must be an error, never "no changes"
+        // (which falls into the success arm and destroys the worktree).
+        let (_dir, root) = init_repo().await;
+        let target = WorktreeManager::get_current_branch(&root).await.unwrap();
+
+        let outcome = WorktreeManager::merge_task_branch(
+            &root,
+            &target,
+            "kervan/worktree/missing",
+            GitMergeStrategy::Commit,
+            None,
+        )
+        .await;
+
+        let err = outcome.expect_err("missing source branch must error");
+        assert_eq!(err.code, "GIT_LOG_FAILED");
+    }
+
+    #[tokio::test]
+    async fn cleanup_orphans_preserves_unmerged_and_dirty_worktrees() {
+        // #410: cleanup_orphans must not delete worktree branches whose
+        // commits are unreachable from any other branch, nor dirty checkouts.
+        let (_dir, root) = init_repo().await;
+
+        // Agent A: committed but unmerged work — must survive.
+        let wt_a = WorktreeManager::create_worktree(&root, "t", "a", None)
+            .await
+            .unwrap();
+        std::fs::write(wt_a.path.join("a.txt"), "work\n").unwrap();
+        WorktreeManager::commit_task(&wt_a.path, "a work", None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Agent B: never wrote anything — residue, must be pruned.
+        let wt_b = WorktreeManager::create_worktree(&root, "t", "b", None)
+            .await
+            .unwrap();
+
+        // Agent C: committed work already merged into the target branch —
+        // residue, must be pruned.
+        let wt_c = WorktreeManager::create_worktree(&root, "t", "c", None)
+            .await
+            .unwrap();
+        std::fs::write(wt_c.path.join("c.txt"), "c\n").unwrap();
+        WorktreeManager::commit_task(&wt_c.path, "c work", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let merge = run_command_async(
+            "git",
+            &[
+                "-c",
+                "user.name=Kervan Test",
+                "-c",
+                "user.email=test@kervan.local",
+                "merge",
+                "--no-edit",
+                &wt_c.branch_name,
+            ],
+            Some(&root),
+        )
+        .await
+        .unwrap();
+        assert!(merge.success(), "merging agent C failed: {}", merge.stderr);
+
+        // Agent D: uncommitted changes on disk — must survive.
+        let wt_d = WorktreeManager::create_worktree(&root, "t", "d", None)
+            .await
+            .unwrap();
+        std::fs::write(wt_d.path.join("d.txt"), "wip\n").unwrap();
+
+        WorktreeManager::cleanup_orphans(&root).await.unwrap();
+
+        assert!(
+            wt_a.path.exists(),
+            "unmerged committed worktree must survive"
+        );
+        assert!(branch_exists(&root, &wt_a.branch_name).await);
+        assert!(!wt_b.path.exists(), "empty worktree must be pruned");
+        assert!(!branch_exists(&root, &wt_b.branch_name).await);
+        assert!(!wt_c.path.exists(), "merged worktree must be pruned");
+        assert!(!branch_exists(&root, &wt_c.branch_name).await);
+        assert!(wt_d.path.exists(), "dirty worktree must survive");
+        assert!(branch_exists(&root, &wt_d.branch_name).await);
+        assert!(std::fs::read_to_string(wt_d.path.join("d.txt")).unwrap() == "wip\n");
     }
 }
