@@ -7,6 +7,8 @@ use crate::tools::trait_def::*;
 const IMAGE_API_TIMEOUT_SECS: u64 = 120;
 /// Timeout for downloading the generated image bytes.
 const IMAGE_DOWNLOAD_TIMEOUT_SECS: u64 = 60;
+/// Cap on downloaded image size (guards against runaway responses).
+const IMAGE_DOWNLOAD_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Image generation tool — calls CogView-4 via GLM OpenAI-compatible API
 pub struct ImageGenTool {
@@ -166,18 +168,32 @@ impl Tool for ImageGenTool {
                 ToolError::ExecutionFailed(format!("Unexpected API response format: {}", resp_json))
             })?;
 
-        // Download the generated image
-        let image_response = self
-            .http_client
-            .get(image_url)
-            .timeout(std::time::Duration::from_secs(IMAGE_DOWNLOAD_TIMEOUT_SECS))
-            .send()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to download image: {}", e)))?;
+        // Download the generated image through the shared SSRF guard: the
+        // provider URL is remote-influenceable on proxy/relay providers, so
+        // the scheme, host range, resolved addresses, and every redirect hop
+        // must be validated the same way as other outbound fetches
+        // (see net_guard — a single shared implementation for every
+        // outbound consumer).
+        if !image_url.starts_with("http://") && !image_url.starts_with("https://") {
+            return Err(ToolError::ExecutionFailed(
+                "Image URL must start with http:// or https://".into(),
+            ));
+        }
+        let image_response = crate::net_guard::guarded_fetch(
+            image_url,
+            std::time::Duration::from_secs(IMAGE_DOWNLOAD_TIMEOUT_SECS),
+            IMAGE_DOWNLOAD_MAX_BYTES,
+        )
+        .await
+        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to download image: {}", e)))?;
 
-        let image_bytes = image_response.bytes().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read image bytes: {}", e))
-        })?;
+        if !(200..300).contains(&image_response.status) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Image download failed with HTTP status {}",
+                image_response.status
+            )));
+        }
+        let image_bytes = image_response.body;
 
         let base64_data = base64_encode_bytes(&image_bytes);
 
@@ -205,7 +221,7 @@ impl Tool for ImageGenTool {
     }
 }
 
-fn base64_encode_bytes(bytes: &bytes::Bytes) -> String {
+fn base64_encode_bytes(bytes: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut result = String::with_capacity((bytes.len() * 4).div_ceil(3));
     for chunk in bytes.chunks(3) {

@@ -648,7 +648,7 @@ Daemon-side attachment parsing (IPC `doc_upload`, e.g. gateway file uploads) run
 
 ### 🌐 Outbound Fetch SSRF Guard (`net_guard`)
 
-Every outbound fetch of a model- or peer-supplied URL — `WebFetchTool` (read-only, so headless engines run it without operator approval) and `TemplateEngine::import_template_url` — validates the target before the first request and re-validates each redirect hop through `kervan-core/src/net_guard.rs`:
+Every outbound fetch of a model- or peer-supplied URL — `WebFetchTool` (read-only, so headless engines run it without operator approval), `TemplateEngine::import_template_url`, and the `ImageGenTool` provider-returned download URL (remote-influenceable on proxy/relay providers) — validates the target before the first request and re-validates each redirect hop through `kervan-core/src/net_guard.rs`:
 
 - Only `http://` / `https://` without embedded credentials are fetchable.
 - The host must not be an IP literal in a forbidden range, and DNS names must resolve exclusively to allowed addresses: "this network" 0/8, loopback, RFC 1918, CGNAT, link-local (including cloud metadata `169.254.169.254`), IPv4 multicast/reserved/benchmarking, IPv6 unique-local/site-local/link-local/multicast/documentation, and IPv4-mapped/compatible IPv6 all fail closed. This keeps prompt-injected pages from steering the daemon at localhost services, the LAN, or instance-metadata endpoints.
@@ -1201,12 +1201,12 @@ merge — so its behaviour is stated here as it IS, not as an aspiration:
   `secret`, `password`, case-insensitive, `:` or `=`), `sk-…`, `ghp_…`,
   `github_pat_…`, `AKIA…` (AWS), `xox[baprs]-…` (Slack). Adding a rule is the
   only way to widen what counts as a secret; the span logic below never decides
-  *whether* something is a secret.
+  _whether_ something is a secret.
 - **One input, union of spans.** All rules are matched against the SAME input
   text and the union of their byte spans is masked with `[REDACTED]`. A rule can
   no longer consume a prefix of a longer secret and hand the remainder back
   (`api_key: api_key=SECRET` used to leave `=SECRET` in the clear, #384).
-- **Overlapping keyword scan.** The `key = value` rule is matched at *every*
+- **Overlapping keyword scan.** The `key = value` rule is matched at _every_
   plausible start offset (an ASCII letter), not through `find_iter` — a
   non-overlapping scan never examines a pair nested inside another pair's value
   (`api_key: api_key: SECRET` used to leak the inner secret, #388). The span

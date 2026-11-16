@@ -443,11 +443,15 @@ impl AnthropicClient {
             }
         };
 
-        eprintln!("[DEBUG] API call URL: {}", url);
-        eprintln!(
-            "[DEBUG] base_url={}, api_path={:?}",
-            self.base_url, self.api_path
-        );
+        // Opt-in diagnostics only: the endpoint URL is configuration-derived
+        // and must not reach stderr during normal operation.
+        if super::debug_logging_enabled() {
+            eprintln!("[DEBUG] API call URL: {}", url);
+            eprintln!(
+                "[DEBUG] base_url={}, api_path={:?}",
+                self.base_url, self.api_path
+            );
+        }
 
         let response = self
             .http_client

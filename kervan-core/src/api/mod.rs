@@ -6,6 +6,14 @@ pub mod openai_client;
 pub mod retry;
 pub mod unified;
 
+/// True when `KERVAN_DEBUG` is set in the environment to a non-zero value.
+/// Gates diagnostic logging in the API clients so request internals never
+/// reach stderr during normal operation (base URLs and request bodies are
+/// sensitive and must not leak into logs).
+pub(crate) fn debug_logging_enabled() -> bool {
+    std::env::var_os("KERVAN_DEBUG").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 /// True when `base_url` targets the OpenCode managed-inference gateway
 /// (`opencode.ai` or a subdomain). That gateway requires every request to
 /// carry a stable `x-opencode-session` header for routing and prompt-cache
