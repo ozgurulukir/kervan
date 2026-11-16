@@ -130,17 +130,16 @@ impl Tool for FileReadTool {
                         let stub = cache
                             .build_stub(&resolved)
                             .unwrap_or_else(|| "[File cache hit: content unchanged.]".to_string());
-                        // Still need line_count for the response
-                        let content = tokio::fs::read_to_string(&resolved).await.map_err(|e| {
-                            ToolError::ExecutionFailed(format!("Failed to read file: {}", e))
-                        })?;
-                        let line_count = content.lines().count();
+                        // A cache hit returns a one-line stub, NOT the file body —
+                        // so `lines_read` must be 0. Reporting the file's real line
+                        // count here made the transcript claim lines were delivered
+                        // that the model never saw (issue #415, defect 4); the stub
+                        // text itself carries the cached file's line count.
                         return Ok(ToolResult {
                             data: json!({
                                 "content": stub,
                                 "file_path": resolved.to_string_lossy(),
-                                "total_lines": line_count,
-                                "lines_read": line_count,
+                                "lines_read": 0,
                                 "offset": 0,
                                 "cache_hit": true,
                             }),
@@ -376,5 +375,45 @@ mod tests {
         assert_eq!(tool.name(), "FileRead");
         assert!(tool.is_read_only(&json!({})));
         assert!(tool.is_concurrency_safe(&json!({})));
+    }
+
+    // Regression (issue #415, defect 4): a cache hit returns a one-line stub,
+    // so the payload must not claim the file's full line count was read.
+    #[tokio::test]
+    async fn test_cache_hit_reports_zero_lines_read_with_flag() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("cached.txt");
+        std::fs::write(&file_path, "line1\nline2\nline3\nline4\nline5").unwrap();
+
+        let cache = Arc::new(tokio::sync::Mutex::new(
+            crate::infra::file_cache::FileCache::default_capacity(),
+        ));
+        cache
+            .lock()
+            .await
+            .record(&file_path, "line1\nline2\nline3\nline4\nline5");
+
+        let mut ctx = make_context(dir.path());
+        ctx.file_cache = Some(cache);
+
+        let tool = FileReadTool::new(vec![]);
+        let result = tool
+            .call(
+                json!({"file_path": file_path.to_str().unwrap()}),
+                &ctx,
+                &NoopProgress,
+            )
+            .await
+            .unwrap();
+
+        assert!(!result.is_error);
+        let content = result.data["content"].as_str().unwrap();
+        assert!(content.contains("cache hit"), "content: {content}");
+        // The stub must not re-deliver the file body.
+        assert!(!content.contains("line3"));
+        assert_eq!(result.data["lines_read"], 0);
+        assert_eq!(result.data["cache_hit"], true);
+        // No misleading total_lines claim on a stub payload.
+        assert!(result.data.get("total_lines").is_none());
     }
 }

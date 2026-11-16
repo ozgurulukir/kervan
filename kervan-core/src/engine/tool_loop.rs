@@ -55,11 +55,28 @@ pub fn extract_text(content_blocks: &[ContentBlock]) -> Option<String> {
     }
 }
 
+/// Max chars per tool result to avoid exceeding API limits (especially for
+/// OpenAI-compatible APIs). Measured in characters so the guard and the
+/// `chars().take()` truncation agree — a byte-based comparison would let
+/// multi-byte text slip through up to 4x the cap.
+const MAX_TOOL_RESULT_CHARS: usize = 200_000;
+
+/// Cap a tool-result string at `MAX_TOOL_RESULT_CHARS` characters, appending
+/// a truncation marker that reports the true character total.
+fn truncate_tool_result_text(s: &str) -> String {
+    let total_chars = s.chars().count();
+    if total_chars <= MAX_TOOL_RESULT_CHARS {
+        return s.to_string();
+    }
+    format!(
+        "{}\n\n[… truncated, {} total chars]",
+        s.chars().take(MAX_TOOL_RESULT_CHARS).collect::<String>(),
+        total_chars
+    )
+}
+
 /// Build a user message containing tool results.
 pub fn build_tool_result_message(results: &[ToolExecutionResult]) -> Message {
-    // Max chars per tool result to avoid exceeding API limits (especially for OpenAI-compatible APIs)
-    const MAX_TOOL_RESULT_CHARS: usize = 200_000;
-
     let content_blocks: Vec<Value> = results
         .iter()
         .map(|r| {
@@ -67,30 +84,12 @@ pub fn build_tool_result_message(results: &[ToolExecutionResult]) -> Message {
             let raw_output = strip_base64_images(&r.output);
             // API requires content to be a string or array of content blocks, not an object
             let content = match &raw_output {
-                Value::String(s) => {
-                    if s.len() > MAX_TOOL_RESULT_CHARS {
-                        Value::String(format!(
-                            "{}\n\n[… truncated, {} total chars]",
-                            s.chars().take(MAX_TOOL_RESULT_CHARS).collect::<String>(),
-                            s.len()
-                        ))
-                    } else {
-                        Value::String(s.clone())
-                    }
-                }
+                Value::String(s) => Value::String(truncate_tool_result_text(s)),
                 Value::Null => Value::String(String::new()),
                 Value::Array(arr) => Value::Array(arr.clone()),
                 other => {
                     let s = serde_json::to_string(other).unwrap_or_default();
-                    if s.len() > MAX_TOOL_RESULT_CHARS {
-                        Value::String(format!(
-                            "{}\n\n[… truncated, {} total chars]",
-                            s.chars().take(MAX_TOOL_RESULT_CHARS).collect::<String>(),
-                            s.len()
-                        ))
-                    } else {
-                        Value::String(s)
-                    }
+                    Value::String(truncate_tool_result_text(&s))
                 }
             };
             serde_json::json!({
@@ -178,5 +177,77 @@ pub fn accumulate_usage(total: &mut Usage, delta: &Value) {
         .and_then(|v| v.as_u64())
     {
         *total.cache_read_input_tokens.get_or_insert(0) += cache_read;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::message::ApiUserMessage;
+    use serde_json::json;
+
+    fn result_with_output(output: Value) -> ToolExecutionResult {
+        ToolExecutionResult {
+            tool_use_id: "t1".to_string(),
+            tool_name: "Test".to_string(),
+            output,
+            is_error: false,
+        }
+    }
+
+    // Regression (issue #415, defect 2): the cap guard must count characters,
+    // not bytes — multi-byte text under the char cap must reach the wire
+    // intact instead of being truncated because its byte length overshoots.
+    #[test]
+    fn multibyte_string_under_char_cap_is_not_truncated() {
+        // 150_000 four-byte chars = 600_000 bytes: over the old byte guard,
+        // but comfortably under the 200_000 char cap.
+        let s = "😀".repeat(150_000);
+        let msg = build_tool_result_message(&[result_with_output(Value::String(s))]);
+        let MessageContent::User { message, .. } = msg.content else {
+            panic!("expected user message");
+        };
+        let content = &message.content[0]["content"];
+        let rendered = content.as_str().unwrap();
+        assert_eq!(rendered.chars().count(), 150_000);
+        assert!(!rendered.contains("truncated"));
+    }
+
+    #[test]
+    fn oversized_string_is_truncated_at_char_boundary_with_char_count() {
+        let s = "a".repeat(250_000);
+        let msg = build_tool_result_message(&[result_with_output(Value::String(s))]);
+        let MessageContent::User { message, .. } = msg.content else {
+            panic!("expected user message");
+        };
+        let rendered = message.content[0]["content"].as_str().unwrap();
+        let marker = "[… truncated, 250000 total chars]";
+        assert!(rendered.contains(marker), "marker missing: {rendered}");
+        // Payload body + marker: body is exactly MAX chars plus the marker.
+        let body = rendered.trim_end_matches(marker).trim_end();
+        assert_eq!(body.chars().count(), MAX_TOOL_RESULT_CHARS);
+    }
+
+    #[test]
+    fn oversized_serialized_object_is_truncated_with_char_count() {
+        let obj = json!({"data": "x".repeat(250_000)});
+        let msg = build_tool_result_message(&[result_with_output(obj)]);
+        let MessageContent::User { message, .. } = msg.content else {
+            panic!("expected user message");
+        };
+        let rendered = message.content[0]["content"].as_str().unwrap();
+        assert!(rendered.contains("truncated"));
+        assert!(rendered.contains("total chars"));
+    }
+
+    #[test]
+    fn tool_result_blocks_carry_ids() {
+        let msg = build_tool_result_message(&[result_with_output(json!("hi"))]);
+        let MessageContent::User { message, .. } = msg.content else {
+            panic!("expected user message");
+        };
+        assert_eq!(message.content[0]["type"], "tool_result");
+        assert_eq!(message.content[0]["tool_use_id"], "t1");
+        let _: &ApiUserMessage = &message; // schema shape stays intact
     }
 }

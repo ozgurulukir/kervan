@@ -477,6 +477,12 @@ Request with primary model
 └─ Success ◀────────────── Return response
 ```
 
+A healthy response clears the per-model retry counters, so the limits above
+count *consecutive* failures: three 5xx spread across a long query, each
+followed by healthy turns, never trip the fallback/exhausted branch. Any model
+downgrade already taken is kept for the rest of the query (no ping-ponging back
+to a primary that was failing moments ago).
+
 #### Configuration
 
 ```json

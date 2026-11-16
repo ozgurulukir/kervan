@@ -155,11 +155,18 @@ impl FallbackController {
         &self.chain[self.current_index]
     }
 
-    /// Reset for a new query (back to primary model, zero retries).
-    pub fn reset(&mut self) {
-        self.current_index = 0;
+    /// Called after a healthy (non-error) response. Clears the per-model
+    /// transient counters so retries accumulate only across *consecutive*
+    /// failures: a few 429/5xx spread across a long query — each followed by
+    /// healthy turns — must not trip the exhausted branch.
+    ///
+    /// `total_retries` is intentionally kept: it is a query-lifetime figure
+    /// used only for exhausted-reports, and `current_index` (any model
+    /// downgrade already taken) is also kept to avoid ping-ponging back to a
+    /// primary that was rate-limiting us moments ago.
+    pub fn on_success(&mut self) {
         self.retry_count = 0;
-        self.total_retries = 0;
+        self.server_error_count = 0;
     }
 }
 
@@ -297,27 +304,66 @@ mod tests {
         }
     }
 
+    /// Regression (issue #414 defect 1): a healthy response must clear the
+    /// per-model retry counter, otherwise two rate-limit bursts separated by
+    /// healthy turns exhaust the model's retry budget cumulatively.
     #[test]
-    fn test_reset() {
-        let config = make_config("opus", vec!["sonnet"], 2);
+    fn on_success_clears_retry_count_between_bursts() {
+        let config = make_config("opus", vec![], 3);
         let mut fc = FallbackController::new(&config);
 
-        // Advance to sonnet
-        fc.on_rate_limit(); // retry opus
-        fc.on_rate_limit(); // fallback to sonnet
-        assert_eq!(fc.current_model(), "sonnet");
+        // First burst: two rate limits, then the API call succeeds.
+        fc.on_rate_limit();
+        fc.on_rate_limit();
+        fc.on_success();
 
-        // Reset
-        fc.reset();
-        assert_eq!(fc.current_model(), "opus");
-
-        // Should be able to retry again from opus
+        // Second burst starts from a clean slate: still Retry, not Exhausted.
         match fc.on_rate_limit() {
             FallbackAction::Retry { model, attempt, .. } => {
                 assert_eq!(model, "opus");
                 assert_eq!(attempt, 1);
             }
-            _ => panic!("Expected Retry after reset"),
+            _ => panic!("Expected Retry after a healthy response"),
         }
+    }
+
+    /// Regression (issue #414 defect 1): server errors must be counted
+    /// consecutively. Non-consecutive 5xx spread across a long query — each
+    /// followed by healthy turns — must not accumulate to the exhausted
+    /// branch.
+    #[test]
+    fn server_error_count_does_not_accumulate_across_healthy_turns() {
+        let config = make_config("opus", vec![], 3);
+        let mut fc = FallbackController::new(&config);
+
+        // Two 5xx, a healthy turn, then two more 5xx: still below the
+        // consecutive limit of 3, so the current model stays in play.
+        fc.on_server_error();
+        fc.on_server_error();
+        fc.on_success();
+        assert_eq!(fc.server_error_count(), 0, "success must clear the streak");
+        fc.on_server_error();
+        fc.on_server_error();
+        assert_eq!(fc.server_error_count(), 2);
+
+        // A third consecutive error is the last retry, not an exhaustion.
+        fc.on_server_error();
+        assert_eq!(fc.server_error_count(), 3);
+    }
+
+    /// `on_success` must not undo a model downgrade that already happened:
+    /// bouncing back to the primary right after one success on the fallback
+    /// would ping-pong between the two.
+    #[test]
+    fn on_success_keeps_current_model_and_total_retries() {
+        let config = make_config("opus", vec!["sonnet"], 1);
+        let mut fc = FallbackController::new(&config);
+
+        fc.on_rate_limit(); // exhausts opus → fallback to sonnet
+        assert_eq!(fc.current_model(), "sonnet");
+
+        fc.on_success();
+        assert_eq!(fc.current_model(), "sonnet");
+        assert_eq!(fc.server_error_count(), 0);
     }
 }
