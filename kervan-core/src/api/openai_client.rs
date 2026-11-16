@@ -379,25 +379,16 @@ impl OpenAiClient {
         if !response.status().is_success() {
             let message = response.text().await.unwrap_or_default();
             if status == 400 {
-                // Dump the request for debugging message format issues
-                eprintln!("=== API 400 Bad Request ===");
-                if let Some(msgs) = body.get("messages") {
-                    if let Some(arr) = msgs.as_array() {
-                        for (i, m) in arr.iter().enumerate() {
+                // Opt-in diagnostics (`KERVAN_DEBUG=1`): log message shape
+                // only — roles and payload sizes, never content — so the
+                // conversation never escapes the DLP pipeline into logs.
+                if super::debug_logging_enabled() {
+                    eprintln!("=== API 400 Bad Request ===");
+                    if let Some(msgs) = body.get("messages").and_then(|m| m.as_array()) {
+                        for (i, m) in msgs.iter().enumerate() {
                             let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("?");
-                            let content = m
-                                .get("content")
-                                .map(|c| {
-                                    let s = c.to_string();
-                                    if s.len() > 200 {
-                                        // Safe UTF-8 truncation
-                                        let truncated: String = s.chars().take(200).collect();
-                                        format!("{}...[{}chars]", truncated, s.len())
-                                    } else {
-                                        s
-                                    }
-                                })
-                                .unwrap_or_default();
+                            let content_len =
+                                m.get("content").map(|c| c.to_string().len()).unwrap_or(0);
                             let tc = m
                                 .get("tool_calls")
                                 .map(|t| format!(" tool_calls:{}", t.to_string().len()))
@@ -407,11 +398,17 @@ impl OpenAiClient {
                                 .and_then(|t| t.as_str())
                                 .map(|s| format!(" tool_call_id:{}", s))
                                 .unwrap_or_default();
-                            eprintln!("  [{}] role={}{}{} content={}", i, role, tc, tid, content);
+                            eprintln!(
+                                "  [{}] role={}{}{} content_len={}",
+                                i, role, tc, tid, content_len
+                            );
                         }
                     }
+                    // Provider error text: first line only, truncated.
+                    let first_line = message.lines().next().unwrap_or("");
+                    let truncated: String = first_line.chars().take(200).collect();
+                    eprintln!("=== Response: {} ===", truncated);
                 }
-                eprintln!("=== Response: {} ===", message);
             }
             return Err(match status {
                 401 => ApiError::AuthError,

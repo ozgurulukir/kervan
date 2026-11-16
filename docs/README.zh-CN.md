@@ -727,6 +727,7 @@ kervan
 - `ANTHROPIC_MODEL` — 覆盖配置中的模型（当 `KERVAN_MODEL` 未设置时回退）
 - `ANTHROPIC_BASE_URL` — OpenAI 兼容 API 地址
 - `BRAVE_SEARCH_API_KEY` — Web 搜索 API 密钥
+- `KERVAN_DEBUG` — 设置为任意非空且非 `0` 的值以启用 Rust API 客户端的诊断性 stderr 日志（端点 URL 构造与请求形态）；默认不设置，请求内部信息不会进入日志
 
 ## 完整命令列表
 

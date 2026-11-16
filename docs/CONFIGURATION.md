@@ -339,6 +339,8 @@ Environment variables:
 - `KERVAN_TELEGRAM_SESSION` / `KERVAN_FEISHU_SESSION` / `KERVAN_WHATSAPP_SESSION` — shared-session tag each gateway connects under (default `home`); same key semantics as the browser's `?session=` — one distinct tag per gateway keeps gateway stream events separate from interactive sessions
 - `KERVAN_CORE_BIN` — CLI's daemon-binary override: the path the CLI launches (or probes) when starting the core daemon itself, instead of `./kervan-core/target/release/kervan-core`
 - `KERVAN_VIM` — set to `1` to start the CLI readline in vi mode (same as `--vim`)
+- `NODE_READLINE_VI_MODE` — Node readline vi-mode keybindings for the CLI (consumed by Node's readline when `KERVAN_VIM` activates vi mode)
+- `KERVAN_DEBUG` — set to any non-empty value other than `0` to opt in to diagnostic stderr logging in the Rust API clients (endpoint URL construction and request shape); unset by default so request internals never reach logs
 - `XDG_RUNTIME_DIR` — daemon socket location on Linux
 
 ### 5-Tier Configuration Hierarchy

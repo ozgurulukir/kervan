@@ -6,6 +6,19 @@ pub mod openai_client;
 pub mod retry;
 pub mod unified;
 
+/// True when the given environment value enables diagnostic debug logging.
+pub(crate) fn is_debug_logging_enabled(val: Option<&std::ffi::OsStr>) -> bool {
+    val.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// True when `KERVAN_DEBUG` is set in the environment to a non-zero value.
+/// Gates diagnostic logging in the API clients so request internals never
+/// reach stderr during normal operation (base URLs and request bodies are
+/// sensitive and must not leak into logs).
+pub(crate) fn debug_logging_enabled() -> bool {
+    is_debug_logging_enabled(std::env::var_os("KERVAN_DEBUG").as_deref())
+}
+
 /// True when `base_url` targets the OpenCode managed-inference gateway
 /// (`opencode.ai` or a subdomain). That gateway requires every request to
 /// carry a stable `x-opencode-session` header for routing and prompt-cache
@@ -68,5 +81,16 @@ mod tests {
             opencode_session_id(Some("bad value"), "fallback"),
             "fallback"
         );
+    }
+
+    #[test]
+    fn debug_logging_flag_evaluation() {
+        use std::ffi::OsStr;
+        assert!(!is_debug_logging_enabled(None));
+        assert!(!is_debug_logging_enabled(Some(OsStr::new(""))));
+        assert!(!is_debug_logging_enabled(Some(OsStr::new("0"))));
+        assert!(is_debug_logging_enabled(Some(OsStr::new("1"))));
+        assert!(is_debug_logging_enabled(Some(OsStr::new("true"))));
+        assert!(is_debug_logging_enabled(Some(OsStr::new("verbose"))));
     }
 }
