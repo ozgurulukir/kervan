@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import * as crypto from "crypto";
+import { pathToFileURL } from "url";
 import { WebSocketServer, WebSocket } from "ws";
 import { createLogger } from "kervan-ipc/logger";
 import { isOriginAllowed } from "./origin.js";
@@ -79,7 +80,7 @@ function loadExpectedToken(): string {
   return crypto.randomBytes(16).toString("hex");
 }
 
-function isValidToken(
+export function isValidToken(
   providedToken: string | null | undefined,
   expectedToken: string,
 ): boolean {
@@ -169,9 +170,34 @@ async function serveStatic(res: http.ServerResponse, urlPath: string) {
   }
 }
 
-// ═══════════════════════════════════════════════════════════════
-// Main
-// ═══════════════════════════════════════════════════════════════
+export function createHttpHandler(
+  serve: (
+    res: http.ServerResponse,
+    urlPath: string,
+  ) => Promise<void> = serveStatic,
+): http.RequestListener {
+  return (req, res) => {
+    if (req.method !== "GET") {
+      res.writeHead(405, securityResponseHeaders());
+      res.end();
+      return;
+    }
+    // Strip the query string and decode percent-escapes before resolving the
+    // file path: the printed entry URL is "/?token=...", which must serve
+    // index.html, and "/..%2F.." style escapes must hit the boundary check.
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(
+        new URL(req.url || "/", "http://localhost").pathname,
+      );
+    } catch {
+      res.writeHead(400, securityResponseHeaders());
+      res.end("Bad Request");
+      return;
+    }
+    void serve(res, pathname);
+  };
+}
 async function main() {
   const cfg = loadConfig();
   const args = process.argv.slice(2);
@@ -201,27 +227,7 @@ async function main() {
   logger.info(`Found daemon pid=${daemon.pid} cwd=${daemon.cwd}`);
 
   // HTTP server
-  const server = http.createServer((req, res) => {
-    if (req.method !== "GET") {
-      res.writeHead(405, securityResponseHeaders());
-      res.end();
-      return;
-    }
-    // Strip the query string and decode percent-escapes before resolving the
-    // file path: the printed entry URL is "/?token=...", which must serve
-    // index.html, and "/..%2F.." style escapes must hit the boundary check.
-    let pathname: string;
-    try {
-      pathname = decodeURIComponent(
-        new URL(req.url || "/", "http://localhost").pathname,
-      );
-    } catch {
-      res.writeHead(400, securityResponseHeaders());
-      res.end("Bad Request");
-      return;
-    }
-    void serveStatic(res, pathname);
-  });
+  const server = http.createServer(createHttpHandler());
 
   // Surface listen failures (e.g. port already in use) instead of letting the
   // unhandled 'error' event crash with a raw stack trace.
@@ -806,7 +812,20 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  logger.error(`Fatal: ${err}`);
-  process.exit(1);
-});
+const isMainEntry = (() => {
+  try {
+    return (
+      Boolean(process.argv[1]) &&
+      import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href
+    );
+  } catch {
+    return false;
+  }
+})();
+
+if (isMainEntry) {
+  main().catch((err) => {
+    logger.error(`Fatal: ${err}`);
+    process.exit(1);
+  });
+}

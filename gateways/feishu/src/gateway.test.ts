@@ -1,0 +1,145 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  parseCardActionLine,
+  parseIncomingEventLine,
+  sendPlainReply,
+  sendReply,
+} from "./gateway.js";
+
+describe("feishu gateway chunk-send and consumer plumbing", () => {
+  test("sendReply formats markdown and sends each chunk with markdown=true", async () => {
+    const sent: Array<{ chatId: string; text: string; markdown?: boolean }> =
+      [];
+    const longText = Array.from(
+      { length: 120 },
+      (_, i) => `Line ${i}: **bold**`,
+    ).join("\n");
+
+    await sendReply("oc_chat1", longText, async (chatId, text, markdown) => {
+      sent.push({ chatId, text, markdown });
+    });
+
+    assert.ok(sent.length >= 1);
+    for (const chunk of sent) {
+      assert.equal(chunk.chatId, "oc_chat1");
+      assert.equal(chunk.markdown, true);
+      assert.ok(chunk.text.length > 0);
+    }
+  });
+
+  test("sendPlainReply splits long text and sends each chunk with markdown=false", async () => {
+    const sent: Array<{ chatId: string; text: string; markdown?: boolean }> =
+      [];
+    const longText = "x".repeat(16000);
+
+    await sendPlainReply(
+      "oc_chat2",
+      longText,
+      async (chatId, text, markdown) => {
+        sent.push({ chatId, text, markdown });
+      },
+    );
+
+    assert.ok(
+      sent.length >= 2,
+      "expected multiple chunks for 16000-char message",
+    );
+    assert.equal(sent.map((c) => c.text).join(""), longText);
+    for (const chunk of sent) {
+      assert.equal(chunk.chatId, "oc_chat2");
+      assert.equal(chunk.markdown, false);
+    }
+  });
+
+  test("parseCardActionLine filters invalid JSON, unrecognized actions, and unallowlisted chats", () => {
+    assert.equal(parseCardActionLine("{bad json", ["oc_ok"]), null);
+    assert.equal(
+      parseCardActionLine(JSON.stringify({ foo: "bar" }), ["oc_ok"]),
+      null,
+    );
+
+    const cardPayload = (chatId: string) =>
+      JSON.stringify({
+        open_chat_id: chatId,
+        action: { value: { perm_action: "allow" } },
+      });
+
+    assert.equal(parseCardActionLine(cardPayload("oc_evil"), ["oc_ok"]), null);
+    assert.deepEqual(parseCardActionLine(cardPayload("oc_ok"), ["oc_ok"]), {
+      chatId: "oc_ok",
+      decision: "allow",
+    });
+  });
+
+  test("parseIncomingEventLine filters non-message events, self-messages, empty content, and unallowlisted chats", () => {
+    const botId = "ou_bot";
+    const allow = ["oc_ok"];
+
+    assert.equal(parseIncomingEventLine("{not json", botId, allow), null);
+    assert.equal(
+      parseIncomingEventLine(
+        JSON.stringify({
+          type: "other_event",
+          chat_id: "oc_ok",
+          content: "hi",
+        }),
+        botId,
+        allow,
+      ),
+      null,
+    );
+    assert.equal(
+      parseIncomingEventLine(
+        JSON.stringify({
+          type: "im.message.receive_v1",
+          sender_id: botId,
+          chat_id: "oc_ok",
+          content: "hi",
+        }),
+        botId,
+        allow,
+      ),
+      null,
+    );
+    assert.equal(
+      parseIncomingEventLine(
+        JSON.stringify({
+          type: "im.message.receive_v1",
+          sender_id: "ou_user",
+          chat_id: "oc_ok",
+          content: "   ",
+        }),
+        botId,
+        allow,
+      ),
+      null,
+    );
+    assert.equal(
+      parseIncomingEventLine(
+        JSON.stringify({
+          type: "im.message.receive_v1",
+          sender_id: "ou_user",
+          chat_id: "oc_evil",
+          content: "hello",
+        }),
+        botId,
+        allow,
+      ),
+      null,
+    );
+
+    const valid = parseIncomingEventLine(
+      JSON.stringify({
+        type: "im.message.receive_v1",
+        sender_id: "ou_user",
+        chat_id: "oc_ok",
+        content: "hello",
+      }),
+      botId,
+      allow,
+    );
+    assert.equal(valid?.content, "hello");
+    assert.equal(valid?.chat_id, "oc_ok");
+  });
+});

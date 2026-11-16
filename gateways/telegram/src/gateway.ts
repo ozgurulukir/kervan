@@ -429,7 +429,11 @@ async function main() {
           text: `${label} <code>${pending.tool_name}</code>${stale}`,
           parse_mode: "HTML",
         })
-        .catch(() => {});
+        .catch((err) => {
+          logger.debug(
+            `Failed to edit permission message: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
     }
     return delivered ? "applied" : "stale";
   }
@@ -847,7 +851,11 @@ async function main() {
       // Close the control channel before the main connection: disconnecting
       // the main client fires its onDisconnect handler, which exits the
       // process and would skip this cleanup.
-      control.close().catch(() => {});
+      control.close().catch((err) => {
+        logger.debug(
+          `Failed to close control channel on quit: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
       ipcClient.disconnect().catch(() => {});
       try {
         fs.unlinkSync(PID_FILE);
@@ -1154,10 +1162,17 @@ async function main() {
               ? "This request has expired"
               : "No pending request",
       });
-    } catch {
+    } catch (err) {
+      logger.debug(
+        `Failed to process permission callback: ${err instanceof Error ? err.message : String(err)}`,
+      );
       try {
         await ctx.answerCallbackQuery({ text: "Failed to process" });
-      } catch {}
+      } catch (cbErr) {
+        logger.debug(
+          `Failed to answer callback query: ${cbErr instanceof Error ? cbErr.message : String(cbErr)}`,
+        );
+      }
     }
   });
 

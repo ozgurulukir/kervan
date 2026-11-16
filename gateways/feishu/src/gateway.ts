@@ -23,6 +23,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
 import { randomUUID } from "crypto";
+import { pathToFileURL } from "url";
 import { createDaemonConnector, type DaemonInfo } from "./daemon.js";
 import {
   IpcClient,
@@ -244,22 +245,81 @@ function startCardActionConsumer(): ChildProcess {
 
 // ── Message splitting for Feishu length limit ──────────────────────────────
 
-async function sendReply(chatId: string, text: string): Promise<void> {
+export type FeishuSender = (
+  chatId: string,
+  text: string,
+  markdown?: boolean,
+) => Promise<void>;
+
+export async function sendReply(
+  chatId: string,
+  text: string,
+  sender: FeishuSender = sendFeishuMessage,
+): Promise<void> {
   const formatted = formatForFeishu(text);
   const chunks = splitMessage(formatted);
   for (const chunk of chunks) {
-    await sendFeishuMessage(chatId, chunk, true); // use --markdown
+    await sender(chatId, chunk, true); // use --markdown
   }
 }
 
 /**
  * Send a plain-text notification (for tool/error messages, not AI output).
  */
-async function sendPlainReply(chatId: string, text: string): Promise<void> {
+export async function sendPlainReply(
+  chatId: string,
+  text: string,
+  sender: FeishuSender = sendFeishuMessage,
+): Promise<void> {
   const chunks = splitMessage(text);
   for (const chunk of chunks) {
-    await sendFeishuMessage(chatId, chunk, false); // use --text
+    await sender(chatId, chunk, false); // use --text
   }
+}
+
+export function parseCardActionLine(
+  line: string,
+  allowlist: string[],
+): { chatId: string; decision: "allow" | "allow_always" | "deny" } | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line.trim());
+  } catch {
+    return null;
+  }
+  const action = parseCardAction(raw);
+  if (!action) {
+    logger.debug(`Unrecognized card action event: ${line.slice(0, 300)}`);
+    return null;
+  }
+  if (!isAllowedChat(action.chatId, allowlist)) {
+    logger.warn(
+      `Rejected card action from unallowlisted chat ${action.chatId}`,
+    );
+    return null;
+  }
+  return action;
+}
+
+export function parseIncomingEventLine(
+  line: string,
+  botOpenId: string,
+  allowlist: string[],
+): FeishuEvent | null {
+  let event: FeishuEvent;
+  try {
+    event = JSON.parse(line.trim());
+  } catch {
+    return null;
+  }
+  if (event.type !== "im.message.receive_v1") return null;
+  if (event.sender_id === botOpenId) return null;
+  if (!event.content?.trim()) return null;
+  if (!isAllowedChat(event.chat_id, allowlist)) {
+    logger.warn(`Rejected message from unallowlisted chat ${event.chat_id}`);
+    return null;
+  }
+  return event;
 }
 
 // ── Subprocess: lark-cli event consumer ───────────────────────────────────
@@ -346,7 +406,11 @@ class DaemonBridge {
       case "tool_use": {
         const tn = event.tool_name || "?";
         logger.info(`Tool use: ${tn}`);
-        sendFeishuMessage(chatId, `🔧 Using tool: ${tn}`).catch(() => {});
+        sendFeishuMessage(chatId, `🔧 Using tool: ${tn}`).catch((err) => {
+          logger.debug(
+            `Failed to send tool_use notice: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
         break;
       }
       case "permission_request": {
@@ -733,23 +797,8 @@ async function main() {
       crlfDelay: Infinity,
     });
     cardRl.on("line", (line: string) => {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(line.trim());
-      } catch {
-        return;
-      }
-      const action = parseCardAction(raw);
-      if (!action) {
-        logger.debug(`Unrecognized card action event: ${line.slice(0, 300)}`);
-        return;
-      }
-      if (!isAllowedChat(action.chatId, allowedChatIds)) {
-        logger.warn(
-          `Rejected card action from unallowlisted chat ${action.chatId}`,
-        );
-        return;
-      }
+      const action = parseCardActionLine(line, allowedChatIds);
+      if (!action) return;
       logger.info(`Card action: ${action.decision} in chat ${action.chatId}`);
       handleCardAction(action.chatId, action.decision).catch((err) => {
         logger.error(`Card action error: ${err.message}`);
@@ -779,20 +828,8 @@ async function main() {
   // ── Process events ──
   rl.on("line", (line: string) => {
     lastEventTime = Date.now();
-    let event: FeishuEvent;
-    try {
-      event = JSON.parse(line.trim());
-    } catch {
-      return;
-    }
-
-    if (event.type !== "im.message.receive_v1") return;
-    if (event.sender_id === BOT_OPEN_ID) return;
-    if (!event.content?.trim()) return;
-    if (!isAllowedChat(event.chat_id, allowedChatIds)) {
-      logger.warn(`Rejected message from unallowlisted chat ${event.chat_id}`);
-      return;
-    }
+    const event = parseIncomingEventLine(line, BOT_OPEN_ID, allowedChatIds);
+    if (!event) return;
 
     handleMessage(event).catch((err) => {
       logger.error(`Unhandled error in handleMessage: ${err.message}`);
@@ -822,14 +859,27 @@ async function main() {
   logger.info("✅ Gateway ready — waiting for Feishu messages...");
 }
 
-main().catch((err) => {
-  // Structured workspace-trust deny: fail closed with the operator-facing
-  // remediation — no inline approval on a messaging surface.
-  const trustDeny = isWorkspaceUntrustedError(err);
-  if (trustDeny) {
-    logger.error(workspaceUntrustedMessage(trustDeny));
-  } else {
-    logger.error(`Fatal: ${err.message}`);
+const isMainEntry = (() => {
+  try {
+    return (
+      Boolean(process.argv[1]) &&
+      import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href
+    );
+  } catch {
+    return false;
   }
-  process.exit(1);
-});
+})();
+
+if (isMainEntry) {
+  main().catch((err) => {
+    // Structured workspace-trust deny: fail closed with the operator-facing
+    // remediation — no inline approval on a messaging surface.
+    const trustDeny = isWorkspaceUntrustedError(err);
+    if (trustDeny) {
+      logger.error(workspaceUntrustedMessage(trustDeny));
+    } else {
+      logger.error(`Fatal: ${err.message}`);
+    }
+    process.exit(1);
+  });
+}

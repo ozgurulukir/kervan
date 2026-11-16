@@ -192,10 +192,22 @@ export async function probeDaemonSocket(
   );
 
   let answeringSocket: string | null = null;
-  for (const candidate of candidates) {
-    if (await probeSocketAnswer(candidate, options.probeTimeoutMs)) {
-      answeringSocket = candidate;
-      break;
+  if (candidates.length > 0) {
+    try {
+      answeringSocket = await Promise.any(
+        candidates.map(async (candidate) => {
+          const answered = await probeSocketAnswer(
+            candidate,
+            options.probeTimeoutMs,
+          );
+          if (!answered) {
+            throw new Error(`Socket did not answer: ${candidate}`);
+          }
+          return candidate;
+        }),
+      );
+    } catch {
+      answeringSocket = null;
     }
   }
 
