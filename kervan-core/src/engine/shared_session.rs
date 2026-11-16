@@ -261,6 +261,37 @@ fn restore_persisted_state(
     has_messages || has_summary
 }
 
+/// Error returned by [`SessionRegistry::clear_conversation`].
+///
+/// Distinguishes the retryable "a turn is in flight" case — callers map it
+/// to a JSON-RPC `-32002` session-busy error — from permanent failures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClearConversationError {
+    /// A message turn is being processed; retry once it finishes.
+    SessionBusy,
+    /// The session is not attached to the registry.
+    NotFound(String),
+    /// Transcript truncation or post-clear snapshot persistence failed.
+    Persistence(String),
+}
+
+impl std::fmt::Display for ClearConversationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SessionBusy => {
+                write!(
+                    f,
+                    "session busy: cannot clear while a message is being processed"
+                )
+            }
+            Self::NotFound(session_id) => {
+                write!(f, "session {} not found in registry", session_id)
+            }
+            Self::Persistence(message) => f.write_str(message),
+        }
+    }
+}
+
 /// Global registry of shared sessions, keyed by session ID.
 pub struct SessionRegistry {
     sessions: Mutex<HashMap<String, Arc<SharedSession>>>,
@@ -629,16 +660,29 @@ impl SessionRegistry {
     /// Long-term memory files (`{id}.memory.md`, the shared memory store)
     /// are intentionally kept — clearing is about the conversation, not the
     /// project's knowledge. Returns the number of messages removed.
-    pub async fn clear_conversation(&self, session_id: &str) -> Result<usize, String> {
+    pub async fn clear_conversation(
+        &self,
+        session_id: &str,
+    ) -> Result<usize, ClearConversationError> {
         let sessions = self.sessions.lock().await;
         let session = match sessions.get(session_id) {
             Some(s) => Arc::clone(s),
-            None => return Err(format!("session {} not found in registry", session_id)),
+            None => return Err(ClearConversationError::NotFound(session_id.to_string())),
         };
         drop(sessions); // release registry lock before acquiring engine write lock
 
         let removed = {
             let mut engine = session.engine_write().await;
+            // #424: check-and-clear under the same engine write lock. A
+            // turn's submitter slot is acquired *before* the turn re-acquires
+            // this lock to run `sync_messages`, so observing no submitter
+            // here guarantees no in-flight turn can copy pre-clear history
+            // back after the reset (check-then-act race with a second
+            // client's `submit_message`). The submitter mutex is never held
+            // across an await point, so this brief lock cannot deadlock.
+            if session.has_active_submitter().await {
+                return Err(ClearConversationError::SessionBusy);
+            }
             let removed = engine.get_messages().len();
             engine.set_messages(Vec::new());
             removed
@@ -649,8 +693,15 @@ impl SessionRegistry {
             session_id.to_string(),
         )
         .await
-        .map_err(|e| format!("could not reset transcript for {}: {}", session_id, e))?;
-        self.persist_session(session_id).await?;
+        .map_err(|e| {
+            ClearConversationError::Persistence(format!(
+                "could not reset transcript for {}: {}",
+                session_id, e
+            ))
+        })?;
+        self.persist_session(session_id)
+            .await
+            .map_err(ClearConversationError::Persistence)?;
 
         Ok(removed)
     }
@@ -1077,6 +1128,54 @@ mod tests {
 
         // Unknown sessions are reported, not silently cleared.
         assert!(registry.clear_conversation("no-such").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn clear_conversation_rejects_busy_session_without_clearing() {
+        let (_dir, registry, cwd, _) = make_registry();
+        let (session, _) = registry
+            .get_or_create("busy-clear", || make_engine(cwd, "busy-clear"))
+            .await;
+        session
+            .engine_write()
+            .await
+            .set_messages(vec![crate::models::message::Message {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                content: crate::models::message::MessageContent::User {
+                    message: crate::models::message::ApiUserMessage {
+                        role: "user".to_string(),
+                        content: serde_json::Value::String("hello".to_string()),
+                    },
+                    is_meta: false,
+                    tool_use_result: None,
+                },
+            }]);
+        let (client_id, _rx) = session.add_client().await;
+        assert!(session.try_acquire_submitter(client_id).await);
+
+        // A submitter acquired between the caller's fast-path check and the
+        // clear must abort the reset (check-and-act under the engine write
+        // lock), not race it.
+        let result = registry.clear_conversation("busy-clear").await;
+        assert_eq!(result, Err(ClearConversationError::SessionBusy));
+
+        // Nothing was cleared: memory is intact and no snapshot was written.
+        assert_eq!(session.engine_read().await.get_messages().len(), 1);
+        let transcript = session_persistence::session_artifact_path(
+            registry.persistence_dir(),
+            "busy-clear",
+            "jsonl",
+        )
+        .unwrap();
+        assert!(!transcript.exists());
+        assert!(registry.load_persisted_session("busy-clear").is_none());
+
+        // After the turn releases the submitter, the clear succeeds.
+        session.release_submitter(client_id).await;
+        let removed = registry.clear_conversation("busy-clear").await.unwrap();
+        assert_eq!(removed, 1);
+        assert!(session.engine_read().await.get_messages().is_empty());
     }
 
     #[tokio::test]

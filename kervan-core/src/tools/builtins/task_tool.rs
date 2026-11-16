@@ -326,7 +326,9 @@ impl Tool for TaskTool {
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty());
-                let tasks = self.task_manager.list_tasks().await;
+                // Result-free projection (#424): the full output is
+                // retrievable per task via the 'status' operation.
+                let tasks = self.task_manager.list_tasks_summary().await;
                 let filtered: Vec<_> = if let Some(q) = query {
                     tasks
                         .into_iter()

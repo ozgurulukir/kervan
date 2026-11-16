@@ -1,3 +1,4 @@
+use kervan_core::engine::shared_session::ClearConversationError;
 use kervan_core::ipc::protocol::JSONRPC_INVALID_REQUEST;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -348,9 +349,24 @@ pub(super) async fn scm_clear_session(
                 )
                 .await;
         }
-        Err(message) => {
+        // The pre-check above is only a fast path: the registry layer
+        // re-checks under the engine write lock (#424), so a submitter
+        // acquired in between still maps to the session-busy error.
+        Err(ClearConversationError::SessionBusy) => {
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard.send_error(Some(id), -32000, message).await;
+            let _ = conn_guard
+                .send_error(
+                    Some(id),
+                    -32002,
+                    "session busy: cannot clear while a message is being processed".into(),
+                )
+                .await;
+        }
+        Err(other) => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(Some(id), -32000, other.to_string())
+                .await;
         }
     }
 }

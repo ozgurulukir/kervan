@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::BufRead;
+use std::io::{BufRead, SeekFrom};
 use std::path::{Path, PathBuf};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 /// A single transcript record.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -25,6 +25,7 @@ pub enum TranscriptEntryType {
 /// Session transcript writer — appends entries to a JSONL file asynchronously.
 pub struct TranscriptWriter {
     file: tokio::fs::File,
+    path: PathBuf,
     session_id: String,
 }
 
@@ -48,6 +49,8 @@ impl TranscriptWriter {
             tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).await?;
         }
         let file = tokio::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
             .create(true)
             .append(true)
             .open(&path)
@@ -57,19 +60,91 @@ impl TranscriptWriter {
             use std::os::unix::fs::PermissionsExt;
             tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await?;
         }
+        // A previous run may have died mid-append, leaving a newline-less
+        // partial line; repair it before appending so records never glue
+        // together (#424).
+        Self::truncate_torn_tail(&path).await?;
         Ok(Self {
             file,
+            path,
             session_id: session_id.to_string(),
         })
     }
 
+    /// Truncate a torn tail back to the last newline (#424).
+    ///
+    /// A short write (ENOSPC, signal) can leave a newline-less partial JSON
+    /// line at the end of the file; the next append would glue onto it, so
+    /// one invalid line swallows the truncated entry *and* the following one
+    /// (the loader drops unparsable lines). On open, truncate back to the
+    /// last newline — or to the start of the file when it contains none —
+    /// so appends always begin on a line boundary.
+    ///
+    /// Runs on its own non-append handle: Windows denies `set_len` on an
+    /// append-mode handle (FILE_APPEND_DATA lacks FILE_WRITE_DATA), so the
+    /// truncation cannot ride the writer's own file.
+    async fn truncate_torn_tail(path: &Path) -> Result<(), std::io::Error> {
+        let mut file = tokio::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .await?;
+        // Backwards scan window; a single JSONL line can exceed one window,
+        // so keep widening until a newline is found or the file starts.
+        const TAIL_SCAN_CHUNK: u64 = 64 * 1024;
+        let mut end = file.metadata().await?.len();
+        if end == 0 {
+            return Ok(());
+        }
+        loop {
+            let start = end.saturating_sub(TAIL_SCAN_CHUNK);
+            let mut buf = vec![0u8; (end - start) as usize];
+            file.seek(SeekFrom::Start(start)).await?;
+            file.read_exact(&mut buf).await?;
+            if let Some(pos) = buf.iter().rposition(|&b| b == b'\n') {
+                let keep = start + pos as u64 + 1;
+                if keep < end {
+                    file.set_len(keep).await?;
+                }
+                return Ok(());
+            }
+            end = start;
+            if end == 0 {
+                // No newline anywhere: the whole file is one torn tail.
+                file.set_len(0).await?;
+                return Ok(());
+            }
+        }
+    }
+
+    /// Set the file length on a dedicated non-append handle (Windows denies
+    /// `set_len` on append-mode handles — see [`Self::truncate_torn_tail`]).
+    async fn truncate_len(path: &Path, len: u64) -> Result<(), std::io::Error> {
+        let file = tokio::fs::OpenOptions::new().write(true).open(path).await?;
+        file.set_len(len).await
+    }
+
     /// Append a single entry as a JSON line + flush asynchronously.
+    ///
+    /// On a write error the file is rolled back to its pre-write length so
+    /// a short write cannot leave a newline-less partial line behind that
+    /// would glue onto the next append (#424).
     pub async fn append(&mut self, entry: &TranscriptEntry) -> Result<(), std::io::Error> {
         let line = serde_json::to_string(entry)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        self.file
-            .write_all(format!("{}\n", line).as_bytes())
-            .await?;
+        let payload = format!("{}\n", line);
+        let pre_write_len = self.file.metadata().await?.len();
+        if let Err(e) = self.file.write_all(payload.as_bytes()).await {
+            // Roll back on a non-append handle — see truncate_torn_tail.
+            let truncate = Self::truncate_len(&self.path, pre_write_len).await;
+            if let Err(t) = truncate {
+                eprintln!(
+                    "[transcript] WARNING: could not roll back torn append: {}",
+                    t
+                );
+            }
+            return Err(e);
+        }
         self.file.flush().await
     }
 
@@ -653,6 +728,87 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].entry_type, TranscriptEntryType::UserMessage);
         assert_eq!(loaded[1].entry_type, TranscriptEntryType::AssistantMessage);
+    }
+
+    #[tokio::test]
+    async fn test_torn_tail_repaired_on_reopen_and_not_glued() {
+        let dir = CanonTestDir::new();
+        let sessions_dir = dir.path().join("sessions");
+        let session_id = "test-torn-tail-session";
+
+        let first = make_entry(TranscriptEntryType::UserMessage, json!({"content": "one"}));
+        let second = make_entry(
+            TranscriptEntryType::AssistantMessage,
+            json!({"content": "two"}),
+        );
+        {
+            let mut writer = TranscriptWriter::open_in_dir(session_id, &sessions_dir)
+                .await
+                .unwrap();
+            writer.append(&first).await.unwrap();
+            writer.append(&second).await.unwrap();
+        }
+
+        // Simulate a short write: a partial JSON line with no trailing
+        // newline (a crash/ENOSPC mid-append).
+        let path = sessions_dir.join(format!("{}.jsonl", session_id));
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            write!(file, "{{\"torn\"").unwrap();
+        }
+
+        // Reopening repairs the torn tail before the next append.
+        let third = make_entry(TranscriptEntryType::ToolResult, json!({"output": "three"}));
+        {
+            let mut writer = TranscriptWriter::open_in_dir(session_id, &sessions_dir)
+                .await
+                .unwrap();
+            writer.append(&third).await.unwrap();
+        }
+
+        // The torn bytes are gone and the new record starts on a fresh line.
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !raw.contains("\"torn\""),
+            "torn tail must be truncated on open, got: {raw}"
+        );
+        assert!(raw.ends_with('\n'));
+
+        // Both old records survived and the post-repair record parses too —
+        // nothing was glued into an unparsable line.
+        let loaded = TranscriptWriter::load_from_dir(session_id, &sessions_dir).unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[0].entry_type, TranscriptEntryType::UserMessage);
+        assert_eq!(loaded[1].entry_type, TranscriptEntryType::AssistantMessage);
+        assert_eq!(loaded[2].entry_type, TranscriptEntryType::ToolResult);
+        assert_eq!(loaded[2].data, json!({"output": "three"}));
+    }
+
+    #[tokio::test]
+    async fn test_fully_torn_file_is_reset_on_open() {
+        let dir = CanonTestDir::new();
+        let sessions_dir = dir.path().join("sessions");
+        let session_id = "test-all-torn-session";
+
+        let path = sessions_dir.join(format!("{}.jsonl", session_id));
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        std::fs::write(&path, "{\"no newline at all\"").unwrap();
+
+        let entry = make_entry(TranscriptEntryType::UserMessage, json!({"content": "hi"}));
+        let mut writer = TranscriptWriter::open_in_dir(session_id, &sessions_dir)
+            .await
+            .unwrap();
+        writer.append(&entry).await.unwrap();
+
+        // The whole file was a torn tail: truncated to zero, then the new
+        // record is the only content.
+        let loaded = TranscriptWriter::load_from_dir(session_id, &sessions_dir).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].data, json!({"content": "hi"}));
     }
 
     #[test]
