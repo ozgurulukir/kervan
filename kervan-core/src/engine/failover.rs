@@ -19,6 +19,8 @@ pub const API_CALL_TIMEOUT_SECS: u64 = 300; // 5 min
 /// Maximum consecutive compact failures before the circuit breaker trips.
 pub const MAX_COMPACT_FAILURES: usize = 3;
 
+const MAX_SERVER_RETRIES: u32 = 3;
+
 /// Outcome of building and sending one API request through the fallback machinery.
 pub enum ApiCallOutcome {
     /// A live SSE stream to ingest.
@@ -30,21 +32,16 @@ pub enum ApiCallOutcome {
     Fatal(EngineError),
 }
 
-/// Build the API request for the current model and send it (with timeout),
-/// handling rate limits / server errors via the FallbackController.
-pub async fn call_api_with_fallback(
-    messages: &mut Vec<Message>,
-    tx: &mpsc::Sender<EngineEvent>,
-    config: &mut QueryLoopConfig,
-    fallback_controller: &mut FallbackController,
-    current_tokens: u64,
-) -> ApiCallOutcome {
-    // Build API request using the current model from fallback controller
-    let current_config = QueryLoopConfig {
+fn build_model_config(
+    config: &QueryLoopConfig,
+    model: String,
+    messages: &[Message],
+) -> QueryLoopConfig {
+    QueryLoopConfig {
         api_client: Arc::clone(&config.api_client),
         tools: config.tools.clone(),
         expanded_tools: Arc::clone(&config.expanded_tools),
-        model: fallback_controller.current_model().to_string(),
+        model,
         max_turns: config.max_turns,
         cwd: config.cwd.clone(),
         custom_system_prompt: config.custom_system_prompt.clone(),
@@ -63,7 +60,7 @@ pub async fn call_api_with_fallback(
         task_id: None,
         session_memory: config.session_memory.as_ref().map(Arc::clone),
         compact_fail_count: config.compact_fail_count,
-        recent_messages_for_rules: messages.clone(),
+        recent_messages_for_rules: messages.to_vec(),
         file_cache: config.file_cache.as_ref().map(Arc::clone),
         tool_result_store: config.tool_result_store.as_ref().map(Arc::clone),
         initial_budget: None,
@@ -81,255 +78,271 @@ pub async fn call_api_with_fallback(
         micro_compact: config.micro_compact,
         sessions_dir: config.sessions_dir.clone(),
         api_timeout_secs: config.api_timeout_secs,
-    };
-    let request = build_api_request(messages, &current_config);
+    }
+}
 
-    // Show what we're about to send
+fn pop_trailing_user_message(messages: &mut Vec<Message>, reason: &str) {
+    if let Some(last) = messages.last() {
+        if matches!(&last.content, MessageContent::User { .. }) {
+            eprintln!("{reason}, removing last user message to keep history clean");
+            messages.pop();
+        }
+    }
+}
+
+async fn fatal_api_outcome(
+    messages: &mut Vec<Message>,
+    tx: &mpsc::Sender<EngineEvent>,
+    reason: &str,
+    code: &str,
+    message: String,
+    details: Option<serde_json::Value>,
+) -> ApiCallOutcome {
+    pop_trailing_user_message(messages, reason);
+    let err = EngineError {
+        code: code.to_string(),
+        message,
+        details,
+    };
+    let _ = tx.send(EngineEvent::Error(err.clone())).await;
+    ApiCallOutcome::Fatal(err)
+}
+
+async fn emit_progress(tx: &mpsc::Sender<EngineEvent>, message: String) {
     let _ = tx
         .send(EngineEvent::Progress {
             tool_use_id: String::new(),
-            data: serde_json::json!({
-                "message": format!("Calling {} ({} messages, ~{} tokens)...",
-                    current_config.model,
-                    messages.len(),
-                    current_tokens),
-            }),
+            data: serde_json::json!({ "message": message }),
         })
         .await;
+}
 
-    // Call LLM API (streaming) with rate-limit fallback handling and timeout
+async fn handle_rate_limit(
+    messages: &mut Vec<Message>,
+    tx: &mpsc::Sender<EngineEvent>,
+    fallback_controller: &mut FallbackController,
+) -> ApiCallOutcome {
+    match fallback_controller.on_rate_limit() {
+        FallbackAction::Retry {
+            model,
+            attempt,
+            delay,
+        } => {
+            eprintln!("Rate limited on {model}, retrying (attempt {attempt})...");
+            tokio::time::sleep(delay).await;
+            ApiCallOutcome::Retry
+        }
+        FallbackAction::Fallback { from, to } => {
+            eprintln!("Rate limited on {from}, falling back to {to}");
+            let _ = tx
+                .send(EngineEvent::ModelFallback {
+                    from_model: from,
+                    to_model: to,
+                })
+                .await;
+            ApiCallOutcome::Retry
+        }
+        FallbackAction::Exhausted {
+            models_tried,
+            total_retries,
+        } => {
+            let error_msg = format!(
+                "All models exhausted after {} retries. Tried: {}",
+                total_retries,
+                models_tried.join(", ")
+            );
+            fatal_api_outcome(
+                messages,
+                tx,
+                "All models exhausted",
+                "all_models_exhausted",
+                error_msg,
+                Some(serde_json::json!({
+                    "models_tried": models_tried,
+                    "total_retries": total_retries,
+                })),
+            )
+            .await
+        }
+    }
+}
+
+async fn handle_server_error(
+    status: u16,
+    messages: &mut Vec<Message>,
+    tx: &mpsc::Sender<EngineEvent>,
+    fallback_controller: &mut FallbackController,
+) -> ApiCallOutcome {
+    let retry_count = fallback_controller.server_error_count();
+    if retry_count < MAX_SERVER_RETRIES {
+        let delay = std::time::Duration::from_millis(1000 * 2u64.pow(retry_count));
+        eprintln!(
+            "Server error {} on {}, retrying in {:?} (attempt {}/{})...",
+            status,
+            fallback_controller.current_model(),
+            delay,
+            retry_count + 1,
+            MAX_SERVER_RETRIES
+        );
+        fallback_controller.on_server_error();
+        tokio::time::sleep(delay).await;
+        return ApiCallOutcome::Retry;
+    }
+
+    eprintln!(
+        "Server error {} on {} after {} retries, trying fallback...",
+        status,
+        fallback_controller.current_model(),
+        MAX_SERVER_RETRIES
+    );
+    match fallback_controller.on_server_error_exhausted() {
+        FallbackAction::Fallback { from, to } => {
+            let _ = tx
+                .send(EngineEvent::ModelFallback {
+                    from_model: from,
+                    to_model: to,
+                })
+                .await;
+            ApiCallOutcome::Retry
+        }
+        _ => {
+            fatal_api_outcome(
+                messages,
+                tx,
+                "Server error exhausted",
+                "api_server_error",
+                format!("Server error {status} after exhausting retries and fallbacks"),
+                None,
+            )
+            .await
+        }
+    }
+}
+
+fn apply_reactive_compact(messages: &mut Vec<Message>, config: &QueryLoopConfig) {
+    reactive_compact(messages, None);
+    if let Some(ref sm) = config.session_memory {
+        sm.rebase(messages.len());
+    }
+}
+
+fn is_context_overflow_message(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("context")
+        || lower.contains("token")
+        || lower.contains("too large")
+        || lower.contains("too long")
+}
+
+async fn handle_bad_request(
+    message: String,
+    messages: &mut Vec<Message>,
+    tx: &mpsc::Sender<EngineEvent>,
+    config: &mut QueryLoopConfig,
+) -> ApiCallOutcome {
+    if is_context_overflow_message(&message) {
+        eprintln!("Bad request (likely context overflow), auto-compacting...");
+        if config.compact_fail_count >= MAX_COMPACT_FAILURES {
+            eprintln!(
+                "Compact circuit breaker: {} consecutive failures, trying reactive compact",
+                config.compact_fail_count
+            );
+            apply_reactive_compact(messages, config);
+            emit_progress(tx, "Reactive compact applied, retrying...".to_string()).await;
+            return ApiCallOutcome::Retry;
+        }
+        let keep = adaptive_keep_recent(&config.adaptive_compact);
+        let tokens_before = estimate_tokens(messages);
+        match compact_messages(messages, tx.clone(), &*config, keep).await {
+            Ok(_) => {
+                if let Some(ref sm) = config.session_memory {
+                    sm.rebase(messages.len());
+                }
+                record_compact_feedback(&mut config.adaptive_compact, messages, tokens_before);
+                config.compact_fail_count = 0;
+                emit_progress(tx, "Auto-compacted context and retrying...".to_string()).await;
+                return ApiCallOutcome::Retry;
+            }
+            Err(_) => {
+                config.compact_fail_count += 1;
+                apply_reactive_compact(messages, config);
+            }
+        }
+    }
+
+    pop_trailing_user_message(messages, "Bad request");
+    if let Some(ref sm) = config.session_memory {
+        sm.rebase(messages.len());
+    }
+    let err = EngineError {
+        code: "api_bad_request".to_string(),
+        message,
+        details: None,
+    };
+    let _ = tx.send(EngineEvent::Error(err.clone())).await;
+    ApiCallOutcome::Fatal(err)
+}
+
+/// Build the API request for the current model and send it (with timeout),
+/// handling rate limits / server errors via the FallbackController.
+pub async fn call_api_with_fallback(
+    messages: &mut Vec<Message>,
+    tx: &mpsc::Sender<EngineEvent>,
+    config: &mut QueryLoopConfig,
+    fallback_controller: &mut FallbackController,
+    current_tokens: u64,
+) -> ApiCallOutcome {
+    let model = fallback_controller.current_model().to_string();
+    let current_config = build_model_config(config, model.clone(), messages);
+    let request = build_api_request(messages, &current_config);
+
+    emit_progress(
+        tx,
+        format!(
+            "Calling {} ({} messages, ~{} tokens)...",
+            model,
+            messages.len(),
+            current_tokens
+        ),
+    )
+    .await;
+
     let timeout_secs = if config.api_timeout_secs > 0 {
         config.api_timeout_secs
     } else {
         API_CALL_TIMEOUT_SECS
     };
-    let stream_result = tokio::time::timeout(
+    let stream_result = match tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
         config.api_client.create_message_stream(request),
     )
-    .await;
-    let stream_result = match stream_result {
+    .await
+    {
         Ok(r) => r,
         Err(_) => {
-            // Remove the user message that caused the timeout so it won't
-            // appear as a duplicate on the next query attempt.
-            if let Some(last) = messages.last() {
-                if matches!(&last.content, MessageContent::User { .. }) {
-                    eprintln!("API timeout, removing last user message to keep history clean");
-                    messages.pop();
-                }
-            }
-            let err = EngineError {
-                code: "timeout".to_string(),
-                message: "API call timed out after 5 minutes".to_string(),
-                details: None,
-            };
-            let _ = tx.send(EngineEvent::Error(err.clone())).await;
-            return ApiCallOutcome::Fatal(err);
-        }
-    };
-    let stream = match stream_result {
-        Ok(s) => s,
-        Err(ApiError::RateLimited) => {
-            // Handle rate limit with fallback controller
-            match fallback_controller.on_rate_limit() {
-                FallbackAction::Retry {
-                    model,
-                    attempt,
-                    delay,
-                } => {
-                    eprintln!(
-                        "Rate limited on {}, retrying (attempt {})...",
-                        model, attempt
-                    );
-                    tokio::time::sleep(delay).await;
-                    return ApiCallOutcome::Retry; // retry the loop
-                }
-                FallbackAction::Fallback { from, to } => {
-                    eprintln!("Rate limited on {}, falling back to {}", from, to);
-                    let _ = tx
-                        .send(EngineEvent::ModelFallback {
-                            from_model: from,
-                            to_model: to,
-                        })
-                        .await;
-                    return ApiCallOutcome::Retry; // retry with new model
-                }
-                FallbackAction::Exhausted {
-                    models_tried,
-                    total_retries,
-                } => {
-                    let error_msg = format!(
-                        "All models exhausted after {} retries. Tried: {}",
-                        total_retries,
-                        models_tried.join(", ")
-                    );
-                    if let Some(last) = messages.last() {
-                        if matches!(&last.content, MessageContent::User { .. }) {
-                            eprintln!("All models exhausted, removing last user message to keep history clean");
-                            messages.pop();
-                        }
-                    }
-                    let err = EngineError {
-                        code: "all_models_exhausted".to_string(),
-                        message: error_msg,
-                        details: Some(serde_json::json!({
-                            "models_tried": models_tried,
-                            "total_retries": total_retries,
-                        })),
-                    };
-                    let _ = tx.send(EngineEvent::Error(err.clone())).await;
-                    return ApiCallOutcome::Fatal(err);
-                }
-            }
-        }
-        Err(ApiError::ServerError { status }) => {
-            // Retry server errors (500, 502, 503) with exponential backoff
-            const MAX_SERVER_RETRIES: u32 = 3;
-            let retry_count = fallback_controller.server_error_count();
-            if retry_count < MAX_SERVER_RETRIES {
-                let delay = std::time::Duration::from_millis(1000 * 2u64.pow(retry_count));
-                eprintln!(
-                    "Server error {} on {}, retrying in {:?} (attempt {}/{})...",
-                    status,
-                    fallback_controller.current_model(),
-                    delay,
-                    retry_count + 1,
-                    MAX_SERVER_RETRIES
-                );
-                fallback_controller.on_server_error();
-                tokio::time::sleep(delay).await;
-                return ApiCallOutcome::Retry; // retry the loop
-            }
-            // Exhausted retries — fall back to next model if available
-            eprintln!(
-                "Server error {} on {} after {} retries, trying fallback...",
-                status,
-                fallback_controller.current_model(),
-                MAX_SERVER_RETRIES
-            );
-            match fallback_controller.on_server_error_exhausted() {
-                FallbackAction::Fallback { from, to } => {
-                    let _ = tx
-                        .send(EngineEvent::ModelFallback {
-                            from_model: from,
-                            to_model: to,
-                        })
-                        .await;
-                    return ApiCallOutcome::Retry; // retry with new model
-                }
-                _ => {
-                    let error_msg = format!(
-                        "Server error {} after exhausting retries and fallbacks",
-                        status
-                    );
-                    if let Some(last) = messages.last() {
-                        if matches!(&last.content, MessageContent::User { .. }) {
-                            eprintln!("Server error exhausted, removing last user message to keep history clean");
-                            messages.pop();
-                        }
-                    }
-                    let err = EngineError {
-                        code: "api_server_error".to_string(),
-                        message: error_msg,
-                        details: None,
-                    };
-                    let _ = tx.send(EngineEvent::Error(err.clone())).await;
-                    return ApiCallOutcome::Fatal(err);
-                }
-            }
-        }
-        Err(ApiError::BadRequest { message }) => {
-            // 400 could be context overflow — try compaction before giving up
-            let msg_lower = message.to_lowercase();
-            if msg_lower.contains("context")
-                || msg_lower.contains("token")
-                || msg_lower.contains("too large")
-                || msg_lower.contains("too long")
-            {
-                eprintln!("Bad request (likely context overflow), auto-compacting...");
-                if config.compact_fail_count >= MAX_COMPACT_FAILURES {
-                    eprintln!(
-                        "Compact circuit breaker: {} consecutive failures, trying reactive compact",
-                        config.compact_fail_count
-                    );
-                    reactive_compact(messages, None);
-                    if let Some(ref sm) = config.session_memory {
-                        sm.rebase(messages.len());
-                    }
-                    let _ = tx.send(EngineEvent::Progress {
-                            tool_use_id: String::new(),
-                            data: serde_json::json!({"message": "Reactive compact applied, retrying..."}),
-                        }).await;
-                    return ApiCallOutcome::Retry;
-                }
-                // Emergency path (context-overflow bad request): still adaptive,
-                // but the tracker may steer toward larger keeps over time.
-                let keep = adaptive_keep_recent(&config.adaptive_compact);
-                let tokens_before = estimate_tokens(messages);
-                match compact_messages(messages, tx.clone(), &*config, keep).await {
-                    Ok(_) => {
-                        if let Some(ref sm) = config.session_memory {
-                            sm.rebase(messages.len());
-                        }
-                        record_compact_feedback(
-                            &mut config.adaptive_compact,
-                            messages,
-                            tokens_before,
-                        );
-                        config.compact_fail_count = 0;
-                        let _ = tx.send(EngineEvent::Progress {
-                                tool_use_id: String::new(),
-                                data: serde_json::json!({"message": "Auto-compacted context and retrying..."}),
-                            }).await;
-                        return ApiCallOutcome::Retry; // retry with compacted messages
-                    }
-                    Err(_) => {
-                        config.compact_fail_count += 1;
-                        // Compaction failed, try reactive compact as fallback
-                        reactive_compact(messages, None);
-                        if let Some(ref sm) = config.session_memory {
-                            sm.rebase(messages.len());
-                        }
-                    }
-                }
-            }
-            // Clean up: remove the user message that caused the bad request,
-            // so the next query doesn't send duplicate/invalid messages.
-            if let Some(last) = messages.last() {
-                if matches!(&last.content, MessageContent::User { .. }) {
-                    eprintln!("Bad request, removing last user message to keep history clean");
-                    messages.pop();
-                    if let Some(ref sm) = config.session_memory {
-                        sm.rebase(messages.len());
-                    }
-                }
-            }
-            let err = EngineError {
-                code: "api_bad_request".to_string(),
-                message: message.to_string(),
-                details: None,
-            };
-            let _ = tx.send(EngineEvent::Error(err.clone())).await;
-            return ApiCallOutcome::Fatal(err);
-        }
-        Err(e) => {
-            // Other API errors — remove the last user message to keep history clean
-            if let Some(last) = messages.last() {
-                if matches!(&last.content, MessageContent::User { .. }) {
-                    eprintln!("API error, removing last user message to keep history clean");
-                    messages.pop();
-                }
-            }
-            let err = EngineError {
-                code: "api_error".to_string(),
-                message: format!("{}", e),
-                details: None,
-            };
-            let _ = tx.send(EngineEvent::Error(err.clone())).await;
-            return ApiCallOutcome::Fatal(err);
+            return fatal_api_outcome(
+                messages,
+                tx,
+                "API timeout",
+                "timeout",
+                "API call timed out after 5 minutes".to_string(),
+                None,
+            )
+            .await;
         }
     };
 
-    ApiCallOutcome::Stream(stream)
+    match stream_result {
+        Ok(stream) => ApiCallOutcome::Stream(stream),
+        Err(ApiError::RateLimited) => handle_rate_limit(messages, tx, fallback_controller).await,
+        Err(ApiError::ServerError { status }) => {
+            handle_server_error(status, messages, tx, fallback_controller).await
+        }
+        Err(ApiError::BadRequest { message }) => {
+            handle_bad_request(message, messages, tx, config).await
+        }
+        Err(e) => {
+            fatal_api_outcome(messages, tx, "API error", "api_error", format!("{e}"), None).await
+        }
+    }
 }

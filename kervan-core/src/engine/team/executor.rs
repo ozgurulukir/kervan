@@ -878,6 +878,288 @@ impl TeamExecutor {
     ///
     /// All agents start simultaneously and execute independently.
     /// Results are collected as agents complete.
+    async fn resolve_worktree_target_branch(
+        &self,
+        team: &AgentTeam,
+        cwd: &Path,
+    ) -> Result<Option<String>, String> {
+        if !team.is_worktree_isolated() {
+            return Ok(None);
+        }
+        if !crate::engine::team::worktree::WorktreeManager::is_git_repo(cwd).await {
+            return Err(format!(
+                "Cannot use worktree isolation because '{}' is not a git repository. To fix, run 'git init' or disable isolate_worktrees.",
+                cwd.display()
+            ));
+        }
+        crate::engine::team::worktree::WorktreeManager::get_current_branch(cwd)
+            .await
+            .map(Some)
+            .map_err(|e| {
+                format!("Failed to resolve current git branch for worktree isolation: {e}")
+            })
+    }
+
+    fn emit_wave_started(&self, team_id: &str, wave_index: usize, agent_ids: Vec<String>) {
+        if let Some(ref tx) = self.event_tx {
+            let _ = tx.send(TeamEvent::WaveStarted {
+                team_id: team_id.to_string(),
+                wave_index,
+                agent_ids,
+            });
+        }
+    }
+
+    fn emit_wave_completed(&self, team_id: &str, wave_index: usize, duration_ms: u64) {
+        if let Some(ref tx) = self.event_tx {
+            let _ = tx.send(TeamEvent::WaveCompleted {
+                team_id: team_id.to_string(),
+                wave_index,
+                duration_ms,
+            });
+        }
+    }
+
+    fn emit_agent_completed(
+        &self,
+        team_id: &str,
+        agent_id: &str,
+        success: bool,
+        tokens: u64,
+        duration_ms: u64,
+    ) {
+        if let Some(ref tx) = self.event_tx {
+            let _ = tx.send(TeamEvent::AgentCompleted {
+                team_id: team_id.to_string(),
+                agent_id: agent_id.to_string(),
+                success,
+                tokens,
+                duration_ms,
+            });
+        }
+    }
+
+    fn emit_team_error(&self, team_id: &str, agent_id: Option<&str>, error: String) {
+        if let Some(ref tx) = self.event_tx {
+            let _ = tx.send(TeamEvent::Error {
+                team_id: team_id.to_string(),
+                agent_id: agent_id.map(str::to_string),
+                error,
+            });
+        }
+    }
+
+    async fn maybe_pause_at_checkpoint(
+        &self,
+        team_id: &str,
+        wave_index: usize,
+        prompt: String,
+        shared_state: &Arc<RwLock<crate::engine::team::types::SharedState>>,
+    ) {
+        let Some(ref gate) = self.checkpoint_gate else {
+            return;
+        };
+        if !gate.should_pause() {
+            return;
+        }
+        gate.enter_pause();
+        if let Some(ref tx) = self.event_tx {
+            let intermediate =
+                serde_json::to_value(&*shared_state.read().await).unwrap_or_default();
+            let _ = tx.send(TeamEvent::WavePaused {
+                team_id: team_id.to_string(),
+                wave_index,
+                intermediate_state: intermediate,
+                prompt: Some(prompt),
+            });
+        }
+        gate.wait_for_resume().await;
+        let injected = gate.drain_injected_state().await;
+        if !injected.is_empty() {
+            let mut lock = shared_state.write().await;
+            for (k, v) in injected {
+                lock.set(k, v);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_agent_outcome(
+        &self,
+        cwd: &Path,
+        team_id: &str,
+        agent: &mut SubAgent,
+        agent_result: Result<crate::engine::team::policy::AgentResult, TeamError>,
+        git_author: Option<&crate::config::GitAuthorConfig>,
+        commit_worktree: bool,
+    ) -> (bool, u64, u64, Option<String>) {
+        mark_attestation_outcome(agent, agent_result.is_ok());
+        match agent_result {
+            Ok(result) if result.success => {
+                let tokens = result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
+                let text = result.text.clone().unwrap_or_default();
+                let agent_wt_dir = agent.worktree_path.as_ref().map(PathBuf::from);
+                let effective_artifact_cwd = agent_wt_dir.as_deref().unwrap_or(cwd);
+                deliverables::maybe_persist_agent_artifact(
+                    effective_artifact_cwd,
+                    agent,
+                    &text,
+                    &result.files_written,
+                    &self.event_tx,
+                    team_id,
+                    &self.kit.catalog,
+                    self.kit.conflict_policy,
+                    &self.kit.memory_store,
+                )
+                .await;
+                if commit_worktree {
+                    if let Some(ref wt_dir) = agent_wt_dir {
+                        let commit_msg = format!("feat(team): task {} completed", agent.id);
+                        let _ = crate::engine::team::worktree::WorktreeManager::commit_task(
+                            wt_dir,
+                            &commit_msg,
+                            git_author,
+                        )
+                        .await;
+                    }
+                }
+                agent.complete(text.clone(), tokens, result.cost_usd);
+                (true, tokens, result.duration_ms, Some(text))
+            }
+            Ok(result) => {
+                let err_text = result.error.clone().unwrap_or_default();
+                deliverables::maybe_record_agent_failure_incident(
+                    agent,
+                    &err_text,
+                    &self.kit.catalog,
+                    &self.kit.memory_store,
+                )
+                .await;
+                agent.fail(err_text);
+                (false, 0, result.duration_ms, None)
+            }
+            Err(e) => {
+                let err_text = e.message.clone();
+                deliverables::maybe_record_agent_failure_incident(
+                    agent,
+                    &err_text,
+                    &self.kit.catalog,
+                    &self.kit.memory_store,
+                )
+                .await;
+                mark_budget_exhausted(agent, &e);
+                agent.fail(err_text);
+                (false, e.tokens_used, 0, None)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn merge_completed_worktrees(
+        &self,
+        team: &mut AgentTeam,
+        cwd: &Path,
+        target_branch: &str,
+        merge_strategy: crate::config::GitMergeStrategy,
+        git_author: Option<&crate::config::GitAuthorConfig>,
+        mut scheduler: Option<&mut crate::engine::team::scheduler::DagScheduler>,
+    ) -> bool {
+        let auto_merge = team.worktree.as_ref().map(|w| w.auto_merge).unwrap_or(true);
+        if !auto_merge {
+            return false;
+        }
+        let team_id = team.id.clone();
+        let mut any_failed = false;
+        for agent in &mut team.agents {
+            let (Some(branch), Some(wt_path)) =
+                (agent.worktree_branch.clone(), agent.worktree_path.clone())
+            else {
+                continue;
+            };
+            let wt_buf = PathBuf::from(&wt_path);
+            if agent.status != SubAgentStatus::Completed {
+                let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
+                    cwd, &wt_buf, &branch,
+                )
+                .await;
+                agent.worktree_branch = None;
+                continue;
+            }
+            match crate::engine::team::worktree::WorktreeManager::merge_task_branch(
+                cwd,
+                target_branch,
+                &branch,
+                merge_strategy,
+                git_author,
+            )
+            .await
+            {
+                Ok(crate::engine::team::worktree::MergeOutcome::FastForward { .. })
+                | Ok(crate::engine::team::worktree::MergeOutcome::ThreeWaySuccess { .. })
+                | Ok(crate::engine::team::worktree::MergeOutcome::Squashed { .. })
+                | Ok(crate::engine::team::worktree::MergeOutcome::NoChanges) => {
+                    let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
+                        cwd, &wt_buf, &branch,
+                    )
+                    .await;
+                    agent.worktree_branch = None;
+                }
+                Ok(crate::engine::team::worktree::MergeOutcome::Conflict {
+                    conflicted_files,
+                    details,
+                }) => {
+                    any_failed = true;
+                    let err_msg = format!(
+                        "Merge conflict merging agent '{}' worktree branch into '{}': {:?}. Worktree preserved at '{}' for inspection. Details: {}",
+                        agent.id, target_branch, conflicted_files, wt_path, details
+                    );
+                    if let Some(ref mut sched) = scheduler {
+                        let _ = sched.fail_node(&agent.id, Some("Merge conflict"));
+                        let _ = sched.skip_dependents(&agent.id, "Merge conflict");
+                    }
+                    agent.fail(err_msg.clone());
+                    self.emit_team_error(&team_id, Some(&agent.id), err_msg);
+                }
+                Err(e) => {
+                    any_failed = true;
+                    let err_msg = format!(
+                        "Failed to merge agent '{}' branch '{}': {}",
+                        agent.id, branch, e
+                    );
+                    if let Some(ref mut sched) = scheduler {
+                        let _ = sched.fail_node(&agent.id, Some(&err_msg));
+                        let _ = sched.skip_dependents(&agent.id, "Branch merge failed");
+                    }
+                    agent.fail(err_msg.clone());
+                    self.emit_team_error(&team_id, Some(&agent.id), err_msg);
+                }
+            }
+        }
+        any_failed
+    }
+
+    async fn finalize_team_result(
+        &self,
+        mut team: AgentTeam,
+        shared_state: &Arc<RwLock<crate::engine::team::types::SharedState>>,
+        error_msg: Option<String>,
+    ) -> TeamResult {
+        team.shared_state = shared_state.read().await.clone();
+        team.calculate_totals();
+        self.close_team(&mut team, error_msg.as_deref());
+        self.teams
+            .write()
+            .await
+            .insert(team.id.clone(), team.clone());
+        let success = error_msg.is_none();
+        TeamResult {
+            team,
+            success,
+            error: error_msg,
+            duration_ms: 0,
+        }
+    }
+
     async fn execute_parallel(
         &self,
         mut team: AgentTeam,
@@ -891,17 +1173,11 @@ impl TeamExecutor {
             .clone()
             .map(PathBuf::from)
             .unwrap_or_else(|| self.default_cwd.clone());
-
-        // Get team policy
         let team_policy = self.get_team_policy(&team);
-
         let is_isolated = team.is_worktree_isolated();
-        let target_branch = if is_isolated {
-            if !crate::engine::team::worktree::WorktreeManager::is_git_repo(&cwd).await {
-                let err_msg = format!(
-                    "Cannot use worktree isolation because '{}' is not a git repository. To fix, run 'git init' or disable isolate_worktrees.",
-                    cwd.display()
-                );
+        let target_branch = match self.resolve_worktree_target_branch(&team, &cwd).await {
+            Ok(b) => b,
+            Err(err_msg) => {
                 self.close_team(&mut team, Some(&err_msg));
                 return TeamResult {
                     team,
@@ -910,24 +1186,6 @@ impl TeamExecutor {
                     duration_ms: 0,
                 };
             }
-            match crate::engine::team::worktree::WorktreeManager::get_current_branch(&cwd).await {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    let err_msg = format!(
-                        "Failed to resolve current git branch for worktree isolation: {}",
-                        e
-                    );
-                    self.close_team(&mut team, Some(&err_msg));
-                    return TeamResult {
-                        team,
-                        success: false,
-                        error: Some(err_msg),
-                        duration_ms: 0,
-                    };
-                }
-            }
-        } else {
-            None
         };
         let base_ref = team.worktree.as_ref().and_then(|w| w.base_ref.clone());
         let git_author = team.worktree.as_ref().and_then(|w| w.git_author.clone());
@@ -937,12 +1195,10 @@ impl TeamExecutor {
             .map(|w| w.merge_strategy)
             .unwrap_or_default();
 
-        // Capture base versions for all deliverables before execution
         for agent in team.agents.iter_mut() {
             deliverables::capture_deliverable_base_version(&cwd, agent, &self.kit.catalog).await;
         }
 
-        // Collect agent info for parallel execution
         let agent_info: Vec<(String, String, Option<String>, String)> = team
             .agents
             .iter()
@@ -960,24 +1216,14 @@ impl TeamExecutor {
             })
             .collect();
         let team_task = Some(team.task.clone());
-
-        // Emit wave started (wave 0)
         let agent_ids: Vec<String> = agent_info.iter().map(|(id, _, _, _)| id.clone()).collect();
-        if let Some(ref tx) = self.event_tx {
-            let _ = tx.send(TeamEvent::WaveStarted {
-                team_id: team.id.clone(),
-                wave_index: 0,
-                agent_ids: agent_ids.clone(),
-            });
-        }
+        self.emit_wave_started(&team.id, 0, agent_ids);
         let wave_start_time = std::time::Instant::now();
 
         let node_pool = self.build_node_capability_pool().await;
         let project_slug =
             crate::engine::catalog::NamingTemplateEngine::detect_project_slug(&cwd).await;
 
-        // Pre-flight: resolve locality for every parallel agent before creating worktrees
-        // or spawning, so one unresolved affinity cannot strand half-spawned work.
         let mut remote_targets: HashMap<
             String,
             Option<crate::engine::team::remote::RemoteNodeCapability>,
@@ -985,9 +1231,6 @@ impl TeamExecutor {
         for (agent_id, _, _, _) in &agent_info {
             if let Some(agent) = team.get_agent(agent_id) {
                 match self.evaluate_agent_locality(agent, &node_pool) {
-                    // Worktree-isolated teams may dispatch remotely: the executing
-                    // node materializes the ephemeral worktree (remote worktree
-                    // contract, Stream 0x05 subagent_task).
                     Ok(target) => {
                         remote_targets.insert(agent_id.clone(), target);
                     }
@@ -1008,25 +1251,19 @@ impl TeamExecutor {
             }
         }
 
-        // Use JoinSet for concurrent execution
         let mut join_set = JoinSet::new();
         let mut any_failed = false;
 
         for (agent_id, prompt, role, sid) in agent_info {
-            // Live team-budget enforcement: once the shared spend has met a
-            // cap, later spawns are denied instead of burning further
-            // (issue #162 item 6).
             if let Some(reason) = budget.breach_reason(0) {
                 if let Some(agent) = team.get_agent_mut(&agent_id) {
                     agent.skip(reason.clone());
                 }
-                if let Some(ref tx) = self.event_tx {
-                    let _ = tx.send(TeamEvent::Error {
-                        team_id: team_id.clone(),
-                        agent_id: Some(agent_id.clone()),
-                        error: format!("spawn skipped: {reason}"),
-                    });
-                }
+                self.emit_team_error(
+                    &team_id,
+                    Some(&agent_id),
+                    format!("spawn skipped: {reason}"),
+                );
                 any_failed = true;
                 continue;
             }
@@ -1039,8 +1276,6 @@ impl TeamExecutor {
                 annotate_locality(agent_mut, remote_target.as_ref());
             }
 
-            let api_client = Arc::clone(&self.api_client);
-            let tools = self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS);
             let cwd_clone = if is_isolated && !is_remote {
                 match crate::engine::team::worktree::WorktreeManager::create_worktree(
                     &cwd,
@@ -1059,7 +1294,7 @@ impl TeamExecutor {
                     }
                     Err(e) => {
                         let err_msg =
-                            format!("Failed to create worktree for agent {}: {}", agent_id, e);
+                            format!("Failed to create worktree for agent {agent_id}: {e}");
                         self.close_team(&mut team, Some(&err_msg));
                         return TeamResult {
                             team,
@@ -1072,6 +1307,9 @@ impl TeamExecutor {
             } else {
                 cwd.clone()
             };
+
+            let api_client = Arc::clone(&self.api_client);
+            let tools = self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS);
             let model = self.default_model.clone();
             let abort_rx_clone = abort_rx.clone();
             let agent_id_clone = agent_id.clone();
@@ -1111,8 +1349,6 @@ impl TeamExecutor {
                         abort_rx_clone,
                     )
                     .await;
-                    // Remote agents have no local pump: their authoritative
-                    // burn lands here so later spawn/turn checks see it.
                     record_agent_spend(&budget_guard, &res);
                     res
                 } else {
@@ -1135,254 +1371,73 @@ impl TeamExecutor {
                     )
                     .await
                 };
-
                 (agent_id_clone, result)
             });
         }
 
-        // Collect results
         while let Some(result) = join_set.join_next().await {
             match result {
                 Ok((agent_id, agent_result)) => {
-                    let (success, tokens, duration) = if let Some(agent) =
-                        team.get_agent_mut(&agent_id)
-                    {
-                        mark_attestation_outcome(agent, agent_result.is_ok());
-                        match agent_result {
-                            Ok(result) => {
-                                if result.success {
-                                    let tokens =
-                                        result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
-                                    let text = result.text.clone().unwrap_or_default();
-                                    let agent_wt_dir =
-                                        agent.worktree_path.as_ref().map(PathBuf::from);
-                                    let effective_artifact_cwd =
-                                        agent_wt_dir.as_deref().unwrap_or(&cwd);
-                                    deliverables::maybe_persist_agent_artifact(
-                                        effective_artifact_cwd,
-                                        agent,
-                                        &text,
-                                        &result.files_written,
-                                        &self.event_tx,
-                                        &team_id,
-                                        &self.kit.catalog,
-                                        self.kit.conflict_policy,
-                                        &self.kit.memory_store,
-                                    )
-                                    .await;
-                                    if let Some(ref wt_dir) = agent_wt_dir {
-                                        let commit_msg =
-                                            format!("feat(team): task {} completed", agent_id);
-                                        let _ = crate::engine::team::worktree::WorktreeManager::commit_task(
-                                                wt_dir,
-                                                &commit_msg,
-                                                git_author.as_ref(),
-                                            )
-                                            .await;
-                                    }
-                                    agent.complete(text, tokens, result.cost_usd);
-                                    (true, tokens, result.duration_ms)
-                                } else {
-                                    let err_text = result.error.clone().unwrap_or_default();
-                                    deliverables::maybe_record_agent_failure_incident(
-                                        agent,
-                                        &err_text,
-                                        &self.kit.catalog,
-                                        &self.kit.memory_store,
-                                    )
-                                    .await;
-                                    agent.fail(err_text);
-                                    any_failed = true;
-                                    (false, 0, result.duration_ms)
-                                }
-                            }
-                            Err(e) => {
-                                let err_text = e.message.clone();
-                                deliverables::maybe_record_agent_failure_incident(
+                    let (success, tokens, duration) =
+                        if let Some(agent) = team.get_agent_mut(&agent_id) {
+                            let (ok, tok, dur, _) = self
+                                .apply_agent_outcome(
+                                    &cwd,
+                                    &team_id,
                                     agent,
-                                    &err_text,
-                                    &self.kit.catalog,
-                                    &self.kit.memory_store,
+                                    agent_result,
+                                    git_author.as_ref(),
+                                    true,
                                 )
                                 .await;
-                                mark_budget_exhausted(agent, &e);
-                                agent.fail(err_text);
+                            if !ok {
                                 any_failed = true;
-                                (false, e.tokens_used, 0)
                             }
-                        }
-                    } else {
-                        (false, 0, 0)
-                    };
-
-                    if let Some(ref tx) = self.event_tx {
-                        let _ = tx.send(TeamEvent::AgentCompleted {
-                            team_id: team.id.clone(),
-                            agent_id: agent_id.clone(),
-                            success,
-                            tokens,
-                            duration_ms: duration,
-                        });
-                    }
-
-                    // Update shared state
+                            (ok, tok, dur)
+                        } else {
+                            (false, 0, 0)
+                        };
+                    self.emit_agent_completed(&team.id, &agent_id, success, tokens, duration);
                     shared_state.write().await.set(
-                        format!("agent_{}_complete", agent_id),
+                        format!("agent_{agent_id}_complete"),
                         serde_json::json!(true),
                     );
                 }
-                Err(_e) => {
-                    // Task panicked
-                    any_failed = true;
-                }
+                Err(_) => any_failed = true,
             }
         }
 
-        // If worktree isolation is active, atomically merge all successful agent branches
         if let Some(ref target) = target_branch {
-            let auto_merge = team.worktree.as_ref().map(|w| w.auto_merge).unwrap_or(true);
-            if auto_merge {
-                for agent in &mut team.agents {
-                    if let (Some(branch), Some(wt_path)) =
-                        (agent.worktree_branch.clone(), agent.worktree_path.clone())
-                    {
-                        let wt_buf = PathBuf::from(&wt_path);
-                        if agent.status == SubAgentStatus::Completed {
-                            match crate::engine::team::worktree::WorktreeManager::merge_task_branch(
-                                &cwd,
-                                target,
-                                &branch,
-                                merge_strategy,
-                                git_author.as_ref(),
-                            )
-                            .await
-                            {
-                                Ok(crate::engine::team::worktree::MergeOutcome::FastForward {
-                                    ..
-                                })
-                                | Ok(
-                                    crate::engine::team::worktree::MergeOutcome::ThreeWaySuccess {
-                                        ..
-                                    },
-                                )
-                                | Ok(crate::engine::team::worktree::MergeOutcome::Squashed {
-                                    ..
-                                })
-                                | Ok(crate::engine::team::worktree::MergeOutcome::NoChanges) => {
-                                    let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
-                                        &cwd,
-                                        &wt_buf,
-                                        &branch,
-                                    )
-                                    .await;
-                                    agent.worktree_branch = None;
-                                }
-                                Ok(crate::engine::team::worktree::MergeOutcome::Conflict {
-                                    conflicted_files,
-                                    details,
-                                }) => {
-                                    any_failed = true;
-                                    let err_msg = format!(
-                                        "Merge conflict merging agent '{}' worktree branch into '{}': {:?}. Worktree preserved at '{}' for inspection. Details: {}",
-                                        agent.id, target, conflicted_files, wt_path, details
-                                    );
-                                    agent.fail(err_msg.clone());
-                                    if let Some(ref tx) = self.event_tx {
-                                        let _ = tx.send(TeamEvent::Error {
-                                            team_id: team_id.clone(),
-                                            agent_id: Some(agent.id.clone()),
-                                            error: err_msg,
-                                        });
-                                    }
-                                }
-                                Err(e) => {
-                                    any_failed = true;
-                                    let err_msg = format!(
-                                        "Failed to merge agent '{}' branch '{}': {}",
-                                        agent.id, branch, e
-                                    );
-                                    agent.fail(err_msg.clone());
-                                    if let Some(ref tx) = self.event_tx {
-                                        let _ = tx.send(TeamEvent::Error {
-                                            team_id: team_id.clone(),
-                                            agent_id: Some(agent.id.clone()),
-                                            error: err_msg,
-                                        });
-                                    }
-                                }
-                            }
-                        } else {
-                            // Agent failed: clean up worktree
-                            let _ =
-                                crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
-                                    &cwd, &wt_buf, &branch,
-                                )
-                                .await;
-                            agent.worktree_branch = None;
-                        }
-                    }
-                }
+            if self
+                .merge_completed_worktrees(
+                    &mut team,
+                    &cwd,
+                    target,
+                    merge_strategy,
+                    git_author.as_ref(),
+                    None,
+                )
+                .await
+            {
+                any_failed = true;
             }
         }
 
-        let wave_duration_ms = wave_start_time.elapsed().as_millis() as u64;
-        if let Some(ref tx) = self.event_tx {
-            let _ = tx.send(TeamEvent::WaveCompleted {
-                team_id: team.id.clone(),
-                wave_index: 0,
-                duration_ms: wave_duration_ms,
-            });
-        }
+        self.emit_wave_completed(&team.id, 0, wave_start_time.elapsed().as_millis() as u64);
+        self.maybe_pause_at_checkpoint(
+            &team.id,
+            0,
+            "Wave 0 completed. Ready for review or state injection.".into(),
+            &shared_state,
+        )
+        .await;
 
-        // Checkpoint gate after wave 0
-        if let Some(ref gate) = self.checkpoint_gate {
-            if gate.should_pause() {
-                gate.enter_pause();
-                if let Some(ref tx) = self.event_tx {
-                    let intermediate =
-                        serde_json::to_value(&*shared_state.read().await).unwrap_or_default();
-                    let _ = tx.send(TeamEvent::WavePaused {
-                        team_id: team.id.clone(),
-                        wave_index: 0,
-                        intermediate_state: intermediate,
-                        prompt: Some(
-                            "Wave 0 completed. Ready for review or state injection.".into(),
-                        ),
-                    });
-                }
-                gate.wait_for_resume().await;
-                let injected = gate.drain_injected_state().await;
-                if !injected.is_empty() {
-                    let mut lock = shared_state.write().await;
-                    for (k, v) in injected {
-                        lock.set(k, v);
-                    }
-                }
-            }
-        }
-
-        // Finalize team
-        team.shared_state = shared_state.read().await.clone();
-        team.calculate_totals();
-
-        self.close_team(&mut team, any_failed.then_some("One or more agents failed"));
-
-        // Update stored team
-        self.teams
-            .write()
-            .await
-            .insert(team.id.clone(), team.clone());
-
-        TeamResult {
+        self.finalize_team_result(
             team,
-            success: !any_failed,
-            error: if any_failed {
-                Some("One or more agents failed".to_string())
-            } else {
-                None
-            },
-            duration_ms: 0, // Set by caller
-        }
+            &shared_state,
+            any_failed.then(|| "One or more agents failed".to_string()),
+        )
+        .await
     }
 
     /// Execute agents in sequence.
@@ -1402,8 +1457,6 @@ impl TeamExecutor {
             .clone()
             .map(PathBuf::from)
             .unwrap_or_else(|| self.default_cwd.clone());
-
-        // Get team policy
         let team_policy = self.get_team_policy(&team);
 
         let mut previous_result: Option<String> = None;
@@ -1414,41 +1467,27 @@ impl TeamExecutor {
             crate::engine::catalog::NamingTemplateEngine::detect_project_slug(&cwd).await;
 
         for (wave_idx, agent) in team.agents.iter_mut().enumerate() {
-            // Check for abort
             if *abort_rx.borrow() {
                 agent.skip("Team aborted".to_string());
                 any_failed = true;
                 continue;
             }
-
-            // Live team-budget enforcement: once the shared spend has met a
-            // cap, the remaining sequence agents are denied instead of
-            // burning further (issue #162 item 6).
             if let Some(reason) = budget.breach_reason(0) {
                 agent.skip(reason.clone());
-                if let Some(ref tx) = self.event_tx {
-                    let _ = tx.send(TeamEvent::Error {
-                        team_id: team.id.clone(),
-                        agent_id: Some(agent.id.clone()),
-                        error: format!("spawn skipped: {reason}"),
-                    });
-                }
+                self.emit_team_error(
+                    &team_id,
+                    Some(&agent.id),
+                    format!("spawn skipped: {reason}"),
+                );
                 any_failed = true;
                 continue;
             }
 
-            if let Some(ref tx) = self.event_tx {
-                let _ = tx.send(TeamEvent::WaveStarted {
-                    team_id: team.id.clone(),
-                    wave_index: wave_idx,
-                    agent_ids: vec![agent.id.clone()],
-                });
-            }
+            self.emit_wave_started(&team_id, wave_idx, vec![agent.id.clone()]);
             let wave_start_time = std::time::Instant::now();
             deliverables::capture_deliverable_base_version(&cwd, agent, &self.kit.catalog).await;
             agent.start();
 
-            // Build prompt with context from previous agent
             let prompt = if let Some(ref prev) = previous_result {
                 format!(
                     "{}\n\nPrevious agent result:\n{}\n\nContinue from where the previous agent left off.",
@@ -1458,9 +1497,7 @@ impl TeamExecutor {
                 agent.prompt.clone()
             };
 
-            // Create agent policy
             let agent_policy = Self::build_agent_policy(&team_policy, Some(agent));
-
             let role = agent
                 .metadata
                 .get("role")
@@ -1470,7 +1507,7 @@ impl TeamExecutor {
             let session_id = agent
                 .session_id
                 .clone()
-                .unwrap_or_else(|| format!("team-{}-{}", team.id, agent.id));
+                .unwrap_or_else(|| format!("team-{}-{}", team_id, agent.id));
 
             let remote_target = match self.evaluate_agent_locality(agent, &node_pool) {
                 Ok(target) => target,
@@ -1486,12 +1523,9 @@ impl TeamExecutor {
                     };
                 }
             };
-
             annotate_locality(agent, remote_target.as_ref());
 
             let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
-
-            // Execute the agent
             let result = if let Some(peer) = remote_target {
                 let res = execute_remote_subagent_task(
                     remote_dispatcher,
@@ -1504,7 +1538,7 @@ impl TeamExecutor {
                         role,
                         team_task,
                         session_id,
-                        team_id: team.id.clone(),
+                        team_id: team_id.clone(),
                         model: self.default_model.clone(),
                         cwd: cwd.to_string_lossy().to_string(),
                         project_slug: project_slug.clone(),
@@ -1516,8 +1550,6 @@ impl TeamExecutor {
                     abort_rx.clone(),
                 )
                 .await;
-                // Remote agents have no local pump: their authoritative burn
-                // lands here so the next spawn check sees it.
                 record_agent_spend(&budget, &res);
                 res
             } else {
@@ -1534,141 +1566,48 @@ impl TeamExecutor {
                     role,
                     team_task,
                     Some(session_id),
-                    Some(team.id.clone()),
+                    Some(team_id.clone()),
                     self.event_tx.clone(),
                     Some(&budget),
                 )
                 .await
             };
 
-            mark_attestation_outcome(agent, result.is_ok());
-            let (success, tokens, duration) = match result {
-                Ok(agent_result) => {
-                    if agent_result.success {
-                        let text = agent_result.text.clone().unwrap_or_default();
-                        deliverables::maybe_persist_agent_artifact(
-                            &cwd,
-                            agent,
-                            &text,
-                            &agent_result.files_written,
-                            &self.event_tx,
-                            &team_id,
-                            &self.kit.catalog,
-                            self.kit.conflict_policy,
-                            &self.kit.memory_store,
-                        )
-                        .await;
-                        let tokens = agent_result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
-                        agent.complete(text.clone(), tokens, agent_result.cost_usd);
-                        previous_result = Some(text.clone());
-
-                        // Store result in shared state
-                        shared_state.write().await.set(
-                            format!("agent_{}_result", agent.id),
-                            serde_json::json!(text),
-                        );
-                        (true, tokens, agent_result.duration_ms)
-                    } else {
-                        let err_text = agent_result.error.clone().unwrap_or_default();
-                        deliverables::maybe_record_agent_failure_incident(
-                            agent,
-                            &err_text,
-                            &self.kit.catalog,
-                            &self.kit.memory_store,
-                        )
-                        .await;
-                        agent.fail(err_text);
-                        any_failed = true;
-                        previous_result = None;
-                        (false, 0, agent_result.duration_ms)
-                    }
-                }
-                Err(e) => {
-                    let err_text = e.message.clone();
-                    deliverables::maybe_record_agent_failure_incident(
-                        agent,
-                        &err_text,
-                        &self.kit.catalog,
-                        &self.kit.memory_store,
-                    )
-                    .await;
-                    mark_budget_exhausted(agent, &e);
-                    agent.fail(err_text);
-                    any_failed = true;
-                    previous_result = None;
-                    (false, e.tokens_used, 0)
-                }
-            };
-
-            if let Some(ref tx) = self.event_tx {
-                let _ = tx.send(TeamEvent::AgentCompleted {
-                    team_id: team.id.clone(),
-                    agent_id: agent.id.clone(),
-                    success,
-                    tokens,
-                    duration_ms: duration,
-                });
-                let _ = tx.send(TeamEvent::WaveCompleted {
-                    team_id: team.id.clone(),
-                    wave_index: wave_idx,
-                    duration_ms: wave_start_time.elapsed().as_millis() as u64,
-                });
-            }
-
-            // Checkpoint gate between sequence waves
-            if let Some(ref gate) = self.checkpoint_gate {
-                if gate.should_pause() {
-                    gate.enter_pause();
-                    if let Some(ref tx) = self.event_tx {
-                        let intermediate =
-                            serde_json::to_value(&*shared_state.read().await).unwrap_or_default();
-                        let _ = tx.send(TeamEvent::WavePaused {
-                            team_id: team.id.clone(),
-                            wave_index: wave_idx,
-                            intermediate_state: intermediate,
-                            prompt: Some(format!(
-                                "Wave {} completed. Ready for review or state injection.",
-                                wave_idx
-                            )),
-                        });
-                    }
-                    gate.wait_for_resume().await;
-                    let injected = gate.drain_injected_state().await;
-                    if !injected.is_empty() {
-                        let mut lock = shared_state.write().await;
-                        for (k, v) in injected {
-                            lock.set(k, v);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Finalize team
-        team.shared_state = shared_state.read().await.clone();
-        team.calculate_totals();
-
-        self.close_team(
-            &mut team,
-            any_failed.then_some("One or more agents failed in sequence"),
-        );
-
-        // Update stored team
-        self.teams
-            .write()
-            .await
-            .insert(team.id.clone(), team.clone());
-
-        TeamResult {
-            team,
-            success: !any_failed,
-            error: if any_failed {
-                Some("One or more agents failed in sequence".to_string())
+            let (success, tokens, duration, text_opt) = self
+                .apply_agent_outcome(&cwd, &team_id, agent, result, None, false)
+                .await;
+            if let Some(text) = text_opt {
+                previous_result = Some(text.clone());
+                shared_state.write().await.set(
+                    format!("agent_{}_result", agent.id),
+                    serde_json::json!(text),
+                );
             } else {
-                None
-            },
-            duration_ms: 0,
+                any_failed = true;
+                previous_result = None;
+            }
+
+            self.emit_agent_completed(&team_id, &agent.id, success, tokens, duration);
+            self.emit_wave_completed(
+                &team_id,
+                wave_idx,
+                wave_start_time.elapsed().as_millis() as u64,
+            );
+            self.maybe_pause_at_checkpoint(
+                &team_id,
+                wave_idx,
+                format!("Wave {wave_idx} completed. Ready for review or state injection."),
+                &shared_state,
+            )
+            .await;
         }
+
+        self.finalize_team_result(
+            team,
+            &shared_state,
+            any_failed.then(|| "One or more agents failed in sequence".to_string()),
+        )
+        .await
     }
 
     /// Execute agents according to a DAG using the DagScheduler.
@@ -1692,20 +1631,15 @@ impl TeamExecutor {
             .clone()
             .map(PathBuf::from)
             .unwrap_or_else(|| self.default_cwd.clone());
-
-        // Get team policy
         let team_policy = self.get_team_policy(&team);
         let node_pool = self.build_node_capability_pool().await;
         let project_slug =
             crate::engine::catalog::NamingTemplateEngine::detect_project_slug(&cwd).await;
 
         let is_isolated = team.is_worktree_isolated();
-        let target_branch = if is_isolated {
-            if !crate::engine::team::worktree::WorktreeManager::is_git_repo(&cwd).await {
-                let err_msg = format!(
-                    "Cannot use worktree isolation because '{}' is not a git repository. To fix, run 'git init' or disable isolate_worktrees.",
-                    cwd.display()
-                );
+        let target_branch = match self.resolve_worktree_target_branch(&team, &cwd).await {
+            Ok(b) => b,
+            Err(err_msg) => {
                 self.close_team(&mut team, Some(&err_msg));
                 return TeamResult {
                     team,
@@ -1714,24 +1648,6 @@ impl TeamExecutor {
                     duration_ms: 0,
                 };
             }
-            match crate::engine::team::worktree::WorktreeManager::get_current_branch(&cwd).await {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    let err_msg = format!(
-                        "Failed to resolve current git branch for worktree isolation: {}",
-                        e
-                    );
-                    self.close_team(&mut team, Some(&err_msg));
-                    return TeamResult {
-                        team,
-                        success: false,
-                        error: Some(err_msg),
-                        duration_ms: 0,
-                    };
-                }
-            }
-        } else {
-            None
         };
         let base_ref = team.worktree.as_ref().and_then(|w| w.base_ref.clone());
         let git_author = team.worktree.as_ref().and_then(|w| w.git_author.clone());
@@ -1741,7 +1657,6 @@ impl TeamExecutor {
             .map(|w| w.merge_strategy)
             .unwrap_or_default();
 
-        // Create the DAG scheduler from the team
         let mut scheduler = match DagScheduler::from_team(&team) {
             Ok(s) => s,
             Err(e) => {
@@ -1755,8 +1670,6 @@ impl TeamExecutor {
                 };
             }
         };
-
-        // Build and validate the DAG (detects cycles, validates dependencies)
         if let Err(e) = scheduler.build() {
             let err_msg = format!("Invalid DAG structure: {}", e.message);
             self.close_team(&mut team, Some(&err_msg));
@@ -1768,82 +1681,52 @@ impl TeamExecutor {
             };
         }
 
-        // Get precalculated waves for tracking wave indices and progress
         let _execution_waves = scheduler.execution_waves().unwrap_or_default();
         let mut current_wave_idx = 0;
         let mut wave_start_time = std::time::Instant::now();
-
-        // Track running tasks
         let mut join_set = JoinSet::new();
         let mut any_failed = false;
 
-        // Process until scheduler is complete
         while !scheduler.is_complete() {
-            // Check for abort
             if *abort_rx.borrow() {
-                // Mark all pending agents as skipped
                 for agent in &mut team.agents {
                     if agent.status == SubAgentStatus::Pending {
                         agent.skip("Team aborted".to_string());
-                        if scheduler
-                            .fail_node(&agent.id, Some("Team aborted"))
-                            .is_err()
-                        {
-                            // Ignore errors during abort
-                        }
+                        let _ = scheduler.fail_node(&agent.id, Some("Team aborted"));
                     }
                 }
                 any_failed = true;
                 break;
             }
 
-            // Get completed agent IDs
             let completed_ids: HashSet<String> = team
                 .agents
                 .iter()
                 .filter(|a| a.status == SubAgentStatus::Completed)
                 .map(|a| a.id.clone())
                 .collect();
-
-            // Get running count
             let running_count = team
                 .agents
                 .iter()
                 .filter(|a| a.status == SubAgentStatus::Running)
                 .count();
-
-            // Get ready nodes from scheduler (respects max parallelism)
             let ready_nodes = scheduler.get_ready_nodes(
                 &completed_ids.iter().map(|s| s.as_str()).collect(),
                 running_count,
             );
 
-            // If starting ready agents and join_set is empty, emit wave started
             if join_set.is_empty() && !ready_nodes.is_empty() {
-                if let Some(ref tx) = self.event_tx {
-                    let _ = tx.send(TeamEvent::WaveStarted {
-                        team_id: team.id.clone(),
-                        wave_index: current_wave_idx,
-                        agent_ids: ready_nodes.clone(),
-                    });
-                }
+                self.emit_wave_started(&team_id, current_wave_idx, ready_nodes.clone());
                 wave_start_time = std::time::Instant::now();
             }
 
-            // Start ready agents
             for agent_id in ready_nodes {
-                // Live team-budget enforcement: once the shared spend has met
-                // a cap, later-wave spawns are denied instead of burning
-                // further (issue #162 item 6).
                 if let Some(reason) = budget.breach_reason(0) {
                     let _ = scheduler.fail_node(&agent_id, Some(&reason));
                     let _ = scheduler.skip_dependents(&agent_id, &reason);
                     if let Some(agent) = team.get_agent_mut(&agent_id) {
                         agent.skip(reason.clone());
                     }
-                    // Mirror scheduler skips onto still-pending team agents so
-                    // the team result reflects every denied agent (same sync
-                    // as the dependency-failed join arm).
                     for team_agent in &mut team.agents {
                         if team_agent.status == SubAgentStatus::Pending {
                             if let Some(node) = scheduler.get_node(&team_agent.id) {
@@ -1853,22 +1736,19 @@ impl TeamExecutor {
                             }
                         }
                     }
-                    if let Some(ref tx) = self.event_tx {
-                        let _ = tx.send(TeamEvent::Error {
-                            team_id: team_id.clone(),
-                            agent_id: Some(agent_id.clone()),
-                            error: format!("spawn skipped: {reason}"),
-                        });
-                    }
+                    self.emit_team_error(
+                        &team_id,
+                        Some(&agent_id),
+                        format!("spawn skipped: {reason}"),
+                    );
                     any_failed = true;
                     continue;
                 }
-                // Get agent prompt and augment with upstream results if this node has dependencies
+
                 let mut prompt = team
                     .get_agent(&agent_id)
                     .map(|a| a.prompt.clone())
                     .unwrap_or_default();
-
                 let deps = scheduler.get_dependencies(&agent_id);
                 if !deps.is_empty() {
                     let mut upstream_context = String::from("\n\n# Upstream Agent Results\n");
@@ -1898,9 +1778,6 @@ impl TeamExecutor {
                 let agent_ref = team.get_agent(&agent_id).cloned();
                 let remote_target = if let Some(ref a) = agent_ref {
                     match self.evaluate_agent_locality(a, &node_pool) {
-                        // Worktree-isolated teams may dispatch remotely: the
-                        // executing node materializes the ephemeral worktree
-                        // (remote worktree contract, Stream 0x05 subagent_task).
                         Ok(target) => target,
                         Err(e) => {
                             let err_msg = e.message.clone();
@@ -1947,7 +1824,7 @@ impl TeamExecutor {
                         }
                         Err(e) => {
                             let err_msg =
-                                format!("Failed to create worktree for agent {}: {}", agent_id, e);
+                                format!("Failed to create worktree for agent {agent_id}: {e}");
                             let _ = scheduler.fail_node(&agent_id, Some(&err_msg));
                             let _ =
                                 scheduler.skip_dependents(&agent_id, "Worktree creation failed");
@@ -1962,7 +1839,6 @@ impl TeamExecutor {
                     cwd.clone()
                 };
 
-                // Mark as running in both scheduler and team
                 if scheduler.start_node(&agent_id).is_err() {
                     continue;
                 }
@@ -1985,12 +1861,11 @@ impl TeamExecutor {
                 let session_id = team
                     .get_agent(&agent_id)
                     .and_then(|a| a.session_id.clone())
-                    .unwrap_or_else(|| format!("team-{}-{}", team.id, agent_id));
+                    .unwrap_or_else(|| format!("team-{}-{}", team_id, agent_id));
                 let team_task = Some(team.task.clone());
 
                 let api_client = Arc::clone(&self.api_client);
                 let tools = self.tools.resolve_without(SUBAGENT_EXCLUDED_TOOLS);
-                let cwd_clone = agent_cwd;
                 let model = self.default_model.clone();
                 let shared_state_clone = Arc::clone(&shared_state);
                 let agent_policy =
@@ -1998,7 +1873,7 @@ impl TeamExecutor {
                 let agent_id_for_result = agent_id.clone();
                 let kit = self.kit_with_trust_scope();
                 let agent_abort_rx = abort_rx.clone();
-                let team_id_clone = team.id.clone();
+                let team_id_clone = team_id.clone();
                 let event_tx_clone = self.event_tx.clone();
                 let (remote_dispatcher, mesh_peers, mesh_server) = self.remote_dispatch_handles();
                 let sub_agent_for_remote = agent_ref;
@@ -2025,7 +1900,7 @@ impl TeamExecutor {
                                     session_id,
                                     team_id: team_id_clone,
                                     model,
-                                    cwd: cwd_clone.to_string_lossy().to_string(),
+                                    cwd: agent_cwd.to_string_lossy().to_string(),
                                     project_slug: node_project_slug,
                                     isolate_worktrees: is_isolated,
                                     policy: Some(agent_policy),
@@ -2042,16 +1917,13 @@ impl TeamExecutor {
                                 "Agent not found in team",
                             ))
                         };
-                        // Remote agents have no local pump: their
-                        // authoritative burn lands here so later spawn/turn
-                        // checks see it.
                         record_agent_spend(&budget_guard, &res);
                         res
                     } else {
                         Self::execute_single_agent(
                             api_client,
                             tools,
-                            cwd_clone,
+                            agent_cwd,
                             model,
                             prompt,
                             agent_abort_rx,
@@ -2067,14 +1939,11 @@ impl TeamExecutor {
                         )
                         .await
                     };
-
                     (agent_id_for_result, result, shared_state_clone)
                 });
             }
 
-            // Wait for at least one agent to complete
             if join_set.is_empty() && !scheduler.is_complete() {
-                // No running tasks but not complete - this means we have an undetected cycle or stall
                 any_failed = true;
                 break;
             }
@@ -2083,299 +1952,92 @@ impl TeamExecutor {
                 if let Some(result) = join_set.join_next().await {
                     match result {
                         Ok((agent_id, agent_result, state)) => {
-                            match agent_result {
-                                Ok(result) => {
-                                    if let Some(agent) = team.get_agent_mut(&agent_id) {
-                                        mark_attestation_outcome(agent, true);
-                                    }
-                                    if result.success {
-                                        // Mark as completed in scheduler
-                                        let _ = scheduler.complete_node(&agent_id);
+                            let failure_reason = match &agent_result {
+                                Ok(r) if !r.success => r.error.clone(),
+                                Err(e) => Some(e.message.clone()),
+                                _ => None,
+                            };
+                            let (success, tokens, duration, text_opt) =
+                                if let Some(agent) = team.get_agent_mut(&agent_id) {
+                                    self.apply_agent_outcome(
+                                        &cwd,
+                                        &team_id,
+                                        agent,
+                                        agent_result,
+                                        git_author.as_ref(),
+                                        true,
+                                    )
+                                    .await
+                                } else {
+                                    (false, 0, 0, None)
+                                };
 
-                                        let (tokens, duration) = if let Some(agent) =
-                                            team.get_agent_mut(&agent_id)
-                                        {
-                                            let tok = result
-                                                .usage
-                                                .as_ref()
-                                                .map(|u| u.total())
-                                                .unwrap_or(0);
-                                            let text = result.text.clone().unwrap_or_default();
-                                            let agent_wt_dir =
-                                                agent.worktree_path.as_ref().map(PathBuf::from);
-                                            let effective_artifact_cwd =
-                                                agent_wt_dir.as_deref().unwrap_or(&cwd);
-                                            deliverables::maybe_persist_agent_artifact(
-                                                effective_artifact_cwd,
-                                                agent,
-                                                &text,
-                                                &result.files_written,
-                                                &self.event_tx,
-                                                &team_id,
-                                                &self.kit.catalog,
-                                                self.kit.conflict_policy,
-                                                &self.kit.memory_store,
-                                            )
-                                            .await;
-                                            if let Some(ref wt_dir) = agent_wt_dir {
-                                                let commit_msg = format!(
-                                                    "feat(team): task {} completed",
-                                                    agent_id
-                                                );
-                                                let _ = crate::engine::team::worktree::WorktreeManager::commit_task(
-                                                        wt_dir,
-                                                        &commit_msg,
-                                                        git_author.as_ref(),
-                                                    )
-                                                    .await;
-                                            }
-                                            agent.complete(text, tok, result.cost_usd);
-                                            (tok, result.duration_ms)
-                                        } else {
-                                            (0, 0)
-                                        };
-
-                                        // Store result in shared state
-                                        if let Some(text) = &result.text {
-                                            state.write().await.set(
-                                                format!("agent_{}_result", agent_id),
-                                                serde_json::json!(text),
-                                            );
+                            if success {
+                                let _ = scheduler.complete_node(&agent_id);
+                                if let Some(text) = text_opt {
+                                    state.write().await.set(
+                                        format!("agent_{agent_id}_result"),
+                                        serde_json::json!(text),
+                                    );
+                                }
+                            } else {
+                                let _ = scheduler.fail_node(&agent_id, failure_reason.as_deref());
+                                let _ = scheduler.skip_dependents(&agent_id, "Dependency failed");
+                                for team_agent in &mut team.agents {
+                                    if let Some(node) = scheduler.get_node(&team_agent.id) {
+                                        if node.status == NodeStatus::Skipped {
+                                            team_agent.skip("Dependency failed".to_string());
                                         }
-
-                                        if let Some(ref tx) = self.event_tx {
-                                            let _ = tx.send(TeamEvent::AgentCompleted {
-                                                team_id: team.id.clone(),
-                                                agent_id: agent_id.clone(),
-                                                success: true,
-                                                tokens,
-                                                duration_ms: duration,
-                                            });
-                                        }
-                                    } else {
-                                        // Mark as failed in scheduler
-                                        let _ =
-                                            scheduler.fail_node(&agent_id, result.error.as_deref());
-
-                                        // Skip all dependents
-                                        let _ = scheduler
-                                            .skip_dependents(&agent_id, "Dependency failed");
-
-                                        // Update agent status
-                                        if let Some(agent) = team.get_agent_mut(&agent_id) {
-                                            let err_text = result.error.clone().unwrap_or_default();
-                                            deliverables::maybe_record_agent_failure_incident(
-                                                agent,
-                                                &err_text,
-                                                &self.kit.catalog,
-                                                &self.kit.memory_store,
-                                            )
-                                            .await;
-                                            agent.fail(err_text);
-                                        }
-
-                                        if let Some(ref tx) = self.event_tx {
-                                            let _ = tx.send(TeamEvent::AgentCompleted {
-                                                team_id: team.id.clone(),
-                                                agent_id: agent_id.clone(),
-                                                success: false,
-                                                tokens: 0,
-                                                duration_ms: result.duration_ms,
-                                            });
-                                        }
-
-                                        // Update skipped agents in team
-                                        for team_agent in &mut team.agents {
-                                            if let Some(node) = scheduler.get_node(&team_agent.id) {
-                                                if node.status == NodeStatus::Skipped {
-                                                    team_agent
-                                                        .skip("Dependency failed".to_string());
-                                                }
-                                            }
-                                        }
-
-                                        any_failed = true;
                                     }
                                 }
-                                Err(e) => {
-                                    // Mark as failed in scheduler
-                                    let _ = scheduler.fail_node(&agent_id, Some(&e.message));
-
-                                    // Skip all dependents
-                                    let _ =
-                                        scheduler.skip_dependents(&agent_id, "Dependency failed");
-
-                                    // Update agent status
-                                    if let Some(agent) = team.get_agent_mut(&agent_id) {
-                                        mark_attestation_outcome(agent, false);
-                                        let err_text = e.message.clone();
-                                        deliverables::maybe_record_agent_failure_incident(
-                                            agent,
-                                            &err_text,
-                                            &self.kit.catalog,
-                                            &self.kit.memory_store,
-                                        )
-                                        .await;
-                                        mark_budget_exhausted(agent, &e);
-                                        agent.fail(err_text);
-                                    }
-
-                                    if let Some(ref tx) = self.event_tx {
-                                        let _ = tx.send(TeamEvent::AgentCompleted {
-                                            team_id: team.id.clone(),
-                                            agent_id: agent_id.clone(),
-                                            success: false,
-                                            tokens: e.tokens_used,
-                                            duration_ms: 0,
-                                        });
-                                    }
-
-                                    // Update skipped agents in team
-                                    for team_agent in &mut team.agents {
-                                        if let Some(node) = scheduler.get_node(&team_agent.id) {
-                                            if node.status == NodeStatus::Skipped {
-                                                team_agent.skip("Dependency failed".to_string());
-                                            }
-                                        }
-                                    }
-
-                                    any_failed = true;
-                                }
+                                any_failed = true;
                             }
+                            self.emit_agent_completed(
+                                &team_id, &agent_id, success, tokens, duration,
+                            );
                         }
-                        Err(_e) => {
-                            any_failed = true;
-                        }
+                        Err(_) => any_failed = true,
                     }
                 }
 
-                // If join_set just drained all running tasks for this wave
                 if join_set.is_empty() {
-                    // Merge any completed worktree branches for this wave
                     if let Some(ref target) = target_branch {
-                        let auto_merge =
-                            team.worktree.as_ref().map(|w| w.auto_merge).unwrap_or(true);
-                        if auto_merge {
-                            for agent in &mut team.agents {
-                                if let (Some(branch), Some(wt_path)) =
-                                    (agent.worktree_branch.clone(), agent.worktree_path.clone())
-                                {
-                                    let wt_buf = PathBuf::from(&wt_path);
-                                    if agent.status == SubAgentStatus::Completed {
-                                        match crate::engine::team::worktree::WorktreeManager::merge_task_branch(
-                                            &cwd,
-                                            target,
-                                            &branch,
-                                            merge_strategy,
-                                            git_author.as_ref(),
-                                        )
-                                        .await
-                                        {
-                                            Ok(crate::engine::team::worktree::MergeOutcome::FastForward { .. })
-                                            | Ok(crate::engine::team::worktree::MergeOutcome::ThreeWaySuccess { .. })
-                                            | Ok(crate::engine::team::worktree::MergeOutcome::Squashed { .. })
-                                            | Ok(crate::engine::team::worktree::MergeOutcome::NoChanges) => {
-                                                let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
-                                                    &cwd,
-                                                    &wt_buf,
-                                                    &branch,
-                                                )
-                                                .await;
-                                                agent.worktree_branch = None;
-                                            }
-                                            Ok(crate::engine::team::worktree::MergeOutcome::Conflict {
-                                                conflicted_files,
-                                                details,
-                                            }) => {
-                                                any_failed = true;
-                                                let err_msg = format!(
-                                                    "Merge conflict merging agent '{}' worktree branch into '{}': {:?}. Worktree preserved at '{}' for inspection. Details: {}",
-                                                    agent.id, target, conflicted_files, wt_path, details
-                                                );
-                                                let _ = scheduler.fail_node(&agent.id, Some("Merge conflict"));
-                                                let _ = scheduler.skip_dependents(&agent.id, "Merge conflict");
-                                                agent.fail(err_msg.clone());
-                                                if let Some(ref tx) = self.event_tx {
-                                                    let _ = tx.send(TeamEvent::Error {
-                                                        team_id: team_id.clone(),
-                                                        agent_id: Some(agent.id.clone()),
-                                                        error: err_msg,
-                                                    });
-                                                }
-                                            }
-                                            Err(e) => {
-                                                any_failed = true;
-                                                let err_msg = format!(
-                                                    "Failed to merge agent '{}' branch '{}': {}",
-                                                    agent.id, branch, e
-                                                );
-                                                let _ = scheduler.fail_node(&agent.id, Some(&err_msg));
-                                                let _ = scheduler.skip_dependents(&agent.id, "Branch merge failed");
-                                                agent.fail(err_msg.clone());
-                                                if let Some(ref tx) = self.event_tx {
-                                                    let _ = tx.send(TeamEvent::Error {
-                                                        team_id: team_id.clone(),
-                                                        agent_id: Some(agent.id.clone()),
-                                                        error: err_msg,
-                                                    });
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        // Clean up failed/skipped agent worktree
-                                        let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
-                                            &cwd,
-                                            &wt_buf,
-                                            &branch,
-                                        )
-                                        .await;
-                                        agent.worktree_branch = None;
-                                    }
-                                }
-                            }
+                        if self
+                            .merge_completed_worktrees(
+                                &mut team,
+                                &cwd,
+                                target,
+                                merge_strategy,
+                                git_author.as_ref(),
+                                Some(&mut scheduler),
+                            )
+                            .await
+                        {
+                            any_failed = true;
                         }
                     }
 
-                    let wave_dur = wave_start_time.elapsed().as_millis() as u64;
-                    if let Some(ref tx) = self.event_tx {
-                        let _ = tx.send(TeamEvent::WaveCompleted {
-                            team_id: team.id.clone(),
-                            wave_index: current_wave_idx,
-                            duration_ms: wave_dur,
-                        });
-                    }
-
-                    // Checkpoint pause
-                    if let Some(ref gate) = self.checkpoint_gate {
-                        if gate.should_pause() && !scheduler.is_complete() {
-                            gate.enter_pause();
-                            if let Some(ref tx) = self.event_tx {
-                                let intermediate =
-                                    serde_json::to_value(&*shared_state.read().await)
-                                        .unwrap_or_default();
-                                let _ = tx.send(TeamEvent::WavePaused {
-                                    team_id: team.id.clone(),
-                                    wave_index: current_wave_idx,
-                                    intermediate_state: intermediate,
-                                    prompt: Some(format!("DAG Wave {} completed. Ready for review or state injection.", current_wave_idx)),
-                                });
-                            }
-                            gate.wait_for_resume().await;
-                            let injected = gate.drain_injected_state().await;
-                            if !injected.is_empty() {
-                                let mut lock = shared_state.write().await;
-                                for (k, v) in injected {
-                                    lock.set(k, v);
-                                }
-                            }
-                        }
+                    self.emit_wave_completed(
+                        &team_id,
+                        current_wave_idx,
+                        wave_start_time.elapsed().as_millis() as u64,
+                    );
+                    if !scheduler.is_complete() {
+                        self.maybe_pause_at_checkpoint(
+                            &team_id,
+                            current_wave_idx,
+                            format!(
+                                "DAG Wave {current_wave_idx} completed. Ready for review or state injection."
+                            ),
+                            &shared_state,
+                        )
+                        .await;
                     }
                     current_wave_idx += 1;
                 }
             }
         }
 
-        // Clean up any remaining worktrees on exit
         if is_isolated {
             for agent in &team.agents {
                 if let (Some(ref branch), Some(ref wt_path)) =
@@ -2391,21 +2053,14 @@ impl TeamExecutor {
             }
         }
 
-        // Finalize team
-        team.shared_state = shared_state.read().await.clone();
-        team.calculate_totals();
-
-        let err_msg = if any_failed {
+        let err_msg = any_failed.then(|| {
             let failed_agents: Vec<String> = team
                 .agents
                 .iter()
                 .filter(|a| a.status == SubAgentStatus::Failed)
-                .map(|a| {
-                    if let Some(ref err) = a.error {
-                        format!("{}: {}", a.id, err)
-                    } else {
-                        a.id.clone()
-                    }
+                .map(|a| match a.error {
+                    Some(ref err) => format!("{}: {}", a.id, err),
+                    None => a.id.clone(),
                 })
                 .collect();
             if failed_agents.is_empty() {
@@ -2416,24 +2071,10 @@ impl TeamExecutor {
                     failed_agents.join("; ")
                 )
             }
-        } else {
-            String::new()
-        };
+        });
 
-        self.close_team(&mut team, any_failed.then_some(err_msg.as_str()));
-
-        // Update stored team
-        self.teams
-            .write()
+        self.finalize_team_result(team, &shared_state, err_msg)
             .await
-            .insert(team.id.clone(), team.clone());
-
-        TeamResult {
-            team,
-            success: !any_failed,
-            error: if any_failed { Some(err_msg) } else { None },
-            duration_ms: 0,
-        }
     }
 
     /// Extract artifact content from the agent's textual response.

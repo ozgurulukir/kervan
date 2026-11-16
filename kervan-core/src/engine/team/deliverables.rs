@@ -245,33 +245,38 @@ pub async fn maybe_record_agent_failure_incident(
     }
 }
 
-/// Automatically persist an agent's deliverable to disk if output_file (or metadata) is specified.
-#[allow(clippy::too_many_arguments)]
-pub async fn maybe_persist_agent_artifact(
+struct ResolvedArtifactTargets {
+    project_slug: String,
+    git_branch: Option<String>,
+    git_commit: Option<String>,
+    git_dirty: bool,
+    normalized_versioned: std::path::PathBuf,
+    normalized_pointer: std::path::PathBuf,
+}
+
+fn emit_team_error(
+    event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
+    team_id: &str,
+    agent_id: &str,
+    error: String,
+) {
+    if let Some(ref tx) = event_tx {
+        let _ = tx.send(TeamEvent::Error {
+            team_id: team_id.to_string(),
+            agent_id: Some(agent_id.to_string()),
+            error,
+        });
+    }
+}
+
+async fn resolve_artifact_targets(
     cwd: &Path,
-    agent: &mut SubAgent,
-    text: &str,
-    agent_written_files: &[String],
+    agent: &SubAgent,
+    output_rel: &str,
     event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
     team_id: &str,
     catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
-    default_conflict_policy: crate::engine::catalog::ConflictPolicy,
-    memory_store: &Option<Arc<crate::engine::memory::MemoryStore>>,
-) {
-    let output_rel = agent
-        .output_file
-        .clone()
-        .or_else(|| agent.metadata.get("output_file").cloned())
-        .or_else(|| agent.metadata.get("artifact_path").cloned());
-
-    let output_rel = match output_rel {
-        Some(p) if !p.trim().is_empty() => p.trim().to_string(),
-        _ => return,
-    };
-
-    // Detect project slug and git context. A dispatch-stamped catalog
-    // slug is authoritative: it carries the registry identity that
-    // cross-project URN lookups resolve against.
+) -> Option<ResolvedArtifactTargets> {
     let project_slug = match catalog {
         Some(cat_store) => match cat_store.project_slug().await {
             Some(stamped) => stamped,
@@ -283,7 +288,7 @@ pub async fn maybe_persist_agent_artifact(
         crate::engine::catalog::NamingTemplateEngine::detect_git_context(cwd).await;
 
     let naming_engine = crate::engine::catalog::NamingTemplateEngine::new();
-    let ext = Path::new(&output_rel)
+    let ext = Path::new(output_rel)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
@@ -300,9 +305,8 @@ pub async fn maybe_persist_agent_artifact(
         original_stem: None,
     };
 
-    let (versioned_rel, pointer_rel) = naming_engine.resolve_artifact_paths(&output_rel, &ctx);
+    let (versioned_rel, pointer_rel) = naming_engine.resolve_artifact_paths(output_rel, &ctx);
 
-    // Security check: validate paths and ensure they stay strictly within cwd
     let normalized_versioned = match crate::tools::builtins::path_utils::resolve_and_validate_path(
         &versioned_rel.to_string_lossy(),
         cwd,
@@ -311,17 +315,16 @@ pub async fn maybe_persist_agent_artifact(
         Ok(p) => p,
         Err(e) => {
             eprintln!(
-                    "[team] Security: rejected invalid or out-of-cwd artifact target '{:?}' for agent '{}': {}",
-                    versioned_rel, agent.id, e
-                );
-            if let Some(ref tx) = event_tx {
-                let _ = tx.send(TeamEvent::Error {
-                    team_id: team_id.to_string(),
-                    agent_id: Some(agent.id.clone()),
-                    error: format!("Security rejected invalid artifact target: {}", e),
-                });
-            }
-            return;
+                "[team] Security: rejected invalid or out-of-cwd artifact target '{:?}' for agent '{}': {}",
+                versioned_rel, agent.id, e
+            );
+            emit_team_error(
+                event_tx,
+                team_id,
+                &agent.id,
+                format!("Security rejected invalid artifact target: {e}"),
+            );
+            return None;
         }
     };
 
@@ -336,40 +339,51 @@ pub async fn maybe_persist_agent_artifact(
                 "[team] Security: rejected invalid pointer target '{:?}' for agent '{}': {}",
                 pointer_rel, agent.id, e
             );
-            if let Some(ref tx) = event_tx {
-                let _ = tx.send(TeamEvent::Error {
-                    team_id: team_id.to_string(),
-                    agent_id: Some(agent.id.clone()),
-                    error: format!("Security rejected invalid pointer target: {}", e),
-                });
-            }
-            return;
+            emit_team_error(
+                event_tx,
+                team_id,
+                &agent.id,
+                format!("Security rejected invalid pointer target: {e}"),
+            );
+            return None;
         }
     };
 
-    let content = extract_artifact_content(text, &normalized_versioned);
-    if content.is_empty() {
-        return;
-    }
+    Some(ResolvedArtifactTargets {
+        project_slug,
+        git_branch,
+        git_commit,
+        git_dirty,
+        normalized_versioned,
+        normalized_pointer,
+    })
+}
 
-    // No-clobber guard (issue #82): when the agent authored the declared
-    // output or its versioned target itself during its session
-    // (FileWrite/FileEdit), the harvest must never overwrite that
-    // deliverable with the final message. Equal content is the
-    // idempotent re-run case and proceeds.
-    let authored_target = [normalized_pointer.as_path(), normalized_versioned.as_path()]
-        .into_iter()
-        .find(|target| {
-            agent_written_files.iter().any(|written| {
-                let written_path = Path::new(written);
-                let absolute = if written_path.is_absolute() {
-                    written_path.to_path_buf()
-                } else {
-                    cwd.join(written_path)
-                };
-                crate::tools::builtins::path_utils::normalize_path(&absolute).as_path() == *target
-            })
-        });
+async fn is_blocked_by_authored_no_clobber(
+    cwd: &Path,
+    agent: &SubAgent,
+    targets: &ResolvedArtifactTargets,
+    content: &str,
+    agent_written_files: &[String],
+    event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
+    team_id: &str,
+) -> bool {
+    let authored_target = [
+        targets.normalized_pointer.as_path(),
+        targets.normalized_versioned.as_path(),
+    ]
+    .into_iter()
+    .find(|target| {
+        agent_written_files.iter().any(|written| {
+            let written_path = Path::new(written);
+            let absolute = if written_path.is_absolute() {
+                written_path.to_path_buf()
+            } else {
+                cwd.join(written_path)
+            };
+            crate::tools::builtins::path_utils::normalize_path(&absolute).as_path() == *target
+        })
+    });
     if let Some(target) = authored_target {
         if let Ok(existing) = tokio::fs::read_to_string(target).await {
             if existing != content {
@@ -390,9 +404,122 @@ pub async fn maybe_persist_agent_artifact(
                         policy: "no_clobber_agent_authored".to_string(),
                     });
                 }
-                return;
+                return true;
             }
         }
+    }
+    false
+}
+
+async fn extract_and_upsert_decisions_if_any(
+    mem_store_opt: &Option<Arc<crate::engine::memory::MemoryStore>>,
+    content_str: &str,
+    urn_str: &str,
+    versioned_p: &Path,
+) {
+    if let Some(ref mem_store) = mem_store_opt {
+        if crate::engine::memory::DecisionExtractor::is_architectural_path(versioned_p)
+            || crate::engine::memory::DecisionExtractor::is_architectural_content(content_str)
+        {
+            crate::engine::memory::process_and_upsert_deliverable_decisions(
+                content_str,
+                urn_str,
+                Some(versioned_p),
+                mem_store,
+            )
+            .await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_saved_artifact(
+    agent: &mut SubAgent,
+    pointer_display: String,
+    versioned_display: String,
+    urn: &str,
+    version: Option<i64>,
+    path_display: String,
+    bytes_len: usize,
+    event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
+    team_id: &str,
+    memory_store: &Option<Arc<crate::engine::memory::MemoryStore>>,
+    content: &str,
+    decision_urn: &str,
+    normalized_versioned: &Path,
+) {
+    agent
+        .metadata
+        .insert("saved_artifact".to_string(), pointer_display);
+    agent
+        .metadata
+        .insert("versioned_artifact".to_string(), versioned_display);
+    agent
+        .metadata
+        .insert("artifact_urn".to_string(), urn.to_string());
+    if let Some(v) = version {
+        agent
+            .metadata
+            .insert("deliverable_version".to_string(), v.to_string());
+    }
+    if let Some(ref tx) = event_tx {
+        let _ = tx.send(TeamEvent::ArtifactSaved {
+            team_id: team_id.to_string(),
+            agent_id: agent.id.clone(),
+            path: path_display,
+            bytes: bytes_len,
+        });
+    }
+    extract_and_upsert_decisions_if_any(memory_store, content, decision_urn, normalized_versioned)
+        .await;
+}
+
+/// Automatically persist an agent's deliverable to disk if output_file (or metadata) is specified.
+#[allow(clippy::too_many_arguments)]
+pub async fn maybe_persist_agent_artifact(
+    cwd: &Path,
+    agent: &mut SubAgent,
+    text: &str,
+    agent_written_files: &[String],
+    event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
+    team_id: &str,
+    catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
+    default_conflict_policy: crate::engine::catalog::ConflictPolicy,
+    memory_store: &Option<Arc<crate::engine::memory::MemoryStore>>,
+) {
+    let output_rel = match agent
+        .output_file
+        .clone()
+        .or_else(|| agent.metadata.get("output_file").cloned())
+        .or_else(|| agent.metadata.get("artifact_path").cloned())
+    {
+        Some(p) if !p.trim().is_empty() => p.trim().to_string(),
+        _ => return,
+    };
+
+    let Some(targets) =
+        resolve_artifact_targets(cwd, agent, &output_rel, event_tx, team_id, catalog).await
+    else {
+        return;
+    };
+
+    let content = extract_artifact_content(text, &targets.normalized_versioned);
+    if content.is_empty() {
+        return;
+    }
+
+    if is_blocked_by_authored_no_clobber(
+        cwd,
+        agent,
+        &targets,
+        &content,
+        agent_written_files,
+        event_tx,
+        team_id,
+    )
+    .await
+    {
+        return;
     }
 
     let base_version: Option<i64> = agent
@@ -400,83 +527,49 @@ pub async fn maybe_persist_agent_artifact(
         .get("base_version")
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|v| *v > 0);
-
     let conflict_policy = agent
         .metadata
         .get("conflict_policy")
         .and_then(|s| s.parse::<crate::engine::catalog::ConflictPolicy>().ok())
         .unwrap_or(default_conflict_policy);
 
-    let path_display = normalized_pointer.display().to_string();
-    let versioned_display = normalized_versioned.display().to_string();
+    let path_display = targets.normalized_pointer.display().to_string();
+    let versioned_display = targets.normalized_versioned.display().to_string();
     let bytes_len = content.len();
-
     let resource_id = format!(
         "{}-{}",
         agent.id,
-        normalized_versioned
+        targets
+            .normalized_versioned
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("artifact")
     );
     let urn = crate::engine::catalog::IndexEntry::build_urn(
         crate::engine::catalog::IndexCategory::Artifact,
-        &project_slug,
+        &targets.project_slug,
         &resource_id,
     );
-
-    // Decision provenance must survive revisions of the same logical
-    // deliverable: the artifact URN embeds a per-persist timestamp (immutable
-    // versioned files), so keying decisions on it would duplicate the entry
-    // every time a revision lands in a later wall-clock second. Key decisions
-    // on the canonical pointer rel path instead — stable across revisions and
-    // distinct per directory (two same-stem deliverables never merge). For
-    // template-rendered targets (pointer == versioned) each persist stays a
-    // distinct artifact.
-    let prel = normalized_pointer
+    let prel = targets
+        .normalized_pointer
         .strip_prefix(cwd)
-        .unwrap_or(&normalized_pointer)
+        .unwrap_or(&targets.normalized_pointer)
         .to_path_buf();
-    // Single source of truth for the decision key: the CLI's
-    // `catalog extract-decisions` rebuilds the same URN from the entry's
-    // pointer_path metadata via decision_provenance_urn_from_entry, so a
-    // manual re-extraction updates this record instead of duplicating it.
     let decision_urn = crate::engine::memory::decision_provenance_urn(
-        &project_slug,
+        &targets.project_slug,
         &agent.id,
         &prel.display().to_string(),
     );
-
-    let vrel = normalized_versioned
+    let vrel = targets
+        .normalized_versioned
         .strip_prefix(cwd)
-        .unwrap_or(&normalized_versioned)
+        .unwrap_or(&targets.normalized_versioned)
         .to_path_buf();
-
-    async fn extract_and_upsert_decisions_if_any(
-        mem_store_opt: &Option<Arc<crate::engine::memory::MemoryStore>>,
-        content_str: &str,
-        urn_str: &str,
-        versioned_p: &Path,
-    ) {
-        if let Some(ref mem_store) = mem_store_opt {
-            if crate::engine::memory::DecisionExtractor::is_architectural_path(versioned_p)
-                || crate::engine::memory::DecisionExtractor::is_architectural_content(content_str)
-            {
-                crate::engine::memory::process_and_upsert_deliverable_decisions(
-                    content_str,
-                    urn_str,
-                    Some(versioned_p),
-                    mem_store,
-                )
-                .await;
-            }
-        }
-    }
 
     if let Some(cat_store) = catalog {
         let record_res = crate::engine::catalog::record_deliverable_async(
             cwd.to_path_buf(),
-            project_slug.clone(),
+            targets.project_slug.clone(),
             prel.clone(),
             vrel.clone(),
             content.as_bytes().to_vec(),
@@ -496,21 +589,6 @@ pub async fn maybe_persist_agent_artifact(
                 pointer_path,
                 content_hash,
             }) => {
-                agent.metadata.insert(
-                    "saved_artifact".to_string(),
-                    pointer_path.display().to_string(),
-                );
-                agent.metadata.insert(
-                    "versioned_artifact".to_string(),
-                    versioned_path.display().to_string(),
-                );
-                agent
-                    .metadata
-                    .insert("artifact_urn".to_string(), urn.clone());
-                agent
-                    .metadata
-                    .insert("deliverable_version".to_string(), version.to_string());
-
                 let entry = crate::engine::catalog::IndexEntry {
                     urn: urn.clone(),
                     category: crate::engine::catalog::IndexCategory::Artifact,
@@ -521,10 +599,10 @@ pub async fn maybe_persist_agent_artifact(
                     created_at: chrono::Utc::now(),
                     updated_at: chrono::Utc::now(),
                     provenance: crate::engine::catalog::Provenance {
-                        project_slug,
-                        git_commit,
-                        git_branch,
-                        git_dirty,
+                        project_slug: targets.project_slug,
+                        git_commit: targets.git_commit,
+                        git_branch: targets.git_branch,
+                        git_dirty: targets.git_dirty,
                         team_id: Some(team_id.to_string()),
                         agent_id: Some(agent.id.clone()),
                         generator_model: agent.metadata.get("model").cloned(),
@@ -537,25 +615,23 @@ pub async fn maybe_persist_agent_artifact(
                         "content_sha256": content_hash,
                     }),
                 };
-
                 if let Err(e) = cat_store.insert(entry).await {
                     eprintln!("[team] Failed to register artifact in catalog: {}", e);
                 }
-
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::ArtifactSaved {
-                        team_id: team_id.to_string(),
-                        agent_id: agent.id.clone(),
-                        path: path_display,
-                        bytes: bytes_len,
-                    });
-                }
-
-                extract_and_upsert_decisions_if_any(
+                finalize_saved_artifact(
+                    agent,
+                    pointer_path.display().to_string(),
+                    versioned_path.display().to_string(),
+                    &urn,
+                    Some(version),
+                    path_display,
+                    bytes_len,
+                    event_tx,
+                    team_id,
                     memory_store,
                     &content,
                     &decision_urn,
-                    &normalized_versioned,
+                    &targets.normalized_versioned,
                 )
                 .await;
             }
@@ -565,35 +641,20 @@ pub async fn maybe_persist_agent_artifact(
                 pointer_path,
                 ..
             }) => {
-                agent.metadata.insert(
-                    "saved_artifact".to_string(),
+                finalize_saved_artifact(
+                    agent,
                     pointer_path.display().to_string(),
-                );
-                agent.metadata.insert(
-                    "versioned_artifact".to_string(),
                     versioned_path.display().to_string(),
-                );
-                agent
-                    .metadata
-                    .insert("artifact_urn".to_string(), urn.clone());
-                agent
-                    .metadata
-                    .insert("deliverable_version".to_string(), version.to_string());
-
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::ArtifactSaved {
-                        team_id: team_id.to_string(),
-                        agent_id: agent.id.clone(),
-                        path: path_display,
-                        bytes: bytes_len,
-                    });
-                }
-
-                extract_and_upsert_decisions_if_any(
+                    &urn,
+                    Some(version),
+                    path_display,
+                    bytes_len,
+                    event_tx,
+                    team_id,
                     memory_store,
                     &content,
                     &decision_urn,
-                    &normalized_versioned,
+                    &targets.normalized_versioned,
                 )
                 .await;
             }
@@ -603,7 +664,7 @@ pub async fn maybe_persist_agent_artifact(
                 kept_as,
             }) => {
                 let stream_id = crate::engine::catalog::deliverable::deliverable_stream_id(
-                    &project_slug,
+                    &targets.project_slug,
                     &prel,
                 );
                 let kept_path_display = kept_as
@@ -616,7 +677,6 @@ pub async fn maybe_persist_agent_artifact(
                         kept.display().to_string(),
                     );
                 }
-
                 if let Some(ref tx) = event_tx {
                     let _ = tx.send(TeamEvent::ArtifactConflict {
                         team_id: team_id.to_string(),
@@ -632,78 +692,65 @@ pub async fn maybe_persist_agent_artifact(
             Err(e) => {
                 eprintln!(
                     "[team] Failed to persist artifact to '{:?}': {}",
-                    normalized_versioned, e
+                    targets.normalized_versioned, e
                 );
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::Error {
-                        team_id: team_id.to_string(),
-                        agent_id: Some(agent.id.clone()),
-                        error: format!("Failed to persist artifact: {}", e),
-                    });
-                }
+                emit_team_error(
+                    event_tx,
+                    team_id,
+                    &agent.id,
+                    format!("Failed to persist artifact: {e}"),
+                );
             }
         }
     } else {
-        // Fallback when catalog is not available: atomic write + atomic pointer swap
         let write_res = crate::fs_atomic::write_atomic_async(
-            normalized_versioned.clone(),
+            targets.normalized_versioned.clone(),
             content.as_bytes().to_vec(),
         )
         .await;
         match write_res {
             Ok(_) => {
-                if normalized_versioned != normalized_pointer {
+                if targets.normalized_versioned != targets.normalized_pointer {
                     if let Err(e) = crate::fs_atomic::replace_symlink_atomic_async(
-                        normalized_versioned.clone(),
-                        normalized_pointer.clone(),
+                        targets.normalized_versioned.clone(),
+                        targets.normalized_pointer.clone(),
                     )
                     .await
                     {
                         eprintln!(
                             "[team] Failed to update artifact pointer '{:?}': {}",
-                            normalized_pointer, e
+                            targets.normalized_pointer, e
                         );
                     }
                 }
-                agent
-                    .metadata
-                    .insert("saved_artifact".to_string(), path_display.clone());
-                agent
-                    .metadata
-                    .insert("versioned_artifact".to_string(), versioned_display);
-                agent
-                    .metadata
-                    .insert("artifact_urn".to_string(), urn.clone());
-
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::ArtifactSaved {
-                        team_id: team_id.to_string(),
-                        agent_id: agent.id.clone(),
-                        path: path_display,
-                        bytes: bytes_len,
-                    });
-                }
-
-                extract_and_upsert_decisions_if_any(
+                finalize_saved_artifact(
+                    agent,
+                    path_display.clone(),
+                    versioned_display,
+                    &urn,
+                    None,
+                    path_display,
+                    bytes_len,
+                    event_tx,
+                    team_id,
                     memory_store,
                     &content,
                     &decision_urn,
-                    &normalized_versioned,
+                    &targets.normalized_versioned,
                 )
                 .await;
             }
             Err(e) => {
                 eprintln!(
                     "[team] Failed to write artifact to '{:?}': {}",
-                    normalized_versioned, e
+                    targets.normalized_versioned, e
                 );
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::Error {
-                        team_id: team_id.to_string(),
-                        agent_id: Some(agent.id.clone()),
-                        error: format!("Failed to write artifact: {}", e),
-                    });
-                }
+                emit_team_error(
+                    event_tx,
+                    team_id,
+                    &agent.id,
+                    format!("Failed to write artifact: {e}"),
+                );
             }
         }
     }
