@@ -5,7 +5,6 @@
  * table maps registered slash commands to their handler functions.
  */
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import {
   DaemonConnector,
@@ -46,6 +45,7 @@ import {
   formatTranscriptToMarkdown,
   defaultExportFilename,
   markdownToPdf,
+  withPrivateExportDir,
 } from "./export.js";
 import { loadConfig as loadSharedConfig } from "kervan-ipc/config";
 
@@ -448,26 +448,30 @@ export function createCommandHandlers(
       const isPdf = args?.trim().toLowerCase() === "pdf";
       const format = isPdf ? "pdf" : "markdown";
       const filename = defaultExportFilename(format);
-      const filepath = path.join(os.tmpdir(), filename);
 
-      if (isPdf) {
-        const pdfBuf = await markdownToPdf(markdown);
-        fs.writeFileSync(filepath, pdfBuf);
-      } else {
-        fs.writeFileSync(filepath, markdown, "utf-8");
-      }
+      // The transcript can contain source code and pasted secrets — never
+      // write it under a predictable world-readable name in os.tmpdir().
+      // mkdtemp gives an unpredictable, exclusively-created private dir that
+      // is removed whole in the finally block (covers write and upload
+      // failures alike).
+      await withPrivateExportDir(async (dir) => {
+        const filepath = path.join(dir, filename);
+        if (isPdf) {
+          const pdfBuf = await markdownToPdf(markdown);
+          fs.writeFileSync(filepath, pdfBuf, { mode: 0o600 });
+        } else {
+          fs.writeFileSync(filepath, markdown, {
+            encoding: "utf-8",
+            mode: 0o600,
+          });
+        }
 
-      try {
         await sendDocument(chatId, filepath, {
           caption: isPdf
             ? "📄 Conversation Export (PDF)"
             : "📄 Conversation Export",
         });
-      } finally {
-        try {
-          fs.unlinkSync(filepath);
-        } catch {}
-      }
+      });
 
       return "";
     } catch (err) {

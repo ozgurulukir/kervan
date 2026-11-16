@@ -115,3 +115,63 @@ describe("web server helpers", () => {
     assert.deepEqual(served, ["/index.html"]);
   });
 });
+
+describe("web gateway crash containment (#421)", () => {
+  test("parseRequestUrl returns null instead of throwing on a malformed Host header", async () => {
+    const { parseRequestUrl } = await import("./server.js");
+    // Node's HTTP parser accepts spaces in header values, but `new URL` does
+    // not — the pre-auth crash vector inside the upgrade handler. A malformed
+    // Host must yield null (HTTP 400 / socket close), never an uncaught throw.
+    assert.equal(parseRequestUrl("/x", "a b"), null);
+    assert.equal(parseRequestUrl("/x", "host:notaport"), null);
+    assert.equal(parseRequestUrl("http://[::1", "localhost"), null);
+    // Valid requests still parse.
+    const ok = parseRequestUrl("/?cwd=/tmp&a=1", "localhost:8080");
+    assert.ok(ok instanceof URL);
+    assert.equal(ok.searchParams.get("cwd"), "/tmp");
+    const defaults = parseRequestUrl(undefined, undefined);
+    assert.ok(defaults instanceof URL);
+    assert.equal(defaults.pathname, "/");
+    assert.equal(defaults.host, "127.0.0.1");
+  });
+
+  test("server.ts installs process handlers, socket error listeners, and an explicit maxPayload", async () => {
+    const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
+      ? path.resolve("gateways/web/src/server.ts")
+      : path.resolve("src/server.ts");
+    const code = fs.readFileSync(serverPath, "utf-8");
+
+    // Process-level containment: one socket error or malformed header must
+    // not kill the gateway and drop every live session.
+    assert.match(code, /process\.on\("uncaughtException"/);
+    assert.match(code, /process\.on\("unhandledRejection"/);
+    // Node surface containment.
+    assert.match(code, /server\.on\("clientError"/);
+    assert.match(code, /wss\.on\("error"/);
+    // Explicit payload bound: ws defaults to 100 MiB — unbounded pre-auth.
+    assert.match(code, /maxPayload:\s*MAX_WS_PAYLOAD_BYTES/);
+    assert.match(code, /const MAX_WS_PAYLOAD_BYTES = \d+ \* 1024 \* 1024;/);
+    // The upgrade socket and every client websocket get 'error' listeners.
+    assert.match(code, /socket\.on\("error"/);
+    assert.match(code, /ws\.on\("error"/);
+  });
+
+  test("app.js esc() escapes quotes so attribute interpolation cannot break out", async () => {
+    const appPath = fs.existsSync(path.resolve("gateways/web/public/app.js"))
+      ? path.resolve("gateways/web/public/app.js")
+      : path.resolve("public/app.js");
+    const code = fs.readFileSync(appPath, "utf-8");
+
+    const escMatch = code.match(/function esc\(s\) \{[\s\S]*?\n\}/);
+    assert.ok(escMatch, "esc() must exist in app.js");
+    // Evaluate the extracted function in isolation and check behavior.
+    const esc = new Function(`${escMatch[0]}\nreturn esc;`)() as (
+      s: string,
+    ) => string;
+    assert.equal(esc('"><img src=x>'), "&quot;&gt;&lt;img src=x&gt;");
+    assert.equal(esc("it's"), "it&#39;s");
+    assert.equal(esc("a&b<c>d"), "a&amp;b&lt;c&gt;d");
+    // The model-selector option interpolation must still route through esc().
+    assert.match(code, /'<option value="' \+ esc\(o\.v\) \+ '">'/);
+  });
+});

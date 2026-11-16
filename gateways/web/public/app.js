@@ -232,7 +232,12 @@ function fmtTok(n) {
   return n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
 }
 function esc(s) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 // Regex-escape before building a highlighter RegExp: esc() only HTML-escapes,
 // so metacharacters like "(" make the RegExp throw (killing the whole search

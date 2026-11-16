@@ -5,6 +5,8 @@
  */
 
 import fs from "fs";
+import os from "os";
+import path from "path";
 import PDFDocument from "pdfkit";
 
 export interface TranscriptEntry {
@@ -84,6 +86,31 @@ export function defaultExportFilename(
   const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const ext = format === "pdf" ? "pdf" : "md";
   return `kervan-export-${date}.${ext}`;
+}
+
+/**
+ * Run an export upload inside a fresh private temp directory.
+ *
+ * Writing transcripts under a predictable name directly in os.tmpdir() lets a
+ * co-resident user pre-create or symlink the path and read the file during
+ * the upload window. A per-export mkdtemp directory is unpredictable
+ * (O_EXCL-created) and owned by us; the whole directory is removed in the
+ * finally block, even when the write or the upload fails. Write files inside
+ * with `{ mode: 0o600 }` so the transcript is never world-readable.
+ */
+export async function withPrivateExportDir<T>(
+  fn: (dir: string) => Promise<T>,
+): Promise<T> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-export-"));
+  try {
+    return await fn(dir);
+  } finally {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Nothing sensible to do if cleanup fails — never mask the export error.
+    }
+  }
 }
 
 function cleanMarkdownFormatting(text: string): string {

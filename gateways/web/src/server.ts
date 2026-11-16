@@ -80,6 +80,24 @@ function loadExpectedToken(): string {
   return crypto.randomBytes(16).toString("hex");
 }
 
+/**
+ * Parse the request URL against the Host header. Node's HTTP parser accepts
+ * spaces (and other oddities) in header values that `new URL` rejects — a
+ * malformed Host must yield `null` (HTTP 400 / socket close), never an
+ * uncaught throw inside a listener, which would kill the whole gateway
+ * process pre-authentication.
+ */
+export function parseRequestUrl(
+  reqUrl: string | undefined,
+  host: string | undefined,
+): URL | null {
+  try {
+    return new URL(reqUrl || "/", `http://${host || "127.0.0.1"}`);
+  } catch {
+    return null;
+  }
+}
+
 export function isValidToken(
   providedToken: string | null | undefined,
   expectedToken: string,
@@ -217,6 +235,18 @@ async function main() {
   const cwd = process.cwd();
   const expectedToken = loadExpectedToken();
 
+  // ── Crash containment (#421) ──
+  // One socket error or one malformed header must not kill the gateway and
+  // drop every live session. Log loudly and stay up: no supervision exists on
+  // the default path (kervan-core never spawns this gateway; only the opt-in
+  // systemd unit sets Restart=on-failure).
+  process.on("uncaughtException", (err) => {
+    logger.error(`UNCAUGHT: ${String(err)}`);
+  });
+  process.on("unhandledRejection", (err) => {
+    logger.error(`UNHANDLED REJECTION: ${String(err)}`);
+  });
+
   // Find daemon
   const daemons = discoverDaemons();
   const daemon = selectNewestDaemon(daemons);
@@ -236,10 +266,37 @@ async function main() {
     process.exit(1);
   });
 
-  // WebSocket server
-  const wss = new WebSocketServer({ noServer: true });
+  // Malformed client requests (parse errors, aborted connections) must not
+  // crash the process — respond 400 and move on.
+  server.on("clientError", (err: Error, socket) => {
+    logger.warn(`[web] client error: ${err.message}`);
+    if (socket.writable) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    }
+  });
+
+  // WebSocket server. maxPayload is explicit: browser messages carry JSON
+  // actions including base64 image attachments, so 1 MiB would break the
+  // feature — 20 MiB covers those while still cutting the ws default (100
+  // MiB) by 5x. Oversized frames now emit a controlled 'error' event instead
+  // of an unbounded allocation.
+  const MAX_WS_PAYLOAD_BYTES = 20 * 1024 * 1024;
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_WS_PAYLOAD_BYTES,
+  });
+
+  wss.on("error", (err: Error) => {
+    logger.error(`[web] websocket server error: ${err.message}`);
+  });
 
   server.on("upgrade", (req, socket, head) => {
+    // The upgrade socket has no 'error' listener by default — an ECONNRESET
+    // between handshake writes would surface as uncaughtException.
+    socket.on("error", (err: Error) => {
+      logger.warn(`[web] upgrade socket error: ${err.message}`);
+      socket.destroy();
+    });
     if (
       !isOriginAllowed(
         req.headers.origin as string | undefined,
@@ -256,10 +313,17 @@ async function main() {
       return;
     }
 
-    const reqUrl = new URL(
-      req.url || "/",
-      `http://${req.headers.host || "127.0.0.1"}`,
-    );
+    const reqUrl = parseRequestUrl(req.url, req.headers.host);
+    if (!reqUrl) {
+      logger.warn(
+        `[web-auth] 400 Bad Request WebSocket upgrade (malformed URL/Host header) from ${req.socket.remoteAddress}`,
+      );
+      socket.write(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nBad Request: Malformed request URL or Host header.\n",
+      );
+      socket.destroy();
+      return;
+    }
     let token = reqUrl.searchParams.get("token");
     if (!token && req.headers.authorization) {
       const auth = req.headers.authorization;
@@ -397,8 +461,20 @@ async function main() {
   }
 
   wss.on("connection", async (ws: WebSocket, req: http.IncomingMessage) => {
+    // A receiver error on this socket (oversized frame per maxPayload,
+    // invalid UTF-8, protocol violation) must not reach uncaughtException —
+    // log and let the close handler clean up the IPC connection.
+    ws.on("error", (err: Error) => {
+      logger.warn(`[web] client websocket error: ${err.message}`);
+    });
+
     // Extract cwd from query parameter: ws://host/?cwd=/path/to/project
-    const reqUrl = new URL(req.url || "/", `http://${req.headers.host}`);
+    const reqUrl = parseRequestUrl(req.url, req.headers.host);
+    if (!reqUrl) {
+      logger.error("[web] connection with unparseable request URL — closing");
+      ws.close();
+      return;
+    }
     const queryCwd = reqUrl.searchParams.get("cwd");
     const requestedSession = reqUrl.searchParams.get("session");
     const isHome =
