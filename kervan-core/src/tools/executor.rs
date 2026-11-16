@@ -314,6 +314,12 @@ async fn record_dir_grant(
     }
 }
 
+/// Record an "Always allow" decision. The grant scope is EXACTLY the target
+/// the prompt showed — a single-file approval grants that file, never its
+/// parent directory (issue #417: approving `FileWrite ~/.ssh/authorized_keys`
+/// used to widen to `~/.ssh` and persist it into config.json forever). A
+/// directory is granted wholesale only when the target itself is a
+/// directory (Glob/Grep `path`), which is what the prompt displayed.
 async fn record_allow_always_grant(
     permission: &PermissionChannels,
     tool_name: &str,
@@ -322,26 +328,20 @@ async fn record_allow_always_grant(
     write_grant: Option<std::path::PathBuf>,
     persist_grants: bool,
 ) {
-    if let Some(dir) = search_grant {
-        let grant_dir = if tool_name == "FileRead" {
-            dir.parent().map(|p| p.to_path_buf()).unwrap_or(dir)
-        } else {
-            dir
-        };
+    if let Some(target) = search_grant {
         record_dir_grant(
             &permission.bridge.granted_dirs,
             &permission.bridge.manager,
-            grant_dir,
+            target,
             false,
             persist_grants,
         )
         .await;
-    } else if let Some(dir) = write_grant {
-        let grant_dir = dir.parent().map(|p| p.to_path_buf()).unwrap_or(dir);
+    } else if let Some(target) = write_grant {
         record_dir_grant(
             &permission.bridge.granted_write_dirs,
             &permission.bridge.manager,
-            grant_dir,
+            target,
             true,
             persist_grants,
         )
@@ -600,6 +600,10 @@ fn out_of_cwd_write_target(
     }
 }
 
+/// Whether `target` is covered by a live grant. Grants may be directories
+/// (Glob/Grep `path` targets) or EXACT file paths (single-file "Always
+/// allow" approvals, issue #417) — hence the `d == target` arm: a file
+/// grant covers exactly that file, never its siblings.
 fn dir_granted(
     granted_dirs: &crate::permissions::GrantedSearchDirs,
     target: &std::path::Path,
@@ -2571,6 +2575,131 @@ mod tests {
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_out_of_cwd_file_read_allow_always_records_exact_file() {
+        // Issue #417: "Always allow" on a single FileRead used to widen the
+        // grant to the file's parent directory (and persist it). The grant
+        // must be the exact file the prompt showed.
+        let tool = MockTool::new("FileRead").with_read_only(true);
+        let ctx = make_context(); // cwd = /tmp
+        let progress = MockProgressSender;
+        let mut request = make_request("req-read-4", "FileRead");
+        request.input = json!({"file_path": "/etc/notes.txt"});
+
+        let (channels, mut event_rx) =
+            make_channels(manager_ctx_with_timeout(5), PermissionGate::new());
+
+        let gate = channels.bridge.gate.clone();
+        let responder = tokio::spawn(async move {
+            let event = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+                .await
+                .expect("timed out waiting for PermissionRequest")
+                .expect("event channel closed");
+            if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
+                gate.respond(&tool_use_id, PermissionDecision::AllowAlways { rule: None });
+            }
+        });
+
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+        responder.await.unwrap();
+
+        assert!(!result.is_error);
+        // The exact file is granted live...
+        assert!(channels
+            .bridge
+            .granted_dirs
+            .read()
+            .unwrap()
+            .contains(&PathBuf::from("/etc/notes.txt")));
+        // ...the parent directory is NOT...
+        assert!(!channels
+            .bridge
+            .granted_dirs
+            .read()
+            .unwrap()
+            .contains(&PathBuf::from("/etc")));
+        // ...and the record matches the granted scope.
+        let ctx_now = channels.bridge.manager.read().await.get_context();
+        assert!(ctx_now
+            .additional_search_dirs
+            .iter()
+            .any(|d| d == "/etc/notes.txt"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_single_file_grant_covers_only_that_file() {
+        // Issue #417 consumption contract: after an exact-file grant,
+        // re-reading the SAME file needs no prompt, but a sibling in the
+        // same directory must prompt again.
+        let tool = MockTool::new("FileRead").with_read_only(true);
+        let ctx = make_context();
+        let progress = MockProgressSender;
+
+        let (channels, event_rx) =
+            make_channels(manager_ctx_with_timeout(5), PermissionGate::new());
+        // One receiver, two prompts: park it behind a mutex so each
+        // responder task can own it in turn.
+        let event_rx = Arc::new(tokio::sync::Mutex::new(event_rx));
+        let gate = channels.bridge.gate.clone();
+
+        // First call: AllowAlways on /etc/notes.txt.
+        let rx = event_rx.clone();
+        let gate1 = gate.clone();
+        let responder = tokio::spawn(async move {
+            let mut rx = rx.lock().await;
+            let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("timed out waiting for PermissionRequest")
+                .expect("event channel closed");
+            if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
+                gate1.respond(&tool_use_id, PermissionDecision::AllowAlways { rule: None });
+            } else {
+                panic!("unexpected event: {event:?}");
+            }
+        });
+        let mut request = make_request("req-read-5", "FileRead");
+        request.input = json!({"file_path": "/etc/notes.txt"});
+        let result =
+            execute_tool_with_permission(&tool, &request, &ctx, &channels, &progress).await;
+        responder.await.unwrap();
+        assert!(!result.is_error);
+
+        // Second call, same file: no prompt, tool runs.
+        let mut same = make_request("req-read-6", "FileRead");
+        same.input = json!({"file_path": "/etc/notes.txt"});
+        let result = execute_tool_with_permission(&tool, &same, &ctx, &channels, &progress).await;
+        assert!(
+            event_rx.try_lock().unwrap().try_recv().is_err(),
+            "same file must not re-prompt"
+        );
+        assert!(!result.is_error);
+
+        // Third call, sibling file: prompts again (the file grant does not
+        // cover the directory).
+        let rx = event_rx.clone();
+        let responder = tokio::spawn(async move {
+            let mut rx = rx.lock().await;
+            let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("timed out waiting for PermissionRequest")
+                .expect("event channel closed");
+            if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
+                gate.respond(&tool_use_id, PermissionDecision::Deny);
+            } else {
+                panic!("unexpected event: {event:?}");
+            }
+        });
+        let mut sibling = make_request("req-read-7", "FileRead");
+        sibling.input = json!({"file_path": "/etc/other.txt"});
+        let result =
+            execute_tool_with_permission(&tool, &sibling, &ctx, &channels, &progress).await;
+        responder.await.unwrap();
+        assert!(result.is_error, "sibling file was denied by the user");
+    }
+
     #[tokio::test]
     async fn test_file_read_in_cwd_auto_proceeds_without_prompt() {
         let tool = MockTool::new("FileRead").with_read_only(true);
@@ -2643,7 +2772,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn test_out_of_cwd_notebook_edit_allow_always_records_parent_dir() {
+    async fn test_out_of_cwd_notebook_edit_allow_always_records_exact_file() {
         let tool = MockTool::new("NotebookEditTool");
         let ctx = make_context();
         let progress = MockProgressSender;
@@ -2675,8 +2804,16 @@ mod tests {
         responder.await.unwrap();
 
         assert!(!result.is_error);
-        // The target's PARENT dir is granted (not the whole tool)...
+        // The EXACT target file is granted (not the whole tool, and NOT its
+        // parent directory — issue #417: a single-file approval must never
+        // widen to the parent)...
         assert!(channels
+            .bridge
+            .granted_write_dirs
+            .read()
+            .unwrap()
+            .contains(&PathBuf::from("/etc/conf/demo.ipynb")));
+        assert!(!channels
             .bridge
             .granted_write_dirs
             .read()
@@ -2686,7 +2823,7 @@ mod tests {
         assert!(ctx_now
             .additional_write_dirs
             .iter()
-            .any(|d| d == "/etc/conf"));
+            .any(|d| d == "/etc/conf/demo.ipynb"));
         // Directory scoping means NO whole-tool rule is recorded.
         assert!(ctx_now.always_allow_rules.is_empty());
     }
@@ -2735,7 +2872,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn test_out_of_cwd_write_allow_always_records_parent_dir() {
+    async fn test_out_of_cwd_write_allow_always_records_exact_file() {
         let tool = MockTool::new("FileWrite");
         let ctx = make_context();
         let progress = MockProgressSender;
@@ -2761,8 +2898,16 @@ mod tests {
         responder.await.unwrap();
 
         assert!(!result.is_error);
-        // The target's PARENT dir is granted (not the whole tool)...
+        // The EXACT target file is granted (not the whole tool, and NOT its
+        // parent directory — issue #417: approving one file must never open
+        // the whole directory)...
         assert!(channels
+            .bridge
+            .granted_write_dirs
+            .read()
+            .unwrap()
+            .contains(&PathBuf::from("/etc/conf/app.conf")));
+        assert!(!channels
             .bridge
             .granted_write_dirs
             .read()
@@ -2774,7 +2919,7 @@ mod tests {
         assert!(ctx_now
             .additional_write_dirs
             .iter()
-            .any(|d| d == "/etc/conf"));
+            .any(|d| d == "/etc/conf/app.conf"));
         // Directory scoping means NO whole-tool rule is recorded — an
         // "always allow" on one directory must not open every path.
         assert!(ctx_now.always_allow_rules.is_empty());
@@ -3099,7 +3244,7 @@ mod tests {
         assert_eq!(out["total_chars"], 513); // {"result":"…500 y…"} serialized
         let preview = out["preview"].as_str().unwrap();
         assert_eq!(preview.chars().count(), 100);
-        assert!(preview.starts_with("{\"result\":\"yyy\""));
+        assert!(preview.starts_with("{\"result\":\"yyy"));
     }
 
     #[test]

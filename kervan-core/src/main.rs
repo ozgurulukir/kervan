@@ -381,6 +381,10 @@ async fn switch_shared_client(
     if session.has_active_submitter().await {
         return Err("session busy: cannot switch cwd while a message is being processed".into());
     }
+    // Bind the switch to the canonical workspace when the gate resolved one,
+    // so the executed cwd is the object the operator approved, not the raw
+    // client-supplied value (issue #417: TOCTOU between gate and execution).
+    let mut target_cwd = target_cwd;
     // Workspace trust gate on the switch target (Phase 1): shadow mode
     // records and proceeds; enforced mode refuses untrusted cwds
     // fail-closed. The daemon-owned home workspace is exempt.
@@ -401,6 +405,9 @@ async fn switch_shared_client(
                 "{message}\n[trust-deny] {data}",
                 data = serde_json::to_string(&data).unwrap_or_default()
             ));
+        }
+        if let Some(ref canonical) = verdict.canonical_path {
+            target_cwd = PathBuf::from(canonical);
         }
         verdict.scope
     };
@@ -527,7 +534,7 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     let model = init_model
         .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
         .unwrap_or_else(|| shared.kervan_config.read().unwrap().model.clone());
-    let work_cwd = init_cwd;
+    let mut work_cwd = init_cwd;
 
     // ── Workspace trust gate (Phase 1) ──
     // Shadow mode (trust_gate.enabled=false, the default) records a
@@ -554,6 +561,12 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 .send_error_with_data(Some(init_id), -32000, message.to_string(), data)
                 .await;
             return;
+        }
+        // Bind the session to the canonical workspace when the gate resolved
+        // one, so the executed cwd is the object the operator approved
+        // rather than the raw client-supplied value (issue #417).
+        if let Some(ref canonical) = verdict.canonical_path {
+            work_cwd = PathBuf::from(canonical);
         }
         verdict.scope
     };
@@ -1529,8 +1542,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Main accept loop — one task per client connection
     startup::run_accept_loop(&server, &shared, &should_exit).await;
 
-    // Cleanup
+    // Cleanup. The RPC `shutdown` path reaches here by flipping should_exit
+    // (unlike SIGTERM, which process::exit(0)s from the signal handler), so
+    // it must run the same graceful cleanup before the runtime drop cancels
+    // every spawned task: persist_all + MCP shutdown (issue #419). The
+    // per-connection lc_session_close work is NOT replicated — completed
+    // turns are already durable via the per-turn snapshot writer.
     cleanup_meta(&socket_path);
+    startup::graceful_stop(&shared).await;
     drop(server);
     eprintln!("kervan-core shutdown complete");
     Ok(())
