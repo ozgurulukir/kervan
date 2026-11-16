@@ -94,6 +94,8 @@ pub async fn run_query_loop(
     // Iteration budget pressure tracking (70/90/100 gradient)
     let mut budget_warned_70: bool = false;
     let mut budget_warned_90: bool = false;
+    // The 100% grace injection (below) — fires at most once per query.
+    let mut budget_exhausted_injected: bool = false;
 
     // Cost/token budget: the turn at which the grace call was injected
     // (None = not yet hit). Hard stop happens once a full turn has elapsed
@@ -200,6 +202,36 @@ pub async fn run_query_loop(
     let mut fallback_controller = FallbackController::new(&fallback_config);
 
     loop {
+        // ── Event-channel liveness ──
+        // The consumer may have dropped the receiver (client crash, closed
+        // terminal, gateway restart). Every send below is best-effort
+        // (`let _ = ...`), so without this check the loop would keep making
+        // billed model calls and running file-mutating tools that nobody
+        // will ever see, until a budget trips (issue #414 defect 3).
+        if tx.is_closed() {
+            eprintln!(
+                "[query_loop] event channel closed by consumer — stopping before turn {}",
+                turn_id_counter + 1
+            );
+            // Keep the history API-legal for the next query (mirrors abort).
+            let fixed = crate::engine::cleanup_orphan_tool_uses(messages);
+            if fixed > 0 {
+                eprintln!(
+                    "Cleaned up {} orphan tool_use block(s) after channel close",
+                    fixed
+                );
+            }
+            record_query_trajectory(
+                &config,
+                &traj_prompt,
+                std::mem::take(&mut traj_actions),
+                crate::engine::evolution::TrajectoryOutcome::Aborted,
+                start_time.elapsed().as_millis() as u64,
+            )
+            .await;
+            return;
+        }
+
         // Emit TurnStart immediately — user sees "Turn N" without any delay
         turn_id_counter += 1;
         turn_start_time = std::time::Instant::now();
@@ -307,10 +339,6 @@ pub async fn run_query_loop(
         // 100%: Grace call — allow exactly one more API call for final summary
         if let Some(max) = config.max_turns {
             if turn_count >= max {
-                eprintln!(
-                    "⚠ Iteration budget reached ({}/{}) — forcing final response",
-                    turn_count, max
-                );
                 // Don't return immediately — let the loop continue for ONE final API call
                 // The loop will exit after this because the model won't produce tool_use blocks
                 // when told to produce a final answer.
@@ -340,21 +368,19 @@ pub async fn run_query_loop(
                     .await;
                     return;
                 }
-                // First time hitting limit: inject final-answer instruction and let one more API call happen
-                messages.push(Message {
-                    uuid: uuid::Uuid::new_v4().to_string(),
-                    timestamp: chrono::Utc::now().to_rfc3339(),
-                    content: MessageContent::User {
-                        message: ApiUserMessage {
-                            role: "user".to_string(),
-                            content: Value::String(
-                                "[System: Iteration budget EXHAUSTED. You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF: (1) files you created or modified, (2) the exact remaining steps, (3) findings that must not be lost.]".to_string()
-                            ),
-                        },
-                        is_meta: false,
-                        tool_use_result: None,
-                    },
-                });
+                // First time hitting limit: inject final-answer instruction and
+                // let one more API call happen. The injection is flag-guarded
+                // like the 70%/90% warnings: turn_count only advances after a
+                // *tool* turn, so a 429/5xx retry (`ApiCallOutcome::Retry =>
+                // continue`) re-enters this block at the same turn_count and
+                // would otherwise append a duplicate user message on every
+                // retry (issue #414 defect 2).
+                inject_iteration_budget_exhaustion(
+                    messages,
+                    turn_count,
+                    max,
+                    &mut budget_exhausted_injected,
+                );
             }
         }
 
@@ -783,6 +809,40 @@ async fn check_query_resource_budget(
     }
 
     None
+}
+
+/// Inject the 100% grace message: the final-answer instruction handed to the
+/// model at the iteration limit. Fires at most once per query — the loop can
+/// re-enter the `turn_count == max` branch through `ApiCallOutcome::Retry`
+/// (429/5xx) without `turn_count` advancing, and an unguarded injection would
+/// append a duplicate `user` message on every retry (issue #414 defect 2).
+fn inject_iteration_budget_exhaustion(
+    messages: &mut Vec<Message>,
+    turn_count: u32,
+    max_turns: u32,
+    injected: &mut bool,
+) {
+    if turn_count == max_turns && !*injected {
+        *injected = true;
+        eprintln!(
+            "⚠ Iteration budget reached ({}/{}) — forcing final response",
+            turn_count, max_turns
+        );
+        messages.push(Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: ApiUserMessage {
+                    role: "user".to_string(),
+                    content: Value::String(
+                        "[System: Iteration budget EXHAUSTED. You MUST produce your final response NOW. Do NOT use any tools. Structure the final response as a HANDOFF: (1) files you created or modified, (2) the exact remaining steps, (3) findings that must not be lost.]".to_string()
+                    ),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        });
+    }
 }
 
 fn inject_iteration_budget_warnings(
@@ -1802,5 +1862,182 @@ mod trajectory_summary_tests {
     #[test]
     fn trajectory_summary_of_missing_input_is_empty() {
         assert_eq!(trajectory_summary(None), "");
+    }
+}
+
+#[cfg(test)]
+mod turn_loop_control_tests {
+    use super::*;
+    use crate::api::client::ApiClientConfig;
+    use crate::api::unified::UnifiedClient;
+    use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
+
+    /// Swap HOME to a tempdir for the duration of the test: `run_query_loop`
+    /// opens the cross-session DB at `~/.kervan/cross_session.db`, and tests
+    /// must stay hermetic (never touch the real home).
+    struct TempHome {
+        previous: Option<std::ffi::OsString>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl TempHome {
+        fn new() -> Self {
+            let dir = tempfile::TempDir::new().expect("temp home dir");
+            let previous = std::env::var_os("HOME");
+            std::env::set_var("HOME", dir.path());
+            Self {
+                previous,
+                _dir: dir,
+            }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+
+    /// Minimal `QueryLoopConfig` for loop-control tests. No network use: the
+    /// closed-channel test exits before the first API call is built.
+    fn make_loop_config() -> QueryLoopConfig {
+        let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        QueryLoopConfig {
+            expanded_tools: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+                api_key: "test".to_string(),
+                base_url: None,
+                max_retries: None,
+                api_path: None,
+            })),
+            tools: vec![],
+            model: "test-model".to_string(),
+            max_turns: Some(8),
+            cwd: std::path::PathBuf::from("/tmp"),
+            custom_system_prompt: None,
+            append_system_prompt: None,
+            project_instructions: None,
+            git_info: None,
+            thinking_config: crate::engine::query_engine::ThinkingConfig::Disabled,
+            abort_rx,
+            session_id: None,
+            fallback_models: vec![],
+            max_retries_per_model: 2,
+            token_counter: Arc::new(tokio::sync::Mutex::new(
+                crate::engine::token_counter::TokenCounter::new(200_000, 0.7),
+            )),
+            parent_turn_id: None,
+            agent_label: None,
+            team_id: None,
+            task_id: None,
+            session_memory: None,
+            compact_fail_count: 0,
+            recent_messages_for_rules: vec![],
+            file_cache: None,
+            tool_result_store: None,
+            initial_budget: None,
+            cached_rules_raw: vec![],
+            adaptive_compact: AdaptiveCompactTracker::new(),
+            tool_health: Arc::new(crate::engine::tool_health::ToolHealthTracker::new()),
+            permission: None,
+            telemetry: None,
+            evolution: None,
+            max_budget_usd: None,
+            max_tokens_budget: None,
+            max_tokens: 16_384,
+            micro_compact: MicroCompactConfig::default(),
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.7,
+            sessions_dir: None,
+            api_timeout_secs: 300,
+        }
+    }
+
+    fn user_text_message(text: &str) -> Message {
+        Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: ApiUserMessage {
+                    role: "user".to_string(),
+                    content: Value::String(text.to_string()),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        }
+    }
+
+    /// Regression (issue #414 defect 2): the 100% grace injection is
+    /// flag-guarded like the 70%/90% warnings. `turn_count` only advances
+    /// after a tool turn, so a 429/5xx retry re-enters the loop at the same
+    /// `turn_count == max` and an unguarded injection would append a
+    /// duplicate `user` message on every retry.
+    #[test]
+    fn budget_exhaustion_injection_fires_once_per_query() {
+        let mut messages: Vec<Message> = Vec::new();
+        let mut injected = false;
+
+        // Below the limit: nothing.
+        inject_iteration_budget_exhaustion(&mut messages, 7, 10, &mut injected);
+        assert!(messages.is_empty(), "no injection below the limit");
+
+        // At the limit: exactly one injection.
+        inject_iteration_budget_exhaustion(&mut messages, 10, 10, &mut injected);
+        assert_eq!(messages.len(), 1);
+        assert!(matches!(&messages[0].content, MessageContent::User { .. }));
+
+        // A retry re-enters at the same turn_count: no duplicate copy.
+        inject_iteration_budget_exhaustion(&mut messages, 10, 10, &mut injected);
+        assert_eq!(messages.len(), 1, "injection must be flag-guarded");
+
+        // Past the limit the hard stop handles it; the helper stays quiet.
+        inject_iteration_budget_exhaustion(&mut messages, 11, 10, &mut injected);
+        assert_eq!(messages.len(), 1);
+    }
+
+    /// Regression (issue #414 defect 3): the loop must notice that the event
+    /// consumer dropped the receiver and stop cleanly, instead of issuing
+    /// billed model calls nobody will ever see. The API endpoint is a local
+    /// socket that accepts but never answers, so without the loop-top
+    /// liveness check the first API call would hang and this test would time
+    /// out.
+    #[tokio::test]
+    async fn query_loop_stops_when_event_channel_is_closed() {
+        let _home = TempHome::new();
+
+        // A never-answering endpoint: any API attempt hangs past the test
+        // timeout, making the regression observable.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let addr = listener.local_addr().expect("local addr");
+        std::thread::spawn(move || {
+            // Accept one connection and hold it open without responding.
+            let _ = listener.accept();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        });
+
+        let (tx, rx) = mpsc::channel(64);
+        drop(rx); // consumer gone before the first turn
+
+        let mut messages = vec![user_text_message("hello")];
+        let mut config = make_loop_config();
+        config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+            api_key: "test".to_string(),
+            base_url: Some(format!("http://{addr}")),
+            max_retries: None,
+            api_path: None,
+        }));
+
+        // The liveness check sits at the very top of the first iteration, so
+        // the loop must return long before any API call could be attempted.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_query_loop(&mut messages, config, tx),
+        )
+        .await
+        .expect("loop must not hang when the event channel is closed");
     }
 }

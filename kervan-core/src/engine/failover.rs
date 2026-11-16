@@ -333,7 +333,14 @@ pub async fn call_api_with_fallback(
     };
 
     match stream_result {
-        Ok(stream) => ApiCallOutcome::Stream(stream),
+        Ok(stream) => {
+            // A healthy response ends any consecutive-failure streak: without
+            // this reset, three non-consecutive 429/5xx spread across a long
+            // query — each followed by healthy turns — would trip the
+            // exhausted branch (issue #414 defect 1).
+            fallback_controller.on_success();
+            ApiCallOutcome::Stream(stream)
+        }
         Err(ApiError::RateLimited) => handle_rate_limit(messages, tx, fallback_controller).await,
         Err(ApiError::ServerError { status }) => {
             handle_server_error(status, messages, tx, fallback_controller).await

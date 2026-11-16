@@ -343,9 +343,9 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
                 // summary. Render them as a user turn: every adapter drops
                 // MessageContent::System otherwise, so the model only ever
                 // received the retained tail while the summarisation call was
-                // still billed. Anthropic combines consecutive user turns and
-                // the OpenAI adapter normalises mid-conversation system
-                // content into user turns, so role "user" is wire-safe.
+                // still billed. Role "user" is wire-safe: coalescing below
+                // merges any same-role adjacency, and the OpenAI adapter
+                // normalises mid-conversation system content into user turns.
                 MessageContent::System {
                     subtype: SystemSubtype::CompactBoundary,
                     content,
@@ -392,6 +392,11 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
         }
     }
 
+    // Budget injections and tool-result turns can leave two adjacent `user`
+    // messages in the history. Coalesce them (and any other same-role
+    // adjacency) so the payload is wire-safe for every adapter.
+    coalesce_same_role_messages(&mut api_messages);
+
     let system = build_system_prompt(config);
     let tools = build_tools_list(config);
 
@@ -415,6 +420,70 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
         },
         metadata: None,
         session_id: config.session_id.clone(),
+    }
+}
+
+/// Merge consecutive same-role wire messages into a single message.
+///
+/// The history can legitimately contain adjacent `user` messages: the
+/// tool-result user turn is pushed before `turn_count` advances, so the
+/// iteration/resource-budget grace injections land right after it, and the
+/// compact-boundary turn renders as `user` too. Anthropic combines
+/// consecutive same-role turns itself, but OpenAI-compatible adapters
+/// require strict role alternation and reject the payload outright —
+/// coalescing here makes any residual adjacency wire-safe for every
+/// adapter. The earlier message is kept (its position and cache prefix are
+/// preserved); the later message's content is appended into it.
+fn coalesce_same_role_messages(api_messages: &mut Vec<Value>) {
+    api_messages.dedup_by(|later, earlier| {
+        let role = |m: &Value| {
+            m.get("role")
+                .and_then(|r| r.as_str())
+                .map(std::string::ToString::to_string)
+        };
+        let (Some(role_a), Some(role_b)) = (role(later), role(earlier)) else {
+            return false;
+        };
+        if role_a != role_b {
+            return false;
+        }
+        let merged = match (earlier.get("content"), later.get("content")) {
+            // Two plain-text turns stay plain text (joined with a blank
+            // line) so the wire shape of the common case is unchanged.
+            (Some(Value::String(a)), Some(Value::String(b))) => {
+                Value::String(format!("{a}\n\n{b}"))
+            }
+            _ => {
+                let mut blocks =
+                    wire_content_blocks(earlier.get("content").unwrap_or(&Value::Null));
+                blocks.extend(wire_content_blocks(
+                    later.get("content").unwrap_or(&Value::Null),
+                ));
+                if role_a == "user" {
+                    // tool_result blocks must precede text blocks within a
+                    // user message; the stable sort keeps relative order
+                    // otherwise.
+                    blocks.sort_by_key(|block| {
+                        u8::from(block.get("type").and_then(|t| t.as_str()) != Some("tool_result"))
+                    });
+                }
+                Value::Array(blocks)
+            }
+        };
+        if let Some(obj) = earlier.as_object_mut() {
+            obj.insert("content".to_string(), merged);
+        }
+        true
+    });
+}
+
+/// Normalise one wire message's content into a list of content blocks
+/// (plain strings become a single text block).
+fn wire_content_blocks(content: &Value) -> Vec<Value> {
+    match content {
+        Value::Array(blocks) => blocks.clone(),
+        Value::String(s) => vec![serde_json::json!({ "type": "text", "text": s })],
+        other => vec![other.clone()],
     }
 }
 
@@ -843,7 +912,8 @@ mod compact_boundary_tests {
     }
 
     /// The boundary stays in position (first) so the summary precedes the
-    /// retained tail, and the tail is still present.
+    /// retained tail. Both are `user` turns, so they coalesce into one wire
+    /// message with the summary text first.
     #[test]
     fn compact_boundary_is_rendered_before_the_retained_tail() {
         let config = make_config();
@@ -851,25 +921,24 @@ mod compact_boundary_tests {
 
         let request = build_api_request(&messages, &config);
 
-        assert_eq!(
-            request.messages.len(),
-            2,
-            "boundary + tail must both be sent"
-        );
+        assert_eq!(request.messages.len(), 1, "same-role turns must coalesce");
         let first = &request.messages[0];
         assert_eq!(first.get("role").and_then(|r| r.as_str()), Some("user"));
+        let content = first
+            .get("content")
+            .and_then(|c| c.as_str())
+            .unwrap_or_default();
         assert!(
-            first
-                .get("content")
-                .and_then(|c| c.as_str())
-                .unwrap_or_default()
-                .contains("SUMMARY"),
+            content.contains("SUMMARY"),
             "first wire message must carry the summary"
         );
-        let second = &request.messages[1];
-        assert_eq!(
-            second.get("content").and_then(|c| c.as_str()),
-            Some("tail message")
+        assert!(
+            content.contains("tail message"),
+            "the retained tail must still be present, after the summary"
+        );
+        assert!(
+            content.find("SUMMARY").unwrap() < content.find("tail message").unwrap(),
+            "summary must precede the tail"
         );
     }
 
@@ -896,6 +965,128 @@ mod compact_boundary_tests {
         assert_eq!(
             request.messages[0].get("content").and_then(|c| c.as_str()),
             Some("hello")
+        );
+    }
+
+    fn assistant_tool_use_message(tool_use_id: &str) -> Message {
+        Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::Assistant {
+                message: crate::models::message::ApiAssistantMessage {
+                    role: "assistant".to_string(),
+                    content: vec![ContentBlock::ToolUse {
+                        id: tool_use_id.to_string(),
+                        name: "Bash".to_string(),
+                        input: serde_json::json!({"command": "ls"}),
+                    }],
+                    stop_reason: None,
+                    usage: None,
+                },
+                cost_usd: 0.0,
+                duration_ms: 0,
+            },
+        }
+    }
+
+    fn tool_result_user_message(tool_use_id: &str) -> Message {
+        Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: crate::models::message::ApiUserMessage {
+                    role: "user".to_string(),
+                    content: serde_json::Value::Array(vec![serde_json::json!({
+                        "type": "tool_result",
+                        "tool_use_id": tool_use_id,
+                        "content": "ok",
+                    })]),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        }
+    }
+
+    /// Regression (issue #414 defect 2, secondary): a budget grace injection
+    /// lands directly after the tool-result user turn, producing two
+    /// consecutive `user` roles. OpenAI-compatible adapters reject
+    /// non-alternating roles with a 400, so the same-role adjacency must be
+    /// coalesced into one user message with the tool_result blocks first.
+    #[test]
+    fn injected_user_text_coalesces_into_preceding_tool_result_turn() {
+        let config = make_config();
+        let messages = vec![
+            assistant_tool_use_message("tu_1"),
+            tool_result_user_message("tu_1"),
+            user_message("[System: Iteration budget EXHAUSTED. ...]"),
+        ];
+
+        let request = build_api_request(&messages, &config);
+
+        assert_eq!(
+            request.messages.len(),
+            2,
+            "the two adjacent user turns must merge into one"
+        );
+        assert_eq!(
+            request.messages[0].get("role").and_then(|r| r.as_str()),
+            Some("assistant")
+        );
+        let merged = &request.messages[1];
+        assert_eq!(merged.get("role").and_then(|r| r.as_str()), Some("user"));
+        let blocks = merged
+            .get("content")
+            .and_then(|c| c.as_array())
+            .expect("merged tool-result turn must be a block array");
+        assert_eq!(
+            blocks[0].get("type").and_then(|t| t.as_str()),
+            Some("tool_result")
+        );
+        assert_eq!(blocks[1].get("type").and_then(|t| t.as_str()), Some("text"));
+        assert!(blocks[1]
+            .get("text")
+            .and_then(|t| t.as_str())
+            .unwrap_or_default()
+            .contains("Iteration budget EXHAUSTED"));
+    }
+
+    /// Roles must keep alternating: adjacent assistant/user turns are never
+    /// merged across roles, and a single message passes through untouched.
+    #[test]
+    fn alternating_roles_pass_through_unchanged() {
+        let config = make_config();
+        let messages = vec![
+            user_message("run the test"),
+            assistant_tool_use_message("tu_1"),
+            tool_result_user_message("tu_1"),
+        ];
+
+        let request = build_api_request(&messages, &config);
+
+        assert_eq!(request.messages.len(), 3);
+        let roles: Vec<&str> = request
+            .messages
+            .iter()
+            .filter_map(|m| m.get("role").and_then(|r| r.as_str()))
+            .collect();
+        assert_eq!(roles, vec!["user", "assistant", "user"]);
+    }
+
+    /// Consecutive plain-text user turns coalesce into a single string
+    /// content joined with a blank line (the wire shape of the common case
+    /// is unchanged).
+    #[test]
+    fn consecutive_user_text_turns_join_into_one_string() {
+        let config = make_config();
+        let messages = vec![user_message("first part"), user_message("second part")];
+
+        let request = build_api_request(&messages, &config);
+
+        assert_eq!(request.messages.len(), 1);
+        assert_eq!(
+            request.messages[0].get("content").and_then(|c| c.as_str()),
+            Some("first part\n\nsecond part")
         );
     }
 }
