@@ -424,8 +424,8 @@ Kervan allows updating models, operational knobs, tool caps, and permissions wit
 
 #### JSON-RPC Methods
 
-- `config.reload`: Re-reads configuration from disk, validates JSON syntax, syncs live atomics, and broadcasts a `config/reloaded` notification.
-- `config.set`: Mutates a key/value pair. Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `"confirm": true`. Secret keys are forbidden via IPC.
+- `config.reload`: Re-reads configuration from disk, validates JSON syntax, syncs live atomics, and broadcasts a `config/reloaded` notification. Profile edits apply on reload: `model_profiles`/`primary_profile` changes are normalized and synced into the legacy top-level fields (`model`, `context_window`, …) exactly like at startup, and a REMOVED `permissions` block resets the live permission context to the fail-safe default.
+- `config.set`: Mutates a key/value pair. Privileged keys (`permissions`, `permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `"confirm": true`. Secret keys are forbidden via IPC. Profile mutations (`primary_profile`, profile fields) sync the legacy top-level fields so the persisted file and the live state stay consistent.
 
 #### Operational Knobs & Live Atomics
 
