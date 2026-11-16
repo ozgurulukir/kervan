@@ -1,0 +1,204 @@
+//! Last-client disconnect cleanup for IPC shared sessions.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::engine::cross_session_db::{CrossSessionDb, SessionIndex};
+use crate::engine::evolution::EvolutionEngine;
+use crate::engine::shared_session::{ClientId, SessionRegistry, SharedSession};
+use crate::engine::telemetry::collector::TelemetryCollector;
+use crate::engine::user_profile::{SessionStats, UserProfileManager};
+use crate::models::message::{ContentBlock, MessageContent};
+
+/// Dependencies required when cleaning up the last client of a shared session.
+pub struct SessionCloseDeps<'a> {
+    pub session_registry: &'a Arc<SessionRegistry>,
+    pub evolution_engine: &'a Arc<EvolutionEngine>,
+    pub user_profile: &'a Arc<UserProfileManager>,
+    pub telemetry: Option<&'a Arc<TelemetryCollector>>,
+}
+
+/// Handle client disconnect for the last client of a shared session:
+/// session-close evolution hook, heuristic session memory, final persistence,
+/// and session removal.
+pub async fn lc_session_close(
+    deps: SessionCloseDeps<'_>,
+    session: &Arc<SharedSession>,
+    client_id: ClientId,
+    session_id: &str,
+    hook_cwd: &str,
+) {
+    let is_last = session.remove_client(client_id).await;
+    let cleanup_guard = if is_last {
+        deps.session_registry
+            .acquire_last_client_cleanup(session_id, session)
+            .await
+    } else {
+        None
+    };
+    if is_last && cleanup_guard.is_some() {
+        {
+            let engine = session.engine_read().await;
+            let messages = engine.get_messages();
+            let usage = engine.get_usage().clone();
+            let model = engine.get_model().to_string();
+            let messages_clone = messages.to_vec();
+            drop(engine);
+
+            let duration_secs = if let [first, .., last] = messages_clone.as_slice() {
+                let first_ts = &first.timestamp;
+                let last_ts = &last.timestamp;
+                (|| -> Option<u64> {
+                    let t1 = chrono::DateTime::parse_from_rfc3339(first_ts).ok()?;
+                    let t2 = chrono::DateTime::parse_from_rfc3339(last_ts).ok()?;
+                    Some((t2 - t1).num_seconds().max(0) as u64)
+                })()
+                .unwrap_or(0)
+            } else {
+                0
+            };
+
+            let estimated_cost = (usage.input_tokens as f64 * 3.0e-6)
+                + (usage.output_tokens as f64 * 15.0e-6)
+                + (usage.cache_read_input_tokens.unwrap_or(0) as f64 * 0.3e-6);
+
+            {
+                let engine = session.engine_read().await;
+                if let Some(ref sm) = engine.get_session_memory() {
+                    if !sm.is_available() && messages_clone.len() >= 4 {
+                        eprintln!(
+                            "Session close: generating heuristic session memory ({} messages)",
+                            messages_clone.len()
+                        );
+
+                        let mut summary_parts = vec!["# Session Summary".to_string()];
+                        let mut task_descriptions = Vec::new();
+                        for msg in &messages_clone {
+                            if let MessageContent::User { message, .. } = &msg.content {
+                                if let serde_json::Value::String(s) = &message.content {
+                                    let first_line = s.lines().next().unwrap_or("");
+                                    if !first_line.is_empty() && first_line.len() < 200 {
+                                        task_descriptions.push(first_line.to_string());
+                                    }
+                                }
+                            }
+                        }
+
+                        if !task_descriptions.is_empty() {
+                            summary_parts.push("## Tasks Discussed".to_string());
+                            for (i, task) in task_descriptions.iter().take(20).enumerate() {
+                                summary_parts.push(format!("{}. {}", i + 1, task));
+                            }
+                        }
+
+                        summary_parts.push(format!(
+                            "\n## Stats\n- Messages: {}\n- Duration: {}s\n- Cost: ${:.4}",
+                            messages_clone.len(),
+                            duration_secs,
+                            estimated_cost
+                        ));
+
+                        let summary = summary_parts.join("\n");
+                        sm.update(summary);
+                        eprintln!("Session memory saved on close ({} chars)", sm.get().len());
+                    }
+                }
+            }
+
+            deps.evolution_engine
+                .on_session_close(
+                    session_id,
+                    hook_cwd,
+                    &model,
+                    &messages_clone,
+                    &usage,
+                    estimated_cost,
+                    duration_secs,
+                )
+                .await;
+
+            {
+                let mut turns = 0u64;
+                let mut tool_counts: BTreeMap<String, u32> = BTreeMap::new();
+                for msg in &messages_clone {
+                    match &msg.content {
+                        MessageContent::User { is_meta, .. } if !*is_meta => turns += 1,
+                        MessageContent::Assistant { message, .. } => {
+                            for block in &message.content {
+                                if let ContentBlock::ToolUse { name, .. } = block {
+                                    *tool_counts.entry(name.clone()).or_insert(0) += 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let tools_total: u32 = tool_counts.values().sum();
+                deps.user_profile.merge_session_stats(&SessionStats {
+                    turns,
+                    cost_usd: estimated_cost,
+                    tools_used: tool_counts.into_iter().collect(),
+                    duration_secs: duration_secs as f64,
+                    task_types: Vec::new(),
+                });
+                deps.user_profile.save();
+
+                if let Some(telemetry) = deps.telemetry {
+                    let now = chrono::Utc::now().timestamp();
+                    let total_tokens = usage.input_tokens + usage.output_tokens;
+                    if let Err(e) = telemetry.record_session(
+                        session_id,
+                        now - duration_secs as i64,
+                        now,
+                        turns,
+                        total_tokens,
+                        estimated_cost,
+                        tools_total as u64,
+                        0,
+                    ) {
+                        eprintln!("Telemetry record_session failed: {e}");
+                    }
+                }
+
+                let now_rfc3339 = chrono::Utc::now().to_rfc3339();
+                let started_rfc3339 = (chrono::Utc::now()
+                    - chrono::Duration::seconds(duration_secs as i64))
+                .to_rfc3339();
+                if let Ok(db) = CrossSessionDb::new() {
+                    let summary = SessionIndex {
+                        id: session_id.to_string(),
+                        cwd: hook_cwd.to_string(),
+                        model,
+                        started_at: started_rfc3339,
+                        ended_at: now_rfc3339,
+                        turn_count: turns as i32,
+                        cost_usd: estimated_cost,
+                    };
+                    if let Err(e) = db.index_session(summary) {
+                        eprintln!("[cross-session] WARNING: session summary not indexed: {e}");
+                    }
+                }
+            }
+        }
+
+        match deps.session_registry.persist_session(session_id).await {
+            Ok(()) => {
+                if session_id != "home" {
+                    deps.session_registry
+                        .remove_after_last_client_cleanup(session_id)
+                        .await;
+                    eprintln!(
+                        "Shared session '{session_id}' removed (last client disconnected)"
+                    );
+                } else {
+                    eprintln!(
+                        "Home session 'home' persisted and kept resident in memory (persistent)"
+                    );
+                }
+            }
+            Err(error) => eprintln!(
+                "[daemon] WARNING: keeping session '{session_id}' in memory because final persistence failed: {error}"
+            ),
+        }
+    }
+}

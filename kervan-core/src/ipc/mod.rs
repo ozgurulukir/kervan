@@ -3,6 +3,7 @@
 pub mod events;
 pub mod handlers;
 pub mod lifecycle;
+pub mod lifecycle_close;
 pub mod message_format;
 pub mod protocol;
 pub mod router;
