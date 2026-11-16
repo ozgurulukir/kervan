@@ -1599,7 +1599,6 @@ mod tests {
     struct ActivatedSkill {
         tmp: tempfile::TempDir,
         cell: crate::tools::builtins::SkillScriptDirs,
-        dir: std::path::PathBuf,
         script: String,
     }
 
@@ -1622,12 +1621,12 @@ mod tests {
             cell.read().expect("cell lock").is_empty(),
             "the fixture must start from an empty cell: no shared global state"
         );
-        let dir = skill_dir.canonicalize().expect("canonical skill dir");
-        cell.write().expect("cell lock").insert(dir.clone());
+        cell.write()
+            .expect("cell lock")
+            .insert(skill_dir.canonicalize().expect("canonical skill dir"));
         ActivatedSkill {
             tmp,
             cell,
-            dir,
             script: script.canonicalize().unwrap().to_string_lossy().to_string(),
         }
     }
@@ -1933,7 +1932,10 @@ mod tests {
         let skill = activated_skill_dir();
         let outside = skill.tmp.path().join("secret.sh");
         std::fs::write(&outside, "echo secret\n").unwrap();
-        let activated = skill.dir.clone();
+        let activated = std::path::Path::new(&skill.script)
+            .parent()
+            .expect("script has a parent dir")
+            .to_path_buf();
         let link = activated.join("escape.sh");
         std::os::unix::fs::symlink(&outside, &link).expect("symlink");
 

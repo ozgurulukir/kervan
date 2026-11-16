@@ -148,6 +148,17 @@ impl Decoder for MeshFrameCodec {
             ));
         }
 
+        // The length prefix counts the 2-byte stream_id + 1-byte opcode header
+        // it precedes; anything below 3 cannot carry them (issue #411).
+        if total_len < 3 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Mesh frame length prefix ({total_len} B) is too small to carry the 3-byte stream/type header"
+                ),
+            ));
+        }
+
         // Full frame required: 4 bytes length header + total_len bytes
         if src.len() < 4 + total_len {
             src.reserve(4 + total_len - src.len());
@@ -166,7 +177,14 @@ impl Decoder for MeshFrameCodec {
             )
         })?;
 
-        let payload_len = total_len - 3;
+        // Defence in depth: the `total_len < 3` gate makes this unreachable for
+        // hostile input, but underflow must never panic (release aborts).
+        let payload_len = total_len.checked_sub(3).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Mesh frame length prefix ({total_len} B) underflows the payload size"),
+            )
+        })?;
         let payload = src.split_to(payload_len).to_vec();
 
         Ok(Some(MeshFrame {
@@ -235,5 +253,48 @@ mod tests {
         part1.unsplit(buf);
         let decoded = codec.decode(&mut part1).unwrap().unwrap();
         assert_eq!(decoded, original);
+    }
+
+    // Regression tests for issue #411: a pre-auth frame with a length prefix
+    // below 3 underflowed `total_len - 3` and aborted the daemon (release).
+
+    /// Feed raw bytes to the codec and assert the decode outcome.
+    fn decode_raw(bytes: &[u8]) -> io::Result<Option<MeshFrame>> {
+        let mut codec = MeshFrameCodec;
+        let mut buf = BytesMut::from(bytes);
+        codec.decode(&mut buf)
+    }
+
+    /// Build a raw wire frame: 4-byte BE length prefix + stream_id + opcode.
+    fn raw_frame(total_len: u32, opcode: u8) -> Vec<u8> {
+        let mut bytes = total_len.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0, 0, opcode]);
+        bytes
+    }
+
+    #[test]
+    fn test_length_prefix_below_header_size_returns_err_not_panic() {
+        // Issue #411 PoC: total_len=1, stream_id=0, opcode=Handshake.
+        let poc = raw_frame(1, 0x01);
+        let err = decode_raw(&poc).expect_err("underflowing length prefix must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn test_zero_and_two_byte_length_prefixes_return_err() {
+        for total_len in [0u32, 2] {
+            let err = decode_raw(&raw_frame(total_len, 0x01))
+                .expect_err("short length prefix must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn test_minimal_legitimate_frame_still_decodes() {
+        // Smallest legitimate frame: empty-payload Ping, total_len = 3.
+        let decoded = decode_raw(&raw_frame(3, MeshFrameType::Ping as u8))
+            .expect("minimal frame must decode")
+            .expect("Some frame");
+        assert_eq!(decoded, MeshFrame::ping(0));
     }
 }
