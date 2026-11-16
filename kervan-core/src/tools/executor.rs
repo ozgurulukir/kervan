@@ -695,45 +695,59 @@ async fn call_tool_and_wrap(
 
 /// Try to persist large tool results to disk; fall back to truncation.
 ///
-/// If a `ToolResultStore` is available in the context and the serialized
-/// output exceeds the threshold, the full content is written to a file and
-/// the in-context value is replaced with a `<persisted-output>` block.
-/// Otherwise the old truncation logic is used.
+/// If a `ToolResultStore` is available in the context and the output exceeds
+/// `max_size_chars`, the full content is written to a file and the in-context
+/// value is replaced with a `<persisted-output>` block. The same string that
+/// would be persisted is measured (in characters) against the same threshold
+/// the store applies, so trigger and persistence can never disagree — a
+/// mismatch used to let escaping-inflated objects fall through to truncation
+/// even though a store existed.
+///
+/// The truncation fallback preserves structure: a plain string stays a string
+/// with a marker; a structured value becomes an explicit truncated envelope
+/// instead of a sliced JSON fragment that no longer parses.
 fn maybe_persist_or_truncate(
     data: Value,
     max_size_chars: usize,
     context: &ToolContext,
     tool_use_id: &str,
 ) -> Value {
-    let serialized = match serde_json::to_string(&data) {
-        Ok(s) => s,
-        Err(_) => return data,
+    // The string that would be persisted: a string payload as-is, anything
+    // else as its serialization.
+    let content = match &data {
+        Value::String(s) => s.clone(),
+        other => match serde_json::to_string(other) {
+            Ok(s) => s,
+            Err(_) => return data,
+        },
     };
 
     // Under the size limit — no action needed
-    if serialized.len() <= max_size_chars {
+    if content.chars().count() <= max_size_chars {
         return data;
     }
 
-    // Try persisting via ToolResultStore
+    // Try persisting via ToolResultStore (same threshold, same unit)
     if let Some(ref store) = context.tool_result_store {
-        // Extract string content from the Value for persistence
-        let content_str = match &data {
-            Value::String(s) => s.clone(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        };
-
-        if let Some(formatted) = store.persist_and_format(&content_str, tool_use_id) {
+        if let Some(formatted) = store.persist_and_format(&content, tool_use_id, max_size_chars) {
             return Value::String(formatted);
         }
     }
 
-    // Fallback: truncate
-    let truncated: String = serialized.chars().take(max_size_chars).collect();
-    Value::String(format!(
-        "{}\n\n[Result truncated: output exceeded {} characters]",
-        truncated, max_size_chars
-    ))
+    // Fallback: truncate, keeping the payload's shape
+    let total_chars = content.chars().count();
+    let preview: String = content.chars().take(max_size_chars).collect();
+    match data {
+        Value::String(_) => Value::String(format!(
+            "{}\n\n[Result truncated: output exceeded {} characters]",
+            preview, max_size_chars
+        )),
+        _ => serde_json::json!({
+            "truncated": true,
+            "preview": preview,
+            "total_chars": total_chars,
+        }),
+    }
 }
 
 /// Execute a single tool via the gated path when permission channels are
@@ -3045,5 +3059,85 @@ mod tests {
         assert!(!result.is_error, "output: {:?}", result.output);
         assert_eq!(tool.call_count.load(Ordering::SeqCst), 1);
         assert!(event_rx.try_recv().is_err());
+    }
+
+    // --- maybe_persist_or_truncate tests ---
+
+    fn ctx_with_store(dir: &std::path::Path) -> ToolContext {
+        let mut ctx = make_context();
+        ctx.tool_result_store = Some(Arc::new(
+            crate::infra::tool_result_store::ToolResultStore::with_base_dir(dir.to_path_buf()),
+        ));
+        ctx
+    }
+
+    // Regression (issue #415, defect 3): with a store present, a
+    // serialized-object result must be persisted, not fall through to
+    // truncation because the trigger and the store used disagreeing
+    // thresholds/units.
+    #[test]
+    fn oversized_object_with_store_is_persisted_not_truncated() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let ctx = ctx_with_store(dir.path());
+        let data = json!({"result": "x".repeat(500)});
+
+        let out = maybe_persist_or_truncate(data, 100, &ctx, "tool-persist-1");
+
+        let text = out.as_str().unwrap();
+        assert!(text.contains("<persisted-output>"), "output: {text}");
+        assert!(text.contains("Full output saved to"));
+    }
+
+    #[test]
+    fn oversized_object_without_store_returns_structured_envelope() {
+        let ctx = make_context(); // no store
+        let data = json!({"result": "y".repeat(500)});
+
+        let out = maybe_persist_or_truncate(data, 100, &ctx, "tool-env-1");
+
+        assert_eq!(out["truncated"], true);
+        assert_eq!(out["total_chars"], 513); // {"result":"…500 y…"} serialized
+        let preview = out["preview"].as_str().unwrap();
+        assert_eq!(preview.chars().count(), 100);
+        assert!(preview.starts_with("{\"result\":\"yyy\""));
+    }
+
+    #[test]
+    fn oversized_string_without_store_stays_a_marked_string() {
+        let ctx = make_context();
+        let data = Value::String("z".repeat(500));
+
+        let out = maybe_persist_or_truncate(data, 100, &ctx, "tool-str-1");
+
+        let text = out.as_str().unwrap();
+        assert!(text.contains("[Result truncated: output exceeded 100 characters]"));
+        let body = text.split("\n\n[Result truncated").next().unwrap();
+        assert_eq!(body.chars().count(), 100);
+    }
+
+    #[test]
+    fn undersized_result_is_returned_untouched() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let ctx = ctx_with_store(dir.path());
+        let data = json!({"result": "ok"});
+
+        let out = maybe_persist_or_truncate(data.clone(), 100, &ctx, "tool-ok-1");
+
+        assert_eq!(out, data);
+    }
+
+    // Regression (issue #415, defect 3, unit alignment): multi-byte content
+    // is measured in characters, matching the char-based threshold.
+    #[test]
+    fn threshold_is_char_based_not_byte_based() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let ctx = ctx_with_store(dir.path());
+        // 100 four-byte chars = 400 bytes but only 100 chars.
+        let data = Value::String("😀".repeat(100));
+
+        let out = maybe_persist_or_truncate(data, 100, &ctx, "tool-char-1");
+
+        // Exactly at the cap → untouched (guard is strictly greater-than).
+        assert_eq!(out, Value::String("😀".repeat(100)));
     }
 }

@@ -56,6 +56,43 @@ pub async fn send_terminal_result(
         .await;
 }
 
+/// Outcome of parsing a completed tool_use block's buffered input JSON.
+#[derive(Debug)]
+pub enum ToolInputJson {
+    /// The buffer holds no arguments at all (empty or whitespace).
+    Empty,
+    /// The buffer parsed successfully.
+    Parsed(Value),
+    /// A non-empty buffer that failed to parse, with the parse error.
+    Malformed(String),
+}
+
+/// Classify the accumulated `input_json_delta` buffer of a tool_use block.
+///
+/// Some APIs send the full input in `content_block_start` while others stream
+/// `input_json_delta` chunks; if a provider sends both, the concatenated
+/// buffer is invalid JSON and must surface as `Malformed` — never silently
+/// degrade to an empty object.
+pub fn parse_tool_input_json(buffer: &str) -> ToolInputJson {
+    if buffer.trim().is_empty() {
+        return ToolInputJson::Empty;
+    }
+    match serde_json::from_str(buffer) {
+        Ok(value) => ToolInputJson::Parsed(value),
+        Err(err) => ToolInputJson::Malformed(err.to_string()),
+    }
+}
+
+/// Bounded snippet of a malformed input buffer for error logs.
+fn tool_input_snippet(buffer: &str) -> String {
+    const MAX_SNIPPET_CHARS: usize = 200;
+    let mut snippet: String = buffer.trim().chars().take(MAX_SNIPPET_CHARS).collect();
+    if buffer.trim().chars().count() > MAX_SNIPPET_CHARS {
+        snippet.push('…');
+    }
+    snippet
+}
+
 /// Ingest the SSE stream for one assistant turn, accumulating content blocks,
 /// usage, and cost. On `Aborted`/`Fatal` the terminal event (`Result{Aborted}`
 /// or `Error`) has already been sent to `tx`; the payload lets the caller
@@ -195,17 +232,37 @@ pub async fn ingest_stream_events(
                             }
                         }
                         "tool_use" => {
-                            if current_tool_input_json.trim().is_empty() {
-                                eprintln!("[WARN] tool_use '{}' (id={}) has empty input_json — model returned no arguments",
-                                        current_tool_name, current_tool_id);
+                            match parse_tool_input_json(&current_tool_input_json) {
+                                ToolInputJson::Empty => {
+                                    eprintln!("[WARN] tool_use '{}' (id={}) has empty input_json — model returned no arguments",
+                                            current_tool_name, current_tool_id);
+                                    assistant_content_blocks.push(ContentBlock::ToolUse {
+                                        id: current_tool_id.clone(),
+                                        name: current_tool_name.clone(),
+                                        input: Value::Object(serde_json::Map::new()),
+                                    });
+                                }
+                                ToolInputJson::Parsed(input) => {
+                                    assistant_content_blocks.push(ContentBlock::ToolUse {
+                                        id: current_tool_id.clone(),
+                                        name: current_tool_name.clone(),
+                                        input,
+                                    });
+                                }
+                                ToolInputJson::Malformed(err) => {
+                                    // A non-empty but unparseable buffer must NOT degrade
+                                    // to `{}`: tools would run with no arguments (no-op or
+                                    // destructive defaults) while the model believes the
+                                    // call succeeded. Drop the block and say so loudly.
+                                    eprintln!(
+                                        "[ERROR] tool_use '{}' (id={}) has malformed input_json ({}); dropping the tool call so it cannot run with empty arguments. Buffer: {}",
+                                        current_tool_name,
+                                        current_tool_id,
+                                        err,
+                                        tool_input_snippet(&current_tool_input_json)
+                                    );
+                                }
                             }
-                            let input: Value = serde_json::from_str(&current_tool_input_json)
-                                .unwrap_or(Value::Object(serde_json::Map::new()));
-                            assistant_content_blocks.push(ContentBlock::ToolUse {
-                                id: current_tool_id.clone(),
-                                name: current_tool_name.clone(),
-                                input: input.clone(),
-                            });
                         }
                         "thinking" if !current_thinking_text.is_empty() => {
                             assistant_content_blocks.push(ContentBlock::Thinking {
@@ -314,4 +371,60 @@ pub async fn ingest_stream_events(
         content_blocks: assistant_content_blocks,
         stop_reason,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Regression (issue #415, defect 1): a non-empty unparseable buffer must
+    // classify as Malformed — the old code silently substituted `{}` and the
+    // tool ran with no arguments.
+    #[test]
+    fn malformed_tool_input_is_reported_not_swallowed() {
+        // Full input pre-seeded in content_block_start + appended deltas:
+        // valid halves that concatenate into invalid JSON.
+        let buffer = r#"{"command":"ls"}{"command":"rm -rf /"}"#;
+        match parse_tool_input_json(buffer) {
+            ToolInputJson::Malformed(err) => assert!(!err.is_empty()),
+            other => panic!("expected Malformed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn empty_and_whitespace_buffers_are_empty() {
+        assert!(matches!(parse_tool_input_json(""), ToolInputJson::Empty));
+        assert!(matches!(
+            parse_tool_input_json("   \n  "),
+            ToolInputJson::Empty
+        ));
+    }
+
+    #[test]
+    fn valid_json_parses() {
+        match parse_tool_input_json(r#"{"path": "a.txt", "n": 3}"#) {
+            ToolInputJson::Parsed(v) => {
+                assert_eq!(v["path"], "a.txt");
+                assert_eq!(v["n"], 3);
+            }
+            other => panic!("expected Parsed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn truncated_delta_stream_is_malformed() {
+        // Stream cut off mid-JSON (e.g. error before block stop).
+        assert!(matches!(
+            parse_tool_input_json(r#"{"file_path": "x.txt", "limit":"#),
+            ToolInputJson::Malformed(_)
+        ));
+    }
+
+    #[test]
+    fn snippet_is_bounded() {
+        let long = "x".repeat(500);
+        let snippet = tool_input_snippet(&long);
+        assert!(snippet.chars().count() <= 201);
+        assert!(snippet.ends_with('…'));
+    }
 }

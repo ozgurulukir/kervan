@@ -1,13 +1,17 @@
 /// ToolResultStore — persists oversized tool outputs to disk.
 ///
-/// When a tool result exceeds a configurable threshold (default 30 KB), the
-/// full content is written to a file under the session directory and only a
-/// short preview is kept in the conversation context. This prevents large
-/// outputs from consuming the context window.
+/// When a tool result exceeds a caller-supplied threshold (the executor passes
+/// the same character cap it uses to decide on truncation), the full content
+/// is written to a file under the session directory and only a short preview
+/// is kept in the conversation context. This prevents large outputs from
+/// consuming the context window.
+///
+/// All thresholds are measured in **characters** so the persistence decision
+/// agrees with the engine's char-based tool-result cap — a byte/char mismatch
+/// would let escaping-inflated JSON fall through to destructive truncation
+/// even though a store exists.
 use std::path::PathBuf;
 
-/// Default threshold in bytes: 30 KB.
-pub const DEFAULT_PERSIST_THRESHOLD: usize = 200_000;
 /// Preview size in characters: 2 KB.
 pub const PREVIEW_CHARS: usize = 2_000;
 
@@ -25,8 +29,6 @@ pub struct PersistedOutput {
 pub struct ToolResultStore {
     /// Base directory: `~/.kervan/sessions/{session_id}/tool-results/`
     base_dir: PathBuf,
-    /// Threshold in bytes above which results are persisted.
-    threshold: usize,
 }
 
 impl ToolResultStore {
@@ -42,29 +44,17 @@ impl ToolResultStore {
                 .map(|path| path.join("tool-results"))
                 .unwrap_or_default();
 
-        Self {
-            base_dir,
-            threshold: DEFAULT_PERSIST_THRESHOLD,
-        }
+        Self { base_dir }
     }
 
     /// Create with a custom base directory (useful for testing).
     pub fn with_base_dir(base_dir: PathBuf) -> Self {
-        Self {
-            base_dir,
-            threshold: DEFAULT_PERSIST_THRESHOLD,
-        }
+        Self { base_dir }
     }
 
-    /// Set a custom persist threshold.
-    pub fn with_threshold(mut self, threshold: usize) -> Self {
-        self.threshold = threshold;
-        self
-    }
-
-    /// Check whether the content exceeds the persist threshold.
-    pub fn should_persist(&self, content: &str) -> bool {
-        content.len() > self.threshold
+    /// Check whether the content exceeds the persist threshold (in characters).
+    pub fn should_persist(&self, content: &str, threshold_chars: usize) -> bool {
+        content.chars().count() > threshold_chars
     }
 
     /// Persist `content` to disk and return metadata for the caller to build
@@ -96,7 +86,7 @@ impl ToolResultStore {
         crate::engine::session_persistence::atomic_write(&file_path, content)?;
 
         let preview: String = content.chars().take(PREVIEW_CHARS).collect();
-        let total_chars = content.len();
+        let total_chars = content.chars().count();
 
         Ok(PersistedOutput {
             preview,
@@ -122,9 +112,18 @@ impl ToolResultStore {
 
     /// Convenience: persist + format in one call.
     ///
+    /// `threshold_chars` must be the SAME cap the caller uses for its own
+    /// truncation decision, so a result is either persisted or kept intact —
+    /// never persisted-then-truncated by disagreeing thresholds.
+    ///
     /// Returns `None` if the content is below the threshold (no persistence needed).
-    pub fn persist_and_format(&self, content: &str, tool_use_id: &str) -> Option<String> {
-        if !self.should_persist(content) {
+    pub fn persist_and_format(
+        &self,
+        content: &str,
+        tool_use_id: &str,
+        threshold_chars: usize,
+    ) -> Option<String> {
+        if !self.should_persist(content, threshold_chars) {
             return None;
         }
         match self.persist(content, tool_use_id) {
@@ -167,22 +166,34 @@ mod tests {
     #[test]
     fn test_should_persist_below_threshold() {
         let dir = CanonTestDir::new();
-        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf()).with_threshold(100);
-        assert!(!store.should_persist("short"));
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
+        assert!(!store.should_persist("short", 100));
     }
 
     #[test]
     fn test_should_persist_above_threshold() {
         let dir = CanonTestDir::new();
-        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf()).with_threshold(100);
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
         let long = "x".repeat(200);
-        assert!(store.should_persist(&long));
+        assert!(store.should_persist(&long, 100));
+    }
+
+    // Regression (issue #415, defect 3): thresholds are char-based, so
+    // multi-byte content is judged by what the model actually sees.
+    #[test]
+    fn test_should_persist_counts_chars_not_bytes() {
+        let dir = CanonTestDir::new();
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
+        // 100 four-byte chars = 400 bytes, but only 100 chars.
+        let content = "😀".repeat(100);
+        assert!(!store.should_persist(&content, 100));
+        assert!(store.should_persist(&content, 99));
     }
 
     #[test]
     fn test_persist_creates_file() {
         let dir = CanonTestDir::new();
-        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf()).with_threshold(10);
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
 
         let content = "x".repeat(50);
         let result = store.persist(&content, "test-123").unwrap();
@@ -195,19 +206,19 @@ mod tests {
     #[test]
     fn test_persist_preview_truncation() {
         let dir = CanonTestDir::new();
-        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf()).with_threshold(10);
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
 
         let content = "abcdefghij".repeat(500); // 5000 chars
         let result = store.persist(&content, "test-456").unwrap();
 
-        assert!(result.preview.len() <= PREVIEW_CHARS);
+        assert!(result.preview.chars().count() <= PREVIEW_CHARS);
         assert!(result.preview.starts_with("abcdefghij"));
     }
 
     #[test]
     fn test_format_persisted_output() {
         let dir = CanonTestDir::new();
-        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf()).with_threshold(10);
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
 
         let content = "x".repeat(4000);
         let persisted = store.persist(&content, "tool-789").unwrap();
@@ -222,18 +233,20 @@ mod tests {
     #[test]
     fn test_persist_and_format_below_threshold() {
         let dir = CanonTestDir::new();
-        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf()).with_threshold(1000);
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
 
-        assert!(store.persist_and_format("short content", "abc").is_none());
+        assert!(store
+            .persist_and_format("short content", "abc", 1000)
+            .is_none());
     }
 
     #[test]
     fn test_persist_and_format_above_threshold() {
         let dir = CanonTestDir::new();
-        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf()).with_threshold(10);
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
 
         let content = "x".repeat(500);
-        let result = store.persist_and_format(&content, "abc").unwrap();
+        let result = store.persist_and_format(&content, "abc", 10).unwrap();
 
         assert!(result.contains("<persisted-output>"));
     }
@@ -241,7 +254,7 @@ mod tests {
     #[test]
     fn test_sanitise_tool_use_id() {
         let dir = CanonTestDir::new();
-        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf()).with_threshold(10);
+        let store = ToolResultStore::with_base_dir(dir.path().to_path_buf());
 
         let content = "x".repeat(50);
         let result = store.persist(&content, "tool/use:id*bad").unwrap();
