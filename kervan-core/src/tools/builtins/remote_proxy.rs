@@ -232,6 +232,7 @@ impl Tool for RemoteToolProxy {
             .verify(
                 &self.verifying_key,
                 &result_payload,
+                &self.remote_node_urn,
                 Some(DEFAULT_MAX_CLOCK_SKEW_SECS),
             )
             .map_err(|e| {

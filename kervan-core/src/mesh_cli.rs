@@ -64,6 +64,36 @@ fn parse_tier_flag(args: &[String]) -> Option<String> {
     None
 }
 
+fn has_yes_flag(args: &[String]) -> bool {
+    args.iter()
+        .any(|a| a == "--yes" || a == "-y" || a == "--force")
+}
+
+/// Displays the first-encounter candidate and its SAS PIN, then requires an
+/// explicit operator confirmation before pinning (issue #412): pairing used
+/// to auto-approve at worker tier with no SAS comparison. `--yes` skips the
+/// interactive prompt for scripted flows.
+fn confirm_pairing(alias: &str, urn: &str, public_key: &str, sas: &str, args: &[String]) -> bool {
+    println!("\n=== FIRST ENCOUNTER CONSENT GATE ===");
+    println!("Detected new Kervan peer on LAN / Remote host:");
+    println!("  Alias:       {}", alias);
+    println!("  Node URN:    {}", urn);
+    println!("  Public Key:  {}", public_key);
+    println!("  SAS PIN:     {}", sas);
+    if has_yes_flag(args) {
+        println!("--yes given: auto-confirming consent-gate approval.");
+        return true;
+    }
+    eprint!("Verify this SAS PIN against the peer's display, then approve? [y/N] ");
+    use std::io::Write as _;
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 fn print_peer_record(p: &kervan_core::mesh::MeshPeer) {
     let status_str = match p.trust_tier {
         kervan_core::mesh::TrustTier::Untrusted => "BLOCKED",
@@ -590,13 +620,15 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
                     let sas = resp["sas_code"].as_str().unwrap_or("unknown");
                     let node_id = cand["node_id"].as_str().unwrap_or("");
 
-                    println!("\n=== FIRST ENCOUNTER CONSENT GATE ===");
-                    println!("Detected new Kervan peer on LAN / Remote host:");
-                    println!("  Alias:       {}", alias);
-                    println!("  Node URN:    {}", urn);
-                    println!("  Public Key:  {}", pk);
-                    println!("  SAS PIN:     {}", sas);
-                    println!("Auto-pinning candidate peer as Worker into daemon registry...");
+                    if !confirm_pairing(alias, urn, pk, sas, args) {
+                        println!("Candidate left at the Consent Gate (not pinned).");
+                        println!(
+                            "Approve later with: kervan mesh approve <pin|urn|alias> [--tier <tier>]"
+                        );
+                        return Ok(());
+                    }
+
+                    println!("Pinning confirmed candidate peer as Worker into daemon registry...");
                     match call_daemon_rpc(
                         "meshApproveConsent",
                         serde_json::json!({ "node_id": node_id, "tier": "worker" }),
@@ -639,14 +671,21 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
                         sas_code,
                         ..
                     }) => {
-                        println!("\n=== FIRST ENCOUNTER CONSENT GATE ===");
-                        println!("Detected new Kervan peer on LAN / Remote host:");
-                        println!("  Alias:       {}", candidate_peer.alias);
-                        println!("  Node URN:    {}", candidate_peer.node_urn);
-                        println!("  Public Key:  {}", candidate_peer.public_key_base64);
-                        println!("  SAS PIN:     {}", sas_code);
+                        if !confirm_pairing(
+                            &candidate_peer.alias,
+                            &candidate_peer.node_urn,
+                            &candidate_peer.public_key_base64,
+                            &sas_code,
+                            args,
+                        ) {
+                            println!("Candidate left at the Consent Gate (not pinned).");
+                            println!(
+                                "Approve later with: kervan mesh approve <pin|urn|alias> [--tier <tier>]"
+                            );
+                            return Ok(());
+                        }
                         println!(
-                            "Auto-pinning candidate peer as Worker into {}...",
+                            "Pinning confirmed candidate peer as Worker into {}...",
                             peers_path.display()
                         );
                         let mut r = reg_lock.write().await;
@@ -687,7 +726,7 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
             println!("    unblock <alias|urn|id>       Restore trust for peer (--tier admin|director|worker|observer)");
             println!("    set-tier <alias|urn|id> <t>  Change peer trust tier");
             println!("    remove <alias|urn|id>        Unpin peer from registry (next encounter requires Consent Gate)");
-            println!("    pair <host:port|alias>       Initiate outbound Noise XX handshake with remote node");
+            println!("    pair <host:port|alias>       Initiate outbound Noise XX handshake with remote node (--yes skips the SAS confirmation prompt)");
             println!("    help                         Show this help menu");
         }
 
@@ -704,7 +743,7 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
 
 #[cfg(test)]
 mod tests {
-    use super::parse_tier_flag;
+    use super::{has_yes_flag, parse_tier_flag};
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
@@ -759,5 +798,16 @@ mod tests {
             ])),
             Some("observer".to_string())
         );
+    }
+
+    /// Issue #412: pairing confirmation is skipped only by an explicit
+    /// `--yes`/`-y`/`--force` flag — never by default.
+    #[test]
+    fn yes_flag_is_detected_in_all_forms() {
+        assert!(has_yes_flag(&args(&["pair", "h:1", "--yes"])));
+        assert!(has_yes_flag(&args(&["pair", "h:1", "-y"])));
+        assert!(has_yes_flag(&args(&["pair", "h:1", "--force"])));
+        assert!(!has_yes_flag(&args(&["pair", "h:1"])));
+        assert!(!has_yes_flag(&args(&[])));
     }
 }

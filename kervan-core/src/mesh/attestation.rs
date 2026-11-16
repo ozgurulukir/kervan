@@ -31,6 +31,10 @@ pub enum AttestationError {
     ClockSkewExceeded { delta_secs: u64, max_secs: u64 },
     #[error("Invalid base64 signature format: {0}")]
     MalformedSignature(String),
+    #[error(
+        "Attestation executor mismatch: envelope claims node '{actual}', but the pinned peer is '{expected}'"
+    )]
+    ExecutingNodeMismatch { expected: String, actual: String },
     #[error("Internal signing error: {0}")]
     SigningFailed(String),
 }
@@ -74,13 +78,33 @@ impl ToolAttestationEnvelope {
         })
     }
 
-    /// Verifies the envelope's cryptographic signature, payload integrity, and timestamp.
+    /// Verifies the envelope's cryptographic signature, payload integrity,
+    /// executor binding, and timestamp.
+    ///
+    /// `expected_node_urn` is the pinned peer URN the caller believes it is
+    /// talking to: an envelope whose `executing_node_urn` names any other node
+    /// is rejected before signature checks, so a worker cannot mislabel who
+    /// executed inside its own signed envelope (attribution drift).
+    ///
+    /// `max_clock_skew` bounds the accepted timestamp drift. `Some(0)` means
+    /// **no skew allowed**: any timestamp difference from local wall-clock time
+    /// is rejected (not "no check"). `None` falls back to
+    /// [`DEFAULT_MAX_CLOCK_SKEW_SECS`].
     pub fn verify(
         &self,
         verifying_key: &VerifyingKey,
         payload: &[u8],
+        expected_node_urn: &str,
         max_clock_skew: Option<u64>,
     ) -> Result<(), AttestationError> {
+        // 0. Executor binding: the signed URN must name the pinned peer.
+        if self.executing_node_urn != expected_node_urn {
+            return Err(AttestationError::ExecutingNodeMismatch {
+                expected: expected_node_urn.to_string(),
+                actual: self.executing_node_urn.clone(),
+            });
+        }
+
         // 1. Verify payload content hash
         let calculated_hash = hash_payload_sha256(payload);
         if calculated_hash != self.payload_hash_sha256 {
@@ -90,20 +114,18 @@ impl ToolAttestationEnvelope {
             });
         }
 
-        // 2. Verify clock skew if limit is configured
+        // 2. Verify clock skew. `Some(0)` deliberately rejects any difference.
         let max_skew = max_clock_skew.unwrap_or(DEFAULT_MAX_CLOCK_SKEW_SECS);
-        if max_skew > 0 {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let delta = now.abs_diff(self.timestamp);
-            if delta > max_skew {
-                return Err(AttestationError::ClockSkewExceeded {
-                    delta_secs: delta,
-                    max_secs: max_skew,
-                });
-            }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let delta = now.abs_diff(self.timestamp);
+        if delta > max_skew {
+            return Err(AttestationError::ClockSkewExceeded {
+                delta_secs: delta,
+                max_secs: max_skew,
+            });
         }
 
         // 3. Verify Ed25519 signature over canonical string
@@ -166,7 +188,7 @@ mod tests {
             ToolAttestationEnvelope::sign("call-123", &id, payload).expect("Sign envelope");
 
         let vk = id.verifying_key().expect("Verifying key");
-        assert!(envelope.verify(&vk, payload, None).is_ok());
+        assert!(envelope.verify(&vk, payload, &id.node_urn, None).is_ok());
     }
 
     #[test]
@@ -178,7 +200,7 @@ mod tests {
 
         let vk = id.verifying_key().expect("Verifying key");
         let tampered = br#"{"tool":"bash","output":"malicious"}"#;
-        let res = envelope.verify(&vk, tampered, None);
+        let res = envelope.verify(&vk, tampered, &id.node_urn, None);
         assert!(matches!(
             res,
             Err(AttestationError::PayloadHashMismatch { .. })
@@ -194,10 +216,57 @@ mod tests {
             ToolAttestationEnvelope::sign("call-123", &id1, payload).expect("Sign envelope");
 
         let vk2 = id2.verifying_key().expect("Verifying key");
-        let res = envelope.verify(&vk2, payload, None);
+        let res = envelope.verify(&vk2, payload, &id1.node_urn, None);
         assert!(matches!(
             res,
             Err(AttestationError::InvalidSignature { .. })
         ));
+    }
+
+    /// Issue #413: the signed `executing_node_urn` must bind to the expected
+    /// (pinned) peer URN — a worker mislabeling who executed in its own signed
+    /// envelope is rejected even though the signature itself would verify.
+    #[test]
+    fn test_rejects_mismatched_executing_node_urn() {
+        let id = NodeIdentity::generate(Some("actual-worker".to_string()));
+        let pinned = NodeIdentity::generate(Some("pinned-peer".to_string()));
+        let payload = b"legit output";
+        let envelope =
+            ToolAttestationEnvelope::sign("call-123", &id, payload).expect("Sign envelope");
+
+        let vk = pinned.verifying_key().expect("Verifying key");
+        let res = envelope.verify(&vk, payload, &pinned.node_urn, None);
+        assert!(matches!(
+            res,
+            Err(AttestationError::ExecutingNodeMismatch { .. })
+        ));
+    }
+
+    /// Issue #413: `Some(0)` means "no skew allowed" — a one-second timestamp
+    /// difference is rejected, not silently ignored.
+    #[test]
+    fn test_zero_clock_skew_rejects_any_drift() {
+        let id = NodeIdentity::generate(Some("gpu-node".to_string()));
+        let payload = b"legit output";
+        let mut envelope =
+            ToolAttestationEnvelope::sign("call-123", &id, payload).expect("Sign envelope");
+
+        let vk = id.verifying_key().expect("Verifying key");
+        envelope.timestamp = envelope.timestamp.saturating_sub(1);
+        let res = envelope.verify(&vk, payload, &id.node_urn, Some(0));
+        assert!(matches!(
+            res,
+            Err(AttestationError::ClockSkewExceeded {
+                delta_secs: 1,
+                max_secs: 0
+            })
+        ));
+
+        // Same instant still passes under the zero window.
+        envelope.timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        assert!(envelope.verify(&vk, payload, &id.node_urn, Some(0)).is_ok());
     }
 }

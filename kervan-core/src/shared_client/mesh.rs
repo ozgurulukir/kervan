@@ -284,6 +284,13 @@ pub(super) async fn scm_mesh_approve_consent(
                     .await;
                 return;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                // Ambiguous consent-gate identifier: refuse explicitly instead
+                // of silently falling through to a registry lookup (issue #412).
+                let mut guard = writer.lock().await;
+                let _ = guard.send_error(Some(id), -32000, e.to_string()).await;
+                return;
+            }
             Err(_) => {
                 // Fall through to file-based update if not in pending memory
             }
@@ -346,7 +353,14 @@ pub(super) async fn scm_mesh_reject_consent(
 ) {
     let mut dropped = false;
     if let Some(ref srv) = shared.mesh_server {
-        dropped = srv.reject_consent_flexible(&node_id).await;
+        match srv.reject_consent_flexible(&node_id).await {
+            Ok(d) => dropped = d,
+            Err(e) => {
+                let mut guard = writer.lock().await;
+                let _ = guard.send_error(Some(id), -32000, e.to_string()).await;
+                return;
+            }
+        }
     }
 
     let (_, peers_path) = get_state_paths(shared);

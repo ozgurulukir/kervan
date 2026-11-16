@@ -218,7 +218,11 @@ pub fn evaluate_remote_hello(
                 first_seen_at: now_secs(),
                 last_seen_at: now_secs(),
                 pinned_at: 0,
-                allowed_projects: vec!["*".to_string()],
+                // No projects until the operator approves and scopes them
+                // (issue #412): a default of "*" made the tenant boundary a
+                // no-op for every freshly pinned peer. `allows_project` fails
+                // closed on the empty list.
+                allowed_projects: vec![],
                 last_seen_seq: 0,
             };
             Ok((candidate, true))

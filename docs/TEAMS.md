@@ -316,7 +316,7 @@ When executing parallel waves or multi-agent DAGs, parallel workers can run into
 
 #### Configuration Knobs:
 
-- **`isolate_worktrees`** (`bool`, default `false`): Enables physical worktree sandboxing for parallel tasks. Isolated teams may still dispatch affinity-pinned agents to mesh peers: the executing node materializes an ephemeral git worktree of its local clone of the same project (matched by slug), so each host keeps its own branch-level isolation.
+- **`isolate_worktrees`** (`bool`, default `false`): Enables physical worktree sandboxing for parallel tasks. Isolated teams may still dispatch affinity-pinned agents to mesh peers: the executing node materializes an ephemeral git worktree of its local clone of the same project (matched by slug), so each host keeps its own branch-level isolation. The executing node gates inbound dispatch structurally (#412): the caller's pinned trust tier must be `Director` or above, and the requested project must pass the executing node's tenant boundary (`MeshPeer::allows_project`, which fails closed for freshly pinned peers until `allowed_projects` is scoped in `mesh_peers.json`).
 - **`git_merge_strategy`** (`"commit"` | `"squash"`, default `"commit"`):
   - `"commit"`: Merges completed task branches into the working branch via fast-forward or 3-way merge commit.
   - `"squash"`: Stages all worktree modifications into the working tree and index (`git merge --squash`) without creating a commit, preserving user staging ownership for interactive review and custom commit messaging.

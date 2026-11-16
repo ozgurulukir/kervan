@@ -216,7 +216,12 @@ pub async fn execute_remote_subagent(
 
     response
         .attestation
-        .verify(verifying_key, &payload_bytes, Some(DEFAULT_MAX_CLOCK_SKEW_SECS))
+        .verify(
+            verifying_key,
+            &payload_bytes,
+            &peer.node_urn,
+            Some(DEFAULT_MAX_CLOCK_SKEW_SECS),
+        )
         .map_err(|e| {
             TeamError::with_agent(
                 "attestation_failed",
@@ -306,6 +311,19 @@ mod tests {
     use crate::tools::builtins::remote_proxy::MetaToolRpcResponse;
     use crate::tools::trait_def::{ToolError, ToolResult};
 
+    /// Like [`test_cap`], but the capability's URN names the signing identity:
+    /// attestation verification binds `executing_node_urn` to the expected
+    /// peer URN (issue #413), so the mock dispatcher's envelope must carry it.
+    fn cap_for(identity: &NodeIdentity) -> RemoteNodeCapability {
+        RemoteNodeCapability::new(
+            &identity.node_id,
+            identity.node_urn.clone(),
+            "laptop",
+            vec![],
+        )
+        .with_allowed_projects(vec!["proj-x".to_string()])
+    }
+
     #[test]
     fn dispatch_remote_event_carries_usage_keys_matching_executor_extras() {
         // #161 item 4: the dispatcher-side burn line must use the same extra
@@ -361,6 +379,7 @@ mod tests {
     async fn execute_remote_subagent_maps_usage_into_result_feeding_the_extras() {
         let identity = NodeIdentity::generate(Some("burn-node".to_string()));
         let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
         let dispatcher: Arc<dyn RemoteToolDispatcher> = Arc::new(SignedUsageDispatcher {
             identity,
             data: serde_json::json!({
@@ -370,7 +389,6 @@ mod tests {
                 "cost_usd": 0.5,
             }),
         });
-        let peer = test_cap();
         let agent = SubAgent::new("r1", "burn tokens remotely");
         let (_abort_tx, abort_rx) = tokio::sync::watch::channel(false);
 
@@ -443,6 +461,7 @@ mod tests {
 
         let identity = NodeIdentity::generate(Some("plumb-node".to_string()));
         let verifying_key = identity.verifying_key().expect("verifying key");
+        let peer = cap_for(&identity);
         let captured = Arc::new(CapturingDispatcher {
             identity,
             captured: std::sync::Mutex::new(None),
@@ -453,7 +472,7 @@ mod tests {
 
         execute_remote_subagent(RemoteSubagentDispatch {
             dispatcher: Arc::clone(&captured) as Arc<dyn RemoteToolDispatcher>,
-            peer: &test_cap(),
+            peer: &peer,
             verifying_key: &verifying_key,
             agent: &agent,
             prompt: "p",
@@ -489,7 +508,7 @@ mod tests {
         let (_tx, abort_rx) = tokio::sync::watch::channel(false);
         execute_remote_subagent(RemoteSubagentDispatch {
             dispatcher: Arc::clone(&captured) as Arc<dyn RemoteToolDispatcher>,
-            peer: &test_cap(),
+            peer: &peer,
             verifying_key: &verifying_key,
             agent: &SubAgent::new("d2", "no deliverables"),
             prompt: "p",

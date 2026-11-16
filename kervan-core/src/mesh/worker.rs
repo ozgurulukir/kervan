@@ -269,7 +269,12 @@ mod tests {
         let payload_bytes = serde_json::to_vec(&resp.result).unwrap();
         assert!(resp
             .attestation
-            .verify(&id.verifying_key().unwrap(), &payload_bytes, None)
+            .verify(
+                &id.verifying_key().unwrap(),
+                &payload_bytes,
+                &id.node_urn,
+                None
+            )
             .is_ok());
     }
 
@@ -431,7 +436,12 @@ mod tests {
         let payload_bytes = serde_json::to_vec(&resp.result).unwrap();
         assert!(resp
             .attestation
-            .verify(&id.verifying_key().unwrap(), &payload_bytes, None)
+            .verify(
+                &id.verifying_key().unwrap(),
+                &payload_bytes,
+                &id.node_urn,
+                None
+            )
             .is_ok());
     }
 

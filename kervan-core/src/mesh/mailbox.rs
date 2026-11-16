@@ -56,6 +56,13 @@ pub const MAX_MAILBOX_PAYLOAD_BYTES: usize = 256 * 1024;
 /// Capacity of the delivered/acked id sets backing duplicate suppression.
 pub const MAILBOX_DEDUP_CAPACITY: usize = 4096;
 
+/// Ack reason used when the inbox is at capacity: the envelope was NOT
+/// delivered, the sender's queue entry is retained, and the next connect-time
+/// flush retries it (issue #413). The only retryable rejection — every other
+/// rejection (tier, attestation, size, relay) is terminal so poison mail
+/// cannot loop forever.
+pub const MAILBOX_INBOX_OVERFLOW_REASON: &str = "inbox_overflow";
+
 /// Wake event kind published when the inbox drains into a reasoning session.
 pub const MAILBOX_WAKE_KIND: &str = "mailbox.message_received";
 
@@ -73,7 +80,7 @@ pub enum MailboxJournalEvent {
     Queued,
     /// Envelope evicted from a peer queue by the drop-oldest bound.
     OutboundDropped,
-    /// Inbound envelope evicted from the inbox by the bound.
+    /// Inbound envelope refused at the inbox bound (sender may retry).
     InboxDropped,
     /// Envelope drained into a reasoning session on this node.
     Delivered,
@@ -337,13 +344,25 @@ impl MailboxEnvelope {
 
 /// Receiver's answer to one envelope. `accepted` retires the sender's queue
 /// entry; a rejected ack is terminal too (never retried) so poison messages
-/// cannot loop forever.
+/// cannot loop forever — with one bounded exception: an ack carrying
+/// [`MAILBOX_INBOX_OVERFLOW_REASON`] keeps the entry queued so the next
+/// connect-time flush retries delivery (issue #413).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MailboxAck {
     pub message_id: String,
     pub accepted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Outcome of admitting one envelope into the inbound inbox.
+enum InboxAdmission {
+    /// Queued for the next drain.
+    Accepted,
+    /// Already present in the dedup set (duplicate suppressed).
+    Duplicate,
+    /// Inbox at capacity; refused without delivery (sender may retry).
+    Overflow,
 }
 
 /// Resolves an artifact's current content hash for the epistemic TTL check.
@@ -452,35 +471,69 @@ pub struct MailboxDrainOutcome {
 }
 
 /// Bounded FIFO id set (delivered/acked ids) behind duplicate suppression.
+///
+/// Eviction is TTL-aware before it is count-aware (issue #413): entries whose
+/// recorded insertion time is older than `ttl_secs` are purged on every
+/// insert, so a still-live envelope (24 h default TTL) cannot be pushed out of
+/// the dedup window by newer ids alone and replayed inside its lifetime.
+/// Count eviction remains the backstop for pathological rates.
 #[derive(Debug)]
 struct BoundedIdSet {
     ids: HashSet<String>,
-    order: VecDeque<String>,
+    /// Insertion order with insertion timestamps, oldest first.
+    order: VecDeque<(String, u64)>,
     capacity: usize,
+    ttl_secs: u64,
 }
 
 impl BoundedIdSet {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, ttl_secs: u64) -> Self {
         Self {
             ids: HashSet::new(),
             order: VecDeque::new(),
-            capacity: capacity.max(16),
+            capacity,
+            ttl_secs,
         }
     }
 
-    /// Records `id`; returns `true` when it was not already present.
-    fn insert(&mut self, id: &str) -> bool {
+    /// Records `id` at time `now`; returns `true` when it was not already present.
+    fn insert_at(&mut self, id: &str, now: u64) -> bool {
         if self.ids.contains(id) {
             return false;
         }
+        self.purge_expired(now);
         if self.order.len() >= self.capacity {
-            if let Some(evicted) = self.order.pop_front() {
+            if let Some((evicted, _)) = self.order.pop_front() {
                 self.ids.remove(&evicted);
             }
         }
         self.ids.insert(id.to_string());
-        self.order.push_back(id.to_string());
+        self.order.push_back((id.to_string(), now));
         true
+    }
+
+    /// Records `id` at wall-clock now; returns `true` when not already present.
+    fn insert(&mut self, id: &str) -> bool {
+        self.insert_at(id, now_secs())
+    }
+
+    /// Drops entries whose recorded time is older than the retention TTL.
+    fn purge_expired(&mut self, now: u64) {
+        while let Some((front, inserted_at)) = self.order.front() {
+            if now.saturating_sub(*inserted_at) < self.ttl_secs {
+                break;
+            }
+            self.ids.remove(front);
+            self.order.pop_front();
+        }
+    }
+
+    /// Removes `id` from the set (e.g. an envelope refused at the inbox bound
+    /// must become re-acceptable on retransmit).
+    fn remove(&mut self, id: &str) {
+        if self.ids.remove(id) {
+            self.order.retain(|(entry, _)| entry != id);
+        }
     }
 
     fn contains(&self, id: &str) -> bool {
@@ -537,8 +590,8 @@ impl AgentMailbox {
             state: Arc::new(Mutex::new(MailboxState {
                 outbound: HashMap::new(),
                 inbox: VecDeque::new(),
-                delivered_ids: BoundedIdSet::new(MAILBOX_DEDUP_CAPACITY),
-                acked_ids: BoundedIdSet::new(MAILBOX_DEDUP_CAPACITY),
+                delivered_ids: BoundedIdSet::new(MAILBOX_DEDUP_CAPACITY, DEFAULT_MAILBOX_TTL_SECS),
+                acked_ids: BoundedIdSet::new(MAILBOX_DEDUP_CAPACITY, DEFAULT_MAILBOX_TTL_SECS),
                 stats: MailboxStats::default(),
                 journal: VecDeque::new(),
                 journal_next_seq: 0,
@@ -1016,7 +1069,36 @@ impl AgentMailbox {
             }
         }
 
-        self.enqueue_inbox(envelope).await;
+        // Admission is the last gate: an envelope refused at the inbox bound
+        // was NOT delivered, so the ack must say so and the dedup set must not
+        // remember it — the sender's retained queue entry re-flushes on the
+        // next connect (issue #413).
+        match self.enqueue_inbox(envelope).await {
+            InboxAdmission::Overflow => {
+                let reason = MAILBOX_INBOX_OVERFLOW_REASON.to_string();
+                self.journal_push(
+                    MailboxJournalEvent::InboxDropped,
+                    envelope,
+                    Some("inbox at capacity; refused, sender may retry".to_string()),
+                    Some(
+                        node_id_from_urn(&envelope.from_node)
+                            .unwrap_or_default()
+                            .to_string(),
+                    ),
+                )
+                .await;
+                emit_escalation(envelope, MAILBOX_INBOX_OVERFLOW_REASON);
+                return MailboxAck {
+                    message_id: envelope.message_id.clone(),
+                    accepted: false,
+                    reason: Some(reason),
+                };
+            }
+            InboxAdmission::Duplicate => {
+                // Already counted by the early dedup check; unreachable here.
+            }
+            InboxAdmission::Accepted => {}
+        }
         self.drain_inbox().await;
 
         MailboxAck {
@@ -1026,33 +1108,25 @@ impl AgentMailbox {
         }
     }
 
-    async fn enqueue_inbox(&self, envelope: &MailboxEnvelope) {
+    /// Admits an envelope into the inbox. When the inbox is at capacity the
+    /// incoming envelope is refused (backpressure) instead of evicting an
+    /// already-accepted neighbour — eviction destroyed a delivered-once
+    /// envelope whose sender had already been acked, losing the message on
+    /// both sides. The refused envelope's id is removed from `delivered_ids`
+    /// so a retransmit is accepted.
+    async fn enqueue_inbox(&self, envelope: &MailboxEnvelope) -> InboxAdmission {
         let mut state = self.state.lock().await;
         if !state.delivered_ids.insert(&envelope.message_id) {
             state.stats.duplicates_suppressed += 1;
-            return;
+            return InboxAdmission::Duplicate;
         }
-        let mut dropped = None;
         if state.inbox.len() >= self.capacity {
-            dropped = state.inbox.pop_front();
+            state.delivered_ids.remove(&envelope.message_id);
+            state.stats.inbox_dropped += 1;
+            return InboxAdmission::Overflow;
         }
         state.inbox.push_back(envelope.clone());
-        if let Some(evicted) = dropped {
-            state.stats.inbox_dropped += 1;
-            drop(state);
-            self.journal_push(
-                MailboxJournalEvent::InboxDropped,
-                &evicted,
-                Some("inbox bound exceeded (drop-oldest)".to_string()),
-                Some(
-                    node_id_from_urn(&evicted.from_node)
-                        .unwrap_or_default()
-                        .to_string(),
-                ),
-            )
-            .await;
-            emit_escalation(&evicted, "inbox_overflow");
-        }
+        InboxAdmission::Accepted
     }
 
     /// Drains the inbox into a reasoning session: expired envelopes and
@@ -1243,36 +1317,67 @@ impl AgentMailbox {
     }
 
     /// Records an ack: accepted or rejected, the sender's queue entry retires.
+    /// The one exception is a retryable rejection ([`MAILBOX_INBOX_OVERFLOW_REASON`]):
+    /// the envelope was not delivered, so its queue entry is retained and the
+    /// next connect-time flush retransmits it (issue #413).
     pub async fn handle_ack(&self, target_node_id: &str, ack: &MailboxAck) {
+        let retryable_rejection =
+            !ack.accepted && ack.reason.as_deref() == Some(MAILBOX_INBOX_OVERFLOW_REASON);
         let mut state = self.state.lock().await;
-        let retired = {
-            let Some(queue) = state.outbound.get_mut(target_node_id) else {
-                return;
+        let retired = if retryable_rejection {
+            None
+        } else {
+            let retired = {
+                let Some(queue) = state.outbound.get_mut(target_node_id) else {
+                    return;
+                };
+                let Some(pos) = queue.iter().position(|e| e.message_id == ack.message_id) else {
+                    return;
+                };
+                queue.remove(pos).expect("position was just located")
             };
-            let Some(pos) = queue.iter().position(|e| e.message_id == ack.message_id) else {
-                return;
-            };
-            queue.remove(pos)
-        };
-        let Some(retired) = retired else {
-            return;
+            Some(retired)
         };
         state.acked_ids.insert(&ack.message_id);
         state.stats.acked_total += 1;
         if !ack.accepted {
             state.stats.rejected_total += 1;
         }
-        drop(state);
-        self.journal_push(
-            MailboxJournalEvent::Acked,
-            &retired,
-            Some(ack.reason.clone().unwrap_or_else(|| {
+        let journal_reason = if retired.is_some() {
+            ack.reason.clone().unwrap_or_else(|| {
                 if ack.accepted {
                     "ack: accepted".to_string()
                 } else {
                     "ack: rejected".to_string()
                 }
-            })),
+            })
+        } else {
+            "ack: rejected (retryable); envelope retained for retransmit".to_string()
+        };
+        let journal_envelope = match retired {
+            Some(ref retired) => retired.clone(),
+            None => {
+                let queued = state
+                    .outbound
+                    .get(target_node_id)
+                    .and_then(|q| q.iter().find(|e| e.message_id == ack.message_id))
+                    .cloned();
+                match queued {
+                    Some(env) => env,
+                    // No local copy to journal (e.g. ack for unknown mail):
+                    // nothing to retire, so stop after the counter updates.
+                    None => {
+                        drop(state);
+                        return;
+                    }
+                }
+            }
+        };
+        drop(state);
+        self.journal_push(
+            MailboxJournalEvent::Acked,
+            &journal_envelope,
+            Some(journal_reason),
             Some(target_node_id.to_string()),
         )
         .await;
@@ -1286,7 +1391,7 @@ pub fn node_id_from_urn(urn: &str) -> Option<&str> {
 
 /// Operator-facing envelope-loss signal on the fleet feed (issue #159):
 /// emitted only when an envelope is destroyed without delivery — drain-time
-/// TTL expiry, epistemic stale drop, inbox overflow drop-oldest, and outbound
+/// TTL expiry, epistemic stale drop, inbox overflow refusal, and outbound
 /// queue eviction. Security rejections and retryable flush failures stay
 /// journal-only: rejected mail never entered the queue (the sender can
 /// correct and resend), and a failed flush attempt loses nothing. The
@@ -2339,20 +2444,164 @@ mod tests {
         let receiver = identity("receiver");
         let sender = identity("sender");
         let mailbox = AgentMailbox::with_capacity(receiver.clone(), 1);
+        let peer = peer_record(&sender, TrustTier::Worker);
 
+        // Fill the inbox without draining it, as concurrent accepts can.
         let mut first = envelope(&sender, &receiver, MailboxMessageType::StatusPing);
-        first.message_id = unique_id("esc-inbox-evicted");
-        let mut second = envelope(&sender, &receiver, MailboxMessageType::StatusPing);
-        second.message_id = unique_id("esc-inbox-survivor");
-        mailbox.enqueue_inbox(&first).await;
-        mailbox.enqueue_inbox(&second).await;
+        first.message_id = unique_id("esc-inbox-kept");
+        assert!(matches!(
+            mailbox.enqueue_inbox(&first).await,
+            InboxAdmission::Accepted
+        ));
 
-        let lines = feed_lines_for(&dir, &first.message_id);
-        assert_eq!(lines.len(), 1, "the drop-oldest victim must be escalated");
+        let second = envelope(&sender, &receiver, MailboxMessageType::StatusPing)
+            .signed(&sender)
+            .unwrap();
+        let ack = mailbox.accept_inbound(&peer, &second).await;
+        assert!(!ack.accepted, "overflow must refuse, not drop-oldest");
+
+        // The refused envelope (not the queued one) is escalated.
+        let lines = feed_lines_for(&dir, &second.message_id);
+        assert_eq!(lines.len(), 1, "the refused envelope must be escalated");
         assert_eq!(lines[0]["kind"], "mailbox.escalation");
         assert_eq!(lines[0]["reason"], "inbox_overflow");
-        // The surviving envelope is not lost, so it is not escalated.
-        assert!(feed_lines_for(&dir, &second.message_id).is_empty());
+        // The queued envelope is not lost, so it is not escalated.
+        assert!(feed_lines_for(&dir, &first.message_id).is_empty());
+    }
+
+    /// Issue #413: an envelope refused at the inbox bound is acked
+    /// `accepted: false` with the `inbox_overflow` reason, and its id leaves
+    /// the dedup set — so once the inbox drains, the sender's retransmit is
+    /// accepted instead of being suppressed as a duplicate.
+    #[tokio::test]
+    async fn test_inbox_overflow_ack_refuses_and_allows_retry() {
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let mailbox = AgentMailbox::with_capacity(receiver.clone(), 1);
+        let peer = peer_record(&sender, TrustTier::Worker);
+
+        let mut first = envelope(&sender, &receiver, MailboxMessageType::StatusPing);
+        first.message_id = unique_id("overflow-kept");
+        let mut second = envelope(&sender, &receiver, MailboxMessageType::StatusPing);
+        second.message_id = unique_id("overflow-refused");
+        let second = second.signed(&sender).unwrap();
+
+        // Fill the inbox without draining it, as concurrent accepts can.
+        assert!(matches!(
+            mailbox.enqueue_inbox(&first).await,
+            InboxAdmission::Accepted
+        ));
+
+        let ack = mailbox.accept_inbound(&peer, &second).await;
+        assert!(
+            !ack.accepted,
+            "an envelope refused at the bound must not be acked as accepted"
+        );
+        assert_eq!(ack.reason.as_deref(), Some(MAILBOX_INBOX_OVERFLOW_REASON));
+
+        // The refusal must not poison retransmission: the id is forgotten.
+        let delivered = mailbox.drain_inbox().await;
+        assert_eq!(delivered.len(), 1);
+        let retry_ack = mailbox.accept_inbound(&peer, &second).await;
+        assert!(
+            retry_ack.accepted,
+            "retransmit after a drain must be accepted: {retry_ack:?}"
+        );
+    }
+
+    /// Issue #413: a retryable rejection (`inbox_overflow`) retains the
+    /// sender's queue entry so the next connect-time flush retransmits it;
+    /// every other rejection stays terminal.
+    #[tokio::test]
+    async fn test_inbox_overflow_ack_retains_sender_queue_entry() {
+        let sender = identity("sender");
+        let target = identity("target");
+        let mailbox = AgentMailbox::new(sender.clone());
+        mailbox
+            .set_wire_dispatcher(Arc::new(OfflineDispatcher))
+            .await;
+
+        let retryable = envelope(&sender, &target, MailboxMessageType::StatusPing);
+        let terminal = envelope(&sender, &target, MailboxMessageType::StatusPing);
+        mailbox.send(retryable.clone()).await.unwrap();
+        mailbox.send(terminal.clone()).await.unwrap();
+
+        mailbox
+            .handle_ack(
+                &target.node_id,
+                &MailboxAck {
+                    message_id: retryable.message_id.clone(),
+                    accepted: false,
+                    reason: Some(MAILBOX_INBOX_OVERFLOW_REASON.to_string()),
+                },
+            )
+            .await;
+        assert_eq!(
+            mailbox.pending_outbound(&target.node_id).await,
+            2,
+            "retryable rejection must retain the queued envelope for retransmit"
+        );
+
+        mailbox
+            .handle_ack(
+                &target.node_id,
+                &MailboxAck {
+                    message_id: terminal.message_id.clone(),
+                    accepted: false,
+                    reason: Some("attestation verification failed".to_string()),
+                },
+            )
+            .await;
+        assert_eq!(
+            mailbox.pending_outbound(&target.node_id).await,
+            1,
+            "non-retryable rejection stays terminal (poison mail never loops)"
+        );
+        assert_eq!(
+            queued_ids(&mailbox, &target.node_id).await,
+            vec![retryable.message_id.clone()]
+        );
+    }
+
+    /// Issue #413: the dedup id sets evict by age before they evict by count —
+    /// an id older than the envelope TTL cannot be pushed out by newer ids
+    /// alone, closing the 24 h replay window.
+    #[tokio::test]
+    async fn test_bounded_id_set_evicts_expired_before_capacity() {
+        let mut set = BoundedIdSet::new(2, DEFAULT_MAILBOX_TTL_SECS);
+        let now = now_secs();
+
+        assert!(set.insert_at("old-1", now - DEFAULT_MAILBOX_TTL_SECS - 1));
+        assert!(set.insert_at("old-2", now - DEFAULT_MAILBOX_TTL_SECS - 1));
+        // Both stale entries purge on the next insert; capacity is never hit.
+        assert!(set.insert_at("fresh", now));
+        assert!(!set.contains("old-1"));
+        assert!(!set.contains("old-2"));
+        assert!(set.contains("fresh"));
+        assert_eq!(set.order.len(), 1);
+
+        // Live entries still respect the count bound as the backstop.
+        assert!(set.insert_at("a", now));
+        assert!(set.insert_at("b", now));
+        assert!(!set.contains("fresh"), "count eviction drops the oldest");
+    }
+
+    /// Issue #413: removing a refused envelope's id makes retransmission
+    /// acceptable again (the removal must clear both index and order).
+    #[tokio::test]
+    async fn test_bounded_id_set_remove_allows_reinsert() {
+        let mut set = BoundedIdSet::new(16, DEFAULT_MAILBOX_TTL_SECS);
+        let now = now_secs();
+        assert!(set.insert_at("m1", now));
+        assert!(!set.insert_at("m1", now), "duplicate suppressed");
+        set.remove("m1");
+        assert!(!set.contains("m1"));
+        assert!(
+            set.insert_at("m1", now),
+            "retransmit accepted after removal"
+        );
+        set.remove("never-present");
+        assert_eq!(set.order.len(), 1);
     }
 
     #[tokio::test]
