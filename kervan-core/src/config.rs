@@ -5,8 +5,20 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+struct RedactedSecret<'a>(&'a Option<String>);
+
+impl fmt::Debug for RedactedSecret<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(_) => f.write_str("Some(\"[REDACTED_SECRET]\")"),
+            None => f.write_str("None"),
+        }
+    }
+}
 
 /// Default model name.
 fn default_model() -> String {
@@ -105,7 +117,7 @@ pub struct ModelUnitPrice {
 
 /// A model configuration profile with its own API credentials and window.
 /// Each profile can independently specify api_type, api_key, base_url, etc.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelProfile {
     /// Model name (e.g., "glm-5.2", "deepseek-chat").
     pub model: String,
@@ -129,6 +141,24 @@ pub struct ModelProfile {
     /// Max retries before falling back to next profile.
     #[serde(default = "default_max_retries")]
     pub max_retries_per_model: u32,
+}
+
+impl fmt::Debug for ModelProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelProfile")
+            .field("model", &self.model)
+            .field("api_type", &self.api_type)
+            .field("api_key", &RedactedSecret(&self.api_key))
+            .field("base_url", &self.base_url)
+            .field("unit_price", &self.unit_price)
+            .field("context_window", &self.context_window)
+            .field(
+                "auto_compact_threshold_ratio",
+                &self.auto_compact_threshold_ratio,
+            )
+            .field("max_retries_per_model", &self.max_retries_per_model)
+            .finish()
+    }
 }
 
 /// Kervan configuration loaded from ~/.kervan/config.json.
@@ -639,7 +669,7 @@ pub struct GatewaysConfig {
     pub web: WebConfig,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TelegramConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
@@ -679,7 +709,21 @@ pub struct TelegramConfig {
     pub escalation_chat_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+impl fmt::Debug for TelegramConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TelegramConfig")
+            .field("token", &RedactedSecret(&self.token))
+            .field("allowed_chat_ids", &self.allowed_chat_ids)
+            .field("thinking_preview_chars", &self.thinking_preview_chars)
+            .field("cwd", &self.cwd)
+            .field("session_id", &self.session_id)
+            .field("proxy", &self.proxy)
+            .field("escalation_chat_id", &self.escalation_chat_id)
+            .finish()
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeishuConfig {
     /// Gateway-facing fields rename to the camelCase spellings the TS
     /// gateway loader reads (ts-ipc/config.ts); snake_case stays as an
@@ -703,6 +747,17 @@ pub struct FeishuConfig {
     pub allowed_chat_ids: Vec<String>,
     #[serde(default, alias = "botOpenId", skip_serializing_if = "Option::is_none")]
     pub bot_open_id: Option<String>,
+}
+
+impl fmt::Debug for FeishuConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FeishuConfig")
+            .field("app_id", &self.app_id)
+            .field("app_secret", &RedactedSecret(&self.app_secret))
+            .field("allowed_chat_ids", &self.allowed_chat_ids)
+            .field("bot_open_id", &self.bot_open_id)
+            .finish()
+    }
 }
 
 fn default_whatsapp_dm_policy() -> String {
@@ -810,7 +865,7 @@ impl Default for WhatsAppConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
@@ -820,8 +875,18 @@ pub struct WebConfig {
     pub port: Option<u16>,
 }
 
+impl fmt::Debug for WebConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebConfig")
+            .field("token", &RedactedSecret(&self.token))
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .finish()
+    }
+}
+
 /// Brave search and web retrieval configuration.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SearchConfig {
     /// Brave Search API key (falls back to `BRAVE_SEARCH_API_KEY` env var).
     #[serde(
@@ -839,8 +904,17 @@ pub struct SearchConfig {
     pub timeout_secs: Option<u64>,
 }
 
+impl fmt::Debug for SearchConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SearchConfig")
+            .field("brave_api_key", &RedactedSecret(&self.brave_api_key))
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
+}
+
 /// Image generation and editing configuration.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImageConfig {
     /// Image model API key (falls back to `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`).
     #[serde(default, alias = "apiKey", skip_serializing_if = "Option::is_none")]
@@ -858,6 +932,17 @@ pub struct ImageConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub timeout_secs: Option<u64>,
+}
+
+impl fmt::Debug for ImageConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImageConfig")
+            .field("api_key", &RedactedSecret(&self.api_key))
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
 }
 
 fn default_network_api_timeout_secs() -> u64 {
@@ -2683,5 +2768,94 @@ mod tests {
                 "no trust_gate key may be project-overridable: {key}"
             );
         }
+    }
+
+    #[test]
+    fn debug_masks_all_credential_bearing_config_structs() {
+        let profile_secret = "sk-sentinel-profile-key-991";
+        let tg_secret = "tg-sentinel-bot-token-992";
+        let feishu_secret = "feishu-sentinel-app-secret-993";
+        let web_secret = "web-sentinel-bearer-token-994";
+        let search_secret = "brave-sentinel-api-key-995";
+        let image_secret = "image-sentinel-api-key-996";
+
+        let profile = ModelProfile {
+            model: "test-model".to_string(),
+            api_type: "anthropic".to_string(),
+            api_key: Some(profile_secret.to_string()),
+            base_url: None,
+            unit_price: None,
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.7,
+            max_retries_per_model: 2,
+        };
+        let telegram = TelegramConfig {
+            token: Some(tg_secret.to_string()),
+            ..Default::default()
+        };
+        let feishu = FeishuConfig {
+            app_id: Some("cli_abc".to_string()),
+            app_secret: Some(feishu_secret.to_string()),
+            ..Default::default()
+        };
+        let web = WebConfig {
+            token: Some(web_secret.to_string()),
+            ..Default::default()
+        };
+        let search = SearchConfig {
+            brave_api_key: Some(search_secret.to_string()),
+            ..Default::default()
+        };
+        let image = ImageConfig {
+            api_key: Some(image_secret.to_string()),
+            ..Default::default()
+        };
+
+        let mut cfg = KervanConfig::default();
+        cfg.model_profiles
+            .insert("primary".to_string(), profile.clone());
+        cfg.telegram = Some(telegram.clone());
+        cfg.feishu = Some(feishu.clone());
+        cfg.web = Some(web.clone());
+        cfg.search = search.clone();
+        cfg.image = image.clone();
+
+        let outputs = [
+            format!("{profile:?}"),
+            format!("{telegram:?}"),
+            format!("{feishu:?}"),
+            format!("{web:?}"),
+            format!("{search:?}"),
+            format!("{image:?}"),
+            format!("{cfg:?}"),
+        ];
+        let secrets = [
+            profile_secret,
+            tg_secret,
+            feishu_secret,
+            web_secret,
+            search_secret,
+            image_secret,
+        ];
+
+        for out in &outputs {
+            assert!(
+                out.contains("[REDACTED_SECRET]"),
+                "expected [REDACTED_SECRET] in debug output: {out}"
+            );
+            for secret in secrets {
+                assert!(
+                    !out.contains(secret),
+                    "credential leaked in debug output: {secret} in {out}"
+                );
+            }
+        }
+
+        let empty_profile = ModelProfile {
+            api_key: None,
+            ..profile
+        };
+        let empty_dbg = format!("{empty_profile:?}");
+        assert!(empty_dbg.contains("api_key: None"));
     }
 }
