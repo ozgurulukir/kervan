@@ -1015,12 +1015,33 @@ impl TeamExecutor {
                 if commit_worktree {
                     if let Some(ref wt_dir) = agent_wt_dir {
                         let commit_msg = format!("feat(team): task {} completed", agent.id);
-                        let _ = crate::engine::team::worktree::WorktreeManager::commit_task(
+                        if let Err(e) = crate::engine::team::worktree::WorktreeManager::commit_task(
                             wt_dir,
                             &commit_msg,
                             git_author,
                         )
-                        .await;
+                        .await
+                        {
+                            // The branch HEAD never advanced, so merging would
+                            // report "no changes" and destroy the worktree along
+                            // with every staged and unstaged file. Fail the agent
+                            // instead and keep the checkout for inspection.
+                            let err_msg = format!(
+                                "Failed to commit worktree changes for agent '{}' at '{}': {}. Work preserved uncommitted for inspection.",
+                                agent.id,
+                                wt_dir.display(),
+                                e.message
+                            );
+                            deliverables::maybe_record_agent_failure_incident(
+                                agent,
+                                &err_msg,
+                                &self.kit.catalog,
+                                &self.kit.memory_store,
+                            )
+                            .await;
+                            agent.fail(err_msg);
+                            return (false, tokens, result.duration_ms, None);
+                        }
                     }
                 }
                 agent.complete(text.clone(), tokens, result.cost_usd);
@@ -1078,6 +1099,19 @@ impl TeamExecutor {
             };
             let wt_buf = PathBuf::from(&wt_path);
             if agent.status != SubAgentStatus::Completed {
+                if crate::engine::team::worktree::WorktreeManager::has_uncommitted_changes(&wt_buf)
+                    .await
+                {
+                    // The agent left uncommitted work behind (it failed
+                    // mid-task, or its task commit refused). Force-removing
+                    // the worktree would delete that work — keep it for
+                    // inspection instead.
+                    eprintln!(
+                        "[team] Preserving worktree '{}' for agent '{}': uncommitted changes present",
+                        wt_path, agent.id
+                    );
+                    continue;
+                }
                 let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
                     cwd, &wt_buf, &branch,
                 )
@@ -2038,20 +2072,13 @@ impl TeamExecutor {
             }
         }
 
-        if is_isolated {
-            for agent in &team.agents {
-                if let (Some(ref branch), Some(ref wt_path)) =
-                    (&agent.worktree_branch, &agent.worktree_path)
-                {
-                    let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
-                        &cwd,
-                        Path::new(wt_path),
-                        branch,
-                    )
-                    .await;
-                }
-            }
-        }
+        // No unconditional worktree teardown here: an agent whose
+        // worktree_branch/worktree_path are still set at this point had its
+        // work preserved (merge conflict, merge failure, commit failure, or
+        // auto_merge disabled). `merge_completed_worktrees` clears the fields
+        // itself whenever it destroys a worktree, so nothing left to prune —
+        // crashed-run residue is handled by `cleanup_orphans` on the next
+        // daemon start, which also preserves unmerged work.
 
         let err_msg = any_failed.then(|| {
             let failed_agents: Vec<String> = team
@@ -3611,5 +3638,254 @@ mod team_budget_tests {
         );
         assert!(solo.team_id.is_none());
         assert_eq!(solo.agent_label.as_deref(), Some("sub-agent:explorer"));
+    }
+}
+
+/// #410: isolated-worktree paths must never destroy agent work.
+#[cfg(test)]
+mod worktree_preservation_tests {
+    use super::*;
+    use crate::api::client::ApiClientConfig;
+    use crate::config::GitMergeStrategy;
+    use crate::engine::team::policy::AgentResult;
+    use crate::engine::team::worktree::{WorktreeInfo, WorktreeManager};
+
+    fn make_api_client() -> Arc<UnifiedClient> {
+        Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+            api_key: "test-key".to_string(),
+            base_url: None,
+            max_retries: None,
+            api_path: None,
+        }))
+    }
+
+    fn make_executor() -> TeamExecutor {
+        TeamExecutor::new(
+            make_api_client(),
+            vec![],
+            PathBuf::from("/tmp"),
+            "claude-sonnet-4-20250514".to_string(),
+            crate::engine::kit::HeadlessEngineKit::for_test(),
+        )
+    }
+
+    /// Create a throwaway git repo with one commit on `main`.
+    async fn init_git_repo() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let init =
+            crate::utils::command::run_command_async("git", &["init", "-b", "main"], Some(&root))
+                .await
+                .unwrap();
+        assert!(init.success(), "git init failed: {}", init.stderr);
+        std::fs::write(root.join("f.txt"), "base\n").unwrap();
+        let add = crate::utils::command::run_command_async("git", &["add", "-A"], Some(&root))
+            .await
+            .unwrap();
+        assert!(add.success(), "git add failed: {}", add.stderr);
+        let commit = crate::utils::command::run_command_async(
+            "git",
+            &[
+                "-c",
+                "user.name=Kervan Test",
+                "-c",
+                "user.email=test@kervan.local",
+                "commit",
+                "-m",
+                "init",
+            ],
+            Some(&root),
+        )
+        .await
+        .unwrap();
+        assert!(commit.success(), "git commit failed: {}", commit.stderr);
+        (dir, root)
+    }
+
+    /// Attach worktree metadata to an agent like the DAG/parallel spawners do.
+    fn with_worktree(agent: &mut SubAgent, wt: &WorktreeInfo) {
+        agent.worktree_path = Some(wt.path.to_string_lossy().to_string());
+        agent.worktree_branch = Some(wt.branch_name.clone());
+    }
+
+    fn install_failing_pre_commit_hook(repo_root: &Path) {
+        let hook = repo_root.join(".git").join("hooks").join("pre-commit");
+        std::fs::create_dir_all(hook.parent().expect("hook has a parent")).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_failure_fails_agent_and_preserves_worktree() {
+        // #410: a swallowed commit_task error used to complete the agent and
+        // let the merge report "no changes", destroying the worktree while
+        // reporting success. The error must fail the agent and keep the files.
+        let executor = make_executor();
+        let (_dir, root) = init_git_repo().await;
+        let wt = WorktreeManager::create_worktree(&root, "t", "a", None)
+            .await
+            .unwrap();
+        std::fs::write(wt.path.join("out.txt"), "agent output\n").unwrap();
+        install_failing_pre_commit_hook(&root);
+
+        let mut agent = SubAgent::new("a", "do work");
+        with_worktree(&mut agent, &wt);
+
+        let (success, _, _, _) = executor
+            .apply_agent_outcome(
+                &root,
+                "team-1",
+                &mut agent,
+                Ok(AgentResult::success("a", "done".to_string())),
+                None,
+                true,
+            )
+            .await;
+
+        assert!(!success, "commit failure must fail the agent");
+        assert_eq!(agent.status, SubAgentStatus::Failed);
+        let error = agent.error.clone().unwrap_or_default();
+        assert!(
+            error.contains("Failed to commit worktree changes") && error.contains("preserved"),
+            "error must explain the failure and preservation, got: {error}"
+        );
+        assert!(
+            std::fs::read_to_string(wt.path.join("out.txt")).unwrap() == "agent output\n",
+            "uncommitted agent output must survive"
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_conflict_preserves_worktree_and_branch() {
+        // #410: a conflicted merge must keep the worktree, branch and fields —
+        // the DAG trailer used to force-delete them moments later.
+        let executor = make_executor();
+        let (_dir, root) = init_git_repo().await;
+        let target = WorktreeManager::get_current_branch(&root).await.unwrap();
+
+        let wt1 = WorktreeManager::create_worktree(&root, "t1", "a1", None)
+            .await
+            .unwrap();
+        std::fs::write(wt1.path.join("f.txt"), "from a1\n").unwrap();
+        WorktreeManager::commit_task(&wt1.path, "a1 change", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let wt2 = WorktreeManager::create_worktree(&root, "t1", "a2", None)
+            .await
+            .unwrap();
+        std::fs::write(wt2.path.join("f.txt"), "from a2\n").unwrap();
+        WorktreeManager::commit_task(&wt2.path, "a2 change", None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut team = AgentTeam::new("t1", "conflict preservation");
+        let mut a1 = SubAgent::new("a1", "p1");
+        a1.complete("done".to_string(), 0, 0.0);
+        with_worktree(&mut a1, &wt1);
+        let mut a2 = SubAgent::new("a2", "p2");
+        a2.complete("done".to_string(), 0, 0.0);
+        with_worktree(&mut a2, &wt2);
+        team.agents = vec![a1, a2];
+
+        let any_failed = executor
+            .merge_completed_worktrees(
+                &mut team,
+                &root,
+                &target,
+                GitMergeStrategy::Commit,
+                None,
+                None,
+            )
+            .await;
+
+        assert!(any_failed, "the conflicting agent must mark the run failed");
+        // Agent 1 merged cleanly: worktree destroyed, fields cleared.
+        assert!(team.agents[0].worktree_branch.is_none());
+        assert!(!wt1.path.exists());
+        // Agent 2 conflicted: worktree, branch and fields preserved.
+        assert_eq!(team.agents[1].status, SubAgentStatus::Failed);
+        let error = team.agents[1].error.clone().unwrap_or_default();
+        assert!(
+            error.contains("preserved"),
+            "conflict message must promise preservation, got: {error}"
+        );
+        assert!(team.agents[1].worktree_branch.is_some());
+        assert!(team.agents[1].worktree_path.is_some());
+        assert!(wt2.path.exists(), "conflicted worktree must survive");
+        let branch_still_exists = crate::utils::command::run_command_async(
+            "git",
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/heads/{}", wt2.branch_name),
+            ],
+            Some(&root),
+        )
+        .await
+        .unwrap()
+        .success();
+        assert!(branch_still_exists, "conflicted branch must survive");
+        assert!(
+            std::fs::read_to_string(wt2.path.join("f.txt")).unwrap() == "from a2\n",
+            "agent work must survive for inspection"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_agent_dirty_worktree_is_preserved_clean_one_is_pruned() {
+        // #410: failed agents keep their worktree only when it holds
+        // uncommitted work; empty residue is still cleaned up.
+        let executor = make_executor();
+        let (_dir, root) = init_git_repo().await;
+        let target = WorktreeManager::get_current_branch(&root).await.unwrap();
+
+        let dirty = WorktreeManager::create_worktree(&root, "t", "dirty", None)
+            .await
+            .unwrap();
+        std::fs::write(dirty.path.join("wip.txt"), "wip\n").unwrap();
+        let clean = WorktreeManager::create_worktree(&root, "t", "clean", None)
+            .await
+            .unwrap();
+
+        let mut a_dirty = SubAgent::new("dirty", "p");
+        a_dirty.fail("boom".to_string());
+        with_worktree(&mut a_dirty, &dirty);
+        let mut a_clean = SubAgent::new("clean", "p");
+        a_clean.fail("boom".to_string());
+        with_worktree(&mut a_clean, &clean);
+
+        let mut team = AgentTeam::new("t", "dirty preservation");
+        team.agents = vec![a_dirty, a_clean];
+
+        let any_failed = executor
+            .merge_completed_worktrees(
+                &mut team,
+                &root,
+                &target,
+                GitMergeStrategy::Commit,
+                None,
+                None,
+            )
+            .await;
+        assert!(!any_failed, "merge pass adds no failure of its own");
+
+        assert!(
+            team.agents[0].worktree_branch.is_some() && dirty.path.exists(),
+            "dirty worktree of a failed agent must be preserved"
+        );
+        assert!(
+            std::fs::read_to_string(dirty.path.join("wip.txt")).unwrap() == "wip\n",
+            "uncommitted work must survive"
+        );
+        assert!(
+            team.agents[1].worktree_branch.is_none() && !clean.path.exists(),
+            "clean worktree of a failed agent is residue and must be pruned"
+        );
     }
 }

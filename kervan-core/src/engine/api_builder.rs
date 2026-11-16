@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::api::client::CreateMessageRequest;
 use crate::engine::query_engine::{CachedRule, QueryLoopConfig, ThinkingConfig};
 use crate::engine::query_loop::validate_and_fix_tool_messages;
-use crate::models::message::{ContentBlock, Message, MessageContent};
+use crate::models::message::{ContentBlock, Message, MessageContent, SystemSubtype};
 
 /// Load project instructions from KERVAN.md files.
 ///
@@ -339,6 +339,23 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
                         "content": content_value,
                     }))
                 }
+                // Compact-boundary system messages carry the compaction
+                // summary. Render them as a user turn: every adapter drops
+                // MessageContent::System otherwise, so the model only ever
+                // received the retained tail while the summarisation call was
+                // still billed. Anthropic combines consecutive user turns and
+                // the OpenAI adapter normalises mid-conversation system
+                // content into user turns, so role "user" is wire-safe.
+                MessageContent::System {
+                    subtype: SystemSubtype::CompactBoundary,
+                    content,
+                } => Some(serde_json::json!({
+                    "role": "user",
+                    "content": format!(
+                        "[Conversation compacted] Summary of the earlier conversation:\n\n{}",
+                        content
+                    ),
+                })),
                 _ => None,
             }
         })
@@ -707,5 +724,178 @@ mod reminder_tests {
             "role": "assistant",
             "content": [{"type": "text", "text": "hi"}]
         })));
+    }
+}
+
+#[cfg(test)]
+mod compact_boundary_tests {
+    use super::*;
+    use crate::api::client::ApiClientConfig;
+    use crate::api::unified::UnifiedClient;
+    use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig};
+    use std::path::PathBuf;
+    use tokio::sync::watch;
+
+    /// Minimal `QueryLoopConfig` for wire-shaping tests (no network use:
+    /// `build_api_request` never touches the client).
+    fn make_config() -> QueryLoopConfig {
+        let (_abort_tx, abort_rx) = watch::channel(false);
+        QueryLoopConfig {
+            expanded_tools: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+                api_key: "test".to_string(),
+                base_url: None,
+                max_retries: None,
+                api_path: None,
+            })),
+            tools: vec![],
+            model: "test-model".to_string(),
+            max_turns: None,
+            cwd: PathBuf::from("/tmp"),
+            custom_system_prompt: None,
+            append_system_prompt: None,
+            project_instructions: None,
+            git_info: None,
+            thinking_config: ThinkingConfig::Disabled,
+            abort_rx,
+            session_id: None,
+            fallback_models: vec![],
+            max_retries_per_model: 2,
+            token_counter: Arc::new(tokio::sync::Mutex::new(
+                crate::engine::token_counter::TokenCounter::new(200_000, 0.7),
+            )),
+            parent_turn_id: None,
+            agent_label: None,
+            team_id: None,
+            task_id: None,
+            session_memory: None,
+            compact_fail_count: 0,
+            recent_messages_for_rules: vec![],
+            file_cache: None,
+            tool_result_store: None,
+            initial_budget: None,
+            cached_rules_raw: vec![],
+            adaptive_compact: AdaptiveCompactTracker::new(),
+            tool_health: Arc::new(crate::engine::tool_health::ToolHealthTracker::new()),
+            permission: None,
+            telemetry: None,
+            evolution: None,
+            max_budget_usd: None,
+            max_tokens_budget: None,
+            max_tokens: 16_384,
+            micro_compact: MicroCompactConfig::default(),
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.7,
+            sessions_dir: None,
+            api_timeout_secs: 300,
+        }
+    }
+
+    fn boundary_message(summary: &str) -> Message {
+        Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::System {
+                subtype: SystemSubtype::CompactBoundary,
+                content: summary.to_string(),
+            },
+        }
+    }
+
+    fn user_message(text: &str) -> Message {
+        Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: crate::models::message::ApiUserMessage {
+                    role: "user".to_string(),
+                    content: serde_json::Value::String(text.to_string()),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        }
+    }
+
+    /// Regression (issue #409 defect 1): the compaction boundary used to be
+    /// dropped by the wire-shaping pipeline, so the model received only the
+    /// retained tail while the summarisation call was still billed.
+    #[test]
+    fn compact_boundary_summary_appears_in_built_api_request() {
+        let config = make_config();
+        let messages = vec![
+            boundary_message("CANARY_SUMMARY_TEXT: key decisions preserved"),
+            user_message("continue the work"),
+        ];
+
+        let request = build_api_request(&messages, &config);
+
+        assert!(
+            request.messages.iter().any(|m| {
+                m.get("role").and_then(|r| r.as_str()) == Some("user")
+                    && m.get("content")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or_default()
+                        .contains("CANARY_SUMMARY_TEXT")
+            }),
+            "compaction summary must reach the API request as a user turn"
+        );
+    }
+
+    /// The boundary stays in position (first) so the summary precedes the
+    /// retained tail, and the tail is still present.
+    #[test]
+    fn compact_boundary_is_rendered_before_the_retained_tail() {
+        let config = make_config();
+        let messages = vec![boundary_message("SUMMARY"), user_message("tail message")];
+
+        let request = build_api_request(&messages, &config);
+
+        assert_eq!(
+            request.messages.len(),
+            2,
+            "boundary + tail must both be sent"
+        );
+        let first = &request.messages[0];
+        assert_eq!(first.get("role").and_then(|r| r.as_str()), Some("user"));
+        assert!(
+            first
+                .get("content")
+                .and_then(|c| c.as_str())
+                .unwrap_or_default()
+                .contains("SUMMARY"),
+            "first wire message must carry the summary"
+        );
+        let second = &request.messages[1];
+        assert_eq!(
+            second.get("content").and_then(|c| c.as_str()),
+            Some("tail message")
+        );
+    }
+
+    /// Other system subtypes (local command output, attachments) are still
+    /// local-only and must not reach the wire.
+    #[test]
+    fn non_boundary_system_messages_are_still_dropped() {
+        let config = make_config();
+        let messages = vec![
+            Message {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                content: MessageContent::System {
+                    subtype: SystemSubtype::LocalCommand,
+                    content: "local command output".to_string(),
+                },
+            },
+            user_message("hello"),
+        ];
+
+        let request = build_api_request(&messages, &config);
+
+        assert_eq!(request.messages.len(), 1);
+        assert_eq!(
+            request.messages[0].get("content").and_then(|c| c.as_str()),
+            Some("hello")
+        );
     }
 }

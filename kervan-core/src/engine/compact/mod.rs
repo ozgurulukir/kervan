@@ -77,48 +77,80 @@ pub async fn compact_messages(
         &summary_instruction,
     );
 
-    let stream_result = config.api_client.create_message_stream(request).await;
-    let mut stream = match stream_result {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(EngineError {
-                code: "compact_failed".to_string(),
-                message: format!("Failed to call summary API: {}", e),
-                details: None,
-            });
-        }
+    // Same bound as the main API call (failover.rs). The abort select! below
+    // only fires once stream events arrive, so a provider that accepts the
+    // connection and stalls would otherwise wedge the whole turn (compaction
+    // runs inline on the hot path) with Ctrl+C ignored. The bound covers the
+    // entire round trip: summaries are capped (max_tokens 4096), so the main
+    // call timeout is generous. No client-level reqwest timeout is used — a
+    // request timeout applies to the whole response body and would break the
+    // long-lived main streaming calls sharing this client.
+    let timeout_secs = if config.api_timeout_secs > 0 {
+        config.api_timeout_secs
+    } else {
+        crate::engine::failover::API_CALL_TIMEOUT_SECS
     };
-
-    let mut summary_text = String::new();
-    loop {
-        let event_result = tokio::select! {
-            r = stream.next() => r,
-            _ = crate::engine::wait_for_abort(config.abort_rx.clone()) => {
-                eprintln!("Compact aborted by user");
+    let summary_round_trip = async {
+        let stream_result = config.api_client.create_message_stream(request).await;
+        let mut stream = match stream_result {
+            Ok(s) => s,
+            Err(e) => {
                 return Err(EngineError {
-                    code: "compact_aborted".to_string(),
-                    message: "User aborted compaction".to_string(),
+                    code: "compact_failed".to_string(),
+                    message: format!("Failed to call summary API: {}", e),
                     details: None,
                 });
             }
         };
-        let Some(event_result) = event_result else {
-            break;
-        };
-        match event_result {
-            Ok(event) => {
-                if let ApiStreamEvent::ContentBlockDelta { delta, .. } = event {
-                    if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
-                        summary_text.push_str(text);
+
+        let mut summary_text = String::new();
+        loop {
+            let event_result = tokio::select! {
+                r = stream.next() => r,
+                _ = crate::engine::wait_for_abort(config.abort_rx.clone()) => {
+                    eprintln!("Compact aborted by user");
+                    return Err(EngineError {
+                        code: "compact_aborted".to_string(),
+                        message: "User aborted compaction".to_string(),
+                        details: None,
+                    });
+                }
+            };
+            let Some(event_result) = event_result else {
+                break;
+            };
+            match event_result {
+                Ok(event) => {
+                    if let ApiStreamEvent::ContentBlockDelta { delta, .. } = event {
+                        if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
+                            summary_text.push_str(text);
+                        }
                     }
                 }
-            }
-            Err(e) => {
-                eprintln!("Compact: stream error: {}", e);
-                break;
+                Err(e) => {
+                    eprintln!("Compact: stream error: {}", e);
+                    break;
+                }
             }
         }
-    }
+        Ok(summary_text)
+    };
+    let mut summary_text = match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        summary_round_trip,
+    )
+    .await
+    {
+        Ok(Ok(text)) => text,
+        Ok(Err(err)) => return Err(err),
+        Err(_) => {
+            return Err(EngineError {
+                code: "compact_failed".to_string(),
+                message: format!("Summary API call timed out after {}s", timeout_secs),
+                details: None,
+            });
+        }
+    };
 
     if summary_text.trim().is_empty() {
         summary_text = format!(
@@ -199,41 +231,58 @@ pub async fn context_overflow_compact(
         };
         let compact_abort_rx = config.abort_rx.clone();
         let compact_api_client = Arc::clone(&config.api_client);
-        let summary_result = async move {
-            let mut stream = compact_api_client
-                .create_message_stream(summary_request)
-                .await
-                .map_err(|e| format!("{}", e))?;
-            let mut text = String::new();
-            let abort_rx = compact_abort_rx;
-            loop {
-                let event_result = tokio::select! {
-                    r = stream.next() => r,
-                    _ = crate::engine::wait_for_abort(abort_rx.clone()) => {
-                        eprintln!("Aborted during compact summary streaming");
-                        break;
-                    }
-                };
-                let Some(event_result) = event_result else {
-                    break;
-                };
-                match event_result {
-                    Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) => {
-                        if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
-                            text.push_str(t);
+        // Bound the summarisation round trip like the main call (failover.rs):
+        // a provider that accepts the connection and stalls would otherwise
+        // hang the retry forever. On timeout the existing error arm falls back
+        // to truncating instead of compacting.
+        let timeout_secs = if config.api_timeout_secs > 0 {
+            config.api_timeout_secs
+        } else {
+            crate::engine::failover::API_CALL_TIMEOUT_SECS
+        };
+        let summary_result =
+            match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async move {
+                let mut stream = compact_api_client
+                    .create_message_stream(summary_request)
+                    .await
+                    .map_err(|e| format!("{}", e))?;
+                let mut text = String::new();
+                let abort_rx = compact_abort_rx;
+                loop {
+                    let event_result = tokio::select! {
+                        r = stream.next() => r,
+                        _ = crate::engine::wait_for_abort(abort_rx.clone()) => {
+                            eprintln!("Aborted during compact summary streaming");
+                            break;
                         }
+                    };
+                    let Some(event_result) = event_result else {
+                        break;
+                    };
+                    match event_result {
+                        Ok(ApiStreamEvent::ContentBlockDelta { delta, .. }) => {
+                            if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
+                                text.push_str(t);
+                            }
+                        }
+                        Ok(ApiStreamEvent::MessageStop) => break,
+                        Ok(ApiStreamEvent::Error { error }) => {
+                            return Err(format!("{}: {}", error.error_type, error.message));
+                        }
+                        Err(e) => return Err(format!("{}", e)),
+                        _ => {}
                     }
-                    Ok(ApiStreamEvent::MessageStop) => break,
-                    Ok(ApiStreamEvent::Error { error }) => {
-                        return Err(format!("{}: {}", error.error_type, error.message));
-                    }
-                    Err(e) => return Err(format!("{}", e)),
-                    _ => {}
                 }
-            }
-            Ok::<String, String>(text)
-        }
-        .await;
+                Ok::<String, String>(text)
+            })
+            .await
+            {
+                Ok(inner) => inner,
+                Err(_) => Err(format!(
+                    "Compact summary call timed out after {}s",
+                    timeout_secs
+                )),
+            };
 
         match summary_result {
             Ok(summary_text) if !summary_text.is_empty() => {

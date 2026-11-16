@@ -1056,7 +1056,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
 
-    // Prune any dangling ephemeral worktrees or branches from previous crashes
+    // Prune ephemeral worktrees left over from crashed runs. Unmerged agent
+    // work (unique commits or uncommitted changes) is preserved, never deleted.
     let _ = engine::team::worktree::WorktreeManager::cleanup_orphans(cwd_path).await;
 
     // #334: ONE activated-skill-directory cell for the whole daemon. Created

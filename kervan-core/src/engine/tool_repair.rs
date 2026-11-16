@@ -114,8 +114,11 @@ pub fn validate_and_fix_tool_messages(messages: &[Message]) -> Vec<Message> {
     for msg in messages {
         match &msg.content {
             MessageContent::System { .. } => {
-                // Skip system messages (CompactBoundary etc.)
-                continue;
+                // Keep system messages in place: the CompactBoundary carries
+                // the compaction summary, which must reach the API request
+                // builder (it renders it as a user turn). Dropping it here
+                // silently discarded the summary from every request.
+                result.push(msg.clone());
             }
             MessageContent::Assistant { message, .. } => {
                 // Check if this assistant message contains any orphaned tool_use
@@ -177,4 +180,47 @@ pub fn validate_and_fix_tool_messages(messages: &[Message]) -> Vec<Message> {
     eprintln!("=== validate_and_fix_tool_messages: END ===");
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (issue #409 defect 1): system messages (CompactBoundary)
+    /// used to be stripped by the wire-shaping pass, discarding the
+    /// compaction summary before the request was ever built.
+    #[test]
+    fn validate_keeps_system_messages_in_place() {
+        let boundary = Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::System {
+                subtype: crate::models::message::SystemSubtype::CompactBoundary,
+                content: "summary of the earlier conversation".to_string(),
+            },
+        };
+        let user = Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: crate::models::message::ApiUserMessage {
+                    role: "user".to_string(),
+                    content: serde_json::Value::String("continue".to_string()),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        };
+
+        let fixed = validate_and_fix_tool_messages(&[boundary, user]);
+
+        assert_eq!(fixed.len(), 2, "system message must be kept");
+        assert!(matches!(
+            &fixed[0].content,
+            MessageContent::System {
+                subtype: crate::models::message::SystemSubtype::CompactBoundary,
+                ..
+            }
+        ));
+    }
 }

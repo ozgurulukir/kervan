@@ -329,13 +329,14 @@ When executing parallel waves or multi-agent DAGs, parallel workers can run into
 
 1. **Per-Agent Sandboxing**: For each agent in a parallel wave, `WorktreeManager` allocates a detached worktree under `.kervan/worktrees/<team_id>-<agent_id>/` branched from `HEAD`.
 2. **Tool Jail**: Sub-agent tool executions (`BashTool`, `FileWriteTool`, `FileEditTool`) run inside the agent's dedicated worktree directory as `cwd`.
-3. **Hermetic Task Commits**: On task success, uncommitted deliverables and modifications are committed using the resolved author identity.
+3. **Hermetic Task Commits**: On task success, uncommitted deliverables and modifications are committed using the resolved author identity. If the commit itself fails (hook refusal, lock contention, signing failure), the agent fails loudly and the worktree is preserved with all uncommitted work intact — it is never silently reported as success.
 4. **Wave Barrier Atomic Integration**:
    - At wave completion, branches are sequentially merged into the base branch.
    - Zero-side-effect pre-flight checks (`git merge-tree --write-tree`) verify 3-way merges completely in memory before touching the main branch.
    - If clean, the merge is applied to the target branch (or squashed into staging if `"squash"` is selected).
    - If conflicts arise, the main repository remains completely untouched (zero conflict markers). The worktree is preserved for operator inspection, and the task fails with detailed diagnostic lists of conflicted files.
-5. **Orphan Cleanup**: On startup, `WorktreeManager::cleanup_orphans` scans `.kervan/worktrees/` and removes any stale worktrees or temporary branches from crashed sessions.
+   - **Preserved means preserved**: a worktree is torn down only after its work is provably merged (or the agent produced no work). Conflicted, failed, or otherwise unmerged worktrees survive the run — and `cleanup_orphans` keeps any worktree branch whose commits are not reachable from another branch, plus any checkout with uncommitted changes.
+5. **Orphan Cleanup**: On startup, `WorktreeManager::cleanup_orphans` scans `.kervan/worktrees/` and removes only stale, already-merged residue from crashed sessions. Worktrees with unmerged commits or uncommitted changes are preserved (with a warning), so "preserved for inspection" survives daemon restarts.
 
 ---
 

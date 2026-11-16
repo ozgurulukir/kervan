@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::engine::security::validate_memory_content;
@@ -31,6 +32,12 @@ pub struct SessionMemory {
     file_path: PathBuf,
     content: Mutex<String>,
     last_update_count: Mutex<usize>,
+    /// Single-slot in-flight gate for the background summariser. Only one
+    /// billed summary call may run at a time; without it every tool-loop
+    /// iteration in the update window spawned a duplicate task cloning the
+    /// full history, and out-of-order completion could rewind
+    /// `last_update_count`.
+    updating: AtomicBool,
 }
 
 impl SessionMemory {
@@ -59,6 +66,7 @@ impl SessionMemory {
                     file_path,
                     content: Mutex::new(String::new()),
                     last_update_count: Mutex::new(0),
+                    updating: AtomicBool::new(false),
                 };
             }
         };
@@ -97,6 +105,7 @@ impl SessionMemory {
             file_path,
             content: Mutex::new(content),
             last_update_count: Mutex::new(0),
+            updating: AtomicBool::new(false),
         }
     }
 
@@ -182,6 +191,21 @@ impl SessionMemory {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *guard = count;
+    }
+
+    /// Try to claim the single in-flight summariser slot. Returns `false`
+    /// when a background update is already running, so callers skip
+    /// spawning a duplicate billed call.
+    pub fn try_begin_update(&self) -> bool {
+        self.updating
+            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    /// Release the in-flight summariser slot. Must be called on every exit
+    /// path of the spawned task (the background task uses a Drop guard).
+    pub fn end_update(&self) {
+        self.updating.store(false, Ordering::Relaxed);
     }
 
     /// Explicitly rebase the recorded message count baseline when history shrinks
@@ -353,5 +377,22 @@ mod tests {
         assert!(sm.file_path().as_os_str().is_empty());
         sm.update("summary that remains in memory only".to_string());
         assert_eq!(sm.get(), "summary that remains in memory only");
+    }
+
+    /// Regression (issue #409 defect 3): the background summariser had no
+    /// in-flight guard, so every tool-loop iteration in the update window
+    /// spawned another billed summary call, and out-of-order completion could
+    /// rewind `last_update_count`.
+    #[test]
+    fn test_in_flight_gate_admits_a_single_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let sm = SessionMemory::load_in(dir.path(), "unit-gate");
+        assert!(sm.try_begin_update(), "first claim must succeed");
+        assert!(
+            !sm.try_begin_update(),
+            "second claim while an update is in flight must fail"
+        );
+        sm.end_update();
+        assert!(sm.try_begin_update(), "claim after release must succeed");
     }
 }
