@@ -13,6 +13,11 @@ import {
 import { formatToolHealth, type ToolHealthData } from "../../toolHealth.js";
 import { maskSecretValues } from "../../config.js";
 import { getSocketDir } from "../../platform.js";
+import {
+  getCliLogLevel,
+  setCliLogLevel,
+  type CliLogLevel,
+} from "../../logger.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 export const quitCommand: CliCommand = {
@@ -104,21 +109,18 @@ export const verboseCommand: CliCommand = {
   description: "Verbose output controls: /verbose [on|off|status]",
   execute: (args: string, ctx: CliContext): void => {
     const arg = args.trim().toLowerCase();
-    type LogLevel = "quiet" | "normal" | "verbose";
-    const levels: LogLevel[] = ["quiet", "normal", "verbose"];
-    const currentLevel = (): LogLevel =>
-      (globalThis as any).__kervan_log_level ?? "verbose";
+    const levels: CliLogLevel[] = ["quiet", "normal", "verbose"];
     if (arg === "" || arg === "status") {
-      console.log(`${DIM}Log level: ${currentLevel()}${RESET}`);
+      console.log(`${DIM}Log level: ${getCliLogLevel()}${RESET}`);
       console.log(`${DIM}Usage: /verbose <on|off|status>${RESET}`);
     } else if (arg === "on") {
-      (globalThis as any).__kervan_log_level = "verbose";
+      setCliLogLevel("verbose");
       console.log(`${FG_GREEN}✓ Log level: verbose${RESET}`);
     } else if (arg === "off") {
-      (globalThis as any).__kervan_log_level = "quiet";
+      setCliLogLevel("quiet");
       console.log(`${FG_GREEN}✓ Log level: quiet${RESET}`);
-    } else if (levels.includes(arg as LogLevel)) {
-      (globalThis as any).__kervan_log_level = arg;
+    } else if (levels.includes(arg as CliLogLevel)) {
+      setCliLogLevel(arg as CliLogLevel);
       console.log(`${FG_GREEN}✓ Log level: ${arg}${RESET}`);
     } else {
       console.log(`${FG_RED}Unknown level: ${arg}${RESET}`);

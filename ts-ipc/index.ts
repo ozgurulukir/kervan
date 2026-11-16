@@ -14,7 +14,15 @@ export {
   getSocketDir,
   resolveFixedSocket,
 } from "./daemon.js";
-export { logger, createLogger, setLogLevel, setLogFile } from "./logger.js";
+export {
+  logger,
+  createLogger,
+  setLogLevel,
+  setLogFile,
+  getCliLogLevel,
+  setCliLogLevel,
+  type CliLogLevel,
+} from "./logger.js";
 export {
   connectUntilClosed,
   cwdHashSocketName,

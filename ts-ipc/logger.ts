@@ -80,6 +80,17 @@ export function setLogLevel(level: Level): void {
   currentLevel = LEVELS[level];
 }
 
+export type CliLogLevel = "quiet" | "normal" | "verbose";
+let currentCliLogLevel: CliLogLevel = "verbose";
+
+export function getCliLogLevel(): CliLogLevel {
+  return currentCliLogLevel;
+}
+
+export function setCliLogLevel(level: CliLogLevel): void {
+  currentCliLogLevel = level;
+}
+
 export function setLogFile(filePath: string): void {
   logFilePath = filePath;
   try {

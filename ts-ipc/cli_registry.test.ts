@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as os from "node:os";
 import { describe, mock, test } from "node:test";
+import { getCliLogLevel } from "./logger.js";
 import {
   abortCommand,
   allModularCommands,
@@ -198,11 +199,11 @@ describe("CommandRegistry", () => {
     });
 
     verboseCommand.execute("on", ctx);
-    assert.equal((globalThis as any).__kervan_log_level, "verbose");
+    assert.equal(getCliLogLevel(), "verbose");
     assert.equal(prompted, true);
 
     verboseCommand.execute("off", ctx);
-    assert.equal((globalThis as any).__kervan_log_level, "quiet");
+    assert.equal(getCliLogLevel(), "quiet");
   });
 
   test("debugCommand toggles debugMode flag", () => {

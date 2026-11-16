@@ -956,3 +956,75 @@ export interface MailboxHealthResult {
   /** Null when no mailbox leg is bound on the daemon. */
   journal_stats: MailboxJournalStats | null;
 }
+
+export interface MeshStatusResult {
+  enabled: boolean;
+  node_id: string;
+  node_urn: string;
+  alias: string;
+  bind_addr: string;
+  listen_port: number;
+  active_peer_count: number;
+  pending_consent_count: number;
+  pinned_peer_count: number;
+  discovery_enabled?: boolean;
+  discovered_peer_count?: number;
+  bridge_active_peer_count?: number;
+  bridge_forwarded_event_count?: number;
+  bridge_received_event_count?: number;
+}
+
+export interface MeshPeer {
+  node_id: string;
+  node_urn: string;
+  alias: string;
+  trust_tier: string;
+  endpoints: string[];
+  allowed_projects?: string[];
+  last_seen_at?: number;
+}
+
+export type MeshPeersResult = { peers: MeshPeer[] } | MeshPeer[];
+
+export interface MeshDiscoveredPeer {
+  alias: string;
+  node_id: string;
+  node_urn: string;
+  endpoints?: string[];
+  endpoint?: string;
+  capabilities?: string[];
+  reachability?: string;
+}
+
+export type MeshScanResult =
+  { discovered: MeshDiscoveredPeer[] } | MeshDiscoveredPeer[];
+
+export interface MeshPendingCandidate {
+  candidate_peer: {
+    alias: string;
+    node_urn: string;
+    node_id: string;
+  };
+  sas_code: string;
+  remote_addr: string;
+  created_at?: number;
+}
+
+export type MeshPendingResult =
+  { pending: MeshPendingCandidate[] } | MeshPendingCandidate[];
+
+export interface MeshPairResult {
+  status: string;
+  peer?: {
+    alias: string;
+    node_urn: string;
+    node_id: string;
+    trust_tier: string;
+  };
+  candidate_peer?: {
+    alias: string;
+    node_urn: string;
+    node_id: string;
+  };
+  sas_code?: string;
+}
