@@ -183,6 +183,9 @@ jobs:
       - name: Workspace tests
         run: npm test
 
+      - name: File length ratchet
+        run: node scripts/check-file-length.mjs
+
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v3
         env:

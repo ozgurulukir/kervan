@@ -65,3 +65,15 @@ pr_review_*_result.md
 _plan/
 artifacts/
 docs/history/
+
+# Rename residue and local audit/scratch artifacts
+.baoclaw/
+**/.baoclaw/
+.audit389/
+.commandcode/
+.eslint-style-audit.mjs
+BAOCLAW.md
+.arch_audit_tmp/
+**/.arch_audit_tmp/
+kervan-core/audit-security-report.md
+kervan-core/docs/audit/
