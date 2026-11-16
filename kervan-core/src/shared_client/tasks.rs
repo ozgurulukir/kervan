@@ -29,7 +29,9 @@ pub(super) async fn scm_task_create(
 }
 
 pub(super) async fn scm_task_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let tasks = shared.task_manager.list_tasks().await;
+    // Result-free projection (#424): one taskList response must not carry
+    // every terminal task's full output; `scm_task_status` returns it whole.
+    let tasks = shared.task_manager.list_tasks_summary().await;
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
         .send_response(

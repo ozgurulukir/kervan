@@ -485,6 +485,12 @@ function printHelp(): void {
   console.log(
     `  -p, --prompt <text> Run one-shot prompt and exit (non-interactive)`,
   );
+  console.log(
+    `  -y, --yes           One-shot mode: auto-approve permission requests`,
+  );
+  console.log(
+    `                      (without it, every permission ask is denied)`,
+  );
   console.log(`      --json          Output result in structured JSON format`);
   console.log(
     `      --sandbox <mod> Sandbox isolation mode: bwrap | docker | none`,
@@ -944,27 +950,48 @@ async function runDoctor(withProbe = false): Promise<void> {
   }
 }
 
+/** Idle cutoff for piped stdin. Armed only AFTER the first chunk arrives and
+ * reset on every subsequent chunk — never a fixed wall-clock timer from
+ * process start (which silently truncated slow producers after 1.5s). */
+const STDIN_IDLE_TIMEOUT_MS = 1500;
+
 async function readAllStdin(): Promise<string> {
   if (process.stdin.isTTY) {
     return "";
   }
   return new Promise((resolve) => {
     let data = "";
-    process.stdin.setEncoding("utf-8");
-    const timer = setTimeout(() => {
-      resolve(data.trim());
-    }, 1500);
+    let timer: NodeJS.Timeout | null = null;
+    let settled = false;
+    const finish = (value: string) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    const armIdleTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        // The producer stalled mid-stream: resolve with what arrived and say
+        // so — the tail of the stream is never read.
+        process.stderr.write(
+          `[warn] stdin idle for ${STDIN_IDLE_TIMEOUT_MS}ms — continuing with the ${data.length} chars received so far; the tail was discarded (kill any slow producer or increase its throughput)\n`,
+        );
+        finish(data.trim());
+      }, STDIN_IDLE_TIMEOUT_MS);
+    };
 
+    process.stdin.setEncoding("utf-8");
     process.stdin.on("data", (chunk) => {
       data += chunk;
+      armIdleTimer();
     });
     process.stdin.on("end", () => {
-      clearTimeout(timer);
-      resolve(data.trim());
+      finish(data.trim());
     });
-    process.stdin.on("error", () => {
-      clearTimeout(timer);
-      resolve(data.trim());
+    process.stdin.on("error", (err: Error) => {
+      process.stderr.write(`[warn] stdin read error: ${err?.message || err}\n`);
+      finish(data.trim());
     });
     process.stdin.resume();
   });
@@ -976,6 +1003,7 @@ async function executeOneShot(
   control: ControlChannel,
   prompt: string,
   jsonMode: boolean,
+  autoApprovePermissions: boolean,
 ): Promise<void> {
   await client.request("initialize", initParams);
 
@@ -1014,6 +1042,28 @@ async function executeOneShot(
         process.stderr.write(`${DIM}[tool: ${params.tool_name}]${RESET}\n`);
       }
     } else if (params.type === "permission_request") {
+      // Fail closed, matching the daemon's headless PermissionBridge: a
+      // one-shot run has no operator watching, so every ask is denied unless
+      // the caller explicitly opted in with -y/--yes. Explicit deny rules
+      // stay authoritative daemon-side, before any prompt.
+      if (!autoApprovePermissions) {
+        const tool = String(params.tool_name ?? "unknown tool");
+        process.stderr.write(
+          `[deny] permission request for ${tool} denied (one-shot mode without --yes; pass -y/--yes to auto-approve)\n`,
+        );
+        try {
+          await control.request("permissionResponse", {
+            tool_use_id: params.tool_use_id,
+            decision: "deny",
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          process.stderr.write(
+            `[warn] permissionResponse failed for ${String(params.tool_use_id ?? "")}: ${msg}\n`,
+          );
+        }
+        return;
+      }
       try {
         await control.request("permissionResponse", {
           tool_use_id: params.tool_use_id,
@@ -1033,13 +1083,21 @@ async function executeOneShot(
       prompt,
     });
 
-    const failed = Boolean(lastError && !fullResponse);
+    // Any terminal error event means the turn failed — even if it streamed
+    // partial text first (provider 5xx after "Let me look at…"). A CI wrapper
+    // keying on exit code / success must never see a failed fix as success.
+    const failed = Boolean(lastError);
     if (jsonMode) {
       console.log(
         JSON.stringify(
           {
             success: !failed,
             ...(failed ? { error: lastError } : {}),
+            // Keep the partial text separately so consumers can salvage it
+            // without mistaking it for a complete answer.
+            ...(failed && fullResponse
+              ? { partial_response: fullResponse }
+              : {}),
             response: fullResponse,
             tools_used: toolsUsed,
             raw_result: result,
@@ -1177,6 +1235,9 @@ async function main() {
   let thinkingBudget = 10240;
   const vimMode = args.includes("--vim") || process.env.KERVAN_VIM === "1";
   const jsonMode = args.includes("--json");
+  // -y/--yes: auto-approve permission asks in one-shot mode. Without it,
+  // every permission_request is denied (fail-closed).
+  const autoApprove = args.includes("-y") || args.includes("--yes");
   const cliDebugMode = args.includes("--debug");
   let explicitPrompt: string | undefined;
   let sandboxMode: string | undefined;
@@ -1342,7 +1403,14 @@ async function main() {
 
   // If one-shot prompt, execute and exit immediately
   if (isOneShot) {
-    await executeOneShot(client, initParams, control, finalPrompt, jsonMode);
+    await executeOneShot(
+      client,
+      initParams,
+      control,
+      finalPrompt,
+      jsonMode,
+      autoApprove,
+    );
     return;
   }
 

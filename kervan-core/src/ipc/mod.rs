@@ -1,6 +1,7 @@
 // IPC transport layer - JSON-RPC 2.0 over Unix Domain Socket
 
 pub mod events;
+pub mod frame;
 pub mod handlers;
 pub mod lifecycle;
 pub mod lifecycle_close;

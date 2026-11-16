@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
+use super::frame::{read_bounded_line, MAX_NDJSON_LINE_BYTES};
 use super::protocol::*;
 use crate::platform::ipc::{
     self, BufReaderTransport, BufWriterTransport, TransportListener, TransportStream,
@@ -18,6 +19,11 @@ pub enum IpcError {
     Json(#[from] serde_json::Error),
     #[error("Connection closed")]
     ConnectionClosed,
+    #[error(
+        "NDJSON frame exceeded the {}-byte limit; connection dropped",
+        MAX_NDJSON_LINE_BYTES
+    )]
+    FrameTooLarge,
 }
 
 /// IPC server listening on a local socket (unix domain socket on unix,
@@ -180,12 +186,12 @@ impl IpcConnection {
     }
 
     /// Read one NDJSON line and parse it as a JsonRpcMessage.
+    ///
+    /// The line is read through the bounded reader ([`MAX_NDJSON_LINE_BYTES`]
+    /// cap); a peer streaming an unterminated frame past the cap fails with
+    /// [`IpcError::FrameTooLarge`] instead of growing the heap.
     pub async fn recv_message(&mut self) -> Result<JsonRpcMessage, IpcError> {
-        let mut line = String::new();
-        let bytes_read = self.reader.read_line(&mut line).await?;
-        if bytes_read == 0 {
-            return Err(IpcError::ConnectionClosed);
-        }
+        let line = read_bounded_line(&mut self.reader, MAX_NDJSON_LINE_BYTES).await?;
         let message = decode_ndjson_line(&line)?;
         Ok(message)
     }
@@ -193,12 +199,10 @@ impl IpcConnection {
 
 impl IpcReader {
     /// Read one NDJSON line and parse it as a JsonRpcMessage.
+    ///
+    /// Same bounded-frame semantics as [`IpcConnection::recv_message`].
     pub async fn recv_message(&mut self) -> Result<JsonRpcMessage, IpcError> {
-        let mut line = String::new();
-        let bytes_read = self.reader.read_line(&mut line).await?;
-        if bytes_read == 0 {
-            return Err(IpcError::ConnectionClosed);
-        }
+        let line = read_bounded_line(&mut self.reader, MAX_NDJSON_LINE_BYTES).await?;
         let message = decode_ndjson_line(&line)?;
         Ok(message)
     }
@@ -274,8 +278,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use serde_json::json;
-    #[cfg(unix)]
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::AsyncBufReadExt;
 
     #[cfg(unix)]
     #[tokio::test]

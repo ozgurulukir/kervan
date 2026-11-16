@@ -32,6 +32,46 @@ pub struct BackgroundTask {
     pub on_completion: Option<String>,
 }
 
+impl BackgroundTask {
+    /// Copy of the task for list projections: the full result text is
+    /// stripped (status and metadata stay) so `taskList` responses never
+    /// carry every terminal task's entire assistant output (#424). The
+    /// complete text stays retrievable through the status path
+    /// (`TaskManager::get_task_status`, TaskTool `status`).
+    fn without_result(mut self) -> Self {
+        self.result = None;
+        self
+    }
+}
+
+/// Terminal tasks (`Completed` / `Failed` / `Aborted`) kept in the registry;
+/// the oldest by completion time are evicted past this cap so a long-lived
+/// daemon does not accumulate full result texts forever (#424). Running
+/// tasks are never evicted.
+const MAX_TERMINAL_TASKS: usize = 20;
+
+/// Whether a task has reached a terminal status.
+fn is_terminal(status: &BgTaskStatus) -> bool {
+    !matches!(status, BgTaskStatus::Running)
+}
+
+/// Evict the oldest terminal tasks beyond [`MAX_TERMINAL_TASKS`].
+///
+/// Caller holds the tasks write lock. Ordering uses `completed_at`, which is
+/// always written as `Utc::now().to_rfc3339()`, so lexicographic order is
+/// chronological.
+fn evict_terminal_tasks(tasks: &mut HashMap<String, BackgroundTask>) {
+    let mut terminal: Vec<&BackgroundTask> =
+        tasks.values().filter(|t| is_terminal(&t.status)).collect();
+    if terminal.len() <= MAX_TERMINAL_TASKS {
+        return;
+    }
+    terminal.sort_unstable_by_key(|t| t.completed_at.clone());
+    let excess = terminal.len() - MAX_TERMINAL_TASKS;
+    let evict: Vec<String> = terminal[..excess].iter().map(|t| t.id.clone()).collect();
+    tasks.retain(|id, _| !evict.iter().any(|stale| stale == id));
+}
+
 /// Manages background tasks with independent QueryEngine instances.
 pub struct TaskManager {
     tasks: Arc<RwLock<HashMap<String, BackgroundTask>>>,
@@ -260,7 +300,7 @@ impl TaskManager {
             let now = chrono::Utc::now().to_rfc3339();
             let terminal = {
                 let mut tasks_guard = tasks.write().await;
-                if let Some(task) = tasks_guard.get_mut(&tid) {
+                let terminal = if let Some(task) = tasks_guard.get_mut(&tid) {
                     if task.status == BgTaskStatus::Aborted {
                         // Already aborted, don't overwrite
                         None
@@ -276,7 +316,11 @@ impl TaskManager {
                     }
                 } else {
                     None
-                }
+                };
+                // #424: cap the registry — terminal tasks (with their full
+                // result texts) are evicted oldest-first past the cap.
+                evict_terminal_tasks(&mut tasks_guard);
+                terminal
             };
 
             // Event-driven wake: notify pattern subscribers and run the
@@ -364,6 +408,21 @@ impl TaskManager {
         self.tasks.read().await.values().cloned().collect()
     }
 
+    /// List all tasks with the full result text stripped.
+    ///
+    /// The list projection keeps status and metadata but drops `result`
+    /// (#424) so one IPC response never carries every terminal task's
+    /// entire assistant output. The complete text stays retrievable via
+    /// [`TaskManager::get_task_status`].
+    pub async fn list_tasks_summary(&self) -> Vec<BackgroundTask> {
+        self.tasks
+            .read()
+            .await
+            .values()
+            .map(|t| t.clone().without_result())
+            .collect()
+    }
+
     /// Get the status of a specific task.
     pub async fn get_task_status(&self, task_id: &str) -> Option<BackgroundTask> {
         self.tasks.read().await.get(task_id).cloned()
@@ -386,13 +445,22 @@ impl TaskManager {
         };
 
         // Update task status to Aborted
-        if let Some(task) = self.tasks.write().await.get_mut(task_id) {
-            if task.status == BgTaskStatus::Running {
+        let mut tasks = self.tasks.write().await;
+        let aborted = match tasks.get_mut(task_id) {
+            Some(task) if task.status == BgTaskStatus::Running => {
                 task.status = BgTaskStatus::Aborted;
                 task.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                return true;
+                true
             }
+            _ => false,
+        };
+        if aborted {
+            // #424: the flip to a terminal status may push the registry past
+            // the completed-task cap.
+            evict_terminal_tasks(&mut tasks);
+            return true;
         }
+        drop(tasks);
 
         sent
     }
@@ -818,5 +886,122 @@ mod tests {
             config.agent_label.as_deref(),
             Some("background-task:ab12cd34")
         );
+    }
+
+    // ── #424: terminal-task eviction + result-free list projection ───────
+
+    fn make_task(id: &str, status: BgTaskStatus, completed_at: Option<String>) -> BackgroundTask {
+        BackgroundTask {
+            id: id.to_string(),
+            description: format!("task {id}"),
+            status,
+            created_at: "2024-01-01T00:00:00+00:00".to_string(),
+            completed_at,
+            result: Some(format!("full output of {id}")),
+            on_completion: None,
+        }
+    }
+
+    #[test]
+    fn evict_terminal_tasks_keeps_most_recent_past_cap() {
+        let mut tasks = HashMap::new();
+        // 25 terminal tasks (one Failed among them) with strictly increasing
+        // completion times, plus one Running task that must never be evicted.
+        for i in 0..25u32 {
+            let status = if i == 0 {
+                BgTaskStatus::Failed("boom".to_string())
+            } else {
+                BgTaskStatus::Completed
+            };
+            let id = format!("t{i:02}");
+            tasks.insert(
+                id.clone(),
+                make_task(&id, status, Some(format!("2024-01-01T00:00:{i:02}+00:00"))),
+            );
+        }
+        tasks.insert(
+            "running".to_string(),
+            make_task("running", BgTaskStatus::Running, None),
+        );
+
+        evict_terminal_tasks(&mut tasks);
+
+        // Cap + the running task; the 5 oldest terminal tasks are gone.
+        assert_eq!(tasks.len(), MAX_TERMINAL_TASKS + 1);
+        assert!(tasks.contains_key("running"));
+        for i in 0..5u32 {
+            assert!(!tasks.contains_key(&format!("t{i:02}")), "t{i:02} evicted");
+        }
+        for i in 5..25u32 {
+            assert!(tasks.contains_key(&format!("t{i:02}")), "t{i:02} kept");
+        }
+    }
+
+    #[test]
+    fn evict_terminal_tasks_noop_under_cap() {
+        let mut tasks = HashMap::new();
+        for i in 0..MAX_TERMINAL_TASKS {
+            let id = format!("t{i:02}");
+            tasks.insert(
+                id.clone(),
+                make_task(
+                    &id,
+                    BgTaskStatus::Completed,
+                    Some("2024-01-01T00:00:00+00:00".to_string()),
+                ),
+            );
+        }
+
+        evict_terminal_tasks(&mut tasks);
+
+        assert_eq!(tasks.len(), MAX_TERMINAL_TASKS);
+        for i in 0..MAX_TERMINAL_TASKS {
+            assert!(tasks.contains_key(&format!("t{i:02}")));
+        }
+    }
+
+    #[test]
+    fn without_result_strips_output_but_keeps_status() {
+        let task = make_task(
+            "t1",
+            BgTaskStatus::Completed,
+            Some("2024-01-01T00:00:00+00:00".to_string()),
+        );
+
+        let summary = task.clone().without_result();
+        assert_eq!(summary.result, None);
+        assert_eq!(summary.status, BgTaskStatus::Completed);
+        assert_eq!(summary.id, task.id);
+        assert_eq!(summary.description, task.description);
+
+        // Wire shape stays coherent with the ts-ipc BackgroundTaskPayload:
+        // `result` is still present (as null), never an absent key.
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["result"], serde_json::Value::Null);
+        assert_eq!(json["status"], "Completed");
+    }
+
+    #[tokio::test]
+    async fn list_tasks_summary_keeps_metadata_and_drops_result() {
+        let manager = TaskManager::new(
+            make_api_client(),
+            vec![],
+            crate::engine::kit::HeadlessEngineKit::for_test(),
+        );
+        let task_id = manager
+            .create_task(
+                "summary projection".to_string(),
+                "do something".to_string(),
+                std::path::PathBuf::from("/tmp"),
+                "claude-sonnet-4-20250514".to_string(),
+            )
+            .await;
+
+        let tasks = manager.list_tasks_summary().await;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, task_id);
+        assert_eq!(tasks[0].description, "summary projection");
+        assert_eq!(tasks[0].result, None);
+        assert_eq!(tasks[0].status, BgTaskStatus::Running);
     }
 }
