@@ -54,7 +54,6 @@ The Kervan permission system consists of the following components (layered desig
 │  ┌─────────────────────────────────────────────────────────────┐  │
 │  │  Security module (engine/security.rs)                       │  │
 │  │  - check_dangerous_command() hard blocking                  │  │
-│  │  - check_ssrf_url() SSRF protection                         │  │
 │  │  - validate_memory_content() credential leak detection      │  │
 │  └─────────────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────────────┘
@@ -384,16 +383,9 @@ A hardcoded blocklist of dangerous commands (substring match, case-insensitive):
 - `shutdown` / `reboot` / `poweroff` / `halt` — system power operations
 - `> /dev/sda*` / `> /dev/nvme*` — direct block device writes
 
-### 7.2 SSRF protection — `check_ssrf_url()`
+### 7.2 SSRF protection — `net_guard`
 
-Blocks URLs pointing to internal/private networks:
-
-- `127.0.0.0/8` — Loopback
-- `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` — RFC 1918
-- `169.254.0.0/16` — Link-local (including `169.254.169.254` cloud metadata)
-- `100.64.0.0/10` — CGNAT
-- `::1`, `fc00::/7`, `fe80::/10` — IPv6 private
-- `metadata.google.internal`, `metadata.internal` — cloud metadata endpoints
+Outbound fetch SSRF protection lives in `kervan-core/src/net_guard.rs` (shared by `WebFetchTool`, template URL import, and image download): only `http(s)` URLs without embedded credentials are fetchable, hosts resolving into loopback/private/link-local/reserved ranges — including IPv6 transition prefixes wrapping an IPv4 address (6to4, NAT64, Teredo) — are rejected, every redirect hop is re-validated, and response bodies are streamed under a byte cap. See the "Outbound Fetch SSRF Guard" section in `INTERNALS.md`.
 
 ### 7.3 Memory content validation — `validate_memory_content()`
 

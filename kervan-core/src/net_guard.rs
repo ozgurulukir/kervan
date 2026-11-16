@@ -14,6 +14,9 @@
 //! The connection is then pinned to the validated address set
 //! (`ClientBuilder::resolve_to_addrs`), so a DNS-rebinding switch between
 //! validation and connect cannot route the request into protected ranges.
+//! Transition prefixes that wrap an IPv4 address (6to4, NAT64) are unwrapped
+//! and the inner address classified, and response bodies are streamed under
+//! the byte cap with content-encoding disabled (see [`transport`]).
 //!
 //! The redirect-follow loop lives here as [`guarded_fetch`]: a single shared
 //! loop for both outbound consumers (the `WebFetchTool` body fetch and
@@ -28,7 +31,6 @@
 //! knob yet; the failure mode is fail-closed.
 
 use reqwest::Url;
-use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -40,6 +42,9 @@ pub const MAX_GUARDED_REDIRECTS: usize = 5;
 /// Covers "this network" 0/8, loopback, RFC 1918 private, CGNAT (100.64/10),
 /// link-local (including the `169.254.169.254` metadata endpoint), IPv4
 /// multicast/reserved/benchmarking, IPv4-mapped and IPv4-compatible IPv6,
+/// transition prefixes wrapping an IPv4 address (6to4 `2002::/16`, NAT64
+/// `64:ff9b::/96` and the RFC 8215 local-use `64:ff9b:1::/48` — unwrapped and
+/// the inner address classified; Teredo `2001:0::/32` rejected outright),
 /// IPv6 unique-local, site-local, link-local, multicast, and documentation
 /// ranges.
 pub fn is_forbidden_ip(ip: IpAddr) -> bool {
@@ -67,16 +72,29 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
             // zero) is deprecated — forbidden outright.
             if s[0..5].iter().all(|&seg| seg == 0) {
                 if s[5] == 0xffff {
-                    return is_forbidden_ip(IpAddr::V4(std::net::Ipv4Addr::new(
-                        (s[6] >> 8) as u8,
-                        (s[6] & 0xff) as u8,
-                        (s[7] >> 8) as u8,
-                        (s[7] & 0xff) as u8,
-                    )));
+                    return is_forbidden_ip(IpAddr::V4(inner_v4(s[6], s[7])));
                 }
                 if s[5] == 0 {
                     return true;
                 }
+            }
+            // Transition prefixes that wrap an IPv4 address — unwrap and
+            // classify the inner one, so 6to4 cannot smuggle loopback and
+            // NAT64 cannot smuggle the metadata endpoint past the guard.
+            // Teredo (2001:0::/32) tunnels arbitrary IPv4 → rejected
+            // outright.
+            if s[0] == 0x2002 {
+                return is_forbidden_ip(IpAddr::V4(inner_v4(s[1], s[2]))); // 6to4 2002::/16
+            }
+            if s[0] == 0x64 && s[1] == 0xff9b {
+                let well_known_96 = s[2..6].iter().all(|&seg| seg == 0); // 64:ff9b::/96
+                let local_use_48 = s[2] == 1 && s[3..6].iter().all(|&seg| seg == 0); // RFC 8215 64:ff9b:1::/48
+                if well_known_96 || local_use_48 {
+                    return is_forbidden_ip(IpAddr::V4(inner_v4(s[6], s[7])));
+                }
+            }
+            if s[0] == 0x2001 && s[1] == 0 {
+                return true; // Teredo 2001:0::/32
             }
             s == [0, 0, 0, 0, 0, 0, 0, 1] // loopback ::1
                 || s == [0, 0, 0, 0, 0, 0, 0, 0] // unspecified ::
@@ -87,6 +105,17 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
                 || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation 2001:db8::/32
         }
     }
+}
+
+/// Reconstruct the IPv4 address wrapped by a transition prefix from two u16
+/// segments.
+fn inner_v4(high: u16, low: u16) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::new(
+        (high >> 8) as u8,
+        (high & 0xff) as u8,
+        (low >> 8) as u8,
+        (low & 0xff) as u8,
+    )
 }
 
 /// A validated outbound fetch target: parsed URL plus the address set the
@@ -148,7 +177,10 @@ pub async fn resolve_target(raw: &str) -> Result<GuardedTarget, String> {
 
 /// Build a request client pinned to the target's validated addresses, with
 /// redirects disabled — callers follow redirects hop-by-hop through
-/// [`resolve_target`] so every hop re-validates.
+/// [`resolve_target`] so every hop re-validates. Auto-decompression is
+/// disabled on the client: the byte cap counts the bytes actually buffered,
+/// and decompression must never happen ahead of it — a few hundred KiB of
+/// compressed input can expand ~1000x and blow the cap after the fact.
 pub fn guarded_client(
     target: &GuardedTarget,
     timeout: Duration,
@@ -156,7 +188,10 @@ pub fn guarded_client(
     let mut builder = reqwest::Client::builder()
         .user_agent("Kervan/1.0")
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none());
+        .redirect(reqwest::redirect::Policy::none())
+        .no_gzip()
+        .no_brotli()
+        .no_deflate();
     for a in &target.addrs {
         builder = builder.resolve(target.url.host_str().unwrap_or_default(), *a);
     }
@@ -165,82 +200,10 @@ pub fn guarded_client(
         .map_err(|e| format!("failed to build guarded HTTP client: {}", e))
 }
 
-/// One validated hop's response, flattened from the reqwest reply so the
-/// redirect loop below never depends on transport internals.
-#[derive(Debug)]
-pub struct HopResponse {
-    pub status: u16,
-    /// `Location` header value for redirect responses.
-    pub location: Option<String>,
-    pub content_type: String,
-    pub final_url: String,
-    pub body: Vec<u8>,
-}
-
-/// Transport for one guarded hop. The production transport speaks reqwest;
-/// tests inject canned hops so the redirect re-validation logic is testable
-/// hermetically (the guard forbids loopback mock servers, so the real
-/// transport cannot be exercised from tests).
-pub trait HopTransport {
-    fn fetch(
-        &self,
-        target: &GuardedTarget,
-    ) -> impl Future<Output = Result<HopResponse, String>> + Send;
-}
-
-/// Production transport: builds a client pinned to the target's validated
-/// addresses and performs a single GET.
-pub struct HttpTransport {
-    pub timeout: Duration,
-}
-
-impl HopTransport for HttpTransport {
-    fn fetch(
-        &self,
-        target: &GuardedTarget,
-    ) -> impl Future<Output = Result<HopResponse, String>> + Send {
-        let client = guarded_client(target, self.timeout);
-        let url = target.url.clone();
-        async move {
-            let client = client?;
-            let resp = client
-                .get(url)
-                .send()
-                .await
-                .map_err(|e| format!("HTTP request failed: {}", e))?;
-            let status = resp.status().as_u16();
-            let location = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
-            let content_type = resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("unknown")
-                .to_string();
-            let final_url = resp.url().to_string();
-            // Redirect bodies are never used by the loop — skip reading them
-            // so a large 302 body is not buffered into memory at all.
-            let body = if (300..400).contains(&status) {
-                Vec::new()
-            } else {
-                resp.bytes()
-                    .await
-                    .map_err(|e| format!("failed to read body: {}", e))?
-                    .to_vec()
-            };
-            Ok(HopResponse {
-                status,
-                location,
-                content_type,
-                final_url,
-                body,
-            })
-        }
-    }
-}
+/// One validated hop's reply and the transports delivering it — the
+/// production reqwest transport streams the body under the byte cap.
+mod transport;
+pub use transport::{HopResponse, HopTransport, HttpTransport};
 
 /// Validate and fetch a URL, re-validating each redirect hop through the
 /// given transport. Body is capped at `max_bytes` (larger → error).
@@ -286,7 +249,7 @@ pub async fn guarded_fetch(
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<HopResponse, String> {
-    guarded_fetch_with(raw_url, &HttpTransport { timeout }, max_bytes).await
+    guarded_fetch_with(raw_url, &HttpTransport { timeout, max_bytes }, max_bytes).await
 }
 
 #[cfg(test)]

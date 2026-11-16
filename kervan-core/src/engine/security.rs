@@ -1,9 +1,8 @@
 /// Security module for Kervan
 ///
-/// Provides three security checks:
+/// Provides two security checks:
 /// 1. Dangerous command blocking (destructive shell commands)
-/// 2. SSRF URL protection (internal/private network access)
-/// 3. Memory content validation (credential leakage, invisible Unicode, prompt injection)
+/// 2. Memory content validation (credential leakage, invisible Unicode, prompt injection)
 // ---------------------------------------------------------------------------
 // 1. Dangerous command checker
 // ---------------------------------------------------------------------------
@@ -138,152 +137,7 @@ pub fn check_dangerous_command(cmd: &str) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// 2. SSRF URL checker
-// ---------------------------------------------------------------------------
-
-/// Internal/private hostnames that should never be reached.
-const BLOCKED_HOSTNAMES: &[&str] = &["metadata.google.internal", "metadata.internal"];
-
-/// Extract the host portion from a URL using simple string parsing (no
-/// external crate dependency).
-fn extract_host(url: &str) -> Option<String> {
-    // Strip the scheme (e.g. "http://" or "https://")
-    let after_scheme = if url.contains("://") {
-        let mut parts = url.splitn(2, "://");
-        parts.next(); // skip scheme
-        parts.next()?
-    } else {
-        url
-    };
-
-    // Everything up to the first '/' or '?' or '#' is the authority
-    let authority = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(after_scheme);
-
-    // Authority may contain user:pass@host:port — strip user info
-    let host_port = if authority.contains('@') {
-        authority.rsplit('@').next().unwrap_or(authority)
-    } else {
-        authority
-    };
-
-    // Strip port
-    // Handle IPv6 brackets: [::1]:port
-    let host = if host_port.starts_with('[') {
-        // IPv6 literal
-        if let Some(end) = host_port.find(']') {
-            &host_port[1..end]
-        } else {
-            host_port
-        }
-    } else {
-        // IPv4 or hostname — strip trailing :port
-        host_port.rsplitn(2, ':').last().unwrap_or(host_port)
-    };
-
-    Some(host.to_string())
-}
-
-/// Check whether a given IP string falls within any blocked private/internal
-/// range.  Works with both IPv4 and IPv6 literals using only std.
-fn is_blocked_ip(host: &str) -> bool {
-    // --- IPv6 checks -------------------------------------------------------
-    if host.contains(':') {
-        let h = host.to_lowercase();
-        // ::1  (loopback)
-        if h == "::1" || h == "0:0:0:0:0:0:0:1" {
-            return true;
-        }
-        // fc00::/7  →  fc00:: through fdff:...  (unique local)
-        if h.starts_with("fc") || h.starts_with("fd") {
-            return true;
-        }
-        // fe80::/10  (link-local)
-        if h.starts_with("fe8") {
-            return true;
-        }
-        return false;
-    }
-
-    // --- IPv4 checks -------------------------------------------------------
-    let octets: Vec<u8> = host
-        .split('.')
-        .filter_map(|o| o.parse::<u8>().ok())
-        .collect();
-
-    if octets.len() != 4 {
-        return false;
-    }
-
-    let ip = ((octets[0] as u32) << 24)
-        | ((octets[1] as u32) << 16)
-        | ((octets[2] as u32) << 8)
-        | (octets[3] as u32);
-
-    // 127.0.0.0/8  — loopback
-    if (ip >> 24) == 127 {
-        return true;
-    }
-    // 10.0.0.0/8  — RFC 1918
-    if (ip >> 24) == 10 {
-        return true;
-    }
-    // 172.16.0.0/12 — RFC 1918
-    if (ip >> 20) == (172 << 4 | 1) {
-        return true;
-    }
-    // 192.168.0.0/16 — RFC 1918
-    if (ip >> 16) == (192 << 8 | 168) {
-        return true;
-    }
-    // 169.254.0.0/16 — link-local (incl. cloud metadata 169.254.169.254)
-    if (ip >> 16) == (169 << 8 | 254) {
-        return true;
-    }
-    // 100.64.0.0/10 — CGNAT (RFC 6598)
-    if (ip >> 22) == (100 << 2 | 1) {
-        return true;
-    }
-
-    false
-}
-
-/// SSRF protection: block URLs pointing to internal/private networks.
-///
-/// Returns `Err(reason)` if the URL host is a blocked address, `Ok(())`
-/// otherwise.
-pub fn check_ssrf_url(url: &str) -> Result<(), String> {
-    let host = match extract_host(url) {
-        Some(h) => h,
-        None => return Err("SSRF check: could not parse host from URL".to_string()),
-    };
-
-    // Check blocked hostnames
-    let host_lower = host.to_lowercase();
-    for &blocked in BLOCKED_HOSTNAMES {
-        if host_lower == blocked {
-            return Err(format!(
-                "SSRF blocked: access to internal hostname '{}' is denied",
-                host
-            ));
-        }
-    }
-
-    // Check IP ranges
-    if is_blocked_ip(&host) {
-        return Err(format!(
-            "SSRF blocked: access to private/internal address '{}' is denied",
-            host
-        ));
-    }
-
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// 3. Memory content validation
+// 2. Memory content validation
 // ---------------------------------------------------------------------------
 
 /// Zero-width / invisible Unicode code points
@@ -467,7 +321,7 @@ impl<'a> Iterator for MemchrIter<'a> {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Secret redaction
+// 3. Secret redaction
 // ---------------------------------------------------------------------------
 
 use std::sync::OnceLock;
@@ -760,51 +614,6 @@ mod tests {
         assert!(check_dangerous_command("head /etc/shadow").is_ok());
     }
 
-    // === SSRF tests =======================================================
-
-    #[test]
-    fn test_ssrf_blocked() {
-        // Loopback
-        assert!(check_ssrf_url("http://127.0.0.1/admin").is_err());
-        assert!(check_ssrf_url("http://127.0.0.1:8080/api").is_err());
-        assert!(check_ssrf_url("http://127.255.255.255/").is_err());
-
-        // RFC 1918
-        assert!(check_ssrf_url("http://10.0.0.1/").is_err());
-        assert!(check_ssrf_url("http://10.255.255.255/").is_err());
-        assert!(check_ssrf_url("http://172.16.0.1/").is_err());
-        assert!(check_ssrf_url("http://172.31.255.255/").is_err());
-        assert!(check_ssrf_url("http://192.168.0.1/").is_err());
-        assert!(check_ssrf_url("http://192.168.1.1/router").is_err());
-
-        // Link-local / cloud metadata
-        assert!(check_ssrf_url("http://169.254.169.254/latest/meta-data/").is_err());
-        assert!(check_ssrf_url("http://169.254.0.1/").is_err());
-
-        // CGNAT
-        assert!(check_ssrf_url("http://100.64.0.1/").is_err());
-
-        // IPv6 loopback
-        assert!(check_ssrf_url("http://[::1]/").is_err());
-
-        // IPv6 unique local
-        assert!(check_ssrf_url("http://[fc00::1]/").is_err());
-        assert!(check_ssrf_url("http://[fd12:3456::1]/").is_err());
-
-        // Blocked hostnames
-        assert!(check_ssrf_url("http://metadata.google.internal/").is_err());
-        assert!(check_ssrf_url("http://metadata.internal/").is_err());
-    }
-
-    #[test]
-    fn test_ssrf_allowed() {
-        assert!(check_ssrf_url("https://google.com").is_ok());
-        assert!(check_ssrf_url("https://github.com/user/repo").is_ok());
-        assert!(check_ssrf_url("https://api.openai.com/v1/chat").is_ok());
-        assert!(check_ssrf_url("http://example.com:8080/path").is_ok());
-        assert!(check_ssrf_url("https://93.184.216.34/").is_ok()); // public IP
-    }
-
     // === Memory content tests =============================================
 
     #[test]
@@ -878,29 +687,6 @@ mod tests {
         );
         assert!(validate_memory_content("Remember to run cargo fmt before committing").is_ok());
         assert!(validate_memory_content("").is_ok());
-    }
-
-    // === Host extraction edge cases =======================================
-
-    #[test]
-    fn test_extract_host() {
-        assert_eq!(
-            extract_host("https://example.com/path"),
-            Some("example.com".to_string())
-        );
-        assert_eq!(
-            extract_host("http://127.0.0.1:8080/api"),
-            Some("127.0.0.1".to_string())
-        );
-        assert_eq!(extract_host("http://[::1]:8080/"), Some("::1".to_string()));
-        assert_eq!(
-            extract_host("http://user:pass@host.com/path"),
-            Some("host.com".to_string())
-        );
-        assert_eq!(
-            extract_host("ftp://10.0.0.1/file"),
-            Some("10.0.0.1".to_string())
-        );
     }
 
     // === Secret Redaction tests ============================================
