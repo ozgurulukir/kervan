@@ -399,9 +399,8 @@ pub struct FixturesConfig {
     /// loop stays off until the renderer/injector pilots land.
     #[serde(default)]
     pub enabled: bool,
-    /// Optional override for the fixture directory. Default:
-    /// `<kervan_home>/_fixture/` (see
-    /// `crate::engine::fixture::default_fixture_dir`).
+    /// Optional override for the fixture directory. Default: `<kervan_home>/_fixture/`
+    /// (see `crate::engine::fixture::default_fixture_dir`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
 }
@@ -424,8 +423,7 @@ pub struct TeamsConfig {
     /// or per-agent `max_tokens` can set a tighter limit per call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens_per_agent: Option<u64>,
-    /// Maximum cost per sub-agent in USD. `None` disables the per-agent
-    /// cost cap.
+    /// Maximum cost per sub-agent in USD. `None` disables the per-agent cost cap.
     #[serde(default = "default_teams_max_cost_per_agent")]
     pub max_cost_per_agent: Option<f64>,
     /// Wall-clock timeout per sub-agent in seconds. Must leave room for
@@ -447,8 +445,7 @@ pub struct TeamsConfig {
     pub git_author: Option<GitAuthorConfig>,
     #[serde(default)]
     pub git_merge_strategy: GitMergeStrategy,
-    /// Permission policy for team sub-agents' tool calls (see
-    /// [`TeamToolPermissions`]).
+    /// Permission policy for team sub-agents' tool calls (see [`TeamToolPermissions`]).
     #[serde(default)]
     pub tool_permissions: TeamToolPermissions,
     /// Lean sub-agent context (default true): team sub-agents receive a
@@ -626,8 +623,7 @@ pub struct WakeConfig {
     /// min_interval_secs (0 = no default rate limit).
     #[serde(default = "default_wake_min_interval_secs")]
     pub default_min_interval_secs: u64,
-    /// Event payload characters injected into the wake prompt after
-    /// truncation.
+    /// Event payload characters injected into the wake prompt after truncation.
     #[serde(default = "default_wake_max_payload_chars")]
     pub max_payload_chars: usize,
     /// Wake history rows kept for the status surface.
@@ -760,9 +756,8 @@ impl fmt::Debug for FeishuConfig {
     }
 }
 
-/// The TS gateway loader and docs accept only `allow`/`ignore`; any other
-/// spelling silently falls back. Keep the daemon's serialized default in that
-/// vocabulary so a load→mutate→save round-trip cannot write an inert value.
+/// The TS gateway loader and docs accept only `allow`/`ignore`; any other spelling falls back,
+/// so the serialized default stays in that vocabulary and a save cannot write an inert value.
 fn default_whatsapp_dm_policy() -> String {
     "allow".to_string()
 }
@@ -948,8 +943,7 @@ impl fmt::Debug for ImageConfig {
     }
 }
 
-/// Hard ceiling for one streaming LLM call. Also the fallback for headless
-/// paths that carry no explicit timeout, so it must stay a single constant.
+/// Hard ceiling for one streaming LLM call; also the headless fallback, so keep it single.
 pub const fn default_network_api_timeout_secs() -> u64 {
     300
 }

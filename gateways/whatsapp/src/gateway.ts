@@ -812,9 +812,7 @@ export class WhatsAppGateway {
     }
   }
 
-  /**
-   * 4.5 — Write PID file ~/.kervan/whatsapp-gateway.pid
-   */
+  /** 4.5 — Write PID file ~/.kervan/whatsapp-gateway.pid */
   private writePidFile(): void {
     const pidData = {
       pid: process.pid,

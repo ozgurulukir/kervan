@@ -97,9 +97,8 @@ export interface CatalogConfig {
   enabled: boolean;
   reactive: boolean;
   debounce_ms: number;
-  // Must match the daemon's `ConflictPolicy` serde enum (keep_both/reject/
-  // supersede). An unknown value makes the whole config fail to deserialize
-  // and silently reset to defaults on the next daemon load.
+  // Must be a daemon `ConflictPolicy` serde variant (keep_both/reject/supersede); an
+  // unknown value fails the parse and silently resets defaults on the next load.
   conflict_policy: "keep_both" | "reject" | "supersede";
   auto_recompute: boolean;
   search: CatalogSearchConfig;
@@ -219,8 +218,7 @@ export const DEFAULT_CATALOG_CONFIG: CatalogConfig = {
 
 export const DEFAULT_NETWORK_CONFIG: NetworkConfig = {
   proxy_url: null,
-  // 300s matches the daemon's `network.api_timeout_secs` hard ceiling for a
-  // single streaming LLM call; a smaller value here would silently tighten it.
+  // 300s mirrors the daemon's `network.api_timeout_secs`; smaller silently tightens the cap.
   api_timeout_secs: 300,
   connect_timeout_secs: 10,
   max_idle_connections: 32,
@@ -259,9 +257,8 @@ export function createDefaultConfig(): KervanConfig {
     max_retries_per_model: 2,
     fallback_models: [],
     max_parallel_tools: 8,
-    // Keep these in lockstep with the daemon's config.rs defaults. Persisting
-    // a smaller value would clamp builds to 120s and truncate tool output at
-    // 10K chars instead of the documented 200K.
+    // In lockstep with the daemon's config.rs defaults: a smaller value would clamp
+    // builds to 120s and truncate tool output at 10K instead of the documented 200K.
     bash_max_timeout_ms: 600_000,
     tool_output_threshold_chars: 200_000,
     mcp_startup_timeout_secs: 10,
@@ -302,10 +299,8 @@ export function createDefaultConfig(): KervanConfig {
 }
 
 /**
- * KERVAN_HOME root, with the same resolution rules configPath() applies to
- * the env value: trimmed, falling back to the user's ~/.kervan. Surfaces
- * that read non-config files under the home (e.g. the fleet event feed)
- * share this helper so env handling never diverges. Resolution is
+ * KERVAN_HOME root: the same resolution rules configPath() applies to the env value (trimmed,
+ * else ~/.kervan). Non-config readers share it so env handling never diverges; resolution is
  * single-sourced in the brand module (rebrand Phase A).
  */
 export function kervanHome(): string {
@@ -390,9 +385,8 @@ export function syncProfilesToLegacy(cfg: KervanConfig): void {
 }
 
 /**
- * Safe-integer chat id or null. Malformed explicit values are warned about
- * (never silent) and ignored — escalations then target the first allowed
- * chat, matching the unset default.
+ * Safe-integer chat id or null; malformed explicit values are warned about (never silent) and
+ * ignored, so escalations target the first allowed chat, matching the unset default.
  */
 function safeEscalationChatId(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isSafeInteger(raw)) return raw;
@@ -612,13 +606,11 @@ export function resolveApiKey(
     ) {
       return process.env.OPENAI_API_KEY.trim();
     }
-  } else {
-    if (
-      process.env.ANTHROPIC_API_KEY &&
-      process.env.ANTHROPIC_API_KEY.trim() !== ""
-    ) {
-      return process.env.ANTHROPIC_API_KEY.trim();
-    }
+  } else if (
+    process.env.ANTHROPIC_API_KEY &&
+    process.env.ANTHROPIC_API_KEY.trim() !== ""
+  ) {
+    return process.env.ANTHROPIC_API_KEY.trim();
   }
 
   // Cross-provider fallback
@@ -664,7 +656,6 @@ export function maskSecretValues(value: unknown): unknown {
     if (item === null || typeof item !== "object") {
       return item;
     }
-
     if (Array.isArray(item)) {
       return item.map(traverse);
     }
