@@ -5,8 +5,10 @@
 //! connected clients (CLI, Telegram, WhatsApp).
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Mutex};
 
 const CRON_FILE: &str = "cron.json";
@@ -47,6 +49,34 @@ enum Schedule {
     Daily { hour: u32, minute: u32 },
     /// Weekly on day at HH:MM (UTC), day 0=Mon..6=Sun
     Weekly { day: u32, hour: u32, minute: u32 },
+}
+
+/// Seconds elapsed since a job's persisted `last_run`, clamped at zero.
+/// `None` means no usable timestamp; the caller then seeds "never fired".
+fn elapsed_since_last_run(
+    last_run: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<u64> {
+    let ts = last_run?;
+    let parsed = chrono::DateTime::parse_from_rfc3339(ts).ok()?;
+    let elapsed = now
+        .signed_duration_since(parsed.with_timezone(&chrono::Utc))
+        .to_std()
+        .unwrap_or_default();
+    Some(elapsed.as_secs())
+}
+
+/// Whether an interval job is due. An unseen job (`None`) waits one full
+/// interval instead of firing on the first tick after a restart.
+fn interval_is_due(last_check: Option<Instant>, now: Instant, interval: Duration) -> bool {
+    let last = last_check.unwrap_or(now);
+    now.saturating_duration_since(last) >= interval
+}
+
+/// Claim the single run slot for a job. `false` means a previous run is still
+/// in flight, so this tick must be skipped rather than stacking sessions.
+fn claim_run_slot(in_flight: &mut HashSet<String>, job_id: &str) -> bool {
+    in_flight.insert(job_id.to_string())
 }
 
 // ── Cron Manager ──
@@ -252,17 +282,40 @@ impl CronManager {
         >,
     ) {
         eprintln!("Cron: scheduler started");
-        let mut last_check: std::collections::HashMap<String, std::time::Instant> =
+        let mut last_check: std::collections::HashMap<String, Instant> =
             std::collections::HashMap::new();
+        let in_flight: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+
+        // Seed interval jobs from their persisted last_run so a restart does
+        // not fire every interval job on the first tick. Jobs that never ran
+        // are seeded to "now" and wait one full interval (issue #461 #1).
+        let boot_now = chrono::Utc::now();
+        let boot_instant = Instant::now();
+        for job in self.jobs.lock().await.iter() {
+            if !job.enabled || !matches!(parse_schedule(&job.schedule), Ok(Schedule::Interval(_))) {
+                continue;
+            }
+            let elapsed = elapsed_since_last_run(job.last_run.as_deref(), boot_now)
+                .map(Duration::from_secs)
+                .unwrap_or_default();
+            let seeded = boot_instant
+                .checked_sub(elapsed)
+                .unwrap_or_else(Instant::now);
+            last_check.insert(job.id.clone(), seeded);
+        }
 
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(CRON_TICK_INTERVAL_SECS)).await;
+            tokio::time::sleep(Duration::from_secs(CRON_TICK_INTERVAL_SECS)).await;
 
             let jobs = self.jobs.lock().await.clone();
             let now = chrono::Utc::now();
 
             for job in &jobs {
                 if !job.enabled {
+                    continue;
+                }
+                // A run that outlives its interval must not stack sessions.
+                if in_flight.lock().await.contains(&job.id) {
                     continue;
                 }
 
@@ -272,12 +325,11 @@ impl CronManager {
                 };
 
                 let should_run = match &schedule {
-                    Schedule::Interval(secs) => {
-                        let last = last_check.get(&job.id).copied().unwrap_or_else(|| {
-                            std::time::Instant::now() - std::time::Duration::from_secs(*secs)
-                        });
-                        last.elapsed().as_secs() >= *secs
-                    }
+                    Schedule::Interval(secs) => interval_is_due(
+                        last_check.get(&job.id).copied(),
+                        Instant::now(),
+                        Duration::from_secs(*secs),
+                    ),
                     Schedule::Daily { hour, minute } => {
                         let now_h = now.format("%H").to_string().parse::<u32>().unwrap_or(0);
                         let now_m = now.format("%M").to_string().parse::<u32>().unwrap_or(0);
@@ -298,18 +350,28 @@ impl CronManager {
                 };
 
                 if should_run {
-                    last_check.insert(job.id.clone(), std::time::Instant::now());
+                    {
+                        let mut slots = in_flight.lock().await;
+                        if !claim_run_slot(&mut slots, &job.id) {
+                            continue;
+                        }
+                    }
+                    last_check.insert(job.id.clone(), Instant::now());
                     eprintln!("Cron: firing job '{}' ({})", job.name, job.id);
 
                     let job_clone = job.clone();
                     let self_clone = Arc::clone(&self);
                     let run_fn_clone = Arc::clone(&run_fn);
+                    let in_flight_clone = Arc::clone(&in_flight);
 
                     tokio::spawn(async move {
                         let handle = run_fn_clone(job_clone.prompt.clone(), job_clone.cwd.clone());
                         let result_text = handle
                             .await
                             .unwrap_or_else(|e| format!("Cron job error: {}", e));
+                        // Release the slot as soon as the run ends so the next
+                        // due tick can fire even if persistence is slow.
+                        in_flight_clone.lock().await.remove(&job_clone.id);
 
                         // Update job stats
                         self_clone
@@ -612,5 +674,56 @@ mod tests {
         memory_ids.sort();
         disk_ids.sort();
         assert_eq!(memory_ids, disk_ids, "memory and disk must match exactly");
+    }
+
+    #[test]
+    fn interval_due_respects_seeded_last_run() {
+        let now = Instant::now();
+        let interval = Duration::from_secs(60);
+        assert!(
+            !interval_is_due(None, now, interval),
+            "an unseen job waits one full interval after start"
+        );
+        assert!(!interval_is_due(
+            Some(now - Duration::from_secs(10)),
+            now,
+            interval
+        ));
+        assert!(interval_is_due(
+            Some(now - Duration::from_secs(61)),
+            now,
+            interval
+        ));
+    }
+
+    #[test]
+    fn elapsed_since_last_run_parses_persisted_timestamp() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:02:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            elapsed_since_last_run(Some("2026-01-01T00:01:00Z"), now),
+            Some(60)
+        );
+        assert_eq!(elapsed_since_last_run(None, now), None);
+        assert_eq!(elapsed_since_last_run(Some("not-a-timestamp"), now), None);
+        assert_eq!(
+            elapsed_since_last_run(Some("2026-01-01T00:03:00Z"), now),
+            Some(0),
+            "future timestamps clamp to zero"
+        );
+    }
+
+    #[test]
+    fn claim_run_slot_prevents_overlapping_runs() {
+        let mut slots = HashSet::new();
+        assert!(claim_run_slot(&mut slots, "job-1"));
+        assert!(!claim_run_slot(&mut slots, "job-1"), "overlap blocked");
+        assert!(claim_run_slot(&mut slots, "job-2"), "other jobs unaffected");
+        slots.remove("job-1");
+        assert!(
+            claim_run_slot(&mut slots, "job-1"),
+            "slot released after the run ends"
+        );
     }
 }

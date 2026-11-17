@@ -241,8 +241,12 @@ impl DagNode {
     }
 
     /// Check if this node is ready (all dependencies are in the completed set).
+    ///
+    /// Accepts both `Pending` and `Ready` so this predicate agrees with
+    /// `can_schedule`. A node that some caller promoted to `Ready` must not
+    /// become invisible to the only scheduler loop (issue #451 finding 3).
     pub fn is_ready(&self, completed: &HashSet<&str>) -> bool {
-        self.status == NodeStatus::Pending
+        matches!(self.status, NodeStatus::Pending | NodeStatus::Ready)
             && self
                 .dependencies
                 .iter()
@@ -1446,9 +1450,9 @@ mod tests {
         let agent2 = SubAgent::new("agent-2", "Task 2").with_dependency("agent-1");
         let agent3 = SubAgent::new("agent-3", "Task 3").with_dependency("agent-1");
 
-        team.add_agent(agent1);
-        team.add_agent(agent2);
-        team.add_agent(agent3);
+        team.add_agent(agent1).expect("unique agent id");
+        team.add_agent(agent2).expect("unique agent id");
+        team.add_agent(agent3).expect("unique agent id");
 
         let scheduler = DagScheduler::from_team(&team).unwrap();
 
@@ -1467,8 +1471,8 @@ mod tests {
         let agent1 = SubAgent::new("agent-1", "Task 1");
         let agent2 = SubAgent::new("agent-2", "Task 2").with_dependency("agent-1");
 
-        team.add_agent(agent1);
-        team.add_agent(agent2);
+        team.add_agent(agent1).expect("unique agent id");
+        team.add_agent(agent2).expect("unique agent id");
 
         let scheduler = DagScheduler::from_team(&team).unwrap();
         assert_eq!(scheduler.max_parallelism(), 10);
@@ -1726,5 +1730,25 @@ mod tests {
             "execution_waves took {:?} (expected < 50ms in debug)",
             waves_elapsed
         );
+    }
+
+    #[test]
+    fn ready_predicate_agrees_with_can_schedule() {
+        let mut node = DagNode::new("worker", "do work").with_dependency("blocker");
+        assert!(!node.is_ready(&HashSet::new()));
+        assert!(node.can_schedule(), "pending node is schedulable");
+
+        node.status = NodeStatus::Ready;
+        assert!(!node.is_ready(&HashSet::new()), "deps are still unmet");
+        let completed: HashSet<&str> = ["blocker"].into_iter().collect();
+        assert!(
+            node.is_ready(&completed),
+            "a Ready node with deps met must be visible to the scheduler loop"
+        );
+        assert!(node.can_schedule());
+
+        node.status = NodeStatus::Running;
+        assert!(!node.is_ready(&completed));
+        assert!(!node.can_schedule());
     }
 }

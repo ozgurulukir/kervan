@@ -11,7 +11,7 @@ pub mod verdict;
 pub mod watcher;
 
 use chrono::Utc;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -44,6 +44,10 @@ pub struct FreshnessProjection {
     in_flight: Arc<Mutex<HashMap<String, Arc<broadcast::Sender<Verdict>>>>>,
     watcher: Arc<RwLock<Option<CatalogWatcher>>>,
     ttl_manager: Arc<TtlManager>,
+    /// URNs with a live TTL registration. A recheck must not re-arm a deadline
+    /// that is already counting down; the expiry callback clears the URN so the
+    /// next fresh recheck registers again (issue #454 finding 1, item 2).
+    ttl_active: Arc<RwLock<HashSet<String>>>,
     urn_to_path: Arc<RwLock<HashMap<String, PathBuf>>>,
 
     // Observability metrics (Plan 5 Section 11)
@@ -74,12 +78,16 @@ impl FreshnessProjection {
         let verdicts: Arc<RwLock<HashMap<String, Verdict>>> = Arc::new(RwLock::new(HashMap::new()));
         let generations: Arc<RwLock<HashMap<String, u64>>> = Arc::new(RwLock::new(HashMap::new()));
 
+        let ttl_active: Arc<RwLock<HashSet<String>>> = Arc::new(RwLock::new(HashSet::new()));
         let verdicts_ttl = verdicts.clone();
         let gens_ttl = generations.clone();
+        let active_ttl_cb = ttl_active.clone();
         let ttl_manager = Arc::new(TtlManager::spawn(move |urn| {
             let v = verdicts_ttl.clone();
             let g = gens_ttl.clone();
+            let active = active_ttl_cb.clone();
             tokio::spawn(async move {
+                active.write().await.remove(&urn);
                 let mut map = v.write().await;
                 if let Some(entry) = map.get_mut(&urn) {
                     entry.kind = VerdictKind::Yellow;
@@ -101,6 +109,7 @@ impl FreshnessProjection {
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             watcher: Arc::new(RwLock::new(None)),
             ttl_manager,
+            ttl_active,
             urn_to_path: Arc::new(RwLock::new(HashMap::new())),
             early_cutoff_halts: Arc::new(AtomicUsize::new(0)),
             single_flight_hits: Arc::new(AtomicUsize::new(0)),
@@ -289,8 +298,14 @@ impl FreshnessProjection {
 
         if is_fresh {
             if let Some(ttl_secs) = policy.ttl_secs {
-                self.ttl_manager
-                    .register(&entry.urn, Duration::from_secs(ttl_secs));
+                // Only arm the TTL when none is live. A recheck that finds the
+                // entry still fresh must not push out an existing deadline;
+                // the expiry callback clears the URN so the next fresh recheck
+                // re-arms it (issue #454 finding 1, item 2).
+                if self.ttl_active.write().await.insert(entry.urn.clone()) {
+                    self.ttl_manager
+                        .register(&entry.urn, Duration::from_secs(ttl_secs));
+                }
             }
         }
 
@@ -542,6 +557,7 @@ impl FreshnessProjection {
             in_flight: self.in_flight.clone(),
             watcher: self.watcher.clone(),
             ttl_manager: self.ttl_manager.clone(),
+            ttl_active: self.ttl_active.clone(),
             urn_to_path: self.urn_to_path.clone(),
             early_cutoff_halts: self.early_cutoff_halts.clone(),
             single_flight_hits: self.single_flight_hits.clone(),
@@ -549,5 +565,57 @@ impl FreshnessProjection {
             overflows: self.overflows.clone(),
             drift_detections: self.drift_detections.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::catalog::entry::{IndexCategory, IndexEntry, Provenance};
+
+    fn test_entry() -> IndexEntry {
+        IndexEntry {
+            urn: "urn:kervan:artifact:ttl:1".to_string(),
+            category: IndexCategory::Artifact,
+            name: "TTL entry".to_string(),
+            relative_path: PathBuf::from("doc.html"),
+            content_hash: "hash".to_string(),
+            size_bytes: 4,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({}),
+        }
+    }
+
+    #[tokio::test]
+    async fn recheck_does_not_re_register_a_live_ttl() {
+        let temp = tempfile::tempdir().unwrap();
+        let checker = Arc::new(MockFreshnessChecker::new()); // Fresh by default
+        let projection =
+            FreshnessProjection::new(temp.path().to_path_buf(), ProjectionMode::OnDemand, checker);
+        let entry = test_entry();
+        let policy = FreshnessPolicy {
+            ttl_secs: Some(3600),
+            ..FreshnessPolicy::default()
+        };
+
+        projection
+            .execute_recheck(&entry, temp.path(), &policy)
+            .await;
+        assert_eq!(projection.ttl_manager.len().await, 1);
+
+        // A second recheck of the still-fresh entry must not re-arm the TTL.
+        projection
+            .execute_recheck(&entry, temp.path(), &policy)
+            .await;
+        assert_eq!(
+            projection.ttl_manager.len().await,
+            1,
+            "a recheck must not append another TTL entry"
+        );
+        assert!(projection.ttl_active.read().await.contains(&entry.urn));
+
+        projection.ttl_manager.stop();
     }
 }

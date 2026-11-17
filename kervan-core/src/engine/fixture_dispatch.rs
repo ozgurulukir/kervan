@@ -131,7 +131,7 @@ pub fn build_team_spec(spec: &FixtureSpec, prompt: &str, run_id: &str) -> AgentT
         format!("fixture-{}", spec.id),
         format!("fixture '{}' run {run_id}", spec.id),
     );
-    team.add_agent(agent);
+    team.add_agent(agent).expect("unique agent id");
     if spec.budget.max_tokens.is_some() || spec.budget.max_cost_usd.is_some() {
         team.budget = Some(TeamBudget {
             max_cost_usd: spec.budget.max_cost_usd,
@@ -373,7 +373,7 @@ mod tests {
         } else {
             agent.fail(error.to_string());
         }
-        team.add_agent(agent);
+        team.add_agent(agent).expect("unique agent id");
         team.calculate_totals();
         TeamResult {
             team,
@@ -403,7 +403,7 @@ mod tests {
         let mut team = AgentTeam::new("fixture-t", "task");
         let mut agent = SubAgent::new("a1", "prompt");
         agent.complete("héllo wörld — ".repeat(400), 10, 0.0);
-        team.add_agent(agent);
+        team.add_agent(agent).expect("unique agent id");
         team.calculate_totals();
         let result = TeamResult {
             team,
@@ -429,7 +429,7 @@ mod tests {
         let mut team = AgentTeam::new("fixture-t", "task");
         let mut agent = SubAgent::new("a1", "prompt");
         agent.fail("agent-level failure".to_string());
-        team.add_agent(agent);
+        team.add_agent(agent).expect("unique agent id");
         team.calculate_totals();
         let result = TeamResult {
             team,

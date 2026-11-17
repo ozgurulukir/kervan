@@ -81,6 +81,50 @@ pub enum MergeOutcome {
     NoChanges,
 }
 
+/// Result of inspecting a worktree for local changes. `Unknown` is distinct
+/// from `Clean`: a broken or unreadable git checkout must be preserved, not
+/// force-deleted as if it were untouched residue (issue #453 finding 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeDirtyState {
+    Clean,
+    Dirty,
+    Unknown,
+}
+
+impl WorktreeDirtyState {
+    /// True unless the worktree is provably clean.
+    pub fn must_preserve(self) -> bool {
+        !matches!(self, Self::Clean)
+    }
+}
+
+/// Classification of the `git merge-tree --write-tree` pre-flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MergePreflight {
+    Clean,
+    Conflict,
+    CapabilityError(String),
+}
+
+/// Exit 1 (or an explicit CONFLICT marker) is a real conflict. Any other
+/// non-zero exit — notably 129 for an unrecognised `--write-tree` option on
+/// git < 2.38 — is a capability/environment error and must never be reported
+/// as a conflict that skips a whole DAG (issue #453 finding 2).
+fn classify_merge_preflight(stdout: &str, stderr: &str, code: Option<i32>) -> MergePreflight {
+    if stdout.contains("CONFLICT") || stderr.contains("CONFLICT") || code == Some(1) {
+        MergePreflight::Conflict
+    } else if code == Some(0) {
+        MergePreflight::Clean
+    } else {
+        let details = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        MergePreflight::CapabilityError(details.to_string())
+    }
+}
+
 /// Manages ephemeral git worktree allocations, commits, merges, and teardown.
 pub struct WorktreeManager;
 
@@ -354,20 +398,33 @@ impl WorktreeManager {
             )
         })?;
 
-        if !test_merge.success()
-            || test_merge.stdout.contains("CONFLICT")
-            || test_merge.stderr.contains("CONFLICT")
-        {
-            let conflicted_files = Self::extract_conflicts(&test_merge.stdout, &test_merge.stderr);
-            let details = if !test_merge.stderr.trim().is_empty() {
-                test_merge.stderr.trim().to_string()
-            } else {
-                test_merge.stdout.trim().to_string()
-            };
-            return Ok(MergeOutcome::Conflict {
-                conflicted_files,
-                details,
-            });
+        let preflight_code = test_merge.status.code();
+        match classify_merge_preflight(&test_merge.stdout, &test_merge.stderr, preflight_code) {
+            MergePreflight::Clean => {}
+            MergePreflight::Conflict => {
+                let conflicted_files =
+                    Self::extract_conflicts(&test_merge.stdout, &test_merge.stderr);
+                let details = if !test_merge.stderr.trim().is_empty() {
+                    test_merge.stderr.trim().to_string()
+                } else {
+                    test_merge.stdout.trim().to_string()
+                };
+                return Ok(MergeOutcome::Conflict {
+                    conflicted_files,
+                    details,
+                });
+            }
+            MergePreflight::CapabilityError(details) => {
+                let code = preflight_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
+                return Err(TeamError::new(
+                    "GIT_MERGE_TREE_UNAVAILABLE",
+                    format!(
+                        "git merge-tree pre-flight failed (exit {code}): {details}. Requires git >= 2.38 with `merge-tree --write-tree`; upgrade git or disable worktree isolation."
+                    ),
+                ));
+            }
         }
 
         match strategy {
@@ -549,13 +606,15 @@ impl WorktreeManager {
                         // operator can inspect and merge it manually.
                         continue;
                     }
-                    if Self::has_uncommitted_changes(&path).await {
+                    let dirty_state = Self::has_uncommitted_changes(&path).await;
+                    if dirty_state.must_preserve() {
                         if let Some(ref branch) = branch {
                             preserved_branches.insert(branch.clone());
                         }
                         eprintln!(
-                            "[team] Preserving worktree '{}' (uncommitted changes present)",
-                            path.display()
+                            "[team] Preserving worktree '{}' (dirty state: {:?})",
+                            path.display(),
+                            dirty_state
                         );
                         continue;
                     }
@@ -587,11 +646,35 @@ impl WorktreeManager {
     }
 
     /// Whether the checkout at `path` has staged or unstaged changes
-    /// (including untracked files). Unreadable or non-git paths report clean.
-    pub async fn has_uncommitted_changes(path: &Path) -> bool {
+    /// (including untracked files). A git failure or non-zero exit reports
+    /// `Unknown` so callers preserve the worktree instead of force-deleting
+    /// unreadable or broken-metadata checkouts.
+    pub async fn has_uncommitted_changes(path: &Path) -> WorktreeDirtyState {
         match run_command_async("git", &["status", "--porcelain"], Some(path)).await {
-            Ok(output) => output.success() && !output.stdout.trim().is_empty(),
-            Err(_) => false,
+            Ok(output) if output.success() => {
+                if output.stdout.trim().is_empty() {
+                    WorktreeDirtyState::Clean
+                } else {
+                    WorktreeDirtyState::Dirty
+                }
+            }
+            Ok(output) => {
+                eprintln!(
+                    "[team] Cannot determine dirty state of worktree '{}' (git status exited {}): {}",
+                    path.display(),
+                    output.status,
+                    output.stderr.trim()
+                );
+                WorktreeDirtyState::Unknown
+            }
+            Err(e) => {
+                eprintln!(
+                    "[team] Cannot determine dirty state of worktree '{}': {}",
+                    path.display(),
+                    e
+                );
+                WorktreeDirtyState::Unknown
+            }
         }
     }
 
@@ -900,5 +983,76 @@ mod tests {
         assert!(wt_d.path.exists(), "dirty worktree must survive");
         assert!(branch_exists(&root, &wt_d.branch_name).await);
         assert!(std::fs::read_to_string(wt_d.path.join("d.txt")).unwrap() == "wip\n");
+    }
+
+    #[test]
+    fn classify_merge_preflight_distinguishes_conflict_from_capability_error() {
+        assert_eq!(
+            classify_merge_preflight("", "", Some(0)),
+            MergePreflight::Clean
+        );
+        assert_eq!(
+            classify_merge_preflight("file.txt\n", "", Some(1)),
+            MergePreflight::Conflict
+        );
+        assert_eq!(
+            classify_merge_preflight("", "CONFLICT (content): x", Some(1)),
+            MergePreflight::Conflict
+        );
+        match classify_merge_preflight(
+            "",
+            "error: unknown option `write-tree'\nusage: git merge-tree ...",
+            Some(129),
+        ) {
+            MergePreflight::CapabilityError(details) => {
+                assert!(details.contains("unknown option"), "got: {details}");
+            }
+            other => panic!("old git must be a capability error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn has_uncommitted_changes_is_three_state() {
+        let (_dir, root) = init_repo().await;
+        assert_eq!(
+            WorktreeManager::has_uncommitted_changes(&root).await,
+            WorktreeDirtyState::Clean
+        );
+        std::fs::write(root.join("untracked.txt"), "wip\n").unwrap();
+        assert_eq!(
+            WorktreeManager::has_uncommitted_changes(&root).await,
+            WorktreeDirtyState::Dirty
+        );
+
+        // A directory with no git metadata cannot be inspected: fail closed.
+        let outside = tempfile::tempdir().unwrap();
+        assert_eq!(
+            WorktreeManager::has_uncommitted_changes(outside.path()).await,
+            WorktreeDirtyState::Unknown
+        );
+        assert!(WorktreeDirtyState::Unknown.must_preserve());
+        assert!(!WorktreeDirtyState::Clean.must_preserve());
+    }
+
+    #[tokio::test]
+    async fn cleanup_orphans_preserves_worktree_with_broken_git_metadata() {
+        let (_dir, root) = init_repo().await;
+        let wt = WorktreeManager::create_worktree(&root, "team-x", "broken", None)
+            .await
+            .unwrap();
+        // Simulate an interrupted worktree add / dubious-ownership condition:
+        // the linked worktree's git pointer is unreadable.
+        std::fs::write(wt.path.join(".git"), "not a gitdir: ...\n").unwrap();
+
+        assert_eq!(
+            WorktreeManager::has_uncommitted_changes(&wt.path).await,
+            WorktreeDirtyState::Unknown
+        );
+
+        WorktreeManager::cleanup_orphans(&root).await.unwrap();
+        assert!(
+            wt.path.exists(),
+            "broken-metadata worktree must be preserved, not force-deleted"
+        );
     }
 }

@@ -407,7 +407,8 @@ async fn test_team_wall_clock_timeout_enforcement() {
         max_tokens: None,
         max_time_secs: Some(0),
     });
-    team.add_agent(SubAgent::new("agent-timeout", "do something long"));
+    team.add_agent(SubAgent::new("agent-timeout", "do something long"))
+        .expect("unique agent id");
 
     let result = executor.execute(team).await;
     assert!(!result.success);
