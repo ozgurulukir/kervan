@@ -13,6 +13,7 @@ This directory contains the user manuals, architectural references, and operatio
 - [Permission System](PERMISSIONS.md) — Fine-grained tool permissions, auto-allow rules, and channels
 - [Engine Internals](INTERNALS.md) — Architecture, query loop, tool execution, and memory persistence
 - [Important Files Tour](IMPORTANT_FILES.md) — Annotated map of the codebase
+- [File-Length Policy](FILE-LENGTH.md) — The 300-line ratchet, the `--override` escape hatch, and the global line budget
 - [Operations Runbook](OPERATIONS_RUNBOOK.md) — Deployment, health monitoring, and troubleshooting
 - [Security Findings Disposition](SECURITY_FINDINGS_DISPOSITION.md) — Triage record of the 2026-10-10 Mimosa deep scan: fixed, false-positive, and accepted-risk findings
 - [Release Process](RELEASE.md) — Versioning, tag automation, and release checklist

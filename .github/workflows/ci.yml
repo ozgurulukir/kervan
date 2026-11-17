@@ -183,8 +183,14 @@ jobs:
       - name: Workspace tests
         run: npm test
 
-      - name: File length ratchet
+      # Policy: docs/FILE-LENGTH.md. The allowlist may only shrink, a file may
+      # only grow via an explicit --override with a reason, and the allowlist
+      # total is capped by scripts/file-length-budget.json.
+      - name: File length ratchet (allowlist sum <= global budget)
         run: node scripts/check-file-length.mjs
+
+      - name: File length ratchet self-tests
+        run: node --test scripts/check-file-length.test.mjs
 
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v3
