@@ -85,10 +85,31 @@ needs a decision, `--update` exits non-zero, lists exactly which paths need one,
 and leaves the allowlist byte-for-byte unchanged — there is no partial write.
 On an already-current tree it is a no-op.
 
-One consequence is worth knowing before you hit it: while any **unlisted**
-over-limit file exists, `--update` refuses the whole refresh, so you cannot
-free budget first and legitimise that same file in one step — shrink or split it
-under 300 lines (or record it with `--override`) before re-baselining.
+### `--update` is all-or-nothing, on purpose
+
+While any **unlisted** over-limit file exists, `--update` refuses the whole
+refresh, and that refusal is **atomic**: if even one tracked non-test source file
+is over 300 lines and has no allowlist entry, *nothing* is written — including
+the pending lowerings and removals for entirely unrelated files. A partial write
+would be worse than no write: it would leave the baseline half-claimed, with some
+entries lowered, the rest still holding budget lines, and no record that the run
+stopped halfway. So the obstruction is deliberate, not a bug.
+
+The price of that atomicity is that legitimising a new over-limit file takes a
+sequence, not one command:
+
+1. Stage the new file out of the tree — move it aside or `git stash` it — so it
+   is no longer in `git ls-files`.
+2. Run `node scripts/check-file-length.mjs --update` to bank the lowerings and
+   removals for everything else.
+3. Restore the file.
+4. Then either split it under 300 lines (no entry needed) or pin it:
+   `node scripts/check-file-length.mjs --override <path> --reason "<why> (#NNN)"`.
+
+Skipping step 1 just deadlocks: the refresh refuses, so the budget lines you
+freed are never handed back, and an `--override` that would have fitted
+afterwards can fail on the total. Free first, then legitimise — never both in one
+step.
 
 ### `--override` is the only way up
 
