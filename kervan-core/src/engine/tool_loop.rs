@@ -155,25 +155,34 @@ pub fn strip_base64_images(value: &Value) -> Value {
     }
 }
 
-/// Accumulate usage from a delta value into the total.
+/// Accumulate usage from a delta value into the total. Provider-supplied
+/// counts are clamped per call and combined with saturating arithmetic so a
+/// malformed value or a long-lived tracker can never overflow (issue #439).
 pub fn accumulate_usage(total: &mut Usage, delta: &Value) {
+    use crate::models::message::MAX_SINGLE_CALL_TOKENS;
     if let Some(input) = delta.get("input_tokens").and_then(|v| v.as_u64()) {
-        total.input_tokens += input;
+        total.input_tokens = total
+            .input_tokens
+            .saturating_add(input.min(MAX_SINGLE_CALL_TOKENS));
     }
     if let Some(output) = delta.get("output_tokens").and_then(|v| v.as_u64()) {
-        total.output_tokens += output;
+        total.output_tokens = total
+            .output_tokens
+            .saturating_add(output.min(MAX_SINGLE_CALL_TOKENS));
     }
     if let Some(cache_create) = delta
         .get("cache_creation_input_tokens")
         .and_then(|v| v.as_u64())
     {
-        *total.cache_creation_input_tokens.get_or_insert(0) += cache_create;
+        let slot = total.cache_creation_input_tokens.get_or_insert(0);
+        *slot = slot.saturating_add(cache_create.min(MAX_SINGLE_CALL_TOKENS));
     }
     if let Some(cache_read) = delta
         .get("cache_read_input_tokens")
         .and_then(|v| v.as_u64())
     {
-        *total.cache_read_input_tokens.get_or_insert(0) += cache_read;
+        let slot = total.cache_read_input_tokens.get_or_insert(0);
+        *slot = slot.saturating_add(cache_read.min(MAX_SINGLE_CALL_TOKENS));
     }
 }
 
@@ -264,5 +273,30 @@ mod tests {
         assert_eq!(message.content[0]["type"], "tool_result");
         assert_eq!(message.content[0]["tool_use_id"], "t1");
         let _: &ApiUserMessage = &message; // schema shape stays intact
+    }
+
+    /// Regression (issue #439): accumulation near `u64::MAX` saturates in
+    /// both debug and release instead of panicking or wrapping to zero.
+    #[test]
+    fn accumulate_usage_saturates_near_u64_max() {
+        let mut total = Usage {
+            input_tokens: u64::MAX - 10,
+            output_tokens: u64::MAX - 5,
+            cache_creation_input_tokens: Some(u64::MAX - 1),
+            cache_read_input_tokens: Some(u64::MAX - 2),
+        };
+        accumulate_usage(
+            &mut total,
+            &json!({
+                "input_tokens": u64::MAX,
+                "output_tokens": u64::MAX,
+                "cache_creation_input_tokens": u64::MAX,
+                "cache_read_input_tokens": u64::MAX,
+            }),
+        );
+        assert_eq!(total.input_tokens, u64::MAX);
+        assert_eq!(total.output_tokens, u64::MAX);
+        assert_eq!(total.cache_creation_input_tokens, Some(u64::MAX));
+        assert_eq!(total.cache_read_input_tokens, Some(u64::MAX));
     }
 }

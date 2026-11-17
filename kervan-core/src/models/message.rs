@@ -108,6 +108,11 @@ pub struct DocumentSource {
 
 // --- Supporting types ---
 
+/// Ceiling applied to a single provider-reported token count before it is
+/// accumulated. A malformed or hostile `usage` value cannot then overflow a
+/// long-lived tracker (issue #439).
+pub const MAX_SINGLE_CALL_TOKENS: u64 = 1_000_000_000;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolUseResult {
     pub tool_use_id: String,

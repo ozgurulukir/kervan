@@ -228,10 +228,14 @@ fn apply_reactive_compact(messages: &mut Vec<Message>, config: &QueryLoopConfig)
 
 fn is_context_overflow_message(message: &str) -> bool {
     let lower = message.to_lowercase();
-    lower.contains("context")
-        || lower.contains("token")
-        || lower.contains("too large")
-        || lower.contains("too long")
+    // Only specific provider markers count as context overflow. Generic
+    // "token"/"context" substrings misclassify ordinary 400s such as
+    // "max_tokens: 16384 > 8192 supported" into the compact-and-retry loop
+    // (issue #438).
+    lower.contains("context_length_exceeded")
+        || lower.contains("maximum context length")
+        || lower.contains("prompt is too long")
+        || lower.contains("model_context_window_exceeded")
 }
 
 async fn handle_bad_request(
@@ -351,5 +355,25 @@ pub async fn call_api_with_fallback(
         Err(e) => {
             fatal_api_outcome(messages, tx, "API error", "api_error", format!("{e}"), None).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_overflow_markers_only() {
+        assert!(is_context_overflow_message(
+            "This model's maximum context length is 8192 tokens"
+        ));
+        assert!(is_context_overflow_message("context_length_exceeded"));
+        assert!(is_context_overflow_message("PROMPT IS TOO LONG"));
+        assert!(is_context_overflow_message("model_context_window_exceeded"));
+        // A plain parameter error must not be treated as context overflow.
+        assert!(!is_context_overflow_message(
+            "max_tokens: 16384 > 8192 supported"
+        ));
+        assert!(!is_context_overflow_message("invalid context parameter"));
     }
 }

@@ -130,17 +130,28 @@ impl CostTracker {
         self.current_query_cost += cost;
         self.total_cost += cost;
 
-        // Accumulate token counts
-        self.total_usage.input_tokens += usage.input_tokens;
-        self.total_usage.output_tokens += usage.output_tokens;
+        // Accumulate token counts with saturating arithmetic and a per-call
+        // clamp so provider-supplied values cannot overflow a long-lived
+        // tracker (issue #439).
+        use crate::models::message::MAX_SINGLE_CALL_TOKENS;
+        self.total_usage.input_tokens = self
+            .total_usage
+            .input_tokens
+            .saturating_add(usage.input_tokens.min(MAX_SINGLE_CALL_TOKENS));
+        self.total_usage.output_tokens = self
+            .total_usage
+            .output_tokens
+            .saturating_add(usage.output_tokens.min(MAX_SINGLE_CALL_TOKENS));
         if let Some(cache_create) = usage.cache_creation_input_tokens {
-            *self
+            let slot = self
                 .total_usage
                 .cache_creation_input_tokens
-                .get_or_insert(0) += cache_create;
+                .get_or_insert(0);
+            *slot = slot.saturating_add(cache_create.min(MAX_SINGLE_CALL_TOKENS));
         }
         if let Some(cache_read) = usage.cache_read_input_tokens {
-            *self.total_usage.cache_read_input_tokens.get_or_insert(0) += cache_read;
+            let slot = self.total_usage.cache_read_input_tokens.get_or_insert(0);
+            *slot = slot.saturating_add(cache_read.min(MAX_SINGLE_CALL_TOKENS));
         }
     }
 
@@ -286,5 +297,29 @@ mod tests {
 
         // Restore clean global state for other tests.
         *GLOBAL_PRICING.write().unwrap() = None;
+    }
+
+    /// Regression (issue #439): saturating behaviour near `u64::MAX`.
+    #[test]
+    fn test_accumulate_saturates_near_u64_max() {
+        let mut tracker = CostTracker::new();
+        tracker.total_usage.input_tokens = u64::MAX - 10;
+        tracker.total_usage.output_tokens = u64::MAX - 5;
+        tracker.total_usage.cache_creation_input_tokens = Some(u64::MAX - 1);
+        tracker.total_usage.cache_read_input_tokens = Some(u64::MAX - 2);
+        tracker.accumulate(
+            &make_usage(u64::MAX, u64::MAX, Some(u64::MAX), Some(u64::MAX)),
+            "no-price",
+        );
+        assert_eq!(tracker.total_usage().input_tokens, u64::MAX);
+        assert_eq!(tracker.total_usage().output_tokens, u64::MAX);
+        assert_eq!(
+            tracker.total_usage().cache_creation_input_tokens,
+            Some(u64::MAX)
+        );
+        assert_eq!(
+            tracker.total_usage().cache_read_input_tokens,
+            Some(u64::MAX)
+        );
     }
 }

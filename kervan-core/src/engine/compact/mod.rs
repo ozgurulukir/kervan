@@ -24,11 +24,24 @@ pub async fn compact_messages(
     config: &QueryLoopConfig,
     keep_recent: usize,
 ) -> Result<(), EngineError> {
-    if messages.len() <= keep_recent {
-        return Ok(());
+    let original_len = messages.len();
+    if original_len <= keep_recent {
+        return Err(EngineError {
+            code: "compact_no_progress".to_string(),
+            message: "Compaction made no progress: history is within the keep-recent window"
+                .to_string(),
+            details: None,
+        });
     }
 
-    let old_count = adjust_compact_split(messages, messages.len() - keep_recent);
+    let old_count = adjust_compact_split(messages, original_len - keep_recent);
+    if old_count == 0 {
+        return Err(EngineError {
+            code: "compact_no_progress".to_string(),
+            message: "Compaction made no progress: no old messages to summarize".to_string(),
+            details: None,
+        });
+    }
     let old_messages: Vec<Message> = messages[..old_count].to_vec();
     let recent_messages: Vec<Message> = messages[old_count..].to_vec();
 
@@ -170,6 +183,13 @@ pub async fn compact_messages(
 
     *messages = vec![boundary];
     messages.extend(recent_messages);
+    if messages.len() >= original_len {
+        return Err(EngineError {
+            code: "compact_no_progress".to_string(),
+            message: "Compaction made no progress: history did not shrink".to_string(),
+            details: None,
+        });
+    }
 
     let _ = tx.send(EngineEvent::Progress {
         tool_use_id: String::new(),
