@@ -66,8 +66,15 @@ pub fn default_max_turns() -> u32 {
     50
 }
 
-fn default_timeout_secs() -> u64 {
+/// Shared by the config baseline, the executor's no-policy fallback and the
+/// remote-subagent runner so one agent-timeout default cannot drift.
+pub fn default_timeout_secs() -> u64 {
     900 // 15 minutes — room for test suites and builds, not just single tool calls
+}
+
+/// Shared by the config baseline and the executor's no-policy fallback.
+pub fn default_max_cost_per_agent() -> Option<f64> {
+    Some(1.0)
 }
 
 impl Default for TeamPolicy {
@@ -75,7 +82,7 @@ impl Default for TeamPolicy {
         Self {
             tool_whitelist: HashSet::new(),
             tool_blacklist: HashSet::new(),
-            max_cost_per_agent: Some(1.0),
+            max_cost_per_agent: default_max_cost_per_agent(),
             // No token cap by default: a 50k cap kills tool-heavy agents
             // (system prompt + one source read ≈ 10-20k tokens) mid-recon
             // before they produce any work. Turns, cost, and the wall-clock

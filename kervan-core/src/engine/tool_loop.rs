@@ -55,22 +55,19 @@ pub fn extract_text(content_blocks: &[ContentBlock]) -> Option<String> {
     }
 }
 
-/// Max chars per tool result to avoid exceeding API limits (especially for
-/// OpenAI-compatible APIs). Measured in characters so the guard and the
-/// `chars().take()` truncation agree — a byte-based comparison would let
-/// multi-byte text slip through up to 4x the cap.
-const MAX_TOOL_RESULT_CHARS: usize = 200_000;
-
-/// Cap a tool-result string at `MAX_TOOL_RESULT_CHARS` characters, appending
-/// a truncation marker that reports the true character total.
+/// Cap a tool-result string at the process-wide output threshold so raising
+/// `tool_output_threshold_chars` in config actually takes effect here too.
+/// Measured in characters so the guard and the `chars().take()` truncation
+/// agree — a byte-based comparison would let multi-byte text slip through.
 fn truncate_tool_result_text(s: &str) -> String {
+    let max_chars = crate::config::tool_output_threshold();
     let total_chars = s.chars().count();
-    if total_chars <= MAX_TOOL_RESULT_CHARS {
+    if total_chars <= max_chars {
         return s.to_string();
     }
     format!(
         "{}\n\n[… truncated, {} total chars]",
-        s.chars().take(MAX_TOOL_RESULT_CHARS).collect::<String>(),
+        s.chars().take(max_chars).collect::<String>(),
         total_chars
     )
 }
@@ -195,11 +192,24 @@ mod tests {
         }
     }
 
+    /// The truncation guard reads the process-wide atomic. Serialize with
+    /// config's knob tests and pin it to the documented default.
+    fn default_threshold_guard() -> std::sync::MutexGuard<'static, ()> {
+        let guard = crate::config::tests::KNOB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::config::set_tool_output_threshold(
+            crate::config::default_tool_output_threshold_chars(),
+        );
+        guard
+    }
+
     // Regression (issue #415, defect 2): the cap guard must count characters,
     // not bytes — multi-byte text under the char cap must reach the wire
     // intact instead of being truncated because its byte length overshoots.
     #[test]
     fn multibyte_string_under_char_cap_is_not_truncated() {
+        let _threshold = default_threshold_guard();
         // 150_000 four-byte chars = 600_000 bytes: over the old byte guard,
         // but comfortably under the 200_000 char cap.
         let s = "😀".repeat(150_000);
@@ -215,6 +225,7 @@ mod tests {
 
     #[test]
     fn oversized_string_is_truncated_at_char_boundary_with_char_count() {
+        let _threshold = default_threshold_guard();
         let s = "a".repeat(250_000);
         let msg = build_tool_result_message(&[result_with_output(Value::String(s))]);
         let MessageContent::User { message, .. } = msg.content else {
@@ -225,11 +236,15 @@ mod tests {
         assert!(rendered.contains(marker), "marker missing: {rendered}");
         // Payload body + marker: body is exactly MAX chars plus the marker.
         let body = rendered.trim_end_matches(marker).trim_end();
-        assert_eq!(body.chars().count(), MAX_TOOL_RESULT_CHARS);
+        assert_eq!(
+            body.chars().count(),
+            crate::config::default_tool_output_threshold_chars()
+        );
     }
 
     #[test]
     fn oversized_serialized_object_is_truncated_with_char_count() {
+        let _threshold = default_threshold_guard();
         let obj = json!({"data": "x".repeat(250_000)});
         let msg = build_tool_result_message(&[result_with_output(obj)]);
         let MessageContent::User { message, .. } = msg.content else {

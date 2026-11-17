@@ -163,7 +163,7 @@ impl SubagentTaskTool {
 }
 
 fn default_remote_timeout_secs() -> u64 {
-    900
+    crate::engine::team::policy::default_timeout_secs()
 }
 
 #[async_trait]

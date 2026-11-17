@@ -31,12 +31,11 @@ pub const WAKE_COMPLETION_HOOK_KEY: &str = "wake_completion_hook";
 /// Characters of model-generated outcome text embedded in an inline
 /// completion-hook follow-up prompt (matches the task path's cap).
 pub const FOLLOWUP_SNIPPET_CHARS: usize = 2_000;
-/// Daemon-wide cap on simultaneously running wake sessions (default).
-const DEFAULT_MAX_CONCURRENT: usize = 2;
-/// Event payload characters injected into a wake prompt after truncation.
-const DEFAULT_MAX_PAYLOAD_CHARS: usize = 4000;
-/// Upper bound of the in-memory wake history log (default).
-const DEFAULT_HISTORY_LIMIT: usize = 50;
+/// These fallbacks mirror the `WakeConfig` serde defaults. The no-config
+/// construction path must not diverge from the operator-facing knobs.
+const DEFAULT_MAX_CONCURRENT: usize = crate::config::default_wake_max_concurrent();
+const DEFAULT_MAX_PAYLOAD_CHARS: usize = crate::config::default_wake_max_payload_chars();
+const DEFAULT_HISTORY_LIMIT: usize = crate::config::default_wake_history_limit();
 /// Wake result text stored in history per entry.
 const HISTORY_RESULT_SNIPPET_CHARS: usize = 500;
 

@@ -48,12 +48,12 @@ fn default_max_tokens() -> u32 {
 /// Default hard ceiling for a single Bash invocation, in milliseconds.
 /// Sized for release builds and full test suites, not just quick commands;
 /// the per-call default stays 120s unless the model asks for more.
-fn default_bash_max_timeout_ms() -> u64 {
+const fn default_bash_max_timeout_ms() -> u64 {
     600_000
 }
 
 /// Default cap on how many concurrency-safe tools run in parallel.
-fn default_max_parallel_tools() -> usize {
+const fn default_max_parallel_tools() -> usize {
     8
 }
 
@@ -338,11 +338,11 @@ fn default_teams_turn_limit() -> u32 {
 }
 
 fn default_teams_max_cost_per_agent() -> Option<f64> {
-    Some(1.0)
+    crate::engine::team::policy::default_max_cost_per_agent()
 }
 
 fn default_teams_agent_timeout_secs() -> u64 {
-    900
+    crate::engine::team::policy::default_timeout_secs()
 }
 
 /// Git author configuration for worktree operations.
@@ -585,7 +585,7 @@ fn default_wake_max_cost_usd() -> f64 {
     1.0
 }
 
-fn default_wake_max_concurrent() -> usize {
+pub const fn default_wake_max_concurrent() -> usize {
     2
 }
 
@@ -595,11 +595,11 @@ fn default_wake_min_interval_secs() -> u64 {
     60
 }
 
-fn default_wake_max_payload_chars() -> usize {
+pub const fn default_wake_max_payload_chars() -> usize {
     4_000
 }
 
-fn default_wake_history_limit() -> usize {
+pub const fn default_wake_history_limit() -> usize {
     50
 }
 
@@ -760,12 +760,15 @@ impl fmt::Debug for FeishuConfig {
     }
 }
 
+/// The TS gateway loader and docs accept only `allow`/`ignore`; any other
+/// spelling silently falls back. Keep the daemon's serialized default in that
+/// vocabulary so a load→mutate→save round-trip cannot write an inert value.
 fn default_whatsapp_dm_policy() -> String {
-    "allow_all".to_string()
+    "allow".to_string()
 }
 
 fn default_whatsapp_group_policy() -> String {
-    "mention_only".to_string()
+    "ignore".to_string()
 }
 
 fn default_whatsapp_max_queue_size() -> usize {
@@ -945,7 +948,9 @@ impl fmt::Debug for ImageConfig {
     }
 }
 
-fn default_network_api_timeout_secs() -> u64 {
+/// Hard ceiling for one streaming LLM call. Also the fallback for headless
+/// paths that carry no explicit timeout, so it must stay a single constant.
+pub const fn default_network_api_timeout_secs() -> u64 {
     300
 }
 
@@ -1139,11 +1144,11 @@ fn default_api_type() -> String {
 pub fn default_telemetry_enabled() -> bool {
     true
 }
-pub fn default_tool_output_threshold_chars() -> usize {
+pub const fn default_tool_output_threshold_chars() -> usize {
     200_000
 }
 
-static TOOL_OUTPUT_THRESHOLD: AtomicUsize = AtomicUsize::new(200_000);
+static TOOL_OUTPUT_THRESHOLD: AtomicUsize = AtomicUsize::new(default_tool_output_threshold_chars());
 
 /// Set the process-wide tool-output threshold.
 pub fn set_tool_output_threshold(chars: usize) {
@@ -1163,7 +1168,7 @@ pub fn tool_output_threshold() -> usize {
     TOOL_OUTPUT_THRESHOLD.load(Ordering::Relaxed)
 }
 
-static BASH_MAX_TIMEOUT_MS: AtomicU64 = AtomicU64::new(600_000);
+static BASH_MAX_TIMEOUT_MS: AtomicU64 = AtomicU64::new(default_bash_max_timeout_ms());
 
 /// Set the process-wide Bash timeout ceiling.
 pub fn set_bash_max_timeout_ms(ms: u64) {
@@ -1183,7 +1188,7 @@ pub fn bash_max_timeout_ms() -> u64 {
     BASH_MAX_TIMEOUT_MS.load(Ordering::Relaxed)
 }
 
-static MAX_PARALLEL_TOOLS: AtomicUsize = AtomicUsize::new(8);
+static MAX_PARALLEL_TOOLS: AtomicUsize = AtomicUsize::new(default_max_parallel_tools());
 
 /// Set the process-wide parallel-tool cap. Clamped to minimum 1.
 pub fn set_max_parallel_tools(n: usize) {
@@ -2253,7 +2258,7 @@ pub fn reload_config_from_path(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tempfile::TempDir;
 
@@ -2634,7 +2639,7 @@ mod tests {
     /// Serializes tests that write the process-global atomic knobs; parallel
     /// test threads would otherwise observe each other's writes mid-assert
     /// (observed: 12 vs the clamped floor 1 under --test-threads=2).
-    static KNOB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static KNOB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn test_atomic_knob_setters_and_readers() {
@@ -2820,7 +2825,8 @@ mod tests {
         // mutation was a silent no-op. The case-insensitive leaf lookup
         // normalizes it onto `dmPolicy`.
         let mut cfg = KervanConfig::default();
-        assert_eq!(cfg.gateways.whatsapp.dm_policy, "allow_all");
+        assert_eq!(cfg.gateways.whatsapp.dm_policy, "allow");
+        assert_eq!(cfg.gateways.whatsapp.group_policy, "ignore");
         let res = apply_config_mutation(
             &mut cfg,
             "gateways.whatsapp.DM_POLICY",

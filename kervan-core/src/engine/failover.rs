@@ -13,8 +13,9 @@ use crate::engine::query_engine::{
 };
 use crate::models::message::{Message, MessageContent};
 
-/// Hard ceiling for a single streaming LLM API call.
-pub const API_CALL_TIMEOUT_SECS: u64 = 300; // 5 min
+/// Hard ceiling for a single streaming LLM API call. Derived from the daemon
+/// config default so the headless fallback cannot drift from the knob's value.
+pub const API_CALL_TIMEOUT_SECS: u64 = crate::config::default_network_api_timeout_secs();
 
 /// Maximum consecutive compact failures before the circuit breaker trips.
 pub const MAX_COMPACT_FAILURES: usize = 3;

@@ -451,11 +451,14 @@ impl MeshDiscoveryManager {
         let b_channel = channel.clone();
         let b_identity = self.identity.clone();
         let b_port = self.config.listen_port;
+        // Wire the operator's heartbeat knob instead of a second literal; the
+        // default is 15s so behavior is unchanged when the key is absent.
+        let b_heartbeat_secs = self.config.heartbeat_interval_secs.max(1);
         let b_caps = detect_system_capabilities(&self.config.capabilities);
         let b_notify = s_notify.clone();
 
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(15));
+            let mut interval = tokio::time::interval(Duration::from_secs(b_heartbeat_secs));
             loop {
                 tokio::select! {
                     _ = b_notify.notified() => break,
