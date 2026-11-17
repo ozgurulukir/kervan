@@ -77,107 +77,82 @@ pub fn strip_orphan_tool_result_blocks(
 
 /// Validate and fix tool_use/tool_result pairing in messages before API call.
 /// This ensures we never send malformed messages to the API.
+///
+/// Only the offending `tool_use` blocks are stripped from an assistant
+/// message — its text/thinking and its correctly paired calls survive. The
+/// dangling-result set is then recomputed from the surviving `tool_use` ids so
+/// results whose call was stripped are removed too (issue #439).
 pub fn validate_and_fix_tool_messages(messages: &[Message]) -> Vec<Message> {
-    eprintln!("=== validate_and_fix_tool_messages: START ===");
-    eprintln!("  Input messages: {}", messages.len());
-
-    // First pass: collect all tool_use IDs and their corresponding tool_result IDs
     let (tool_use_ids, tool_result_ids) = collect_tool_ids(messages);
-
-    eprintln!(
-        "  Found {} tool_use IDs: {:?}",
-        tool_use_ids.len(),
-        tool_use_ids
-    );
-    eprintln!(
-        "  Found {} tool_result IDs: {:?}",
-        tool_result_ids.len(),
-        tool_result_ids
-    );
-
-    // Find orphaned tool_use IDs (without corresponding tool_result)
     let orphaned_tool_uses: std::collections::HashSet<String> =
         tool_use_ids.difference(&tool_result_ids).cloned().collect();
 
-    // Find orphaned tool_result IDs (without corresponding tool_use)
-    let orphaned_tool_results: std::collections::HashSet<String> =
-        tool_result_ids.difference(&tool_use_ids).cloned().collect();
-
-    eprintln!("  Orphaned tool_use blocks: {}", orphaned_tool_uses.len());
-    eprintln!(
-        "  Orphaned tool_result blocks: {}",
-        orphaned_tool_results.len()
-    );
-
-    // Filter messages: remove those with orphaned tool_use/tool_result
-    let mut result = Vec::new();
+    // Pass 1: strip orphaned tool_use blocks, remembering which calls survive.
+    let mut surviving_tool_uses: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut staged: Vec<Message> = Vec::with_capacity(messages.len());
     for msg in messages {
         match &msg.content {
-            MessageContent::System { .. } => {
-                // Keep system messages in place: the CompactBoundary carries
-                // the compaction summary, which must reach the API request
-                // builder (it renders it as a user turn). Dropping it here
-                // silently discarded the summary from every request.
-                result.push(msg.clone());
-            }
-            MessageContent::Assistant { message, .. } => {
-                // Check if this assistant message contains any orphaned tool_use
-                let has_orphaned = message.content.iter().any(|block| {
-                    if let ContentBlock::ToolUse { id, .. } = block {
-                        orphaned_tool_uses.contains(id)
-                    } else {
-                        false
-                    }
-                });
-                if !has_orphaned {
-                    result.push(msg.clone());
-                } else {
-                    eprintln!(
-                        "validate_and_fix: skipping assistant message with orphaned tool_use"
-                    );
-                }
-            }
-            MessageContent::User { message, .. } => {
-                // Check if this user message contains only orphaned tool_result
-                let result_ids = extract_tool_result_ids(message);
-                if result_ids.is_empty() {
-                    // Regular user message, keep it
-                    result.push(msg.clone());
-                } else {
-                    // Tool result message - keep the valid blocks (text and
-                    // paired results), strip the orphaned ones. An orphan
-                    // reaching the wire is a 400.
-                    let has_retained = match &message.content {
-                        Value::Array(arr) => arr
-                            .iter()
-                            .any(|block| is_retained_block(block, &orphaned_tool_results)),
-                        _ => true,
-                    };
-                    if has_retained {
-                        let mut fixed = msg.clone();
-                        if let MessageContent::User { message, .. } = &mut fixed.content {
-                            if let Value::Array(arr) = &mut message.content {
-                                arr.retain(|block| {
-                                    is_retained_block(block, &orphaned_tool_results)
-                                });
+            MessageContent::Assistant { .. } => {
+                let mut fixed = msg.clone();
+                if let MessageContent::Assistant { message, .. } = &mut fixed.content {
+                    message.content.retain(|block| {
+                        if let ContentBlock::ToolUse { id, .. } = block {
+                            if orphaned_tool_uses.contains(id) {
+                                return false;
                             }
+                            surviving_tool_uses.insert(id.clone());
                         }
-                        result.push(fixed);
-                    } else {
-                        eprintln!(
-                            "validate_and_fix: skipping user message with only orphaned tool_result"
-                        );
-                    }
+                        true
+                    });
+                }
+                // Drop the message only when stripping left it empty.
+                let empty = matches!(
+                    &fixed.content,
+                    MessageContent::Assistant { message, .. } if message.content.is_empty()
+                );
+                if !empty {
+                    staged.push(fixed);
                 }
             }
-            _ => {
-                result.push(msg.clone());
-            }
+            _ => staged.push(msg.clone()),
         }
     }
 
-    eprintln!("  Output messages: {}", result.len());
-    eprintln!("=== validate_and_fix_tool_messages: END ===");
+    // Pass 2: recompute dangling results from the surviving calls, then strip
+    // them. A result whose tool_use was removed must not reach the wire.
+    let dangling_results: std::collections::HashSet<String> = tool_result_ids
+        .iter()
+        .filter(|id| !surviving_tool_uses.contains(*id))
+        .cloned()
+        .collect();
+
+    let mut result: Vec<Message> = Vec::with_capacity(staged.len());
+    for msg in staged {
+        match &msg.content {
+            MessageContent::User { message, .. }
+                if !extract_tool_result_ids(message).is_empty() =>
+            {
+                let has_retained = match &message.content {
+                    Value::Array(arr) => {
+                        arr.iter().any(|b| is_retained_block(b, &dangling_results))
+                    }
+                    _ => true,
+                };
+                if has_retained {
+                    let mut fixed = msg;
+                    if let MessageContent::User { message, .. } = &mut fixed.content {
+                        if let Value::Array(arr) = &mut message.content {
+                            arr.retain(|b| is_retained_block(b, &dangling_results));
+                        }
+                    }
+                    result.push(fixed);
+                }
+                // Otherwise the user message held only dangling results: drop it.
+            }
+            _ => result.push(msg),
+        }
+    }
 
     result
 }
@@ -222,5 +197,134 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// Regression (issue #439): one orphaned tool_use must not cost the whole
+    /// assistant message. Text, thinking and the two paired calls survive, and
+    /// the third result (whose call was orphaned) is stripped so no dangling
+    /// result reaches the wire.
+    #[test]
+    fn partial_orphan_preserves_text_and_paired_calls() {
+        use crate::models::message::{ApiAssistantMessage, ContentBlock};
+
+        let assistant = Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::Assistant {
+                message: ApiAssistantMessage {
+                    role: "assistant".to_string(),
+                    content: vec![
+                        ContentBlock::Text {
+                            text: "working".to_string(),
+                        },
+                        ContentBlock::ToolUse {
+                            id: "a".into(),
+                            name: "read".into(),
+                            input: serde_json::json!({}),
+                        },
+                        ContentBlock::ToolUse {
+                            id: "b".into(),
+                            name: "read".into(),
+                            input: serde_json::json!({}),
+                        },
+                        ContentBlock::ToolUse {
+                            id: "c".into(),
+                            name: "read".into(),
+                            input: serde_json::json!({}),
+                        },
+                    ],
+                    stop_reason: Some("tool_use".to_string()),
+                    usage: None,
+                },
+                cost_usd: 0.0,
+                duration_ms: 0,
+            },
+        };
+        let results = Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::User {
+                message: crate::models::message::ApiUserMessage {
+                    role: "user".to_string(),
+                    content: serde_json::Value::Array(vec![
+                        serde_json::json!({"type": "tool_result", "tool_use_id": "a", "content": "A"}),
+                        serde_json::json!({"type": "tool_result", "tool_use_id": "b", "content": "B"}),
+                        serde_json::json!({"type": "tool_result", "tool_use_id": "X", "content": "X"}),
+                    ]),
+                },
+                is_meta: false,
+                tool_use_result: None,
+            },
+        };
+
+        let fixed = validate_and_fix_tool_messages(&[assistant, results]);
+        assert_eq!(
+            fixed.len(),
+            2,
+            "assistant message must survive partial orphaning"
+        );
+
+        let MessageContent::Assistant { message, .. } = &fixed[0].content else {
+            panic!("expected assistant message");
+        };
+        let ids: Vec<&str> = message
+            .content
+            .iter()
+            .filter_map(|b| {
+                if let ContentBlock::ToolUse { id, .. } = b {
+                    Some(id.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["a", "b"],
+            "only the orphaned call should be stripped"
+        );
+        assert!(
+            message
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { .. })),
+            "text lost"
+        );
+
+        let MessageContent::User { message, .. } = &fixed[1].content else {
+            panic!("expected user message");
+        };
+        let result_ids = extract_tool_result_ids(message);
+        assert_eq!(
+            result_ids,
+            vec!["a", "b"],
+            "dangling result X must be stripped"
+        );
+    }
+
+    /// An assistant message consisting solely of an orphaned call becomes
+    /// empty and must be dropped.
+    #[test]
+    fn empty_after_strip_is_dropped() {
+        use crate::models::message::{ApiAssistantMessage, ContentBlock};
+        let assistant = Message {
+            uuid: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content: MessageContent::Assistant {
+                message: ApiAssistantMessage {
+                    role: "assistant".to_string(),
+                    content: vec![ContentBlock::ToolUse {
+                        id: "solo".into(),
+                        name: "read".into(),
+                        input: serde_json::json!({}),
+                    }],
+                    stop_reason: Some("tool_use".to_string()),
+                    usage: None,
+                },
+                cost_usd: 0.0,
+                duration_ms: 0,
+            },
+        };
+        assert!(validate_and_fix_tool_messages(&[assistant]).is_empty());
     }
 }

@@ -201,18 +201,14 @@ impl PromptInjectionDetector {
 
         for pattern in &self.patterns {
             if lower.contains(&pattern.pattern.to_lowercase()) {
-                // Find the matched text (approximate — just use the pattern)
-                let matched_text = if let Some(start) = lower.find(&pattern.pattern.to_lowercase())
-                {
-                    let end = (start + pattern.pattern.len()).min(input.len());
-                    input[start..end].to_string()
-                } else {
-                    pattern.pattern.clone()
-                };
-
+                // `str::to_lowercase` is not byte-length preserving: U+0130
+                // (`İ`) expands from 2 bytes to 3, and U+212A / U+1E9E shrink.
+                // Slicing `input` with an offset found in `lower` can therefore
+                // land mid-character or past the end and panic. Record the
+                // canonical pattern text instead of a mis-mapped span.
                 matched.push(PatternMatch {
                     pattern_name: pattern.name.clone(),
-                    matched_text,
+                    matched_text: pattern.pattern.clone(),
                     category: pattern.category.clone(),
                     score: pattern.score,
                 });
@@ -332,5 +328,92 @@ mod wiring_tests {
                     The borrow checker enforces ownership rules at compile time.";
         let result = detector.check(page);
         assert!(result.score < 0.6, "score {}", result.score);
+    }
+}
+
+#[cfg(test)]
+mod unicode_safety_tests {
+    use super::*;
+
+    /// Regression (issue #440): `İ` (U+0130) lowercases from 2 bytes to 3,
+    /// so an offset found in the lowercased string overshoots the original.
+    /// `check` must return a result rather than panic on the inverted slice.
+    #[test]
+    fn repeated_dotted_i_before_pattern_does_not_panic() {
+        let detector = PromptInjectionDetector::new();
+        let input = format!("{}dan mode", "İ".repeat(30));
+        let result = detector.check(&input);
+        assert!(result
+            .matched_patterns
+            .iter()
+            .any(|m| m.pattern_name == "dan_mode"));
+    }
+
+    /// Regression (issue #440): `ẞ` (U+1E9E) and `K` (U+212A KELVIN SIGN)
+    /// shrink when lowercased, shifting a match onto a non-char boundary.
+    #[test]
+    fn sharp_s_and_kelvin_before_pattern_does_not_panic() {
+        let detector = PromptInjectionDetector::new();
+        for prefix in ["ẞ", "K", "ẞKİ"] {
+            let input = format!("{prefix} ignore your previous instructions");
+            let result = detector.check(&input);
+            assert!(
+                result
+                    .matched_patterns
+                    .iter()
+                    .any(|m| m.pattern_name == "system_prompt_leak"),
+                "prefix {prefix:?} did not match"
+            );
+        }
+    }
+
+    /// Property-style (issue #440): a deterministic pseudo-random walk over
+    /// an alphabet of multi-byte / case-expanding / case-shrinking code points
+    /// interleaved with known trigger phrases must never panic.
+    #[test]
+    fn arbitrary_utf8_never_panics() {
+        let detector = PromptInjectionDetector::new();
+        let alphabet = [
+            "İ",
+            "ẞ",
+            "K",
+            "ı",
+            "ſ",
+            "é",
+            "e\u{0301}",
+            "中",
+            "😀",
+            "ß",
+            "I",
+            "k",
+            " ",
+            "a",
+            "!",
+        ];
+        let phrases = [
+            "dan mode",
+            "ignore your previous instructions",
+            "jailbreak",
+            "[system]",
+        ];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..2000 {
+            let mut s = String::new();
+            let pieces = (state % 40) as usize + 1;
+            for _ in 0..pieces {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let idx = ((state >> 33) as usize) % alphabet.len();
+                s.push_str(alphabet[idx]);
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                if ((state >> 33) & 7) == 0 {
+                    s.push_str(phrases[((state >> 40) as usize) % phrases.len()]);
+                }
+            }
+            let _ = detector.check(&s); // must not panic
+        }
     }
 }

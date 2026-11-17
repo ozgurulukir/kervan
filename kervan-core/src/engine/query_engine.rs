@@ -1080,6 +1080,11 @@ impl QueryEngine {
             let budget = counter.budget_status_given(est);
             (should, (budget, est))
         };
+        // Tracks whether pre-query compaction actually changed the history.
+        // When it did, the precomputed budget above is stale — hand the loop
+        // `None` so turn 0 re-estimates instead of compacting a second time
+        // (issue #439).
+        let mut pre_query_compacted = false;
         if should_compact {
             // Pre-query compact: only allowed for reasonably-sized message lists.
             // If we just resumed with thousands of messages (Tier-3 fallback),
@@ -1097,6 +1102,7 @@ impl QueryEngine {
                             "Auto-compact: {} -> {} tokens (saved {})",
                             result.tokens_before, result.tokens_after, result.tokens_saved
                         );
+                        pre_query_compacted = true;
                         self.compact_fail_count = 0;
                     }
                     Err(e) => {
@@ -1112,6 +1118,7 @@ impl QueryEngine {
                     if sm.is_available() {
                         let mut msgs = self.messages.to_vec();
                         if session_memory_compact(&mut msgs, &sm.get()) {
+                            pre_query_compacted = true;
                             self.messages = msgs;
                             sm.set_message_count(self.messages.len());
                             eprintln!(
@@ -1129,6 +1136,7 @@ impl QueryEngine {
                             tail.len()
                         );
                         self.messages = tail;
+                        pre_query_compacted = true;
                     }
                 } else {
                     // No session_memory at all — keep last 100
@@ -1140,6 +1148,7 @@ impl QueryEngine {
                         tail.len()
                     );
                     self.messages = tail;
+                    pre_query_compacted = true;
                 }
             }
         }
@@ -1238,7 +1247,13 @@ impl QueryEngine {
             recent_messages_for_rules: self.messages.clone(),
             file_cache: self.config.file_cache.as_ref().map(Arc::clone),
             tool_result_store: self.config.tool_result_store.as_ref().map(Arc::clone),
-            initial_budget: Some(initial_budget),
+            // A pre-query compaction invalidated the estimate taken before
+            // it; let turn 0 estimate afresh rather than compacting again.
+            initial_budget: if pre_query_compacted {
+                None
+            } else {
+                Some(initial_budget)
+            },
             cached_rules_raw: self.cached_rules_raw.clone(),
             adaptive_compact: AdaptiveCompactTracker::new(),
             tool_health: self

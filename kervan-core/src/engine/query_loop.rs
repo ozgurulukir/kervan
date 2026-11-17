@@ -31,6 +31,17 @@ const MAX_EMPTY_STREAM_RETRIES: u32 = 2;
 /// history fits inside the keep-recent window).
 const MAX_OVERFLOW_COMPACT_RETRIES: u32 = 2;
 
+/// Maximum consecutive `ApiCallOutcome::Retry` outcomes before the loop
+/// terminates with a distinct `retry_limit_exceeded` error. Capped by
+/// `max_turns` so a retry storm cannot outlive the configured turn budget
+/// (issue #438).
+const MAX_API_RETRY_ATTEMPTS: u32 = 8;
+
+/// Effective retry budget: never larger than the configured turn limit.
+fn retry_budget_for(max_turns: Option<u32>) -> u32 {
+    max_turns.map_or(MAX_API_RETRY_ATTEMPTS, |m| m.min(MAX_API_RETRY_ATTEMPTS))
+}
+
 /// Resource-budget telemetry thresholds, in percent of the query's token or
 /// cost budget. Each crossing is reported once per query so headless
 /// consumers (teams, cron) see budget pressure before the hard stop.
@@ -112,6 +123,8 @@ pub async fn run_query_loop(
     // Consecutive context-overflow compaction retries (see
     // MAX_OVERFLOW_COMPACT_RETRIES).
     let mut overflow_retries: u32 = 0;
+    // Consecutive API retries (rate limit / server error / compact-and-retry).
+    let mut retry_attempts: u32 = 0;
 
     // Per-turn tracking for TurnStart/TurnEnd events
     let mut turn_id_counter: u32 = 0;
@@ -201,7 +214,14 @@ pub async fn run_query_loop(
     };
     let mut fallback_controller = FallbackController::new(&fallback_config);
 
+    // Bound retries by both a hard cap and the configured turn limit, so a
+    // provider that keeps returning a classified 400 cannot loop forever.
+    let retry_budget = retry_budget_for(config.max_turns);
+
     loop {
+        // Monotonic attempt counter: advances on tool turns and on retries,
+        // so the iteration/budget guards also fire during a retry storm.
+        let attempt_count = turn_count.saturating_add(retry_attempts);
         // ── Event-channel liveness ──
         // The consumer may have dropped the receiver (client crash, closed
         // terminal, gateway restart). Every send below is best-effort
@@ -284,7 +304,7 @@ pub async fn run_query_loop(
             &config,
             &cost_tracker,
             &total_usage,
-            turn_count,
+            attempt_count,
             &mut budget_grace_turn,
             &mut token_telemetry_announced,
             &mut cost_telemetry_announced,
@@ -330,7 +350,7 @@ pub async fn run_query_loop(
         // ── Iteration budget pressure gradient (70% warn → 90% urgent → 100% grace call) ──
         inject_iteration_budget_warnings(
             messages,
-            turn_count,
+            attempt_count,
             config.max_turns,
             &mut budget_warned_70,
             &mut budget_warned_90,
@@ -338,13 +358,13 @@ pub async fn run_query_loop(
 
         // 100%: Grace call — allow exactly one more API call for final summary
         if let Some(max) = config.max_turns {
-            if turn_count >= max {
+            if attempt_count >= max {
                 // Don't return immediately — let the loop continue for ONE final API call
                 // The loop will exit after this because the model won't produce tool_use blocks
                 // when told to produce a final answer.
                 // If the model still tries tool_use, the next iteration will hit >= max again
                 // and we return MaxTurns.
-                if turn_count > max {
+                if attempt_count > max {
                     // Safety: second time hitting the limit, hard stop
                     record_query_trajectory(
                         &config,
@@ -377,7 +397,7 @@ pub async fn run_query_loop(
                 // retry (issue #414 defect 2).
                 inject_iteration_budget_exhaustion(
                     messages,
-                    turn_count,
+                    attempt_count,
                     max,
                     &mut budget_exhausted_injected,
                 );
@@ -404,8 +424,52 @@ pub async fn run_query_loop(
         )
         .await
         {
-            ApiCallOutcome::Stream(s) => s,
-            ApiCallOutcome::Retry => continue, // retry the loop
+            ApiCallOutcome::Stream(s) => {
+                // A healthy provider response is progress: clear the
+                // consecutive-retry streak so unrelated transient errors
+                // spread across a long query never accumulate into a stop.
+                retry_attempts = 0;
+                s
+            }
+            ApiCallOutcome::Retry => {
+                if retry_attempts >= retry_budget {
+                    let err = EngineError {
+                        code: "retry_limit_exceeded".to_string(),
+                        message: format!(
+                            "API retry limit reached after {} retries (limit {}); stopping to avoid an unbounded retry loop",
+                            retry_attempts, retry_budget
+                        ),
+                        details: None,
+                    };
+                    let _ = tx.send(EngineEvent::Error(err.clone())).await;
+                    record_query_trajectory(
+                        &config,
+                        &traj_prompt,
+                        std::mem::take(&mut traj_actions),
+                        crate::engine::evolution::TrajectoryOutcome::Error {
+                            code: err.code.clone(),
+                            message: err.message.clone(),
+                        },
+                        start_time.elapsed().as_millis() as u64,
+                    )
+                    .await;
+                    send_terminal_result(
+                        &tx,
+                        start_time,
+                        &cost_tracker,
+                        total_usage,
+                        turn_count,
+                        QueryStatus::Error,
+                        Some(err),
+                        None,
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+                retry_attempts = retry_attempts.saturating_add(1);
+                continue;
+            }
             ApiCallOutcome::Fatal(err) => {
                 // Record the failed query so evolution/rating sees it too.
                 record_query_trajectory(
@@ -438,21 +502,72 @@ pub async fn run_query_loop(
             }
         };
 
-        // Process SSE stream events, accumulating content blocks
-        let turn = match ingest_stream_events(
-            stream,
-            messages,
-            &tx,
-            &config,
-            &mut total_usage,
-            &mut cost_tracker,
-            turn_count,
-            start_time,
+        // Process SSE stream events, accumulating content blocks. The same
+        // timeout budget that bounds header acquisition also bounds the body
+        // stream: a provider that accepts the connection and then stalls must
+        // not wedge the turn forever (issue #437).
+        let timeout_secs = if config.api_timeout_secs > 0 {
+            config.api_timeout_secs
+        } else {
+            crate::engine::failover::API_CALL_TIMEOUT_SECS
+        };
+        let ingest_result = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            ingest_stream_events(
+                stream,
+                messages,
+                &tx,
+                &config,
+                &mut total_usage,
+                &mut cost_tracker,
+                turn_count,
+                start_time,
+            ),
         )
-        .await
-        {
-            StreamIngest::Continue(turn) => turn,
-            StreamIngest::Aborted => {
+        .await;
+        let turn = match ingest_result {
+            Err(_) => {
+                // Match the stream-error path: drop the user message if no
+                // assistant content was produced, so a later retry does not
+                // send a duplicate turn (issue #437).
+                if let Some(last) = messages.last() {
+                    if matches!(&last.content, MessageContent::User { .. }) {
+                        messages.pop();
+                    }
+                }
+                let err = EngineError {
+                    code: "stream_timeout".to_string(),
+                    message: format!("Stream body timed out after {timeout_secs}s"),
+                    details: None,
+                };
+                let _ = tx.send(EngineEvent::Error(err.clone())).await;
+                record_query_trajectory(
+                    &config,
+                    &traj_prompt,
+                    std::mem::take(&mut traj_actions),
+                    crate::engine::evolution::TrajectoryOutcome::Error {
+                        code: err.code.clone(),
+                        message: err.message.clone(),
+                    },
+                    start_time.elapsed().as_millis() as u64,
+                )
+                .await;
+                send_terminal_result(
+                    &tx,
+                    start_time,
+                    &cost_tracker,
+                    total_usage,
+                    turn_count,
+                    QueryStatus::Error,
+                    Some(err),
+                    None,
+                    None,
+                )
+                .await;
+                return;
+            }
+            Ok(StreamIngest::Continue(turn)) => turn,
+            Ok(StreamIngest::Aborted) => {
                 // Parity with the loop-top abort: record before returning.
                 record_query_trajectory(
                     &config,
@@ -464,7 +579,7 @@ pub async fn run_query_loop(
                 .await;
                 return;
             }
-            StreamIngest::Fatal(err) => {
+            Ok(StreamIngest::Fatal(err)) => {
                 // Record the failed query so evolution/rating sees it too.
                 record_query_trajectory(
                     &config,
@@ -1971,6 +2086,38 @@ mod turn_loop_control_tests {
         }
     }
 
+    /// Minimal local server that drains each request before answering with a
+    /// fixed 400 body. Returns its base URL and a request counter.
+    fn spawn_400_server(
+        body: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let addr = listener.local_addr().expect("local addr");
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                seen.fetch_add(1, Ordering::SeqCst);
+                // Drain the request so reqwest never sees a reset mid-send.
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        (format!("http://{addr}"), count)
+    }
+
     /// Regression (issue #414 defect 2): the 100% grace injection is
     /// flag-guarded like the 70%/90% warnings. `turn_count` only advances
     /// after a tool turn, so a 429/5xx retry re-enters the loop at the same
@@ -2039,5 +2186,107 @@ mod turn_loop_control_tests {
         )
         .await
         .expect("loop must not hang when the event channel is closed");
+    }
+
+    /// The retry budget is bounded by both a hard cap and `max_turns`, so a
+    /// retry storm cannot outlive the configured turn limit (issue #438).
+    #[test]
+    fn retry_budget_never_exceeds_max_turns() {
+        assert_eq!(retry_budget_for(Some(3)), 3);
+        assert_eq!(retry_budget_for(Some(100)), MAX_API_RETRY_ATTEMPTS);
+        assert_eq!(retry_budget_for(None), MAX_API_RETRY_ATTEMPTS);
+    }
+
+    /// A provider that returns the same classified 400 forever must make a
+    /// bounded number of calls and terminate with a distinct error, even when
+    /// the compact circuit breaker keeps returning `Retry` (issue #438).
+    #[tokio::test]
+    async fn repeated_context_overflow_400_terminates_within_retry_budget() {
+        let _home = TempHome::new();
+
+        let (base_url, requests) = spawn_400_server(
+            r#"{"type":"error","error":{"type":"bad_request","message":"maximum context length exceeded"}}"#,
+        );
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut messages = vec![user_text_message("hello")];
+        let mut config = make_loop_config();
+        config.max_turns = Some(20);
+        // Force the circuit-breaker branch so every 400 maps to `Retry`.
+        config.compact_fail_count = crate::engine::failover::MAX_COMPACT_FAILURES;
+        config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+            api_key: "test".to_string(),
+            base_url: Some(base_url),
+            max_retries: None,
+            api_path: None,
+        }));
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            run_query_loop(&mut messages, config, tx),
+        )
+        .await
+        .expect("retry storm must terminate");
+
+        let mut errors = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let EngineEvent::Error(err) = event {
+                errors.push((err.code, err.message));
+            }
+        }
+        assert!(
+            errors
+                .iter()
+                .any(|(code, _)| code == "retry_limit_exceeded"),
+            "expected retry_limit_exceeded, got {errors:?}"
+        );
+        let calls = requests.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            calls <= 20,
+            "must not exceed the configured turn limit, got {calls}"
+        );
+    }
+
+    /// A short history with an oversized message makes `compact_messages` a
+    /// no-op. That must not reset the breaker into another retry: the loop
+    /// terminates instead of spinning (issue #438).
+    #[tokio::test]
+    async fn no_progress_compact_does_not_retry_forever() {
+        let _home = TempHome::new();
+
+        let (base_url, requests) = spawn_400_server(
+            r#"{"type":"error","error":{"type":"bad_request","message":"maximum context length exceeded"}}"#,
+        );
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let mut messages = vec![user_text_message("hello")];
+        let mut config = make_loop_config();
+        config.compact_fail_count = 0;
+        config.api_client = Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+            api_key: "test".to_string(),
+            base_url: Some(base_url),
+            max_retries: None,
+            api_path: None,
+        }));
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            run_query_loop(&mut messages, config, tx),
+        )
+        .await
+        .expect("no-progress compact must not spin");
+
+        let mut saw_error = false;
+        while let Ok(event) = rx.try_recv() {
+            if matches!(event, EngineEvent::Error(_)) {
+                saw_error = true;
+            }
+        }
+        assert!(saw_error, "expected a terminal error event");
+        let calls = requests.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            calls <= 3,
+            "no-progress compact should stop promptly, got {calls}"
+        );
     }
 }

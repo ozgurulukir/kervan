@@ -17,6 +17,9 @@ const DEFAULT_OPENAI_URL: &str = "https://api.openai.com";
 const OPENAI_CONNECT_TIMEOUT_SECS: u64 = 30;
 /// Idle keep-alive window before pooled connections are dropped.
 const OPENAI_POOL_IDLE_TIMEOUT_SECS: u64 = 90;
+/// Hard cap on a single SSE frame buffer. A provider that never emits a frame
+/// separator must not grow this without bound (issue #437).
+const MAX_SSE_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// OpenAI-compatible API client.
 pub struct OpenAiClient {
@@ -432,6 +435,10 @@ pub struct OpenAiSseStream {
     tool_call_states: Vec<ToolCallState>,
     finished: bool,
     pending_events: Vec<Result<ApiStreamEvent, ApiError>>,
+    /// Incomplete UTF-8 bytes carried across `Bytes` chunk boundaries.
+    pending_bytes: Vec<u8>,
+    /// True once a usage-carrying event has been emitted for this stream.
+    usage_emitted: bool,
     in_thinking: bool,
     text_started: bool,
     text_block_index: u32,
@@ -455,6 +462,8 @@ impl OpenAiSseStream {
             tool_call_states: Vec::new(),
             finished: false,
             pending_events: Vec::new(),
+            pending_bytes: Vec::new(),
+            usage_emitted: false,
             in_thinking: false,
             text_started: false,
             text_block_index: 0,
@@ -492,41 +501,92 @@ impl OpenAiSseStream {
                 self.handle_text_delta(delta, &mut events);
                 self.handle_reasoning_delta(delta, &mut events);
                 self.handle_tool_call_deltas(delta, &mut events);
-                self.handle_finish_reason(finish_reason, &chunk, &mut events);
+                self.handle_finish_reason(finish_reason, &mut events);
             }
         }
+
+        // The final chunk carries top-level `usage` with an empty `choices`
+        // array. Emit it independently so accounting works for every
+        // OpenAI-compatible provider (issue #437).
+        self.handle_usage(&chunk, &mut events);
 
         events
     }
 
-    /// Handle the `[DONE]` sentinel: stop open blocks, then emit message_stop.
-    fn handle_done(&mut self, events: &mut Vec<Result<ApiStreamEvent, ApiError>>) {
-        // Emit content_block_stop for any open blocks, then message_stop
-        for tc in &self.tool_call_states {
+    /// Close every open content block (thinking, text and tool calls).
+    /// Idempotent: a second call emits nothing (issue #437).
+    fn close_open_blocks(&mut self, events: &mut Vec<Result<ApiStreamEvent, ApiError>>) {
+        if self.in_thinking {
+            events.push(Ok(ApiStreamEvent::ContentBlockStop { index: 0 }));
+            self.in_thinking = false;
+        }
+        if self.text_started {
+            events.push(Ok(ApiStreamEvent::ContentBlockStop {
+                index: self.text_block_index,
+            }));
+            self.text_started = false;
+        }
+        for tc in &mut self.tool_call_states {
             if tc.started {
                 events.push(Ok(ApiStreamEvent::ContentBlockStop { index: tc.index }));
+                tc.started = false;
             }
         }
+    }
+
+    /// Handle the `[DONE]` sentinel: stop open blocks, then emit message_stop.
+    fn handle_done(&mut self, events: &mut Vec<Result<ApiStreamEvent, ApiError>>) {
+        self.close_open_blocks(events);
         events.push(Ok(ApiStreamEvent::MessageStop));
         self.finished = true;
     }
 
-    /// Emit message_start from the first chunk (id, model, prompt-token usage).
+    /// Emit the top-level `usage` object exactly once, independent of
+    /// `choices`. OpenAI-compatible providers send it in a final chunk whose
+    /// `choices` array is empty, so reading usage only inside the choice loop
+    /// drops all token accounting (issue #437).
+    fn handle_usage(&mut self, chunk: &Value, events: &mut Vec<Result<ApiStreamEvent, ApiError>>) {
+        if self.usage_emitted {
+            return;
+        }
+        let Some(usage) = chunk.get("usage") else {
+            return;
+        };
+        let input = usage
+            .get("prompt_tokens")
+            .or_else(|| usage.get("input_tokens"))
+            .and_then(|v| v.as_u64());
+        let output = usage
+            .get("completion_tokens")
+            .or_else(|| usage.get("output_tokens"))
+            .and_then(|v| v.as_u64());
+        if input.is_none() && output.is_none() {
+            return;
+        }
+        self.usage_emitted = true;
+        events.push(Ok(ApiStreamEvent::MessageDelta {
+            delta: json!({}),
+            usage: json!({
+                "input_tokens": input.unwrap_or(0),
+                "output_tokens": output.unwrap_or(0),
+            }),
+        }));
+    }
+
+    /// Emit message_start from the first chunk (id and model only). Usage is
+    /// delivered separately by `handle_usage` — it is never present in the
+    /// first chunk (issue #437).
     fn handle_message_start(
         &mut self,
         chunk: &Value,
         events: &mut Vec<Result<ApiStreamEvent, ApiError>>,
     ) {
         self.sent_message_start = true;
-        let usage = chunk.get("usage").cloned().unwrap_or(json!({}));
         events.push(Ok(ApiStreamEvent::MessageStart {
             message: json!({
                 "id": chunk.get("id").cloned().unwrap_or(Value::Null),
                 "model": chunk.get("model").cloned().unwrap_or(Value::Null),
-                "usage": {
-                    "input_tokens": usage.get("prompt_tokens").cloned().unwrap_or(json!(0)),
-                    "output_tokens": json!(0),
-                }
+                "usage": {"input_tokens": 0, "output_tokens": 0},
             }),
         }));
     }
@@ -677,7 +737,6 @@ impl OpenAiSseStream {
     fn handle_finish_reason(
         &mut self,
         finish_reason: Option<&str>,
-        chunk: &Value,
         events: &mut Vec<Result<ApiStreamEvent, ApiError>>,
     ) {
         // Finish reason
@@ -692,6 +751,7 @@ impl OpenAiSseStream {
                 events.push(Ok(ApiStreamEvent::ContentBlockStop {
                     index: self.text_block_index,
                 }));
+                self.text_started = false;
             } else if self.content_index == 1 && self.tool_call_states.is_empty() {
                 events.push(Ok(ApiStreamEvent::ContentBlockStop { index: 0 }));
             }
@@ -704,14 +764,12 @@ impl OpenAiSseStream {
                 other => other,
             };
 
-            // Usage from the final chunk
-            let usage = chunk.get("usage").cloned().unwrap_or(json!({}));
+            // Usage is emitted once by `handle_usage`; keep this delta's
+            // usage zeroed so a chunk carrying both a finish reason and usage
+            // is not counted twice (issue #437).
             events.push(Ok(ApiStreamEvent::MessageDelta {
                 delta: json!({"stop_reason": stop_reason}),
-                usage: json!({
-                    "input_tokens": usage.get("prompt_tokens").cloned().unwrap_or(json!(0)),
-                    "output_tokens": usage.get("completion_tokens").cloned().unwrap_or(json!(0)),
-                }),
+                usage: json!({"input_tokens": 0, "output_tokens": 0}),
             }));
         }
     }
@@ -721,21 +779,53 @@ impl Stream for OpenAiSseStream {
     type Item = Result<ApiStreamEvent, ApiError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.finished {
+        // Drain queued events even after `[DONE]` set `finished`: parallel
+        // tool calls park their remaining ContentBlockStop events here, and
+        // returning None early drops every tool call after the first
+        // (issue #437).
+        if self.finished && self.pending_events.is_empty() {
             return Poll::Ready(None);
         }
 
-        // Check buffer for complete SSE events
         loop {
             if let Some(event) = self.parse_next_sse() {
                 return Poll::Ready(Some(event));
             }
 
-            // Need more data
-            match Pin::new(&mut self.inner).poll_next(cx) {
-                Poll::Ready(Some(Ok(bytes))) => {
-                    let text = String::from_utf8_lossy(&bytes);
-                    self.buffer.push_str(&text);
+            // Bind first so the borrow of `self.inner` ends before the arms
+            // need to borrow the rest of `self`.
+            let next = Pin::new(&mut self.inner).poll_next(cx);
+            match next {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    // Carry incomplete UTF-8 across chunk boundaries instead
+                    // of lossy-decoding each chunk independently (issue #437).
+                    let mut bytes = std::mem::take(&mut self.pending_bytes);
+                    bytes.extend_from_slice(&chunk);
+                    match std::str::from_utf8(&bytes) {
+                        Ok(text) => self.buffer.push_str(text),
+                        Err(e) => {
+                            let valid = e.valid_up_to();
+                            if valid > 0 {
+                                if let Ok(text) = std::str::from_utf8(&bytes[..valid]) {
+                                    self.buffer.push_str(text);
+                                }
+                            }
+                            if let Some(bad_len) = e.error_len() {
+                                self.pending_bytes = bytes[valid + bad_len..].to_vec();
+                            } else {
+                                self.pending_bytes = bytes[valid..].to_vec();
+                            }
+                        }
+                    }
+                    if self.buffer.len() > MAX_SSE_FRAME_BYTES {
+                        self.buffer.clear();
+                        self.pending_bytes.clear();
+                        self.finished = true;
+                        return Poll::Ready(Some(Err(ApiError::ParseError(format!(
+                            "SSE frame buffer exceeded {} bytes",
+                            MAX_SSE_FRAME_BYTES
+                        )))));
+                    }
                 }
                 Poll::Ready(Some(Err(e))) => {
                     let mut msg = e.to_string();
@@ -751,10 +841,18 @@ impl Stream for OpenAiSseStream {
                 }
                 Poll::Ready(None) => {
                     if !self.finished {
+                        // Stream ended without `[DONE]`: close every open
+                        // block so tool calls and trailing text are not lost.
+                        let mut closing = Vec::new();
+                        self.close_open_blocks(&mut closing);
+                        closing.push(Ok(ApiStreamEvent::MessageStop));
                         self.finished = true;
-                        return Poll::Ready(Some(Ok(ApiStreamEvent::MessageStop)));
+                        self.pending_events.extend(closing);
                     }
-                    return Poll::Ready(None);
+                    if self.pending_events.is_empty() {
+                        return Poll::Ready(None);
+                    }
+                    // Otherwise loop back and drain the queued events.
                 }
                 Poll::Pending => return Poll::Pending,
             }
@@ -764,25 +862,26 @@ impl Stream for OpenAiSseStream {
 
 impl OpenAiSseStream {
     fn parse_next_sse(&mut self) -> Option<Result<ApiStreamEvent, ApiError>> {
-        // Return pending events first
+        // Return pending events first.
         if !self.pending_events.is_empty() {
             return Some(self.pending_events.remove(0));
         }
 
-        // OpenAI SSE format: "data: {...}\n\n"
+        // SSE frames may be separated by `\n\n`, `\r\n\r\n` or `\r\r`.
         loop {
-            let newline_pos = self.buffer.find("\n\n")?;
-            let chunk = self.buffer[..newline_pos].to_string();
-            self.buffer = self.buffer[newline_pos + 2..].to_string();
+            let (end, sep_len) = find_sse_separator(&self.buffer)?;
+            let chunk = self.buffer[..end].to_string();
+            self.buffer = self.buffer[end + sep_len..].to_string();
 
             for line in chunk.lines() {
                 let line = line.trim();
                 if line.is_empty() || line.starts_with(':') {
                     continue;
                 }
-
-                if let Some(data) = line.strip_prefix("data: ") {
-                    let data = data.trim();
+                // `data:` with an optional single space, mirroring the
+                // Anthropic client (issue #437).
+                if let Some(rest) = line.strip_prefix("data:") {
+                    let data = rest.strip_prefix(' ').unwrap_or(rest).trim();
                     if data.is_empty() {
                         continue;
                     }
@@ -790,7 +889,7 @@ impl OpenAiSseStream {
                     let mut translated = self.translate_chunk(data);
                     if !translated.is_empty() {
                         let first = translated.remove(0);
-                        // Queue remaining events for subsequent polls
+                        // Queue remaining events for subsequent polls.
                         self.pending_events.extend(translated);
                         return Some(first);
                     }
@@ -798,6 +897,19 @@ impl OpenAiSseStream {
             }
         }
     }
+}
+
+/// Locate the earliest SSE frame separator, returning (offset, separator len).
+fn find_sse_separator(buffer: &str) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    for sep in ["\r\n\r\n", "\n\n", "\r\r"] {
+        if let Some(pos) = buffer.find(sep) {
+            if best.is_none_or(|(p, _)| pos < p) {
+                best = Some((pos, sep.len()));
+            }
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -864,5 +976,160 @@ mod tests {
             Ok(ApiStreamEvent::ContentBlockDelta { delta, .. })
                 if delta["text"] == "chunk 0 "
         ));
+    }
+
+    fn collect_events(chunks: Vec<Vec<u8>>) -> Vec<ApiStreamEvent> {
+        use futures::StreamExt;
+        let items: Vec<Result<Bytes, reqwest::Error>> =
+            chunks.into_iter().map(|c| Ok(Bytes::from(c))).collect();
+        let stream = OpenAiSseStream::new(futures::stream::iter(items));
+        futures::executor::block_on(async move {
+            let mut s = stream;
+            let mut out = Vec::new();
+            while let Some(ev) = s.next().await {
+                if let Ok(e) = ev {
+                    out.push(e);
+                }
+            }
+            out
+        })
+    }
+
+    /// Regression (issue #437): a final chunk with empty `choices` and a
+    /// top-level `usage` must produce a usage-carrying event, and only once.
+    #[test]
+    fn top_level_usage_is_emitted_without_choices() {
+        let mut stream = OpenAiSseStream::new(futures::stream::empty());
+        let events = stream.translate_chunk(
+            r#"{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#,
+        );
+        let usage = events
+            .iter()
+            .find_map(|e| match e {
+                Ok(ApiStreamEvent::MessageDelta { usage, .. }) => Some(usage),
+                _ => None,
+            })
+            .expect("usage event");
+        assert_eq!(usage["input_tokens"], 11);
+        assert_eq!(usage["output_tokens"], 7);
+
+        // A second usage chunk must not emit a second usage event.
+        let more = stream.translate_chunk(
+            r#"{"choices":[],"usage":{"prompt_tokens":99,"completion_tokens":99}}"#,
+        );
+        assert!(
+            more.iter()
+                .all(|e| !matches!(e, Ok(ApiStreamEvent::MessageDelta { .. }))),
+            "usage must not be double counted"
+        );
+    }
+
+    /// Regression (issue #437): a chunk carrying both finish_reason and usage
+    /// must not count the usage twice (finish-reason delta stays zeroed).
+    #[test]
+    fn finish_reason_and_usage_are_not_double_counted() {
+        let mut stream = OpenAiSseStream::new(futures::stream::empty());
+        let events = stream.translate_chunk(
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3}}"#,
+        );
+        let inputs: Vec<u64> = events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(ApiStreamEvent::MessageDelta { usage, .. }) => {
+                    Some(usage["input_tokens"].as_u64().unwrap_or(0))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inputs.iter().sum::<u64>(), 5, "input tokens counted twice");
+    }
+
+    /// Regression (issue #437): every parallel tool call must reach the
+    /// consumer, even though `parse_next_sse` parks all but the first event.
+    #[test]
+    fn parallel_tool_calls_survive_pending_drain() {
+        let frames = vec![
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"a","arguments":""}}]},"finish_reason":null}]}"#.to_string() + "\n\n",
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","function":{"name":"b","arguments":""}}]},"finish_reason":"tool_calls"}]}"#.to_string() + "\n\n",
+            "data: [DONE]\n\n".to_string(),
+        ];
+        let events = collect_events(frames.into_iter().map(|f| f.into_bytes()).collect());
+        let stops = events
+            .iter()
+            .filter(|e| matches!(e, ApiStreamEvent::ContentBlockStop { .. }))
+            .count();
+        assert_eq!(stops, 2, "both tool calls must emit ContentBlockStop");
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, ApiStreamEvent::MessageStop)));
+    }
+
+    /// Regression (issue #437): a stream that ends without `[DONE]` still
+    /// closes its open tool and text blocks.
+    #[test]
+    fn stream_without_done_closes_tool_and_text_blocks() {
+        let frames = vec![
+            r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}"#.to_string() + "\n\n",
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"t","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#.to_string() + "\n\n",
+        ];
+        let events = collect_events(frames.into_iter().map(|f| f.into_bytes()).collect());
+        let stops = events
+            .iter()
+            .filter(|e| matches!(e, ApiStreamEvent::ContentBlockStop { .. }))
+            .count();
+        assert!(
+            stops >= 2,
+            "text and tool blocks must both be closed, got {stops}"
+        );
+        assert!(matches!(events.last(), Some(ApiStreamEvent::MessageStop)));
+    }
+
+    /// Regression (issue #437): `\n\n`, `\r\n\r\n` and `\r\r` separators all
+    /// parse, and `data:` works with or without a following space.
+    #[test]
+    fn sse_framing_variants_parse() {
+        let frames = vec![
+            r#"data: {"choices":[{"delta":{"content":"a"},"finish_reason":null}]}"#.to_string()
+                + "\n\n",
+            r#"data:{"choices":[{"delta":{"content":"b"},"finish_reason":null}]}"#.to_string()
+                + "\r\n\r\n",
+            "data: [DONE]\r\r".to_string(),
+        ];
+        let events = collect_events(frames.into_iter().map(|f| f.into_bytes()).collect());
+        let texts: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ApiStreamEvent::ContentBlockDelta { delta, .. } => delta["text"].as_str(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["a", "b"]);
+    }
+
+    /// Regression (issue #437): a 2-byte and a 4-byte character split across
+    /// `Bytes` boundaries must be reassembled, not replaced with U+FFFD.
+    #[test]
+    fn split_multibyte_chars_are_preserved() {
+        let frame =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"é😀\"},\"finish_reason\":null}]}\n\n"
+                .to_string();
+        let e_idx = frame.find("é").expect("é present");
+        let emoji_idx = frame.find("😀").expect("emoji present");
+        let b = frame.as_bytes();
+        let chunks = vec![
+            b[..e_idx + 1].to_vec(),              // split inside the 2-byte é
+            b[e_idx + 1..emoji_idx + 2].to_vec(), // split inside the 4-byte emoji
+            b[emoji_idx + 2..].to_vec(),
+        ];
+        let events = collect_events(chunks);
+        let text = events
+            .iter()
+            .find_map(|e| match e {
+                ApiStreamEvent::ContentBlockDelta { delta, .. } => delta["text"].as_str(),
+                _ => None,
+            })
+            .expect("text delta");
+        assert_eq!(text, "é😀");
+        assert!(!text.contains('\u{FFFD}'));
     }
 }
