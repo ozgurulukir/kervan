@@ -106,6 +106,11 @@ relevant gates pass locally before pushing.
   and examples must use placeholders.
 - Attribution discipline: describe mechanisms, keep third-party project
   credits in [`ATTRIBUTION.md`](ATTRIBUTION.md) only.
+- File-length ratchet: production source files stay at or under 300 lines, and
+  the checked-in allowlist may only shrink. Growing a file needs an explicit
+  `--override` with a reason, and the allowlist total is capped by a global
+  budget — see [`docs/FILE-LENGTH.md`](docs/FILE-LENGTH.md) for the three
+  commands and what to do when a file genuinely has to get bigger.
 
 ## Reporting Vulnerabilities
 
