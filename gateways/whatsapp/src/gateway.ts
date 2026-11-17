@@ -116,6 +116,7 @@ export class WhatsAppGateway {
 
     // Load config
     this.config = loadWhatsAppConfig(this.configPath);
+    this.mediaHandler.setMaxMediaSizeMb(this.config.mediaMaxSizeMb);
 
     if (!this.config.enabled) {
       logger.info(
@@ -150,6 +151,7 @@ export class WhatsAppGateway {
       }
       logger.info("Config reloaded.");
       this.config = { ...newConfig, allowFrom: validAllow };
+      this.mediaHandler.setMaxMediaSizeMb(this.config.mediaMaxSizeMb);
     });
 
     // Initialize Baileys session with phone number from config

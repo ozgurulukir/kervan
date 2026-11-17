@@ -11,7 +11,7 @@ import { createLogger } from "kervan-ipc/logger";
 const logger = createLogger("whatsapp");
 import * as os from "os";
 import * as crypto from "crypto";
-import { IpcClient } from "kervan-ipc";
+import { IpcClient, DEFAULT_WHATSAPP_CONFIG } from "kervan-ipc";
 
 export interface MediaFile {
   path: string;
@@ -21,10 +21,20 @@ export interface MediaFile {
 }
 
 const MEDIA_TMP_DIR = path.join(os.tmpdir(), "kervan-whatsapp");
-const MAX_MEDIA_SIZE = 50 * 1024 * 1024; // 50MB
 const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
 
 export class MediaHandler {
+  private maxMediaSizeBytes: number;
+
+  constructor(mediaMaxSizeMb: number = DEFAULT_WHATSAPP_CONFIG.mediaMaxSizeMb) {
+    this.maxMediaSizeBytes = mediaMaxSizeMb * 1024 * 1024;
+  }
+
+  /** Keep the enforced cap in sync with `whatsapp.mediaMaxSizeMb` reloads. */
+  setMaxMediaSizeMb(mb: number): void {
+    this.maxMediaSizeBytes = mb * 1024 * 1024;
+  }
+
   /**
    * 下载 WhatsApp 媒体文件到临时目录。
    * 使用 Baileys 的 downloadMediaMessage 辅助函数。
@@ -50,10 +60,10 @@ export class MediaHandler {
       return null;
     }
 
-    // 4. 检查文件大小（不超过 MAX_MEDIA_SIZE）
-    if (buffer.length > MAX_MEDIA_SIZE) {
+    // 4. Check the size against the configured `whatsapp.mediaMaxSizeMb` cap.
+    if (buffer.length > this.maxMediaSizeBytes) {
       logger.error(
-        `Media file too large: ${buffer.length} bytes (max ${MAX_MEDIA_SIZE} bytes)`,
+        `Media file too large: ${buffer.length} bytes (max ${this.maxMediaSizeBytes} bytes)`,
       );
       return null;
     }
