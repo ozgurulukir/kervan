@@ -72,6 +72,8 @@ const PID_FILE = path.join(os.homedir(), ".kervan", "telegram-gateway.pid");
 const MAX_TG_MSG = 4096;
 /** Characters of thinking text / tool input shown as a preview. */
 const PREVIEW_CHARS = 200;
+/** Hard cap on queued messages per chat; over-cap messages get a clear notice. */
+const MAX_QUEUE_LENGTH = 5;
 /** Characters of tool output kept in error notifications. */
 const TOOL_OUTPUT_PREVIEW_CHARS = 500;
 
@@ -386,6 +388,9 @@ async function main() {
   // Per-chat pending attachments (for document/image uploads)
   const pendingAttachments = new Map<number, Record<string, unknown>[]>();
   let activeChatId: number | null = null;
+  // Chats whose queued message was left in place because another turn held the
+  // single slot; retried when that turn finishes (#471).
+  const waitingChats = new Set<number>();
 
   // ── Permission prompt state ──
   const permissionManager = new TelegramPermissionManager();
@@ -934,20 +939,61 @@ async function main() {
 
     // Restore, don't null: an outer turn may still be streaming its events.
     activeChatId = previousChatId;
+    retryWaitingChats();
   }
 
   // ── Process queue for a chat ──
   async function processQueue(chatId: number): Promise<void> {
+    if (chatQueue.isProcessing(chatId)) return;
     chatQueue.startProcessing(chatId);
-    while (chatQueue.hasQueued(chatId)) {
-      const text = chatQueue.dequeue(chatId);
-      if (!text) break;
-      // Check for pending attachments
-      const attachments = pendingAttachments.get(chatId);
-      pendingAttachments.delete(chatId);
-      await processMessage(chatId, text, attachments);
+    try {
+      while (chatQueue.hasQueued(chatId)) {
+        // Peek first: only remove the item once the slot is actually free, so
+        // a busy chat's message is retried instead of silently dropped (#471).
+        const text = chatQueue.peek(chatId);
+        if (!text) break;
+        if (activeChatId !== null && activeChatId !== chatId) {
+          waitingChats.add(chatId);
+          break;
+        }
+        const attachments = pendingAttachments.get(chatId);
+        chatQueue.dequeue(chatId);
+        pendingAttachments.delete(chatId);
+        await processMessage(chatId, text, attachments);
+      }
+    } finally {
+      chatQueue.finishProcessing(chatId);
     }
-    chatQueue.finishProcessing(chatId);
+  }
+
+  /** Enqueue with a length cap and an explicit notice when full (#471). */
+  function enqueueWithCap(
+    chatId: number,
+    text: string,
+    attachments?: Record<string, unknown>[],
+  ): boolean {
+    if (chatQueue.length(chatId) >= MAX_QUEUE_LENGTH) {
+      void sendMessage(
+        chatId,
+        `⏳ Queue is full (${MAX_QUEUE_LENGTH} pending messages). Please wait before sending more.`,
+      );
+      return false;
+    }
+    chatQueue.enqueue(chatId, text);
+    if (attachments && attachments.length > 0) {
+      pendingAttachments.set(chatId, attachments);
+    }
+    return true;
+  }
+
+  /** Retry chats that were skipped while another turn held the slot. */
+  function retryWaitingChats(): void {
+    if (waitingChats.size === 0) return;
+    const waiters = [...waitingChats];
+    waitingChats.clear();
+    for (const id of waiters) {
+      if (chatQueue.hasQueued(id)) void processQueue(id);
+    }
   }
 
   // ── Bot message handler ──
@@ -979,9 +1025,7 @@ async function main() {
         const docBlock = buildDocumentBlock(buffer, mimeType);
         if (docBlock) {
           // Send as attachment for native API support
-          chatQueue.enqueue(chatId, caption);
-          // Store attachments for the next processMessage call
-          pendingAttachments.set(chatId, [docBlock]);
+          if (!enqueueWithCap(chatId, caption, [docBlock])) return;
           if (!chatQueue.isProcessing(chatId)) {
             processQueue(chatId);
           }
@@ -1012,7 +1056,7 @@ async function main() {
         }
 
         const prompt = `[File: ${fileName}${parsed.pageCount ? ` (${parsed.pageCount} pages)` : ""}]\n\n${docText}\n\n---\n${caption}`;
-        chatQueue.enqueue(chatId, prompt);
+        if (!enqueueWithCap(chatId, prompt)) return;
         if (!chatQueue.isProcessing(chatId)) {
           processQueue(chatId);
         }
@@ -1051,8 +1095,7 @@ async function main() {
         const mimeType = mimeMap[ext] || "image/jpeg";
 
         const imageBlock = buildImageBlock(buffer, mimeType);
-        chatQueue.enqueue(chatId, caption);
-        pendingAttachments.set(chatId, [imageBlock]);
+        if (!enqueueWithCap(chatId, caption, [imageBlock])) return;
         if (!chatQueue.isProcessing(chatId)) {
           processQueue(chatId);
         }
@@ -1118,7 +1161,7 @@ async function main() {
     }
 
     // Unregistered commands and regular messages → enqueue for AI
-    chatQueue.enqueue(chatId, msg.text);
+    if (!enqueueWithCap(chatId, msg.text)) return;
     if (!chatQueue.isProcessing(chatId)) {
       processQueue(chatId);
     }

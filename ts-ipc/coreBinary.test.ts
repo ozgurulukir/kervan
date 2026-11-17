@@ -1,0 +1,176 @@
+/**
+ * Hardened core-binary resolution (issue #462).
+ *
+ * The two invariants worth pinning: (1) cwd-relative `target/release`
+ * binaries are never chosen unless the explicit dev override is set, and
+ * (2) any candidate that exists but is a symlink / directory / foreign-owned
+ * / group-or-other-writable is refused rather than silently skipped.
+ */
+import { describe, it } from "node:test";
+import * as assert from "node:assert/strict";
+import * as path from "node:path";
+import {
+  CoreBinaryError,
+  type BinaryStat,
+  type StatFn,
+  resolveCoreBinary,
+  verifyCoreBinary,
+} from "./coreBinary.js";
+
+const CWD = "/work/untrusted-checkout";
+const HOME = "/home/operator";
+const SCRIPT_DIR = "/opt/kervan/ts-ipc";
+const UID = 1000;
+
+const CWD_BIN = path.resolve(CWD, "target", "release", "kervan-core");
+const INSTALLED_BIN = path.resolve(HOME, ".kervan", "bin", "kervan-core");
+
+function regularFile(overrides: Partial<BinaryStat> = {}): BinaryStat {
+  return {
+    isFile: () => true,
+    isSymbolicLink: () => false,
+    uid: UID,
+    mode: 0o755,
+    ...overrides,
+  };
+}
+
+/** A stat seam where only `existing[path]` reports a file. */
+function statOnly(existing: Record<string, BinaryStat>): StatFn {
+  return (p) => existing[p] ?? null;
+}
+
+function resolveWith(
+  existing: Record<string, BinaryStat>,
+  env: NodeJS.ProcessEnv = {},
+) {
+  return resolveCoreBinary({
+    env,
+    cwd: CWD,
+    homeDir: HOME,
+    scriptDir: SCRIPT_DIR,
+    uid: UID,
+    stat: statOnly(existing),
+  });
+}
+
+describe("resolveCoreBinary candidate ordering (#462)", () => {
+  it("ignores a cwd `target/release` binary without the dev override", () => {
+    const result = resolveWith({
+      [CWD_BIN]: regularFile(),
+      [INSTALLED_BIN]: regularFile(),
+    });
+    assert.equal(result.path, INSTALLED_BIN);
+    assert.equal(result.source, "~/.kervan/bin");
+    assert.equal(result.found, true);
+  });
+
+  it("never selects a cwd binary even when it is the only one present", () => {
+    const result = resolveWith({ [CWD_BIN]: regularFile() });
+    assert.notEqual(result.path, CWD_BIN);
+    assert.equal(result.found, false); // installed candidate absent in this fake
+  });
+
+  it("prefers an explicit KERVAN_CORE_BIN override when it is valid", () => {
+    const override = "/opt/custom/kervan-core";
+    const result = resolveWith(
+      { [override]: regularFile(), [INSTALLED_BIN]: regularFile() },
+      { KERVAN_CORE_BIN: override },
+    );
+    assert.equal(result.path, override);
+    assert.equal(result.source, "KERVAN_CORE_BIN");
+  });
+
+  it("reaches the cwd candidate only behind KERVAN_DEV_WORKSPACE_BIN", () => {
+    const result = resolveWith(
+      { [CWD_BIN]: regularFile(), [INSTALLED_BIN]: regularFile() },
+      { KERVAN_DEV_WORKSPACE_BIN: "1" },
+    );
+    assert.equal(result.path, CWD_BIN);
+    assert.match(result.source, /dev workspace/);
+  });
+
+  it("honors an explicit dev-override path when given", () => {
+    const devBin = "/work/local-build/kervan-core";
+    const result = resolveWith(
+      { [devBin]: regularFile(), [INSTALLED_BIN]: regularFile() },
+      { KERVAN_DEV_WORKSPACE_BIN: devBin },
+    );
+    assert.equal(result.path, devBin);
+    assert.equal(result.source, "KERVAN_DEV_WORKSPACE_BIN");
+  });
+});
+
+describe("core binary safety assertions (#462)", () => {
+  it("refuses a candidate that is a directory", () => {
+    const dir = path.resolve(HOME, ".kervan", "bin", "kervan-core");
+    assert.throws(
+      () => resolveWith({ [dir]: regularFile({ isFile: () => false }) }),
+      (err: unknown) => {
+        assert.ok(err instanceof CoreBinaryError);
+        assert.match(err.message, /not a regular file/);
+        return true;
+      },
+    );
+  });
+
+  it("refuses a symlink even if it points at a regular file", () => {
+    const link = path.resolve(HOME, ".kervan", "bin", "kervan-core");
+    assert.throws(
+      () =>
+        resolveWith({ [link]: regularFile({ isSymbolicLink: () => true }) }),
+      /symbolic link/,
+    );
+  });
+
+  it("refuses a binary owned by another uid", () => {
+    const bin = path.resolve(HOME, ".kervan", "bin", "kervan-core");
+    assert.throws(
+      () => resolveWith({ [bin]: regularFile({ uid: 0 }) }),
+      /owned by uid 0/,
+    );
+  });
+
+  it("refuses a group- or other-writable binary", () => {
+    const bin = path.resolve(HOME, ".kervan", "bin", "kervan-core");
+    for (const mode of [0o775, 0o755 | 0o002, 0o777]) {
+      assert.throws(
+        () => resolveWith({ [bin]: regularFile({ mode }) }),
+        /writable by group or others/,
+      );
+    }
+  });
+
+  it("accepts a 0755 user-owned regular file", () => {
+    const bin = path.resolve(HOME, ".kervan", "bin", "kervan-core");
+    assert.doesNotThrow(() =>
+      resolveWith({ [bin]: regularFile({ mode: 0o755 }) }),
+    );
+  });
+
+  it("verifyCoreBinary fails closed when the file vanished before spawn", () => {
+    assert.throws(
+      () =>
+        verifyCoreBinary("/gone/kervan-core", { uid: UID, stat: statOnly({}) }),
+      /not found/,
+    );
+  });
+
+  it("verifyCoreBinary re-checks the same assertions as resolution", () => {
+    const bin = "/opt/kervan/kervan-core";
+    assert.throws(
+      () =>
+        verifyCoreBinary(bin, {
+          uid: UID,
+          stat: statOnly({ [bin]: regularFile({ uid: 0 }) }),
+        }),
+      /owned by uid 0/,
+    );
+    assert.doesNotThrow(() =>
+      verifyCoreBinary(bin, {
+        uid: UID,
+        stat: statOnly({ [bin]: regularFile() }),
+      }),
+    );
+  });
+});

@@ -75,9 +75,13 @@ test("WhatsAppGateway start throws error when allowFrom is empty or invalid", as
   fs.writeFileSync(
     configPath,
     JSON.stringify({
-      enabled: true,
-      allowFrom: [],
-      sharedSessionId: "test-session",
+      // The shared loader reads the `whatsapp` section; a flat config used to
+      // fall back to defaults (enabled:false) and process.exit the test runner.
+      whatsapp: {
+        enabled: true,
+        allowFrom: [],
+        sharedSessionId: "test-session",
+      },
     }),
   );
 
@@ -324,7 +328,7 @@ test("setupStreamHandler processes chunks, tool use, permission, error and resul
   });
 
   assert.equal(mockSock.sentMessages.length, 2);
-  assert.match(mockSock.sentMessages[1].content.text, /⚠️ Permission Request/);
+  assert.match(mockSock.sentMessages[1].content.text, /Permission Request/);
 
   // 4. result event
   mockIpc.emitNotification("stream/event", {
@@ -462,6 +466,148 @@ test("setupInboundHandler logs warning when readMessages throws an error", async
     });
   });
 
-  // Verify message processing still continues (e.g. enqueued / processed)
-  assert.equal((gateway as any).messageQueue.hasQueued("+1234567890"), true);
+  // The handler awaits readMessages before enqueuing; yield so the async
+  // handler reaches the queue. The message is dequeued immediately by
+  // processQueue, so assert processing started rather than "still queued".
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(
+    (gateway as any).messageQueue.isProcessing("+1234567890"),
+    true,
+    "message processing must continue after a read-receipt failure",
+  );
+});
+
+// ── #470: ownership / reply-target / wedge hardening ───────────────────
+
+test("cross-client permission_request is ignored by the WhatsApp gateway", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).activeSender = "+1234567890";
+  (gateway as any).ownClientId = 42;
+  (gateway as any).control = { request: async () => ({}) };
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+    false,
+  );
+  (gateway as any).processingFlags.add("+1234567890");
+  (gateway as any).setupStreamHandler(mockSock);
+
+  // Foreign client's permission request must not be posted or registered.
+  mockIpc.emitNotification("stream/event", {
+    type: "permission_request",
+    client_id: 99,
+    tool_use_id: "foreign_req",
+    tool_name: "bash",
+    description: "foreign tool call",
+  });
+  assert.equal(mockSock.sentMessages.length, 0);
+  assert.equal(
+    (gateway as any).permissionManager.getPending("+1234567890"),
+    null,
+  );
+
+  // Our own client's request is still processed.
+  mockIpc.emitNotification("stream/event", {
+    type: "permission_request",
+    client_id: 42,
+    tool_use_id: "own_req",
+    tool_name: "bash",
+    description: "Run command ls",
+  });
+  assert.equal(mockSock.sentMessages.length, 1);
+  assert.match(mockSock.sentMessages[0].content.text, /Permission Request/);
+});
+
+test("an in-flight DM turn keeps posting to the DM after a group message retargets the tracker", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  const dmJid = "1234567890@s.whatsapp.net";
+  const groupJid = "1234567890-99999@g.us";
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).activeSender = "+1234567890";
+  (gateway as any).senderTracker.registerSender("+1234567890", dmJid, false);
+  // Turn starts as a DM → target pinned.
+  (gateway as any).pinTurnTarget("+1234567890", dmJid, false);
+  (gateway as any).processingFlags.add("+1234567890");
+  (gateway as any).setupStreamHandler(mockSock);
+
+  // Same phone sends from a group; tracker is overwritten for FUTURE turns.
+  (gateway as any).senderTracker.registerSender("+1234567890", groupJid, true);
+  assert.equal((gateway as any).senderTracker.getJid("+1234567890"), groupJid);
+
+  // Accumulate + terminal result: must still go to the pinned DM target.
+  mockIpc.emitNotification("stream/event", {
+    type: "assistant_chunk",
+    content: "private answer",
+  });
+  mockIpc.emitNotification("stream/event", { type: "result" });
+
+  assert.equal(mockSock.sentMessages.length, 1);
+  assert.equal(mockSock.sentMessages[0].jid, dmJid);
+  assert.notEqual(mockSock.sentMessages[0].jid, groupJid);
+});
+
+test("result event completes the turn after the submit RPC response", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).config = { maxQueueSize: 10 };
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+    false,
+  );
+  (gateway as any).messageQueue.enqueue("+1234567890", "Hello", 10);
+  (gateway as any).setupStreamHandler(mockSock);
+
+  const queuePromise = (gateway as any).processQueue("+1234567890", mockSock);
+  // Let submitMessage resolve. The turn must stay open for the result event.
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(
+    (gateway as any).processingFlags.has("+1234567890"),
+    true,
+    "the submit RPC response must not release the slot before the answer",
+  );
+
+  mockIpc.emitNotification("stream/event", {
+    type: "assistant_chunk",
+    content: "the answer",
+  });
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await queuePromise;
+
+  assert.equal(mockSock.sentMessages.length, 1);
+  assert.equal(mockSock.sentMessages[0].content.text, "the answer");
+  assert.equal((gateway as any).processingFlags.has("+1234567890"), false);
+  assert.equal((gateway as any).activeSender, null);
+});
+
+test("a lost terminal event triggers the watchdog, releases the slot and notifies", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const dmJid = "1234567890@s.whatsapp.net";
+
+  (gateway as any).activeSender = "+1234567890";
+  (gateway as any).senderTracker.registerSender("+1234567890", dmJid, false);
+  (gateway as any).pinTurnTarget("+1234567890", dmJid, false);
+  (gateway as any).processingFlags.add("+1234567890");
+  gateway.turnWatchdogMs = 20;
+  (gateway as any).startWatchdog("+1234567890", mockSock);
+
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
+  assert.equal((gateway as any).processingFlags.has("+1234567890"), false);
+  assert.equal((gateway as any).activeSender, null);
+  assert.equal(mockSock.sentMessages.length, 1);
+  assert.equal(mockSock.sentMessages[0].jid, dmJid);
+  assert.match(mockSock.sentMessages[0].content.text, /lost|released|retry/i);
 });

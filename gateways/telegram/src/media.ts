@@ -2,21 +2,40 @@
  * Media helpers for the Telegram gateway: Markdown → Telegram HTML
  * conversion and base64 image extraction from model/tool output.
  */
+import { escapeHtml } from "kervan-ipc/gateway";
 
 // ═══════════════════════════════════════════════════════════════
 // Markdown → Telegram HTML converter
 // ═══════════════════════════════════════════════════════════════
+
+/** Reverse the entities applied in step 1, for scheme validation only. */
+function unescapeHtmlEntities(text: string): string {
+  return text
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+/** Only web/mail schemes may become live anchors in the operator's chat. */
+export function isSafeTelegramLinkTarget(target: string): boolean {
+  if (!target || /[\u0000-\u001f\u007f]/.test(target)) return false;
+  try {
+    const url = new URL(target);
+    return ["http:", "https:", "mailto:"].includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Convert markdown-like text to Telegram-safe HTML.
  * Escapes raw HTML first, then applies safe formatting tags.
  */
 export function markdownToTelegramHtml(text: string): string {
-  // 1. Escape HTML entities first (so raw model HTML doesn't break Telegram)
-  let html = text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+  // 1. Escape HTML entities first (shared helper also escapes the double
+  //    quote, so a captured link target cannot break out of an attribute).
+  let html = escapeHtml(text);
 
   // 2. Code blocks: ```lang\n...\n``` → <pre><code class="language-lang">...</code></pre>
   html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_m, lang, code) => {
@@ -36,8 +55,18 @@ export function markdownToTelegramHtml(text: string): string {
   // 6. Strikethrough: ~~text~~ → <s>text</s>
   html = html.replace(/~~(.+?)~~/g, "<s>$1</s>");
 
-  // 7. Links: [text](url) → <a href="url">text</a>
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+  // 7. Links: [text](url) → <a href="url">text</a>, but only for a validated
+  //    http/https/mailto target (#471). Other schemes render as plain text.
+  html = html.replace(
+    /\[([^\]]+)\]\(([^)]+)\)/g,
+    (_m, label: string, target: string) => {
+      const url = unescapeHtmlEntities(String(target));
+      if (!isSafeTelegramLinkTarget(url)) {
+        return `${label} (${target})`;
+      }
+      return `<a href="${target}">${label}</a>`;
+    },
+  );
 
   return html;
 }

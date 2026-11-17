@@ -17,9 +17,20 @@ export class ChatQueue {
     return q.shift();
   }
 
+  /** Read the next message without removing it (turn-ownership safety). */
+  peek(chatId: number): string | undefined {
+    const q = this.queues.get(chatId);
+    if (!q || q.length === 0) return undefined;
+    return q[0];
+  }
+
   hasQueued(chatId: number): boolean {
     const q = this.queues.get(chatId);
     return !!q && q.length > 0;
+  }
+
+  length(chatId: number): number {
+    return this.queues.get(chatId)?.length ?? 0;
   }
 
   isProcessing(chatId: number): boolean {

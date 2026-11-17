@@ -9,9 +9,6 @@
 
 set -e
 
-# Force tokenfor.me API (override any existing ANTHROPIC_BASE_URL)
-export ANTHROPIC_BASE_URL=https://cn-api.tokenfor.me
-
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Read api_type from config to decide which key to check

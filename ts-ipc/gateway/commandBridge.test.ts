@@ -1270,3 +1270,26 @@ describe("Gateway CommandBridge", () => {
     assert.match(output, /Failed: disk full/);
   });
 });
+
+describe("/export argument forwarding (#471)", () => {
+  it("passes the optional output path through dispatch", async () => {
+    let seenParams: unknown;
+    const mockClient = {
+      async request(_method: string, params?: unknown) {
+        seenParams = params;
+        return {
+          file_path: "/tmp/out.json",
+          message_count: 2,
+          size_bytes: 2048,
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const out = await bridge.dispatch("/export", "/tmp/chosen.json");
+    assert.deepEqual(seenParams, { output_path: "/tmp/chosen.json" });
+    assert.match(out ?? "", /Conversation Exported/);
+
+    await bridge.dispatch("/export", "");
+    assert.deepEqual(seenParams, {});
+  });
+});

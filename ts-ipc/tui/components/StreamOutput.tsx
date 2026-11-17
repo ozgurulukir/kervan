@@ -2,6 +2,7 @@ import React from "react";
 import { Text, Box } from "ink";
 import { colors, zen } from "../theme.js";
 import { ToolProgress } from "../types.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 
 interface StreamOutputProps {
   content: string;
@@ -27,7 +28,7 @@ const ToolIndicator: React.FC<{ tool: ToolProgress }> = ({ tool }) => {
   return (
     <Box marginX={1}>
       <Text color={statusColor}>
-        {statusIcon} {tool.name}
+        {statusIcon} {sanitizeTerminalText(tool.name)}
       </Text>
     </Box>
   );
@@ -41,11 +42,11 @@ export const StreamOutput: React.FC<StreamOutputProps> = ({
   return (
     <Box flexDirection="column" marginY={1}>
       {/* Thinking block */}
-      {thinking && thinking.trim() && (
+      {sanitizeTerminalText(thinking).trim() && (
         <Box borderStyle="round" borderColor={colors.thinking} paddingX={1}>
           <Text color={colors.thinking} dimColor>
-            {zen.arrow} Thinking: {thinking.slice(-200)}
-            {thinking.length > 200 ? "..." : ""}
+            {zen.arrow} Thinking: {sanitizeTerminalText(thinking).slice(-200)}
+            {sanitizeTerminalText(thinking).length > 200 ? "..." : ""}
           </Text>
         </Box>
       )}
@@ -60,11 +61,13 @@ export const StreamOutput: React.FC<StreamOutputProps> = ({
       )}
 
       {/* Streamed content */}
-      {content && content.trim() && (
+      {sanitizeTerminalText(content).trim() && (
         <Box flexDirection="column">
           <Text color={colors.role.assistant}>Kervan {zen.separator}</Text>
           <Box paddingX={1}>
-            <Text color={colors.text.primary}>{content}</Text>
+            <Text color={colors.text.primary}>
+              {sanitizeTerminalText(content)}
+            </Text>
           </Box>
         </Box>
       )}
