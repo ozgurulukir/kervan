@@ -40,9 +40,17 @@ decided to allow growth carries its justification:
 
 Both shapes are read through one accessor, so the 194 legacy numbers keep
 working and are never rewritten just to change their shape. An object entry
-must carry a `reason` that references an issue (`#123`) — CI checks that.
+must carry a `reason` that references an issue (`#123`) **and** says what it
+means — at least 8 characters of explanation besides the reference — CI checks
+both.
 
-## The three commands
+Either shape must carry a **positive** integer: `0` and negatives are malformed,
+not caps. A negative number would subtract from the allowlist total and quietly
+mint budget headroom (which is how `--override` used to be reachable by editing
+one integer), so the checker now refuses the whole baseline instead of summing
+around it.
+
+## The four commands
 
 ```bash
 # 1. Check (what CI runs). Nothing is written.
@@ -58,9 +66,11 @@ node scripts/check-file-length.mjs --override <path> --reason "<why> (#NNN)"
 node scripts/check-file-length.mjs --raise-budget <n> --reason "<why> (#NNN)"
 ```
 
-Exit codes: `0` ok, `1` policy violation (check failed, or a write was refused
-because the tree/budget would get worse), `2` usage error or refusal to write
-(missing `--reason`, untracked path, …).
+Exit codes: `0` ok, `1` policy violation, `2` usage error or refusal to write
+(missing `--reason`, untracked path, …). A **malformed allowlist** — a
+non-object top level, a cap that is not a positive integer, a missing or
+content-free reason — is fatal everywhere: exit `1` in check mode (so a
+corrupted baseline can never be a green CI run) and exit `2` before any write.
 
 ### `--update` is one-way
 
@@ -75,13 +85,20 @@ needs a decision, `--update` exits non-zero, lists exactly which paths need one,
 and leaves the allowlist byte-for-byte unchanged — there is no partial write.
 On an already-current tree it is a no-op.
 
+One consequence is worth knowing before you hit it: while any **unlisted**
+over-limit file exists, `--update` refuses the whole refresh, so you cannot
+free budget first and legitimise that same file in one step — shrink or split it
+under 300 lines (or record it with `--override`) before re-baselining.
+
 ### `--override` is the only way up
 
-`--override` refuses without `--reason`, when the reason does not reference an
-issue, when the path is not a tracked production file, and when the file is not
-actually over 300 lines. It stores `{ "max": <lines>, "reason": "<why>" }`,
-prints `old -> new` and the budget delta, and — like `--update` — refuses to
-write a baseline that would break the global budget.
+`--override` refuses without `--reason`, when the reason is a bare issue ref
+(`--reason "#999"`), when the path is not a tracked production file, and when
+the file is not actually over 300 lines. A reason is prose *plus* a ref: `#123`
+**and** at least 8 characters of explanation around it. It stores
+`{ "max": <lines>, "reason": "<why>" }`, prints `old -> new` and the budget
+delta, and — like `--update` — refuses to write a baseline that would break the
+global budget.
 
 ## Why a global budget
 
@@ -98,9 +115,16 @@ lower or remove another entry (split a file, delete dead code) so the total
 fits.
 
 Raising the ceiling is deliberately awkward and cannot be reached from
-`--update`: it needs its own flag, a reason that references an issue, and it
-prints a loud warning. If you raise it, quote that reason in the commit message
-and the PR body.
+`--update`: it needs its own flag, a reason that references an issue (and says
+what it means), and it prints a loud warning. The reason is also recorded
+durably in `scripts/file-length-budget.json` as `raised_reason`, next to the
+number it raised, so `git log -p` shows both the why and the how-much without
+anyone having to remember a terminal scrollback; if the reason cannot be
+recorded, the raise is refused. If you raise the budget, still quote that reason
+in the commit message and the PR body.
+
+The starter shape is `{ "max_total_lines": <n>, "note": "<one line>" }`;
+`--raise-budget` preserves `note` and adds `raised_reason`.
 
 The budget never needs to be checked by hand: CI fails if the sum exceeds it.
 
@@ -144,5 +168,13 @@ The budget never needs to be checked by hand: CI fails if the sum exceeds it.
 - Run the check before pushing; it takes well under a second.
 - `--update` after a split is not optional — the stale entry keeps holding
   budget lines hostage. The checker prints a `note:` when entries are stale.
-- Never hand-edit a number upward in the allowlist. CI will notice, and the PR
-  will be asked for the reason the flag would have recorded.
+- Never hand-edit a number upward in the allowlist — use `--override`, which
+  records the reason next to the number. Be precise about what CI can and cannot
+  see. `check` notices **(a)** a file above its recorded max, **(b)** an
+  over-limit file with no entry at all, and **(c)** the **sum** of every entry
+  exceeding `max_total_lines`. It does **not** notice a per-entry raise that
+  leaves the sum under the budget: the total is the only thing that binds, so a
+  hand-edited number is undetectable unless the total is already tight enough to
+  go over. That is exactly why the `--override` ceremony exists — the reason is
+  what a reviewer can check, and the tight budget is what turns the *next*
+  silent raise into a loud failure rather than nobody noticing at all.

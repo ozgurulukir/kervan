@@ -12,13 +12,17 @@ import { after, describe, test } from "node:test";
 
 import {
   MAX_LINES,
+  MIN_REASON_PROSE,
   budgetStatus,
+  buildRaisedBudget,
   checkSourceFiles,
   countLines,
   getMax,
   getReason,
+  isValidReason,
   parseArgs,
   planUpdate,
+  reasonProse,
   runCli,
   sumMaxes,
   validateAllowlist,
@@ -64,6 +68,7 @@ function setup({ allowlist = {}, budget = 1_000_000, files = [] } = {}) {
       }),
     allowlistText: () => read(allowlistPath),
     allowlist: () => JSON.parse(read(allowlistPath)),
+    budgetText: () => read(budgetPath),
     budget: () => JSON.parse(read(budgetPath)),
   };
 }
@@ -342,6 +347,146 @@ describe("--update is one-way", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// PR #433 review regressions. A negative plain-number cap minted budget
+// headroom, a malformed top-level shape sailed through the validator, and a
+// raised budget's reason died with the terminal. These are the tests whose
+// absence let that through.
+// ---------------------------------------------------------------------------
+
+describe("allowlist integrity — a cap is always a positive integer", () => {
+  test("a negative plain-number entry fails CHECK mode too, not just write modes", () => {
+    const status = setup({
+      allowlist: { "big.ts": 400, "path/that/does/not/exist.rs": -1000 },
+      budget: 100_000,
+      files: [{ path: "big.ts", lines: 400 }],
+    });
+    const before = status.allowlistText();
+
+    // Check mode is what CI runs: a corrupted baseline must never be green.
+    const check = status.invoke([]);
+    assert.equal(check.exitCode, 1, "check mode must fail on a negative cap");
+    assert.match(check.stderr, /is malformed/);
+    assert.match(
+      check.stderr,
+      /path\/that\/does\/not\/exist\.rs: entry must be a positive integer/,
+    );
+
+    // ...and the write modes refuse instead of "fixing" it behind your back.
+    const update = status.invoke(["--update"]);
+    assert.equal(update.exitCode, 2);
+    assert.match(update.stderr, /is malformed/);
+
+    const override = status.invoke([
+      "--override",
+      "big.ts",
+      "--reason",
+      "split pending (#999)",
+    ]);
+    assert.equal(override.exitCode, 2);
+    assert.match(override.stderr, /is malformed/);
+
+    assert.equal(
+      status.allowlistText(),
+      before,
+      "no mode may rewrite a malformed baseline",
+    );
+  });
+
+  test("a zero cap is rejected just like a negative one", () => {
+    assert.equal(getMax(0), null);
+    assert.equal(getMax({ max: 0, reason: "split pending (#999)" }), null);
+    assert.equal(getMax(1), 1);
+
+    const problems = validateAllowlist({ "free-lunch.ts": 0 });
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /entry must be a positive integer/);
+
+    const status = setup({
+      allowlist: { "big.ts": 400, "free-lunch.ts": 0 },
+      budget: 100_000,
+      files: [{ path: "big.ts", lines: 400 }],
+    });
+    const result = status.invoke([]);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, /free-lunch\.ts: entry must be a positive integer/);
+  });
+
+  test("rejects top-level shapes that are not one JSON object", () => {
+    for (const shape of [[], [1, 2, 3], null, "x", 42]) {
+      const problems = validateAllowlist(shape);
+      assert.equal(
+        problems.length,
+        1,
+        `${JSON.stringify(shape)} must yield exactly one problem`,
+      );
+      assert.match(problems[0], /top-level value must be a JSON object/);
+
+      const status = setup({
+        allowlist: shape,
+        budget: 100_000,
+        files: [under("small.ts")],
+      });
+      const check = status.invoke([]);
+      assert.equal(
+        check.exitCode,
+        1,
+        `${JSON.stringify(shape)}: check mode must fail as malformed`,
+      );
+      assert.match(check.stderr, /is malformed/);
+      assert.match(check.stderr, /top-level value must be a JSON object/);
+
+      const update = status.invoke(["--update"]);
+      assert.equal(update.exitCode, 2);
+      assert.match(update.stderr, /is malformed/);
+    }
+  });
+});
+
+describe("the budget bypass (#433 regression)", () => {
+  test("a negative entry does not reduce the total, so --override keeps refusing", () => {
+    // The shape of the real repo: the allowlist total sits exactly on the
+    // budget, and one file grows by 108 lines. Recorded with a ghost -1000
+    // entry, the old checker reported the same override as comfortably inside
+    // the budget and wrote it (exit 0).
+    const status = setup({
+      allowlist: { "big.ts": 593, "path/that/does/not/exist.rs": -1000 },
+      budget: 593,
+      files: [{ path: "big.ts", lines: 701 }],
+    });
+
+    // 1. The arithmetic: the ghost contributes nothing to the sum.
+    assert.equal(
+      sumMaxes(status.allowlist()),
+      593,
+      "a negative cap must not subtract from the allowlist total",
+    );
+
+    // 2. The override path: replaying the override that the bypass made
+    //    possible still overruns the budget by 108 lines.
+    const candidate = { ...status.allowlist(), "big.ts": 701 };
+    const projected = budgetStatus({
+      allowlist: candidate,
+      budget: { max_total_lines: 593 },
+    });
+    assert.equal(projected.total, 701);
+    assert.equal(projected.overBy, 108);
+    assert.equal(projected.ok, false);
+
+    // 3. The CLI: the override is refused and nothing is written.
+    const before = status.allowlistText();
+    const result = status.invoke([
+      "--override",
+      "big.ts",
+      "--reason",
+      "split pending (#999)",
+    ]);
+    assert.notEqual(result.exitCode, 0, "the bypass must not reach exit 0");
+    assert.equal(status.allowlistText(), before);
+    assert.match(result.stderr, /is malformed/);
+  });
+});
+
 describe("--override", () => {
   test("refuses without a reason and writes nothing", () => {
     const status = setup({ allowlist: {}, files: [over("big.ts")] });
@@ -364,6 +509,35 @@ describe("--override", () => {
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /requires --reason/);
     assert.equal(status.allowlistText(), before);
+  });
+
+  test('a bare issue ref is not a reason: "#999" is refused, prose is accepted', () => {
+    assert.equal(isValidReason("#999"), false);
+    assert.equal(reasonProse("#999"), "");
+    assert.equal(isValidReason("wait (#999)"), false, "7 chars of prose is too thin");
+    assert.equal(reasonProse("wait (#999)"), "wait()");
+    assert.equal(isValidReason("split pending (#999)"), true);
+    assert.ok(reasonProse("split pending (#999)").length >= MIN_REASON_PROSE);
+
+    const status = setup({ allowlist: {}, files: [over("big.ts", 120)] });
+    const before = status.allowlistText();
+
+    const refused = status.invoke(["--override", "big.ts", "--reason", "#999"]);
+    assert.equal(refused.exitCode, 2);
+    assert.match(refused.stderr, /at least 8 characters of why/);
+    assert.equal(status.allowlistText(), before);
+
+    const accepted = status.invoke([
+      "--override",
+      "big.ts",
+      "--reason",
+      "split pending (#999)",
+    ]);
+    assert.equal(accepted.exitCode, 0, accepted.stderr);
+    assert.deepEqual(status.allowlist()["big.ts"], {
+      max: 420,
+      reason: "split pending (#999)",
+    });
   });
 
   test("accepts a reason naming an issue and stores an object entry", () => {
@@ -411,7 +585,7 @@ describe("--override", () => {
       "--override",
       "nope.ts",
       "--reason",
-      "why (#1)",
+      "unsplit helper (#1)",
     ]);
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /not a tracked production source file/);
@@ -424,7 +598,7 @@ describe("--override", () => {
       "--override",
       "small.ts",
       "--reason",
-      "why (#1)",
+      "unsplit helper (#1)",
     ]);
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /at or under the 300-line limit/);
@@ -484,7 +658,7 @@ describe("--raise-budget", () => {
       "--raise-budget",
       "1200",
       "--reason",
-      "climb (#12)",
+      "budget climb (#12)",
     ]);
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /below the current baseline/);
@@ -497,7 +671,7 @@ describe("--raise-budget", () => {
       "--raise-budget",
       "1000",
       "--reason",
-      "same (#12)",
+      "same total (#12)",
     ]);
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /can only increase/);
@@ -517,6 +691,47 @@ describe("--raise-budget", () => {
     assert.match(result.stderr, /WARNING/);
     assert.match(result.stderr, /1,000 -> 2,500/);
     assert.match(result.stderr, /team grew \(#999\)/);
+  });
+
+  test("records the reason durably as raised_reason, reparsed from disk", () => {
+    const status = setup({ allowlist: { "a.ts": 900 }, budget: 1000 });
+    const result = status.invoke([
+      "--raise-budget",
+      "2500",
+      "--reason",
+      "web gateway surface (#460)",
+    ]);
+    assert.equal(result.exitCode, 0, result.stderr);
+
+    // On disk, not only on stderr...
+    assert.match(
+      status.budgetText(),
+      /"raised_reason": "web gateway surface \(#460\)"/,
+    );
+    // ...and it survives a re-parse, next to the untouched shape.
+    const reparsed = status.budget();
+    assert.equal(reparsed.raised_reason, "web gateway surface (#460)");
+    assert.equal(reparsed.max_total_lines, 2500);
+    assert.equal(reparsed.note, "fixture budget");
+  });
+
+  test("refuses to raise when the reason cannot be recorded", () => {
+    // A cap-sized explanation (or a bare ref) cannot be stored as provenance,
+    // so the helper returns null and the CLI never writes the new ceiling.
+    assert.equal(buildRaisedBudget({ note: "n" }, 2000, "#460"), null);
+    assert.equal(buildRaisedBudget({ note: "n" }, 2000, "thin (#460)"), null);
+    assert.equal(buildRaisedBudget({ note: "n" }, 2000, undefined), null);
+    assert.deepEqual(buildRaisedBudget({ note: "n" }, 2000, "gateway surface (#460)"), {
+      max_total_lines: 2000,
+      note: "n",
+      raised_reason: "gateway surface (#460)",
+    });
+
+    const status = setup({ allowlist: {}, budget: 1000 });
+    const before = status.budgetText();
+    const result = status.invoke(["--raise-budget", "2000", "--reason", "#460"]);
+    assert.equal(result.exitCode, 2);
+    assert.equal(status.budgetText(), before);
   });
 
   test("is not reachable from --update", () => {

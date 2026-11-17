@@ -21,16 +21,29 @@
 //                                 {"max": <lines>, "reason": <why>} so the
 //                                 justification lives next to the number.
 //                                 Plain numbers (the legacy shape) are still
-//                                 accepted and never rewritten in bulk.
+//                                 accepted and never rewritten in bulk. Every
+//                                 cap, whatever its shape, must be a positive
+//                                 integer.
 //   --raise-budget <n> --reason "<why> (#NNN)"
 //                                 raise the global budget. Deliberately not
-//                                 reachable from --update.
+//                                 reachable from --update. The reason is
+//                                 recorded durably as "raised_reason" in the
+//                                 budget file, next to the number it raised.
+//
+// A reason is prose plus an issue reference: it must name an issue (#NNN) AND
+// carry at least MIN_REASON_PROSE characters of explanation beyond it, so
+// --reason "#999" is not a reason.
+//
+// The allowlist must be a JSON object at the top level, and a malformed entry is
+// fatal in check mode too (exit 1) — a corrupted baseline must never produce a
+// green CI run.
 //
 // Neither --update nor --override may produce a baseline whose allowlist total
 // exceeds the global budget: growth has to be paid for by shrinking something
 // else (or, rarely and loudly, by --raise-budget).
 //
-// Exit codes: 0 ok, 1 policy violation, 2 usage error / refusal to write.
+// Exit codes: 0 ok, 1 policy violation (including a malformed baseline while
+// checking), 2 usage error / refusal to write.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -41,6 +54,8 @@ export const MAX_LINES = 300;
 export const ALLOWLIST_REL_PATH = "scripts/file-length-allowlist.json";
 export const BUDGET_REL_PATH = "scripts/file-length-budget.json";
 export const ISSUE_REF = /#\d+/;
+/** Minimum non-whitespace, non-issue-ref characters a reason must carry. */
+export const MIN_REASON_PROSE = 8;
 
 /** Human-readable thousands separators ("149741" -> "149,741"). */
 export function fmtNum(n) {
@@ -56,16 +71,21 @@ export function signed(n) {
 // Entry shapes — a legacy plain number or { max, reason }
 // ---------------------------------------------------------------------------
 
-/** Line cap for an allowlist entry, or null when the entry is malformed. */
+/**
+ * Line cap for an allowlist entry, or null when the entry is malformed.
+ *
+ * BOTH shapes must carry a *positive* integer. A plain number used to be
+ * accepted with no sign check, which meant a single hand-written
+ * `"some/path.rs": -1000` entry silently minted 1,000 lines of budget headroom —
+ * enough to make `--override` (the budget raise) reachable without
+ * `--raise-budget`. A cap is a line count; it can never be zero or negative.
+ */
 export function getMax(entry) {
-  if (typeof entry === "number" && Number.isInteger(entry)) return entry;
-  if (
-    entry &&
-    typeof entry === "object" &&
-    Number.isInteger(entry.max) &&
-    entry.max > 0
-  ) {
-    return entry.max;
+  if (typeof entry === "number") {
+    return Number.isInteger(entry) && entry > 0 ? entry : null;
+  }
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    return Number.isInteger(entry.max) && entry.max > 0 ? entry.max : null;
   }
   return null;
 }
@@ -93,18 +113,38 @@ export function sumMaxes(allowlist) {
   return total;
 }
 
-/** Problems with the allowlist as loaded from disk (empty array == clean). */
+/** Human name for a JSON value's top-level shape, for error messages. */
+function shapeOf(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  return `a ${typeof value}`;
+}
+
+/**
+ * Problems with the allowlist as loaded from disk (empty array == clean).
+ *
+ * The top level must be a JSON *object* mapping path -> cap. `[1,2,3]` and
+ * `null` used to sail straight through this validator (arrays have numeric
+ * keys, and null was coalesced to `{}`), so a corrupted file was reported as
+ * clean instead of as malformed. Anything else is one problem, not an entry.
+ */
 export function validateAllowlist(allowlist) {
   const problems = [];
-  for (const [file, entry] of Object.entries(allowlist ?? {})) {
+  if (allowlist === null || typeof allowlist !== "object" || Array.isArray(allowlist)) {
+    problems.push(
+      `top-level value must be a JSON object mapping path -> cap, got ${shapeOf(allowlist)}`,
+    );
+    return problems;
+  }
+  for (const [file, entry] of Object.entries(allowlist)) {
     const max = getMax(entry);
     if (max === null) {
       problems.push(
-        `${file}: entry must be a positive integer or {"max": <int>, "reason": "<why> (#NNN)"}`,
+        `${file}: entry must be a positive integer or {"max": <int>, "reason": "<why> (#NNN)"} — got ${JSON.stringify(entry)}`,
       );
       continue;
     }
-    if (typeof entry === "object") {
+    if (entry && typeof entry === "object") {
       const reason = getReason(entry);
       if (!reason) {
         problems.push(`${file}: object entry is missing a "reason"`);
@@ -112,18 +152,37 @@ export function validateAllowlist(allowlist) {
         problems.push(
           `${file}: reason must reference an issue, e.g. "extraction blocked (#412)" — got "${reason}"`,
         );
+      } else if (reasonProse(reason).length < MIN_REASON_PROSE) {
+        problems.push(
+          `${file}: reason needs at least ${MIN_REASON_PROSE} characters of explanation ` +
+            `beyond its issue reference — got "${reason}"`,
+        );
       }
     }
   }
   return problems;
 }
 
-/** True when a reason is present and names an issue (#123). */
+/**
+ * A reason with every issue reference and all whitespace stripped out. This is
+ * the part that actually explains *why*; `"#999"` leaves nothing behind.
+ */
+export function reasonProse(reason) {
+  if (typeof reason !== "string") return "";
+  return reason.replace(/#\d+/g, "").replace(/\s+/g, "");
+}
+
+/**
+ * True when a reason is prose *plus* an issue reference: it names an issue
+ * (#123) and carries at least MIN_REASON_PROSE characters of explanation
+ * besides. `--reason "#999"` is a pointer, not a reason, and is refused.
+ */
 export function isValidReason(reason) {
   return (
     typeof reason === "string" &&
     reason.trim().length > 0 &&
-    ISSUE_REF.test(reason)
+    ISSUE_REF.test(reason) &&
+    reasonProse(reason).length >= MIN_REASON_PROSE
   );
 }
 
@@ -468,6 +527,24 @@ export function serialiseBudget(budget) {
   return JSON.stringify(budget, null, 2) + "\n";
 }
 
+/**
+ * The budget document after a raise, with the reason kept as `raised_reason`
+ * next to the number it raised (the old shape — max_total_lines + note — is
+ * preserved). Returns null when the reason is not a recordable string, which the
+ * caller must treat as "refuse to write": a raised ceiling whose provenance
+ * cannot be stored is exactly the silent growth the budget exists to stop.
+ */
+export function buildRaisedBudget(budget, maxTotalLines, reason) {
+  if (typeof reason !== "string" || reasonProse(reason).length < MIN_REASON_PROSE) {
+    return null;
+  }
+  if (!ISSUE_REF.test(reason)) return null;
+  const next = { max_total_lines: maxTotalLines };
+  if (budget && budget.note !== undefined) next.note = budget.note;
+  next.raised_reason = reason;
+  return next;
+}
+
 function normaliseRepoPath(cwd, candidate) {
   const abs = path.resolve(cwd, candidate);
   return path.relative(cwd, abs).split(path.sep).join("/");
@@ -522,15 +599,26 @@ export function runCli(argv = [], options = {}) {
   const budget = readJson(budgetPath, null);
   const problems = validateAllowlist(allowlist);
   if (problems.length > 0) {
+    // Fatal in EVERY mode. In check mode this is a policy violation (exit 1)
+    // so a corrupted allowlist can never hand back a green CI run; before a
+    // write it is a refusal (exit 2) because nothing may be written from it.
     return badBaseline([
-      `${allowlistLabel} is malformed — fix it by hand before running any write mode:`,
+      `${allowlistLabel} is malformed — ${
+        opts.mode === "check"
+          ? "the baseline cannot be trusted until it is fixed"
+          : "fix it by hand before running any write mode"
+      }:`,
       ...problems.map((p) => `  - ${p}`),
+      "",
+      "Caps must be positive integers, reasons must be prose plus an issue",
+      "reference, and the top level must be one JSON object.",
     ]);
   }
   if (!budget || !Number.isInteger(budget.max_total_lines)) {
     return badBaseline([
       `${BUDGET_REL_PATH} is missing or has no integer "max_total_lines".`,
-      `It must look like { "max_total_lines": <n>, "note": "<one line>" }.`,
+      `It must look like { "max_total_lines": <n>, "note": "<one line>" }`,
+      `(plus "raised_reason" once --raise-budget has touched it).`,
     ]);
   }
 
@@ -539,7 +627,8 @@ export function runCli(argv = [], options = {}) {
     if (!isValidReason(opts.reason)) {
       return refuse([
         '--raise-budget requires --reason "<why> (#NNN)" — raising the shared',
-        "line budget needs a reason that names an issue.",
+        "line budget needs prose that names an issue, not just a ref:",
+        `at least ${MIN_REASON_PROSE} characters of explanation besides #NNN.`,
         "",
         USAGE,
       ]);
@@ -559,13 +648,27 @@ export function runCli(argv = [], options = {}) {
         `sums to ${fmtNum(total)} lines. The budget must not be below the current baseline.`,
       ]);
     }
-    const nextBudget = { max_total_lines: opts.budget, note: budget.note };
-    fs.writeFileSync(budgetPath, serialiseBudget(nextBudget));
+    // The reason used to live only on stderr, so the provenance of a raised
+    // ceiling evaporated with the terminal. Record it in the budget file itself;
+    // if it cannot be recorded, refuse to raise at all.
+    const nextBudget = buildRaisedBudget(budget, opts.budget, opts.reason);
+    const serialised = nextBudget === null ? null : serialiseBudget(nextBudget);
+    if (
+      serialised === null ||
+      JSON.parse(serialised).raised_reason !== opts.reason
+    ) {
+      return refuse([
+        `Refusing to raise the budget: the reason cannot be recorded in ${BUDGET_REL_PATH}.`,
+        "A raised ceiling without durable provenance is just a bigger number.",
+      ]);
+    }
+    fs.writeFileSync(budgetPath, serialised);
     stderr.push(
       "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
       "!! WARNING: the global file-length budget was RAISED.",
       `!!   ${fmtNum(current)} -> ${fmtNum(opts.budget)} lines (+${fmtNum(opts.budget - current)})`,
       `!!   reason: ${opts.reason}`,
+      `!!   (recorded as "raised_reason" in ${BUDGET_REL_PATH})`,
       "!! Quote that reason in the commit message and the PR body. Growth is",
       "!! cheaper than shrinking for everyone after you.",
       "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
@@ -653,7 +756,8 @@ export function runCli(argv = [], options = {}) {
     if (!isValidReason(opts.reason)) {
       return refuse([
         '--override requires --reason "<why> (#NNN)".',
-        "An exception without a reason (and an issue) is just a raised ratchet.",
+        "An exception without a reason (and an issue) is just a raised ratchet:",
+        `name the issue AND write at least ${MIN_REASON_PROSE} characters of why.`,
         "",
         USAGE,
       ]);
@@ -732,7 +836,9 @@ export function runCli(argv = [], options = {}) {
   );
   const stale = staleEntries({ allowlist, sourceFiles, maxLines: MAX_LINES });
   if (stale.length > 0) {
-    const freed = stale.reduce((sum, s) => sum + (s.max ?? 0), 0);
+    // A stale entry can only ever free lines; a negative cap would print
+    // "free -1,000 budget lines", so clamp rather than trust the number.
+    const freed = stale.reduce((sum, s) => sum + Math.max(0, s.max ?? 0), 0);
     stdout.push(
       `note: ${stale.length} allowlist ${stale.length === 1 ? "entry is" : "entries are"} stale ` +
         `(file under ${MAX_LINES} lines or no longer tracked) — run --update to free ` +
