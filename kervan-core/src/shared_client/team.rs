@@ -182,6 +182,14 @@ pub(super) async fn scm_team_spawn(
     )
     .with_trust_scope(team_trust_scope)
     .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
+    .with_max_upstream_chars(
+        shared
+            .kervan_config
+            .read()
+            .unwrap()
+            .teams
+            .max_upstream_chars,
+    )
     .with_default_team_budget_usd(
         shared
             .kervan_config
@@ -406,6 +414,14 @@ pub(super) async fn scm_team_execute(
             )
             .with_trust_scope(team_trust_scope)
             .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
+            .with_max_upstream_chars(
+                shared
+                    .kervan_config
+                    .read()
+                    .unwrap()
+                    .teams
+                    .max_upstream_chars,
+            )
             .with_default_team_budget_usd(
                 shared
                     .kervan_config
@@ -591,6 +607,14 @@ pub(super) async fn scm_team_spawn_and_run(
     )
     .with_trust_scope(team_trust_scope)
     .with_telemetry_emit(shared.kervan_config.read().unwrap().teams.telemetry_emit)
+    .with_max_upstream_chars(
+        shared
+            .kervan_config
+            .read()
+            .unwrap()
+            .teams
+            .max_upstream_chars,
+    )
     .with_default_team_budget_usd(
         shared
             .kervan_config

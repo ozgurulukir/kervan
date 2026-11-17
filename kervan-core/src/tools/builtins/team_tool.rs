@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -450,7 +451,32 @@ impl Tool for TeamTool {
 
             // A zero budget override would kill the agent at its first
             // budget check; reject it up front like the policy object does.
+            let mut seen_ids: HashMap<String, usize> = HashMap::new();
             for (idx, agent_val) in agents.iter().enumerate() {
+                let explicit_id = agent_val.get("id").and_then(|v| v.as_str());
+                if let Some(id) = explicit_id {
+                    if !is_valid_agent_id(id) {
+                        return ValidationResult::Invalid {
+                            message: format!(
+                                "agents[{}].id must match [A-Za-z0-9_-]{{1,64}} (got '{}').",
+                                idx, id
+                            ),
+                            code: Some("invalid_agent_id".to_string()),
+                        };
+                    }
+                }
+                let effective_id = explicit_id
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("agent-{}", idx + 1));
+                if let Some(first_idx) = seen_ids.insert(effective_id.clone(), idx) {
+                    return ValidationResult::Invalid {
+                        message: format!(
+                            "Duplicate agent id '{}' at agents[{}] and agents[{}]. Agent ids must be unique.",
+                            effective_id, first_idx, idx
+                        ),
+                        code: Some("duplicate_agent_id".to_string()),
+                    };
+                }
                 if agent_val.get("max_tokens").and_then(|v| v.as_u64()) == Some(0) {
                     return ValidationResult::Invalid {
                         message: format!("agents[{}].max_tokens must be at least 1 token.", idx),
@@ -610,6 +636,7 @@ impl Tool for TeamTool {
             team_kit,
         )
         .with_telemetry_emit(self.config.telemetry_emit)
+        .with_max_upstream_chars(self.config.max_upstream_chars)
         .with_event_sender(event_tx);
 
         let result = executor.execute(team).await;
@@ -625,6 +652,16 @@ impl Tool for TeamTool {
             &budget_warnings,
         ))
     }
+}
+
+/// Agent ids become session ids, worktree directories and branch names, so
+/// restrict them to a safe, bounded charset before any of those are derived.
+fn is_valid_agent_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn agent_item_schema() -> Value {
@@ -813,7 +850,7 @@ fn populate_team_agents(config: &TeamsConfig, team: &mut AgentTeam, input: &Valu
                 sub_agent.output_file = Some(out_file.to_string());
             }
             sub_agent.deliverables = crate::mesh::cas_publish::requested_deliverables(agent_val);
-            team.add_agent(sub_agent);
+            team.add_agent(sub_agent).expect("unique agent id");
         }
         return;
     }
@@ -847,7 +884,7 @@ fn populate_team_agents(config: &TeamsConfig, team: &mut AgentTeam, input: &Valu
             agent = agent.with_required_capabilities(top_caps.clone());
         }
         agent = agent.with_fallback_local(top_fallback);
-        team.add_agent(agent);
+        team.add_agent(agent).expect("unique agent id");
     }
 }
 
@@ -1239,10 +1276,10 @@ fn apply_template(team: &mut AgentTeam, template_name: &str, task: &str) {
                 .metadata
                 .insert("role".to_string(), "Lead Architect".to_string());
 
-            team.add_agent(sec);
-            team.add_agent(perf);
-            team.add_agent(qa);
-            team.add_agent(synth);
+            team.add_agent(sec).expect("unique agent id");
+            team.add_agent(perf).expect("unique agent id");
+            team.add_agent(qa).expect("unique agent id");
+            team.add_agent(synth).expect("unique agent id");
         }
         "refactor_analysis" => {
             team.mode = TeamMode::Sequence;
@@ -1267,8 +1304,8 @@ fn apply_template(team: &mut AgentTeam, template_name: &str, task: &str) {
                 .metadata
                 .insert("role".to_string(), "Refactor Planner".to_string());
 
-            team.add_agent(analyzer);
-            team.add_agent(planner);
+            team.add_agent(analyzer).expect("unique agent id");
+            team.add_agent(planner).expect("unique agent id");
         }
         "test_coverage" => {
             team.mode = TeamMode::Sequence;
@@ -1293,15 +1330,15 @@ fn apply_template(team: &mut AgentTeam, template_name: &str, task: &str) {
                 .metadata
                 .insert("role".to_string(), "Test Author".to_string());
 
-            team.add_agent(runner);
-            team.add_agent(author);
+            team.add_agent(runner).expect("unique agent id");
+            team.add_agent(author).expect("unique agent id");
         }
         _ => {
             let mut worker = SubAgent::new("worker-1", task.to_string()).with_name("Worker");
             worker
                 .metadata
                 .insert("role".to_string(), "Worker".to_string());
-            team.add_agent(worker);
+            team.add_agent(worker).expect("unique agent id");
         }
     }
 }
@@ -1497,6 +1534,55 @@ mod tests {
             .validate_input(&json!({"task": "X"}), &ctx)
             .await;
         assert!(matches!(res, ValidationResult::Invalid { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_team_tool_rejects_duplicate_and_unsafe_agent_ids() {
+        let client = make_api_client();
+        let kit = crate::engine::kit::HeadlessEngineKit::for_test();
+        let tool = TeamTool::new_with_full_tools(client, vec![], kit);
+        let ctx = make_context();
+
+        let duplicate = json!({
+            "task": "Audit",
+            "agents": [
+                {"id": "worker", "prompt": "first"},
+                {"id": "worker", "prompt": "second"}
+            ]
+        });
+        match tool.validate_input(&duplicate, &ctx).await {
+            ValidationResult::Invalid { code, message } => {
+                assert_eq!(code.as_deref(), Some("duplicate_agent_id"));
+                assert!(
+                    message.contains("agents[0]") && message.contains("agents[1]"),
+                    "error lists both indices: {message}"
+                );
+            }
+            _ => panic!("duplicate ids must be rejected"),
+        }
+
+        let unsafe_id = json!({
+            "task": "Audit",
+            "agents": [{"id": "bad id!", "prompt": "first"}]
+        });
+        match tool.validate_input(&unsafe_id, &ctx).await {
+            ValidationResult::Invalid { code, .. } => {
+                assert_eq!(code.as_deref(), Some("invalid_agent_id"));
+            }
+            _ => panic!("unsafe id must be rejected"),
+        }
+
+        let safe = json!({
+            "task": "Audit",
+            "agents": [
+                {"id": "worker_1", "prompt": "first"},
+                {"id": "worker-2", "prompt": "second"}
+            ]
+        });
+        assert!(matches!(
+            tool.validate_input(&safe, &ctx).await,
+            ValidationResult::Ok
+        ));
     }
 
     #[test]

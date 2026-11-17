@@ -1832,7 +1832,8 @@ fn start_fixture_engine(shared: &SharedState) {
         )
         // Fixture teams reach the executor without a budget; the configured
         // default cost cap becomes their team-level backstop.
-        .with_default_team_budget_usd(cfg.teams.max_total_budget_usd),
+        .with_default_team_budget_usd(cfg.teams.max_total_budget_usd)
+        .with_max_upstream_chars(cfg.teams.max_upstream_chars),
     );
     let dispatcher = std::sync::Arc::new(
         crate::engine::fixture_dispatch::TeamDispatcher::new(executor)

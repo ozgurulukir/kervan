@@ -461,10 +461,19 @@ pub struct TeamsConfig {
     /// this knob only silences the telemetry-enriched rollup emit.
     #[serde(default = "default_true")]
     pub telemetry_emit: bool,
+    /// Maximum characters of any single upstream agent result injected into a
+    /// downstream agent prompt. Bounds context growth and fences inter-agent
+    /// prompt injection. Global-only: a repo-local config cannot weaken it.
+    #[serde(default = "default_teams_max_upstream_chars")]
+    pub max_upstream_chars: usize,
 }
 
 fn default_teams_max_team_duration_secs() -> Option<u64> {
     Some(1800)
+}
+
+fn default_teams_max_upstream_chars() -> usize {
+    8000
 }
 
 impl Default for TeamsConfig {
@@ -485,6 +494,7 @@ impl Default for TeamsConfig {
             tool_permissions: TeamToolPermissions::ReadOnly,
             lean_subagent_context: default_true(),
             telemetry_emit: default_true(),
+            max_upstream_chars: default_teams_max_upstream_chars(),
         }
     }
 }
@@ -2347,6 +2357,15 @@ pub(crate) mod tests {
         let config: KervanConfig =
             serde_json::from_str(r#"{"teams": {"telemetry_emit": false}}"#).unwrap();
         assert!(!config.teams.telemetry_emit);
+    }
+
+    #[test]
+    fn test_teams_max_upstream_chars_knob() {
+        let config: KervanConfig = serde_json::from_str(r#"{"teams": {}}"#).unwrap();
+        assert_eq!(config.teams.max_upstream_chars, 8000);
+        let config: KervanConfig =
+            serde_json::from_str(r#"{"teams": {"max_upstream_chars": 2000}}"#).unwrap();
+        assert_eq!(config.teams.max_upstream_chars, 2000);
     }
 
     #[test]

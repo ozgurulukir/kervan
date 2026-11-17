@@ -665,7 +665,7 @@ async fn test_team_executor_remote_node_selector_dispatch() {
 
     let mut team = AgentTeam::new("team-mesh", "Test mesh dispatch").with_mode(TeamMode::Parallel);
     let agent = SubAgent::new("agent-remote", "whoami").with_node_affinity("laptop-wsl");
-    team.add_agent(agent);
+    team.add_agent(agent).expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(
@@ -730,7 +730,7 @@ async fn test_team_executor_affinity_not_found_fails_loudly_no_local_execution()
     let agent = SubAgent::new("agent-unmatched", "hostname; whoami")
         .with_node_affinity("non-existent-box")
         .with_fallback_local(false);
-    team.add_agent(agent);
+    team.add_agent(agent).expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(
@@ -883,7 +883,7 @@ async fn test_team_executor_rejects_forged_attestation() {
     let mut team =
         AgentTeam::new("team-forged", "Forged attestation must fail").with_mode(TeamMode::Parallel);
     let agent = SubAgent::new("agent-forged", "whoami").with_node_affinity("laptop-wsl");
-    team.add_agent(agent);
+    team.add_agent(agent).expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(!res.success, "Forged attestation must fail the team");
@@ -931,7 +931,7 @@ async fn test_team_executor_fallback_local_runs_locally_with_provenance() {
     let agent = SubAgent::new("agent-fallback", "hostname")
         .with_node_affinity("non-existent-box")
         .with_fallback_local(true);
-    team.add_agent(agent);
+    team.add_agent(agent).expect("unique agent id");
 
     let res = executor.execute(team).await;
     // The fake API client cannot complete a real engine run, so the agent may
@@ -1003,7 +1003,7 @@ async fn test_team_executor_dag_mode_remote_dispatch() {
 
     let mut team = AgentTeam::new("team-dag", "DAG remote dispatch").with_mode(TeamMode::Dag);
     let agent = SubAgent::new("dag-remote", "whoami").with_node_affinity("laptop-wsl");
-    team.add_agent(agent);
+    team.add_agent(agent).expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(
@@ -1073,7 +1073,7 @@ async fn test_team_executor_sequence_mode_remote_dispatch() {
     let mut team =
         AgentTeam::new("team-seq", "Sequence remote dispatch").with_mode(TeamMode::Sequence);
     let agent = SubAgent::new("seq-remote", "whoami").with_node_affinity("laptop-wsl");
-    team.add_agent(agent);
+    team.add_agent(agent).expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(
@@ -1133,7 +1133,7 @@ async fn test_team_executor_untrusted_peer_rejected_before_execution() {
     let mut team =
         AgentTeam::new("team-tier", "Untrusted peer rejection").with_mode(TeamMode::Parallel);
     let agent = SubAgent::new("agent-tier", "hostname").with_node_affinity("guarded-box");
-    team.add_agent(agent);
+    team.add_agent(agent).expect("unique agent id");
 
     let res = executor.execute(team).await;
     assert!(!res.success, "Untrusted peer must fail the team loudly");

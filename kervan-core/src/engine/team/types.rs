@@ -91,6 +91,13 @@ pub enum SubAgentStatus {
     Skipped,
 }
 
+impl SubAgentStatus {
+    /// Terminal statuses are never overwritten by abort/stall cleanup.
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Skipped)
+    }
+}
+
 impl std::fmt::Display for SubAgentStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -496,11 +503,22 @@ impl AgentTeam {
     }
 
     /// Add a sub-agent to the team, assigning a deterministic session ID if not set.
-    pub fn add_agent(&mut self, mut agent: SubAgent) {
+    ///
+    /// Returns an error on a duplicate id. Every downstream lookup is
+    /// first-match-wins, so a duplicate would silently drop the second
+    /// agent's result, session and worktree — reject it at the source.
+    pub fn add_agent(&mut self, mut agent: SubAgent) -> Result<(), String> {
+        if self.agents.iter().any(|a| a.id == agent.id) {
+            return Err(format!(
+                "Duplicate agent id '{}' in team '{}'",
+                agent.id, self.id
+            ));
+        }
         if agent.session_id.is_none() {
             agent.session_id = Some(format!("team-{}-{}", self.id, agent.id));
         }
         self.agents.push(agent);
+        Ok(())
     }
 
     /// Create parallel agents with the same prompt.
@@ -510,7 +528,8 @@ impl AgentTeam {
                 format!("agent-{}", i),
                 format!("{} (part {})", prompt_prefix, i + 1),
             );
-            self.add_agent(agent);
+            self.add_agent(agent)
+                .expect("generated agent ids are unique");
         }
     }
 
@@ -775,10 +794,10 @@ mod tests {
 
         let mut agent1 = SubAgent::new("agent-1", "Task 1");
         agent1.complete("Result 1".to_string(), 100, 0.01);
-        team.add_agent(agent1);
+        team.add_agent(agent1).expect("unique agent id");
 
         let agent2 = SubAgent::new("agent-2", "Task 2");
-        team.add_agent(agent2);
+        team.add_agent(agent2).expect("unique agent id");
 
         let results = team.collect_results();
         assert_eq!(results.len(), 1);
@@ -791,14 +810,14 @@ mod tests {
 
         let mut agent1 = SubAgent::new("agent-1", "Task 1");
         agent1.complete("Result".to_string(), 100, 0.01);
-        team.add_agent(agent1);
+        team.add_agent(agent1).expect("unique agent id");
 
         let mut agent2 = SubAgent::new("agent-2", "Task 2");
         agent2.fail("Error".to_string());
-        team.add_agent(agent2);
+        team.add_agent(agent2).expect("unique agent id");
 
         let agent3 = SubAgent::new("agent-3", "Task 3");
-        team.add_agent(agent3);
+        team.add_agent(agent3).expect("unique agent id");
 
         team.calculate_totals();
         let summary = team.summary();
@@ -856,8 +875,8 @@ mod tests {
         let mut team = AgentTeam::new("alpha", "Collaborative task");
         let agent1 = SubAgent::new("agent-1", "Task 1");
         let agent2 = SubAgent::new("agent-2", "Task 2").with_session_id("custom-session-id");
-        team.add_agent(agent1);
-        team.add_agent(agent2);
+        team.add_agent(agent1).expect("unique agent id");
+        team.add_agent(agent2).expect("unique agent id");
 
         // agent1 was assigned team-alpha-agent-1 by add_agent
         assert_eq!(
@@ -902,5 +921,36 @@ mod tests {
                 .map(String::as_str),
             Some("handoff")
         );
+    }
+
+    #[test]
+    fn test_add_agent_rejects_duplicate_id() {
+        let mut team = AgentTeam::new("team-1", "Task");
+        team.add_agent(SubAgent::new("worker", "First"))
+            .expect("first agent accepted");
+
+        let err = team
+            .add_agent(SubAgent::new("worker", "Second"))
+            .expect_err("duplicate id must be rejected");
+        assert!(err.contains("worker"), "error names the duplicate: {err}");
+        assert_eq!(team.agents.len(), 1, "no duplicate agent was appended");
+
+        // A distinct id still succeeds after a rejected duplicate.
+        team.add_agent(SubAgent::new("other", "Third"))
+            .expect("distinct id accepted");
+        assert_eq!(team.agents.len(), 2);
+        assert_eq!(
+            team.agents[1].session_id.as_deref(),
+            Some("team-team-1-other")
+        );
+    }
+
+    #[test]
+    fn test_sub_agent_status_is_terminal() {
+        assert!(!SubAgentStatus::Pending.is_terminal());
+        assert!(!SubAgentStatus::Running.is_terminal());
+        assert!(SubAgentStatus::Completed.is_terminal());
+        assert!(SubAgentStatus::Failed.is_terminal());
+        assert!(SubAgentStatus::Skipped.is_terminal());
     }
 }
