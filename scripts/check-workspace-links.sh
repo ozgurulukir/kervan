@@ -12,7 +12,7 @@
 # Usage:
 #   scripts/check-workspace-links.sh          # report only (exit 1 if broken)
 #   scripts/check-workspace-links.sh --fix    # report + repair known links
-set -uo pipefail
+set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root" || exit 1

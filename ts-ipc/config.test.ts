@@ -12,7 +12,6 @@ import {
   normalizeProfiles,
   syncProfilesToLegacy,
   createDefaultConfig,
-  type KervanConfig,
 } from "./config.js";
 
 test("configPath respects precedence: customPath > KERVAN_CONFIG_PATH > KERVAN_HOME > default", () => {

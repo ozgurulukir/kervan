@@ -1,6 +1,9 @@
 #!/bin/bash
 # Kervan Installer — installs kervan command globally
-set -e
+# Fail on errors, unset variables and pipeline failures (#474): the installer
+# performs recursive deletes against KERVAN_HOME, so a half-initialised
+# variable must abort rather than expand to empty and re-target the delete.
+set -euo pipefail
 
 # Ensure execution with bash even if invoked with 'sh install.sh'
 if [ -z "$BASH_VERSION" ]; then
@@ -10,6 +13,19 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR="${KERVAN_HOME:-$HOME/.kervan}"
 BIN_DIR="${KERVAN_BIN_DIR:-$HOME/.local/bin}"
+
+# The installer runs `rm -rf "$INSTALL_DIR/..."` in several places. Refuse a
+# KERVAN_HOME override that would let those deletes destroy unrelated data:
+# a non-absolute path, the filesystem root, or the home directory itself (#474).
+if [ -z "$INSTALL_DIR" ] || [ ! "$INSTALL_DIR" = "${INSTALL_DIR#/}" ] || [ "$INSTALL_DIR" = "/" ]; then
+  echo "error: KERVAN_HOME must be a non-empty absolute path other than '/', got: '$INSTALL_DIR'" >&2
+  exit 1
+fi
+if [ "$INSTALL_DIR" = "$HOME" ] || [ "$INSTALL_DIR" = "$HOME/" ]; then
+  echo "error: refusing to install into KERVAN_HOME='$INSTALL_DIR' — the installer runs recursive deletes against it and would destroy your home directory." >&2
+  echo "       Set KERVAN_HOME to a dedicated directory such as \$HOME/.kervan." >&2
+  exit 1
+fi
 
 FORCE_DEPS=0
 for arg in "$@"; do
@@ -37,8 +53,15 @@ echo "✓ Rust core built"
 # node_modules shared by all TS packages (ts-ipc + 4 gateways).
 if [ ! -d "$SCRIPT_DIR/node_modules" ] || [ "$FORCE_DEPS" -eq 1 ]; then
   echo "📦 Installing workspace dependencies..."
-  (cd "$SCRIPT_DIR" && npm ci --prefer-offline --no-audit --no-fund --silent) \
-    || (cd "$SCRIPT_DIR" && npm install --prefer-offline --no-audit --no-fund --silent)
+  # npm ci is the only install path (#474): falling back to a plain
+  # `npm install` silently abandons lockfile integrity, so fail loudly
+  # with a remediation hint instead.
+  if ! (cd "$SCRIPT_DIR" && npm ci --prefer-offline --no-audit --no-fund --silent); then
+    echo "error: npm ci failed — refusing to fall back to an unlocked install." >&2
+    echo "       Fix the failure above (stale lockfile? npm registry unreachable?) and re-run," >&2
+    echo "       or run 'npm install' manually only if you accept the lockfile drift." >&2
+    exit 1
+  fi
 fi
 if [ -d "$SCRIPT_DIR/ts-ipc" ]; then
   echo "⚡ Building fast CLI bundle (esbuild)..."
@@ -221,8 +244,11 @@ if [ -d "$SCRIPT_DIR/kervan-core/tests/fixtures" ]; then
 fi
 
 # 7b. Sync Domain Skills Guide into workspace KERVAN.md
-if [ -x "$SCRIPT_DIR/scripts/sync-skills-catalog.sh" ]; then
-  "$SCRIPT_DIR/scripts/sync-skills-catalog.sh" "$INSTALL_DIR/workspace/KERVAN.md"
+# Gate on presence, not the executable bit (#474): a tree extracted from an
+# archive (zip, git checkout on a bit-dropping filesystem) loses the +x bit
+# and the step silently skipped; invoking via bash is bit-independent.
+if [ -f "$SCRIPT_DIR/scripts/sync-skills-catalog.sh" ]; then
+  bash "$SCRIPT_DIR/scripts/sync-skills-catalog.sh" "$INSTALL_DIR/workspace/KERVAN.md"
   echo "✓ Domain Skills Guide synced → $INSTALL_DIR/workspace/KERVAN.md"
 fi
 

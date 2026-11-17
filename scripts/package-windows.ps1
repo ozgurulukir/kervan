@@ -53,12 +53,27 @@ if (($skillDirs.Count + $skillFiles.Count) -eq 0) {
     exit 1
 }
 
-$cargo = Get-Content (Join-Path $RepoPath 'kervan-core\Cargo.toml') -Raw
-if ($cargo -notmatch '(?m)^\s*version\s*=\s*"([^"]+)"') {
+# Parse the version section-scoped, mirroring scripts/release-sync-version.sh:
+# the first `version = "..."` INSIDE the [package] table only. A whole-file
+# line-anchored search can pick up a dependency's version line and disagree
+# with the sync script (#474).
+$cargoLines = Get-Content (Join-Path $RepoPath 'kervan-core\Cargo.toml')
+$ver = $null
+$inPackage = $false
+foreach ($line in $cargoLines) {
+    if ($line -match '^\s*\[') {
+        $inPackage = ($line -match '^\s*\[package\]')
+        continue
+    }
+    if ($inPackage -and $line -match '^\s*version\s*=\s*"([^"]+)"') {
+        $ver = $Matches[1]
+        break
+    }
+}
+if (-not $ver) {
     Write-Error 'Could not parse [package] version from kervan-core/Cargo.toml.'
     exit 1
 }
-$ver = $Matches[1]
 
 $staging = Join-Path $env:TEMP "kervan-pkg-$ver"
 if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }

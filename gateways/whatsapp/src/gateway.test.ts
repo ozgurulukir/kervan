@@ -6,12 +6,12 @@ import * as os from "os";
 import { WhatsAppGateway } from "./gateway.js";
 
 function createMockSock() {
-  const listeners: Record<string, Function[]> = {};
+  const listeners: Record<string, ((...args: unknown[]) => unknown)[]> = {};
   const sentMessages: { jid: string; content: any }[] = [];
 
   return {
     ev: {
-      on(event: string, cb: Function) {
+      on(event: string, cb: (...args: unknown[]) => unknown) {
         if (!listeners[event]) listeners[event] = [];
         listeners[event].push(cb);
       },
@@ -36,13 +36,13 @@ function createMockSock() {
 }
 
 function createMockIpcClient() {
-  const notificationListeners: Record<string, Function[]> = {};
+  const notificationListeners: Record<string, ((...args: unknown[]) => unknown)[]> = {};
   const requests: { method: string; params: any }[] = [];
   let shouldFailSubmit = false;
 
   return {
     connected: true,
-    onNotification(event: string, cb: Function) {
+    onNotification(event: string, cb: (...args: unknown[]) => unknown) {
       if (!notificationListeners[event]) notificationListeners[event] = [];
       notificationListeners[event].push(cb);
     },
@@ -64,7 +64,7 @@ function createMockIpcClient() {
       shouldFailSubmit = fail;
     },
     requests,
-    onDisconnect(_cb: Function) {},
+    onDisconnect(_cb: (...args: unknown[]) => unknown) {},
   };
 }
 

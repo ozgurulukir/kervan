@@ -91,7 +91,6 @@ interface StreamEvent {
 const BOT_OPEN_ID =
   process.env.KERVAN_FEISHU_BOT_OPEN_ID ??
   "ou_0c3d070e43739551854de5a3b546e821";
-const MAX_MSG_LEN = 15000;
 /** Characters of auxiliary text (stderr, JSON payload) kept in messages. */
 const PREVIEW_CHARS = 200;
 /** Characters of tool output kept in error notifications. */
@@ -727,8 +726,6 @@ async function handleMessage(event: FeishuEvent): Promise<void> {
  * Every 30 seconds, if daemon is idle and consumer is connected,
  * send a heartbeat-like check to ensure event stream is alive.
  */
-let lastEventTime = Date.now();
-
 // ── Main ───────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -827,7 +824,6 @@ async function main() {
 
   // ── Process events ──
   rl.on("line", (line: string) => {
-    lastEventTime = Date.now();
     const event = parseIncomingEventLine(line, BOT_OPEN_ID, allowedChatIds);
     if (!event) return;
 

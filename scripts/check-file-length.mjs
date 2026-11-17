@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // File-length ratchet — policy: docs/FILE-LENGTH.md
 //
-// Every tracked production source file (*.rs, *.ts, *.tsx — excluding
-// *.test.ts / *.test.tsx and kervan-core/tests/) must stay at or below
+// Every tracked production source file (*.rs, *.ts, *.tsx, *.js, *.mjs,
+// *.cjs, *.sh, *.ps1 — excluding *.test.* and kervan-core/tests/) must stay
+// at or below
 // MAX_LINES. Files that are already over that line are pinned in
 // scripts/file-length-allowlist.json and may only shrink from there.
 //
@@ -485,7 +486,12 @@ export function countLines(filePath) {
 export function listTrackedSourceFiles(cwd = process.cwd()) {
   const out = execFileSync(
     "git",
-    ["ls-files", "*.rs", "*.ts", "*.tsx", "**/*.rs", "**/*.ts", "**/*.tsx"],
+    [
+      "ls-files",
+      "*.rs", "*.ts", "*.tsx", "*.js", "*.mjs", "*.cjs", "*.sh", "*.ps1",
+      "**/*.rs", "**/*.ts", "**/*.tsx", "**/*.js", "**/*.mjs", "**/*.cjs",
+      "**/*.sh", "**/*.ps1",
+    ],
     { encoding: "utf8", cwd },
   );
   return [
@@ -496,9 +502,9 @@ export function listTrackedSourceFiles(cwd = process.cwd()) {
         .filter(Boolean)
         .filter(
           (f) =>
-            !f.endsWith(".test.ts") &&
-            !f.endsWith(".test.tsx") &&
-            !f.startsWith("kervan-core/tests/"),
+            !f.includes(".test.") &&
+            !f.startsWith("kervan-core/tests/") &&
+            !f.startsWith("deploy/"),
         ),
     ),
   ];

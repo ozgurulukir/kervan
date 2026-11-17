@@ -3,7 +3,7 @@
  * Single Source of Truth (SSOT) between Rust kervan-core and TypeScript clients.
  */
 
-import type { IpcMethodMap, IpcMethodName } from "./protocol/methods.js";
+import type { IpcMethodName } from "./protocol/methods.js";
 
 export * from "./protocol/types.js";
 export * from "./protocol/methods.js";

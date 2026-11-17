@@ -5,7 +5,7 @@ import React, {
   useCallback,
   useRef,
 } from "react";
-import { Box, useApp, useInput, Text } from "ink";
+import { Box, useInput, Text } from "ink";
 import { IpcClient } from "../../client.js";
 import type { ControlChannel } from "../../controlChannel.js";
 import StatusBar from "./StatusBar.js";
@@ -45,7 +45,6 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
     },
   });
   const [showHelp, setShowHelp] = useState(false);
-  const { exit } = useApp();
 
   // Use ref to track streaming content for the result handler
   const streamingContentRef = useRef("");
@@ -167,7 +166,7 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
 
   // Handle result event - add message only if streamingContent is non-empty
   useEffect(() => {
-    const handler = (params: unknown) => {
+    const handler = (_params: unknown) => {
       // Only add message if we have streaming content
       const content = streamingContentRef.current.trim();
       const thinking = thinkingContentRef.current.trim();

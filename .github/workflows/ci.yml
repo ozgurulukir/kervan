@@ -1,11 +1,21 @@
 name: CI
 
+# NOTE (#473): recent runs may show every job failing within seconds with
+# zero steps executed — that is an account-level Actions billing problem,
+# not a defect in this workflow. The steps below are correct; once billing
+# is restored they execute as declared. Default-branch protection must
+# additionally be enabled in repo settings (code cannot do it).
+
 on:
   push:
     branches: [master]
     tags: ["v*.*.*"]
   pull_request:
     branches: [master]
+
+# Least privilege by default; jobs that need more declare it explicitly.
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -32,14 +44,31 @@ jobs:
           workspaces: kervan-core
           cache-on-failure: true
 
+      # --all-targets --all-features matches the package script and the
+      # documented commands (AGENTS.md): plain `cargo check`/`clippy` skips
+      # tests and feature combinations (#473).
       - name: Cargo check
-        run: cargo check --manifest-path kervan-core/Cargo.toml
+        run: cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features --locked
 
       - name: Cargo fmt
         run: cargo fmt --manifest-path kervan-core/Cargo.toml -- --check
 
       - name: Cargo clippy
-        run: cargo clippy --manifest-path kervan-core/Cargo.toml -- -D warnings
+        run: cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features -- -D warnings
+
+  # Version drift gate on every push/PR (#474): previously the only
+  # Cargo-vs-manifest-vs-lockfile comparison lived in the tag-only release
+  # job, so drift was caught (at best) at release time.
+  version-sync:
+    name: "Version sync"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify manifest + lockfile versions agree with Cargo.toml
+        run: bash scripts/release-sync-version.sh --check
 
   test:
     name: "Test"
@@ -47,6 +76,8 @@ jobs:
     needs: check
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -72,6 +103,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -109,6 +142,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -163,6 +197,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Node.js
         uses: actions/setup-node@v7
@@ -173,6 +208,12 @@ jobs:
       # Single npm workspace root: one lockfile covers all five packages.
       - name: Install workspace dependencies
         run: npm ci
+
+      # Dangling workspace links break typecheck and the commit hook (#473);
+      # this guard runs on GNU userland in CI so it is exercised where its
+      # GNU find primaries actually exist.
+      - name: Workspace link guard
+        run: bash scripts/check-workspace-links.sh
 
       - name: Typecheck all workspaces
         run: npm run typecheck

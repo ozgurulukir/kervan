@@ -10,7 +10,6 @@ import {
   FG_YELLOW,
   RESET,
 } from "../../colors.js";
-import type { SearchResult } from "../../search.js";
 import { timeSince } from "../timeSince.js";
 import type { CliCommand, CliContext } from "../types.js";
 

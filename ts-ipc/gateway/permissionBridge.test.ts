@@ -4,7 +4,6 @@ import {
   BasePermissionManager,
   parsePermissionReply,
   formatPermissionRequest,
-  LATE_PERMISSION_ACK,
 } from "./permissionBridge.js";
 import { markdownFormatter } from "./formatters/markdown.js";
 

@@ -125,7 +125,7 @@ function displayQR(qr: string) {
   }
 }
 
-function printQRAsURL(qr: string) {
+function printQRAsURL(_qr: string) {
   runtimeLogger.info(
     `\n📷 Open this URL in browser to get QR code, then scan with WhatsApp:\n`,
   );

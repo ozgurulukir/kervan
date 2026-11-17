@@ -13,10 +13,8 @@ import { IpcClient } from "./client.js";
 import { attachControlChannel, type ControlChannel } from "./controlChannel.js";
 import {
   discoverDaemons,
-  getSocketDir,
   probeDaemonSocket,
   resolveFixedSocket as fixedSocketPath,
-  type DaemonInfo,
 } from "./daemon.js";
 import {
   connectUntilClosed,
@@ -25,8 +23,6 @@ import {
 } from "./platform.js";
 import { daemonSocketStatus } from "./daemonStatus.js";
 import { formatToolHealth, type ToolHealthData } from "./toolHealth.js";
-import type { SearchResult } from "./search.js";
-import type { McpRefreshResult, McpServerList } from "./mcp.js";
 import {
   CommandRegistry,
   allModularCommands,
@@ -48,7 +44,6 @@ import {
   renderOneShotCommands,
   wantsHelp,
 } from "./cli/oneShotCommands.js";
-import { timeSince } from "./cli/timeSince.js";
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
 import * as fs from "fs";
 import * as os from "os";
@@ -56,7 +51,6 @@ import {
   loadConfig,
   resolveApiKey,
   configPath,
-  maskSecretValues,
 } from "./config.js";
 import { maskKeyDisplay, runOnboard } from "./onboard.js";
 import { isLoopbackBaseUrl, probeProvider } from "./providerProbe.js";
@@ -65,7 +59,8 @@ import { resolveCoreBinary, verifyCoreBinary } from "./coreBinary.js";
 // in lockstep with kervan-core/Cargo.toml); replaces the stale hardcoded
 // "kervan 2.1.0" constant.
 import packageJson from "./package.json";
-// @ts-ignore — pdf-parse and mammoth loaded dynamically for CJS compat
+// pdf-parse and mammoth are loaded dynamically for CJS compat; both
+// resolved lazily below, so this is not a static-import suppression point.
 let pdf: any;
 let mammoth: any;
 
@@ -85,14 +80,11 @@ import {
   FG_YELLOW,
   FG_RED,
   FG_MAGENTA,
-  FG_BLUE,
   FG_WHITE,
   FG_GRAY,
   FG_BRIGHT_WHITE,
 } from "./colors.js";
 import {
-  IMAGE_DIR,
-  ensureImageDir,
   saveBase64Image,
   displayIterm2Image,
 } from "./images.js";
@@ -288,42 +280,6 @@ function printWelcome(sessionId: string, model: string, cwd: string) {
  */
 function hasApiKey(): boolean {
   return resolveApiKey(loadConfig()) !== null;
-}
-
-/** Prompt user to select a daemon or start new */
-async function selectDaemon(daemons: DaemonInfo[]): Promise<DaemonInfo | null> {
-  return new Promise((resolve) => {
-    console.log(`\n${FG_ORANGE}${BOLD}Running Kervan instances:${RESET}\n`);
-    console.log(
-      `  ${FG_WHITE}${BOLD}0${RESET}  ${FG_GREEN}Start new instance${RESET}`,
-    );
-    for (let i = 0; i < daemons.length; i++) {
-      const d = daemons[i];
-      const age = timeSince(d.started_at);
-      const dir = d.cwd.length > 40 ? "…" + d.cwd.slice(-39) : d.cwd;
-      console.log(
-        `  ${FG_WHITE}${BOLD}${i + 1}${RESET}  ${FG_WHITE}${dir}${RESET}  ${DIM}pid=${d.pid} · ${age} · ${d.session_id.slice(0, 8)}${RESET}`,
-      );
-    }
-    console.log();
-
-    const rl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout,
-    });
-    rl.question(
-      `${FG_ORANGE}Select [0-${daemons.length}]:${RESET} `,
-      (answer) => {
-        rl.close();
-        const idx = parseInt(answer.trim(), 10);
-        if (isNaN(idx) || idx === 0 || idx > daemons.length) {
-          resolve(null); // start new
-        } else {
-          resolve(daemons[idx - 1]);
-        }
-      },
-    );
-  });
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1329,7 +1285,6 @@ async function main() {
   const fixed = fixedSocketPath();
   const daemons = discoverDaemons();
   let socketPath: string;
-  let child: ChildProcess | null = null;
   let isReconnect = false;
   const effectiveCwd = process.cwd();
   const thinkingSettings = thinkingEnabled
@@ -1517,9 +1472,6 @@ async function main() {
     start: number;
   };
   const turnStack: TurnInfo[] = [];
-  function turnDepth(): number {
-    return turnStack.length;
-  }
   function turnPrefix(): string {
     if (turnStack.length === 0) return "";
     return turnStack.map(() => "│ ").join("");
@@ -1532,7 +1484,6 @@ async function main() {
 
   // ── Session-cumulative token/cost tracking ──
   let cumulativeInputTokens = 0;
-  let cumulativeOutputTokens = 0;
   let cumulativeCostUsd = 0;
   const CONTEXT_WINDOW = 200_000;
 
@@ -1767,12 +1718,11 @@ async function main() {
           input_tokens: number;
           output_tokens: number;
         };
-        const info = turnStack.pop();
+        turnStack.pop();
         const depthBar = turnStack.map(() => "│ ").join("");
         const seconds = (t.duration_ms / 1000).toFixed(1);
         const totalTok = t.input_tokens + t.output_tokens;
         cumulativeInputTokens += t.input_tokens;
-        cumulativeOutputTokens += t.output_tokens;
         console.log(
           `${depthBar}${FG_ORANGE}└─ Turn ${t.turn_id} done${RESET} ${DIM}${t.tool_count} tools, ${seconds}s, ${formatTokens(totalTok)} tokens${RESET}`,
         );
@@ -1915,13 +1865,9 @@ async function main() {
             debugThinkingStartTime > 0 && debugThinkingEndTime > 0
               ? fmtMs(debugThinkingEndTime - debugThinkingStartTime)
               : "n/a";
-          const firstTokenLatency = debugFirstEventTime
-            ? fmtMs(debugFirstEventTime - debugSubmitTime)
-            : "n/a";
-
           let toolBreakdown = "";
           let toolTotal = 0;
-          for (const [id, t] of debugToolTimes) {
+          for (const [, t] of debugToolTimes) {
             if (t.end > 0) {
               const dur = t.end - t.start;
               toolTotal += dur;
@@ -2069,7 +2015,6 @@ async function main() {
   // Ctrl+C handling: abort current task if busy, otherwise show hint
   let ctrlCCount = 0;
   // Track whether we are inside handleLine to allow SIGINT to break out
-  let abortRequested = false;
   rl.on("SIGINT", async () => {
     if (queryStartTime > 0) {
       // Task in progress — reset ALL state immediately, fire-and-forget abort
@@ -2086,7 +2031,6 @@ async function main() {
       toolCount = 0;
       queryStartTime = 0;
       processingInput = false;
-      abortRequested = true;
       ctrlCCount = 0;
       rl.prompt();
     } else {

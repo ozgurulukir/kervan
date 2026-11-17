@@ -8,7 +8,6 @@ import {
   GLOBAL_COMMANDS,
   isGlobalCommand,
   recoverySteps,
-  workspaceUntrustedRemediation,
 } from "./cli/globalCommands.js";
 import {
   reloadDaemonConfig,
