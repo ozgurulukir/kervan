@@ -1,4 +1,4 @@
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -74,10 +74,10 @@ impl TaskType {
 /// Generates a task ID with the correct type prefix + 8 random alphanumeric chars [0-9a-z].
 pub fn generate_task_id(task_type: &TaskType) -> String {
     let prefix = task_type.id_prefix();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let suffix: String = (0..8)
         .map(|_| {
-            let idx = rng.gen_range(0..36u8);
+            let idx = rng.random_range(0..36u8);
             if idx < 10 {
                 (b'0' + idx) as char
             } else {
