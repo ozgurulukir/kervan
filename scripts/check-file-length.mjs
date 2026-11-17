@@ -1,82 +1,754 @@
 #!/usr/bin/env node
+// File-length ratchet — policy: docs/FILE-LENGTH.md
+//
+// Every tracked production source file (*.rs, *.ts, *.tsx — excluding
+// *.test.ts / *.test.tsx and kervan-core/tests/) must stay at or below
+// MAX_LINES. Files that are already over that line are pinned in
+// scripts/file-length-allowlist.json and may only shrink from there.
+//
+// Modes (exactly one per invocation):
+//
+//   (default)                     check the tree against the allowlist
+//                                 and the global budget in
+//                                 scripts/file-length-budget.json
+//   --update                      refresh the allowlist — it may only LOWER
+//                                 an entry to the file's current size, or
+//                                 REMOVE it once the file is back under the
+//                                 limit. Growth and new over-limit files are
+//                                 refused and nothing is written.
+//   --override <path> --reason "<why> (#NNN)"
+//                                 record ONE deliberate exception. Written as
+//                                 {"max": <lines>, "reason": <why>} so the
+//                                 justification lives next to the number.
+//                                 Plain numbers (the legacy shape) are still
+//                                 accepted and never rewritten in bulk.
+//   --raise-budget <n> --reason "<why> (#NNN)"
+//                                 raise the global budget. Deliberately not
+//                                 reachable from --update.
+//
+// Neither --update nor --override may produce a baseline whose allowlist total
+// exceeds the global budget: growth has to be paid for by shrinking something
+// else (or, rarely and loudly, by --raise-budget).
+//
+// Exit codes: 0 ok, 1 policy violation, 2 usage error / refusal to write.
+
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const MAX_LINES = 300;
-const ALLOWLIST_PATH = path.resolve("scripts/file-length-allowlist.json");
+export const MAX_LINES = 300;
+export const ALLOWLIST_REL_PATH = "scripts/file-length-allowlist.json";
+export const BUDGET_REL_PATH = "scripts/file-length-budget.json";
+export const ISSUE_REF = /#\d+/;
 
-function listTrackedSourceFiles() {
-  const out = execFileSync(
-    "git",
-    ["ls-files", "*.rs", "*.ts", "*.tsx", "**/*.rs", "**/*.ts", "**/*.tsx"],
-    { encoding: "utf8" },
-  );
-  return out
-    .split(/\r?\n/)
-    .map((f) => f.trim())
-    .filter(Boolean)
-    .filter(
-      (f) =>
-        !f.endsWith(".test.ts") &&
-        !f.endsWith(".test.tsx") &&
-        !f.startsWith("kervan-core/tests/"),
-    );
+/** Human-readable thousands separators ("149741" -> "149,741"). */
+export function fmtNum(n) {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-function countLines(filePath) {
+/** Always-signed integer ("+12", "-3", "+0"). */
+export function signed(n) {
+  return `${n >= 0 ? "+" : ""}${n}`;
+}
+
+// ---------------------------------------------------------------------------
+// Entry shapes — a legacy plain number or { max, reason }
+// ---------------------------------------------------------------------------
+
+/** Line cap for an allowlist entry, or null when the entry is malformed. */
+export function getMax(entry) {
+  if (typeof entry === "number" && Number.isInteger(entry)) return entry;
+  if (
+    entry &&
+    typeof entry === "object" &&
+    Number.isInteger(entry.max) &&
+    entry.max > 0
+  ) {
+    return entry.max;
+  }
+  return null;
+}
+
+/** Reason string for an allowlist entry, or null for plain-number entries. */
+export function getReason(entry) {
+  if (
+    entry &&
+    typeof entry === "object" &&
+    typeof entry.reason === "string" &&
+    entry.reason.length > 0
+  ) {
+    return entry.reason;
+  }
+  return null;
+}
+
+/** Sum of every entry's cap, whichever shape it has. */
+export function sumMaxes(allowlist) {
+  let total = 0;
+  for (const entry of Object.values(allowlist ?? {})) {
+    const max = getMax(entry);
+    if (max !== null) total += max;
+  }
+  return total;
+}
+
+/** Problems with the allowlist as loaded from disk (empty array == clean). */
+export function validateAllowlist(allowlist) {
+  const problems = [];
+  for (const [file, entry] of Object.entries(allowlist ?? {})) {
+    const max = getMax(entry);
+    if (max === null) {
+      problems.push(
+        `${file}: entry must be a positive integer or {"max": <int>, "reason": "<why> (#NNN)"}`,
+      );
+      continue;
+    }
+    if (typeof entry === "object") {
+      const reason = getReason(entry);
+      if (!reason) {
+        problems.push(`${file}: object entry is missing a "reason"`);
+      } else if (!ISSUE_REF.test(reason)) {
+        problems.push(
+          `${file}: reason must reference an issue, e.g. "extraction blocked (#412)" — got "${reason}"`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/** True when a reason is present and names an issue (#123). */
+export function isValidReason(reason) {
+  return (
+    typeof reason === "string" &&
+    reason.trim().length > 0 &&
+    ISSUE_REF.test(reason)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Checking
+// ---------------------------------------------------------------------------
+
+/**
+ * Compare source files against the allowlist.
+ * @returns {{path: string, kind: "unlisted"|"growth", lines: number,
+ *            allowed: number|null, shortfall: number}[]}
+ */
+export function checkSourceFiles({
+  allowlist,
+  sourceFiles,
+  maxLines = MAX_LINES,
+}) {
+  const failures = [];
+  for (const { path: file, lines } of sourceFiles) {
+    if (lines <= maxLines) continue;
+    const allowed = getMax((allowlist ?? {})[file]);
+    if (allowed === null) {
+      failures.push({
+        path: file,
+        kind: "unlisted",
+        lines,
+        allowed: null,
+        shortfall: lines - maxLines,
+      });
+    } else if (lines > allowed) {
+      failures.push({
+        path: file,
+        kind: "growth",
+        lines,
+        allowed,
+        shortfall: lines - allowed,
+      });
+    }
+  }
+  return failures;
+}
+
+export function formatFailure(failure) {
+  const { path: file, kind, lines, allowed, shortfall } = failure;
+  if (kind === "unlisted") {
+    return (
+      `  - ${file}: ${lines} lines — over the ${MAX_LINES}-line limit and not allowlisted ` +
+      `(shortfall ${shortfall}). Split the file, or record a deliberate exception with ` +
+      `--override ${file} --reason "<why> (#NNN)".`
+    );
+  }
+  return (
+    `  - ${file}: ${lines} lines, allowlisted at ${allowed} ` +
+    `(ratchet violation, shortfall ${shortfall} — delete ${shortfall} lines, or record ` +
+    `the growth: --override ${file} --reason "<why> (#NNN)").`
+  );
+}
+
+/**
+ * Allowlist entries whose file is now under the limit (or gone). They are not
+ * errors — `--update` removes them — but they hold budget hostage until then.
+ */
+export function staleEntries({ allowlist, sourceFiles, maxLines = MAX_LINES }) {
+  const counts = new Map(sourceFiles.map((f) => [f.path, f.lines]));
+  const stale = [];
+  for (const [file, entry] of Object.entries(allowlist ?? {})) {
+    if (getMax(entry) === null) continue;
+    const lines = counts.get(file);
+    if (lines === undefined || lines <= maxLines) {
+      stale.push({ path: file, max: getMax(entry), lines: lines ?? null });
+    }
+  }
+  return stale;
+}
+
+// ---------------------------------------------------------------------------
+// Budget
+// ---------------------------------------------------------------------------
+
+/** Largest allowlisted files — the usual suspects when the budget is blown. */
+export function topContributors(
+  allowlist,
+  { count = 5, deltas = new Map() } = {},
+) {
+  return Object.entries(allowlist ?? {})
+    .map(([file, entry]) => ({
+      path: file,
+      max: getMax(entry) ?? 0,
+      delta: deltas.get(file) ?? 0,
+    }))
+    .sort((a, b) => b.max - a.max || (a.path < b.path ? -1 : 1))
+    .slice(0, count);
+}
+
+export function budgetStatus({ allowlist, budget }) {
+  const total = sumMaxes(allowlist);
+  const maxTotal =
+    budget && Number.isInteger(budget.max_total_lines)
+      ? budget.max_total_lines
+      : null;
+  return {
+    total,
+    maxTotal,
+    ok: maxTotal !== null && total <= maxTotal,
+    overBy: maxTotal === null ? 0 : Math.max(0, total - maxTotal),
+  };
+}
+
+export function formatBudgetFailure({ allowlist, status, deltas }) {
+  const lines = [
+    `File-length budget exceeded: allowlisted total ${fmtNum(status.total)} > ` +
+      `max_total_lines ${fmtNum(status.maxTotal)} in ${BUDGET_REL_PATH} ` +
+      `(over by ${fmtNum(status.overBy)}).`,
+    "Largest allowlisted files:",
+  ];
+  for (const c of topContributors(allowlist, { deltas })) {
+    const delta = c.delta ? ` (${signed(c.delta)})` : "";
+    lines.push(`  - ${c.path}: ${fmtNum(c.max)} lines${delta}`);
+  }
+  lines.push(
+    "Growth has to be paid for by shrinking something else: lower or remove another",
+    "entry so the total fits. Raising the budget is a separate, deliberate act:",
+    "",
+    '  node scripts/check-file-length.mjs --raise-budget <n> --reason "<why> (#NNN)"',
+  );
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// --update planning (one-way: lower or remove, never raise)
+// ---------------------------------------------------------------------------
+
+/**
+ * Work out what --update would write. Pure: reads nothing, writes nothing.
+ * @returns {{next: object, lowered: object[], unchanged: string[],
+ *            removed: object[], refused: object[]}}
+ */
+export function planUpdate({ allowlist, sourceFiles, maxLines = MAX_LINES }) {
+  const next = {};
+  const lowered = [];
+  const unchanged = [];
+  const removed = [];
+  const refused = [];
+
+  for (const { path: file, lines } of [...sourceFiles].sort((a, b) =>
+    a.path < b.path ? -1 : 1,
+  )) {
+    if (lines <= maxLines) continue;
+    const entry = (allowlist ?? {})[file];
+    const allowed = getMax(entry);
+    if (allowed === null) {
+      refused.push({
+        path: file,
+        kind: "new",
+        lines,
+        allowed: null,
+        shortfall: lines - maxLines,
+      });
+      continue;
+    }
+    if (lines > allowed) {
+      refused.push({
+        path: file,
+        kind: "raise",
+        lines,
+        allowed,
+        shortfall: lines - allowed,
+      });
+      continue;
+    }
+    if (lines < allowed) {
+      // Keep the entry shape (and any reason) — only the number moves.
+      next[file] = typeof entry === "object" ? { ...entry, max: lines } : lines;
+      lowered.push({ path: file, from: allowed, to: lines });
+    } else {
+      next[file] = entry;
+      unchanged.push(file);
+    }
+  }
+
+  // Anything left in the allowlist is either back under the limit or gone from
+  // the source tree; both are removals, which the ratchet always allows.
+  const counts = new Map(sourceFiles.map((f) => [f.path, f.lines]));
+  const refusedPaths = new Set(refused.map((r) => r.path));
+  for (const [file, entry] of Object.entries(allowlist ?? {})) {
+    if (file in next) continue;
+    if (refusedPaths.has(file)) continue; // refused entries are not removals
+    const tracked = counts.has(file);
+    const lines = counts.get(file) ?? 0;
+    removed.push({
+      path: file,
+      from: getMax(entry) ?? 0,
+      tracked,
+      lines,
+      to: tracked && lines <= maxLines ? lines : null,
+    });
+  }
+
+  return { next: sortKeys(next), lowered, unchanged, removed, refused };
+}
+
+function sortKeys(obj) {
+  const sorted = {};
+  for (const key of Object.keys(obj).sort()) sorted[key] = obj[key];
+  return sorted;
+}
+
+// ---------------------------------------------------------------------------
+// Argument parsing
+// ---------------------------------------------------------------------------
+
+export function parseArgs(argv = []) {
+  const opts = {
+    mode: "check",
+    path: null,
+    reason: null,
+    budget: null,
+    errors: [],
+  };
+  const modes = [];
+  const readValue = (i, name) => {
+    const arg = argv[i];
+    const eq = arg.indexOf("=");
+    if (eq !== -1) {
+      const value = arg.slice(eq + 1);
+      if (value.length === 0) opts.errors.push(`${name} needs a value`);
+      return { value, consumed: 0 };
+    }
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith("--")) {
+      opts.errors.push(`${name} needs a value`);
+      return { value: null, consumed: 0 };
+    }
+    return { value, consumed: 1 };
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const name = arg.split("=")[0];
+    if (name === "--update") {
+      modes.push("update");
+      opts.mode = "update";
+    } else if (name === "--override") {
+      modes.push("override");
+      opts.mode = "override";
+      const { value, consumed } = readValue(i, "--override");
+      opts.path = value;
+      i += consumed;
+    } else if (name === "--raise-budget") {
+      modes.push("raise-budget");
+      opts.mode = "raise-budget";
+      const { value, consumed } = readValue(i, "--raise-budget");
+      opts.budget = value === null ? null : Number(value);
+      if (
+        value !== null &&
+        (!Number.isInteger(opts.budget) || opts.budget <= 0)
+      ) {
+        opts.errors.push(
+          `--raise-budget needs a positive integer, got "${value}"`,
+        );
+      }
+      i += consumed;
+    } else if (name === "--reason") {
+      const { value, consumed } = readValue(i, "--reason");
+      opts.reason = value;
+      i += consumed;
+    } else if (name === "--help" || name === "-h") {
+      opts.mode = "help";
+    } else {
+      opts.errors.push(`unknown argument: ${arg}`);
+    }
+  }
+
+  if (new Set(modes).size > 1) {
+    opts.errors.push(
+      `only one of --update / --override / --raise-budget per invocation (got ${modes.join(", ")})`,
+    );
+  }
+  return opts;
+}
+
+export const USAGE = `Usage:
+  node scripts/check-file-length.mjs                       # check (CI)
+  node scripts/check-file-length.mjs --update               # lower/remove only
+  node scripts/check-file-length.mjs --override <path> --reason "<why> (#NNN)"
+  node scripts/check-file-length.mjs --raise-budget <n> --reason "<why> (#NNN)"
+
+Policy: docs/FILE-LENGTH.md`;
+
+// ---------------------------------------------------------------------------
+// Filesystem plumbing (injectable so tests never touch the real baseline)
+// ---------------------------------------------------------------------------
+
+export function countLines(filePath) {
   const text = fs.readFileSync(filePath, "utf8");
   if (text.length === 0) return 0;
   return text.split(/\r?\n/).length;
 }
 
-const files = listTrackedSourceFiles();
-const updateMode = process.argv.includes("--update");
-
-if (updateMode) {
-  const next = {};
-  for (const file of files.sort()) {
-    const lines = countLines(file);
-    if (lines > MAX_LINES) {
-      next[file] = lines;
-    }
-  }
-  fs.writeFileSync(ALLOWLIST_PATH, JSON.stringify(next, null, 2) + "\n");
-  console.log(
-    `Updated ${ALLOWLIST_PATH} with ${Object.keys(next).length} files > ${MAX_LINES} lines.`,
+export function listTrackedSourceFiles(cwd = process.cwd()) {
+  const out = execFileSync(
+    "git",
+    ["ls-files", "*.rs", "*.ts", "*.tsx", "**/*.rs", "**/*.ts", "**/*.tsx"],
+    { encoding: "utf8", cwd },
   );
-  process.exit(0);
+  return [
+    ...new Set(
+      out
+        .split(/\r?\n/)
+        .map((f) => f.trim())
+        .filter(Boolean)
+        .filter(
+          (f) =>
+            !f.endsWith(".test.ts") &&
+            !f.endsWith(".test.tsx") &&
+            !f.startsWith("kervan-core/tests/"),
+        ),
+    ),
+  ];
 }
 
-const allowlist = fs.existsSync(ALLOWLIST_PATH)
-  ? JSON.parse(fs.readFileSync(ALLOWLIST_PATH, "utf8"))
-  : {};
+/** @returns {{path: string, lines: number}[]} sorted by path */
+export function loadSourceFiles(cwd = process.cwd()) {
+  return listTrackedSourceFiles(cwd)
+    .map((file) => {
+      const abs = path.resolve(cwd, file);
+      return { path: file, lines: fs.existsSync(abs) ? countLines(abs) : 0 };
+    })
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+}
 
-const failures = [];
-for (const file of files) {
-  if (!fs.existsSync(file)) continue;
-  const lines = countLines(file);
-  if (lines <= MAX_LINES) continue;
-  const allowed = allowlist[file];
-  if (allowed === undefined) {
-    failures.push(
-      `${file}: ${lines} lines (exceeds ${MAX_LINES}-line limit and is not allowlisted)`,
+export function readJson(filePath, fallback) {
+  if (!fs.existsSync(filePath)) return fallback;
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
+
+export function serialiseAllowlist(allowlist) {
+  return JSON.stringify(sortKeys(allowlist), null, 2) + "\n";
+}
+
+export function serialiseBudget(budget) {
+  return JSON.stringify(budget, null, 2) + "\n";
+}
+
+function normaliseRepoPath(cwd, candidate) {
+  const abs = path.resolve(cwd, candidate);
+  return path.relative(cwd, abs).split(path.sep).join("/");
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+/**
+ * Run the ratchet. Returns {exitCode, stdout, stderr} instead of exiting so
+ * tests can drive the whole CLI against temp copies of the baseline files.
+ */
+export function runCli(argv = [], options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  const allowlistPath =
+    options.allowlistPath ?? path.resolve(cwd, ALLOWLIST_REL_PATH);
+  const budgetPath = options.budgetPath ?? path.resolve(cwd, BUDGET_REL_PATH);
+  const sourceFilesFn = options.loadSourceFiles ?? (() => loadSourceFiles(cwd));
+  const allowlistLabel = path.relative(cwd, allowlistPath) || allowlistPath;
+  const stdout = [];
+  const stderr = [];
+  const finish = (exitCode) => ({
+    exitCode,
+    stdout: stdout.join("\n"),
+    stderr: stderr.join("\n"),
+  });
+  const fail = (lines) => {
+    for (const line of lines) stderr.push(line);
+    return finish(1);
+  };
+  const refuse = (lines) => {
+    for (const line of lines) stderr.push(line);
+    return finish(2);
+  };
+
+  const opts = parseArgs(argv);
+  if (opts.mode === "help") {
+    stdout.push(USAGE);
+    return finish(0);
+  }
+  if (opts.errors.length > 0) {
+    return refuse([...opts.errors.map((e) => `error: ${e}`), "", USAGE]);
+  }
+
+  // A broken baseline is a policy violation when checking and a hard stop when
+  // about to write; either way CI fails, the exit code just says which.
+  const badBaseline = (lines) =>
+    opts.mode === "check" ? fail(lines) : refuse(lines);
+
+  const allowlist = readJson(allowlistPath, {});
+  const budget = readJson(budgetPath, null);
+  const problems = validateAllowlist(allowlist);
+  if (problems.length > 0) {
+    return badBaseline([
+      `${allowlistLabel} is malformed — fix it by hand before running any write mode:`,
+      ...problems.map((p) => `  - ${p}`),
+    ]);
+  }
+  if (!budget || !Number.isInteger(budget.max_total_lines)) {
+    return badBaseline([
+      `${BUDGET_REL_PATH} is missing or has no integer "max_total_lines".`,
+      `It must look like { "max_total_lines": <n>, "note": "<one line>" }.`,
+    ]);
+  }
+
+  // --raise-budget never looks at source files; it is about the ceiling only.
+  if (opts.mode === "raise-budget") {
+    if (!isValidReason(opts.reason)) {
+      return refuse([
+        '--raise-budget requires --reason "<why> (#NNN)" — raising the shared',
+        "line budget needs a reason that names an issue.",
+        "",
+        USAGE,
+      ]);
+    }
+    const current = budget.max_total_lines;
+    if (opts.budget <= current) {
+      return refuse([
+        `--raise-budget can only increase the budget (current: ${fmtNum(current)}, requested: ${fmtNum(opts.budget)}).`,
+        "Lowering it is welcome and needs no ceremony: edit",
+        `${BUDGET_REL_PATH} directly and let CI confirm the allowlist still fits.`,
+      ]);
+    }
+    const total = sumMaxes(allowlist);
+    if (total > opts.budget) {
+      return refuse([
+        `Refusing to set max_total_lines to ${fmtNum(opts.budget)}: the allowlist already`,
+        `sums to ${fmtNum(total)} lines. The budget must not be below the current baseline.`,
+      ]);
+    }
+    const nextBudget = { max_total_lines: opts.budget, note: budget.note };
+    fs.writeFileSync(budgetPath, serialiseBudget(nextBudget));
+    stderr.push(
+      "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+      "!! WARNING: the global file-length budget was RAISED.",
+      `!!   ${fmtNum(current)} -> ${fmtNum(opts.budget)} lines (+${fmtNum(opts.budget - current)})`,
+      `!!   reason: ${opts.reason}`,
+      "!! Quote that reason in the commit message and the PR body. Growth is",
+      "!! cheaper than shrinking for everyone after you.",
+      "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
     );
-  } else if (lines > allowed) {
-    failures.push(
-      `${file}: grew from ${allowed} to ${lines} lines (ratchet violation)`,
+    stdout.push(
+      `Raised ${BUDGET_REL_PATH}: ${fmtNum(current)} -> ${fmtNum(opts.budget)} (reason: ${opts.reason}).`,
+    );
+    return finish(0);
+  }
+
+  const sourceFiles = sourceFilesFn();
+  const byPath = new Map(sourceFiles.map((f) => [f.path, f.lines]));
+
+  if (opts.mode === "update") {
+    const plan = planUpdate({ allowlist, sourceFiles, maxLines: MAX_LINES });
+    if (plan.refused.length > 0) {
+      return fail([
+        `File-length ratchet: --update refused to grow ${allowlistLabel}.`,
+        "Nothing was written — the allowlist is unchanged.",
+        ...plan.refused.map((r) =>
+          r.kind === "new"
+            ? `  - ${r.path}: ${r.lines} lines (new over-limit file, would need a new entry)`
+            : `  - ${r.path}: ${r.lines} lines, allowlisted at ${r.allowed} (would raise by ${r.shortfall})`,
+        ),
+        "",
+        "--update only lowers an entry or removes it. Growth is a decision that",
+        "must be justified in the baseline:",
+        "",
+        '  node scripts/check-file-length.mjs --override <path> --reason "<why> (#NNN)"',
+        "",
+        "...or shrink the file back to its allowlisted size. Either way growth has",
+        `to fit inside the global budget (${BUDGET_REL_PATH}).`,
+      ]);
+    }
+
+    const before = sumMaxes(allowlist);
+    const status = budgetStatus({ allowlist: plan.next, budget });
+    if (!status.ok) {
+      const deltas = new Map([
+        ...plan.lowered.map((l) => [l.path, l.to - l.from]),
+        ...plan.removed.map((r) => [r.path, -r.from]),
+      ]);
+      return fail([
+        `File-length ratchet: --update refused to write ${allowlistLabel}.`,
+        "Nothing was written.",
+        "",
+        formatBudgetFailure({ allowlist: plan.next, status, deltas }),
+      ]);
+    }
+
+    const text = serialiseAllowlist(plan.next);
+    const previous = fs.existsSync(allowlistPath)
+      ? fs.readFileSync(allowlistPath, "utf8")
+      : null;
+    const changed = previous !== text;
+    if (changed) fs.writeFileSync(allowlistPath, text);
+
+    const entries = Object.keys(plan.next).length;
+    const summary =
+      `--update: ${entries} entries (${plan.lowered.length} lowered, ` +
+      `${plan.removed.length} removed, ${plan.unchanged.length} unchanged); ` +
+      `allowlisted total ${fmtNum(before)} -> ${fmtNum(status.total)} / ${fmtNum(status.maxTotal)} budget lines.`;
+    stdout.push(
+      changed
+        ? `Updated ${allowlistLabel}. ${summary}`
+        : `No changes. ${summary}`,
+    );
+    for (const l of plan.lowered)
+      stdout.push(`  lowered ${l.path}: ${l.from} -> ${l.to}`);
+    for (const r of plan.removed) {
+      stdout.push(
+        `  removed ${r.path}: was ${r.from}` +
+          (r.tracked
+            ? ` (now ${r.lines} lines, under ${MAX_LINES})`
+            : " (file no longer tracked)"),
+      );
+    }
+    return finish(0);
+  }
+
+  if (opts.mode === "override") {
+    if (!opts.path) {
+      return refuse(["--override needs a path.", "", USAGE]);
+    }
+    if (!isValidReason(opts.reason)) {
+      return refuse([
+        '--override requires --reason "<why> (#NNN)".',
+        "An exception without a reason (and an issue) is just a raised ratchet.",
+        "",
+        USAGE,
+      ]);
+    }
+    const file = normaliseRepoPath(cwd, opts.path);
+    if (!byPath.has(file)) {
+      return refuse([
+        `--override refused: ${file} is not a tracked production source file`,
+        "(tracked *.rs / *.ts / *.tsx, excluding *.test.ts(x) and kervan-core/tests/).",
+      ]);
+    }
+    const lines = byPath.get(file);
+    if (lines <= MAX_LINES) {
+      return refuse([
+        `--override refused: ${file} is ${lines} lines, at or under the ${MAX_LINES}-line limit.`,
+        "No exception is needed — there is nothing to raise.",
+      ]);
+    }
+    const previousMax = getMax(allowlist[file]);
+    const entry = { max: lines, reason: opts.reason };
+    const next = sortKeys({ ...allowlist, [file]: entry });
+    const status = budgetStatus({ allowlist: next, budget });
+    if (!status.ok) {
+      const delta = previousMax === null ? lines : lines - previousMax;
+      return refuse([
+        `--override refused: it would push the allowlisted total over the budget.`,
+        "Nothing was written.",
+        "",
+        formatBudgetFailure({
+          allowlist: next,
+          status,
+          deltas: new Map([[file, delta]]),
+        }),
+      ]);
+    }
+    fs.writeFileSync(allowlistPath, serialiseAllowlist(next));
+    const before = sumMaxes(allowlist);
+    const grown = lines - (previousMax ?? 0);
+    stdout.push(
+      `${file}: ${previousMax === null ? "unlisted" : previousMax} -> ${lines} lines ` +
+        `(${previousMax === null ? "new entry" : signed(grown)}); reason: ${opts.reason}`,
+    );
+    stdout.push(
+      `allowlisted total ${fmtNum(before)} -> ${fmtNum(status.total)} / ${fmtNum(status.maxTotal)} budget lines ` +
+        `(${status.maxTotal - status.total} lines of headroom left).`,
+    );
+    stdout.push(`Recorded the exception in ${allowlistLabel}`);
+    return finish(0);
+  }
+
+  // default: check
+  const failures = checkSourceFiles({
+    allowlist,
+    sourceFiles,
+    maxLines: MAX_LINES,
+  });
+  const status = budgetStatus({ allowlist, budget });
+  if (failures.length > 0 || !status.ok) {
+    const lines = [];
+    if (failures.length > 0) {
+      lines.push("File-length check failed:");
+      for (const f of failures) lines.push(formatFailure(f));
+      lines.push("", "Policy and the escape hatches: docs/FILE-LENGTH.md");
+    }
+    if (!status.ok) {
+      if (lines.length > 0) lines.push("");
+      lines.push(formatBudgetFailure({ allowlist, status }));
+    }
+    return fail(lines);
+  }
+
+  stdout.push(
+    `File-length check passed (${sourceFiles.length} production files checked, ` +
+      `${Object.keys(allowlist).length} allowlisted, ` +
+      `${fmtNum(status.total)} / ${fmtNum(status.maxTotal)} budget lines).`,
+  );
+  const stale = staleEntries({ allowlist, sourceFiles, maxLines: MAX_LINES });
+  if (stale.length > 0) {
+    const freed = stale.reduce((sum, s) => sum + (s.max ?? 0), 0);
+    stdout.push(
+      `note: ${stale.length} allowlist ${stale.length === 1 ? "entry is" : "entries are"} stale ` +
+        `(file under ${MAX_LINES} lines or no longer tracked) — run --update to free ` +
+        `${fmtNum(freed)} budget lines.`,
     );
   }
+  return finish(0);
 }
 
-if (failures.length > 0) {
-  console.error("File-length check failed:");
-  for (const f of failures) {
-    console.error(`  - ${f}`);
-  }
-  process.exit(1);
-}
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-console.log(
-  `File-length check passed (${files.length} production files checked, ${Object.keys(allowlist).length} allowlisted).`,
-);
+if (invokedDirectly) {
+  const { exitCode, stdout, stderr } = runCli(process.argv.slice(2));
+  if (stdout) process.stdout.write(stdout + "\n");
+  if (stderr) process.stderr.write(stderr + "\n");
+  process.exit(exitCode);
+}
