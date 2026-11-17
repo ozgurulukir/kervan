@@ -235,6 +235,13 @@ export class DaemonConnector {
     return this.lastConnectAtValue;
   }
 
+  /** Client id assigned to the most recent connection's initialize (null on legacy daemons). */
+  private lastClientIdValue: number | null = null;
+
+  get lastClientId(): number | null {
+    return this.lastClientIdValue;
+  }
+
   constructor(options: DaemonConnectorOptions = {}) {
     this.sessionTag = options.sessionTag ?? "home";
   }
@@ -265,7 +272,12 @@ export class DaemonConnector {
       info,
       sharedSessionId ?? this.sessionTag,
     );
-    await client.request("initialize", initParams);
+    const initResult = await client.request<{ client_id?: number }>(
+      "initialize",
+      initParams,
+    );
+    this.lastClientIdValue =
+      typeof initResult?.client_id === "number" ? initResult.client_id : null;
     return client;
   }
 
@@ -278,7 +290,7 @@ export class DaemonConnector {
     maxWaitMs: number = 60_000,
     retryIntervalMs: number = 5_000,
     sharedSessionId?: string,
-  ): Promise<{ client: IpcClient; info: DaemonInfo }> {
+  ): Promise<{ client: IpcClient; info: DaemonInfo; clientId: number | null }> {
     const deadline = Date.now() + maxWaitMs;
     let lastError: Error | null = null;
 
@@ -294,7 +306,7 @@ export class DaemonConnector {
         };
         try {
           const client = await this.connect(fixedInfo, sharedSessionId);
-          return { client, info: fixedInfo };
+          return { client, info: fixedInfo, clientId: this.lastClientIdValue };
         } catch (err: any) {
           // Fail closed immediately on a structured trust deny: the daemon
           // refuses every retry, and retrying would bury the remediation
@@ -311,7 +323,7 @@ export class DaemonConnector {
       if (best) {
         try {
           const client = await this.connect(best, sharedSessionId);
-          return { client, info: best };
+          return { client, info: best, clientId: this.lastClientIdValue };
         } catch (err: any) {
           // Same fail-closed rule as the fixed-socket path above.
           if (isWorkspaceUntrustedError(err)) throw err;

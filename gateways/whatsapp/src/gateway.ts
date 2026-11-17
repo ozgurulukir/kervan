@@ -36,6 +36,7 @@ import { IpcClient } from "kervan-ipc/client";
 import {
   attachControlChannel,
   buildDaemonInitParams,
+  isOwnStreamEvent,
   type ControlChannel,
 } from "kervan-ipc";
 import {
@@ -93,6 +94,15 @@ export class WhatsAppGateway {
   private activeSender: string | null = null;
   // Processing flags: signals processQueue when result/error is complete
   private processingFlags = new Set<string>();
+  // This connection's shared-session client id (null = legacy daemon).
+  private ownClientId: number | null = null;
+  // Reply target pinned at turn start so an inbound group message from the
+  // same phone cannot retarget an in-flight DM turn (#470).
+  private turnTargets = new Map<string, { jid: string; isGroup: boolean }>();
+  // Per-turn watchdog handles; released on any terminal path.
+  private turnWatchdogs = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Hard upper bound for a single turn before the slot is force-released. */
+  turnWatchdogMs = 10 * 60 * 1000;
 
   constructor(options?: GatewayOptions) {
     this.configPath = options?.configPath ?? defaultConfigPath();
@@ -165,13 +175,16 @@ export class WhatsAppGateway {
 
     // Discover and connect to daemon (with sharedSessionId)
     logger.info("Discovering Kervan daemon...");
-    const { client, info } = await this.daemonConnector.discoverAndConnect(
-      60_000,
-      5_000,
-      this.config.sharedSessionId,
-    );
+    const { client, info, clientId } =
+      await this.daemonConnector.discoverAndConnect(
+        60_000,
+        5_000,
+        this.config.sharedSessionId,
+      );
     this.ipcClient = client;
     this.daemonInfo = info;
+    this.ownClientId = clientId;
+    this.watchClientIdChanges(client);
     setDaemonInfo({
       pid: info.pid,
       session_id: info.session_id,
@@ -431,7 +444,7 @@ export class WhatsAppGateway {
           } else if (parsed) {
             try {
               await sock.sendMessage(replyJid, {
-                text: `❓ Unknown command /${parsed.name}\nSend /help to see all commands`,
+                text: `❓ Unknown command ${parsed.name}\nSend /help to see all commands`,
               });
             } catch {}
             continue;
@@ -457,6 +470,64 @@ export class WhatsAppGateway {
         }
       }
     });
+  }
+
+  /** Track reassignment of this connection's client id on /project switch. */
+  private watchClientIdChanges(client: IpcClient): void {
+    client.onNotification("client_id_changed", (params: unknown) => {
+      const next = (params as { client_id?: number } | null)?.client_id;
+      if (typeof next === "number") {
+        logger.info(`Daemon switched this connection to client_id=${next}`);
+        this.ownClientId = next;
+      }
+    });
+  }
+
+  /** Pin the reply target for the in-flight turn (#470). */
+  private pinTurnTarget(sender: string, jid: string, isGroup: boolean): void {
+    this.turnTargets.set(sender, { jid, isGroup });
+  }
+
+  /** Reply target for the active turn; falls back to the tracker for legacy callers. */
+  private replyTargetFor(sender: string): string | null {
+    return (
+      this.turnTargets.get(sender)?.jid ?? this.senderTracker.getJid(sender)
+    );
+  }
+
+  /** Clear the processing flag + watchdog (unblocks the queue wait). */
+  private clearProcessing(sender: string): void {
+    this.processingFlags.delete(sender);
+    const watchdog = this.turnWatchdogs.get(sender);
+    if (watchdog) clearTimeout(watchdog);
+    this.turnWatchdogs.delete(sender);
+  }
+
+  /** Full turn cleanup: flag, watchdog, pinned target and active slot. */
+  private finishTurn(sender: string): void {
+    this.clearProcessing(sender);
+    this.turnTargets.delete(sender);
+    if (this.activeSender === sender) this.activeSender = null;
+  }
+
+  /** Start the hard per-turn watchdog that releases a lost slot (#470). */
+  private startWatchdog(sender: string, sock: any): void {
+    const watchdog = setTimeout(() => {
+      void (async () => {
+        if (!this.processingFlags.has(sender)) return;
+        const jid = this.replyTargetFor(sender);
+        this.finishTurn(sender);
+        if (jid) {
+          try {
+            await sock.sendMessage(jid, {
+              text: "⚠️ Turn response was lost — the session has been released. Please retry.",
+            });
+          } catch {}
+        }
+      })();
+    }, this.turnWatchdogMs);
+    watchdog.unref?.();
+    this.turnWatchdogs.set(sender, watchdog);
   }
 
   /**
@@ -485,10 +556,14 @@ export class WhatsAppGateway {
         continue;
       }
 
-      // Clear accumulator for new response
+      // Pin the reply target at turn start: an inbound group message from the
+      // same phone must NOT retarget this in-flight turn (#470).
+      const state = this.senderTracker.getState(sender);
+      this.pinTurnTarget(sender, state?.jid ?? "", state?.isGroup ?? false);
       this.senderTracker.clearAccumulator(sender);
       this.activeSender = sender;
       this.processingFlags.add(sender);
+      this.startWatchdog(sender, sock);
 
       try {
         if (this.ipcClient?.connected) {
@@ -497,9 +572,14 @@ export class WhatsAppGateway {
             sender: sender,
           });
         }
+        // Do NOT clear the processing flag here: the terminal `result` event
+        // still carries the answer and is attributed via `activeSender`.
+        // Clearing on the RPC response would release the slot before that
+        // event arrives, so the answer would be dropped. A dropped terminal
+        // event is instead recovered by the per-turn watchdog below (#470).
       } catch (err: any) {
         logger.error(`submitMessage RPC error for ${sender}: ${err.message}`);
-        const jid = this.senderTracker.getJid(sender);
+        const jid = this.replyTargetFor(sender);
         if (jid) {
           try {
             await sock.sendMessage(jid, {
@@ -507,14 +587,13 @@ export class WhatsAppGateway {
             });
           } catch {}
         }
-        this.processingFlags.delete(sender);
-        this.activeSender = null;
+        this.finishTurn(sender);
         continue;
       }
 
       // Wait for the result event to complete before processing next
       await this.waitForResult(sender);
-      this.activeSender = null;
+      this.finishTurn(sender);
     }
 
     this.messageQueue.finishProcessing(sender);
@@ -530,7 +609,9 @@ export class WhatsAppGateway {
         if (!this.processingFlags.has(sender)) {
           resolve();
         } else {
-          setTimeout(check, 100);
+          // Unref so an abandoned turn cannot keep the process alive; the
+          // daemon IPC connection keeps the loop alive in production.
+          setTimeout(check, 100).unref?.();
         }
       };
       check();
@@ -545,13 +626,18 @@ export class WhatsAppGateway {
     if (!this.ipcClient) return;
 
     this.ipcClient.onNotification("stream/event", async (params: unknown) => {
+      // Shared session fans every run's stream to all clients: drop events
+      // stamped with another connection's id (#470).
+      if (!isOwnStreamEvent(params, this.ownClientId)) return;
       const event = params as Record<string, unknown>;
       if (!event || typeof event !== "object") return;
 
       const sender = this.activeSender;
       if (!sender) return;
 
-      const jid = this.senderTracker.getJid(sender);
+      // Use the reply target pinned at turn start, not the mutable sender
+      // record (an inbound group message can overwrite the tracker's jid).
+      const jid = this.replyTargetFor(sender);
 
       switch (event.type) {
         case "assistant_chunk": {
@@ -646,7 +732,7 @@ export class WhatsAppGateway {
                   });
                 } catch {}
                 if (reason === "timeout") {
-                  const j = this.senderTracker.getJid(phone);
+                  const j = this.replyTargetFor(phone);
                   if (j) {
                     try {
                       await sock.sendMessage(j, {
@@ -664,6 +750,10 @@ export class WhatsAppGateway {
 
         case "error": {
           const err = event as { code: string; message: string };
+          // Release the slot before any network I/O: a slow/failed send must
+          // never keep the single active slot wedged.
+          this.senderTracker.clearAccumulator(sender);
+          this.finishTurn(sender);
           if (jid) {
             try {
               await sock.sendMessage(jid, {
@@ -674,13 +764,15 @@ export class WhatsAppGateway {
               });
             } catch {}
           }
-          this.senderTracker.clearAccumulator(sender);
-          this.processingFlags.delete(sender);
           break;
         }
 
         case "result": {
           const accumulated = this.senderTracker.getAccumulated(sender);
+          // Snapshot + release the slot before network I/O so a slow send
+          // cannot keep the turn wedged and drop later events.
+          this.senderTracker.clearAccumulator(sender);
+          this.finishTurn(sender);
           if (accumulated.length > 0 && jid) {
             const formatted = formatForWhatsApp(accumulated);
             const chunks = splitMessage(formatted);
@@ -699,8 +791,6 @@ export class WhatsAppGateway {
               } catch {}
             }
           }
-          this.senderTracker.clearAccumulator(sender);
-          this.processingFlags.delete(sender);
           break;
         }
       }
@@ -776,13 +866,16 @@ export class WhatsAppGateway {
     await new Promise((r) => setTimeout(r, delay));
 
     try {
-      const { client, info } = await this.daemonConnector.discoverAndConnect(
-        60_000,
-        5_000,
-        this.config.sharedSessionId,
-      );
+      const { client, info, clientId } =
+        await this.daemonConnector.discoverAndConnect(
+          60_000,
+          5_000,
+          this.config.sharedSessionId,
+        );
       this.ipcClient = client;
       this.daemonInfo = info;
+      this.ownClientId = clientId;
+      this.watchClientIdChanges(client);
       setDaemonInfo({
         pid: info.pid,
         session_id: info.session_id,
@@ -865,4 +958,23 @@ async function main() {
   }
 }
 
-main();
+// Only start when invoked directly (mirrors the Telegram guard): importing the
+// module in a test must not run main(), which would process.exit on a disabled
+// config and silently skip every test in this file.
+function entryFileUrl(entryPath: string): string {
+  try {
+    return new URL(`file://${fs.realpathSync(entryPath)}`).href;
+  } catch {
+    return new URL(`file://${entryPath}`).href;
+  }
+}
+const invokedDirectly =
+  !!process.argv[1] &&
+  import.meta.url === entryFileUrl(process.argv[1]) &&
+  !process.env.NODE_TEST_CONTEXT;
+if (invokedDirectly) {
+  main().catch((err) => {
+    logger.error(`Gateway failed: ${err.message}`);
+    process.exit(1);
+  });
+}

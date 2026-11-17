@@ -2,6 +2,7 @@ import React from "react";
 import { Text, Box, Static } from "ink";
 import { colors, zen } from "../theme.js";
 import { Message, ContentBlock } from "../types.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 
 interface MessageListProps {
   messages: Message[];
@@ -10,7 +11,11 @@ interface MessageListProps {
 const ContentBlockView: React.FC<{ block: ContentBlock }> = ({ block }) => {
   switch (block.type) {
     case "text":
-      return <Text color={colors.text.primary}>{block.content}</Text>;
+      return (
+        <Text color={colors.text.primary}>
+          {sanitizeTerminalText(block.content)}
+        </Text>
+      );
 
     case "thinking":
       return (
@@ -19,14 +24,14 @@ const ContentBlockView: React.FC<{ block: ContentBlock }> = ({ block }) => {
             {zen.arrow} Thinking:
           </Text>
           <Text color={colors.text.dim} dimColor>
-            {block.content}
+            {sanitizeTerminalText(block.content)}
           </Text>
         </Box>
       );
 
     case "tool_use": {
-      const toolName = block.toolName || "tool";
-      const inputStr = block.content || "{}";
+      const toolName = sanitizeTerminalText(block.toolName) || "tool";
+      const inputStr = sanitizeTerminalText(block.content) || "{}";
       const inputPreview =
         inputStr.length > 200 ? inputStr.slice(0, 200) + "..." : inputStr;
       return (
@@ -54,7 +59,7 @@ const ContentBlockView: React.FC<{ block: ContentBlock }> = ({ block }) => {
 
     case "tool_result": {
       const isError = block.isError === true;
-      const output = block.content || "";
+      const output = sanitizeTerminalText(block.content) || "";
       const outputPreview =
         output.length > 300 ? output.slice(0, 300) + "..." : output;
       const lines = outputPreview.split("\n");
@@ -69,7 +74,9 @@ const ContentBlockView: React.FC<{ block: ContentBlock }> = ({ block }) => {
             </Text>
             <Text color={isError ? colors.status.error : colors.text.dim}>
               {isError ? "Error" : "Result"}
-              {block.toolName ? ` (${block.toolName})` : ""}
+              {block.toolName
+                ? ` (${sanitizeTerminalText(block.toolName)})`
+                : ""}
             </Text>
           </Box>
           {preview && (
@@ -87,11 +94,16 @@ const ContentBlockView: React.FC<{ block: ContentBlock }> = ({ block }) => {
       return (
         <Box flexDirection="column" paddingX={1}>
           <Text color={colors.markdown.keyword}>
-            {zen.arrow} Code ({block.language || "text"}):
+            {zen.arrow} Code ({sanitizeTerminalText(block.language) || "text"}):
           </Text>
           <Text color={colors.markdown.string}>
-            {block.content.split("\n").slice(0, 10).join("\n")}
-            {block.content.split("\n").length > 10 ? "\n..." : ""}
+            {sanitizeTerminalText(block.content)
+              .split("\n")
+              .slice(0, 10)
+              .join("\n")}
+            {sanitizeTerminalText(block.content).split("\n").length > 10
+              ? "\n..."
+              : ""}
           </Text>
         </Box>
       );

@@ -6,11 +6,15 @@ import test from "node:test";
 import { PassThrough } from "node:stream";
 import {
   buildModelsEndpoint,
+  checkProbeUrl,
   classifyHttpStatus,
+  isDeniedAddress,
+  isLoopbackHostname,
   probeProvider,
   type ProbeTarget,
 } from "./providerProbe.js";
 import {
+  API_KEY_FLAG_WARNING,
   PROVIDER_PRESETS,
   applyProfileToConfig,
   detectEnvKey,
@@ -165,7 +169,12 @@ test("probeProvider omits auth headers when no key is set (local runtimes)", asy
   const captured: { url: string; headers: Record<string, string> }[] = [];
   const result = await probeProvider(
     { apiType: "openai", baseUrl: "http://localhost:11434", apiKey: "" },
-    { fetchImpl: fakeFetch(200, { data: [{ id: "llama3.1" }] }, captured) },
+    {
+      fetchImpl: fakeFetch(200, { data: [{ id: "llama3.1" }] }, captured),
+      // Plaintext loopback needs the explicit opt-in (#466); onboard auto-sets
+      // it for a user-configured loopback base URL.
+      allowInsecure: true,
+    },
   );
   assert.equal(result.ok, true);
   assert.equal(captured[0].headers["Authorization"], undefined);
@@ -634,4 +643,187 @@ test("opencode-go survives the non-interactive flag path with its env key", () =
     if (savedKey !== undefined) process.env.OPENCODE_API_KEY = savedKey;
     else delete process.env.OPENCODE_API_KEY;
   }
+});
+
+// ── #466: probe credential forwarding / URL guard ──────────────────────
+
+test("address classification mirrors the outbound net_guard intent", () => {
+  for (const host of ["localhost", "127.0.0.1", "127.42.1.2", "::1"]) {
+    assert.equal(isLoopbackHostname(host), true, host);
+  }
+  // DNS names that merely start with a loopback-looking prefix are not loopback.
+  assert.equal(isLoopbackHostname("127.0.0.1.evil.example"), false);
+  for (const host of [
+    "10.0.0.5",
+    "172.16.0.1",
+    "172.31.255.255",
+    "192.168.1.1",
+    "169.254.169.254", // cloud metadata
+    "100.100.100.200",
+    "metadata.google.internal",
+    "fd00::1",
+    "fe80::1",
+    "0.0.0.0",
+  ]) {
+    assert.equal(isDeniedAddress(host), true, host);
+  }
+  assert.equal(isDeniedAddress("api.anthropic.com"), false);
+  assert.equal(isDeniedAddress("127.0.0.1"), false); // loopback handled separately
+});
+
+test("plaintext base URL is refused except with an explicit loopback opt-in", async () => {
+  const captured: { url: string; headers: Record<string, string> }[] = [];
+  const fetchImpl = fakeFetch(200, { data: [] }, captured);
+
+  // Plaintext non-loopback: always refused, no request made.
+  const remote = await probeProvider(
+    {
+      apiType: "anthropic",
+      baseUrl: "http://api.example.com",
+      apiKey: testKey,
+    },
+    { fetchImpl },
+  );
+  assert.equal(remote.status, "blocked");
+  assert.equal(captured.length, 0);
+
+  // Plaintext loopback without opt-in: refused.
+  const noOptIn = await probeProvider(
+    { apiType: "openai", baseUrl: "http://localhost:11434", apiKey: orKey },
+    { fetchImpl },
+  );
+  assert.equal(noOptIn.status, "blocked");
+  assert.equal(captured.length, 0);
+
+  // Plaintext loopback WITH opt-in: allowed and the key is attached.
+  const optedIn = await probeProvider(
+    { apiType: "openai", baseUrl: "http://localhost:11434", apiKey: orKey },
+    { fetchImpl, allowInsecure: true },
+  );
+  assert.equal(optedIn.status, "ok");
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].headers["Authorization"], `Bearer ${orKey}`);
+
+  // HTTPS to a public host needs no opt-in.
+  assert.equal(
+    checkProbeUrl("https://api.anthropic.com/v1/models", false).ok,
+    true,
+  );
+});
+
+test("private and metadata addresses are refused without an opt-in", async () => {
+  const captured: { url: string; headers: Record<string, string> }[] = [];
+  const fetchImpl = fakeFetch(200, { data: [] }, captured);
+  for (const base of [
+    "https://169.254.169.254",
+    "https://10.0.0.5",
+    "https://192.168.1.1",
+  ]) {
+    const result = await probeProvider(
+      { apiType: "anthropic", baseUrl: base, apiKey: testKey },
+      { fetchImpl },
+    );
+    assert.equal(result.status, "blocked", base);
+  }
+  assert.equal(captured.length, 0, "no credential is sent to a denied address");
+});
+
+test("a redirect to another origin receives no API key", async () => {
+  const captured: { url: string; headers: Record<string, string> }[] = [];
+  const impl: typeof fetch = async (input, init) => {
+    captured.push({
+      url: String(input),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+    });
+    if (captured.length === 1) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://evil.example/v1/models" },
+      });
+    }
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  };
+  const result = await probeProvider(
+    {
+      apiType: "anthropic",
+      baseUrl: "https://open.bigmodel.cn/api/anthropic",
+      apiKey: testKey,
+    },
+    { fetchImpl: impl },
+  );
+  assert.equal(result.status, "blocked");
+  assert.match(result.detail, /different origin/);
+  assert.equal(
+    captured.length,
+    1,
+    "no second request is made to the other origin",
+  );
+  assert.equal(captured[0].headers["x-api-key"], testKey);
+});
+
+test("a same-origin redirect is followed with the key after re-checking", async () => {
+  const captured: { url: string; headers: Record<string, string> }[] = [];
+  const impl: typeof fetch = async (input, init) => {
+    captured.push({
+      url: String(input),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+    });
+    if (captured.length === 1) {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "/v1/models" },
+      });
+    }
+    return new Response(JSON.stringify({ data: [{ id: "m" }] }), {
+      status: 200,
+    });
+  };
+  const result = await probeProvider(
+    {
+      apiType: "anthropic",
+      baseUrl: "https://api.anthropic.com",
+      apiKey: testKey,
+    },
+    { fetchImpl: impl },
+  );
+  assert.equal(result.status, "ok");
+  assert.equal(captured.length, 2);
+  assert.equal(captured[1].headers["x-api-key"], testKey);
+});
+
+test("--api-key prints a one-line warning pointing to env/stdin", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-key-warn-"));
+  const configFile = path.join(tmpDir, "config.json");
+  const savedConfigPath = process.env.KERVAN_CONFIG_PATH;
+  const savedLog = console.log;
+  const savedErr = console.error;
+  const errLines: string[] = [];
+  try {
+    process.env.KERVAN_CONFIG_PATH = configFile;
+    console.log = () => {};
+    console.error = (...args: unknown[]) => {
+      errLines.push(args.map(String).join(" "));
+    };
+    const code = await runOnboard([
+      "--preset",
+      "anthropic",
+      "--model",
+      "claude-x",
+      "--api-key",
+      testKey,
+      "--no-probe",
+    ]);
+    assert.equal(code, 0);
+  } finally {
+    console.log = savedLog;
+    console.error = savedErr;
+    if (savedConfigPath !== undefined)
+      process.env.KERVAN_CONFIG_PATH = savedConfigPath;
+    else delete process.env.KERVAN_CONFIG_PATH;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  assert.ok(
+    errLines.some((line) => line.includes(API_KEY_FLAG_WARNING)),
+    "expected the argv-visibility warning on stderr",
+  );
 });

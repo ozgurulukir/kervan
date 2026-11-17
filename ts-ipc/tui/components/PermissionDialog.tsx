@@ -2,6 +2,7 @@ import React from "react";
 import { Text, Box, useInput } from "ink";
 import { colors, zen } from "../theme.js";
 import { PendingPermission } from "../types.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 
 export type PermissionDecision = "allow" | "allow_always" | "deny";
 
@@ -50,16 +51,16 @@ export const PermissionDialog: React.FC<PermissionDialogProps> = ({
         🔐 Permission Request
       </Text>
       <Text color={colors.text.primary} bold>
-        {request.toolName}
+        {sanitizeTerminalText(request.toolName)}
       </Text>
       {request.targetPath && (
         <Text color={colors.status.warning} wrap="truncate-end">
-          ⚠ Outside project dirs: {request.targetPath}
+          ⚠ Outside project dirs: {sanitizeTerminalText(request.targetPath)}
         </Text>
       )}
       {request.inputPreview && (
         <Text color={colors.text.dim} wrap="truncate-end">
-          {request.inputPreview}
+          {sanitizeTerminalText(request.inputPreview)}
         </Text>
       )}
       <Text>

@@ -321,7 +321,7 @@ export class GatewayCommandBridge {
       case "/mesh":
         return this.handleMesh(args);
       case "/export":
-        return this.handleExport();
+        return this.handleExport(args);
       case "/abort":
         return this.handleAbort(control);
       case "/git":

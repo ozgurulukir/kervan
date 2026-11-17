@@ -16,7 +16,11 @@ import {
   syncProfilesToLegacy,
   type KervanConfig,
 } from "./config.js";
-import { probeProvider, type ProbeResult } from "./providerProbe.js";
+import {
+  isLoopbackBaseUrl,
+  probeProvider,
+  type ProbeResult,
+} from "./providerProbe.js";
 import {
   BOLD,
   DIM,
@@ -26,6 +30,10 @@ import {
   FG_YELLOW,
   RESET,
 } from "./colors.js";
+
+/** One-line warning emitted whenever the credential is taken from argv (#466). */
+export const API_KEY_FLAG_WARNING =
+  "Warning: --api-key exposes your key in the process list (world-readable on Linux) and shell history. Prefer an environment variable or stdin.";
 
 // ── Provider presets ────────────────────────────────────────────────
 
@@ -169,6 +177,8 @@ export interface OnboardOptions {
   contextWindow?: number;
   noProbe: boolean;
   strictProbe: boolean;
+  /** Explicit opt-in for plaintext loopback / private probe targets. */
+  allowInsecure: boolean;
   help: boolean;
 }
 
@@ -180,6 +190,7 @@ export function parseOnboardArgs(args: string[]): {
   const options: OnboardOptions = {
     noProbe: false,
     strictProbe: false,
+    allowInsecure: false,
     help: false,
   };
   const valueFlags = new Set([
@@ -203,6 +214,10 @@ export function parseOnboardArgs(args: string[]): {
     }
     if (arg === "--strict-probe") {
       options.strictProbe = true;
+      continue;
+    }
+    if (arg === "--allow-insecure") {
+      options.allowInsecure = true;
       continue;
     }
     if (!valueFlags.has(arg) || i + 1 >= args.length) {
@@ -479,11 +494,16 @@ function printInitHelp(): void {
     `  --base-url <url>      Custom base URL (empty = protocol default)`,
   );
   console.log(`  --model <model>       Model id`);
-  console.log(`  --api-key <key>       API key (prefer env vars in CI)`);
+  console.log(
+    `  --api-key <key>       API key (visible to other local users — prefer env/stdin)`,
+  );
   console.log(`  --context-window <n>  Context window in tokens`);
   console.log(`  --no-probe            Skip the key verification call`);
   console.log(
     `  --strict-probe        Abort without saving when verification fails`,
+  );
+  console.log(
+    `  --allow-insecure      Allow plaintext loopback / private probe targets`,
   );
   console.log(`  -h, --help            Show this help\n`);
 }
@@ -544,6 +564,9 @@ export async function runOnboard(args: string[]): Promise<number> {
     printInitHelp();
     return 0;
   }
+  if (options.apiKey !== undefined) {
+    console.error(`${FG_YELLOW}${API_KEY_FLAG_WARNING}${RESET}`);
+  }
 
   const cfg = loadConfig(configPath());
   console.log(
@@ -571,12 +594,18 @@ export async function runOnboard(args: string[]): Promise<number> {
       console.log(
         `  ${DIM}Verifying credentials (free metadata call)...${RESET}`,
       );
-      probe = await probeProvider({
-        apiType: inputs.apiType,
-        baseUrl: inputs.baseUrl,
-        apiKey: inputs.apiKey,
-        model: inputs.model,
-      });
+      probe = await probeProvider(
+        {
+          apiType: inputs.apiType,
+          baseUrl: inputs.baseUrl,
+          apiKey: inputs.apiKey,
+          model: inputs.model,
+        },
+        {
+          allowInsecure:
+            options.allowInsecure || isLoopbackBaseUrl(inputs.baseUrl),
+        },
+      );
       console.log(`  ${probeLine(probe, inputs.model)}`);
       if (options.strictProbe && !probe.ok) {
         console.error(
@@ -725,12 +754,18 @@ export async function runOnboard(args: string[]): Promise<number> {
       console.log(
         `  ${DIM}Verifying credentials (free metadata call)...${RESET}`,
       );
-      const probe = await probeProvider({
-        apiType: draft.apiType,
-        baseUrl: draft.baseUrl,
-        apiKey: draft.apiKey,
-        model: draft.model,
-      });
+      const probe = await probeProvider(
+        {
+          apiType: draft.apiType,
+          baseUrl: draft.baseUrl,
+          apiKey: draft.apiKey,
+          model: draft.model,
+        },
+        {
+          allowInsecure:
+            options.allowInsecure || isLoopbackBaseUrl(draft.baseUrl),
+        },
+      );
       console.log(`  ${probeLine(probe, draft.model)}`);
       if (probe.ok || probe.status === "unsupported") break;
       const choice = await question(

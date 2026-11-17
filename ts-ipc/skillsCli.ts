@@ -20,6 +20,7 @@
  */
 import { spawnSync } from "child_process";
 import { FG_RED, RESET } from "./colors.js";
+import { verifyCoreBinary } from "./coreBinary.js";
 
 /** The subset of `spawnSync`'s result this passthrough needs. */
 export interface SkillsSpawnOutcome {
@@ -71,6 +72,19 @@ export function runSkillsCommand(
   binaryPath: string,
   spawn: SkillsSpawnFn = defaultSpawn,
 ): number {
+  // Re-check immediately before spawn to narrow the TOCTOU window (#462).
+  // The injected-spawn path is the hermetic test seam; production always uses
+  // the default spawn and is therefore always verified.
+  if (spawn === defaultSpawn) {
+    try {
+      verifyCoreBinary(binaryPath);
+    } catch (err) {
+      console.error(
+        `${FG_RED}❌ ${err instanceof Error ? err.message : String(err)}${RESET}`,
+      );
+      return 1;
+    }
+  }
   const res = spawn(binaryPath, skillsArgv(args), { stdio: "inherit" });
   if (res.error) {
     console.error(

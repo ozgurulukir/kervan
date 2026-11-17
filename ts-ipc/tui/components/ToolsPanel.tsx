@@ -2,6 +2,7 @@ import React from "react";
 import { Text, Box } from "ink";
 import { colors, zen } from "../theme.js";
 import { ToolProgress } from "../types.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 
 interface ToolsPanelProps {
   tools: ToolProgress[];
@@ -60,7 +61,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
 
         const inputStr =
           tool.input && typeof tool.input === "object"
-            ? JSON.stringify(tool.input)
+            ? sanitizeTerminalText(JSON.stringify(tool.input))
             : "";
         const inputPreview =
           inputStr && inputStr !== "{}"
@@ -83,7 +84,7 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
                 color={isSelected ? colors.status.warning : colors.text.primary}
                 bold
               >
-                {tool.name}
+                {sanitizeTerminalText(tool.name)}
               </Text>
               {inputPreview && (
                 <Text color={colors.text.dim}>{inputPreview}</Text>
@@ -114,7 +115,9 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
                       Parameters:
                     </Text>
                     <Text color={colors.text.dim}>
-                      {JSON.stringify(tool.input, null, 2)}
+                      {sanitizeTerminalText(
+                        JSON.stringify(tool.input, null, 2),
+                      )}
                     </Text>
                   </Box>
                 )}
@@ -130,7 +133,8 @@ export const ToolsPanel: React.FC<ToolsPanelProps> = ({
                     Output:
                   </Text>
                   <Text color={colors.text.secondary}>
-                    {tool.output || "(no output returned)"}
+                    {sanitizeTerminalText(tool.output) ||
+                      "(no output returned)"}
                   </Text>
                 </Box>
               </Box>

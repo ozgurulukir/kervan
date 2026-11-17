@@ -1,0 +1,216 @@
+/**
+ * Hardened resolution of the `kervan-core` daemon binary (issue #462).
+ *
+ * The CLI used to search `<cwd>/kervan-core/target/release` and
+ * `<cwd>/target/release` before the installed locations. Because `target/` is
+ * git-ignored, an untrusted checkout could plant a binary there and get it
+ * executed with the operator's privileges simply by running `kervan` in that
+ * directory. Those working-directory candidates are now removed from the
+ * default search order entirely; they are reachable only behind the explicit
+ * `KERVAN_DEV_WORKSPACE_BIN` opt-in.
+ *
+ * Every candidate that actually exists is validated before it is returned:
+ * it must be a regular file, owned by the current uid, and not writable by
+ * group or others. A candidate that exists but fails validation is refused
+ * (fail closed) rather than silently skipped. `verifyCoreBinary` is exported
+ * so callers can re-check immediately before spawning (TOCTOU narrowing).
+ *
+ * All inputs (env, cwd, home, uid, stat) are injectable so the ordering and
+ * the ownership/mode assertions are unit-testable without touching the real
+ * filesystem or the real process identity.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+/** The filesystem facts we assert on a resolved binary. */
+export interface BinaryStat {
+  isFile(): boolean;
+  isSymbolicLink(): boolean;
+  uid: number;
+  mode: number;
+}
+
+/** `null` means "does not exist / could not be stat'ed". */
+export type StatFn = (candidate: string) => BinaryStat | null;
+
+export interface CoreBinaryResolution {
+  /** Absolute path of the chosen candidate (or the first candidate when none exists). */
+  path: string;
+  /** Human-readable label of the candidate that produced `path`. */
+  source: string;
+  /** True when an existing, validated binary was found. */
+  found: boolean;
+}
+
+export interface ResolveCoreBinaryOptions {
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  homeDir?: string;
+  scriptDir?: string;
+  uid?: number;
+  stat?: StatFn;
+}
+
+/** Raised when a candidate exists but fails a safety assertion. */
+export class CoreBinaryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CoreBinaryError";
+  }
+}
+
+const defaultStat: StatFn = (candidate) => {
+  try {
+    return fs.lstatSync(candidate) as BinaryStat;
+  } catch {
+    return null;
+  }
+};
+
+function scriptDirOfThisPackage(): string {
+  try {
+    return path.dirname(new URL(import.meta.url).pathname);
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Assert that `binaryPath` is safe to execute. Throws `CoreBinaryError` with
+ * an actionable message otherwise. Call again immediately before spawn.
+ */
+export function verifyCoreBinary(
+  binaryPath: string,
+  options: { uid?: number; stat?: StatFn } = {},
+): void {
+  const uid = options.uid ?? process.getuid?.();
+  const stat = options.stat ?? defaultStat;
+  const st = stat(binaryPath);
+
+  if (!st) {
+    throw new CoreBinaryError(
+      `Core binary not found at '${binaryPath}'. To fix, run \`cargo build --release\` in kervan-core and install the binary under ~/.kervan/bin.`,
+    );
+  }
+  if (st.isSymbolicLink()) {
+    throw new CoreBinaryError(
+      `Refusing to run core binary at '${binaryPath}': it is a symbolic link. To fix, install a regular file owned by you (not a symlink).`,
+    );
+  }
+  if (!st.isFile()) {
+    throw new CoreBinaryError(
+      `Refusing to run core binary at '${binaryPath}': it is not a regular file. To fix, install a regular file at that path.`,
+    );
+  }
+  if (uid !== undefined && st.uid !== uid) {
+    throw new CoreBinaryError(
+      `Refusing to run core binary at '${binaryPath}': owned by uid ${st.uid}, expected ${uid}. To fix, install a copy owned by your user.`,
+    );
+  }
+  // S_IWGRP (0o020) | S_IWOTH (0o002): group/other-writable is a privilege
+  // escalation vector even when the file is owned by us.
+  if (st.mode & 0o022) {
+    throw new CoreBinaryError(
+      `Refusing to run core binary at '${binaryPath}': writable by group or others (mode ${(st.mode & 0o777).toString(8)}). To fix, run \`chmod go-w '${binaryPath}'\`.`,
+    );
+  }
+}
+
+/**
+ * Resolve the daemon binary. The first candidate that exists is validated and
+ * returned; a candidate that exists but is unsafe is refused (fail closed).
+ * When no candidate exists, `found` is false and `path` is the first candidate
+ * (so callers can still print an actionable "not found" diagnostic).
+ */
+export function resolveCoreBinary(
+  options: ResolveCoreBinaryOptions = {},
+): CoreBinaryResolution {
+  const env = options.env ?? process.env;
+  const cwd = options.cwd ?? process.cwd();
+  const home = options.homeDir ?? os.homedir();
+  const scriptDir = options.scriptDir ?? scriptDirOfThisPackage();
+  const uid = options.uid ?? process.getuid?.();
+  const stat = options.stat ?? defaultStat;
+
+  const candidates: Array<{ path: string; source: string }> = [];
+
+  // Explicit, user-named overrides first (still validated below).
+  if (env.KERVAN_CORE_BIN) {
+    candidates.push({
+      path: path.resolve(cwd, env.KERVAN_CORE_BIN),
+      source: "KERVAN_CORE_BIN",
+    });
+  }
+
+  // Workspace binaries are available ONLY behind an explicit opt-in. The env
+  // var may name a specific path; enabling it also restores the two legacy
+  // cwd-relative candidates for local development.
+  const devOverride = env.KERVAN_DEV_WORKSPACE_BIN;
+  if (devOverride) {
+    candidates.push({
+      path: path.resolve(cwd, devOverride),
+      source: "KERVAN_DEV_WORKSPACE_BIN",
+    });
+    candidates.push({
+      path: path.resolve(
+        cwd,
+        "kervan-core",
+        "target",
+        "release",
+        "kervan-core",
+      ),
+      source: "dev workspace (cwd/kervan-core/target/release)",
+    });
+    candidates.push({
+      path: path.resolve(cwd, "target", "release", "kervan-core"),
+      source: "dev workspace (cwd/target/release)",
+    });
+  }
+
+  // Installed, user-owned locations (absolute, never cwd-relative).
+  candidates.push({
+    path: path.resolve(home, ".kervan", "bin", "kervan-core"),
+    source: "~/.kervan/bin",
+  });
+  candidates.push({
+    path: path.resolve(home, ".local", "bin", "kervan-core"),
+    source: "~/.local/bin",
+  });
+
+  // Script-relative locations: tied to the installed package, not the cwd.
+  if (scriptDir) {
+    candidates.push({
+      path: path.resolve(
+        scriptDir,
+        "..",
+        "kervan-core",
+        "target",
+        "release",
+        "kervan-core",
+      ),
+      source: "package build output",
+    });
+    candidates.push({
+      path: path.resolve(scriptDir, "..", "bin", "kervan-core"),
+      source: "package bin",
+    });
+    candidates.push({
+      path: path.resolve(scriptDir, "kervan-core"),
+      source: "package sibling",
+    });
+  }
+
+  for (const candidate of candidates) {
+    if (stat(candidate.path)) {
+      verifyCoreBinary(candidate.path, { uid, stat });
+      return { path: candidate.path, source: candidate.source, found: true };
+    }
+  }
+
+  return {
+    path: candidates[0]?.path ?? "kervan-core",
+    source: "not found",
+    found: false,
+  };
+}

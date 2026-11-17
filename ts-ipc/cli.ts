@@ -59,7 +59,8 @@ import {
   maskSecretValues,
 } from "./config.js";
 import { maskKeyDisplay, runOnboard } from "./onboard.js";
-import { probeProvider } from "./providerProbe.js";
+import { isLoopbackBaseUrl, probeProvider } from "./providerProbe.js";
+import { resolveCoreBinary, verifyCoreBinary } from "./coreBinary.js";
 // Single-sourced package version (scripts/release-sync-version.sh keeps this
 // in lockstep with kervan-core/Cargo.toml); replaces the stale hardcoded
 // "kervan 2.1.0" constant.
@@ -334,6 +335,9 @@ async function startNewDaemon(
 ): Promise<string> {
   startSpinner("Starting Kervan engine...");
 
+  // Re-check immediately before spawn to narrow the TOCTOU window (#462).
+  verifyCoreBinary(binaryPath);
+
   // Build daemon args: always include --daemon and --cwd; forward --sandbox if set
   const daemonArgs: string[] = ["--daemon", "--cwd", process.cwd()];
   if (sandboxMode) {
@@ -521,45 +525,6 @@ function printVersion(): void {
   console.log(`kervan ${packageJson.version}`);
 }
 
-function resolveCoreBinary(): string {
-  const candidates = [
-    process.env.KERVAN_CORE_BIN,
-    path.resolve(
-      process.cwd(),
-      "kervan-core",
-      "target",
-      "release",
-      "kervan-core",
-    ),
-    path.resolve(process.cwd(), "target", "release", "kervan-core"),
-    path.resolve(os.homedir(), ".kervan", "bin", "kervan-core"),
-    path.resolve(os.homedir(), ".local", "bin", "kervan-core"),
-  ].filter(Boolean) as string[];
-
-  try {
-    const scriptDir = path.dirname(new URL(import.meta.url).pathname);
-    candidates.push(
-      path.resolve(
-        scriptDir,
-        "..",
-        "kervan-core",
-        "target",
-        "release",
-        "kervan-core",
-      ),
-    );
-    candidates.push(path.resolve(scriptDir, "..", "bin", "kervan-core"));
-    candidates.push(path.resolve(scriptDir, "kervan-core"));
-  } catch {}
-
-  for (const c of candidates) {
-    if (c && fs.existsSync(c)) {
-      return c;
-    }
-  }
-  return candidates[0] || "kervan-core";
-}
-
 /**
  * One-shot `kervan health`: query the running daemon's tool health and
  * print it. Read-only — unlike the prompt path this never spawns a daemon.
@@ -732,6 +697,14 @@ async function runEvolutionCommand(args: string[]): Promise<number> {
  * Works without a running daemon — it edits the global config directly.
  */
 function runTrustCommand(args: string[], binaryPath: string): number {
+  try {
+    verifyCoreBinary(binaryPath);
+  } catch (err) {
+    console.error(
+      `${FG_RED}❌ ${err instanceof Error ? err.message : String(err)}${RESET}`,
+    );
+    return 1;
+  }
   const res = spawnSync(binaryPath, ["trust", ...args], { stdio: "inherit" });
   if (res.error) {
     console.error(
@@ -802,15 +775,30 @@ async function runDoctor(withProbe = false): Promise<void> {
 
   let allGood = true;
 
-  // 1. Rust Binary
-  const bin = resolveCoreBinary();
-  if (fs.existsSync(bin)) {
-    console.log(
-      `  ${FG_GREEN}✓${RESET} Rust Core Binary: ${DIM}${bin}${RESET}`,
-    );
+  // 1. Rust Binary — hardened resolution reports which candidate won (#462).
+  const binary = resolveCoreBinary();
+  if (binary.found) {
+    let safe = true;
+    let unsafeReason = "";
+    try {
+      verifyCoreBinary(binary.path);
+    } catch (err) {
+      safe = false;
+      unsafeReason = err instanceof Error ? err.message : String(err);
+    }
+    if (safe) {
+      console.log(
+        `  ${FG_GREEN}✓${RESET} Rust Core Binary: ${DIM}${binary.path}${RESET} ${DIM}(source: ${binary.source})${RESET}`,
+      );
+    } else {
+      console.log(
+        `  ${FG_RED}✗${RESET} Rust Core Binary: ${FG_RED}${unsafeReason}${RESET} ${DIM}(source: ${binary.source})${RESET}`,
+      );
+      allGood = false;
+    }
   } else {
     console.log(
-      `  ${FG_RED}✗${RESET} Rust Core Binary: ${FG_RED}Not found at ${bin} (run \`cargo build --release\` in kervan-core)${RESET}`,
+      `  ${FG_RED}✗${RESET} Rust Core Binary: ${FG_RED}Not found at ${binary.path} (run \`cargo build --release\` in kervan-core)${RESET} ${DIM}(source: ${binary.source})${RESET}`,
     );
     allGood = false;
   }
@@ -865,12 +853,17 @@ async function runDoctor(withProbe = false): Promise<void> {
   if (withProbe) {
     if (doctorKey) {
       try {
-        const probe = await probeProvider({
-          apiType: doctorProfile?.api_type ?? doctorCfg.api_type ?? "anthropic",
-          baseUrl: doctorProfile?.base_url ?? null,
-          apiKey: doctorKey,
-          model: doctorProfile?.model ?? doctorCfg.model,
-        });
+        const doctorBaseUrl = doctorProfile?.base_url ?? null;
+        const probe = await probeProvider(
+          {
+            apiType:
+              doctorProfile?.api_type ?? doctorCfg.api_type ?? "anthropic",
+            baseUrl: doctorBaseUrl,
+            apiKey: doctorKey,
+            model: doctorProfile?.model ?? doctorCfg.model,
+          },
+          { allowInsecure: isLoopbackBaseUrl(doctorBaseUrl) },
+        );
         const mark = probe.ok ? `${FG_GREEN}✓${RESET}` : `${FG_RED}✗${RESET}`;
         const modelNote =
           probe.modelFound === false
@@ -1132,7 +1125,7 @@ async function executeOneShot(
 // Main
 // ═══════════════════════════════════════════════════════════════
 async function main() {
-  const binaryPath = resolveCoreBinary();
+  const binaryPath = resolveCoreBinary().path;
 
   // Parse CLI flags
   const args = process.argv.slice(2);
