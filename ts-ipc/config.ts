@@ -97,7 +97,10 @@ export interface CatalogConfig {
   enabled: boolean;
   reactive: boolean;
   debounce_ms: number;
-  conflict_policy: "fail" | "overwrite" | "rename" | string;
+  // Must match the daemon's `ConflictPolicy` serde enum (keep_both/reject/
+  // supersede). An unknown value makes the whole config fail to deserialize
+  // and silently reset to defaults on the next daemon load.
+  conflict_policy: "keep_both" | "reject" | "supersede";
   auto_recompute: boolean;
   search: CatalogSearchConfig;
 }
@@ -203,7 +206,7 @@ export const DEFAULT_CATALOG_CONFIG: CatalogConfig = {
   enabled: true,
   reactive: true,
   debounce_ms: 300,
-  conflict_policy: "fail",
+  conflict_policy: "keep_both",
   auto_recompute: true,
   search: {
     semantic_weight: 0.6,
@@ -216,7 +219,9 @@ export const DEFAULT_CATALOG_CONFIG: CatalogConfig = {
 
 export const DEFAULT_NETWORK_CONFIG: NetworkConfig = {
   proxy_url: null,
-  api_timeout_secs: 120,
+  // 300s matches the daemon's `network.api_timeout_secs` hard ceiling for a
+  // single streaming LLM call; a smaller value here would silently tighten it.
+  api_timeout_secs: 300,
   connect_timeout_secs: 10,
   max_idle_connections: 32,
   idle_timeout_secs: 90,
@@ -229,13 +234,14 @@ export const DEFAULT_SEARCH_CONFIG: SearchConfig = {
 
 export const DEFAULT_IMAGE_CONFIG: ImageConfig = {
   api_key: null,
-  model: "cogview-3-plus",
+  model: "cogview-4-250304",
   base_url: null,
   timeout_secs: 60,
 };
 
 export const DEFAULT_MEMORY_CONFIG: MemoryDecayConfig = {
-  decay_rate: 0.995,
+  // 0.99 = 1% daily decay; matches the daemon's DecayConfig default.
+  decay_rate: 0.99,
   half_life_days: 14.0,
   archive_threshold: 0.1,
   min_importance: 0.2,
@@ -253,10 +259,13 @@ export function createDefaultConfig(): KervanConfig {
     max_retries_per_model: 2,
     fallback_models: [],
     max_parallel_tools: 8,
-    bash_max_timeout_ms: 120_000,
-    tool_output_threshold_chars: 10_000,
-    mcp_startup_timeout_secs: 30,
-    mcp_max_restarts: 3,
+    // Keep these in lockstep with the daemon's config.rs defaults. Persisting
+    // a smaller value would clamp builds to 120s and truncate tool output at
+    // 10K chars instead of the documented 200K.
+    bash_max_timeout_ms: 600_000,
+    tool_output_threshold_chars: 200_000,
+    mcp_startup_timeout_secs: 10,
+    mcp_max_restarts: 10,
     mcp_deferred_tools: true,
     model_profiles: {},
     primary_profile: null,

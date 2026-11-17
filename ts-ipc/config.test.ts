@@ -73,6 +73,22 @@ test("loadConfig returns default configuration when file does not exist or is co
   }
 });
 
+test("createDefaultConfig defaults match the daemon's authoritative config values", () => {
+  const cfg = createDefaultConfig();
+  // The daemon owns these knobs (config.rs / docs/CONFIGURATION.md). Persisting
+  // a smaller value here would silently tighten its caps on the next load.
+  assert.equal(cfg.tool_output_threshold_chars, 200_000);
+  assert.equal(cfg.bash_max_timeout_ms, 600_000);
+  assert.equal(cfg.mcp_startup_timeout_secs, 10);
+  assert.equal(cfg.mcp_max_restarts, 10);
+  assert.equal(cfg.network.api_timeout_secs, 300);
+  assert.equal(cfg.image.model, "cogview-4-250304");
+  assert.equal(cfg.memory.decay_rate, 0.99);
+  // "fail" is not a ConflictPolicy variant; persisting it makes the daemon's
+  // serde parse fail and silently reset the whole config, including secrets.
+  assert.equal(cfg.catalog.conflict_policy, "keep_both");
+});
+
 test("normalizeProfiles and syncProfilesToLegacy auto-migrate legacy model and fallback_models", () => {
   const cfg = createDefaultConfig();
   cfg.model = "gpt-4o";
