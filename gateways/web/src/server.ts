@@ -40,6 +40,7 @@ import {
 import { handleSlashCommand, isSlashCommand } from "./commands.js";
 import { handleFormAction, type FormMsg } from "./formChannel.js";
 import { isWorkspaceUntrustedError, parseTrustDecision } from "./trustCard.js";
+import { grantWorkspaceTrust, trustGrantRemediation } from "./trustGrant.js";
 import { isRpcMethodAllowed } from "./rpcAllowlist.js";
 import { securityResponseHeaders } from "./securityHeaders.js";
 
@@ -371,11 +372,11 @@ async function main() {
    * A grant runs `trust.add` (via="web") over a FRESH IPC connection — the
    * denied one is already closed by the daemon — which persists to the
    * GLOBAL config and refreshes the daemon's live trust view; the page then
-   * reloads and re-handshakes into the now-admitted workspace. A deny shows
-   * the clean blocked screen. No auto-grant and no grant-by-timeout: the
-   * decision is always the operator's explicit click; the card wait is
-   * bounded by the websocket lifetime plus this generous idle cap, and an
-   * idle expiry simply closes the socket (the safe default).
+   * reloads and re-handshakes into the now-admitted workspace. That fresh
+   * connection completes `initialize` BEFORE `trust.add` (#435: the write
+   * stays gated). A deny shows the clean blocked screen. No auto-grant and
+   * no grant-by-timeout: the click is always the operator's, and an idle
+   * expiry simply closes the socket (the safe default).
    */
   const TRUST_CARD_IDLE_MS = 15 * 60_000;
   async function runTrustCardFlow(
@@ -413,41 +414,40 @@ async function main() {
           return;
         }
         try {
-          // The deny dropped the original IPC connection, so the grant
-          // rides its own short-lived connection — closed in finally so a
-          // failed trust.add cannot leak it.
-          const grantIpc = new IpcClient();
-          try {
-            await grantIpc.connect(daemonSocket);
-            const res = await grantIpc.request<any>("trust.add", {
-              path: wsCwd,
-              scope: choice,
-              via: "web",
-            });
-            logger.info(
-              `[trust] granted ${choice} via web card (session=${session}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
-            );
-            if (ws.readyState === WebSocket.OPEN) {
-              ws.send(
-                JSON.stringify({
-                  type: "trustGranted",
-                  data: { scope: choice, entry: res?.entry, session },
-                }),
-              );
-            }
-            // The live trust view was refreshed by trust.add; the page
-            // reloads and re-handshakes into the now-admitted workspace.
-            ws.close();
-          } finally {
-            grantIpc.disconnect();
-          }
-        } catch (err: any) {
-          logger.error(`[trust] trust.add failed: ${err?.message || err}`);
+          // #435: the grant rides its own connection (the deny closed the
+          // original); `initialize` must come first — trust.add stays gated.
+          const res = await grantWorkspaceTrust(new IpcClient(), {
+            socketPath: daemonSocket,
+            cwd,
+            path: wsCwd,
+            scope: choice,
+          });
+          logger.info(
+            `[trust] granted ${choice} via web card (session=${session}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
+          );
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
               JSON.stringify({
-                type: "error",
-                message: `trust.add failed: ${err?.message || err}`,
+                type: "trustGranted",
+                data: { scope: choice, entry: res?.entry, session },
+              }),
+            );
+          }
+          // The live trust view was refreshed by trust.add; the page reloads
+          // and re-handshakes into the now-admitted workspace.
+          ws.close();
+        } catch (err: any) {
+          logger.error(`[trust] trust.add failed: ${err?.message || err}`);
+          // #435: a failed grant is a VISIBLE outcome, not a silent loop.
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: "trustError",
+                data: {
+                  session,
+                  message: `trust.add failed: ${err?.message || err}`,
+                  remediation: trustGrantRemediation(wsCwd),
+                },
               }),
             );
           }
