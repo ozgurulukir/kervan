@@ -22,15 +22,13 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, RwLock};
 
-/// RFC 6763 DNS-SD service type for Kervan distributed fleet mesh daemons —
-/// single-sourced in the brand module.
+/// RFC 6763 DNS-SD service type for Kervan mesh daemons, single-sourced in `crate::brand`.
 pub use crate::brand::MDNS_SERVICE_TYPE as MESH_SERVICE_TYPE;
 
 /// Resolves the port a discovery beacon should advertise: the transport
 /// server's actually bound port when a listener is up (a `listen_port: 0`
 /// config gets an OS-assigned ephemeral port that peers must learn), else the
-/// configured `listen_port` (passive/disabled modes where no transport server
-/// was created).
+/// configured `listen_port` (passive/disabled modes where no transport server was created).
 ///
 /// The result is computed once at manager construction — the transport server
 /// never rebinds at runtime today. If a runtime rebind path is ever added,
@@ -451,8 +449,7 @@ impl MeshDiscoveryManager {
         let b_channel = channel.clone();
         let b_identity = self.identity.clone();
         let b_port = self.config.listen_port;
-        // Wire the operator's heartbeat knob instead of a second literal; the
-        // default is 15s so behavior is unchanged when the key is absent.
+        // The operator's heartbeat knob, not a second literal (15s when the key is absent).
         let b_heartbeat_secs = self.config.heartbeat_interval_secs.max(1);
         let b_caps = detect_system_capabilities(&self.config.capabilities);
         let b_notify = s_notify.clone();

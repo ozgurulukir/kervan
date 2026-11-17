@@ -9,11 +9,9 @@
 //!
 //! ```rust,ignore
 //! use kervan_core::engine::team::policy::{TeamPolicy, AgentPolicy};
-//!
 //! let policy = TeamPolicy::default()
 //!     .with_tool_whitelist(vec!["FileRead", "Grep", "Glob"])
 //!     .with_max_cost_per_agent(0.5);
-//!
 //! // The per-agent policy enforces the limits in the query loop.
 //! let agent_policy = AgentPolicy::from_team_policy(&policy);
 //! assert!(agent_policy.is_tool_allowed("FileRead"));
@@ -25,20 +23,17 @@ use std::collections::{HashMap, HashSet};
 
 /// Policy governing team execution.
 ///
-/// Only limits the engine can actually enforce are modelled: tools
-/// (whitelist/blacklist), per-agent turns, per-agent cost/tokens (checked in
-/// the query loop) and a per-agent wall-clock timeout. Nesting depth and
-/// team-wide budgets were removed rather than left decorative — no code path
-/// can produce nested teams or per-team cost aggregation today.
+/// Only limits the engine can actually enforce are modelled: tools (whitelist/blacklist),
+/// per-agent turns, cost/tokens (checked in the query loop) and a wall-clock timeout. Nesting
+/// depth and team-wide budgets were removed rather than left decorative — no code path can
+/// produce nested teams or per-team cost aggregation today.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeamPolicy {
-    /// Tools that sub-agents are allowed to use.
-    /// Empty means all tools are allowed (inherit from parent).
+    /// Tools sub-agents may use; empty means all tools are allowed (inherit from parent).
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     pub tool_whitelist: HashSet<String>,
 
-    /// Tools that sub-agents are explicitly denied.
-    /// Takes precedence over whitelist.
+    /// Tools sub-agents are explicitly denied; takes precedence over the whitelist.
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     pub tool_blacklist: HashSet<String>,
 
@@ -59,15 +54,13 @@ pub struct TeamPolicy {
     pub agent_timeout_secs: u64,
 }
 
-/// Default per-agent turn limit, shared by the config baseline and the
-/// executor's no-policy fallback. Cost and wall-clock caps are the real
-/// safety bounds; 10 turns starved recon-heavy agents before any work.
+/// Default per-agent turn limit, shared by the config baseline and the executor's fallback;
+/// cost and wall-clock caps are the real safety bounds and 10 turns starved recon agents.
 pub fn default_max_turns() -> u32 {
     50
 }
 
-/// Shared by the config baseline, the executor's no-policy fallback and the
-/// remote-subagent runner so one agent-timeout default cannot drift.
+/// Shared by the config baseline, no-policy fallback and remote runner so the default cannot drift.
 pub fn default_timeout_secs() -> u64 {
     900 // 15 minutes — room for test suites and builds, not just single tool calls
 }

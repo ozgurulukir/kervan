@@ -35,10 +35,7 @@ export class MediaHandler {
     this.maxMediaSizeBytes = mb * 1024 * 1024;
   }
 
-  /**
-   * 下载 WhatsApp 媒体文件到临时目录。
-   * 使用 Baileys 的 downloadMediaMessage 辅助函数。
-   */
+  /** 下载 WhatsApp 媒体文件到临时目录（使用 Baileys 的 downloadMediaMessage）。 */
   async downloadMedia(sock: any, msg: any): Promise<MediaFile | null> {
     // 1. 确保 tmp dir 存在
     if (!fs.existsSync(MEDIA_TMP_DIR)) {
@@ -113,10 +110,7 @@ export class MediaHandler {
     };
   }
 
-  /**
-   * 处理文档消息（PDF/DOCX）。
-   * 下载 → docUpload RPC → 返回文档 ID。
-   */
+  /** 处理文档消息（PDF/DOCX）：下载 → docUpload RPC → 返回文档 ID。 */
   async handleDocument(
     sock: any,
     msg: any,
@@ -152,10 +146,7 @@ export class MediaHandler {
     }
   }
 
-  /**
-   * 处理图片消息。
-   * 下载 → 保存为本地文件 → 返回文件路径。
-   */
+  /** 处理图片消息：下载 → 保存为本地文件 → 返回文件路径。 */
   async handleImage(sock: any, msg: any): Promise<string | null> {
     // 1. 调用 downloadMedia 下载文件
     const mediaFile = await this.downloadMedia(sock, msg);
@@ -167,10 +158,7 @@ export class MediaHandler {
     return mediaFile.path;
   }
 
-  /**
-   * 发送文件到 WhatsApp 对话。
-   * 自动判断是图片还是文档。
-   */
+  /** 发送文件到 WhatsApp 对话，自动判断是图片还是文档。 */
   async sendFile(
     sock: any,
     jid: string,
@@ -206,10 +194,7 @@ export class MediaHandler {
     }
   }
 
-  /**
-   * 从 tool_result 输出中检测文件路径。
-   * 返回检测到的文件路径列表（如果有的话）。
-   */
+  /** 从 tool_result 输出中检测文件路径，返回确实存在的路径列表。 */
   detectFilePaths(output: string): string[] {
     const paths: string[] = [];
 
