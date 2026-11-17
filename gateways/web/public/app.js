@@ -943,6 +943,14 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
 // full/read-only — an authenticated trust.add with via="web" — or denies.
 // The grant is a persistent global-config entry; the decision is always an
 // explicit click, never a timeout default.
+//
+// Identity of the workspace a card is asking about. A reconnect re-ask for
+// the SAME workspace must replace its card instead of stacking another one
+// (#435: one failed grant used to leave a fresh card per 1.5 s reconnect).
+function trustCardKey(data) {
+  return String(data?.path_sha256 || data?.canonical_path || data?.cwd || "");
+}
+
 function addTrustCard(data) {
   const s3 = getActiveState();
   const stick = beginStick();
@@ -950,6 +958,11 @@ function addTrustCard(data) {
   const body = ensureAssistantMessage(),
     div = document.createElement("div");
   div.className = "permission-dialog trust-dialog";
+  div.dataset.wsKey = trustCardKey(data);
+  // One card per workspace: drop the previous ask for this same workspace.
+  [...body.querySelectorAll(".trust-dialog")]
+    .find((el) => el.dataset.wsKey === div.dataset.wsKey)
+    ?.remove();
   const sha = String(data?.path_sha256 || "").slice(0, 12);
   div.innerHTML =
     '<div class="perm-title">\u{1F6E1}\uFE0F Workspace trust required</div>' +
@@ -969,15 +982,19 @@ function addTrustCard(data) {
   div.querySelectorAll("button").forEach((b) => {
     b.onclick = () => {
       const w = getActiveWs();
-      if (w) {
-        w.send(
-          JSON.stringify({ action: "trustDecision", choice: b.dataset.d }),
-        );
-        div.innerHTML =
-          '<div style="color:var(--text-dim)">\u{1F6E1}\uFE0F Workspace trust: ' +
-          esc(b.dataset.d) +
-          " sent\u2026</div>";
-      }
+      if (!w) return;
+      // One-shot: a second click must never send a second decision — the
+      // card resolves exactly once (the daemon parks one choice per card).
+      if (div.dataset.decided === "1") return;
+      div.dataset.decided = "1";
+      div.querySelectorAll("button").forEach((x) => {
+        x.disabled = true;
+      });
+      w.send(JSON.stringify({ action: "trustDecision", choice: b.dataset.d }));
+      div.innerHTML =
+        '<div style="color:var(--text-dim)">\u{1F6E1}\uFE0F Workspace trust: ' +
+        esc(b.dataset.d) +
+        " sent\u2026</div>";
     };
   });
   body.appendChild(div);
@@ -997,6 +1014,21 @@ function showTrustDenied() {
   addSystemMessage(
     "\u26D4\uFE0F Workspace trust denied \u2014 this tab stays closed to the agent. " +
       "Grant from the host later with <code>kervan trust add &lt;path&gt;</code>.",
+  );
+}
+
+// A failed grant is a VISIBLE outcome, not a silent reconnect loop (#435):
+// render the reason plus the host-side remediation in the transcript.
+function showTrustError(data) {
+  const remediation = String(data?.remediation || "");
+  addSystemMessage(
+    "\u26A0\uFE0F " +
+      esc(String(data?.message || "Workspace trust grant failed")) +
+      (remediation
+        ? '<div style="color:var(--text-dim);margin-top:4px">' +
+          esc(remediation) +
+          "</div>"
+        : ""),
   );
 }
 
@@ -2130,6 +2162,9 @@ function handleTabMessage(tab, msg) {
       break;
     case "trustDenied":
       if (isActive()) showTrustDenied(msg.data);
+      break;
+    case "trustError":
+      if (isActive()) showTrustError(msg.data);
       break;
     case "error":
       if (isActive()) setStatus(msg.message, "error");
