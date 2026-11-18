@@ -35,16 +35,18 @@ function typecheckCommands(filenames) {
 export default {
   "*.{js,jsx}": ["prettier --write", "eslint --fix"],
   "*.{json,md,yml,yaml}": ["prettier --write"],
-  "*.{ts,tsx}": (filenames) => [
+  // Static strings receive staged paths safely via lint-staged's argv builder;
+  // functions return whole-package/whole-crate commands with no filenames.
+  "*.{ts,tsx}": [
     "prettier --write",
     "eslint --fix",
-    ...typecheckCommands(filenames),
+    (filenames) => typecheckCommands(filenames),
   ],
-  // rustfmt is appended the staged paths by lint-staged (escaped); clippy and
-  // check are whole-crate gates and take no filenames.
-  "*.rs": (filenames) => [
+  "*.rs": [
     "rustfmt --edition 2021",
-    "cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
-    "cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
+    () => [
+      "cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
+      "cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
+    ],
   ],
 };

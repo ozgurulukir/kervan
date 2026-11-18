@@ -17,7 +17,7 @@ BIN_DIR="${KERVAN_BIN_DIR:-$HOME/.local/bin}"
 # The installer runs `rm -rf "$INSTALL_DIR/..."` in several places. Refuse a
 # KERVAN_HOME override that would let those deletes destroy unrelated data:
 # a non-absolute path, the filesystem root, or the home directory itself (#474).
-if [ -z "$INSTALL_DIR" ] || [ ! "$INSTALL_DIR" = "${INSTALL_DIR#/}" ] || [ "$INSTALL_DIR" = "/" ]; then
+if [ -z "$INSTALL_DIR" ] || [[ "$INSTALL_DIR" != /* ]] || [ "$INSTALL_DIR" = "/" ]; then
   echo "error: KERVAN_HOME must be a non-empty absolute path other than '/', got: '$INSTALL_DIR'" >&2
   exit 1
 fi
