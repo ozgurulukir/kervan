@@ -57,10 +57,43 @@ export function isWindows(): boolean {
  * override to `socket_dir()`-anchored artifacts alone and keeps the Linux
  * fixed socket `$XDG_RUNTIME_DIR`-rooted (`paths.rs:83-99`), so
  * `fixedSocketPath()` must not consult this.
+ *
+ * The override is validated before it is trusted (#463): a relative or empty
+ * path is a configuration error and fails fast — the value anchors discovery
+ * metadata (and on unix the sockets themselves), so a bogus value must not
+ * silently produce a differently-rooted rendezvous. On POSIX, a directory
+ * that already exists must be owned by the current user with no group/other
+ * access; the daemon creates it 0700, so anything wider means the rendezvous
+ * was relocated somewhere shared and dialing it would trust strangers.
  */
 function socketDirOverride(): string | null {
   const override = process.env.KERVAN_SOCKET_DIR;
-  return override && override.trim().length > 0 ? override : null;
+  if (!override || override.trim().length === 0) return null;
+  if (!path.isAbsolute(override)) {
+    throw new Error(
+      `KERVAN_SOCKET_DIR must be an absolute path, got: "${override}"`,
+    );
+  }
+  if (!isWindows()) {
+    let stats: fs.Stats | null = null;
+    try {
+      stats = fs.statSync(override);
+    } catch {
+      stats = null; // does not exist yet — the daemon will create it 0700
+    }
+    if (stats?.isDirectory()) {
+      const uid = process.getuid?.();
+      if (
+        (typeof uid === "number" && stats.uid !== uid) ||
+        (stats.mode & 0o077) !== 0
+      ) {
+        throw new Error(
+          `KERVAN_SOCKET_DIR "${override}" is not owner-only (expected 0700, user-owned); refusing to trust it for socket discovery`,
+        );
+      }
+    }
+  }
+  return override;
 }
 
 /**

@@ -29,16 +29,17 @@ import type { DaemonSocketObservation } from "./daemonStatus.js";
 import { IpcClient } from "./client.js";
 import { createLogger } from "./logger.js";
 import { isWorkspaceUntrustedError } from "./trust.js";
+import {
+  type DaemonInfo,
+  metaFileTrustworthy,
+  socketEndpointTrustworthy,
+  validateDaemonMeta,
+} from "./daemonMeta.js";
+
+export type { DaemonInfo };
+export { validateDaemonMeta };
 
 const logger = createLogger("ts-ipc");
-
-export interface DaemonInfo {
-  pid: number;
-  cwd: string;
-  session_id: string;
-  socket: string;
-  started_at: string;
-}
 
 export interface DaemonConnectorOptions {
   /**
@@ -111,6 +112,11 @@ export function daemonMetaDirs(): string[] {
  * exists (stale-meta regression guard, unchanged); win32 skips the probe —
  * named pipes cannot be stat'ed, liveness is the `process.kill(pid, 0)` check
  * and IpcClient.connect maps the path onto the pipe.
+ *
+ * Every record passes strict validation and an ownership/trust check before
+ * it is reported (#463): shape-validated metadata, a regular user-owned meta
+ * file, and (POSIX) a socket owned by the current user with no group/other
+ * access bits.
  */
 function scanMetaDir(dir: string): DaemonInfo[] {
   if (!fs.existsSync(dir)) return [];
@@ -118,18 +124,23 @@ function scanMetaDir(dir: string): DaemonInfo[] {
   const daemons: DaemonInfo[] = [];
   for (const file of fs.readdirSync(dir)) {
     if (!file.endsWith(".json")) continue;
+    const metaPath = path.join(dir, file);
     try {
-      const meta: DaemonInfo = JSON.parse(
-        fs.readFileSync(path.join(dir, file), "utf-8"),
+      if (!metaFileTrustworthy(metaPath)) continue;
+      const meta = validateDaemonMeta(
+        JSON.parse(fs.readFileSync(metaPath, "utf-8")),
       );
+      if (!meta) continue;
       // Check if the process is still alive (works on win32 too)
       try {
         process.kill(meta.pid, 0);
       } catch {
         continue; // dead process
       }
-      // Check if socket file exists (POSIX only — pipes cannot be stat'ed)
+      // Socket endpoint trust (POSIX checks existence, type, owner, mode;
+      // win32 pipes cannot be stat'ed)
       if (fsProbeSupported() && !fs.existsSync(meta.socket)) continue;
+      if (!socketEndpointTrustworthy(meta.socket)) continue;
       daemons.push(meta);
     } catch {
       /* skip invalid files */

@@ -11,12 +11,29 @@ import { toConnectPath } from "./platform.js";
 
 export type { IpcClientOptions };
 
+/**
+ * Hard ceiling on one NDJSON frame (and on the reassembly buffer that holds
+ * a partial frame) (#463). A peer that never emits a newline used to grow
+ * the buffer without bound and OOM the *client*. 16 MiB dwarfs any
+ * legitimate daemon frame (stream chunks, search results, deliverable
+ * payloads) while bounding hostile or buggy peers.
+ */
+export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
 export class IpcClient {
   private socket: net.Socket | null = null;
   private disconnectHandled = true;
   private buffer = "";
   private nextId = 1;
   private readonly defaultTimeoutMs: number;
+  /**
+   * Connection generation (#463): bumped on every `connect()`, captured by
+   * the per-socket closures. A late `close` from a replaced socket must not
+   * null the healthy replacement or reject its pending requests, and the
+   * reassembly buffer must not carry a dead peer's partial line into the
+   * next connection.
+   */
+  private generation = 0;
   private pendingRequests = new Map<
     number | string,
     {
@@ -40,15 +57,28 @@ export class IpcClient {
    */
   async connect(socketPath: string): Promise<void> {
     const connectPath = toConnectPath(socketPath);
+    // New generation: the old socket's closures (if any) are now stale, and
+    // a partial frame from the previous peer must not corrupt this one's
+    // NDJSON framing (#463). Destroy any prior socket so its FD is not leaked.
+    const myGeneration = ++this.generation;
+    const prevSocket = this.socket;
+    this.socket = null;
+    prevSocket?.destroy();
+    this.buffer = "";
     return new Promise<void>((resolve, reject) => {
       const socket = net.createConnection(connectPath, () => {
+        if (this.generation !== myGeneration) return;
         this.socket = socket;
         resolve();
       });
 
-      socket.on("data", (data: Buffer) => this.handleData(data));
+      socket.on("data", (data: Buffer) => {
+        if (this.generation !== myGeneration) return;
+        this.handleData(data);
+      });
 
       socket.on("error", (err: Error) => {
+        if (this.generation !== myGeneration) return;
         if (!this.socket) {
           // Connection failed during initial connect
           reject(err);
@@ -57,6 +87,7 @@ export class IpcClient {
       });
 
       socket.on("close", () => {
+        if (this.generation !== myGeneration) return;
         this.socket = null;
         this.handleDisconnect(new Error("Connection closed"));
       });
@@ -222,6 +253,10 @@ export class IpcClient {
    * Handle incoming data from the socket.
    * Implements NDJSON framing: buffer data, split by newlines,
    * process complete lines, keep partial lines in buffer.
+   *
+   * A peer that streams more than MAX_FRAME_BYTES without a newline is a
+   * protocol violation: destroy the connection and reject every pending
+   * request instead of growing the buffer without bound (#463).
    */
   private handleData(data: Buffer): void {
     this.buffer += data.toString("utf-8");
@@ -234,6 +269,23 @@ export class IpcClient {
       if (line.length > 0) {
         this.handleMessage(line);
       }
+    }
+
+    if (this.buffer.length > MAX_FRAME_BYTES) {
+      const len = this.buffer.length;
+      const socket = this.socket;
+      this.socket = null;
+      this.buffer = "";
+      socket?.destroy(
+        new Error(
+          `Protocol error: peer sent ${len} bytes without a newline (frame cap ${MAX_FRAME_BYTES})`,
+        ),
+      );
+      this.handleDisconnect(
+        new Error(
+          `Protocol error: unbounded frame from peer exceeded ${MAX_FRAME_BYTES} bytes`,
+        ),
+      );
     }
   }
 

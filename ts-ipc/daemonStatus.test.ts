@@ -57,6 +57,7 @@ async function listenOn(socketPath: string): Promise<net.Server> {
     server.once("error", reject);
     server.listen(socketPath, resolve);
   });
+  if (process.platform !== "win32") fs.chmodSync(socketPath, 0o600);
   return server;
 }
 
