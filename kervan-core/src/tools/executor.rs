@@ -320,6 +320,18 @@ async fn record_dir_grant(
 /// used to widen to `~/.ssh` and persist it into config.json forever). A
 /// directory is granted wholesale only when the target itself is a
 /// directory (Glob/Grep `path`), which is what the prompt displayed.
+/// Server-side derivation of the allow-always rule (#442 finding 2): the
+/// rule content is the exact serialization of the approved input, so the
+/// persisted grant matches only byte-identical invocations of what the
+/// prompt showed — never a wildcard, never a blanket tool allow. `None`
+/// (unserializable input) persists nothing: the approval stays one-shot.
+fn derive_allow_always_rule(input: &serde_json::Value) -> Option<String> {
+    match serde_json::to_string(input) {
+        Ok(s) if !s.is_empty() && s != "null" => Some(s),
+        _ => None,
+    }
+}
+
 async fn record_allow_always_grant(
     permission: &PermissionChannels,
     tool_name: &str,
@@ -425,8 +437,8 @@ async fn prompt_and_resolve_ask(
         PermissionDecision::Allow => {
             eprintln!("[permission-gate] tool='{tool_name}' decision=allow");
         }
-        PermissionDecision::AllowAlways { rule } => {
-            eprintln!("[permission-gate] tool='{tool_name}' decision=allow_always rule='{rule:?}'");
+        PermissionDecision::AllowAlways { .. } => {
+            eprintln!("[permission-gate] tool='{tool_name}' decision=allow_always (rule derived server-side)");
         }
         PermissionDecision::Deny => {
             eprintln!("[permission-gate] tool='{tool_name}' decision=deny");
@@ -449,11 +461,18 @@ async fn prompt_and_resolve_ask(
             emit_skill_script_allowed(skill_script_audit.take());
             call_tool_and_wrap(tool, request, context, progress).await
         }
-        PermissionDecision::AllowAlways { rule } => {
+        PermissionDecision::AllowAlways { .. } => {
+            // #442 finding 2: the persisted rule is DERIVED from the approved
+            // request, never taken from the decision payload — a rule arriving
+            // from any client connection could otherwise be a durable blanket
+            // allow (a tool-name rule matches every input). The derived rule
+            // matches only byte-identical invocations of exactly what the
+            // prompt showed; path-scoped asks keep their exact dir grant.
+            let derived_rule = derive_allow_always_rule(&request.input);
             record_allow_always_grant(
                 permission,
                 &tool_name,
-                rule,
+                derived_rule,
                 search_grant,
                 write_grant,
                 persist_grants,
@@ -2138,12 +2157,37 @@ mod tests {
         responder.await.unwrap();
         assert!(!result.is_error);
 
-        // The AllowAlways rule must make the next check skip the prompt.
+        // #442 finding 2: the responder-supplied wildcard rule ("*") is
+        // IGNORED; the persisted rule is derived from the approved input and
+        // matches only byte-identical invocations. A different input must
+        // NOT skip the prompt anymore.
         let manager = channels.bridge.manager.read().await;
-        assert!(matches!(
-            manager.check_permission("Bash", Some("anything")),
-            PermissionResult::Allow
-        ));
+        assert!(
+            !matches!(
+                manager.check_permission("Bash", Some("anything")),
+                PermissionResult::Allow
+            ),
+            "a client-supplied wildcard must not mint a blanket allow"
+        );
+        let exact = serde_json::to_string(&request.input).unwrap();
+        assert!(
+            matches!(
+                manager.check_permission("Bash", Some(exact.as_str())),
+                PermissionResult::Allow
+            ),
+            "the derived rule must cover exactly the approved input"
+        );
+    }
+
+    /// #442 finding 2: a request with unserializable/empty input persists
+    /// NO rule at all — the approval stays one-shot.
+    #[test]
+    fn derive_allow_always_rule_never_yields_a_blanket() {
+        assert_eq!(
+            derive_allow_always_rule(&serde_json::json!({"cmd":"git status"})),
+            Some(r#"{"cmd":"git status"}"#.to_string())
+        );
+        assert_eq!(derive_allow_always_rule(&serde_json::Value::Null), None);
     }
 
     #[tokio::test]
