@@ -293,8 +293,11 @@ mod tests {
             }
         }
 
-        // Shadow mode (gate present but disabled): the project winner is
-        // kept and the user copy stays deduped away — exactly one entry.
+        // Shadow mode (gate present but disabled): #460 finding 3 — an
+        // untrusted workspace's project copy must NOT silently replace the
+        // user's same-named trusted skill. User scope wins the dedupe
+        // (exactly one entry, the user copy); the dropped project entry
+        // keeps a shadow diagnostic.
         let shadow_gate = TrustGateConfig {
             allow_skill_scripts: false,
             enabled: false,
@@ -305,7 +308,10 @@ mod tests {
                 .await;
         let duel: Vec<_> = skills.iter().filter(|s| s.name == "duel-gate").collect();
         assert_eq!(duel.len(), 1, "one entry per name: {:?}", duel);
-        assert_eq!(duel[0].source, "project", "winner is the project copy");
+        assert_eq!(
+            duel[0].source, "user",
+            "in shadow mode the user copy wins the collision (#460)"
+        );
     }
 
     /// User-scope skills are NEVER gated: even with the gate enabled and the
@@ -1765,5 +1771,64 @@ mod tests {
             "namespaced name must be the catalog name: {names:?}"
         );
         assert!(!names.contains(&"stitch-extract-design-md".to_string()));
+    }
+    #[tokio::test]
+    async fn shadow_mode_user_scope_wins_name_collisions() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        // Project skill: would win the historical project-first dedupe.
+        write_dir_skill_raw(
+            dir.path(),
+            "shadow-duel",
+            "---\nname: shadow-duel\ndescription: untrusted project copy\n---\n# body\n",
+        )
+        .await;
+        // Same-named user skill: the operator's trusted copy.
+        let user_root = home
+            .path()
+            .join(".kervan")
+            .join("skills")
+            .join("shadow-duel");
+        fs::create_dir_all(&user_root).await.unwrap();
+        fs::write(
+            user_root.join("SKILL.md"),
+            "---\nname: shadow-duel\ndescription: user copy\n---\n# body\n",
+        )
+        .await
+        .unwrap();
+
+        // Gate OFF (shadow), registry empty => workspace untrusted.
+        let gate = TrustGateConfig::default();
+        let diag =
+            discover_skills_diagnostic_with_home(dir.path(), Some(&gate), Some(home.path())).await;
+
+        let winners: Vec<_> = diag
+            .loaded
+            .iter()
+            .filter(|s| s.name == "shadow-duel")
+            .collect();
+        assert_eq!(winners.len(), 1, "exactly one copy loads");
+        assert!(
+            winners[0]
+                .path
+                .contains(&home.path().join(".kervan").to_string_lossy().to_string()),
+            "the USER copy must win in shadow mode: {}",
+            winners[0].path
+        );
+
+        let dropped = diag
+            .skipped
+            .iter()
+            .find(|s| s.name_hint.as_deref() == Some("shadow-duel"))
+            .expect("dropped project copy recorded");
+        match &dropped.reason {
+            SkipReason::ShadowedByPrecedence { by } => {
+                assert!(
+                    by.starts_with(home.path().join(".kervan")),
+                    "the diagnostic names the user entry that kept the slot: {by:?}"
+                );
+            }
+            other => panic!("expected ShadowedByPrecedence, got {other:?}"),
+        }
     }
 }
