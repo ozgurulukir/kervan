@@ -1419,7 +1419,13 @@ impl TeamExecutor {
             .unwrap_or_default();
 
         for agent in team.agents.iter_mut() {
-            deliverables::capture_deliverable_base_version(&cwd, agent, &self.kit.catalog).await;
+            deliverables::capture_deliverable_base_version(
+                &cwd,
+                agent,
+                &team_id,
+                &self.kit.catalog,
+            )
+            .await;
         }
 
         let agent_info: Vec<(usize, String, String, Option<String>, String)> = team
@@ -1706,7 +1712,13 @@ impl TeamExecutor {
 
             self.emit_wave_started(&team_id, wave_idx, vec![agent.id.clone()]);
             let wave_start_time = std::time::Instant::now();
-            deliverables::capture_deliverable_base_version(&cwd, agent, &self.kit.catalog).await;
+            deliverables::capture_deliverable_base_version(
+                &cwd,
+                agent,
+                &team_id,
+                &self.kit.catalog,
+            )
+            .await;
             agent.start();
 
             let prompt = if let Some((ref prev_id, ref prev)) = previous_result {
@@ -2051,6 +2063,7 @@ impl TeamExecutor {
                     deliverables::capture_deliverable_base_version(
                         &agent_cwd,
                         agent,
+                        &team_id,
                         &self.kit.catalog,
                     )
                     .await;

@@ -136,9 +136,17 @@ fn extract_fenced_block(text: &str, candidate_tags: &[&str]) -> Option<String> {
 }
 
 /// Capture the initial base_version of an agent's deliverable from the catalog event log.
+///
+/// The stream key is derived through the exact target resolution the write
+/// path uses (`resolve_artifact_targets`) — normalisation included (#455).
+/// Deriving it from the raw declared path here used to disagree with the
+/// write path's canonical pointer (`./docs/x.md`, `a/../docs/x.md`, an
+/// absolute path), the version lookup found nothing, and two agents writing
+/// the same deliverable clobbered each other with no conflict event.
 pub(crate) async fn capture_deliverable_base_version(
     cwd: &Path,
     agent: &mut SubAgent,
+    team_id: &str,
     catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
 ) {
     let output_rel = agent
@@ -153,39 +161,11 @@ pub(crate) async fn capture_deliverable_base_version(
     };
 
     if let Some(cat_store) = catalog {
-        // A dispatch-stamped catalog slug is authoritative: it carries
-        // the registry identity cross-project URN lookups resolve
-        // against, which cwd-based detection can diverge from (git
-        // toplevel basename vs. registered subdirectory).
-        let project_slug = match cat_store.project_slug().await {
-            Some(stamped) => stamped,
-            None => crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await,
+        let targets = resolve_artifact_targets(cwd, agent, &output_rel, &None, team_id, catalog);
+        let Some(targets) = targets.await else {
+            return;
         };
-        let (git_branch, git_commit, git_dirty) =
-            crate::engine::catalog::NamingTemplateEngine::detect_git_context(cwd).await;
-
-        let naming_engine = crate::engine::catalog::NamingTemplateEngine::new();
-        let ext = Path::new(&output_rel)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_string();
-
-        let ctx = crate::engine::catalog::naming::TemplateContext {
-            project: project_slug.clone(),
-            branch: git_branch,
-            commit: git_commit,
-            git_dirty,
-            agent: agent.id.clone(),
-            team_id: None,
-            ext,
-            original_stem: None,
-        };
-
-        let (_, pointer_rel) = naming_engine.resolve_artifact_paths(&output_rel, &ctx);
-        let stream_id =
-            crate::engine::catalog::deliverable::deliverable_stream_id(&project_slug, &pointer_rel);
-
+        let (_, stream_id) = targets.pointer_key;
         if let Ok(ver_opt) = cat_store.event_log().stream_version_async(stream_id).await {
             let ver_str = ver_opt
                 .map(|v| v.to_string())
@@ -252,6 +232,9 @@ struct ResolvedArtifactTargets {
     git_dirty: bool,
     normalized_versioned: std::path::PathBuf,
     normalized_pointer: std::path::PathBuf,
+    /// Canonical stream identity for this deliverable: `(pointer_rel,
+    /// stream_id)` derived once here and shared by capture and write (#455).
+    pointer_key: (std::path::PathBuf, String),
 }
 
 fn emit_team_error(
@@ -349,6 +332,19 @@ async fn resolve_artifact_targets(
         }
     };
 
+    // THE single stream-identity derivation (#455): canonical pointer key =
+    // normalized pointer stripped of the cwd prefix, fed into
+    // `deliverable_stream_id`. Both the base-version capture path and the
+    // write path take the key from this struct, so capture and write can
+    // never disagree about which event-log stream a deliverable belongs to.
+    let pointer_rel_key = normalized_pointer
+        .strip_prefix(cwd)
+        .unwrap_or(&normalized_pointer)
+        .to_path_buf();
+    let stream_id =
+        crate::engine::catalog::deliverable::deliverable_stream_id(&project_slug, &pointer_rel_key);
+    let pointer_key = (pointer_rel_key, stream_id);
+
     Some(ResolvedArtifactTargets {
         project_slug,
         git_branch,
@@ -356,6 +352,7 @@ async fn resolve_artifact_targets(
         git_dirty,
         normalized_versioned,
         normalized_pointer,
+        pointer_key,
     })
 }
 
@@ -550,11 +547,7 @@ pub async fn maybe_persist_agent_artifact(
         &targets.project_slug,
         &resource_id,
     );
-    let prel = targets
-        .normalized_pointer
-        .strip_prefix(cwd)
-        .unwrap_or(&targets.normalized_pointer)
-        .to_path_buf();
+    let prel = targets.pointer_key.0.clone();
     let decision_urn = crate::engine::memory::decision_provenance_urn(
         &targets.project_slug,
         &agent.id,
@@ -663,10 +656,8 @@ pub async fn maybe_persist_agent_artifact(
                 actual_version,
                 kept_as,
             }) => {
-                let stream_id = crate::engine::catalog::deliverable::deliverable_stream_id(
-                    &targets.project_slug,
-                    &prel,
-                );
+                // Same canonical key the capture path used for base_version (#455).
+                let stream_id = targets.pointer_key.1.clone();
                 let kept_path_display = kept_as
                     .as_ref()
                     .map(|p| p.display().to_string())
@@ -985,5 +976,58 @@ mod tests {
             .try_recv()
             .expect("TeamEvent::Error should be emitted on security rejection");
         assert!(matches!(ev, TeamEvent::Error { .. }));
+    }
+
+    /// #455: the capture path and the write path now share ONE stream-key
+    /// derivation (resolve_artifact_targets → pointer_key). The structural
+    /// guarantee is pinned here: every normalisation variant of the same
+    /// declared output must resolve to the SAME canonical pointer key, or
+    /// base-version capture would disagree with the write path and two
+    /// agents writing the same deliverable would silently clobber each
+    /// other instead of producing a conflict event.
+    #[tokio::test]
+    async fn capture_and_write_stream_keys_agree_across_normalisation_variants() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().to_path_buf();
+
+        let agent = SubAgent::new("agent-a", "");
+
+        let variants = ["docs/x.md", "./docs/x.md", "a/../docs/x.md"];
+        let mut keys = Vec::new();
+        for variant in variants {
+            let targets = resolve_artifact_targets(&cwd, &agent, variant, &None, "team-1", &None)
+                .await
+                .expect("valid target");
+            keys.push(targets.pointer_key);
+        }
+        for key in &keys[1..] {
+            assert_eq!(key, &keys[0], "normalisation variants must agree");
+        }
+    }
+
+    /// An absolute declared path inside the workspace resolves to the same
+    /// stream key as its relative form (#455).
+    #[tokio::test]
+    async fn absolute_declared_path_maps_to_the_relative_stream_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().to_path_buf();
+        let agent = SubAgent::new("agent-a", "");
+
+        let relative = resolve_artifact_targets(&cwd, &agent, "docs/x.md", &None, "team-1", &None)
+            .await
+            .expect("valid target")
+            .pointer_key;
+        let absolute = resolve_artifact_targets(
+            &cwd,
+            &agent,
+            &cwd.join("docs/x.md").to_string_lossy(),
+            &None,
+            "team-1",
+            &None,
+        )
+        .await
+        .expect("valid target")
+        .pointer_key;
+        assert_eq!(relative, absolute);
     }
 }

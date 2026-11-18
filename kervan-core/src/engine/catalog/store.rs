@@ -110,6 +110,11 @@ pub enum StoreBackend {
     },
 }
 
+/// Default event-log retention window (#454): 90 days of catalog mutation
+/// history. Older events are pruned on compaction, bounded by the consumer
+/// checkpoint watermark so no registered consumer ever misses events.
+const DEFAULT_EVENT_RETENTION_DAYS: u32 = 90;
+
 /// Thread-safe, event-sourced catalog storage facade.
 #[derive(Clone)]
 pub struct CatalogStore {
@@ -131,6 +136,9 @@ pub struct CatalogStore {
     memory_store: Arc<StdRwLock<Option<Arc<crate::engine::memory::MemoryStore>>>>,
     incident_synthesizer: Arc<crate::engine::memory::IncidentSynthesizer>,
     search_engine: Arc<StdRwLock<Option<Arc<super::search::CatalogSearchEngine>>>>,
+    /// Event-log retention window in days; 0 disables pruning (#454).
+    /// Enforced on every compaction; see `CatalogEventLog::prune_events_older_than`.
+    event_retention_days: Arc<StdRwLock<u32>>,
 }
 
 impl CatalogStore {
@@ -217,6 +225,7 @@ impl CatalogStore {
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
             search_engine: Arc::new(StdRwLock::new(None)),
+            event_retention_days: Arc::new(StdRwLock::new(DEFAULT_EVENT_RETENTION_DAYS)),
         })
     }
 
@@ -277,6 +286,7 @@ impl CatalogStore {
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
             search_engine: Arc::new(StdRwLock::new(None)),
+            event_retention_days: Arc::new(StdRwLock::new(DEFAULT_EVENT_RETENTION_DAYS)),
         })
     }
 
@@ -309,6 +319,7 @@ impl CatalogStore {
             memory_store: Arc::new(StdRwLock::new(None)),
             incident_synthesizer: Arc::new(crate::engine::memory::IncidentSynthesizer::default()),
             search_engine: Arc::new(StdRwLock::new(None)),
+            event_retention_days: Arc::new(StdRwLock::new(DEFAULT_EVENT_RETENTION_DAYS)),
         }
     }
 
@@ -881,7 +892,7 @@ impl CatalogStore {
             }
         }
 
-        let _ = self.compact().await;
+        self.compact_logged().await;
         self.emit_catalog_event(CatalogEvent::EntryRemoved {
             urn: urn.to_string(),
         })
@@ -962,7 +973,7 @@ impl CatalogStore {
         }
 
         if !invalidated_urns.is_empty() {
-            let _ = self.compact().await;
+            self.compact_logged().await;
         }
 
         invalidated_urns
@@ -991,7 +1002,7 @@ impl CatalogStore {
             }
         }
 
-        let _ = self.compact().await;
+        self.compact_logged().await;
         self.emit_catalog_event(CatalogEvent::EntryInvalidated {
             urn: urn.to_string(),
             reason: reason.to_string(),
@@ -1025,7 +1036,7 @@ impl CatalogStore {
             }
         }
 
-        let _ = self.compact().await;
+        self.compact_logged().await;
 
         if let Some(engine) = self.search_engine() {
             engine.update_freshness(urn, true).await;
@@ -1377,7 +1388,13 @@ impl CatalogStore {
         Ok(report)
     }
 
-    /// Compact the JSONL catalog file by rewriting unique active entries atomically.
+    /// Retention window for the event log (#454). 0 disables pruning.
+    pub fn set_event_retention_days(&self, days: u32) {
+        *self.event_retention_days.write().unwrap() = days;
+    }
+
+    /// Compact the JSONL catalog file by rewriting unique active entries atomically,
+    /// then enforce the event-log retention window (#454).
     pub async fn compact(&self) -> Result<usize, CatalogError> {
         if self.read_only {
             return Ok(0);
@@ -1398,6 +1415,32 @@ impl CatalogStore {
                     .await
                     .map_err(|e| CatalogError::Storage(format!("Compact join error: {}", e)))??;
                 Ok(count)
+            }
+        }
+    }
+
+    /// Compaction that reports instead of discarding failures (#454): the
+    /// compaction itself is best-effort housekeeping, but a persistent
+    /// failure must be visible in the daemon log, not swallowed. Also
+    /// enforces the event-log retention window.
+    async fn compact_logged(&self) {
+        if let Err(e) = self.compact().await {
+            eprintln!("[catalog] compaction failed: {}", e);
+        }
+        let days = *self.event_retention_days.read().unwrap();
+        if days > 0 {
+            let log = self.log.clone();
+            let pruned = tokio::task::spawn_blocking(move || log.prune_events_older_than(days))
+                .await
+                .map_err(|e| CatalogError::Storage(format!("Retention join error: {}", e)))
+                .and_then(|r| r);
+            match pruned {
+                Ok(0) => {}
+                Ok(n) => eprintln!(
+                    "[catalog] event-log retention pruned {} events (window: {} days)",
+                    n, days
+                ),
+                Err(e) => eprintln!("[catalog] event-log retention failed: {}", e),
             }
         }
     }
