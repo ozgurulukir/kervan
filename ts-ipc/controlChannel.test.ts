@@ -144,3 +144,83 @@ describe("attachControlChannel", () => {
     },
   );
 });
+
+describe("attachControlChannel drop handling (#463)", () => {
+  unixSocketTest(
+    "an established control connection that drops falls back to the main client",
+    async () => {
+      const directory = await mkdtemp(path.join(os.tmpdir(), "kervan-ctl-"));
+      const socketPath = path.join(directory, "daemon.sock");
+      const answered: { id: unknown; socket: net.Socket }[] = [];
+      const server = net.createServer((socket) => {
+        let buffer = "";
+        socket.on("data", (data) => {
+          buffer += data.toString();
+          let newline: number;
+          while ((newline = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, newline);
+            buffer = buffer.slice(newline + 1);
+            if (!line) continue;
+            const request = JSON.parse(line);
+            if (request.id == null) continue;
+            if (request.method === "initialize") {
+              // Answer initialize, then drop the control connection:
+              // the old defect left the dead client selected forever.
+              socket.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: request.id,
+                  result: { ok: true },
+                }) + "\n",
+              );
+              setImmediate(() => socket.destroy());
+            } else {
+              answered.push({ id: request.id, socket });
+              socket.write(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: request.id,
+                  result: { via: "daemon" },
+                }) + "\n",
+              );
+            }
+          }
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+      try {
+        const main = new IpcClient({ requestTimeoutMs: 5000 });
+        await main.connect(socketPath);
+        const initParams = { cwd: "/p", settings: {}, shared_session_id: "t" };
+        await main.request("initialize", initParams);
+
+        let dropNotified = false;
+        const channel = await attachControlChannel({
+          socketPath,
+          initParams,
+          fallbackClient: main,
+          onDisconnect: () => {
+            dropNotified = true;
+          },
+        });
+
+        // Wait for the control connection to drop.
+        for (let i = 0; i < 50 && !dropNotified; i++) {
+          await new Promise((resolve) => setImmediate(resolve));
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assert.equal(dropNotified, true, "the drop must be notified");
+
+        // The next control request must degrade to the fallback client, not
+        // fail with "Not connected".
+        const result = await channel.request<{ via: string }>("abort");
+        assert.equal(result.via, "daemon");
+        await channel.close();
+        await main.disconnect();
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+});

@@ -1,11 +1,16 @@
 import { strict as assert } from "node:assert";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { unixSocketTest } from "./socketTestSupport.js";
-import { DaemonConnector, discoverDaemons, type DaemonInfo } from "./daemon.js";
+import {
+  DaemonConnector,
+  discoverDaemons,
+  validateDaemonMeta,
+  type DaemonInfo,
+} from "./daemon.js";
 
 unixSocketTest(
   "DaemonConnector uses its configured session tag by default",
@@ -192,3 +197,128 @@ test("probeDaemonSocket: returns observation with socketAnswers=false when no da
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+// ── #463: rendezvous metadata is validated, never cast-and-trusted ──
+
+test("validateDaemonMeta accepts a well-formed meta record", () => {
+  const meta = validateDaemonMeta({
+    pid: 1234,
+    cwd: "/w",
+    session_id: "s",
+    socket: "/run/kervan/kervan.sock",
+    started_at: new Date().toISOString(),
+  });
+  assert.ok(meta);
+  assert.equal(meta.pid, 1234);
+  assert.equal(meta.socket, "/run/kervan/kervan.sock");
+});
+
+test("validateDaemonMeta rejects malformed records", () => {
+  const base = {
+    pid: 1234,
+    cwd: "/w",
+    session_id: "s",
+    socket: "/run/kervan/kervan.sock",
+    started_at: new Date().toISOString(),
+  };
+  const cases: Array<[string, unknown]> = [
+    ["null", null],
+    ["non-object", "meta"],
+    ["fractional pid", { ...base, pid: 1.5 }],
+    ["zero pid", { ...base, pid: 0 }],
+    ["negative pid", { ...base, pid: -3 }],
+    ["string pid", { ...base, pid: "1234" }],
+    ["missing cwd", { ...base, cwd: undefined }],
+    ["missing session_id", { ...base, session_id: undefined }],
+    ["missing socket", { ...base, socket: undefined }],
+    ["relative socket path", { ...base, socket: "relative/kervan.sock" }],
+    ["missing started_at", { ...base, started_at: undefined }],
+    ["unparseable started_at", { ...base, started_at: "not-a-date" }],
+  ];
+  for (const [label, value] of cases) {
+    assert.equal(
+      validateDaemonMeta(value),
+      null,
+      `meta must be rejected: ${label}`,
+    );
+  }
+});
+
+test("validateDaemonMeta accepts win32 pipe paths as absolute", () => {
+  const original = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    const meta = validateDaemonMeta({
+      pid: 1234,
+      cwd: "C:\w",
+      session_id: "s",
+      socket: "\\.\pipe\kervan-kervan.sock",
+      started_at: new Date().toISOString(),
+    });
+    assert.ok(meta, "pipe paths are absolute under the win32 flavor");
+  } finally {
+    Object.defineProperty(process, "platform", { value: original });
+  }
+});
+
+unixSocketTest(
+  "discoverDaemons: POSIX refuses a socket endpoint that is not a socket",
+  () => {
+    if (process.platform === "win32") return;
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-discover-"));
+    try {
+      // A regular file standing in for the socket: a redirected rendezvous
+      // must never be dialed (#463).
+      const fake = path.join(tempDir, "kervan.sock");
+      writeFileSync(fake, "not a socket");
+      writeMeta(tempDir, "a.json", {
+        pid: process.pid,
+        cwd: "/w",
+        session_id: "s",
+        socket: fake,
+        started_at: new Date().toISOString(),
+      });
+      assert.deepEqual(
+        discoverDaemons(tempDir),
+        [],
+        "a non-socket endpoint must be rejected",
+      );
+    } finally {
+      restorePlatform();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  },
+);
+
+unixSocketTest(
+  "discoverDaemons: POSIX refuses a socket with group/other access bits",
+  async () => {
+    if (process.platform === "win32") return;
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "kervan-discover-"));
+    const socketPath = path.join(tempDir, "kervan.sock");
+    const server = net.createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      writeMeta(tempDir, "a.json", {
+        pid: process.pid,
+        cwd: "/w",
+        session_id: "s",
+        socket: socketPath,
+        started_at: new Date().toISOString(),
+      });
+      // The daemon creates the socket 0600: discovery must find it.
+      assert.equal(discoverDaemons(tempDir).length, 1);
+      // Widen it to 0644: a shared-rendezvous tamper marker — refused.
+      chmodSync(socketPath, 0o644);
+      assert.deepEqual(
+        discoverDaemons(tempDir),
+        [],
+        "group/other-accessible sockets must be rejected",
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      restorePlatform();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  },
+);

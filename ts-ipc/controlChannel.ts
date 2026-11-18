@@ -62,7 +62,15 @@ export async function attachControlChannel(
     // Session restore can serialize behind the main connection's initialize
     // — allow a generous but bounded wait instead of the 30s default.
     await control.request("initialize", opts.initParams, 60_000);
-    if (opts.onDisconnect) control.onDisconnect(opts.onDisconnect);
+    // A drop AFTER successful setup used to leave `control` set forever, so
+    // every later control request failed with "Not connected" instead of
+    // degrading to the fallback client (#463). Null it on drop: the next
+    // request transparently falls back, and blocked permission responses
+    // stop waiting out the daemon's ask timeout.
+    control.onDisconnect((error) => {
+      control = null;
+      opts.onDisconnect?.(error);
+    });
   } catch (err) {
     // Tear the socket down too: a connected-but-uninitialized connection
     // would stay registered daemon-side and block session cleanup.

@@ -22,6 +22,7 @@ import {
   fixedSocketPath as platformFixedSocketPath,
   fsProbeSupported,
   getSocketDir as platformGetSocketDir,
+  isWindows,
   probeSocketAnswer,
   resolveDaemonConnectPath,
 } from "./platform.js";
@@ -106,11 +107,133 @@ export function daemonMetaDirs(): string[] {
 }
 
 /**
+ * Validate a parsed rendezvous metadata record (#463). Discovery used to
+ * cast every parsed JSON file to `DaemonInfo` and connect to whatever socket
+ * path it recorded. The rendezvous directory is owner-only (0700), so this
+ * is not a cross-user interception path today — but the directory can be
+ * redirected via `KERVAN_SOCKET_DIR`, and every field is now checked before
+ * a client dials anything: an integer process id, string cwd/session, an
+ * absolute socket path, and a parseable timestamp.
+ *
+ * Returns null (and logs) for anything that fails validation — a malformed
+ * meta file is skipped, never trusted.
+ */
+export function validateDaemonMeta(value: unknown): DaemonInfo | null {
+  if (typeof value !== "object" || value === null) return null;
+  const meta = value as Record<string, unknown>;
+  const pid = meta.pid;
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+    logger.warn(`daemon meta rejected: pid is not a positive integer`);
+    return null;
+  }
+  if (typeof meta.cwd !== "string" || meta.cwd.length === 0) {
+    logger.warn(`daemon meta rejected: cwd missing`);
+    return null;
+  }
+  if (typeof meta.session_id !== "string" || meta.session_id.length === 0) {
+    logger.warn(`daemon meta rejected: session_id missing`);
+    return null;
+  }
+  const socket = meta.socket;
+  if (typeof socket !== "string" || socket.length === 0) {
+    logger.warn(`daemon meta rejected: socket missing`);
+    return null;
+  }
+  // Platform-aware absoluteness: win32 named-pipe paths (`\\.\pipe\…`) are
+  // absolute only under the win32 path flavor, and tests stub the platform
+  // on any host — mirror `platform.toConnectPath`'s handling.
+  const absolute = isWindows()
+    ? path.win32.isAbsolute(socket)
+    : path.isAbsolute(socket);
+  if (!absolute) {
+    logger.warn(`daemon meta rejected: socket path is not absolute: ${socket}`);
+    return null;
+  }
+  if (typeof meta.started_at !== "string") {
+    logger.warn(`daemon meta rejected: started_at missing`);
+    return null;
+  }
+  const startedAt = new Date(meta.started_at);
+  if (Number.isNaN(startedAt.getTime())) {
+    logger.warn(
+      `daemon meta rejected: started_at is not a parseable timestamp`,
+    );
+    return null;
+  }
+  return {
+    pid,
+    cwd: meta.cwd,
+    session_id: meta.session_id,
+    socket,
+    started_at: meta.started_at,
+  };
+}
+
+/**
+ * Whether a socket endpoint (POSIX) is a socket owned by the current user
+ * with no group or other access (#463). The daemon creates it 0600 inside a
+ * 0700 directory; a socket that is absent, not a socket, foreign-owned, or
+ * world-accessible means the rendezvous was redirected or tampered with and
+ * must not be dialed. win32 named pipes cannot be stat'ed — returns true
+ * (liveness is the connect itself).
+ */
+function socketEndpointTrustworthy(socketPath: string): boolean {
+  if (!fsProbeSupported()) return true;
+  let stats: fs.Stats;
+  try {
+    stats = fs.lstatSync(socketPath);
+  } catch {
+    return false; // stale meta: socket vanished
+  }
+  if (!stats.isSocket()) {
+    logger.warn(`daemon socket rejected: not a socket: ${socketPath}`);
+    return false;
+  }
+  const uid = process.getuid?.();
+  if (typeof uid === "number" && stats.uid !== uid) {
+    logger.warn(`daemon socket rejected: foreign owner: ${socketPath}`);
+    return false;
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    logger.warn(
+      `daemon socket rejected: group/other access bits set: ${socketPath}`,
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a meta *file* is safe to read (#463): a regular file (never a
+ * symlink — a redirected rendezvous could point one at anything) owned by
+ * the current user on POSIX. The daemon writes it umask-default inside a
+ * 0700 directory, so the containing directory is the effective boundary and
+ * the file's own mode is not enforced.
+ */
+function metaFileTrustworthy(metaPath: string): boolean {
+  let stats: fs.Stats;
+  try {
+    stats = fs.lstatSync(metaPath);
+  } catch {
+    return false;
+  }
+  if (!stats.isFile()) return false;
+  const uid = process.getuid?.();
+  if (typeof uid === "number" && stats.uid !== uid) return false;
+  return true;
+}
+
+/**
  * Scan a single daemon meta directory for meta files whose owning process is
  * still alive and whose socket endpoint exists. POSIX checks the socket file
  * exists (stale-meta regression guard, unchanged); win32 skips the probe —
  * named pipes cannot be stat'ed, liveness is the `process.kill(pid, 0)` check
  * and IpcClient.connect maps the path onto the pipe.
+ *
+ * Every record passes strict validation and an ownership/trust check before
+ * it is reported (#463): shape-validated metadata, a regular user-owned meta
+ * file, and (POSIX) a socket owned by the current user with no group/other
+ * access bits.
  */
 function scanMetaDir(dir: string): DaemonInfo[] {
   if (!fs.existsSync(dir)) return [];
@@ -118,18 +241,23 @@ function scanMetaDir(dir: string): DaemonInfo[] {
   const daemons: DaemonInfo[] = [];
   for (const file of fs.readdirSync(dir)) {
     if (!file.endsWith(".json")) continue;
+    const metaPath = path.join(dir, file);
     try {
-      const meta: DaemonInfo = JSON.parse(
-        fs.readFileSync(path.join(dir, file), "utf-8"),
+      if (!metaFileTrustworthy(metaPath)) continue;
+      const meta = validateDaemonMeta(
+        JSON.parse(fs.readFileSync(metaPath, "utf-8")),
       );
+      if (!meta) continue;
       // Check if the process is still alive (works on win32 too)
       try {
         process.kill(meta.pid, 0);
       } catch {
         continue; // dead process
       }
-      // Check if socket file exists (POSIX only — pipes cannot be stat'ed)
+      // Socket endpoint trust (POSIX checks existence, type, owner, mode;
+      // win32 pipes cannot be stat'ed)
       if (fsProbeSupported() && !fs.existsSync(meta.socket)) continue;
+      if (!socketEndpointTrustworthy(meta.socket)) continue;
       daemons.push(meta);
     } catch {
       /* skip invalid files */
