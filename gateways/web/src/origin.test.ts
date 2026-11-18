@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { isOriginAllowed } from "./origin.js";
+import { isHostHeaderAllowed, isOriginAllowed } from "./origin.js";
 
 describe("isOriginAllowed", () => {
   describe("allows non-browser clients", () => {
@@ -109,13 +109,68 @@ describe("isOriginAllowed", () => {
 
   describe("boundary: attacker-controlled hostnames that match the Host header", () => {
     test("DNS-rebinding style equal non-loopback host passes the Origin check", () => {
-      // A rebound DNS name makes Origin == Host, so this check alone cannot
-      // reject it — the auth token remains the primary control there. This
-      // test documents the deliberate boundary of this module.
+      // A rebound DNS name makes Origin == Host, so the ORIGIN check alone
+      // cannot reject it — isHostHeaderAllowed is the check that does (and
+      // the auth token remains the primary control). This test documents
+      // the deliberate boundary of isOriginAllowed.
       assert.equal(
         isOriginAllowed("http://ddns.example:8080", "ddns.example:8080"),
         true,
       );
     });
+  });
+});
+
+describe("isHostHeaderAllowed (loopback-bind rebinding defense, #468)", () => {
+  describe("loopback bind", () => {
+    test("accepts loopback Host headers", () => {
+      for (const host of [
+        "localhost:8080",
+        "127.0.0.1:8080",
+        "127.114.5.6:8080", // any 127/8 literal
+        "[::1]:8080",
+        "localhost", // port omitted
+      ]) {
+        assert.equal(isHostHeaderAllowed(host, "127.0.0.1"), true, host);
+      }
+    });
+
+    test("rejects the rebinding shape: an attacker-domain Host header", () => {
+      // A rebound page sends its own domain in the Host header (only the
+      // IP behind it is swapped) — this is what the check exists to refuse.
+      assert.equal(
+        isHostHeaderAllowed("ddns.example:8080", "127.0.0.1"),
+        false,
+      );
+      assert.equal(isHostHeaderAllowed("evil.com", "127.0.0.1"), false);
+      assert.equal(isHostHeaderAllowed("192.168.1.5:8080", "localhost"), false);
+    });
+
+    test("rejects a missing Host header (fail closed)", () => {
+      assert.equal(isHostHeaderAllowed(undefined, "127.0.0.1"), false);
+      assert.equal(isHostHeaderAllowed("", "127.0.0.1"), false);
+    });
+
+    test("accepts loopback binds written as localhost or ::1", () => {
+      // The bound address itself is what decides whether the check applies.
+      assert.equal(isHostHeaderAllowed("localhost:8080", "localhost"), true);
+      assert.equal(isHostHeaderAllowed("[::1]:8080", "::1"), true);
+      assert.equal(isHostHeaderAllowed("ddns.example:8080", "::1"), false);
+    });
+  });
+
+  describe("non-loopback bind (LAN deployment)", () => {
+    test("accepts any Host — access stays token-gated", () => {
+      assert.equal(isHostHeaderAllowed("192.168.1.5:8080", "0.0.0.0"), true);
+      assert.equal(
+        isHostHeaderAllowed("ddns.example:8080", "192.168.1.5"),
+        true,
+      );
+      assert.equal(isHostHeaderAllowed(undefined, "0.0.0.0"), true);
+    });
+  });
+
+  test("no bound host configured disables the check", () => {
+    assert.equal(isHostHeaderAllowed("ddns.example:8080", undefined), true);
   });
 });

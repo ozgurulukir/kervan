@@ -504,7 +504,7 @@ export function listTrackedSourceFiles(cwd = process.cwd()) {
           (f) =>
             !f.includes(".test.") &&
             !f.startsWith("kervan-core/tests/") &&
-            !f.startsWith("deploy/"),
+            !f.startsWith("deploy/") && !f.startsWith("gateways/web/public/vendor/"),
         ),
     ),
   ];

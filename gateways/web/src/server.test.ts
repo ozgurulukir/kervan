@@ -2,6 +2,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createHttpHandler } from "./server.js";
 
 describe("server startup logging security", () => {
   test("server.ts does not log plain text Auth Token", () => {
@@ -113,6 +114,190 @@ describe("web server helpers", () => {
     const okRes = makeRes();
     handler({ method: "GET", url: "/index.html?token=abc" } as any, okRes.res);
     assert.deepEqual(served, ["/index.html"]);
+  });
+});
+
+describe("entry-page token gate (#468 finding 2)", () => {
+  const opts = { expectedToken: "sekrit", boundHost: "127.0.0.1" };
+
+  function makeHandler(served: string[]) {
+    return createHttpHandler(async (_res, urlPath) => {
+      served.push(urlPath);
+    }, opts);
+  }
+
+  const makeRes = () => {
+    const state = {
+      status: 0,
+      headers: {} as Record<string, unknown>,
+      body: "",
+    };
+    const res = {
+      writeHead(status: number, headers: Record<string, unknown>) {
+        state.status = status;
+        state.headers = headers;
+      },
+      end(chunk?: string) {
+        state.body = chunk ?? "";
+      },
+    } as unknown as import("http").ServerResponse;
+    return { res, state };
+  };
+
+  const req = (url: string) =>
+    ({
+      method: "GET",
+      url,
+      headers: { host: "localhost:8080" },
+      socket: { remoteAddress: "127.0.0.1" },
+    }) as any;
+
+  test("the entry document requires the token (query param)", async () => {
+    const served: string[] = [];
+    const handler = makeHandler(served);
+
+    const noToken = makeRes();
+    handler(req("/"), noToken.res);
+    assert.equal(noToken.state.status, 401);
+    assert.deepEqual(served, []);
+
+    const badToken = makeRes();
+    handler(req("/?token=wrong"), badToken.res);
+    assert.equal(badToken.state.status, 401);
+
+    const goodToken = makeRes();
+    handler(req("/?token=sekrit"), goodToken.res);
+    assert.equal(goodToken.state.status, 0); // passed through to serve()
+    assert.deepEqual(served, ["/"]);
+  });
+
+  test("index.html is token-gated the same as /", async () => {
+    const served: string[] = [];
+    const handler = makeHandler(served);
+    const res = makeRes();
+    handler(req("/index.html"), res.res);
+    assert.equal(res.state.status, 401);
+    const ok = makeRes();
+    handler(req("/index.html?token=sekrit"), ok.res);
+    assert.deepEqual(served, ["/index.html"]);
+  });
+
+  test("subresources stay token-free (they carry no secret)", async () => {
+    const served: string[] = [];
+    const handler = makeHandler(served);
+    for (const p of ["/app.js", "/themes.js", "/vendor/mermaid.min.js"]) {
+      const res = makeRes();
+      handler(req(p), res.res);
+      assert.equal(res.state.status, 0, p);
+    }
+    assert.deepEqual(served, [
+      "/app.js",
+      "/themes.js",
+      "/vendor/mermaid.min.js",
+    ]);
+  });
+
+  test("no expectedToken configured disables the gate (unit seams)", async () => {
+    const served: string[] = [];
+    const handler = createHttpHandler(async (_res, urlPath) => {
+      served.push(urlPath);
+    });
+    const res = makeRes();
+    handler({ method: "GET", url: "/" } as any, res.res);
+    assert.deepEqual(served, ["/"]);
+  });
+});
+
+describe("loopback Host-header gate (#468 finding 1)", () => {
+  function makeHandler(boundHost: string | undefined, served: string[]) {
+    return createHttpHandler(
+      async (_res, urlPath) => {
+        served.push(urlPath);
+      },
+      { boundHost },
+    );
+  }
+
+  const makeRes = () => {
+    const state = { status: 0 };
+    const res = {
+      writeHead(status: number) {
+        state.status = status;
+      },
+      end() {},
+    } as unknown as import("http").ServerResponse;
+    return { res, state };
+  };
+
+  test("an attacker-domain Host header on a loopback bind is refused", async () => {
+    const served: string[] = [];
+    const handler = makeHandler("127.0.0.1", served);
+    // The DNS-rebinding shape: only the IP behind the name is swapped, so
+    // the request arrives with the attacker's own Host header.
+    const res = makeRes();
+    handler(
+      {
+        method: "GET",
+        url: "/app.js",
+        headers: { host: "ddns.example" },
+      } as any,
+      res.res,
+    );
+    assert.equal(res.state.status, 403);
+    assert.deepEqual(served, []);
+  });
+
+  test("loopback Host headers pass the gate", async () => {
+    const served: string[] = [];
+    const handler = makeHandler("127.0.0.1", served);
+    for (const host of ["localhost:8080", "127.0.0.1", "[::1]:8080"]) {
+      const res = makeRes();
+      handler(
+        { method: "GET", url: "/app.js", headers: { host } } as any,
+        res.res,
+      );
+      assert.equal(res.state.status, 0, host);
+    }
+    assert.equal(served.length, 3);
+  });
+
+  test("the upgrade-path host check exists in server.ts", async () => {
+    const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
+      ? path.resolve("gateways/web/src/server.ts")
+      : path.resolve("src/server.ts");
+    const code = fs.readFileSync(serverPath, "utf-8");
+    // The upgrade handler must consult isHostHeaderAllowed BEFORE the
+    // origin check — origin equality cannot catch a rebound page.
+    const upgradeIdx = code.indexOf('server.on("upgrade"');
+    const originIdx = code.indexOf("isOriginAllowed(", upgradeIdx);
+    const hostIdx = code.indexOf("isHostHeaderAllowed(", upgradeIdx);
+    assert.ok(upgradeIdx >= 0 && originIdx > 0 && hostIdx > 0);
+    assert.ok(hostIdx < originIdx, "host check must precede the origin check");
+    // The HTTP handler applies the same gate to static serving.
+    assert.match(
+      code,
+      /createHttpHandler\(\s*undefined,\s*\{\s*expectedToken,\s*boundHost: host\s*\}\s*\)/,
+    );
+  });
+
+  test("the rpc passthrough rebuilds params before forwarding", async () => {
+    const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
+      ? path.resolve("gateways/web/src/server.ts")
+      : path.resolve("src/server.ts");
+    const code = fs.readFileSync(serverPath, "utf-8");
+    assert.match(code, /sanitizeRpcParams\(rpcMethod, msg\.params\)/);
+    assert.doesNotMatch(code, /ipc\.request\(rpcMethod, msg\.params/);
+  });
+
+  test("the permission action derives the rule gateway-side", async () => {
+    const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
+      ? path.resolve("gateways/web/src/server.ts")
+      : path.resolve("src/server.ts");
+    const code = fs.readFileSync(serverPath, "utf-8");
+    assert.match(code, /derivePermissionRule\(/);
+    assert.match(code, /PendingPermissionTracker\(\)/);
+    // The forwarded params come from the derived value, never msg.rule.
+    assert.doesNotMatch(code, /rule:\s*msg\.rule/);
   });
 });
 

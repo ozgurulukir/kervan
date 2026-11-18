@@ -9,7 +9,7 @@ import * as crypto from "crypto";
 import { pathToFileURL } from "url";
 import { WebSocketServer, WebSocket } from "ws";
 import { createLogger } from "kervan-ipc/logger";
-import { isOriginAllowed } from "./origin.js";
+import { isHostHeaderAllowed, isOriginAllowed } from "./origin.js";
 
 const logger = createLogger("web");
 import { discoverDaemons } from "./discovery.js";
@@ -41,6 +41,12 @@ import { handleFormAction, type FormMsg } from "./formChannel.js";
 import { isWorkspaceUntrustedError, parseTrustDecision } from "./trustCard.js";
 import { grantWorkspaceTrust, trustGrantRemediation } from "./trustGrant.js";
 import { isRpcMethodAllowed } from "./rpcAllowlist.js";
+import { sanitizeRpcParams } from "./rpcParams.js";
+import {
+  PendingPermissionTracker,
+  derivePermissionRule,
+  isPermissionDecision,
+} from "./permissionGate.js";
 import { securityResponseHeaders } from "./securityHeaders.js";
 
 /**
@@ -188,16 +194,40 @@ async function serveStatic(res: http.ServerResponse, urlPath: string) {
   }
 }
 
+/**
+ * Gates for the HTTP handler. `boundHost` enables the loopback Host-header
+ * check (rebinding defense, #468); `expectedToken` enables the token gate
+ * on the entry document — the printed entry URL carries `?token=...`, and
+ * the page is now gated like the WebSocket upgrade (#468 finding 2).
+ * Static subresources (app.js, vendor bundles) stay token-free: they carry
+ * no secret and a browser fetches them without the entry URL's query.
+ */
+export interface HttpGateOptions {
+  expectedToken?: string;
+  boundHost?: string;
+}
+
 export function createHttpHandler(
   serve: (
     res: http.ServerResponse,
     urlPath: string,
   ) => Promise<void> = serveStatic,
+  opts: HttpGateOptions = {},
 ): http.RequestListener {
   return (req, res) => {
     if (req.method !== "GET") {
       res.writeHead(405, securityResponseHeaders());
       res.end();
+      return;
+    }
+    // DNS-rebinding defense: on a loopback bind the Host header must name a
+    // loopback host, or the request describes a rebound attacker origin.
+    if (
+      opts.boundHost !== undefined &&
+      !isHostHeaderAllowed(req.headers.host, opts.boundHost)
+    ) {
+      res.writeHead(403, securityResponseHeaders());
+      res.end("Forbidden");
       return;
     }
     // Strip the query string and decode percent-escapes before resolving the
@@ -212,6 +242,26 @@ export function createHttpHandler(
       res.writeHead(400, securityResponseHeaders());
       res.end("Bad Request");
       return;
+    }
+    // The entry document is token-gated (same check as the WS upgrade);
+    // subresources are not — they carry no secret, and a browser fetches
+    // them without the entry URL's query parameter.
+    if (
+      opts.expectedToken &&
+      (pathname === "/" || pathname === "/index.html")
+    ) {
+      const token = new URL(
+        req.url || "/",
+        "http://localhost",
+      ).searchParams.get("token");
+      if (!isValidToken(token, opts.expectedToken)) {
+        logger.warn(
+          `[web-auth] 401 Unauthorized static request for ${pathname} from ${req.socket.remoteAddress}`,
+        );
+        res.writeHead(401, securityResponseHeaders());
+        res.end("Unauthorized: Missing or invalid authentication token.\n");
+        return;
+      }
     }
     void serve(res, pathname);
   };
@@ -256,8 +306,10 @@ async function main() {
   }
   logger.info(`Found daemon pid=${daemon.pid} cwd=${daemon.cwd}`);
 
-  // HTTP server
-  const server = http.createServer(createHttpHandler());
+  // HTTP server — loopback Host check + token-gated entry document (#468).
+  const server = http.createServer(
+    createHttpHandler(undefined, { expectedToken, boundHost: host }),
+  );
 
   // Surface listen failures (e.g. port already in use) instead of letting the
   // unhandled 'error' event crash with a raw stack trace.
@@ -297,6 +349,20 @@ async function main() {
       logger.warn(`[web] upgrade socket error: ${err.message}`);
       socket.destroy();
     });
+    // DNS-rebinding defense (#468): on a loopback bind the Host header must
+    // name a loopback host. The Origin equality check below cannot catch a
+    // rebound page — it sends its own domain in BOTH headers — so this is
+    // the check that actually rejects the rebinding shape.
+    if (!isHostHeaderAllowed(req.headers.host, host)) {
+      logger.warn(
+        `[web-auth] 403 Forbidden WebSocket upgrade from ${req.socket.remoteAddress} (host: ${req.headers.host})`,
+      );
+      socket.write(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nForbidden: Non-loopback Host header on a loopback bind.\n",
+      );
+      socket.destroy();
+      return;
+    }
     if (
       !isOriginAllowed(
         req.headers.origin as string | undefined,
@@ -574,6 +640,10 @@ async function main() {
     // interrupted is still streaming) and the guard must outlive every
     // in-flight RPC.
     const pendingTurns = createPendingTurnTracker();
+    // The daemon's outstanding permission asks, as seen on THIS tab's own
+    // stream (#468): the only legitimate source for a durable allow rule —
+    // the browser never gets to supply one.
+    const pendingPermissions = new PendingPermissionTracker();
 
     const notifyDaemonDown = (err: Error) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -596,6 +666,17 @@ async function main() {
     // catalog/event) below stay unfiltered on purpose.
     ipc.onNotification("stream/event", (params) => {
       if (!isOwnStreamEvent(params, ownClientId)) return;
+      // Track the daemon's permission asks so an `allow_always` can be
+      // honored with a GATEWAY-DERIVED rule (#468) — see the permission
+      // action below. Browser-supplied rules are ignored outright.
+      const p = params as {
+        type?: unknown;
+        tool_use_id?: unknown;
+        tool_name?: unknown;
+      } | null;
+      if (p?.type === "permission_request") {
+        pendingPermissions.record(p.tool_use_id, p.tool_name);
+      }
       // Response guard: never hand a terminal event (result/error) to a tab
       // with no run in flight — it would reset the tab's streaming state
       // mid-turn (telegram's pending-resolver check, adapted to web).
@@ -753,8 +834,24 @@ async function main() {
               );
               break;
             }
+            // #468 finding 5: rebuild params key-by-key against the
+            // per-method schema (rpcParams.ts) before forwarding — unknown
+            // keys are dropped, malformed params are rejected HERE, at the
+            // gateway, not at the daemon.
+            const sanitized = sanitizeRpcParams(rpcMethod, msg.params);
+            if (!sanitized.ok) {
+              logger.warn(`[web-auth] rejected rpc params: ${sanitized.error}`);
+              ws.send(
+                JSON.stringify({
+                  type: "rpcResult",
+                  method: rpcMethod,
+                  data: { error: sanitized.error },
+                }),
+              );
+              break;
+            }
             // Passthrough target is daemon-defined; duration unknown → no timeout.
-            const result = await ipc.request(rpcMethod, msg.params, 0);
+            const result = await ipc.request(rpcMethod, sanitized.params, 0);
             ws.send(
               JSON.stringify({
                 type: "rpcResult",
@@ -832,12 +929,48 @@ async function main() {
             break;
           }
           case "permission": {
+            // #468 finding 5: the browser supplies only {tool_use_id,
+            // decision}. A durable rule for `allow_always` is derived from
+            // the daemon's OWN pending permission_request (tracked on the
+            // stream above) — any client-supplied rule is ignored, and an
+            // allow_always without a matching pending ask fails closed.
+            const toolUseId =
+              typeof msg.tool_use_id === "string" ? msg.tool_use_id : "";
+            if (!toolUseId || !isPermissionDecision(msg.decision)) {
+              ws.send(
+                JSON.stringify({
+                  type: "error",
+                  message: "Malformed permission decision",
+                }),
+              );
+              break;
+            }
+            const decision = msg.decision as string;
+            let rule: string | undefined;
+            if (decision === "allow_always") {
+              const pending = pendingPermissions.take(toolUseId);
+              const derived = derivePermissionRule(pending?.toolName);
+              if (!pending || !derived) {
+                logger.warn(
+                  `[web-auth] refused allow_always without a daemon pending ask (tool_use_id redacted)`,
+                );
+                ws.send(
+                  JSON.stringify({
+                    type: "error",
+                    message:
+                      "No pending permission request for this tool_use_id; durable allow refused",
+                  }),
+                );
+                break;
+              }
+              rule = derived;
+            }
             // Via the control channel so the gate resolves mid-turn
             // instead of auto-denying.
             await control.request("permissionResponse", {
-              tool_use_id: msg.tool_use_id,
-              decision: msg.decision,
-              rule: msg.rule,
+              tool_use_id: toolUseId,
+              decision,
+              rule,
             });
             break;
           }

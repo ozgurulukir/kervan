@@ -9,15 +9,18 @@
   },
   "gateways/telegram/src/handlers.ts": 773,
   "gateways/web/public/app.js": {
-    "max": 4364,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 4402,
+    "reason": "strict mermaid init and sanitized SVG sinks (#468)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2394,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "gateways/web/src/mailboxApi.ts": 431,
-  "gateways/web/src/server.ts": 908,
+  "gateways/web/src/server.ts": {
+    "max": 1040,
+    "reason": "token-gated entry page, loopback Host guard, and RPC/permission validation (#468)"
+  },
   "gateways/web/src/visualizer.ts": 376,
   "gateways/whatsapp/src/commands.ts": 381,
   "gateways/whatsapp/src/gateway.ts": {
