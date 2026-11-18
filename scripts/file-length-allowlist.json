@@ -268,11 +268,14 @@
   "ts-ipc/cli/commands/permissions.ts": 367,
   "ts-ipc/cli/commands/project.ts": 436,
   "ts-ipc/cli/commands/team.ts": 343,
-  "ts-ipc/client.ts": 315,
+  "ts-ipc/client.ts": {
+    "max": 367,
+    "reason": "connection generation scoping, prior-socket cleanup, and 16 MiB frame cap (#463)"
+  },
   "ts-ipc/config.ts": 676,
   "ts-ipc/daemon.ts": {
-    "max": 349,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 360,
+    "reason": "re-export daemonMeta validation helpers (#463)"
   },
   "ts-ipc/gateway/commandBridge.ts": 2332,
   "ts-ipc/markdownRenderer.ts": 313,

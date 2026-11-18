@@ -298,6 +298,7 @@ unixSocketTest(
     const socketPath = path.join(tempDir, "kervan.sock");
     const server = net.createServer(() => {});
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    chmodSync(socketPath, 0o600);
     try {
       writeMeta(tempDir, "a.json", {
         pid: process.pid,

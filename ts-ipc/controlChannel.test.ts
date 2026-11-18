@@ -152,6 +152,7 @@ describe("attachControlChannel drop handling (#463)", () => {
       const directory = await mkdtemp(path.join(os.tmpdir(), "kervan-ctl-"));
       const socketPath = path.join(directory, "daemon.sock");
       const answered: { id: unknown; socket: net.Socket }[] = [];
+      let initCount = 0;
       const server = net.createServer((socket) => {
         let buffer = "";
         socket.on("data", (data) => {
@@ -164,8 +165,9 @@ describe("attachControlChannel drop handling (#463)", () => {
             const request = JSON.parse(line);
             if (request.id == null) continue;
             if (request.method === "initialize") {
-              // Answer initialize, then drop the control connection:
-              // the old defect left the dead client selected forever.
+              // Answer initialize; drop only the control connection (second
+              // initialize), leaving the main connection healthy so fallback works.
+              initCount++;
               socket.write(
                 JSON.stringify({
                   jsonrpc: "2.0",
@@ -173,7 +175,9 @@ describe("attachControlChannel drop handling (#463)", () => {
                   result: { ok: true },
                 }) + "\n",
               );
-              setImmediate(() => socket.destroy());
+              if (initCount > 1) {
+                setImmediate(() => socket.destroy());
+              }
             } else {
               answered.push({ id: request.id, socket });
               socket.write(

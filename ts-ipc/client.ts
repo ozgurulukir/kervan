@@ -59,8 +59,11 @@ export class IpcClient {
     const connectPath = toConnectPath(socketPath);
     // New generation: the old socket's closures (if any) are now stale, and
     // a partial frame from the previous peer must not corrupt this one's
-    // NDJSON framing (#463).
+    // NDJSON framing (#463). Destroy any prior socket so its FD is not leaked.
     const myGeneration = ++this.generation;
+    const prevSocket = this.socket;
+    this.socket = null;
+    prevSocket?.destroy();
     this.buffer = "";
     return new Promise<void>((resolve, reject) => {
       const socket = net.createConnection(connectPath, () => {
@@ -269,10 +272,13 @@ export class IpcClient {
     }
 
     if (this.buffer.length > MAX_FRAME_BYTES) {
+      const len = this.buffer.length;
       const socket = this.socket;
+      this.socket = null;
+      this.buffer = "";
       socket?.destroy(
         new Error(
-          `Protocol error: peer sent ${this.buffer.length} bytes without a newline (frame cap ${MAX_FRAME_BYTES})`,
+          `Protocol error: peer sent ${len} bytes without a newline (frame cap ${MAX_FRAME_BYTES})`,
         ),
       );
       this.handleDisconnect(

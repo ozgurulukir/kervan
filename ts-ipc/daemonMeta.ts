@@ -1,0 +1,113 @@
+import * as fs from "fs";
+import * as path from "path";
+import { fsProbeSupported, isWindows } from "./platform.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("ts-ipc");
+
+export interface DaemonInfo {
+  pid: number;
+  cwd: string;
+  session_id: string;
+  socket: string;
+  started_at: string;
+}
+
+/**
+ * Validate a parsed rendezvous metadata record (#463). Every field is checked
+ * before a client dials anything: positive integer pid, string cwd/session,
+ * an absolute socket path, and a parseable timestamp.
+ */
+export function validateDaemonMeta(value: unknown): DaemonInfo | null {
+  if (typeof value !== "object" || value === null) return null;
+  const meta = value as Record<string, unknown>;
+  const pid = meta.pid;
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+    logger.warn(`daemon meta rejected: pid is not a positive integer`);
+    return null;
+  }
+  if (typeof meta.cwd !== "string" || meta.cwd.length === 0) {
+    logger.warn(`daemon meta rejected: cwd missing`);
+    return null;
+  }
+  if (typeof meta.session_id !== "string" || meta.session_id.length === 0) {
+    logger.warn(`daemon meta rejected: session_id missing`);
+    return null;
+  }
+  const socket = meta.socket;
+  if (typeof socket !== "string" || socket.length === 0) {
+    logger.warn(`daemon meta rejected: socket missing`);
+    return null;
+  }
+  const absolute = isWindows()
+    ? path.win32.isAbsolute(socket)
+    : path.isAbsolute(socket);
+  if (!absolute) {
+    logger.warn(`daemon meta rejected: socket path is not absolute: ${socket}`);
+    return null;
+  }
+  if (typeof meta.started_at !== "string") {
+    logger.warn(`daemon meta rejected: started_at missing`);
+    return null;
+  }
+  const startedAt = new Date(meta.started_at);
+  if (Number.isNaN(startedAt.getTime())) {
+    logger.warn(
+      `daemon meta rejected: started_at is not a parseable timestamp`,
+    );
+    return null;
+  }
+  return {
+    pid,
+    cwd: meta.cwd,
+    session_id: meta.session_id,
+    socket,
+    started_at: meta.started_at,
+  };
+}
+
+/**
+ * Whether a socket endpoint (POSIX) is a socket owned by the current user
+ * with no group or other access (#463).
+ */
+export function socketEndpointTrustworthy(socketPath: string): boolean {
+  if (!fsProbeSupported()) return true;
+  let stats: fs.Stats;
+  try {
+    stats = fs.lstatSync(socketPath);
+  } catch {
+    return false;
+  }
+  if (!stats.isSocket()) {
+    logger.warn(`daemon socket rejected: not a socket: ${socketPath}`);
+    return false;
+  }
+  const uid = process.getuid?.();
+  if (typeof uid === "number" && stats.uid !== uid) {
+    logger.warn(`daemon socket rejected: foreign owner: ${socketPath}`);
+    return false;
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    logger.warn(
+      `daemon socket rejected: group/other access bits set: ${socketPath}`,
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a meta file is a regular user-owned file (never a symlink) (#463).
+ */
+export function metaFileTrustworthy(metaPath: string): boolean {
+  let stats: fs.Stats;
+  try {
+    stats = fs.lstatSync(metaPath);
+  } catch {
+    return false;
+  }
+  if (!stats.isFile()) return false;
+  const uid = process.getuid?.();
+  if (typeof uid === "number" && stats.uid !== uid) return false;
+  return true;
+}

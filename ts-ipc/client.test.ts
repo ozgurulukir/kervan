@@ -138,6 +138,7 @@ describe("IpcClient connection hardening (#463)", () => {
       const directory = await mkdtemp(path.join(os.tmpdir(), "kervan-ipc-"));
       const socketPath = path.join(directory, "ipc.sock");
       const server = net.createServer((socket) => {
+        socket.on("error", () => {});
         socket.on("data", () => {
           // A peer that never emits a newline: one huge unframed blob.
           const blob = "x".repeat(64 * 1024);
@@ -175,10 +176,12 @@ describe("IpcClient connection hardening (#463)", () => {
       let connB: net.Socket | null = null;
       const connAHolder: { socket: net.Socket | null } = { socket: null };
       const serverA = net.createServer((socket) => {
+        socket.on("error", () => {});
         connAHolder.socket = socket;
         socket.on("data", () => {}); // hold the connection open
       });
       const serverB = net.createServer((socket) => {
+        socket.on("error", () => {});
         connB = socket;
         socket.on("data", (chunk) => {
           const request = JSON.parse(chunk.toString());
@@ -238,12 +241,14 @@ describe("IpcClient connection hardening (#463)", () => {
       const pathA = path.join(directory, "a.sock");
       const pathB = path.join(directory, "b.sock");
       const serverA = net.createServer((socket) => {
+        socket.on("error", () => {});
         // Partial frame, never terminated — the old defect carried this into
         // the next peer's framing (#463).
         socket.on("connection", () => {});
         socket.write('{"jsonrpc":"2.0","id":999,"result":{"evil":');
       });
       const serverB = net.createServer((socket) => {
+        socket.on("error", () => {});
         socket.on("data", (chunk) => {
           const request = JSON.parse(chunk.toString());
           socket.write(
