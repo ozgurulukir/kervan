@@ -13,18 +13,15 @@ use tokio::sync::{broadcast, Mutex};
 
 const CRON_FILE: &str = "cron.json";
 /// How often the scheduler wakes up to check whether jobs are due.
-const CRON_TICK_INTERVAL_SECS: u64 = 30;
 /// Hard cap on stored jobs (#461 finding 5): a scripted loop or client
 /// cannot inflate cron.json and fan out unbounded sessions every tick.
-const MAX_CRON_JOBS: usize = 100;
+pub const MAX_CRON_JOBS: usize = 100;
 /// Hard cap on concurrently running cron sessions (#461 finding 5): each
 /// due job spawns a fresh engine per tick, so the in-flight guard needs a
 /// global ceiling in addition to the per-job one.
 const MAX_CONCURRENT_CRON_RUNS: usize = 8;
-/// All wall-clock schedules are evaluated in UTC (#461 finding 2): the
-/// operator-facing schedule strings carry no timezone, so the timezone
-/// must be stated everywhere schedules are documented or echoed.
-pub const SCHEDULE_TIMEZONE_NOTE: &str = "schedules run in UTC";
+pub use super::cron_schedule::SCHEDULE_TIMEZONE_NOTE;
+use super::cron_schedule::{parse_schedule, window_is_due, Schedule, CRON_TICK_INTERVAL_SECS};
 
 // ── Data structures ──
 
@@ -49,17 +46,6 @@ pub struct CronResult {
     pub job_name: String,
     pub text: String,
     pub timestamp: String,
-}
-
-/// Parsed schedule for internal use.
-#[derive(Debug)]
-enum Schedule {
-    /// Every N seconds
-    Interval(u64),
-    /// Daily at HH:MM (UTC)
-    Daily { hour: u32, minute: u32 },
-    /// Weekly on day at HH:MM (UTC), day 0=Mon..6=Sun
-    Weekly { day: u32, hour: u32, minute: u32 },
 }
 
 /// Seconds elapsed since a job's persisted `last_run`, clamped at zero.
@@ -88,69 +74,6 @@ fn interval_is_due(last_check: Option<Instant>, now: Instant, interval: Duration
 /// in flight, so this tick must be skipped rather than stacking sessions.
 fn claim_run_slot(in_flight: &mut HashSet<String>, job_id: &str) -> bool {
     in_flight.insert(job_id.to_string())
-}
-
-/// Most recent occurrence of a daily/weekly window at or before `now`
-/// (UTC), as seconds since the Unix epoch.
-fn latest_window_occurrence(spec: &Schedule, now: chrono::DateTime<chrono::Utc>) -> Option<u64> {
-    let (target_dow, hour, minute) = match spec {
-        Schedule::Daily { hour, minute } => (None, *hour, *minute),
-        Schedule::Weekly { day, hour, minute } => (Some(*day), *hour, *minute),
-        Schedule::Interval(_) => return None,
-    };
-    let today = now.date_naive();
-    let window_time = |date: chrono::NaiveDate| {
-        date.and_hms_opt(hour, minute, 0)
-            .map(|d| d.and_utc().timestamp() as u64)
-    };
-    // Today is a candidate only when its weekday matches the spec: a weekly
-    // job scheduled for Monday must not latch onto, say, Friday 08:00 just
-    // because that time already passed today.
-    let today_dow = now.format("%u").to_string().parse::<u32>().unwrap_or(1) - 1;
-    let today_matches = match target_dow {
-        None => true,
-        Some(dow) => dow == today_dow,
-    };
-    if today_matches {
-        if let Some(ts) = window_time(today) {
-            if ts <= now.timestamp() as u64 {
-                return Some(ts);
-            }
-        }
-    }
-    // Today's window has not arrived (or today is not the scheduled day):
-    // the most recent occurrence is yesterday's — or the matching day
-    // before, for weekly.
-    let days_back = match target_dow {
-        None => 1,
-        Some(dow) => ((today_dow + 7 - dow) % 7).max(1),
-    };
-    window_time(today - chrono::Duration::days(days_back as i64))
-}
-
-/// Whether a daily/weekly window is due with catch-up (#461 finding 2):
-/// the job runs if its window has passed since its LAST RUN - not merely
-/// on the exact minute - so a tick delay, host suspend or slow event loop
-/// that skips the matching minute no longer silently drops the day's (or
-/// week's) run. The persisted `last_run` is the correctness bound; a job
-/// that has never run fires only when its window passes while scheduled,
-/// so a newly created job waits for its NEXT window instead of firing
-/// mid-day.
-fn window_is_due(
-    last_run: Option<&str>,
-    spec: &Schedule,
-    now: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    let Some(occurrence) = latest_window_occurrence(spec, now) else {
-        return false;
-    };
-    match last_run {
-        None => now.timestamp() as u64 - occurrence <= CRON_TICK_INTERVAL_SECS,
-        Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
-            Ok(parsed) => (parsed.with_timezone(&chrono::Utc).timestamp() as u64) < occurrence,
-            Err(_) => true, // unusable timestamp: treat as never ran
-        },
-    }
 }
 
 // ── Cron Manager ──
@@ -526,94 +449,6 @@ impl CronManager {
     }
 }
 
-// ── Schedule parsing ──
-
-fn parse_schedule(s: &str) -> Result<Schedule, String> {
-    let s = s.trim().to_lowercase();
-
-    // "every 30m", "every 1h", "every 2h30m", "every 60s"
-    if let Some(rest) = s.strip_prefix("every ") {
-        let secs = parse_duration(rest)?;
-        if secs < 60 {
-            return Err("Minimum interval is 60 seconds".to_string());
-        }
-        return Ok(Schedule::Interval(secs));
-    }
-
-    // "daily 09:00"
-    if let Some(time) = s.strip_prefix("daily ") {
-        let (h, m) = parse_time(time)?;
-        return Ok(Schedule::Daily { hour: h, minute: m });
-    }
-
-    // "weekly mon 09:00"
-    if let Some(stripped) = s.strip_prefix("weekly ") {
-        let parts: Vec<&str> = stripped.split_whitespace().collect();
-        if parts.len() != 2 {
-            return Err("Expected: weekly <day> <HH:MM>".to_string());
-        }
-        let day = parse_day(parts[0])?;
-        let (h, m) = parse_time(parts[1])?;
-        return Ok(Schedule::Weekly {
-            day,
-            hour: h,
-            minute: m,
-        });
-    }
-
-    Err(format!(
-        "Unknown schedule format: '{}'. Use: every <duration>, daily <HH:MM>, weekly <day> <HH:MM>",
-        s
-    ))
-}
-
-fn parse_duration(s: &str) -> Result<u64, String> {
-    let mut total: u64 = 0;
-    let mut num_buf = String::new();
-
-    for c in s.chars() {
-        if c.is_ascii_digit() {
-            num_buf.push(c);
-        } else {
-            let n: u64 = num_buf
-                .parse()
-                .map_err(|_| format!("Invalid number in duration: {}", s))?;
-            num_buf.clear();
-            let multiplier = match c {
-                's' => 1,
-                'm' => 60,
-                'h' => 3600,
-                'd' => 86400,
-                _ => return Err(format!("Unknown duration unit: {}", c)),
-            };
-            total = total
-                .checked_add(
-                    n.checked_mul(multiplier)
-                        .ok_or_else(|| format!("Duration is too large: {s}"))?,
-                )
-                .ok_or_else(|| format!("Duration is too large: {s}"))?;
-        }
-    }
-
-    // Handle bare number (assume minutes)
-    if !num_buf.is_empty() {
-        let n: u64 = num_buf
-            .parse()
-            .map_err(|_| format!("Invalid number: {}", s))?;
-        total = total
-            .checked_add(
-                n.checked_mul(60)
-                    .ok_or_else(|| format!("Duration is too large: {s}"))?,
-            )
-            .ok_or_else(|| format!("Duration is too large: {s}"))?;
-    }
-
-    if total == 0 {
-        return Err("Duration cannot be zero".to_string());
-    }
-    Ok(total)
-}
-
 fn atomic_write_json(path: &Path, content: &str) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
     {
@@ -631,36 +466,6 @@ fn atomic_write_json(path: &Path, content: &str) -> std::io::Result<()> {
         std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o600))?;
     }
     std::fs::rename(temp_path, path)
-}
-
-fn parse_time(s: &str) -> Result<(u32, u32), String> {
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() != 2 {
-        return Err(format!("Expected HH:MM, got: {}", s));
-    }
-    let h: u32 = parts[0]
-        .parse()
-        .map_err(|_| format!("Invalid hour: {}", parts[0]))?;
-    let m: u32 = parts[1]
-        .parse()
-        .map_err(|_| format!("Invalid minute: {}", parts[1]))?;
-    if h > 23 || m > 59 {
-        return Err(format!("Time out of range: {}:{}", h, m));
-    }
-    Ok((h, m))
-}
-
-fn parse_day(s: &str) -> Result<u32, String> {
-    match s {
-        "mon" | "monday" => Ok(0),
-        "tue" | "tuesday" => Ok(1),
-        "wed" | "wednesday" => Ok(2),
-        "thu" | "thursday" => Ok(3),
-        "fri" | "friday" => Ok(4),
-        "sat" | "saturday" => Ok(5),
-        "sun" | "sunday" => Ok(6),
-        _ => Err(format!("Unknown day: {}", s)),
-    }
 }
 
 #[cfg(test)]
@@ -871,149 +676,5 @@ mod tests {
             claim_run_slot(&mut slots, "job-1"),
             "slot released after the run ends"
         );
-    }
-
-    /// #461 finding 2: a daily window that passed since the last run fires
-    /// even when the exact minute was skipped (tick delay, host suspend).
-    #[test]
-    fn window_catchup_fires_when_the_exact_minute_was_skipped() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-01-02T09:37:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let spec = Schedule::Daily { hour: 9, minute: 0 };
-        // Last ran yesterday at its window: today's window passed 37
-        // minutes ago without a run -> due.
-        assert!(
-            window_is_due(Some("2026-01-01T09:00:30Z"), &spec, now),
-            "a skipped window must catch up"
-        );
-        // Ran after today's window already: not due.
-        assert!(
-            !window_is_due(Some("2026-01-02T09:05:00Z"), &spec, now),
-            "a job that already ran this window must not re-run"
-        );
-    }
-
-    /// #461 finding 2: a newly created job waits for its NEXT window
-    /// instead of firing mid-day.
-    #[test]
-    fn fresh_daily_job_waits_for_the_next_window() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-01-02T09:37:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let spec = Schedule::Daily { hour: 9, minute: 0 };
-        assert!(
-            !window_is_due(None, &spec, now),
-            "never-run jobs must not catch up to an old window at creation"
-        );
-        // But once the window passes while the job exists, it fires on the
-        // first tick after the window.
-        let just_after = chrono::DateTime::parse_from_rfc3339("2026-01-02T09:00:10Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        assert!(
-            window_is_due(None, &spec, just_after),
-            "the window firing while scheduled must be due on the next tick"
-        );
-    }
-
-    /// #461 finding 2: weekly catch-up across days.
-    #[test]
-    fn weekly_window_catches_up_across_days() {
-        // 2026-01-02 is a Friday; the most recent Monday 08:00 window was
-        // 2025-12-29T08:00 (four days earlier).
-        let now = chrono::DateTime::parse_from_rfc3339("2026-01-02T10:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let spec = Schedule::Weekly {
-            day: 0,
-            hour: 8,
-            minute: 0,
-        };
-        assert!(
-            window_is_due(Some("2025-12-28T00:00:00Z"), &spec, now),
-            "a run from before last Monday's window must catch up"
-        );
-        assert!(
-            !window_is_due(Some("2025-12-29T08:30:00Z"), &spec, now),
-            "a run after last Monday's window must not re-run"
-        );
-    }
-
-    /// #461 finding 3: the state file is written owner-only and fsynced
-    /// before the atomic rename (behavior: content is complete).
-    #[tokio::test]
-    async fn save_roundtrip_is_atomic_and_complete() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("cron.json");
-        let manager = CronManager::new_with_path(path.clone());
-        manager
-            .add_job(
-                "nightly".to_string(),
-                "check".to_string(),
-                "daily 03:00".to_string(),
-                Some(temp.path().to_path_buf().to_string_lossy().to_string()),
-            )
-            .await
-            .expect("add job");
-        let content = std::fs::read_to_string(&path).expect("state file exists");
-        let parsed: Vec<CronJob> = serde_json::from_str(&content).expect("valid JSON");
-        assert_eq!(parsed.len(), 1);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o077, 0, "state file must be owner-only");
-        }
-    }
-
-    /// #461 finding 4: add_job rejects a cwd that does not exist.
-    #[tokio::test]
-    async fn add_job_rejects_missing_cwd() {
-        let temp = tempfile::tempdir().unwrap();
-        let manager = CronManager::new_with_path(temp.path().join("cron.json"));
-        let err = manager
-            .add_job(
-                "ghost".to_string(),
-                "x".to_string(),
-                "every 1h".to_string(),
-                Some(temp.path().join("nope").to_string_lossy().to_string()),
-            )
-            .await
-            .expect_err("missing cwd must be rejected");
-        assert!(err.contains("Invalid cwd"), "error names the cwd: {err}");
-    }
-
-    /// #461 finding 5: the job cap is enforced with an actionable error.
-    #[tokio::test]
-    async fn add_job_enforces_the_job_cap() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("cron.json");
-        // Seed the store at the cap directly (fast, deterministic).
-        let jobs: Vec<CronJob> = (0..MAX_CRON_JOBS)
-            .map(|i| CronJob {
-                id: format!("j{i:03}"),
-                name: format!("job-{i}"),
-                prompt: "p".to_string(),
-                schedule: "every 1h".to_string(),
-                cwd: Some(temp.path().to_string_lossy().to_string()),
-                enabled: false,
-                created_at: "2026-01-01T00:00:00Z".to_string(),
-                last_run: None,
-                last_result: None,
-            })
-            .collect();
-        std::fs::write(&path, serde_json::to_string(&jobs).unwrap()).unwrap();
-        let manager = CronManager::new_with_path(path);
-        let err = manager
-            .add_job(
-                "overflow".to_string(),
-                "p".to_string(),
-                "every 1h".to_string(),
-                Some(temp.path().to_string_lossy().to_string()),
-            )
-            .await
-            .expect_err("the cap must refuse new jobs");
-        assert!(err.contains("job cap"), "error names the cap: {err}");
     }
 }

@@ -1,12 +1,10 @@
+use crate::engine::cron::{CronJob, CronManager};
+use crate::tools::trait_def::*;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::engine::cron::{CronJob, CronManager};
-use crate::tools::trait_def::*;
-
-/// Built-in tool for scheduling and managing periodic background jobs and reminders.
-///
+/// Built-in tool for scheduling and managing periodic background jobs.
 /// Exposes the daemon's persistent [`CronManager`] (`~/.kervan/cron.json`)
 /// to autonomous AI agents so they can schedule recurring tasks, periodic checks,
 /// and audits on behalf of the user.
@@ -30,15 +28,12 @@ impl CronTool {
         let clean = query.trim().trim_start_matches('#');
         let jobs = self.cron.list_jobs().await;
 
-        // 1. Exact match by ID
         if let Some(j) = jobs.iter().find(|j| j.id == clean) {
             return Ok(j.clone());
         }
-        // 2. Case-insensitive ID match
         if let Some(j) = jobs.iter().find(|j| j.id.eq_ignore_ascii_case(clean)) {
             return Ok(j.clone());
         }
-        // 3. Prefix match by ID (if query is at least 4 characters)
         if clean.len() >= 4 {
             let prefix_matches: Vec<_> = jobs
                 .iter()
@@ -61,7 +56,6 @@ impl CronTool {
                 ));
             }
         }
-        // 4. Exact match by job name (case-insensitive)
         let name_matches: Vec<_> = jobs
             .iter()
             .filter(|j| j.name.eq_ignore_ascii_case(clean))

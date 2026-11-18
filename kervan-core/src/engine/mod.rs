@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod compact;
 pub mod cost_tracker;
 pub mod cron;
+mod cron_schedule;
 pub mod failover;
 pub mod stream_ingest;
 
