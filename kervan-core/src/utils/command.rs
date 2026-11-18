@@ -44,29 +44,95 @@ impl CommandOutput {
 ///     println!("{}", output.stdout);
 /// }
 /// ```
+/// Default wall-clock budget for helper invocations (#443 finding 4): the
+/// callers are internal fixed-argv commands (git, gh, docker, which); a
+/// hung child (network-backed CLI, hook waiting on stdin) used to consume
+/// a blocking thread indefinitely.
+pub const COMMAND_TIMEOUT_SECS: u64 = 300;
+
+/// Hard capture ceiling per stream for helper invocations (#443 finding 4):
+/// `Command::output()` used to buffer without bound.
+pub const COMMAND_OUTPUT_CAP_BYTES: usize = 10 * 1024 * 1024;
+
 pub async fn run_command_async(
     program: &str,
     args: &[&str],
     cwd: Option<&Path>,
 ) -> std::io::Result<CommandOutput> {
-    let program = program.to_string();
-    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let cwd = cwd.map(|p| p.to_path_buf());
+    run_command_async_with_options(program, args, cwd, &[], COMMAND_TIMEOUT_SECS).await
+}
 
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(&program);
-        cmd.args(&args);
-        if let Some(ref cwd) = cwd {
-            cmd.current_dir(cwd);
+/// Core helper: bounded timeout and per-stream output cap.
+pub async fn run_command_async_with_options(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+    timeout_secs: u64,
+) -> std::io::Result<CommandOutput> {
+    use tokio::io::AsyncReadExt;
+
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .stdin(std::process::Stdio::null())
+        // A timed-out or dropped helper must not orphan its children.
+        .kill_on_drop(true);
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{program}: {e}")))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    async fn read_capped_pipe<R: tokio::io::AsyncRead + Unpin>(mut pipe: Option<R>) -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(p) = pipe.as_mut() {
+            // Cap + 1: detect overflow without buffering unbounded data.
+            let mut limited = p.take((COMMAND_OUTPUT_CAP_BYTES as u64) + 1);
+            let _ = limited.read_to_end(&mut buf).await;
+            if buf.len() > COMMAND_OUTPUT_CAP_BYTES {
+                buf.truncate(COMMAND_OUTPUT_CAP_BYTES);
+            }
         }
-        let output = cmd.output()?;
-        Ok(CommandOutput {
-            status: output.status,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        buf
+    }
+
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs.max(1)), async {
+        tokio::join!(read_capped_pipe(stdout_pipe), read_capped_pipe(stderr_pipe),)
     })
-    .await?
+    .await
+    {
+        Ok((out, err)) => {
+            let status = child.wait().await?;
+            Ok(CommandOutput {
+                status,
+                stdout: String::from_utf8_lossy(&out).into_owned(),
+                stderr: String::from_utf8_lossy(&err).into_owned(),
+            })
+        }
+        Err(_) => {
+            // Timed out: kill the child (kill_on_drop also covers a dropped
+            // future) and report a bounded, distinguishable result.
+            let _ = child.start_kill();
+            let status = child.wait().await?;
+            Ok(CommandOutput {
+                status,
+                stdout: format!(
+                    "[kervan] command timed out after {}s (output truncated)",
+                    timeout_secs
+                ),
+                stderr: String::new(),
+            })
+        }
+    }
 }
 
 /// Run a command asynchronously with additional environment variables.
@@ -78,31 +144,7 @@ pub async fn run_command_async_with_env(
     cwd: Option<&Path>,
     env: &[(&str, &str)],
 ) -> std::io::Result<CommandOutput> {
-    let program = program.to_string();
-    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let cwd = cwd.map(|p| p.to_path_buf());
-    let env: Vec<(String, String)> = env
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(&program);
-        cmd.args(&args);
-        if let Some(ref cwd) = cwd {
-            cmd.current_dir(cwd);
-        }
-        for (k, v) in &env {
-            cmd.env(k, v);
-        }
-        let output = cmd.output()?;
-        Ok(CommandOutput {
-            status: output.status,
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
-    })
-    .await?
+    run_command_async_with_options(program, args, cwd, env, COMMAND_TIMEOUT_SECS).await
 }
 
 /// Run a command asynchronously and check if it succeeds (boolean only).
@@ -113,4 +155,55 @@ pub async fn command_exists_async(cmd: &str) -> bool {
         .await
         .map(|o| o.success())
         .unwrap_or(false)
+}
+
+#[cfg(all(test, unix))]
+mod command_tests {
+    use super::*;
+
+    /// #443 finding 4: a hung child returns within its budget with a
+    /// distinguishable result instead of blocking a thread forever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_async_times_out_a_hung_child() {
+        let started = std::time::Instant::now();
+        let output = run_command_async_with_options("sleep", &["60"], None, &[], 1)
+            .await
+            .expect("timeout must produce a result, not an error");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "must return promptly after the 1s budget (took {:?})",
+            started.elapsed()
+        );
+        assert!(
+            output.stdout.contains("timed out"),
+            "timeout must be distinguishable in the output"
+        );
+    }
+
+    /// #443 finding 4: a healthy command still works end-to-end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_async_still_captures_a_healthy_command() {
+        let output = run_command_async("echo", &["kervan-ok"], None)
+            .await
+            .expect("echo must succeed");
+        assert!(output.success());
+        assert_eq!(output.stdout.trim(), "kervan-ok");
+    }
+
+    /// #443 finding 4: oversized output is truncated at the cap.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_async_caps_oversized_output() {
+        // head -c emits 11 MiB: past the 10 MiB helper cap.
+        let output = run_command_async("head", &["-c", "11534336", "/dev/zero"], None)
+            .await
+            .expect("head must succeed");
+        assert!(output.success());
+        assert!(
+            output.stdout.len() <= COMMAND_OUTPUT_CAP_BYTES,
+            "output must be capped at the byte budget"
+        );
+    }
 }

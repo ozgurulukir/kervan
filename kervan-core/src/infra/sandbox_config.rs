@@ -47,7 +47,9 @@ impl Default for SandboxConfig {
             env_passthrough: vec![
                 "HOME".into(),
                 "PATH".into(),
+                "LANG".into(),
                 "TERM".into(),
+                "TMPDIR".into(),
                 "http_proxy".into(),
                 "https_proxy".into(),
             ],
