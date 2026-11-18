@@ -1012,7 +1012,7 @@ To eliminate duplicated configuration loaders across TypeScript client surfaces,
    - `saveConfig()` writes via a PID-and-timestamp-tagged `.tmp` file and performs an atomic rename, strictly enforcing `0600` file permissions on POSIX platforms.
 4. **Credential Resolution & Secret Masking**:
    - `resolveApiKey()` mirrors the daemon's resolution hierarchy: profile key > top-level config key > provider-specific environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
-   - `maskSecretValues()` recursively traverses configuration trees and redacts secrets, tokens, passwords, and API keys.
+   - `maskSecretValues()` recursively traverses configuration trees and redacts secrets, tokens, passwords, and API keys. It is single-sourced in `ts-ipc/mask.ts` (#465) — the same shared mask serves onboard, `/model` and the `/config set` response — and reveals at most 4 characters (2 per side), only for values >= 12 chars, never short-circuits on the mask marker, and also masks by value shape (provider keys, JWTs, chat bot tokens, long hex, URLs with embedded credentials) rather than only by property name.
 5. **Gateway & Tool Consolidation**:
    - `ts-ipc/cli.ts`, `ts-ipc/tui`, `gateways/telegram`, `gateways/feishu`, `gateways/whatsapp`, and `gateways/web` consume the shared SDK, ensuring coherent defaults, error handling, and permission semantics.
 6. **Web Gateway Browser-Surface Hardening (`gateways/web`)**:
@@ -1244,14 +1244,27 @@ Single home for per-OS code so callers never branch on the target OS. Introduced
 
 Every tool result, command output and exported trajectory row passes through
 `redact_secrets` before anyone reads it (and again before it reaches a prompt,
-a log or the wire). It is deliberately small — seven regex rules, a marker and a
+a log or the wire). It is deliberately small — ten regex rules, a marker and a
 merge — so its behaviour is stated here as it IS, not as an aspiration:
 
 - **Patterns.** `Bearer <token>`, a `key = value` rule (`api_key`, `token`,
   `secret`, `password`, case-insensitive, `:` or `=`), `sk-…`, `ghp_…`,
-  `github_pat_…`, `AKIA…` (AWS), `xox[baprs]-…` (Slack). Adding a rule is the
-  only way to widen what counts as a secret; the span logic below never decides
-  _whether_ something is a secret.
+  `github_pat_…`, `AKIA…` (AWS), `xox[baprs]-…` (Slack), basic-auth
+  credentials in URLs (`scheme://user:pass@…`) and headers (`Basic <base64>`),
+  and PEM private-key blocks (`-----BEGIN … PRIVATE KEY-----` plus its base64
+  body lines; a bare header matches too, so an unterminated block still loses
+  its marker). Adding a rule is the only way to widen what counts as a secret;
+  the span logic below never decides _whether_ something is a secret.
+- **Quote-aware key, whole-run value (#465).** The key may be wrapped in
+  quotes (the common JSON shape, `{"api_key": "…"}` matches), and the value is
+  the rest of the non-whitespace run after the separator, terminating on a
+  quote — so base64 blobs with `+`/`/`/`=` padding, env-style
+  keyword-prefixed assignments (`TELEGRAM_BOT_TOKEN=…`) and URLs with embedded
+  credentials are masked as a whole instead of being truncated at the first
+  `/` or `+`. Over-redaction of a non-secret run is accepted as the safer
+  trade; only trailing sentence punctuation (`,.;:!?)]}`) is trimmed back off
+  the span so surrounding prose stays readable. A quoted value containing
+  whitespace is still best-effort: masking stops at the first space.
 - **One input, union of spans.** All rules are matched against the SAME input
   text and the union of their byte spans is masked with `[REDACTED]`. A rule can
   no longer consume a prefix of a longer secret and hand the remainder back
@@ -1261,12 +1274,6 @@ merge — so its behaviour is stated here as it IS, not as an aspiration:
   non-overlapping scan never examines a pair nested inside another pair's value
   (`api_key: api_key: SECRET` used to leak the inner secret, #388). The span
   union then collapses the nesting into one marker.
-- **`=` continues, `:` does not.** A keyword match's span is extended across
-  `=`-joined continuations (base64 padding, a nested pair, a nested `ghp_…`), so
-  a value that legitimately contains `=` is masked as a whole. `:` is
-  deliberately NOT a continuation joiner — it appears in prose and in URLs, so
-  `… token: abc:b` masks the pair and leaves `[REDACTED]:b` as plain text.
-  A `=` followed by a non-value byte (space, `,`, `;`, newline) ends the span.
 - **Single pass for nesting.** Nesting resolves in ONE pass (pinned by
   `redaction_resolves_nesting_in_a_single_pass`); the loop only re-runs while a
   pass changed something, and `MAX_REDACTION_PASSES = 8` is a termination bound
@@ -1276,6 +1283,14 @@ merge — so its behaviour is stated here as it IS, not as an aspiration:
 - **Fail-open by construction.** An unparsable/malformed input is returned
   unchanged rather than dropped, and masking never removes non-matched text:
   the function is a pure `&str -> String`.
+
+A shared vector set (`ISSUE_465_VECTORS` in `security.rs`, mirrored in
+`ts-ipc/logger.test.ts`) pins both the Rust and TypeScript redaction to the
+same fixtures: quoted JSON keys, nested pairs, base64/URL values, env-style
+assignments, PEM blocks and basic-auth headers must be fully redacted on both
+sides. The TypeScript logger mirrors the span-union algorithm and adds two
+shape-only rules for bare chat bot / app tokens (no keyword prefix); the Rust
+side stays keyword- and credential-shape driven.
 
 ## See also
 

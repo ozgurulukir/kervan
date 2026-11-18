@@ -8,18 +8,117 @@ let logFilePath: string | null = null;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const MAX_ROTATED_LOGS = 3;
 
+const REDACTION_MARKER = "[REDACTED]";
+
+/**
+ * The `key = value` rule, mirroring the Rust `KEYWORD_PATTERN`
+ * (engine/security.rs). Quote-aware (#465): a JSON-quoted key (`"api_key":`)
+ * matches via the optional surrounding quotes, and the value is the rest of
+ * the non-whitespace run after the separator, terminating on a quote — so
+ * base64 blobs, URL credentials and env-style assignments are not truncated
+ * at the first `/` or `+`.
+ */
+const KEYWORD_RULE =
+  /["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*['"]?[^\s'"]+/iy;
+
+/**
+ * Credential shapes that stand without a keyword. The last two rules are
+ * TS-only additions (#465): bare chat bot / app tokens that appear in
+ * gateway diagnostics without any `token:` prefix. The Rust side stays
+ * keyword-driven by design.
+ */
+const SHAPE_RULES: RegExp[] = [
+  /Bearer\s+[^\s'"]+/gi,
+  /sk-[A-Za-z0-9_-]{16,}/g,
+  /ghp_[A-Za-z0-9]{36}/g,
+  /github_pat_[A-Za-z0-9_]{22,}/g,
+  /AKIA[0-9A-Z]{16}/g,
+  /xox[baprs]-[A-Za-z0-9_-]{10,}/g,
+  // URL with embedded basic-auth credentials; the host stays readable.
+  /[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s/@]+/gi,
+  // `Basic <base64>` credentials.
+  /Basic\s+[A-Za-z0-9+/=_-]{8,}/gi,
+  // PEM private-key header plus its base64 body lines (a bare header matches).
+  /-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----(?:\s[A-Za-z0-9+/=]{16,})*/gi,
+  // Chat bot tokens (Telegram-style `id:token`).
+  /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
+  // Chat app tokens (three-segment base64).
+  /\b[A-Za-z0-9_-]{24}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}\b/g,
+];
+
+/**
+ * Trim trailing sentence punctuation off a keyword match span, mirroring the
+ * Rust `extend_keyword_span`: a value followed by prose
+ * (`api_key=abc, then more`) swallows the punctuation, and a credential never
+ * ends in sentence punctuation.
+ */
+const TRAILING_PUNCTUATION = new Set([
+  ",",
+  ".",
+  ";",
+  ":",
+  "!",
+  "?",
+  ")",
+  "]",
+  "}",
+]);
+
+function extendKeywordSpan(text: string, end: number): number {
+  let cursor = end;
+  while (cursor > 0 && TRAILING_PUNCTUATION.has(text.charAt(cursor - 1))) {
+    cursor--;
+  }
+  return cursor;
+}
+
+/**
+ * Span-aware redaction (#465), mirroring the Rust `redact_secrets`: all rules
+ * are matched against the SAME input, the keyword rule is scanned at every
+ * letter offset (overlapping, so a pair nested inside another pair's value is
+ * found — a plain non-overlapping `.replace` left the tail of a nested pair
+ * unmasked in a single pass), and the union of the spans is masked.
+ */
 export function redactSensitiveText(message: string): string {
-  return message
-    .replace(/(Bearer\s+)[^\s]+/gi, "$1[REDACTED]")
-    .replace(
-      /((?:token|api[_-]?key|secret|password)\s*[:=]\s*)[^\s,;]+/gi,
-      "$1[REDACTED]",
-    )
-    .replace(/(sk-[A-Za-z0-9_-]{16,})/g, "[REDACTED]")
-    .replace(/(ghp_[A-Za-z0-9]{36})/g, "[REDACTED]")
-    .replace(/(github_pat_[A-Za-z0-9_]{22,})/g, "[REDACTED]")
-    .replace(/(AKIA[0-9A-Z]{16})/g, "[REDACTED]")
-    .replace(/(xox[baprs]-[A-Za-z0-9_-]{10,})/g, "[REDACTED]");
+  const spans: Array<[number, number]> = [];
+  for (let offset = 0; offset < message.length; offset++) {
+    const ch = message.charAt(offset);
+    const isAlpha = (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z");
+    if (!isAlpha) continue;
+    KEYWORD_RULE.lastIndex = offset;
+    const found = KEYWORD_RULE.exec(message);
+    if (found && found.index === offset) {
+      spans.push([
+        offset,
+        extendKeywordSpan(message, offset + found[0].length),
+      ]);
+    }
+  }
+  for (const rule of SHAPE_RULES) {
+    for (const found of message.matchAll(rule)) {
+      spans.push([found.index ?? 0, (found.index ?? 0) + found[0].length]);
+    }
+  }
+  if (spans.length === 0) return message;
+
+  // Union of the spans: overlapping spans collapse into one marker; merely
+  // touching spans stay separate so two neighbouring secrets keep two
+  // markers (same semantics as the Rust side).
+  spans.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && start < last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+
+  let out = "";
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    out += message.slice(cursor, start) + REDACTION_MARKER;
+    cursor = end;
+  }
+  return out + message.slice(cursor);
 }
 
 function format(level: Level, component: string, msg: string): string {

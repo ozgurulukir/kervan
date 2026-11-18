@@ -8,11 +8,11 @@ import {
   loadConfig,
   saveConfig,
   resolveApiKey,
-  maskSecretValues,
   normalizeProfiles,
   syncProfilesToLegacy,
   createDefaultConfig,
 } from "./config.js";
+import { maskSecretValues } from "./mask.js";
 
 test("configPath respects precedence: customPath > KERVAN_CONFIG_PATH > KERVAN_HOME > default", () => {
   const origConfigPath = process.env.KERVAN_CONFIG_PATH;
@@ -246,23 +246,33 @@ test("maskSecretValues recursively redacts tokens, secrets, and passwords withou
       },
     },
     already_masked: "abc****xyz",
+    // Credential-shaped value under a NON-secret key: masked by shape (#465).
+    carried: "sk-abcdefghijklmnopqrstuv",
     numeric: 12345,
   };
 
   const masked = maskSecretValues(payload) as any;
 
-  // token > 8 chars masked with head/tail
-  assert.strictEqual(masked.telegram.token, "1234****nOPQ");
+  // token (27 chars) reveals 2 chars per side, only 4 total (#465).
+  assert.strictEqual(masked.telegram.token, "12" + "*".repeat(23) + "PQ");
   assert.deepStrictEqual(masked.telegram.allowedChatIds, [42]);
 
-  // secret > 8 chars
-  assert.strictEqual(masked.extra.feishu.app_secret, "supe****word");
+  // secret (19 chars) reveals 2 chars per side.
+  assert.strictEqual(
+    masked.extra.feishu.app_secret,
+    "su" + "*".repeat(15) + "rd",
+  );
 
-  // short token <= 8 chars masked with ****
-  assert.strictEqual(masked.extra.feishu.short_token, "****");
+  // short token (< 12 chars) masked with a full-length star mask.
+  assert.strictEqual(masked.extra.feishu.short_token, "*****");
 
-  // already masked is preserved
+  // A non-credential value under a non-secret key is untouched; the
+  // no-marker-short-circuit property of the mask itself is pinned in
+  // mask.test.ts.
   assert.strictEqual(masked.already_masked, "abc****xyz");
+
+  // masked by value shape, not by property name (#465).
+  assert.strictEqual(masked.carried, "sk" + "*".repeat(21) + "uv");
 
   // non-secrets untouched
   assert.strictEqual(masked.model, "claude-3-opus");

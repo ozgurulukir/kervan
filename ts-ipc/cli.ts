@@ -47,12 +47,9 @@ import {
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
 import * as fs from "fs";
 import * as os from "os";
-import {
-  loadConfig,
-  resolveApiKey,
-  configPath,
-} from "./config.js";
+import { loadConfig, resolveApiKey, configPath } from "./config.js";
 import { maskKeyDisplay, runOnboard } from "./onboard.js";
+import { maskSecretValues } from "./mask.js";
 import { isLoopbackBaseUrl, probeProvider } from "./providerProbe.js";
 import { resolveCoreBinary, verifyCoreBinary } from "./coreBinary.js";
 // Single-sourced package version (scripts/release-sync-version.sh keeps this

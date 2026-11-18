@@ -337,26 +337,43 @@ const MAX_REDACTION_PASSES: usize = 8;
 
 /// The `key = value` rule, kept apart from the credential-shaped rules so a
 /// pass can span-extend exactly its matches (#384).
+///
+/// Quote-aware (#465): the key may be wrapped in quotes (the common JSON
+/// shape, `"api_key": "…"`), and the value is the rest of the non-whitespace
+/// run after the separator, terminating on a quote. The widened run class
+/// masks base64 blobs, URL-embedded credentials and env-style assignments
+/// (`TELEGRAM_BOT_TOKEN=…`) that the old `[A-Za-z0-9_.\-]` class truncated at
+/// the first `/` or `+`. Over-redaction of a non-secret run is acceptable and
+/// safer than leaking the tail.
 const KEYWORD_PATTERN: &str =
-    r#"(?i)(?:api[_-]?key|token|secret|password)\s*[:=]\s*['"]?([A-Za-z0-9_.\-]+)['"]?"#;
+    r#"(?i)["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*['"]?[^\s'"]+["']?"#;
 
-/// Every redaction rule, unchanged from the pre-#384 list — the fix is in how
-/// the spans are combined, not in what counts as a secret.
-const REDACTION_PATTERNS: [&str; 7] = [
-    r"(?i)Bearer\s+[A-Za-z0-9_.\-]{6,}",
+/// Every redaction rule. The keyword rule is span-extended separately (#384);
+/// the private-key / basic-auth rules cover credential shapes the keyword rule
+/// cannot name (#465).
+const REDACTION_PATTERNS: [&str; 10] = [
+    r#"(?i)Bearer\s+[^\s'"]+"#,
     KEYWORD_PATTERN,
     r"sk-[A-Za-z0-9_-]{16,}",
     r"ghp_[A-Za-z0-9]{36}",
     r"github_pat_[A-Za-z0-9_]{22,}",
     r"AKIA[0-9A-Z]{16}",
     r"xox[baprs]-[A-Za-z0-9_-]{10,}",
+    // URL with embedded basic-auth credentials (`scheme://user:pass@host`):
+    // the span ends before `@` so the host stays readable.
+    r"(?i)[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s/@]+",
+    // `Basic <base64>` credentials (`Authorization: Basic …`, proxy auth).
+    r"(?i)Basic\s+[A-Za-z0-9+/=_-]{8,}",
+    // PEM private-key header plus its base64 body lines; a bare header
+    // matches too, so an unterminated block still loses its marker.
+    r"(?i)-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----(?:\s[A-Za-z0-9+/=]{16,})*",
 ];
 
 /// Compiled rules plus the index of [`KEYWORD_PATTERN`] inside them.
 struct RedactionRules {
     patterns: Vec<regex::Regex>,
     /// Index into `patterns` of the `key = value` rule; its matches are
-    /// span-extended over `=`-joined continuations.
+    /// span-extended (trailing prose punctuation trimmed).
     keyword: usize,
 }
 
@@ -384,10 +401,10 @@ impl RedactionRules {
 /// the union of their byte spans is masked, so one rule can no longer consume a
 /// prefix of a longer secret and hand the remainder back to the caller:
 /// `api_key: api_key=SECRET` used to mask the outer pair and leave `=SECRET` in
-/// the clear. The `key=value` rule additionally extends its span over
-/// `=`-joined continuations, so a value that is itself a pair (or a base64 blob
-/// with `=` padding) is masked as a whole and the nesting depth does not cost
-/// extra passes.
+/// the clear. The `key=value` rule's value is the whole non-whitespace run
+/// after the separator (#465), so a value that is itself a pair, a base64 blob
+/// with `=` padding, or a URL with embedded credentials is masked as a whole
+/// and the nesting depth does not cost extra passes.
 ///
 /// Candidate spans come from an **overlapping** scan (#388): `find_iter` is
 /// non-overlapping, so a pair nested inside another pair's value
@@ -477,51 +494,33 @@ fn mask_one_pass(text: &str, rules: &RedactionRules) -> Option<String> {
     Some(out)
 }
 
-/// Byte class of a `key=value` value — mirrors the keyword rule's value class
-/// (`[A-Za-z0-9_.\-]`).
-fn is_pair_value_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_' || byte == b'-'
-}
-
 /// Byte offsets where the keyword rule can possibly start: an ASCII letter.
 /// Cheap pre-filter for the overlapping scan (#388) so it attempts a match only
-/// at plausible positions, never at every character boundary.
+/// at plausible positions, never at every character boundary. A quoted key
+/// still matches from the letter inside the quotes — the optional leading
+/// `["']?` matches empty there — so quote bytes need no candidate of their own.
 fn keyword_candidate_offsets(text: &str) -> impl Iterator<Item = usize> + '_ {
     text.char_indices()
         .filter(|(_, ch)| ch.is_ascii_alphabetic())
         .map(|(offset, _)| offset)
 }
 
-/// Extend a `key=value` match over `=`-joined continuations.
+/// Trim trailing sentence punctuation off a `key=value` match span.
 ///
-/// The keyword rule's value class excludes `=`, so `api_key: api_key=SECRET`
-/// matched only `api_key: api_key`. Continuing across a `=` that is followed by
-/// another value run pulls the whole pair into one span — "a value that
-/// legitimately contains `=`" (base64, a nested pair, a nested `ghp_…`) is then
-/// masked as a whole and nothing of the inner value survives. A trailing `=`
-/// run (`…ZA==` base64 padding, `api_key=`) is consumed too; a `=` followed by a
-/// non-value byte (space, `,`, `;`, newline) ends the span so surrounding prose
-/// is left alone. `:` is deliberately not a continuation joiner — it appears in
-/// prose and in URLs.
+/// Since #465 the keyword rule's value is the rest of the non-whitespace run
+/// after the separator, so a value followed by prose punctuation
+/// (`api_key=abc, then more text`) swallows the punctuation too. A credential
+/// never ends in sentence punctuation, so trimming it back keeps the
+/// surrounding prose readable while the secret stays fully masked. The value
+/// run itself (including `=` padding, `/`, `+`) is left untouched.
 ///
-/// Only ASCII bytes are ever consumed, so the returned index is a char boundary.
+/// Only ASCII bytes are ever examined, so the returned index is a char boundary.
 fn extend_keyword_span(text: &str, end: usize) -> usize {
+    const TRAILING_PUNCTUATION: [u8; 9] = *b",.;:!?)]}";
     let bytes = text.as_bytes();
     let mut cursor = end;
-    while bytes.get(cursor) == Some(&b'=') {
-        let mut after_eq = cursor;
-        while bytes.get(after_eq) == Some(&b'=') {
-            after_eq += 1;
-        }
-        if bytes.get(after_eq).copied().is_some_and(is_pair_value_byte) {
-            cursor = after_eq;
-            while bytes.get(cursor).copied().is_some_and(is_pair_value_byte) {
-                cursor += 1;
-            }
-        } else {
-            // Trailing `=` padding belongs to the value; stop after it.
-            return after_eq;
-        }
+    while cursor > 0 && TRAILING_PUNCTUATION.contains(&bytes[cursor - 1]) {
+        cursor -= 1;
     }
     cursor
 }
@@ -902,5 +901,121 @@ mod tests {
         let (untouched, passes) = redact_with_pass_cap("api_key=s3cr3tValue", 0);
         assert_eq!(untouched, "api_key=s3cr3tValue");
         assert_eq!(passes, 0);
+    }
+
+    // === Issue #465: widened value class, quoted keys, credential shapes ===
+
+    /// Shared #465 test vectors. Mirrored verbatim in `ts-ipc/logger.test.ts`
+    /// (TS) — both implementations must redact every line so none of the
+    /// forbidden fragments survive into logs, transcripts or terminals.
+    /// Legitimate divergences are pinned by dedicated tests below and in the
+    /// TS suite, not here: the TS logger additionally masks *bare* chat bot
+    /// tokens (no keyword prefix) by shape, while the Rust side intentionally
+    /// stays keyword/shape-rule driven.
+    const ISSUE_465_VECTORS: &[(&str, &[&str])] = &[
+        // Quoted JSON key and quoted value.
+        (r#"{"api_key":"s3cr3t-Value-99"}"#, &["s3cr3t"]),
+        // Keyword with quoted value.
+        (
+            r#"api_key: "sk-live-Abc123Xyz789Def456Ghi""#,
+            &["sk-live-Abc123"],
+        ),
+        // Nested pair resolves in a single pass (span union).
+        ("token: token: s3cr3tValue", &["s3cr3tValue"]),
+        // Value containing `/`, `+` and `=` padding is not truncated.
+        ("secret = base64+/AbC123==", &["base64+", "AbC123"]),
+        // Env-style keyword-prefixed assignment with a `:` inside the value.
+        (
+            "TELEGRAM_BOT_TOKEN=123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+            &["AAHdqTcv"],
+        ),
+        // Bearer JWT (dots in the token).
+        (
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sflKxwRJSMeKKF2QT4fwp",
+            &["eyJzdWIi", "sflKxw"],
+        ),
+        // Basic-auth credentials.
+        (
+            "Authorization: Basic dXNlcjpodW50ZXIyMTM0NTY3OA==",
+            &["dXNlcjpodW50ZXIy"],
+        ),
+        // Credentials embedded in a URL (non-keyword key).
+        (
+            "url: https://user:hunter2@host.example.com/path/to/resource",
+            &["hunter2", "user:"],
+        ),
+        // PEM private-key header plus body.
+        (
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/yGWybXQG4Fw5uSxsZgT6uTimHiQr",
+            &["MIIEpAIBAAKCAQEA0Z3VS5JJ"],
+        ),
+        // Quoted value with separator-adjacent quote.
+        (r#"password="p@ssw0rd-123""#, &["p@ssw0rd-123"]),
+        // Pre-existing credential shapes stay masked.
+        (
+            "token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij",
+            &["ghp_ABCDEFGH"],
+        ),
+        ("key: sk-abcdefghijklmnopqrstuv", &["sk-abcdefghij"]),
+    ];
+
+    /// Every shared vector is fully redacted, in a single pass (the span union
+    /// resolves everything at once; the pass cap is never the mechanism).
+    #[test]
+    fn redaction_covers_the_shared_issue_465_vector_set() {
+        for (input, forbidden) in ISSUE_465_VECTORS {
+            let (out, passes) = redact_with_pass_cap(input, MAX_REDACTION_PASSES);
+            assert_eq!(
+                passes, 1,
+                "vector needed {passes} passes: {input:?} -> {out}"
+            );
+            for fragment in *forbidden {
+                assert!(
+                    !out.contains(fragment),
+                    "fragment {fragment:?} survived for {input:?}: {out}"
+                );
+            }
+        }
+    }
+
+    /// A bare PEM header with no body (truncated log line) still loses its
+    /// marker.
+    #[test]
+    fn redaction_masks_a_bare_private_key_header() {
+        let out = redact_secrets("cert dump: -----BEGIN OPENSSH PRIVATE KEY----- end");
+        assert!(!out.contains("BEGIN OPENSSH"), "{out}");
+        assert!(out.contains("cert dump:") && out.contains(" end"), "{out}");
+    }
+
+    /// A private-key body is masked together with the header, but the `END`
+    /// marker after it stays readable (it is not secret).
+    #[test]
+    fn redaction_masks_private_key_body_but_keeps_end_marker() {
+        let input = concat!(
+            "-----BEGIN PRIVATE KEY-----\n",
+            "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/yGWybXQG4Fw5uSxsZgT6uTimHiQr\n",
+            "-----END PRIVATE KEY----- tail",
+        );
+        let out = redact_secrets(input);
+        assert!(!out.contains("MIIEpAIB"), "{out}");
+        assert!(out.contains("-----END PRIVATE KEY----- tail"), "{out}");
+    }
+
+    /// Prose punctuation right after a value is trimmed back off the span, so
+    /// sentences stay readable; the secret itself remains fully masked.
+    #[test]
+    fn redaction_trims_trailing_prose_punctuation_off_a_pair() {
+        let out = redact_secrets("set api_key=abc123; then deploy.");
+        assert_eq!(out, "set [REDACTED]; then deploy.");
+    }
+
+    /// A quoted JSON key is matched from the letter inside the quotes; the
+    /// opening quote before the key stays (harmless) while the whole pair is
+    /// masked.
+    #[test]
+    fn redaction_masks_quoted_json_keys() {
+        let out = redact_secrets(r#"cfg={"token":"abc123XYZ","retries":3}"#);
+        assert!(!out.contains("abc123XYZ"), "{out}");
+        assert!(out.contains(r#""retries":3"#), "{out}");
     }
 }

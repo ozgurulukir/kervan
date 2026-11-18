@@ -454,13 +454,16 @@ test("detectEnvKey reads the protocol-matching environment variable", () => {
   }
 });
 
-test("maskKeyDisplay never reveals more than four leading/trailing chars", () => {
+test("maskKeyDisplay never reveals more than four chars total (#465 shared mask)", () => {
+  // 27-char key: exactly 2 leading + 2 trailing chars revealed.
   assert.equal(
     maskKeyDisplay(testKey),
-    `${testKey.slice(0, 4)}****${testKey.slice(-4)}`,
+    `${testKey.slice(0, 2)}${"*".repeat(23)}${testKey.slice(-2)}`,
   );
-  assert.equal(maskKeyDisplay("short"), "****");
+  // Values below the 12-char reveal threshold render as a full mask.
+  assert.equal(maskKeyDisplay("short"), "*****");
   assert.equal(maskKeyDisplay(""), "(none)");
+  assert.equal(maskKeyDisplay("   "), "(none)");
   assert.equal(maskKeyDisplay(null), "(none)");
   assert.equal(maskKeyDisplay(undefined), "(none)");
 });
@@ -631,10 +634,10 @@ test("opencode-go survives the non-interactive flag path with its env key", () =
     assert.equal(entry.base_url, "https://opencode.ai/inference/go/openai/v1");
     assert.equal(entry.model, "glm-5.3-flash");
     assert.equal(entry.api_key, testKey);
-    // ...while every human-facing rendering of it is masked.
+    // ...while every human-facing rendering of it is masked (2+2 chars max).
     assert.equal(
       maskKeyDisplay(entry.api_key),
-      `${testKey.slice(0, 4)}****${testKey.slice(-4)}`,
+      `${testKey.slice(0, 2)}${"*".repeat(23)}${testKey.slice(-2)}`,
     );
     // Promoted to primary + legacy fields synced, like the wizard does.
     assert.equal(cfg.primary_profile, "opencode-go");

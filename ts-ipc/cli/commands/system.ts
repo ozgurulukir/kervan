@@ -11,7 +11,7 @@ import {
   RESET,
 } from "../../colors.js";
 import { formatToolHealth, type ToolHealthData } from "../../toolHealth.js";
-import { maskSecretValues } from "../../config.js";
+import { isSecretKey, maskSecretValues } from "../../mask.js";
 import { getSocketDir } from "../../platform.js";
 import {
   getCliLogLevel,
@@ -213,8 +213,15 @@ export const configCommand: CliCommand = {
           value: parsedVal,
           confirm,
         });
+        // The set response must never echo the raw value into scrollback,
+        // session recorders or transcripts (#465): a secret-named key prints
+        // only the mask (no reveal); any other value still passes the shared
+        // mask so a credential-shaped string is not printed either.
+        const displayValue = isSecretKey(key)
+          ? "[REDACTED]"
+          : maskSecretValues(res.value);
         console.log(
-          `\n${FG_GREEN}✓ Configuration updated:${RESET} ${key} = ${JSON.stringify(res.value)}\n`,
+          `\n${FG_GREEN}✓ Configuration updated:${RESET} ${key} = ${JSON.stringify(displayValue)}\n`,
         );
       } catch (err: any) {
         console.error(

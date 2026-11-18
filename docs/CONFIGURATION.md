@@ -420,7 +420,7 @@ Kervan allows updating models, operational knobs, tool caps, and permissions wit
 
 - `/config` (or `/config show`): Print full configuration with secret credentials (`api_key`, `token`, `password`) masked.
 - `/config reload`: Hot-reload `~/.kervan/config.json` from disk. Applies changes to all models, timeouts, concurrency limits, and in-memory caches immediately. The CLI equivalent `kervan config reload` issues the same `config.reload` IPC **without opening a session**, so it also works inside an untrusted or moved workspace — it is the recovery command that makes a fresh `kervan trust add` visible to a running daemon (see Workspace Trust).
-- `/config set <key> <value> [--confirm]`: Atomically modify a configuration key and write it to `~/.kervan/config.json`. Dotted paths (`catalog.debounce_ms`, `network.api_timeout_secs`) are supported.
+- `/config set <key> <value> [--confirm]`: Atomically modify a configuration key and write it to `~/.kervan/config.json`. Dotted paths (`catalog.debounce_ms`, `network.api_timeout_secs`) are supported. The confirmation line never echoes the raw value (#465): a secret-named key prints only `[REDACTED]`, and any credential-shaped string value is masked as well.
 
 #### JSON-RPC Methods
 
@@ -445,7 +445,7 @@ All TypeScript surfaces (`ts-ipc`, `tui`, `gateways/telegram`, `gateways/feishu`
   - `loadConfig(customPath?)`: Safe deserialization, automatic profile normalization, and gateway configuration mapping.
   - `saveConfig(config, customPath?)`: Atomic `.tmp` file write with strict `0600` permissions on Unix.
   - `resolveApiKey(config, profileName?)`: Credential resolution matching Rust core precedence (profile key > legacy key > provider environment variables).
-  - `maskSecretValues(config)`: Recursive masking for API keys, tokens, secrets, and passwords.
+  - `maskSecretValues(config)`: Recursive masking for API keys, tokens, secrets, and passwords. Single-sourced in `ts-ipc/mask.ts` (#465) and shared by onboard, `/model` and `/config`: a value reveals at most 4 characters (2 per side) and only when it is at least 12 chars long — shorter values render as a full-length star mask. Masking never short-circuits on the mask marker (it is a length-preserving star fill, so `maskSecret(maskSecret(x)) == maskSecret(x)` while a secret containing a literal `****` is still masked), and values are also masked by SHAPE, not only by property name: provider keys, JWTs, chat bot tokens, long hex digests and URLs carrying embedded credentials are masked under any key.
 
 ## See also
 
