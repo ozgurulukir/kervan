@@ -62,6 +62,19 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let mut file = atomic_write_file::AtomicWriteFile::options().open(path)?;
     std::io::Write::write_all(&mut file, content)?;
     file.commit()?;
+
+    // Durability: fsync the parent directory so the rename itself survives a
+    // crash. On Windows there is no portable directory-fsync; the rename is
+    // still atomic within the same volume, so this is a no-op there.
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -193,5 +206,36 @@ mod tests {
         let abs = format!("/etc/{}", "passwd");
         let joined = Path::new("/project/root").join(abs);
         assert_eq!(joined, Path::new("/etc/passwd"));
+    }
+
+    /// Issue #441 finding 2: a failed atomic write must leave the original
+    /// file intact — the write goes to a temp file first, never truncates
+    /// in place. Simulated by making the parent directory read-only so the
+    /// temp file cannot be created (Unix; Windows directories do not honor
+    /// write-bit denial for creation).
+    #[cfg(unix)]
+    #[test]
+    fn test_failed_write_atomic_leaves_original_intact() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("target.txt");
+        std::fs::write(&file, "original content").unwrap();
+
+        let mut perms = std::fs::metadata(dir.path()).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o555);
+        std::fs::set_permissions(dir.path(), perms).unwrap();
+
+        let result = write_atomic(&file, b"replacement");
+
+        // Restore permissions so TempDir cleanup can remove the directory.
+        let mut perms = std::fs::metadata(dir.path()).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(dir.path(), perms).unwrap();
+
+        assert!(result.is_err(), "write into a read-only dir must fail");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "original content",
+            "a failed atomic write must not truncate or replace the original"
+        );
     }
 }
