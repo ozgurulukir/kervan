@@ -598,10 +598,12 @@ impl Tool for TeamTool {
             );
         }
 
-        let budget_usd = self
-            .kit
-            .max_budget_usd
-            .unwrap_or(self.config.max_total_budget_usd);
+        // #450 finding 2: the team cap comes ONLY from the team budget
+        // config. The old fallback chain imposed the daemon's per-session
+        // engine ceiling as the TOTAL multi-agent cap (a daemon configured
+        // with a small per-session budget silently shrank the team cap),
+        // and a config reload could not reach a tool built earlier.
+        let budget_usd = self.config.max_total_budget_usd;
         team.budget = Some(TeamBudget {
             max_cost_usd: Some(budget_usd),
             max_tokens: None,
@@ -626,6 +628,23 @@ impl Tool for TeamTool {
         let warnings: Arc<std::sync::Mutex<Vec<(String, String)>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let drainer = tokio::spawn(Self::drain_team_events(event_rx, Arc::clone(&warnings)));
+
+        // #453 finding 3: worktree isolation is opt-in; in the default
+        // parallel path every agent shares the live checkout and concurrent
+        // edits to the same file are last-writer-wins with no conflict
+        // detection. Surface the trade-off in the operator-visible warnings
+        // whenever an unisolated team spawns concurrently.
+        if !team.is_worktree_isolated()
+            && team.mode == crate::engine::team::types::TeamMode::Parallel
+            && team.agents.len() >= 2
+        {
+            if let Ok(mut w) = warnings.lock() {
+                w.push((
+                    "team".to_string(),
+                    "Worktree isolation is OFF: agents share the live checkout and concurrent edits to the same file are last-writer-wins with no conflict detection (#453). Enable isolate_worktrees for per-agent worktrees and merge conflict detection.".to_string(),
+                ));
+            }
+        }
 
         let executor = TeamExecutor::with_policy(
             Arc::clone(&self.api_client),

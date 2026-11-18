@@ -129,6 +129,11 @@ pub const SUBAGENT_EXCLUDED_TOOLS: &[&str] = &[
     "ToolSearchTool",
     "MemoryTool",
     "Evolve",
+    // #450 finding 4: a background task started by a team sub-agent lives
+    // outside the team — it never calls the budget guard, is not aborted
+    // with the team, is unbounded by the agent policy and missing from the
+    // team rollup. Governance requires sub-agents not to start one.
+    "TaskTool",
 ];
 
 /// Result of a team execution.
@@ -2482,8 +2487,13 @@ impl TeamExecutor {
                                 // boundary, so a runaway agent stops here
                                 // instead of at team close (issue #162 item 6).
                                 if let Some(guard) = budget {
-                                    if let Some(reason) = guard.breach_reason(
+                                    // #450 finding 1: the LIVE cost delta
+                                    // rides along so a cost-only cap is
+                                    // enforced mid-run, not only at each
+                                    // agent's terminal result.
+                                    if let Some(reason) = guard.breach_reason_live(
                                         turn_input_tokens + turn_output_tokens,
+                                        total_cost,
                                     ) {
                                         engine.abort();
                                         guard.record(
@@ -3399,7 +3409,10 @@ mod tests {
                 "AgentTool",
                 "ToolSearchTool",
                 "MemoryTool",
-                "Evolve"
+                "Evolve",
+                // #450 finding 4: background tasks live outside team
+                // governance — sub-agents must not start one.
+                "TaskTool"
             ]
         );
     }
