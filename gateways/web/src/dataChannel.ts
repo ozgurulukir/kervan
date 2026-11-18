@@ -1,26 +1,49 @@
 /**
- * SmartUI live data channel — read/watch whitelisted local files so bound
- * panels can re-render on change. Pure gateway feature: the daemon is not
- * involved. Spec-declared paths must resolve inside the KERVAN_HOME root,
- * both lexically and (once the file exists) physically. The whitelist is
- * root-scoped, so the fleet event feed (events/live.jsonl and its rotated
- * sibling events/live.1.jsonl) is already in scope; the optional tail
- * param serves the last N JSONL rows without shipping the whole file.
+ * SmartUI live data channel — read/watch an explicit allowlist of local
+ * state files so bound panels can re-render on change. Pure gateway
+ * feature: the daemon is not involved.
+ *
+ * #467: the channel used to serve ANY file under the KERVAN_HOME root
+ * (root containment + symlink checks only), which exposed the config file
+ * (bearer token + provider credentials), trajectory/session logs, service
+ * logs, mailbox stores and mesh identity material to any token holder.
+ * It now serves exactly the enumerated UI artifacts below and refuses
+ * everything else — deny by default. To expose another artifact, add its
+ * exact root-relative path to DATA_ALLOWED_FILES (never a directory or a
+ * pattern) with a test.
  */
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { kervanHome } from "kervan-ipc/config";
+import { ConnectionWatches } from "./dataWatch.js";
 
 /** Updates are pushed over the WS in one message — refuse to buffer more. */
 export const MAX_DATA_FILE_BYTES = 2 * 1024 * 1024;
 
-/** Coalesce the event burst a single rewrite produces into one re-read. */
-export const DATA_UPDATE_DEBOUNCE_MS = 150;
+/**
+ * The readable artifacts, as root-relative POSIX paths under the data root
+ * (KERVAN_HOME). Exactly what the web UI binds today:
+ *  - events/live.jsonl   — the fleet event feed (activity feed + telemetry
+ *                          panels, both tail-poll it)
+ *  - events/live.1.jsonl — its one-deep rotated sibling (rotation merge)
+ * Deliberately NOT servable: config.json (web bearer token + provider
+ * credentials), memory.jsonl, sessions/ trajectory logs, service logs,
+ * mailbox stores, mesh identity/peer state, skills, workspace — every other
+ * file under the root is refused.
+ */
+export const DATA_ALLOWED_FILES: ReadonlySet<string> = new Set([
+  "events/live.jsonl",
+  "events/live.1.jsonl",
+]);
 
-/** One-shot compensating re-read after a rotation rename gap (ENOENT). */
-export const ROTATION_RETRY_MS = DATA_UPDATE_DEBOUNCE_MS * 2;
+/**
+ * Bound files one connection may watch — explicit backstop for the day the
+ * allowlist grows (#467: watches used to be unbounded). Requests beyond the
+ * cap are refused with a clear error; the client can unwatch to make room.
+ */
+export const MAX_DATA_WATCHES_PER_CONNECTION = 64;
 
 export type DataMsg = {
   id?: unknown;
@@ -30,21 +53,20 @@ export type DataMsg = {
   tail?: unknown;
 };
 
+/** Test seams for handleDataAction — production uses the constants. */
+export interface DataActionOpts {
+  /** Override the readable-artifact allowlist. */
+  allowedFiles?: ReadonlySet<string>;
+  /** Override the per-connection watch cap. */
+  maxWatches?: number;
+}
+
 /** Just the send surface the channel needs — a WebSocket satisfies it. */
 export interface DataSocket {
   send(data: string): unknown;
 }
 
-interface WatchEntry {
-  watcher: fs.FSWatcher;
-  timer: NodeJS.Timeout | null;
-  /** One-shot compensating re-read after a rotation rename gap. */
-  retry: NodeJS.Timeout | null;
-  /** Tail clamp to re-apply on every debounced update for this bind. */
-  tail: number | null;
-}
-
-const watchers = new WeakMap<object, Map<string, WatchEntry>>();
+const watches = new WeakMap<object, ConnectionWatches>();
 
 export function resolveDataRoot(): string {
   // Shared helper (#181): the trimmed KERVAN_HOME resolution the CLI and
@@ -54,11 +76,28 @@ export function resolveDataRoot(): string {
 }
 
 /**
+ * Whether a resolved path is one of the enumerated readable artifacts.
+ * Compares the root-relative path in POSIX form so the allowlist is
+ * separator-independent; `false` for the root itself and for anything
+ * outside it.
+ */
+export function isDataPathAllowed(
+  root: string,
+  resolved: string,
+  allowed: ReadonlySet<string> = DATA_ALLOWED_FILES,
+): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(resolved));
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+  return allowed.has(rel.split(path.sep).join("/"));
+}
+
+/**
  * Resolve a spec-declared path to the absolute path to read, or null when it
  * leaves the root. The lexical check runs first; for files already on disk
  * the physical path must stay inside the root too, so a symlink planted
  * under the root cannot point the read elsewhere. Returns the lexical path
  * (not the realpath) so the watch tracks the name the daemon rewrites.
+ * Root containment only — the artifact allowlist is applied on top.
  */
 export function safeDataPath(root: string, p: unknown): string | null {
   if (typeof p !== "string" || p.length === 0) return null;
@@ -90,7 +129,7 @@ export function parseTail(v: unknown): number | null {
   return Math.max(1, Math.min(1000, Math.floor(v)));
 }
 
-/** Parse a whitelisted file into the JSON/JSONL/raw value pushed to clients. */
+/** Parse an allowlisted file into the JSON/JSONL/raw value pushed to clients. */
 export async function parseDataFile(
   p: string,
   tail?: number | null,
@@ -121,6 +160,7 @@ export async function handleDataAction(
   root: string,
   ws: DataSocket,
   msg: DataMsg,
+  opts: DataActionOpts = {},
 ): Promise<void> {
   const id = typeof msg.id === "string" ? msg.id : "";
   if (!id) return;
@@ -136,9 +176,22 @@ export async function handleDataAction(
     reply({ op: "error", message: "Path outside allowed root (~/.kervan)" });
     return;
   }
+  if (!isDataPathAllowed(root, resolved, opts.allowedFiles)) {
+    reply({ op: "error", message: "File is not on the data allowlist" });
+    return;
+  }
+  const registry = watches.get(ws) ?? new ConnectionWatches();
+  watches.set(ws, registry);
   if (msg.op === "unwatch") {
-    closeWatcher(watchers.get(ws)?.get(resolved));
-    watchers.get(ws)?.delete(resolved);
+    registry.unbind(resolved);
+    return;
+  }
+  const cap = opts.maxWatches ?? MAX_DATA_WATCHES_PER_CONNECTION;
+  if (!registry.has(resolved) && registry.size >= cap) {
+    reply({
+      op: "error",
+      message: `Watch cap reached (${cap} files per connection)`,
+    });
     return;
   }
   const tail = parseTail(msg.tail);
@@ -153,105 +206,27 @@ export async function handleDataAction(
     return;
   }
   reply({ op: "snapshot", path: resolved, body });
-  let map = watchers.get(ws);
-  if (!map) {
-    map = new Map();
-    watchers.set(ws, map);
-  }
-  if (map.has(resolved)) return; // already watched
-  watchDataFile(map, ws, resolved, id, tail);
+  if (registry.has(resolved)) return; // already watched — first tail wins
+  registry.bind(resolved, async () => {
+    const update = await parseDataFile(resolved, tail);
+    try {
+      ws.send(
+        JSON.stringify({
+          type: "data",
+          id,
+          op: "update",
+          path: resolved,
+          body: update,
+        }),
+      );
+    } catch {
+      /* socket closed */
+    }
+  });
 }
 
 /** Drop every watcher for a socket — called when the WebSocket closes. */
 export function closeDataWatchers(ws: DataSocket): void {
-  const map = watchers.get(ws);
-  if (!map) return;
-  for (const entry of map.values()) closeWatcher(entry);
-  watchers.delete(ws);
-}
-
-function closeWatcher(entry: WatchEntry | undefined): void {
-  if (!entry) return;
-  if (entry.timer) clearTimeout(entry.timer);
-  if (entry.retry) clearTimeout(entry.retry);
-  try {
-    entry.watcher.close();
-  } catch {
-    /* already closed */
-  }
-}
-
-/**
- * Watch the parent directory rather than the file itself: the daemon
- * replaces state files via write-temp + rename, which swaps the inode, so a
- * file watch would go silently dead on the first rewrite. Directory events
- * name the changed entry — filter to the bound basename, then re-read.
- * This also makes rotation-aware watching fall out for free: a rotating
- * feed (events/live.jsonl -> live.1.jsonl + recreate) fires a dir event for
- * the recreated basename, so no re-pointing is needed. Some platforms
- * coalesce rename+create into one event while the file is briefly absent;
- * a one-shot ENOENT retry (below) covers that gap. One bind per path —
- * the first requested tail wins.
- */
-function watchDataFile(
-  map: Map<string, WatchEntry>,
-  ws: DataSocket,
-  resolved: string,
-  id: string,
-  tail: number | null,
-): void {
-  let watcher: fs.FSWatcher;
-  try {
-    watcher = fs.watch(path.dirname(resolved), (_event, filename) => {
-      if (filename && filename !== path.basename(resolved)) return;
-      if (entry.timer) clearTimeout(entry.timer);
-      entry.timer = setTimeout(() => {
-        entry.timer = null;
-        void pushUpdate();
-      }, DATA_UPDATE_DEBOUNCE_MS);
-    });
-  } catch {
-    return; // watch unsupported — snapshot-only mode
-  }
-  const entry: WatchEntry = { watcher, timer: null, retry: null, tail };
-  const pushUpdate = (): void => {
-    parseDataFile(resolved, entry.tail)
-      .then((body) => {
-        try {
-          ws.send(
-            JSON.stringify({
-              type: "data",
-              id,
-              op: "update",
-              path: resolved,
-              body,
-            }),
-          );
-        } catch {
-          /* socket closed */
-        }
-      })
-      .catch((err: unknown) => {
-        /* mid-write or removed — the next dir event compensates. During
-           rotation the bound file can be gone between rename and recreate
-           and platforms may coalesce the events: schedule exactly one
-           compensating re-read when we saw ENOENT. */
-        if (
-          (err as NodeJS.ErrnoException | null)?.code === "ENOENT" &&
-          !entry.retry
-        ) {
-          entry.retry = setTimeout(() => {
-            entry.retry = null;
-            void pushUpdate();
-          }, ROTATION_RETRY_MS);
-        }
-      });
-  };
-  watcher.on("error", () => {
-    // e.g. inotify limits or the directory vanished: drop the watch; the
-    // client's next data request re-registers it.
-    closeWatcher(entry);
-    map.delete(resolved);
-  });
-  map.set(resolved, entry);
+  watches.get(ws)?.closeAll();
+  watches.delete(ws);
 }

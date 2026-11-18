@@ -43,8 +43,10 @@ async function collectJs(dir, out = []) {
   for (const e of entries) {
     const full = join(dir, e.name);
     if (e.isDirectory()) {
-      // Skip node_modules if it ever lands under public/.
-      if (e.name === "node_modules") continue;
+      // Skip node_modules if it ever lands under public/, and skip the
+      // vendored third-party bundles (#468) — upstream minified builds,
+      // not hand-written code; a syntax parse adds nothing for them.
+      if (e.name === "node_modules" || e.name === "vendor") continue;
       await collectJs(full, out);
     } else if (e.isFile() && extname(e.name) === ".js") {
       out.push(full);

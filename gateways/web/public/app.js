@@ -59,13 +59,47 @@ marked.use({ renderer: { code: renderCodeBlock } });
 
 // ── Mermaid 初始化 ──
 // Mermaid theme is managed by themes.js (re-initialized on theme change).
-// Guarded init here only if themes.js failed to load.
+// Guarded init here only if themes.js failed to load. securityLevel
+// "strict" is load-bearing (#468): it re-enables mermaid's internal
+// sanitizer and disables HTML labels / clickable constructs in
+// model-produced diagrams. Never set it back to "loose".
 if (typeof mermaid !== "undefined" && !window.KervanThemes) {
   mermaid.initialize({
     startOnLoad: false,
     theme: "default",
-    securityLevel: "loose",
+    securityLevel: "strict",
   });
+}
+
+// ── Diagram SVG sanitizer (#468) ──
+// Model- or agent-produced diagram source reaches the DOM as rendered SVG.
+// Strict mermaid neutralizes HTML labels itself; this wrapper is the second
+// layer before every innerHTML sink: run DOMPurify's SVG profile when the
+// markdown sanitizer is present, then unconditionally strip script blocks,
+// event-handler attributes and dangerous URL schemes from the string, so a
+// sanitizer outage cannot turn a diagram into markup in the gateway origin.
+function sanitizeDiagramSvg(svg) {
+  let out = String(svg ?? "");
+  if (typeof DOMPurify !== "undefined" && DOMPurify.sanitize) {
+    out = DOMPurify.sanitize(out, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      ADD_ATTR: ["xmlns", "xmlns:xlink"],
+    });
+  }
+  // Script elements never survive; drop the element and any stray open tag.
+  out = out.replace(/<script[\s\S]*?<\/script\s*>/gi, "");
+  out = out.replace(/<script[^>]*\/?>/gi, "");
+  // Event-handler attributes: drop the whole attribute.
+  out = out.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  // Dangerous URL schemes on link attributes: drop the whole attribute
+  // (data: images stay — CSP img-src allows them; only script-bearing
+  // schemes are removed).
+  out = out.replace(
+    /\s(href|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+    (attr) =>
+      /(?:javascript|vbscript|data:text\/html)\s*:/i.test(attr) ? "" : attr,
+  );
+  return out;
 }
 
 // ── 渲染 Mermaid 图表 ──
@@ -82,7 +116,7 @@ async function renderMermaidBlocks(container) {
       );
       const wrapper = document.createElement("div");
       wrapper.className = "mermaid-block";
-      wrapper.innerHTML = svg;
+      wrapper.innerHTML = sanitizeDiagramSvg(svg);
       pre.replaceWith(wrapper);
     } catch (e) {
       pre.classList.add("mermaid-error");
@@ -922,7 +956,8 @@ function addPermissionRequest(toolName, input, toolUseId, targetPath) {
             action: "permission",
             tool_use_id: toolUseId,
             decision: b.dataset.d,
-            rule: b.dataset.d === "allow_always" ? toolName : undefined,
+            // No rule from the browser (#468): the gateway derives any
+            // durable rule from the daemon's own pending request.
           }),
         );
       div.innerHTML =
@@ -2606,7 +2641,9 @@ function renderTasksPanel(tasks) {
     };
 }
 window.panelTaskStop = function (id) {
-  panelRpc("taskStop", { id });
+  // Daemon schema is TaskStopParams {task_id} (#468 param validation
+  // surfaced the old `{id}` shape, which the daemon always rejected).
+  panelRpc("taskStop", { task_id: id });
   panelBody.innerHTML = '<div class="panel-empty">Stopping...</div>';
 };
 
@@ -3260,7 +3297,8 @@ handleTabMessage = function (tab, msg) {
     try {
       const renderId = "mermaid-graph-" + Math.random().toString(36).slice(2);
       const { svg } = await mermaid.render(renderId, mermaidCode);
-      mermaidOutput.innerHTML = svg;
+      // Sanitized sink (#468): diagram source is model/agent-produced.
+      mermaidOutput.innerHTML = sanitizeDiagramSvg(svg);
       if (emptyState) emptyState.style.display = "none";
 
       const svgEl = mermaidOutput.querySelector("svg");

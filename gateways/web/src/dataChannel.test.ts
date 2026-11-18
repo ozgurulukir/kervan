@@ -4,9 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  DATA_ALLOWED_FILES,
   MAX_DATA_FILE_BYTES,
+  MAX_DATA_WATCHES_PER_CONNECTION,
   closeDataWatchers,
   handleDataAction,
+  isDataPathAllowed,
   parseDataFile,
   parseTail,
   safeDataPath,
@@ -23,8 +26,18 @@ class FakeSocket implements DataSocket {
   }
 }
 
-function makeRoot(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "smartui-data-"));
+/** Data root with the allowlisted feed artifacts laid out on disk. */
+function makeRoot(): { root: string; feed: string; rotated: string } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "smartui-data-"));
+  fs.mkdirSync(path.join(root, "events"));
+  const feed = path.join(root, "events", "live.jsonl");
+  const rotated = path.join(root, "events", "live.1.jsonl");
+  return { root, feed, rotated };
+}
+
+/** Test-only allowlist with arbitrary names (seam for cap / refusal tests). */
+function testAllowlist(names: string[]): ReadonlySet<string> {
+  return new Set(names);
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -37,17 +50,49 @@ async function until(fn: () => boolean, ms = 5000): Promise<void> {
   }
 }
 
+describe("DATA_ALLOWED_FILES", () => {
+  test("enumerates exactly the artifacts the UI binds", () => {
+    // The fleet event feed and its one-deep rotated sibling — nothing else.
+    assert.deepEqual([...DATA_ALLOWED_FILES].sort(), [
+      "events/live.1.jsonl",
+      "events/live.jsonl",
+    ]);
+  });
+});
+
+describe("isDataPathAllowed", () => {
+  test("accepts the allowlisted artifacts", () => {
+    const { root, feed, rotated } = makeRoot();
+    assert.equal(isDataPathAllowed(root, feed), true);
+    assert.equal(isDataPathAllowed(root, rotated), true);
+  });
+
+  test("refuses sensitive state and everything not enumerated", () => {
+    const { root } = makeRoot();
+    for (const p of [
+      path.join(root, "config.json"), // bearer token + provider credentials
+      path.join(root, "memory.jsonl"),
+      path.join(root, "sessions", "abc.memory.md"),
+      path.join(root, "sessions", "abc.jsonl"),
+      path.join(root, "logs", "kervan.log"),
+      path.join(root, "daemon.log"),
+      path.join(root, "mailbox", "inbox.json"),
+      path.join(root, "mesh_identity.json"),
+      path.join(root, "projects.json"),
+      path.join(root, "events", "other.jsonl"),
+      path.join(root, "events"), // the root itself / directories
+      root,
+      path.join(root, "..", "elsewhere.json"),
+    ]) {
+      assert.equal(isDataPathAllowed(root, p), false, p);
+    }
+  });
+});
+
 describe("safeDataPath", () => {
   test("accepts paths inside the root", () => {
-    const root = makeRoot();
-    assert.equal(
-      safeDataPath(root, path.join(root, "memory.jsonl")),
-      path.join(root, "memory.jsonl"),
-    );
-    assert.equal(
-      safeDataPath(root, path.join(root, "sub", "x.json")),
-      path.join(root, "sub", "x.json"),
-    );
+    const { root, feed } = makeRoot();
+    assert.equal(safeDataPath(root, feed), feed);
     assert.equal(
       safeDataPath(root, path.join(root, "missing.json")),
       path.join(root, "missing.json"),
@@ -55,7 +100,7 @@ describe("safeDataPath", () => {
   });
 
   test("rejects traversal outside the root", () => {
-    const root = makeRoot();
+    const { root } = makeRoot();
     assert.equal(safeDataPath(root, "/etc/passwd"), null);
     assert.equal(safeDataPath(root, "../etc/passwd"), null);
     assert.equal(
@@ -69,7 +114,7 @@ describe("safeDataPath", () => {
   });
 
   test("rejects a symlink escaping the root", () => {
-    const root = makeRoot();
+    const { root } = makeRoot();
     const link = path.join(root, "escape");
     fs.symlinkSync("/etc/passwd", link);
     assert.equal(safeDataPath(root, link), null);
@@ -78,35 +123,33 @@ describe("safeDataPath", () => {
     assert.equal(safeDataPath(root, path.join(root, "nested", "escape")), null);
   });
 
-  test("accepts a symlink staying inside the root", () => {
-    const root = makeRoot();
-    const target = path.join(root, "real.json");
-    fs.writeFileSync(target, "{}");
-    fs.symlinkSync(target, path.join(root, "alias.json"));
-    assert.equal(
-      safeDataPath(root, path.join(root, "alias.json")),
-      path.join(root, "alias.json"),
-    );
+  test("rejects an allowlisted name planted as an escaping symlink", () => {
+    // The realpath check must hold even for a name the allowlist would
+    // accept — a symlink at events/live.jsonl pointing outside the root
+    // fails containment before the allowlist is consulted.
+    const { root, feed } = makeRoot();
+    fs.symlinkSync("/etc/passwd", feed);
+    assert.equal(safeDataPath(root, feed), null);
   });
 });
 
 describe("parseDataFile", () => {
   test("parses .json", async () => {
-    const root = makeRoot();
+    const { root } = makeRoot();
     const p = path.join(root, "a.json");
     fs.writeFileSync(p, '{"v": 1}');
     assert.deepEqual(await parseDataFile(p), { v: 1 });
   });
 
   test("rejects malformed .json", async () => {
-    const root = makeRoot();
+    const { root } = makeRoot();
     const p = path.join(root, "bad.json");
     fs.writeFileSync(p, "{nope");
     await assert.rejects(() => parseDataFile(p));
   });
 
   test("parses .jsonl, tolerating unparseable lines", async () => {
-    const root = makeRoot();
+    const { root } = makeRoot();
     const p = path.join(root, "a.jsonl");
     fs.writeFileSync(p, '{"v": 1}\n\nnot json\n{"v": 2}\n');
     assert.deepEqual(await parseDataFile(p), [
@@ -117,7 +160,7 @@ describe("parseDataFile", () => {
   });
 
   test("returns other extensions as raw text", async () => {
-    const root = makeRoot();
+    const { root } = makeRoot();
     const txt = path.join(root, "a.txt");
     fs.writeFileSync(txt, "hello");
     assert.equal(await parseDataFile(txt), "hello");
@@ -127,7 +170,7 @@ describe("parseDataFile", () => {
   });
 
   test("enforces the size cap", async () => {
-    const root = makeRoot();
+    const { root } = makeRoot();
     const p = path.join(root, "big.json");
     fs.writeFileSync(p, "x".repeat(MAX_DATA_FILE_BYTES + 1));
     await assert.rejects(() => parseDataFile(p), /byte cap/);
@@ -136,7 +179,7 @@ describe("parseDataFile", () => {
 
 describe("handleDataAction", () => {
   test("replies with an error outside the allowed root", async () => {
-    const root = makeRoot();
+    const { root } = makeRoot();
     const ws = new FakeSocket();
     await handleDataAction(root, ws, {
       id: "t",
@@ -148,41 +191,107 @@ describe("handleDataAction", () => {
     assert.match(String(reply.message), /outside allowed root/);
   });
 
-  test("snapshot + live update across an atomic rename", async () => {
-    const root = makeRoot();
-    const file = path.join(root, "memory.json");
-    fs.writeFileSync(file, JSON.stringify({ v: 1 }));
+  test("refuses the config file (bearer token lives there)", async () => {
+    const { root } = makeRoot();
+    fs.writeFileSync(
+      path.join(root, "config.json"),
+      JSON.stringify({ web: { token: "secret" } }),
+    );
     const ws = new FakeSocket();
-    await handleDataAction(root, ws, { id: "t1", op: "watch", path: file });
+    await handleDataAction(root, ws, {
+      id: "t",
+      op: "watch",
+      path: path.join(root, "config.json"),
+    });
+    const [reply] = ws.replies();
+    assert.equal(reply.op, "error");
+    assert.match(String(reply.message), /allowlist/);
+  });
+
+  test("refuses trajectory, service log and mailbox stores", async () => {
+    const { root } = makeRoot();
+    for (const rel of [
+      path.join("sessions", "abc.jsonl"),
+      path.join("logs", "kervan.log"),
+      path.join("mailbox", "inbox.json"),
+      "memory.jsonl",
+    ]) {
+      const abs = path.join(root, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, "x");
+      const ws = new FakeSocket();
+      await handleDataAction(root, ws, { id: "t", op: "watch", path: abs });
+      const [reply] = ws.replies();
+      assert.equal(reply.op, "error", rel);
+      assert.match(String(reply.message), /allowlist/, rel);
+    }
+  });
+
+  test("refuses an arbitrary state file not on the allowlist", async () => {
+    const { root } = makeRoot();
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, {
+      id: "t",
+      op: "watch",
+      path: path.join(root, "projects.json"),
+    });
+    const [reply] = ws.replies();
+    assert.equal(reply.op, "error");
+    assert.match(String(reply.message), /allowlist/);
+  });
+
+  test("serves the allowlisted fleet event feed with a snapshot", async () => {
+    const { root, feed } = makeRoot();
+    fs.writeFileSync(feed, '{"n":1}\n{"n":2}\n');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "t1", op: "watch", path: feed });
     assert.deepEqual(ws.replies()[0], {
       type: "data",
       id: "t1",
       op: "snapshot",
-      path: file,
-      body: { v: 1 },
+      path: feed,
+      body: [{ n: 1 }, { n: 2 }],
     });
+    closeDataWatchers(ws);
+  });
+
+  test("serves the rotated feed sibling", async () => {
+    const { root, rotated } = makeRoot();
+    fs.writeFileSync(rotated, '{"old":true}\n');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "t1", op: "watch", path: rotated });
+    const [reply] = ws.replies();
+    assert.equal(reply.op, "snapshot");
+    assert.deepEqual(reply.body, [{ old: true }]);
+    closeDataWatchers(ws);
+  });
+
+  test("snapshot + live update across an atomic rename", async () => {
+    const { root, feed } = makeRoot();
+    fs.writeFileSync(feed, '{"v": 1}\n');
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "t1", op: "watch", path: feed });
 
     // The daemon persists state via write-temp + rename, which swaps the
     // inode — the update must still arrive.
-    const tmp = file + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify({ v: 2 }));
-    fs.renameSync(tmp, file);
+    const tmp = feed + ".tmp";
+    fs.writeFileSync(tmp, '{"v": 2}\n');
+    fs.renameSync(tmp, feed);
 
     await until(() => ws.replies().some((m) => m.op === "update"));
     const update = ws.replies().find((m) => m.op === "update");
     assert.equal(update?.id, "t1");
-    assert.equal(update?.path, file);
-    assert.deepEqual(update?.body, { v: 2 });
+    assert.equal(update?.path, feed);
+    assert.deepEqual(update?.body, [{ v: 2 }]);
     closeDataWatchers(ws);
   });
 
   test("re-reads after an in-place append", async () => {
-    const root = makeRoot();
-    const file = path.join(root, "log.jsonl");
-    fs.writeFileSync(file, '{"n": 1}\n');
+    const { root, feed } = makeRoot();
+    fs.writeFileSync(feed, '{"n": 1}\n');
     const ws = new FakeSocket();
-    await handleDataAction(root, ws, { id: "t1", op: "watch", path: file });
-    fs.appendFileSync(file, '{"n": 2}\n');
+    await handleDataAction(root, ws, { id: "t1", op: "watch", path: feed });
+    fs.appendFileSync(feed, '{"n": 2}\n');
     await until(() => ws.replies().some((m) => m.op === "update"));
     assert.deepEqual(ws.replies().find((m) => m.op === "update")?.body, [
       { n: 1 },
@@ -192,16 +301,15 @@ describe("handleDataAction", () => {
   });
 
   test("unwatch stops update pushes", async () => {
-    const root = makeRoot();
-    const file = path.join(root, "w.json");
-    fs.writeFileSync(file, '{"v": 1}');
+    const { root, feed } = makeRoot();
+    fs.writeFileSync(feed, '{"v": 1}\n');
     const ws = new FakeSocket();
-    await handleDataAction(root, ws, { id: "a", op: "watch", path: file });
-    await handleDataAction(root, ws, { id: "b", op: "unwatch", path: file });
+    await handleDataAction(root, ws, { id: "a", op: "watch", path: feed });
+    await handleDataAction(root, ws, { id: "b", op: "unwatch", path: feed });
 
-    const tmp = file + ".tmp";
-    fs.writeFileSync(tmp, '{"v": 2}');
-    fs.renameSync(tmp, file);
+    const tmp = feed + ".tmp";
+    fs.writeFileSync(tmp, '{"v": 2}\n');
+    fs.renameSync(tmp, feed);
     await sleep(700);
     assert.equal(
       ws.replies().some((m) => m.op === "update"),
@@ -209,24 +317,33 @@ describe("handleDataAction", () => {
     );
   });
 
-  test("unwatch for an unknown path is a no-op", async () => {
-    const root = makeRoot();
+  test("unwatch for an unknown allowlisted path is a no-op", async () => {
+    const { root, feed } = makeRoot();
+    const ws = new FakeSocket();
+    await handleDataAction(root, ws, { id: "b", op: "unwatch", path: feed });
+    assert.deepEqual(ws.replies(), []);
+  });
+
+  test("unwatch for a non-allowlisted path is refused", async () => {
+    const { root } = makeRoot();
     const ws = new FakeSocket();
     await handleDataAction(root, ws, {
       id: "b",
       op: "unwatch",
-      path: path.join(root, "none.json"),
+      path: path.join(root, "config.json"),
     });
-    assert.deepEqual(ws.replies(), []);
+    const [reply] = ws.replies();
+    assert.equal(reply.op, "error");
+    assert.match(String(reply.message), /allowlist/);
   });
 
   test("read errors are reported per request id", async () => {
-    const root = makeRoot();
+    const { root, feed } = makeRoot();
     const ws = new FakeSocket();
     await handleDataAction(root, ws, {
       id: "t9",
       op: "watch",
-      path: path.join(root, "gone.json"),
+      path: feed, // allowlisted but not on disk yet
     });
     const [reply] = ws.replies();
     assert.equal(reply.id, "t9");
@@ -234,31 +351,79 @@ describe("handleDataAction", () => {
   });
 
   test("messages without an id are ignored", async () => {
-    const root = makeRoot();
+    const { root, feed } = makeRoot();
+    fs.writeFileSync(feed, '{"v": 1}\n');
     const ws = new FakeSocket();
-    await handleDataAction(root, ws, {
-      op: "watch",
-      path: path.join(root, "a.json"),
-    });
+    await handleDataAction(root, ws, { op: "watch", path: feed });
     assert.deepEqual(ws.replies(), []);
   });
 
   test("closeDataWatchers releases every socket watcher", async () => {
-    const root = makeRoot();
-    const file = path.join(root, "c.json");
-    fs.writeFileSync(file, '{"v": 1}');
+    const { root, feed } = makeRoot();
+    fs.writeFileSync(feed, '{"v": 1}\n');
     const ws = new FakeSocket();
-    await handleDataAction(root, ws, { id: "a", op: "watch", path: file });
+    await handleDataAction(root, ws, { id: "a", op: "watch", path: feed });
     closeDataWatchers(ws);
 
-    const tmp = file + ".tmp";
-    fs.writeFileSync(tmp, '{"v": 2}');
-    fs.renameSync(tmp, file);
+    const tmp = feed + ".tmp";
+    fs.writeFileSync(tmp, '{"v": 2}\n');
+    fs.renameSync(tmp, feed);
     await sleep(700);
     assert.equal(
       ws.replies().some((m) => m.op === "update"),
       false,
     );
+  });
+});
+
+describe("per-connection watch cap (#467)", () => {
+  test("bounds the number of bound files and refuses beyond it", async () => {
+    const { root } = makeRoot();
+    const names = ["a.jsonl", "b.jsonl", "c.jsonl", "d.jsonl"];
+    const allowed = testAllowlist(names);
+    const files = names.map((n) => {
+      const p = path.join(root, n);
+      fs.writeFileSync(p, '{"v":1}\n');
+      return p;
+    });
+    const ws = new FakeSocket();
+    const opts = { allowedFiles: allowed, maxWatches: 2 };
+    await handleDataAction(root, ws, { id: "1", path: files[0] }, opts);
+    await handleDataAction(root, ws, { id: "2", path: files[1] }, opts);
+    // Same connection (the FakeSocket identity carries the registry) —
+    // the cap is counted per connection.
+    await handleDataAction(root, ws, { id: "3", path: files[2] }, opts);
+    const capReply = ws.replies().find((m) => m.id === "3");
+    assert.equal(capReply?.op, "error");
+    assert.match(String(capReply?.message), /Watch cap reached/);
+
+    // The first two bindings still push live updates.
+    const tmp = files[0] + ".tmp";
+    fs.writeFileSync(tmp, '{"v":2}\n');
+    fs.renameSync(tmp, files[0]);
+    await until(() =>
+      ws.replies().some((m) => m.id === "1" && m.op === "update"),
+    );
+    closeDataWatchers(ws);
+  });
+
+  test("re-requesting an already-bound file never hits the cap", async () => {
+    const { root } = makeRoot();
+    const allowed = testAllowlist(["a.jsonl"]);
+    const file = path.join(root, "a.jsonl");
+    fs.writeFileSync(file, '{"v":1}\n');
+    const ws = new FakeSocket();
+    const opts = { allowedFiles: allowed, maxWatches: 1 };
+    await handleDataAction(root, ws, { id: "1", path: file }, opts);
+    await handleDataAction(root, ws, { id: "2", path: file }, opts);
+    const second = ws.replies().find((m) => m.id === "2");
+    assert.equal(second?.op, "snapshot");
+    closeDataWatchers(ws);
+  });
+
+  test("production cap constant is a sane bound", () => {
+    assert.ok(MAX_DATA_WATCHES_PER_CONNECTION >= 2);
+    assert.ok(MAX_DATA_WATCHES_PER_CONNECTION <= 256);
   });
 });
 
@@ -277,14 +442,13 @@ describe("parseTail", () => {
 
 describe("tail reads for the rotating event feed", () => {
   test("snapshot returns only the last N jsonl rows", async () => {
-    const root = makeRoot();
-    const file = path.join(root, "live.jsonl");
-    fs.writeFileSync(file, '{"n":1}\n{"n":2}\n{"n":3}\n{"n":4}\n');
+    const { root, feed } = makeRoot();
+    fs.writeFileSync(feed, '{"n":1}\n{"n":2}\n{"n":3}\n{"n":4}\n');
     const ws = new FakeSocket();
     await handleDataAction(root, ws, {
       id: "t",
       op: "watch",
-      path: file,
+      path: feed,
       tail: 2,
     });
     const [reply] = ws.replies();
@@ -294,17 +458,16 @@ describe("tail reads for the rotating event feed", () => {
   });
 
   test("updates keep the tail clamp across an append", async () => {
-    const root = makeRoot();
-    const file = path.join(root, "live.jsonl");
-    fs.writeFileSync(file, '{"n":1}\n');
+    const { root, feed } = makeRoot();
+    fs.writeFileSync(feed, '{"n":1}\n');
     const ws = new FakeSocket();
     await handleDataAction(root, ws, {
       id: "t",
       op: "watch",
-      path: file,
+      path: feed,
       tail: 2,
     });
-    fs.appendFileSync(file, '{"n":2}\n{"n":3}\n{"n":4}\n');
+    fs.appendFileSync(feed, '{"n":2}\n{"n":3}\n{"n":4}\n');
     await until(() => ws.replies().some((m) => m.op === "update"));
     assert.deepEqual(ws.replies().find((m) => m.op === "update")?.body, [
       { n: 3 },
@@ -314,14 +477,13 @@ describe("tail reads for the rotating event feed", () => {
   });
 
   test("an update still arrives after a rotation rename + recreate", async () => {
-    const root = makeRoot();
-    const file = path.join(root, "live.jsonl");
-    fs.writeFileSync(file, '{"n":1}\n');
+    const { root, feed, rotated } = makeRoot();
+    fs.writeFileSync(feed, '{"n":1}\n');
     const ws = new FakeSocket();
-    await handleDataAction(root, ws, { id: "t", op: "watch", path: file });
+    await handleDataAction(root, ws, { id: "t", op: "watch", path: feed });
     // Rotating feeds rename live.jsonl -> live.1.jsonl, then recreate it.
-    fs.renameSync(file, path.join(root, "live.1.jsonl"));
-    fs.writeFileSync(file, '{"n":2}\n');
+    fs.renameSync(feed, rotated);
+    fs.writeFileSync(feed, '{"n":2}\n');
     await until(() => ws.replies().some((m) => m.op === "update"));
     assert.deepEqual(ws.replies().find((m) => m.op === "update")?.body, [
       { n: 2 },
@@ -333,20 +495,19 @@ describe("tail reads for the rotating event feed", () => {
     // events_feed.rs rotates live.jsonl at 1 MiB; this gateway refuses
     // files over MAX_DATA_FILE_BYTES. Rotation must fire first, or the
     // activity feed spends the whole window above the cap returning errors.
-    const root = makeRoot();
-    const file = path.join(root, "live.jsonl");
+    const { root, feed } = makeRoot();
     const row =
       JSON.stringify({ ts: "t", kind: "session.wake", pad: "x".repeat(96) }) +
       "\n";
     const count = Math.ceil((1024 * 1024 + 4096) / row.length);
-    fs.writeFileSync(file, row.repeat(count));
-    assert.ok(fs.statSync(file).size > 1024 * 1024);
-    assert.ok(fs.statSync(file).size < MAX_DATA_FILE_BYTES);
+    fs.writeFileSync(feed, row.repeat(count));
+    assert.ok(fs.statSync(feed).size > 1024 * 1024);
+    assert.ok(fs.statSync(feed).size < MAX_DATA_FILE_BYTES);
     const ws = new FakeSocket();
     await handleDataAction(root, ws, {
       id: "t",
       op: "watch",
-      path: file,
+      path: feed,
       tail: 3,
     });
     const [reply] = ws.replies();

@@ -11,14 +11,18 @@ describe("securityResponseHeaders", () => {
     assert.ok(h["Content-Security-Policy"]);
   });
 
-  test("CSP blocks framing and scopes scripts to self + pinned CDNs", () => {
+  test("CSP blocks framing and scopes script/style to self only", () => {
     const csp = securityResponseHeaders()["Content-Security-Policy"];
     assert.ok(csp.includes("frame-ancestors 'none'"));
     assert.ok(csp.includes("default-src 'self'"));
-    // Only the origins actually referenced by index.html may serve scripts.
-    assert.ok(csp.includes("https://cdn.jsdelivr.net"));
-    assert.ok(csp.includes("https://cdnjs.cloudflare.com"));
+    assert.ok(csp.includes("script-src 'self'"));
+    // #468 finding 3: no CDN origins anywhere in the policy — a policy
+    // cannot bind subresource integrity, so any injected tag pointing at a
+    // public CDN (one of which serves arbitrary published package content)
+    // would execute.
     for (const origin of [
+      "https://cdn.jsdelivr.net",
+      "https://cdnjs.cloudflare.com",
       "https://evil.example",
       "http://localhost:8080",
       "https://unpkg.com",
@@ -27,27 +31,52 @@ describe("securityResponseHeaders", () => {
     }
   });
 
-  test("every CDN origin referenced by index.html is covered by the CSP", () => {
-    // Keep index.html and the CSP in lockstep: any new third-party origin
-    // must be added to securityResponseHeaders() (and pinned with SRI).
-    const html = fs.readFileSync(
-      new URL("../public/index.html", import.meta.url),
-      "utf-8",
-    );
-    const urls = [...html.matchAll(/(src|href)="(https:\/\/[^"]+)"/g)].map(
-      (m) => new URL(m[2]).origin,
-    );
-    assert.ok(urls.length > 0, "expected CDN references in index.html");
+  test("no CSP directive permits a third-party origin at all", () => {
     const csp = securityResponseHeaders()["Content-Security-Policy"];
-    const scriptStyleOrigins = csp
-      .split(/;\s*/)
-      .filter((d) => d.startsWith("script-src") || d.startsWith("style-src"))
-      .join(" ");
-    for (const origin of new Set(urls)) {
-      assert.ok(
-        scriptStyleOrigins.includes(origin),
-        `CSP does not cover ${origin}`,
-      );
+    assert.doesNotMatch(csp, /https?:\/\//);
+  });
+});
+
+describe("vendored static assets (#468)", () => {
+  // Same cwd-tolerant resolution as server.test.ts (tests run from the
+  // repo root or from gateways/web).
+  const publicDir = fs.existsSync(path.resolve("gateways/web/public"))
+    ? path.resolve("gateways/web/public")
+    : path.resolve("public");
+
+  test("every previously CDN-loaded asset exists under public/vendor", () => {
+    for (const f of [
+      "marked.min.js",
+      "highlight.min.js",
+      "hljs-github.min.css",
+      "hljs-github-dark.min.css",
+      "mermaid.min.js",
+      "purify.min.js",
+      "html2pdf.bundle.min.js",
+    ]) {
+      const p = path.join(publicDir, "vendor", f);
+      assert.ok(fs.existsSync(p), `missing vendored asset: ${f}`);
+      assert.ok(fs.statSync(p).size > 0, `empty vendored asset: ${f}`);
+    }
+  });
+
+  test("index.html references no third-party origin", () => {
+    // Keep index.html and the CSP in lockstep: scripts/styles may only come
+    // from 'self' now, so any http(s) src/href in the entry page would be
+    // dead (blocked) or a policy violation waiting to happen.
+    const html = fs.readFileSync(path.join(publicDir, "index.html"), "utf-8");
+    const urls = [...html.matchAll(/(src|href)="(https?:\/\/[^"]+)"/g)].map(
+      (m) => m[2],
+    );
+    assert.deepEqual(urls, [], "entry page must not reference CDN origins");
+    for (const f of [
+      "vendor/marked.min.js",
+      "vendor/highlight.min.js",
+      "vendor/mermaid.min.js",
+      "vendor/purify.min.js",
+      "vendor/html2pdf.bundle.min.js",
+    ]) {
+      assert.ok(html.includes(`src="${f}"`), `index.html must load ${f}`);
     }
   });
 });

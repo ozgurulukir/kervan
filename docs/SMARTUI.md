@@ -65,28 +65,39 @@ A spec can declare data sources:
 
 ```json
 {
-  "data": { "live": { "path": "~/.kervan/memory.jsonl" } },
+  "data": { "live": { "path": "events/live.jsonl" } },
   "children": [
     {
       "type": "metrics",
-      "items": [{ "label": "Facts", "value": "{{live.count}}" }]
+      "items": [{ "label": "Events", "value": "{{live.count}}" }]
     }
   ]
 }
 ```
 
-- Paths must resolve inside the gateway's data root (`KERVAN_HOME`,
-  default `~/.kervan`) — traversal and symlink escapes are rejected.
+- **Allowlist (#467):** the gateway serves exactly the enumerated UI
+  artifacts — `events/live.jsonl` (the fleet event feed) and its one-deep
+  rotated sibling `events/live.1.jsonl`. Everything else under the data
+  root (`KERVAN_HOME`, default `~/.kervan`) is refused by default: the
+  config file, memory, trajectory/session logs, service logs, mailbox
+  stores and mesh state are never servable, even inside the root. Roots,
+  traversal and symlink escapes are still rejected first. To expose another
+  artifact, add its exact root-relative path to `DATA_ALLOWED_FILES` in
+  `gateways/web/src/dataChannel.ts` with a test. Specs binding other paths
+  get a `File is not on the data allowlist` error.
 - `.json` parses as JSON, `.jsonl` as a list of per-line JSON objects
   (unparseable lines become `{ "line": "…" }`), anything else as raw text.
 - The gateway reads the file, replies with a snapshot, and watches the
-  parent directory so updates survive the daemon's atomic
+  parent directory (one OS watcher per directory, shared by every bound
+  file in it) so updates survive the daemon's atomic
   write-temp-then-rename persistence. Updates push over the existing
   WebSocket and the bound panels re-render automatically (a `● live` badge
   marks hydrated panels). Files larger than 2 MiB are refused — the fleet
   event feed rotates at 1 MiB, under this cap, so `events/live.jsonl` is
   always servable; a `tail` query param (1–1000) returns only the last N
-  JSONL rows.
+  JSONL rows. A connection may watch at most 64 files; requests beyond the
+  cap are refused with a `Watch cap reached` error until the client
+  unwatches one.
 - Bindings reference data two ways: `{{name.sub.path}}` string interpolation
   anywhere in the spec, and `{ "$ref": "name.sub.path" }` for structural
   values (rows, labels, options). An unresolved ref falls back to `$default`

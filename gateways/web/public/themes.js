@@ -112,7 +112,14 @@
     if (theme === currentMermaidTheme || typeof mermaid === "undefined") return;
     currentMermaidTheme = theme;
     try {
-      mermaid.initialize({ startOnLoad: false, securityLevel: "loose", theme });
+      // securityLevel "strict" is load-bearing (#468): it re-enables
+      // mermaid's internal sanitizer and disables HTML labels / clickable
+      // constructs in model-produced diagrams. Never set it back to "loose".
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme,
+      });
     } catch (e) {
       /* noop */
     }
