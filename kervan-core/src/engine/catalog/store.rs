@@ -1419,30 +1419,12 @@ impl CatalogStore {
         }
     }
 
-    /// Compaction that reports instead of discarding failures (#454): the
-    /// compaction itself is best-effort housekeeping, but a persistent
-    /// failure must be visible in the daemon log, not swallowed. Also
-    /// enforces the event-log retention window.
     async fn compact_logged(&self) {
         if let Err(e) = self.compact().await {
             eprintln!("[catalog] compaction failed: {}", e);
         }
         let days = *self.event_retention_days.read().unwrap();
-        if days > 0 {
-            let log = self.log.clone();
-            let pruned = tokio::task::spawn_blocking(move || log.prune_events_older_than(days))
-                .await
-                .map_err(|e| CatalogError::Storage(format!("Retention join error: {}", e)))
-                .and_then(|r| r);
-            match pruned {
-                Ok(0) => {}
-                Ok(n) => eprintln!(
-                    "[catalog] event-log retention pruned {} events (window: {} days)",
-                    n, days
-                ),
-                Err(e) => eprintln!("[catalog] event-log retention failed: {}", e),
-            }
-        }
+        self.log.prune_retention_logged(days).await;
     }
 }
 

@@ -1,18 +1,18 @@
 pub mod fold;
 pub mod import;
+mod retention;
 pub mod schema;
 pub mod subscribe;
 pub mod types;
 
 pub use fold::*;
 pub use import::*;
-pub use schema::*;
-pub use subscribe::*;
-pub use types::*;
-
 use rusqlite::{params, Connection, OptionalExtension};
+pub use schema::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+pub use subscribe::*;
+pub use types::*;
 
 use crate::engine::catalog::CatalogError;
 
@@ -742,67 +742,6 @@ impl CatalogEventLog {
             .map_err(map_sqlite_err)?;
         Ok(())
     }
-
-    /// Lowest sequence number any registered consumer still needs, or `None`
-    /// when no consumer has ever checkpointed (#454).
-    fn min_consumer_checkpoint(conn: &Connection) -> Result<Option<i64>, CatalogError> {
-        let mut stmt = conn
-            .prepare_cached("SELECT MIN(seq) FROM consumer_checkpoints;")
-            .map_err(map_sqlite_err)?;
-        let min: Option<i64> = stmt
-            .query_row([], |row| row.get::<_, Option<i64>>(0))
-            .optional()
-            .map_err(map_sqlite_err)?
-            .unwrap_or(None);
-        Ok(min)
-    }
-
-    /// Retention primitive (#454): delete every event with
-    /// `seq < min_seq_exclusive` that no registered consumer still needs.
-    ///
-    /// The consumer-checkpoint watermark is the correctness bound: the
-    /// subscribe/watch catch-up path re-reads missing records, so deleting
-    /// an event above a lagging consumer's checkpoint would hand it holes.
-    /// Events with no registered consumer (no checkpoints at all) are pruned
-    /// by age alone — operators relying on unbounded from-the-beginning
-    /// replay should register a consumer or raise the retention window.
-    ///
-    /// Returns the number of deleted rows.
-    pub fn prune_events_before_seq(&self, min_seq_exclusive: i64) -> Result<usize, CatalogError> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|e| CatalogError::Storage(format!("Lock poisoned: {}", e)))?;
-
-        let watermark = Self::min_consumer_checkpoint(&conn)?.unwrap_or(i64::MAX);
-        let bound = min_seq_exclusive.min(watermark);
-
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(map_sqlite_err)?;
-        let deleted = tx
-            .execute("DELETE FROM events WHERE seq < ?1", params![bound])
-            .map_err(map_sqlite_err)?;
-        tx.commit().map_err(map_sqlite_err)?;
-        Ok(deleted)
-    }
-
-    /// Age-based retention wrapper (#454): delete events recorded more than
-    /// `retention_days` ago (still bounded by the consumer watermark). `0`
-    /// disables retention entirely. Returns the number of deleted rows.
-    pub fn prune_events_older_than(&self, retention_days: u32) -> Result<usize, CatalogError> {
-        if retention_days == 0 {
-            return Ok(0);
-        }
-        let cutoff =
-            (chrono::Utc::now() - chrono::Duration::days(retention_days as i64)).to_rfc3339();
-        let cutoff_seq = self.find_seq_by_timestamp(&cutoff)?.unwrap_or(0);
-        if cutoff_seq == 0 {
-            return Ok(0); // nothing is older than the window
-        }
-        self.prune_events_before_seq(cutoff_seq + 1)
-    }
-
     // ── Async Facade ────────────────────────────────────────────────────────
 
     pub async fn append_async(
@@ -902,91 +841,5 @@ impl CatalogEventLog {
         tokio::task::spawn_blocking(move || this.append_if(compares, &stream, events))
             .await
             .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))?
-    }
-}
-
-#[cfg(test)]
-mod retention_tests {
-    use super::*;
-    use crate::engine::catalog::events::types::{Precondition, UncommittedEvent};
-
-    fn log_with_n_events(n: usize) -> CatalogEventLog {
-        let log = CatalogEventLog::new_in_memory().expect("in-memory log");
-        for i in 0..n {
-            let event =
-                UncommittedEvent::entry_invalidated(format!("reason-{i}"), None, None, None)
-                    .expect("event");
-            log.append(
-                &format!("entry/test:urn-{i}"),
-                Precondition::Unconditional,
-                vec![event],
-            )
-            .expect("append");
-        }
-        log
-    }
-
-    /// Retention must keep events at or above a registered consumer's
-    /// checkpoint even when they are older than the window (#454).
-    #[test]
-    fn prune_respects_consumer_checkpoint_watermark() {
-        let log = log_with_n_events(5);
-        // A lagging consumer has only consumed up to seq 2.
-        log.set_checkpoint("watch", 2).unwrap();
-
-        // Ask to prune everything below seq 5. The bound clamps to the
-        // watermark: only seq < 2 (one event) may go; seq 2..4 are still
-        // needed by the lagging consumer and must survive.
-        let deleted = log.prune_events_before_seq(5).unwrap();
-        assert_eq!(deleted, 1, "only events below the watermark are deleted");
-        assert_eq!(
-            log.read_all(None, None).unwrap().len(),
-            4,
-            "events at/above the lagging consumer's checkpoint survive"
-        );
-
-        // Catch the consumer up; now the watermark allows the full prune.
-        log.set_checkpoint("watch", 5).unwrap();
-        let deleted = log.prune_events_before_seq(5).unwrap();
-        assert_eq!(deleted, 3, "newly-released events are pruned");
-        assert_eq!(log.last_seq().unwrap(), 5, "seq numbering is preserved");
-        assert_eq!(
-            log.read_all(None, None).unwrap().len(),
-            1,
-            "only the event at/above the watermark survives"
-        );
-    }
-
-    /// With no registered consumer, pruning follows the age/seq bound alone.
-    #[test]
-    fn prune_without_consumers_follows_the_bound() {
-        let log = log_with_n_events(5);
-        let deleted = log.prune_events_before_seq(3).unwrap();
-        assert_eq!(deleted, 2, "events below the bound are pruned");
-        let remaining = log.read_all(None, None).unwrap();
-        assert_eq!(remaining.len(), 3);
-        assert!(
-            remaining.iter().all(|r| r.seq >= 3),
-            "no surviving event may sit below the bound"
-        );
-    }
-
-    /// A zero retention window disables pruning entirely.
-    #[test]
-    fn zero_retention_disables_pruning() {
-        let log = log_with_n_events(3);
-        let deleted = log.prune_events_older_than(0).unwrap();
-        assert_eq!(deleted, 0);
-        assert_eq!(log.read_all(None, None).unwrap().len(), 3);
-    }
-
-    /// The age wrapper never deletes events younger than the window.
-    #[test]
-    fn age_window_keeps_recent_events() {
-        let log = log_with_n_events(3);
-        // All events were recorded "now"; a 90-day window must prune nothing.
-        let deleted = log.prune_events_older_than(90).unwrap();
-        assert_eq!(deleted, 0);
-        assert_eq!(log.read_all(None, None).unwrap().len(), 3);
     }
 }

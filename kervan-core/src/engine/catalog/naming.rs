@@ -318,18 +318,9 @@ pub(crate) mod pathdiff {
     }
 }
 
-/// Maximum byte length of a sanitized path segment; longer inputs are
-/// clamped with a short digest suffix so distinct long inputs stay distinct
-/// and the resulting path cannot fail at the filesystem layer (#455).
 const SEGMENT_MAX_BYTES: usize = 64;
 
-/// Replace characters that are invalid in filenames and branch paths.
-///
-/// Hardening (#455): bare dot segments (`.` / `..`) are navigation, not
-/// names — they collapse to `default`; output is ASCII-lowercased so two
-/// inputs differing only in case cannot collide on case-insensitive
-/// filesystems; and segments are clamped to a byte budget with a digest
-/// suffix instead of failing at the filesystem layer.
+/// Replace characters that are invalid in filenames and branch paths (#455).
 fn sanitize_path_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -454,30 +445,16 @@ mod tests {
         assert_eq!(content, "Hello World");
     }
 
-    /// #455: bare dot segments are navigation, not names.
     #[test]
-    fn test_sanitize_rejects_dot_segments() {
+    fn test_sanitize_path_segment_hardening() {
         assert_eq!(sanitize_path_segment("."), "default");
         assert_eq!(sanitize_path_segment(".."), "default");
         assert_eq!(sanitize_path_segment("..."), "...");
-    }
-
-    /// #455: case folding keeps case-insensitive filesystems collision-free.
-    #[test]
-    fn test_sanitize_folds_case() {
         assert_eq!(sanitize_path_segment("Feature"), "feature");
         assert_eq!(sanitize_path_segment("FEATURE-BRANCH"), "feature-branch");
-    }
-
-    /// #455: long segments clamp to the byte budget with a digest suffix;
-    /// distinct long inputs stay distinct.
-    #[test]
-    fn test_sanitize_clamps_long_segments() {
         let long = "a".repeat(200);
         let clamped = sanitize_path_segment(&long);
-        assert!(clamped.len() <= 64 + 1, "clamped to the byte budget");
-        let long2 = format!("{}b", "a".repeat(200));
-        let clamped2 = sanitize_path_segment(&long2);
-        assert_ne!(clamped, clamped2, "distinct inputs stay distinct");
+        assert!(clamped.len() <= 65);
+        assert_ne!(clamped, sanitize_path_segment(&format!("{}b", long)));
     }
 }

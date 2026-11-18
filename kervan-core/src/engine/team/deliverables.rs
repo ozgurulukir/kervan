@@ -135,14 +135,8 @@ fn extract_fenced_block(text: &str, candidate_tags: &[&str]) -> Option<String> {
     }
 }
 
-/// Capture the initial base_version of an agent's deliverable from the catalog event log.
-///
-/// The stream key is derived through the exact target resolution the write
-/// path uses (`resolve_artifact_targets`) — normalisation included (#455).
-/// Deriving it from the raw declared path here used to disagree with the
-/// write path's canonical pointer (`./docs/x.md`, `a/../docs/x.md`, an
-/// absolute path), the version lookup found nothing, and two agents writing
-/// the same deliverable clobbered each other with no conflict event.
+/// Capture the initial base_version of an agent's deliverable using
+/// `resolve_artifact_targets` so capture and write share one stream key (#455).
 pub(crate) async fn capture_deliverable_base_version(
     cwd: &Path,
     agent: &mut SubAgent,
@@ -232,8 +226,7 @@ struct ResolvedArtifactTargets {
     git_dirty: bool,
     normalized_versioned: std::path::PathBuf,
     normalized_pointer: std::path::PathBuf,
-    /// Canonical stream identity for this deliverable: `(pointer_rel,
-    /// stream_id)` derived once here and shared by capture and write (#455).
+    /// Canonical stream identity `(pointer_rel, stream_id)` (#455).
     pointer_key: (std::path::PathBuf, String),
 }
 
@@ -332,11 +325,7 @@ async fn resolve_artifact_targets(
         }
     };
 
-    // THE single stream-identity derivation (#455): canonical pointer key =
-    // normalized pointer stripped of the cwd prefix, fed into
-    // `deliverable_stream_id`. Both the base-version capture path and the
-    // write path take the key from this struct, so capture and write can
-    // never disagree about which event-log stream a deliverable belongs to.
+    // Canonical stream identity shared by capture and write (#455).
     let pointer_rel_key = normalized_pointer
         .strip_prefix(cwd)
         .unwrap_or(&normalized_pointer)
@@ -656,7 +645,6 @@ pub async fn maybe_persist_agent_artifact(
                 actual_version,
                 kept_as,
             }) => {
-                // Same canonical key the capture path used for base_version (#455).
                 let stream_id = targets.pointer_key.1.clone();
                 let kept_path_display = kept_as
                     .as_ref()
@@ -978,56 +966,24 @@ mod tests {
         assert!(matches!(ev, TeamEvent::Error { .. }));
     }
 
-    /// #455: the capture path and the write path now share ONE stream-key
-    /// derivation (resolve_artifact_targets → pointer_key). The structural
-    /// guarantee is pinned here: every normalisation variant of the same
-    /// declared output must resolve to the SAME canonical pointer key, or
-    /// base-version capture would disagree with the write path and two
-    /// agents writing the same deliverable would silently clobber each
-    /// other instead of producing a conflict event.
+    /// #455: normalisation and absolute/relative variants resolve to one stream key.
     #[tokio::test]
     async fn capture_and_write_stream_keys_agree_across_normalisation_variants() {
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path().to_path_buf();
-
         let agent = SubAgent::new("agent-a", "");
-
-        let variants = ["docs/x.md", "./docs/x.md", "a/../docs/x.md"];
-        let mut keys = Vec::new();
-        for variant in variants {
-            let targets = resolve_artifact_targets(&cwd, &agent, variant, &None, "team-1", &None)
-                .await
-                .expect("valid target");
-            keys.push(targets.pointer_key);
-        }
-        for key in &keys[1..] {
-            assert_eq!(key, &keys[0], "normalisation variants must agree");
-        }
-    }
-
-    /// An absolute declared path inside the workspace resolves to the same
-    /// stream key as its relative form (#455).
-    #[tokio::test]
-    async fn absolute_declared_path_maps_to_the_relative_stream_key() {
-        let temp = tempfile::tempdir().unwrap();
-        let cwd = temp.path().to_path_buf();
-        let agent = SubAgent::new("agent-a", "");
-
-        let relative = resolve_artifact_targets(&cwd, &agent, "docs/x.md", &None, "team-1", &None)
+        let abs = cwd.join("docs/x.md").to_string_lossy().to_string();
+        let variants = ["docs/x.md", "./docs/x.md", "a/../docs/x.md", abs.as_str()];
+        let first = resolve_artifact_targets(&cwd, &agent, variants[0], &None, "team-1", &None)
             .await
             .expect("valid target")
             .pointer_key;
-        let absolute = resolve_artifact_targets(
-            &cwd,
-            &agent,
-            &cwd.join("docs/x.md").to_string_lossy(),
-            &None,
-            "team-1",
-            &None,
-        )
-        .await
-        .expect("valid target")
-        .pointer_key;
-        assert_eq!(relative, absolute);
+        for variant in &variants[1..] {
+            let key = resolve_artifact_targets(&cwd, &agent, variant, &None, "team-1", &None)
+                .await
+                .expect("valid target")
+                .pointer_key;
+            assert_eq!(key, first, "variant {variant} must agree");
+        }
     }
 }
