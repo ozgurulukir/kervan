@@ -115,7 +115,7 @@ describe("Gateway CatalogWatch Cursor", () => {
         }
         throw new Error(`Unexpected method: ${method}`);
       },
-      onNotification: (_method: string, handler: (params: unknown) => void) => {
+      onNotification: (_method: string, _handler: (params: unknown) => void) => {
         return () => {};
       },
     } as unknown as IpcClient;

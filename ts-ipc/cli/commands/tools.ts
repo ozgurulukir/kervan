@@ -9,7 +9,6 @@ import {
   FG_WHITE,
   RESET,
 } from "../../colors.js";
-import type { McpRefreshResult, McpServerList } from "../../mcp.js";
 import type { CliCommand, CliContext } from "../types.js";
 
 export const toolsCommand: CliCommand = {

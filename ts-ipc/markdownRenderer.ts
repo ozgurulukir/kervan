@@ -7,7 +7,6 @@ const ESC = "\x1b[";
 const RESET = `${ESC}0m`;
 const BOLD = `${ESC}1m`;
 const DIM = `${ESC}2m`;
-const ITALIC = `${ESC}3m`;
 const UNDERLINE = `${ESC}4m`;
 
 const FG_ORANGE = `${ESC}38;2;217;119;40m`;
@@ -15,8 +14,6 @@ const FG_BLUE = `${ESC}34m`;
 const FG_GREEN = `${ESC}32m`;
 const FG_GRAY = `${ESC}90m`;
 const FG_WHITE = `${ESC}37m`;
-const FG_CYAN = `${ESC}36m`;
-const FG_YELLOW = `${ESC}33m`;
 const BG_CODE = `${ESC}48;2;40;40;40m`;
 
 // Common keywords for syntax highlighting

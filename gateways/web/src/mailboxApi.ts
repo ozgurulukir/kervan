@@ -345,8 +345,6 @@ const JOURNAL_STATS_KEYS = [
   "peers_with_pending",
   "inbox_depth",
 ] as const;
-type DaemonJournalStatKey = (typeof JOURNAL_STATS_KEYS)[number];
-
 export function normalizeMailboxHealth(
   raw: unknown,
   warnings: string[],

@@ -6,7 +6,6 @@ import {
   abortCommand,
   allModularCommands,
   backCommand,
-  clearCommand,
   CommandRegistry,
   cronCommand,
   debugCommand,
@@ -41,7 +40,7 @@ function createMockContext(overrides: Partial<CliContext> = {}): CliContext {
     client: {
       connected: true,
       request: defaultReq,
-      call: async (method: string, ...args: any[]) => defaultReq(),
+      call: async (_method: string, ..._args: any[]) => defaultReq(),
       disconnect: async () => {},
     } as any,
     control: {
@@ -73,17 +72,11 @@ function createMockContext(overrides: Partial<CliContext> = {}): CliContext {
 describe("CommandRegistry", () => {
   test("registers command and finds by primary name or alias", () => {
     const registry = new CommandRegistry();
-    let executed = false;
-    let receivedArgs = "";
-
     const entry: CommandEntry = {
       names: ["/quit", "/exit", "/q"],
       section: "Session & Info",
       help: "Disconnect",
-      handler: async (args: string) => {
-        executed = true;
-        receivedArgs = args;
-      },
+      handler: async (_args: string) => {},
     };
 
     registry.register(entry);

@@ -1,55 +1,52 @@
+// Pre-commit gate. SECURITY (#473): commands are built WITHOUT interpolating
+// staged filenames into shell strings. lint-staged appends (and escapes) the
+// staged files itself when a command is a plain string, so a crafted
+// filename on a malicious branch cannot execute shell metacharacters on the
+// committer's machine at commit time.
+//
+// Per-package typecheck needs the package list, so those commands are
+// returned as fixed strings with no filenames in them at all.
+const packages = [
+  "gateways/web",
+  "gateways/feishu",
+  "gateways/whatsapp",
+  "gateways/telegram",
+  "ts-ipc",
+];
+
+/** Returns the fixed typecheck commands for the affected packages (no filenames). */
+function typecheckCommands(filenames) {
+  const affected = new Set();
+  for (const f of filenames) {
+    for (const pkg of packages) {
+      if (f.startsWith(pkg + "/")) affected.add(pkg);
+    }
+  }
+  const cmds = [...affected].map((pkg) => `npm run typecheck -w ${pkg}`);
+  // Root-level TS files, or no workspace match, typecheck the whole tree.
+  const hasRootTs = filenames.some((f) => {
+    const parts = f.split("/");
+    return parts.length <= 1 || !packages.includes(parts[0]);
+  });
+  if (hasRootTs || affected.size === 0) cmds.push("npm run typecheck");
+  return cmds;
+}
+
 export default {
-  // 1. Web / TS Tarafı: Biçimlendirme, Lint ve Tip Kontrolü
   "*.{js,jsx}": ["prettier --write", "eslint --fix"],
   "*.{json,md,yml,yaml}": ["prettier --write"],
-  // TS dosyalarında değişiklik varsa tüm projenin tip doğrulaması çalışır
-  "*.{ts,tsx}": (filenames) => {
-    const formatCmds = filenames.map((f) => `prettier --write ${f}`);
-    const lintCmds = filenames.map((f) => `eslint --fix ${f}`);
-
-    const packages = [
-      "gateways/web",
-      "gateways/feishu",
-      "gateways/whatsapp",
-      "gateways/telegram",
-      "ts-ipc",
-    ];
-    const typecheckCmds = [];
-    const affectedPkgs = new Set();
-
-    for (const f of filenames) {
-      for (const pkg of packages) {
-        if (f.startsWith(pkg + "/")) {
-          affectedPkgs.add(pkg);
-        }
-      }
-    }
-
-    // Her etkilenen paket için kendi typecheck'i
-    for (const pkg of affectedPkgs) {
-      typecheckCmds.push(`cd ${pkg} && npm run typecheck`);
-    }
-
-    // Kök seviyesindeki .ts/.tsx dosyaları için kök typecheck
-    const hasRootTs = filenames.some((f) => {
-      const parts = f.split("/");
-      return parts.length <= 1 || !packages.includes(parts[0]);
-    });
-    if (hasRootTs || affectedPkgs.size === 0) {
-      typecheckCmds.push("npm run typecheck");
-    }
-
-    return [...formatCmds, ...lintCmds, ...typecheckCmds];
-  },
-
-  // 2. Rust Tarafı: Otomatik Format, Clippy ve Cargo Check
-  "*.rs": (filenames) => {
-    const formatCmds = filenames.map((f) => `rustfmt --edition 2021 ${f}`);
-    const checkCmds = [
-      ...filenames.map((f) => `rustfmt --edition 2021 --check ${f}`),
+  // Static strings receive staged paths safely via lint-staged's argv builder;
+  // functions return whole-package/whole-crate commands with no filenames.
+  "*.{ts,tsx}": [
+    "prettier --write",
+    "eslint --fix",
+    (filenames) => typecheckCommands(filenames),
+  ],
+  "*.rs": [
+    "rustfmt --edition 2021",
+    () => [
       "cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
       "cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
-    ];
-    return [...formatCmds, ...checkCmds];
-  },
+    ],
+  ],
 };

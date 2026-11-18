@@ -329,7 +329,7 @@ export function createCommandHandlers(
     }
   }
 
-  async function handleQuit(chatId: number): Promise<string> {
+  async function handleQuit(_chatId: number): Promise<string> {
     // Send goodbye, then shut down the gateway process
     setTimeout(() => {
       logger.info("Quit requested via Telegram");
@@ -517,7 +517,7 @@ export function createCommandHandlers(
         if (!featureName)
           return "Usage: /spec new <feature-name> [requirements|design]";
         const workflow = parts[2] || "requirements";
-        const result = await ipcClient.request<any>("specNew", {
+        await ipcClient.request<any>("specNew", {
           feature_name: featureName,
           workflow,
         });
@@ -739,18 +739,18 @@ export function createCommandHandlers(
     string,
     (args: string, chatId: number) => Promise<string> | string
   > = {
-    "/tools": (args) => handleTools(),
+    "/tools": (_args) => handleTools(),
     "/health": (args) => handleHealth(args),
-    "/skills": (args) => handleSkills(),
+    "/skills": (_args) => handleSkills(),
     "/mcp": (args) => handleMcp(args),
-    "/plugins": (args) => handlePlugins(),
-    "/compact": (args) => handleCompact(),
-    "/think": (args) => handleThink(),
+    "/plugins": (_args) => handlePlugins(),
+    "/compact": (_args) => handleCompact(),
+    "/think": (_args) => handleThink(),
     "/model": (args) => handleModel(args),
-    "/diff": (args) => handleDiff(),
+    "/diff": (_args) => handleDiff(),
     "/commit": (args) => handleCommit(args),
-    "/git": (args) => handleGit(),
-    "/abort": (args) => handleAbort(),
+    "/git": (_args) => handleGit(),
+    "/abort": (_args) => handleAbort(),
     "/help": () => handleHelp(),
     "/status": () => handleStatus(),
     "/start": (_args, chatId) => handleStart(chatId),

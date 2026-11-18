@@ -579,7 +579,6 @@ test("a table spec without the opt-in renders no export affordance", () => {
 });
 
 test("the CSV button downloads BOM + model, the MD button copies", async () => {
-  const ui = loadSmartUi();
   const spec = {
     type: "table",
     export: true,

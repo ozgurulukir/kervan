@@ -9,9 +9,12 @@ This is enforced in CI by `scripts/check-file-length.mjs`; the self-tests are
 ## The rule
 
 - **Limit:** 300 lines per file.
-- **Counted:** every tracked `*.rs`, `*.ts`, `*.tsx` file from `git ls-files`.
-- **Excluded:** `*.test.ts`, `*.test.tsx`, and anything under
-  `kervan-core/tests/` — test fixtures are allowed to be lists.
+- **Counted:** every tracked `*.rs`, `*.ts`, `*.tsx`, `*.js`, `*.mjs`,
+  `*.cjs`, `*.sh`, `*.ps1` file from `git ls-files` (#473: the gateway
+  bundles and ops scripts were previously unbounded).
+- **Excluded:** `*.test.*` (any language), anything under
+  `kervan-core/tests/`, and `deploy/` — test fixtures are allowed to be
+  lists, and deploy scripts are ops artifacts tracked separately.
 - **Grandfathered:** files already over 300 lines are pinned in
   `scripts/file-length-allowlist.json` with the size they had when they were
   pinned. A pinned file must not exceed its pinned number.

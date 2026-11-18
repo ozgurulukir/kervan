@@ -3,20 +3,44 @@
   "gateways/feishu/src/gateway.ts": 886,
   "gateways/telegram/src/commands.ts": 517,
   "gateways/telegram/src/escalations.ts": 321,
-  "gateways/telegram/src/gateway.ts": 1223,
+  "gateways/telegram/src/gateway.ts": {
+    "max": 1266,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "gateways/telegram/src/handlers.ts": 773,
+  "gateways/web/public/app.js": {
+    "max": 4364,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
+  "gateways/web/public/smartui.js": {
+    "max": 2394,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "gateways/web/src/mailboxApi.ts": 431,
   "gateways/web/src/server.ts": 908,
   "gateways/web/src/visualizer.ts": 376,
   "gateways/whatsapp/src/commands.ts": 381,
-  "gateways/whatsapp/src/gateway.ts": 869,
+  "gateways/whatsapp/src/gateway.ts": {
+    "max": 981,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "gateways/whatsapp/src/media.ts": 340,
   "gateways/whatsapp/src/session.ts": 453,
+  "install.sh": {
+    "max": 367,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/api/client.rs": 910,
   "kervan-core/src/api/fallback.rs": 370,
-  "kervan-core/src/api/openai_client.rs": 869,
+  "kervan-core/src/api/openai_client.rs": {
+    "max": 1136,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/bin/kervan-team.rs": 1300,
-  "kervan-core/src/config.rs": 3094,
+  "kervan-core/src/config.rs": {
+    "max": 3113,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/discovery/frontmatter.rs": 559,
   "kervan-core/src/discovery/mcp_config_tests.rs": 329,
   "kervan-core/src/discovery/skills.rs": 1173,
@@ -35,14 +59,30 @@
   "kervan-core/src/engine/catalog/layers/skills.rs": 335,
   "kervan-core/src/engine/catalog/naming.rs": 430,
   "kervan-core/src/engine/catalog/projection/graph.rs": 380,
-  "kervan-core/src/engine/catalog/projection/mod.rs": 554,
+  "kervan-core/src/engine/catalog/projection/mod.rs": {
+    "max": 622,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/engine/catalog/search/bm25.rs": 337,
   "kervan-core/src/engine/catalog/store.rs": 2141,
-  "kervan-core/src/engine/compact/mod.rs": 325,
-  "kervan-core/src/engine/cron.rs": 617,
+  "kervan-core/src/engine/compact/mod.rs": {
+    "max": 345,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
+  "kervan-core/src/engine/cost_tracker.rs": {
+    "max": 326,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
+  "kervan-core/src/engine/cron.rs": {
+    "max": 730,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/engine/cross_session_db.rs": 751,
   "kervan-core/src/engine/evolution.rs": 2769,
-  "kervan-core/src/engine/failover.rs": 356,
+  "kervan-core/src/engine/failover.rs": {
+    "max": 380,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/engine/fixture/engine/mod.rs": 391,
   "kervan-core/src/engine/fixture/engine/tests.rs": 679,
   "kervan-core/src/engine/fixture/registry.rs": 368,
@@ -66,9 +106,18 @@
   "kervan-core/src/engine/permission_gate/gate.rs": 568,
   "kervan-core/src/engine/permission_gate/types.rs": 427,
   "kervan-core/src/engine/projects.rs": 366,
-  "kervan-core/src/engine/prompt_injection.rs": 337,
-  "kervan-core/src/engine/query_engine.rs": 2809,
-  "kervan-core/src/engine/query_loop.rs": 2044,
+  "kervan-core/src/engine/prompt_injection.rs": {
+    "max": 420,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
+  "kervan-core/src/engine/query_engine.rs": {
+    "max": 2824,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
+  "kervan-core/src/engine/query_loop.rs": {
+    "max": 2293,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/engine/sandbox/mod.rs": 347,
   "kervan-core/src/engine/security.rs": 907,
   "kervan-core/src/engine/session_memory.rs": 399,
@@ -79,15 +128,27 @@
   "kervan-core/src/engine/task_manager.rs": 1008,
   "kervan-core/src/engine/team/budget.rs": 565,
   "kervan-core/src/engine/team/deliverables.rs": 990,
-  "kervan-core/src/engine/team/executor.rs": 3892,
+  "kervan-core/src/engine/team/executor.rs": {
+    "max": 4293,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/engine/team/policy.rs": 729,
   "kervan-core/src/engine/team/remote.rs": 331,
   "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": 1201,
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": 539,
-  "kervan-core/src/engine/team/scheduler.rs": 1731,
+  "kervan-core/src/engine/team/scheduler.rs": {
+    "max": 1755,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/engine/team/shared_state.rs": 946,
-  "kervan-core/src/engine/team/types.rs": 907,
-  "kervan-core/src/engine/team/worktree.rs": 905,
+  "kervan-core/src/engine/team/types.rs": {
+    "max": 957,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
+  "kervan-core/src/engine/team/worktree.rs": {
+    "max": 1059,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/engine/telemetry/collector.rs": 644,
   "kervan-core/src/engine/telemetry/export.rs": 329,
   "kervan-core/src/engine/telemetry/trends.rs": 415,
@@ -98,6 +159,14 @@
   "kervan-core/src/engine/template/types.rs": 306,
   "kervan-core/src/engine/token_counter.rs": 319,
   "kervan-core/src/engine/tool_health.rs": 385,
+  "kervan-core/src/engine/tool_loop.rs": {
+    "max": 303,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
+  "kervan-core/src/engine/tool_repair.rs": {
+    "max": 331,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/engine/transcript.rs": 1060,
   "kervan-core/src/engine/trust/registry.rs": 616,
   "kervan-core/src/engine/user_profile.rs": 688,
@@ -131,7 +200,10 @@
   "kervan-core/src/mesh/transport.rs": 1059,
   "kervan-core/src/mesh/worker.rs": 534,
   "kervan-core/src/mesh_cli.rs": 814,
-  "kervan-core/src/models/message.rs": 499,
+  "kervan-core/src/models/message.rs": {
+    "max": 504,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/models/task.rs": 507,
   "kervan-core/src/permissions/distributed_gate.rs": 328,
   "kervan-core/src/permissions/manager.rs": 989,
@@ -143,10 +215,16 @@
   "kervan-core/src/shared_client/projects.rs": 496,
   "kervan-core/src/shared_client/session.rs": 403,
   "kervan-core/src/shared_client/system.rs": 553,
-  "kervan-core/src/shared_client/team.rs": 972,
+  "kervan-core/src/shared_client/team.rs": {
+    "max": 996,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/skills_cli.rs": 758,
   "kervan-core/src/skills_install.rs": 2277,
-  "kervan-core/src/startup.rs": 2974,
+  "kervan-core/src/startup.rs": {
+    "max": 2975,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/team_cli/catalog_cli/list.rs": 340,
   "kervan-core/src/tools/builtins/bash_tool.rs": 710,
   "kervan-core/src/tools/builtins/catalog_tool.rs": 1430,
@@ -167,7 +245,10 @@
   "kervan-core/src/tools/builtins/subagent_task.rs": 815,
   "kervan-core/src/tools/builtins/task_tool.rs": 395,
   "kervan-core/src/tools/builtins/task_tool_tests.rs": 372,
-  "kervan-core/src/tools/builtins/team_tool.rs": 2447,
+  "kervan-core/src/tools/builtins/team_tool.rs": {
+    "max": 2533,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "kervan-core/src/tools/builtins/todo_write_tool.rs": 419,
   "kervan-core/src/tools/builtins/tool_search_tool.rs": 314,
   "kervan-core/src/tools/builtins/unified_search_tool.rs": 548,
@@ -176,6 +257,10 @@
   "kervan-core/src/tools/builtins/web_search_tool.rs": 334,
   "kervan-core/src/tools/executor.rs": 3289,
   "kervan-core/src/trust_gate.rs": 521,
+  "scripts/check-file-length.mjs": {
+    "max": 867,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "ts-ipc/cli.ts": 2786,
   "ts-ipc/cli/commandTable.ts": 302,
   "ts-ipc/cli/commands/meshActions.ts": 312,
@@ -185,12 +270,22 @@
   "ts-ipc/cli/commands/team.ts": 343,
   "ts-ipc/client.ts": 315,
   "ts-ipc/config.ts": 676,
-  "ts-ipc/daemon.ts": 337,
+  "ts-ipc/daemon.ts": {
+    "max": 349,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "ts-ipc/gateway/commandBridge.ts": 2332,
   "ts-ipc/markdownRenderer.ts": 313,
-  "ts-ipc/onboard.ts": 751,
+  "ts-ipc/onboard.ts": {
+    "max": 786,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "ts-ipc/protocol/methods.ts": 408,
   "ts-ipc/protocol/payloads.ts": 1031,
+  "ts-ipc/providerProbe.ts": {
+    "max": 394,
+    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  },
   "ts-ipc/tui/components/App.tsx": 358,
   "ts-ipc/tui/state.ts": 356
 }

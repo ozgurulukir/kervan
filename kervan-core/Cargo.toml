@@ -65,6 +65,12 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+# Keep integer-overflow checks in the shipped binary (#474): the test suite
+# runs under the default dev profile where overflow checks are on, so the
+# release profile must not silently diverge from what the tests exercised.
+# panic = "abort" is deliberate: a panic in any spawned task takes the whole
+# daemon down; the trade-off is documented in docs/RELEASE.md.
+overflow-checks = true
 
 # Unified lint policy. `cargo clippy` (used by `make check-all` / CI) enforces
 # `-D warnings` on the command line; these table entries additionally make the

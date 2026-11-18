@@ -52,13 +52,12 @@ import {
   parseCommand,
   isRegisteredCommand,
   dispatchCommand,
-  formatHelp,
   COMMAND_REGISTRY,
   setGatewayInfo,
   setDaemonMetrics,
   setDaemonInfo,
 } from "./commands.js";
-import { MediaHandler, isImageFile } from "./media.js";
+import { MediaHandler } from "./media.js";
 
 const logger = createLogger("whatsapp");
 
@@ -800,7 +799,7 @@ export class WhatsAppGateway {
   /**
    * 4.4 — Graceful shutdown: SIGTERM/SIGINT, save auth, close UDS, 10s force exit.
    */
-  private setupShutdownHandlers(sock: any): void {
+  private setupShutdownHandlers(_sock: any): void {
     const shutdown = async (signal: string) => {
       if (this.shuttingDown) return;
       this.shuttingDown = true;
