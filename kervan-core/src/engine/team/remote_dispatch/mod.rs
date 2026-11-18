@@ -34,6 +34,8 @@ use tokio::sync::RwLock;
 
 mod attestation;
 mod cas_return;
+#[cfg(test)]
+mod cas_return_tests;
 mod dispatch;
 mod task;
 mod transport;

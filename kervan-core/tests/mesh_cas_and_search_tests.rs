@@ -544,3 +544,256 @@ async fn test_cas_legacy_unattributed_blob_serves_wildcard_peer() {
     assert_eq!(std::fs::read(&path).unwrap(), artifact);
     assert!(pair.caller_store.contains(&sha));
 }
+
+#[test]
+fn test_serve_path_requires_matching_project_attribution() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CasStore::new(dir.path().join("cas")).unwrap();
+    let bytes = b"project-b-only secret deliverable".to_vec();
+    let sha = sha_hex(&bytes);
+    store.write_bytes(&sha, &bytes).unwrap();
+    store.record_attribution(&sha, "project-b");
+
+    assert!(
+        store
+            .serve_path(&format!("urn:kervan:artifact:project-b:{sha}"), &sha, false)
+            .is_some(),
+        "matching project attribution must serve"
+    );
+    assert!(
+        store
+            .serve_path(&format!("urn:kervan:artifact:project-a:{sha}"), &sha, false)
+            .is_none(),
+        "cross-project digest fetch must fail closed"
+    );
+    assert!(
+        store
+            .serve_path(&format!("urn:kervan:artifact:project-a:{sha}"), &sha, true)
+            .is_none(),
+        "an attributed blob must not serve to a mismatched project even with wildcard"
+    );
+}
+
+#[test]
+fn test_unattributed_blob_fails_closed_unless_allow_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CasStore::new(dir.path().join("cas")).unwrap();
+    let bytes = b"legacy unattributed blob".to_vec();
+    let sha = sha_hex(&bytes);
+    store.write_bytes(&sha, &bytes).unwrap();
+    let urn = format!("urn:kervan:artifact:project-a:{sha}");
+    assert!(store.serve_path(&urn, &sha, false).is_none());
+    assert!(store.serve_path(&urn, &sha, true).is_some());
+}
+
+#[tokio::test]
+async fn test_attribution_persists_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let cas_dir = dir.path().join("cas");
+    let bytes = b"persisted attribution".to_vec();
+    let sha = sha_hex(&bytes);
+    {
+        let store = CasStore::new(&cas_dir).unwrap();
+        store.write_bytes(&sha, &bytes).unwrap();
+        store.attribute(&sha, "alpha").await;
+    }
+    let reopened = CasStore::new(&cas_dir).unwrap();
+    assert!(reopened.is_attributed(&sha, "alpha"));
+    assert!(!reopened.is_attributed(&sha, "beta"));
+}
+
+#[test]
+fn test_peer_allows_all_projects_wildcard_only() {
+    use kervan_core::mesh::cas::peer_allows_all_projects;
+    let base = MeshPeer {
+        node_id: "p".into(),
+        node_urn: "urn:kervan:node:p".into(),
+        alias: "p".into(),
+        public_key_base64: "k".into(),
+        trust_tier: TrustTier::Worker,
+        endpoints: vec![],
+        first_seen_at: 0,
+        last_seen_at: 0,
+        pinned_at: 0,
+        allowed_projects: vec!["*".into()],
+        last_seen_seq: 0,
+    };
+    assert!(peer_allows_all_projects(&base));
+    let mut scoped = base.clone();
+    scoped.allowed_projects = vec!["project-a".into()];
+    assert!(!peer_allows_all_projects(&scoped));
+    let mut untrusted = base;
+    untrusted.trust_tier = TrustTier::Untrusted;
+    assert!(!peer_allows_all_projects(&untrusted));
+}
+
+#[test]
+fn test_store_budget_evicts_least_recently_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let budget = 2000u64;
+    let store = CasStore::with_budget(dir.path().join("cas"), budget).unwrap();
+    assert_eq!(store.budget_bytes(), budget);
+
+    let make_blob = |i: u8, offset_secs: u64| -> String {
+        let payload = vec![i; 1000];
+        let sha = sha_hex(&payload);
+        let path = store.write_bytes(&sha, &payload).unwrap();
+        let base = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(offset_secs))
+            .unwrap();
+        sha
+    };
+    let sha_a = make_blob(1, 0);
+    let sha_b = make_blob(2, 10);
+    let sha_c = make_blob(3, 20);
+    // Re-open triggers startup budget enforcement across the stamped mtimes.
+    let reopened = CasStore::with_budget(dir.path().join("cas"), budget).unwrap();
+    assert!(
+        !reopened.contains(&sha_a),
+        "oldest blob must be evicted first"
+    );
+    assert!(reopened.contains(&sha_b), "newer blob must survive");
+    assert!(reopened.contains(&sha_c), "newest blob must survive");
+    assert!(reopened.store_size_bytes() <= budget);
+}
+
+#[test]
+fn test_zero_budget_disables_enforcement() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CasStore::with_budget(dir.path().join("cas"), 0).unwrap();
+    for i in 0u8..5 {
+        let payload = vec![7u8 + i; 10_000];
+        let sha = sha_hex(&payload);
+        store.write_bytes(&sha, &payload).unwrap();
+    }
+    assert!(store.store_size_bytes() > 10_000);
+}
+
+#[test]
+fn test_store_size_counts_blobs_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let cas_dir = dir.path().join("cas");
+    let store = CasStore::new(&cas_dir).unwrap();
+    let payload = vec![9u8; 4096];
+    let sha = sha_hex(&payload);
+    store.write_bytes(&sha, &payload).unwrap();
+    std::fs::write(store.staging_path("inflight"), vec![0u8; 99_999]).unwrap();
+    std::fs::write(cas_dir.join("memo.json"), b"{}").unwrap();
+    assert_eq!(store.store_size_bytes(), 4096);
+}
+
+#[test]
+fn test_eviction_prunes_attribution_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CasStore::with_budget(dir.path().join("cas"), 500).unwrap();
+    let payload = vec![3u8; 400];
+    let sha = sha_hex(&payload);
+    store.write_bytes(&sha, &payload).unwrap();
+    store.record_attribution(&sha, "project-x");
+    assert!(store.is_attributed(&sha, "project-x"));
+
+    let new_payload = vec![4u8; 400];
+    let new_sha = sha_hex(&new_payload);
+    store.write_bytes(&new_sha, &new_payload).unwrap();
+    store.record_attribution(&new_sha, "project-x");
+
+    assert!(!store.contains(&sha), "old blob must be evicted at the cap");
+    assert!(!store.is_attributed(&sha, "project-x"));
+    assert!(store.contains(&new_sha));
+    assert!(store.is_attributed(&new_sha, "project-x"));
+}
+
+#[test]
+fn test_store_cache_and_contains() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = CasStore::new(dir.path().join("cas")).unwrap();
+    let bytes = b"hello deliverable".to_vec();
+    let sha = sha_hex(&bytes);
+    assert!(!store.contains(&sha));
+    store.write_bytes(&sha, &bytes).unwrap();
+    assert!(store.contains(&sha));
+    assert_eq!(store.read(&sha).unwrap(), bytes);
+}
+
+#[test]
+fn test_staging_verifies_and_commits() {
+    use kervan_core::mesh::cas::{CasStagingReceiver, ChunkOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let store = CasStore::new(dir.path().join("cas")).unwrap();
+    let payload = vec![0xABu8; CAS_CHUNK_SIZE * 2 + 17];
+    let sha = sha_hex(&payload);
+    let mut staging = CasStagingReceiver::new(&store, &sha).unwrap();
+    let mut offset = 0u64;
+    let total = payload.len() as u64;
+    for chunk in payload.chunks(CAS_CHUNK_SIZE) {
+        let is_last = offset + chunk.len() as u64 >= total;
+        let outcome = staging.write_chunk(offset, chunk, is_last).unwrap();
+        if is_last {
+            assert_eq!(
+                outcome,
+                ChunkOutcome::Complete {
+                    digest: sha.clone()
+                }
+            );
+        } else {
+            assert_eq!(outcome, ChunkOutcome::More);
+        }
+        offset += chunk.len() as u64;
+    }
+    let cache = staging.commit(&store).unwrap();
+    assert_eq!(std::fs::read(&cache).unwrap(), payload);
+}
+
+#[test]
+fn test_staging_rejects_corrupt_final_chunk() {
+    use kervan_core::mesh::cas::{CasStagingReceiver, ChunkOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let store = CasStore::new(dir.path().join("cas")).unwrap();
+    let payload = vec![0x01u8; 1024];
+    let wrong_sha = sha_hex(&[0x02u8; 1024]);
+    let mut staging = CasStagingReceiver::new(&store, &wrong_sha).unwrap();
+    let outcome = staging.write_chunk(0, &payload, true).unwrap();
+    assert_eq!(
+        outcome,
+        ChunkOutcome::ChecksumMismatch {
+            digest: sha_hex(&payload)
+        }
+    );
+    assert!(staging.staging_path().exists());
+    staging.purge();
+    assert!(!staging.staging_path().exists());
+}
+
+#[test]
+fn test_resume_from_partial() {
+    use kervan_core::mesh::cas::{CasStagingReceiver, ChunkOutcome};
+    let dir = tempfile::tempdir().unwrap();
+    let store = CasStore::new(dir.path().join("cas")).unwrap();
+    let payload = vec![0x5Au8; CAS_CHUNK_SIZE * 3];
+    let sha = sha_hex(&payload);
+    let partial = store.staging_path("partial-1");
+    std::fs::write(&partial, &payload[..CAS_CHUNK_SIZE]).unwrap();
+    let mut staging = CasStagingReceiver::resume(&sha, &partial).unwrap();
+    assert_eq!(staging.received(), CAS_CHUNK_SIZE as u64);
+    let mut offset = CAS_CHUNK_SIZE as u64;
+    let total = payload.len() as u64;
+    for chunk in payload[CAS_CHUNK_SIZE..].chunks(CAS_CHUNK_SIZE) {
+        let is_last = offset + chunk.len() as u64 >= total;
+        let outcome = staging.write_chunk(offset, chunk, is_last).unwrap();
+        if is_last {
+            assert_eq!(
+                outcome,
+                ChunkOutcome::Complete {
+                    digest: sha.clone()
+                }
+            );
+        }
+        offset += chunk.len() as u64;
+    }
+    let cache = staging.commit(&store).unwrap();
+    assert_eq!(std::fs::read(&cache).unwrap(), payload);
+}

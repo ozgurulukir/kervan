@@ -1,38 +1,11 @@
-// Multi-Stream Inbound Router & Production Meta-Tool Dispatcher
 //
-// Invariants:
-// 1. One reader task per peer connection routes inbound frames by stream id:
-//    Stream 0x03 to the event bridge, Stream 0x04 to the agent mailbox (inbound
-//    envelopes are gate-checked and acked; acks retire the sender's queue),
-//    Stream 0x05 to pending-response correlation first and the MeshWorker
-//    sandbox second, Stream 0x07 to the DistributedAbortHandler, and Stream
-//    0x08 to the federated search leg (inbound requests are served from the
-//    local search closure; inbound responses resolve pending scatter queries).
-//    A single writer task drains the per-peer outbound channel, so exactly one
-//    task ever writes to the socket.
-// 2. Outbound meta-tool RPCs correlate responses by `call_id` and are bounded
-//    by a dispatch timeout; inbound results are only accepted for pending
-//    calls (anti-replay at the transport layer, in addition to envelope
-//    verification at the caller). Outbound federated-search queries correlate
-//    responses by `request_id` under the same pending-call contract.
-// 3. Inbound execution requests are gated structurally on EVERY request
-//    (issue #412): the caller must be a pinned peer at or above
-//    `MIN_INBOUND_EXECUTION_TIER`, and a declared `project_slug` must pass the
-//    tenant boundary (`peer.allows_project`, fail-closed). Refused requests
-//    and executed ones each emit a `remote_tool.executed` audit event.
-//    Inbound federated-search requests from peers absent from the pinned
-//    registry are dropped, and per-item project filtering plus secret
-//    scrubbing happen on the answering node before any bytes leave it.
-// 4. Worker execution failures are answered with signed error envelopes so
-//    the caller's attestation contract stays intact end-to-end.
 
 use super::abort::{DistributedAbortHandler, DistributedAbortSignal};
 use super::attestation::ToolAttestationEnvelope;
 use super::bridge::{MeshEventBridge, MeshSubscriptionFilter};
 use super::cas::{
-    decode_chunk, encode_chunk, extract_project_from_urn, peer_allows_all_projects,
-    peer_allows_urn, ArtifactChunkFrame, CasAck, CasServeHandler, CasStagingReceiver, CasStore,
-    CasTransferError, ChunkOutcome, FetchArtifactRequest, CAS_CHUNK_SIZE, CAS_MAX_TRANSFER_BYTES,
+    ArtifactChunkFrame, CasAck, CasServeHandler, CasStagingReceiver, CasStore, CasTransferError,
+    FetchArtifactRequest, CAS_MAX_TRANSFER_BYTES,
 };
 use super::events_feed::{emit_global, EventKind, FeedEvent};
 use super::framing::{
@@ -62,7 +35,6 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Notify, RwLock, Semaphore};
 use tokio_util::codec::Framed;
@@ -117,11 +89,11 @@ struct PendingSearch {
 }
 
 /// In-flight CAS deliverable transfer awaiting streaming chunks from a peer.
-struct PendingCas {
-    tx: oneshot::Sender<Result<std::path::PathBuf, CasTransferError>>,
-    node_id: String,
-    store: Arc<CasStore>,
-    staging: Arc<Mutex<CasStagingReceiver>>,
+pub(super) struct PendingCas {
+    pub(super) tx: oneshot::Sender<Result<std::path::PathBuf, CasTransferError>>,
+    pub(super) node_id: String,
+    pub(super) store: Arc<CasStore>,
+    pub(super) staging: Arc<Mutex<CasStagingReceiver>>,
 }
 
 /// Removes its pending search entry unless disarmed after a successful
@@ -144,16 +116,16 @@ impl Drop for PendingSearchGuard {
 }
 
 #[derive(Clone)]
-struct PeerConnection {
-    session: Arc<NoiseSession>,
+pub(super) struct PeerConnection {
+    pub(super) session: Arc<NoiseSession>,
     tx: mpsc::Sender<MeshFrame>,
 }
 
 /// Per-connection stream multiplexer doubling as the production
 /// [`RemoteToolDispatcher`] over Fleet Mesh Stream 0x05.
 pub struct MeshStreamRouter {
-    identity: NodeIdentity,
-    registry: Arc<RwLock<PeerRegistry>>,
+    pub(super) identity: NodeIdentity,
+    pub(super) registry: Arc<RwLock<PeerRegistry>>,
     bridge: RwLock<Option<Arc<MeshEventBridge>>>,
     worker: RwLock<Option<Arc<MeshWorker>>>,
     abort: DistributedAbortHandler,
@@ -162,8 +134,8 @@ pub struct MeshStreamRouter {
     search_handler: RwLock<Option<Arc<FederatedSearchHandler>>>,
     search_local: RwLock<Option<LocalFederatedSearch>>,
     cas_store: RwLock<Option<Arc<CasStore>>>,
-    cas_serve: RwLock<Option<Arc<CasServeHandler>>>,
-    cas_max_bytes: RwLock<usize>,
+    pub(super) cas_serve: RwLock<Option<Arc<CasServeHandler>>>,
+    pub(super) cas_max_bytes: RwLock<usize>,
     mailbox: RwLock<Option<Arc<AgentMailbox>>>,
     /// Global cap on concurrently executing inbound frame handlers
     /// (mailbox envelope, federated search, CAS fetch; issue #448). Frames
@@ -173,8 +145,8 @@ pub struct MeshStreamRouter {
     inbound_permits: RwLock<Arc<Semaphore>>,
     pending: Mutex<HashMap<String, PendingCall>>,
     pending_searches: Arc<Mutex<HashMap<String, PendingSearch>>>,
-    pending_cas: Mutex<HashMap<String, PendingCas>>,
-    connections: Mutex<HashMap<String, PeerConnection>>,
+    pub(super) pending_cas: Mutex<HashMap<String, PendingCas>>,
+    pub(super) connections: Mutex<HashMap<String, PeerConnection>>,
     dial_lock: tokio::sync::Mutex<()>,
     shutdown_notify: Arc<Notify>,
 }
@@ -378,7 +350,6 @@ impl MeshStreamRouter {
         let framed = Framed::new(stream, MeshFrameCodec);
         let (mut sink, mut reader) = framed.split();
 
-        // Writer task: the only writer to this socket.
         let w_notify = self.shutdown_notify.clone();
         tokio::spawn(async move {
             let mut rx = rx;
@@ -399,7 +370,6 @@ impl MeshStreamRouter {
             }
         });
 
-        // Reader task: multiplex inbound frames by stream id.
         let r_self = self.clone();
         let r_id = node_id.to_string();
         let r_session = session.clone();
@@ -535,8 +505,6 @@ impl MeshStreamRouter {
                 self.handle_meta_tool_frame(node_id, session, frame).await;
             }
             MeshFrameType::MailboxEnvelope if frame.stream_id == AGENT_MAILBOX_STREAM_ID => {
-                // Concurrency cap (issue #448): refuse with a retryable
-                // overflow ack instead of spawning an unbounded handler.
                 let Some(permit) = self.claim_inbound_permit().await else {
                     self.refuse_saturated_mailbox(node_id, session, frame);
                     return;
@@ -555,8 +523,6 @@ impl MeshStreamRouter {
             MeshFrameType::FederatedSearchRequest
                 if frame.stream_id == FEDERATED_SEARCH_STREAM_ID =>
             {
-                // Concurrency cap (issue #448): answer with an empty response
-                // instead of spawning a cross-project scan per frame.
                 let Some(permit) = self.claim_inbound_permit().await else {
                     self.refuse_saturated_search(node_id, session, frame);
                     return;
@@ -575,8 +541,6 @@ impl MeshStreamRouter {
                 self.resolve_search_response(node_id, session, frame);
             }
             MeshFrameType::CasFetchRequest if frame.stream_id == CAS_STREAM_ID => {
-                // Concurrency cap (issue #448): refuse with a negative ack
-                // instead of spawning an unbounded handler.
                 let Some(permit) = self.claim_inbound_permit().await else {
                     self.refuse_saturated_cas_fetch(node_id, session, frame);
                     return;
@@ -599,7 +563,7 @@ impl MeshStreamRouter {
         }
     }
 
-    fn decrypt_and_parse<T: serde::de::DeserializeOwned>(
+    pub(super) fn decrypt_and_parse<T: serde::de::DeserializeOwned>(
         session: &NoiseSession,
         payload: &[u8],
         node_id: &str,
@@ -648,8 +612,6 @@ impl MeshStreamRouter {
             );
             return;
         };
-        // Spoof-corroboration: when the claimed originating URN resolves to a
-        // pinned peer, it must be the authenticated requester itself.
         if let Some(claimed_id) = self
             .registry
             .read()
@@ -683,124 +645,6 @@ impl MeshStreamRouter {
             }
             super::abort::AbortOutcome::UnknownExecution => {}
         }
-    }
-
-    /// Negative acks for inbound frames refused at the concurrency cap
-    /// (issue #448). Each stream gets the refusal its peer can act on: the
-    /// mailbox ack reuses the retryable overflow reason, CAS fetch answers
-    /// with a refused transfer, federated search answers empty.
-    fn refuse_saturated_mailbox(
-        &self,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
-        eprintln!(
-            "[mesh-router] [warn] mailbox envelope from peer '{node_id}' refused: inbound handler cap saturated"
-        );
-        if let Some(envelope) = Self::decrypt_and_parse::<MailboxEnvelope>(
-            session,
-            &frame.payload,
-            node_id,
-            "MailboxEnvelope",
-        ) {
-            let ack = MailboxAck {
-                message_id: envelope.message_id,
-                accepted: false,
-                reason: Some(super::mailbox::MAILBOX_INBOX_OVERFLOW_REASON.to_string()),
-            };
-            if let Ok(bytes) = serde_json::to_vec(&ack) {
-                self.send_frame_encrypted(
-                    node_id,
-                    AGENT_MAILBOX_STREAM_ID,
-                    MeshFrameType::MailboxAck,
-                    &bytes,
-                );
-            }
-        }
-    }
-
-    fn refuse_saturated_search(
-        &self,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
-        eprintln!(
-            "[mesh-router] [warn] federated search from peer '{node_id}' refused: inbound handler cap saturated"
-        );
-        if let Some(request) = Self::decrypt_and_parse::<FederatedSearchRequest>(
-            session,
-            &frame.payload,
-            node_id,
-            "FederatedSearchRequest",
-        ) {
-            let response = FederatedSearchResponse {
-                request_id: request.request_id,
-                peer_node_id: self.identity.node_id.clone(),
-                peer_alias: String::new(),
-                results: Vec::new(),
-                execution_ms: 0,
-            };
-            if let Ok(bytes) = serde_json::to_vec(&response) {
-                self.send_frame_encrypted(
-                    node_id,
-                    FEDERATED_SEARCH_STREAM_ID,
-                    MeshFrameType::FederatedSearchResponse,
-                    &bytes,
-                );
-            }
-        }
-    }
-
-    fn refuse_saturated_cas_fetch(
-        &self,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
-        eprintln!(
-            "[mesh-router] [warn] CAS fetch from peer '{node_id}' refused: inbound handler cap saturated"
-        );
-        if let Some(req) = Self::decrypt_and_parse::<FetchArtifactRequest>(
-            session,
-            &frame.payload,
-            node_id,
-            "FetchArtifactRequest",
-        ) {
-            let ack = CasAck {
-                transfer_id: req.transfer_id,
-                urn: req.urn,
-                ok: false,
-                sha256: String::new(),
-                reason: Some("node busy: inbound handler cap saturated; retry".to_string()),
-            };
-            if let Ok(bytes) = serde_json::to_vec(&ack) {
-                self.send_frame_encrypted(node_id, CAS_STREAM_ID, MeshFrameType::CasAck, &bytes);
-            }
-        }
-    }
-
-    /// Fire-and-forget encrypted send used by the refusal helpers (no error
-    /// surface: the peer simply times out and retries if the link is dead).
-    fn send_frame_encrypted(
-        &self,
-        node_id: &str,
-        stream_id: u16,
-        frame_type: MeshFrameType,
-        plaintext: &[u8],
-    ) {
-        let cipher = {
-            let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            match conns.get(node_id) {
-                Some(conn) => match conn.session.encrypt(plaintext) {
-                    Ok(c) => c,
-                    Err(_) => return,
-                },
-                None => return,
-            }
-        };
-        self.send_frame(node_id, MeshFrame::new(stream_id, frame_type, cipher));
     }
 
     /// Serves an inbound Stream 0x04 envelope: peers absent from the pinned
@@ -1011,348 +855,6 @@ impl MeshStreamRouter {
 
     // --- CAS deliverable transfer (Stream 0x06) -------------------------------
 
-    /// Serves an inbound `CasFetchRequest`: fails closed for unpinned peers,
-    /// refuses unauthorized projects, then corroborates the request URN's
-    /// project against the blob's recorded attribution (issue #447 — the
-    /// digest alone never authorizes a serve) and STREAMS verified chunks
-    /// from disk in bounded 44-KiB reads (issue #448 — the blob is never
-    /// materialized whole into memory). Each failure path answers with a
-    /// `CasAck { ok: false }` so the receiver resolves its pending transfer
-    /// instead of hanging.
-    async fn handle_cas_fetch(
-        self: &Arc<Self>,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
-        let serve = self.cas_serve.read().await.clone();
-        let Some(serve) = serve else {
-            return;
-        };
-        let max_bytes = *self.cas_max_bytes.read().await;
-        let Some(req) = Self::decrypt_and_parse::<FetchArtifactRequest>(
-            session,
-            &frame.payload,
-            node_id,
-            "FetchArtifactRequest",
-        ) else {
-            return;
-        };
-        let peer = self.registry.read().await.get_peer(node_id).cloned();
-        let Some(peer) = peer else {
-            eprintln!(
-                "[mesh-router] Dropping CAS fetch from unpinned peer '{node_id}' (tenant boundary, fail-closed)"
-            );
-            self.send_cas_ack(node_id, &req, false, Some("unpinned peer".to_string()))
-                .await;
-            return;
-        };
-
-        if !peer_allows_urn(&peer, &req.urn) {
-            self.send_cas_ack(
-                node_id,
-                &req,
-                false,
-                Some(format!("unauthorized project for '{}'", req.urn)),
-            )
-            .await;
-            return;
-        }
-
-        // Tenant binding on BOTH identifiers (issue #447): the blob must be
-        // attributed to the request URN's project. Only a peer whose
-        // allowlist covers every project may serve unattributed (legacy)
-        // blobs.
-        let allow_unattributed = peer_allows_all_projects(&peer);
-        let Some(blob_path) = serve
-            .resolve(&req.urn, &req.expected_sha256, allow_unattributed)
-            .await
-        else {
-            self.send_cas_ack(
-                node_id,
-                &req,
-                false,
-                Some(format!(
-                    "artifact '{}' not found or not attributed to this project",
-                    req.urn
-                )),
-            )
-            .await;
-            return;
-        };
-
-        let mut blob = match tokio::fs::File::open(&blob_path).await {
-            Ok(f) => f,
-            Err(e) => {
-                self.send_cas_ack(
-                    node_id,
-                    &req,
-                    false,
-                    Some(format!("artifact read failed: {e}")),
-                )
-                .await;
-                return;
-            }
-        };
-        let total = match blob.metadata().await {
-            Ok(m) => m.len(),
-            Err(e) => {
-                self.send_cas_ack(
-                    node_id,
-                    &req,
-                    false,
-                    Some(format!("artifact stat failed: {e}")),
-                )
-                .await;
-                return;
-            }
-        };
-
-        if total > max_bytes as u64 {
-            self.send_cas_ack(
-                node_id,
-                &req,
-                false,
-                Some(format!("artifact exceeds {} byte cap", max_bytes)),
-            )
-            .await;
-            return;
-        }
-
-        let mut offset = req.start_offset.min(total);
-        if offset > 0 && blob.seek(std::io::SeekFrom::Start(offset)).await.is_err() {
-            self.send_cas_ack(node_id, &req, false, Some("resume seek failed".to_string()))
-                .await;
-            return;
-        }
-        let mut buf = vec![0u8; CAS_CHUNK_SIZE];
-        loop {
-            let n = match blob.read(&mut buf).await {
-                Ok(n) => n,
-                Err(e) => {
-                    self.send_cas_ack(
-                        node_id,
-                        &req,
-                        false,
-                        Some(format!("artifact stream failed: {e}")),
-                    )
-                    .await;
-                    return;
-                }
-            };
-            let is_last = n == 0 || offset + n as u64 >= total;
-            let frame_payload = ArtifactChunkFrame {
-                transfer_id: req.transfer_id.clone(),
-                urn: req.urn.clone(),
-                offset,
-                is_last,
-                data_base64: if n == 0 {
-                    String::new()
-                } else {
-                    encode_chunk(&buf[..n])
-                },
-            };
-            let Ok(serialized) = serde_json::to_vec(&frame_payload) else {
-                self.send_cas_ack(
-                    node_id,
-                    &req,
-                    false,
-                    Some("chunk serialization failed".to_string()),
-                )
-                .await;
-                return;
-            };
-            if self
-                .send_encrypted(node_id, CAS_STREAM_ID, MeshFrameType::CasChunk, &serialized)
-                .await
-                .is_err()
-            {
-                return;
-            }
-            offset += n as u64;
-            if is_last {
-                break;
-            }
-        }
-    }
-
-    /// Reassembles an inbound `CasChunk` for a pending transfer: writes the chunk
-    /// at its offset, enforces the size cap, and on the final chunk verifies the
-    /// rolling SHA-256, promotes the staging file into the cache on success, or
-    /// purges it on mismatch.
-    async fn handle_cas_chunk(
-        self: &Arc<Self>,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
-        let Some(chunk) = Self::decrypt_and_parse::<ArtifactChunkFrame>(
-            session,
-            &frame.payload,
-            node_id,
-            "ArtifactChunkFrame",
-        ) else {
-            return;
-        };
-
-        let (staging, store, expected_sha) = {
-            let pending = self.pending_cas.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = match pending.get(&chunk.transfer_id) {
-                Some(e) if e.node_id == node_id => e,
-                _ => return,
-            };
-            let expected = entry
-                .staging
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .expected_sha256()
-                .to_string();
-            (entry.staging.clone(), entry.store.clone(), expected)
-        };
-
-        let data = match decode_chunk(&chunk.data_base64) {
-            Ok(d) => d,
-            Err(_) => {
-                self.fail_pending(
-                    &chunk.transfer_id,
-                    node_id,
-                    CasTransferError::Internal("invalid chunk encoding".to_string()),
-                )
-                .await;
-                return;
-            }
-        };
-
-        let received = staging.lock().unwrap_or_else(|e| e.into_inner()).received();
-        let max_bytes = *self.cas_max_bytes.read().await;
-        if received + data.len() as u64 > max_bytes as u64 {
-            self.fail_pending(
-                &chunk.transfer_id,
-                node_id,
-                CasTransferError::Oversize {
-                    size: received + data.len() as u64,
-                    cap: max_bytes,
-                },
-            )
-            .await;
-            return;
-        }
-
-        let outcome = {
-            let staging = staging.clone();
-            let offset = chunk.offset;
-            let is_last = chunk.is_last;
-            tokio::task::spawn_blocking(move || {
-                staging
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .write_chunk(offset, &data, is_last)
-            })
-            .await
-        };
-        let outcome = match outcome {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => {
-                self.fail_pending(
-                    &chunk.transfer_id,
-                    node_id,
-                    CasTransferError::Internal(e.to_string()),
-                )
-                .await;
-                return;
-            }
-            Err(e) => {
-                self.fail_pending(
-                    &chunk.transfer_id,
-                    node_id,
-                    CasTransferError::Internal(e.to_string()),
-                )
-                .await;
-                return;
-            }
-        };
-
-        match outcome {
-            ChunkOutcome::More => {}
-            ChunkOutcome::Complete { digest } => {
-                let taken = self
-                    .pending_cas
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&chunk.transfer_id);
-                if let Some(entry) = taken {
-                    let committed = staging
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .commit(&store);
-                    match committed {
-                        Ok(path) => {
-                            // Serve-time tenant attribution (issue #447): the
-                            // received blob is provisioned under the fetch
-                            // URN's project namespace. A malformed URN leaves
-                            // the blob unattributed — it then fails closed
-                            // for scoped peers at serve time.
-                            if let Some(project) = extract_project_from_urn(&chunk.urn) {
-                                store.attribute(&digest, &project).await;
-                            } else {
-                                eprintln!(
-                                    "[mesh-router] [warn] committed CAS blob '{digest}' with malformed URN '{}' — left unattributed (fail-closed)",
-                                    chunk.urn
-                                );
-                            }
-                            let _ = entry.tx.send(Ok(path));
-                            self.send_cas_ack_to(node_id, &chunk, true, Some(digest), None)
-                                .await;
-                        }
-                        Err(e) => {
-                            staging.lock().unwrap_or_else(|e| e.into_inner()).purge();
-                            let _ = entry
-                                .tx
-                                .send(Err(CasTransferError::Internal(e.to_string())));
-                            self.send_cas_ack_to(
-                                node_id,
-                                &chunk,
-                                false,
-                                None,
-                                Some("promotion failed".to_string()),
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
-            ChunkOutcome::ChecksumMismatch { digest } => {
-                self.fail_pending(
-                    &chunk.transfer_id,
-                    node_id,
-                    CasTransferError::ChecksumMismatch {
-                        expected: expected_sha,
-                        actual: digest,
-                    },
-                )
-                .await;
-            }
-        }
-    }
-
-    /// Removes a pending CAS transfer, purges its staging file, and resolves the
-    /// awaiting caller with `err`.
-    async fn fail_pending(&self, transfer_id: &str, _node_id: &str, err: CasTransferError) {
-        let taken = self
-            .pending_cas
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(transfer_id);
-        if let Some(entry) = taken {
-            entry
-                .staging
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .purge();
-            let _ = entry.tx.send(Err(err));
-        }
-    }
-
     /// Receiver-side handler for the sender's final `CasAck` (refusal path):
     /// resolves a pending transfer that the serving node rejected. Acks are
     /// only honored for transfers owned by the sending peer.
@@ -1396,7 +898,7 @@ impl MeshStreamRouter {
     }
 
     /// Sends a `CasAck` from the serving node back to the requesting receiver.
-    async fn send_cas_ack(
+    pub(super) async fn send_cas_ack(
         &self,
         node_id: &str,
         req: &FetchArtifactRequest,
@@ -1420,7 +922,7 @@ impl MeshStreamRouter {
 
     /// Sends a `CasAck` from the receiver back to the serving node after
     /// verification completes.
-    async fn send_cas_ack_to(
+    pub(super) async fn send_cas_ack_to(
         &self,
         node_id: &str,
         chunk: &ArtifactChunkFrame,
@@ -2043,7 +1545,7 @@ impl MeshStreamRouter {
         Ok(node_id)
     }
 
-    fn send_frame(&self, node_id: &str, frame: MeshFrame) {
+    pub(super) fn send_frame(&self, node_id: &str, frame: MeshFrame) {
         if let Some(conn) = self
             .connections
             .lock()
@@ -2054,7 +1556,7 @@ impl MeshStreamRouter {
         }
     }
 
-    async fn send_encrypted(
+    pub(super) async fn send_encrypted(
         &self,
         node_id: &str,
         stream_id: u16,

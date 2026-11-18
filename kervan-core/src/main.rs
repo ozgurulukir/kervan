@@ -1299,9 +1299,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(sandbox_base),
                 );
                 router.set_bridge(bridge.clone()).await;
-                // Inbound frame-handler concurrency cap (issue #448): the
-                // mailbox / federated-search / CAS-fetch spawn sites share a
-                // global semaphore; frames beyond the cap get a negative ack.
                 router
                     .set_inbound_concurrency(kervan_config.mesh.inbound_concurrency)
                     .await;
@@ -1360,12 +1357,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .await;
                 }
 
-                // CAS deliverable-transfer leg (Stream 0x06): serves locally
-                // cached artifacts to authorized peers over the existing session
-                // multiplex, and receives the worker-side publication of
-                // caller-requested deliverables (issue #160 item 5).
-                // Authorization rides the pin registry's tenant boundary;
-                // integrity rides the receiver's SHA-256 verification.
                 {
                     let cas_cache_dir =
                         kervan_core::mesh::state::resolve_mesh_state_dir(Some(&kervan_config.mesh))
