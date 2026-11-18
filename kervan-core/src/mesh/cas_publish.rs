@@ -218,6 +218,11 @@ async fn publish_deliverables_inner(
             if let (Some(canon), Some(mtime)) = (&canon_file, mtime) {
                 if let Some(sha256) = store.memo_lookup_sha(project_slug, canon, len, mtime) {
                     memo_hits += 1;
+                    // Attribution refresh (issue #447): a serve-time serve
+                    // requires the request URN's project to corroborate the
+                    // blob's recorded attribution. The memo key already
+                    // carries this project, so re-stamping is idempotent.
+                    store.attribute(&sha256, project_slug).await;
                     manifest.push(PublishedDeliverable {
                         path: rel.clone(),
                         urn: artifact_urn(project_slug, &sha256),
@@ -262,6 +267,10 @@ async fn publish_deliverables_inner(
                 .memo_record_sha(project_slug, canon, len, mtime, &sha256)
                 .await;
         }
+        // Serve-time tenant attribution (issue #447): the blob is now
+        // provisioned under this project's URN namespace, so only fetches
+        // whose URN names THIS project can ever serve it.
+        store.attribute(&sha256, project_slug).await;
         manifest.push(PublishedDeliverable {
             path: rel.clone(),
             urn: artifact_urn(project_slug, &sha256),
@@ -816,7 +825,9 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
-                name != "memo.json" && !name.starts_with(".tmp-")
+                name != "memo.json"
+                    && name != crate::mesh::cas::CAS_ATTRIBUTION_FILE
+                    && !name.starts_with(".tmp-")
             })
             .count()
     }

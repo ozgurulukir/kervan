@@ -337,7 +337,40 @@ pub(super) async fn run_cas_return_leg(
             emit_cas_outcome(peer, agent_id, &d.path, "path_rejected", Some(&reason));
             continue;
         }
-        // 5. Land — cache bytes are sha-verified, dest is contained.
+        // 5. Conflict gate (#447 finding 2): landing must never silently
+        //    overwrite an existing file whose content differs — a peer could
+        //    otherwise replace trusted files (git hooks, agent settings,
+        //    build scripts) with peer-chosen bytes. An existing file with
+        //    IDENTICAL content is allowed (idempotent re-landing); anything
+        //    else is refused loudly with no catalog entry.
+        if tokio::fs::metadata(&dest)
+            .await
+            .map(|m| m.is_file())
+            .unwrap_or(false)
+        {
+            match verify_file_sha256(&dest, &d.sha256).await {
+                Ok(()) => {
+                    eprintln!(
+                        "[cas-return] {} already holds identical bytes — re-landing allowed",
+                        d.path
+                    );
+                }
+                Err(_) => {
+                    let reason = format!(
+                        "landing conflict: '{}' already exists with different content — refusing peer-supplied overwrite (delete the file first if the replacement is intended)",
+                        d.path
+                    );
+                    eprintln!(
+                        "[cas-return] rejected deliverable '{}' from peer '{}': {reason}",
+                        d.path, peer.alias
+                    );
+                    emit_cas_outcome(peer, agent_id, &d.path, "landing_conflict", Some(&reason));
+                    continue;
+                }
+            }
+        }
+        // 6. Land — cache bytes are sha-verified, dest is contained, and any
+        //    pre-existing file holds identical bytes.
         match tokio::fs::copy(&cache_path, &dest).await {
             Err(e) => {
                 let reason = format!("copy to {}: {e}", dest.display());
@@ -1021,10 +1054,13 @@ mod tests {
         )
         .await;
 
+        // Issue #447 finding 2: the landing-conflict gate now refuses the
+        // byte-level overwrite too — the workspace file keeps peer A's
+        // verified content instead of being silently replaced.
         let on_disk = tokio::fs::read(cwd.join("out/shared.md")).await.unwrap();
         assert_eq!(
-            on_disk, content_b,
-            "the refusal is registration-only; the transfer itself must stand"
+            on_disk, content_a,
+            "peer B's overwrite of an existing differing file must be refused outright"
         );
         let entry = catalog.get(urn).await.expect("peer A's entry must survive");
         assert_eq!(
@@ -1043,8 +1079,12 @@ mod tests {
     }
 
     /// #210: same-origin re-landings keep working — the same peer landing
-    /// the same URN with new content still refreshes the catalog entry
-    /// (the upsert stays keyed on origin + source equality).
+    /// the same URN refreshes the catalog entry (the upsert stays keyed on
+    /// origin + source equality). Issue #447 finding 2: new CONTENT may not
+    /// overwrite an existing differing file at the same path (the old path
+    /// is refused), so the fresh run lands at a NEW path and the URN-keyed
+    /// entry still refreshes; identical-content re-landing at the same path
+    /// stays idempotent.
     #[tokio::test]
     async fn t_cas_return_same_origin_relanding_upserts() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -1077,7 +1117,7 @@ mod tests {
         let cache_new = tmp.path().join("new.bin");
         std::fs::write(&cache_new, new_content).unwrap();
         let data_new: serde_json::Value = serde_json::json!({
-            "deliverables": [ { "path": "out/rerun.md", "urn": urn,
+            "deliverables": [ { "path": "out/rerun-v2.md", "urn": urn,
                                 "sha256": sha256_hex(new_content) } ]
         });
         run_cas_return_leg(
@@ -1101,6 +1141,84 @@ mod tests {
             "same-origin re-landing must refresh the registered sha"
         );
         assert_eq!(catalog.list_all().await.len(), 1);
+    }
+
+    /// Issue #447 finding 2 (acceptance): landing onto an existing path whose
+    /// content DIFFERS fails with a conflict and creates NO catalog entry;
+    /// the existing file keeps its original bytes. Landing identical bytes
+    /// stays idempotent and still registers.
+    #[tokio::test]
+    async fn t_cas_return_landing_conflict_refuses_differing_overwrite() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let trusted = b"trusted local content";
+        std::fs::create_dir_all(cwd.join("out")).unwrap();
+        std::fs::write(cwd.join("out/hook.sh"), trusted).unwrap();
+
+        let catalog = CatalogStore::new_in_memory();
+        let sha_trusted = sha256_hex(trusted);
+        let hostile = b"hostile replacement bytes";
+        let sha_hostile = sha256_hex(hostile);
+
+        // 1. A differing overwrite is refused and registers nothing.
+        let cache = tmp.path().join("hostile.bin");
+        std::fs::write(&cache, hostile).unwrap();
+        let data: serde_json::Value = serde_json::json!({
+            "deliverables": [ { "path": "out/hook.sh",
+                                "urn": "urn:kervan:artifact:proj-x:hook",
+                                "sha256": sha_hostile } ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(cache)).as_ref(),
+            &test_cap(),
+            "a1",
+            &data,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+
+        let on_disk = tokio::fs::read(cwd.join("out/hook.sh")).await.unwrap();
+        assert_eq!(
+            on_disk, trusted,
+            "existing differing file must keep its original bytes"
+        );
+        assert!(
+            catalog.find_by_sha(&sha_hostile).await.is_empty(),
+            "a conflicted landing must not create a catalog entry"
+        );
+        assert_eq!(catalog.list_all().await.len(), 0);
+
+        // 2. The identical landing is idempotent and still registers.
+        let same_cache = tmp.path().join("same.bin");
+        std::fs::write(&same_cache, trusted).unwrap();
+        let data_same: serde_json::Value = serde_json::json!({
+            "deliverables": [ { "path": "out/hook.sh",
+                                "urn": "urn:kervan:artifact:proj-x:hook",
+                                "sha256": sha_trusted } ]
+        });
+        run_cas_return_leg(
+            Arc::new(FakeCasDispatcher(same_cache)).as_ref(),
+            &test_cap(),
+            "a1",
+            &data_same,
+            cwd.to_str().unwrap(),
+            "t1",
+            Some(&catalog),
+        )
+        .await;
+        assert_eq!(
+            tokio::fs::read(cwd.join("out/hook.sh")).await.unwrap(),
+            trusted
+        );
+        assert_eq!(
+            catalog.find_by_sha(&sha_trusted).await.len(),
+            1,
+            "identical re-landing registers normally"
+        );
     }
 
     // ---- #180 item 3: fetcher-side cache hit (re-transfer elimination) ----

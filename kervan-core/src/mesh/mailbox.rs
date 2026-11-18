@@ -50,6 +50,13 @@ pub const DEFAULT_MAILBOX_CAPACITY: usize = 256;
 /// Default envelope TTL applied when the sender does not pin one (24 hours).
 pub const DEFAULT_MAILBOX_TTL_SECS: u64 = 24 * 60 * 60;
 
+/// Server-side ceiling on an ACCEPTED envelope's lifetime (issue #448): a
+/// remote peer chooses its requested TTL, but the receiving node clamps the
+/// stored expiry to this maximum so mail always decays. The clamp applies at
+/// inbox admission (every path that stores an envelope), not just the
+/// constructor, so a peer cannot park never-expiring mail.
+pub const MAX_MAILBOX_TTL_SECS: u64 = 24 * 60 * 60;
+
 /// Hard ceiling on one envelope's serialized payload.
 pub const MAX_MAILBOX_PAYLOAD_BYTES: usize = 256 * 1024;
 
@@ -1113,7 +1120,9 @@ impl AgentMailbox {
     /// already-accepted neighbour — eviction destroyed a delivered-once
     /// envelope whose sender had already been acked, losing the message on
     /// both sides. The refused envelope's id is removed from `delivered_ids`
-    /// so a retransmit is accepted.
+    /// so a retransmit is accepted. The stored copy's expiry is clamped to
+    /// [`MAX_MAILBOX_TTL_SECS`] (issue #448): a peer-chosen lifetime only
+    /// ever SHORTENS how long mail parks, never extends it.
     async fn enqueue_inbox(&self, envelope: &MailboxEnvelope) -> InboxAdmission {
         let mut state = self.state.lock().await;
         if !state.delivered_ids.insert(&envelope.message_id) {
@@ -1125,7 +1134,17 @@ impl AgentMailbox {
             state.stats.inbox_dropped += 1;
             return InboxAdmission::Overflow;
         }
-        state.inbox.push_back(envelope.clone());
+        let mut stored = envelope.clone();
+        let now = now_secs();
+        let clamped_expiry = now.saturating_add(MAX_MAILBOX_TTL_SECS);
+        if stored.expires_at > clamped_expiry {
+            eprintln!(
+                "[mailbox] clamped over-long TTL on envelope '{}': expires_at {} -> {clamped_expiry} (server-side maximum)",
+                stored.message_id, stored.expires_at
+            );
+            stored.expires_at = clamped_expiry;
+        }
+        state.inbox.push_back(stored);
         InboxAdmission::Accepted
     }
 
@@ -2817,5 +2836,56 @@ mod tests {
         let journal = mailbox.journal().await;
         assert_eq!(journal.len(), MAILBOX_JOURNAL_CAPACITY);
         assert_eq!(journal[0].seq, (total - MAILBOX_JOURNAL_CAPACITY) as u64);
+    }
+
+    /// Issue #448: a peer-chosen over-long lifetime is clamped to the
+    /// server-side maximum at admission — stored mail always decays. A
+    /// normal TTL passes through untouched.
+    #[tokio::test]
+    async fn test_accepted_envelope_ttl_is_clamped_to_server_maximum() {
+        let receiver = identity("receiver");
+        let sender = identity("sender");
+        let mailbox = AgentMailbox::new(receiver.clone());
+
+        // An envelope asking to live for a YEAR is accepted but stored with
+        // the clamped expiry.
+        let long_lived = envelope(&sender, &receiver, MailboxMessageType::StatusPing)
+            .with_ttl_secs(365 * 24 * 60 * 60)
+            .signed(&sender)
+            .unwrap();
+        assert!(long_lived.expires_at > now_secs() + MAX_MAILBOX_TTL_SECS);
+        let admission = mailbox.enqueue_inbox(&long_lived).await;
+        assert!(matches!(admission, InboxAdmission::Accepted));
+        let clamped_expiry = {
+            let state = mailbox.state.lock().await;
+            state.inbox.back().expect("stored").expires_at
+        };
+        assert!(
+            clamped_expiry <= now_secs() + MAX_MAILBOX_TTL_SECS,
+            "stored expiry must be clamped to the server-side maximum"
+        );
+        assert!(clamped_expiry > now_secs(), "clamped mail still lives");
+        // It decays normally at drain: simulate expiry by ageing the stamp.
+        {
+            let mut state = mailbox.state.lock().await;
+            state.inbox[0].expires_at = now_secs() - 1;
+        }
+        let drained = mailbox.drain_inbox().await;
+        assert!(drained.is_empty());
+        assert_eq!(mailbox.stats().await.expired_dropped, 1);
+
+        // A normal TTL envelope passes through unchanged.
+        let normal = envelope(&sender, &receiver, MailboxMessageType::StatusPing)
+            .with_ttl_secs(60)
+            .signed(&sender)
+            .unwrap();
+        let normal_expiry = normal.expires_at;
+        let admission = mailbox.enqueue_inbox(&normal).await;
+        assert!(matches!(admission, InboxAdmission::Accepted));
+        let stored_expiry = {
+            let state = mailbox.state.lock().await;
+            state.inbox.back().expect("stored").expires_at
+        };
+        assert_eq!(stored_expiry, normal_expiry, "normal TTL is not clamped");
     }
 }

@@ -9,9 +9,17 @@
 // oversize, or unauthorized request fails closed: the staging file is purged
 // and the transfer is rejected.
 //
-// Authorization rides the mesh trust model: the serving node checks the caller's
-// tenant boundary (`MeshPeer::allows_project`) before streaming a single byte,
-// and a hard size cap bounds resource abuse.
+// Authorization rides the mesh trust model on BOTH identifiers (issue #447):
+// the serving node checks the caller's tenant boundary
+// (`MeshPeer::allows_project`) against the request URN, AND consults a
+// persistent sha -> project attribution index so a blob is only ever served
+// to a request whose URN names a project the blob was published under. A
+// peer pinned to project A cannot obtain a project-B blob by sending a
+// project-A URN with a B digest: the digest alone never authorizes a serve.
+// Blobs present on disk without an attribution entry (legacy flat blobs,
+// interrupted writes) fail closed — they serve only to peers whose allowlist
+// covers every project ("*"). A hard per-transfer size cap plus a store-level
+// byte budget with LRU eviction bound resource abuse.
 
 use super::cas_memo::CasHashMemo;
 use crate::mesh::peers::MeshPeer;
@@ -20,6 +28,7 @@ use base64::Engine as _;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +49,113 @@ pub const CAS_CHUNK_SIZE: usize = 44 * 1024;
 /// The serving node refuses larger artifacts and the receiving node aborts
 /// accumulation past this limit.
 pub const CAS_MAX_TRANSFER_BYTES: usize = 256 * 1024 * 1024;
+
+/// Default store-level byte budget for the CAS blob cache (512 MiB). When
+/// the total size of verified blobs exceeds the budget, the least-recently
+/// used blobs (by filesystem mtime) are evicted on commit and at startup.
+/// A configured budget of 0 disables enforcement (unbounded store).
+pub const DEFAULT_CAS_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Attribution-index filename inside the CAS store's own directory. Digest
+/// blobs are 64-char hex and staging files start with `.tmp-`, so this name
+/// never collides with either.
+pub const CAS_ATTRIBUTION_FILE: &str = "attribution.json";
+
+/// Persistent sha -> project attribution index (issue #447). Every blob the
+/// store provisions (worker publish, inbound transfer commit) records the
+/// project slug of the URN it was published under; the serve path consults
+/// the index so the request URN's project must corroborate the digest.
+/// Entries are written ONLY from the locally minted publish URN / locally
+/// resolved fetch URN — never from a peer-supplied free-form value (#210
+/// discipline). On-disk shape is versioned like `cas_memo`.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct CasAttributionFile {
+    version: u32,
+    /// sha256 -> project slugs the blob was published under.
+    projects: HashMap<String, Vec<String>>,
+}
+
+/// In-memory attribution map, loaded once at store construction.
+#[derive(Default)]
+struct CasAttribution {
+    projects: HashMap<String, Vec<String>>,
+}
+
+impl CasAttribution {
+    fn load(root: &Path) -> Self {
+        let bytes = match std::fs::read(root.join(CAS_ATTRIBUTION_FILE)) {
+            Ok(b) => b,
+            Err(_) => return Self::default(),
+        };
+        let parsed = match serde_json::from_slice::<CasAttributionFile>(&bytes) {
+            Ok(f) if f.version == 1 => f,
+            Ok(_) => {
+                eprintln!("[cas-attribution] unknown attribution version — starting empty");
+                return Self::default();
+            }
+            Err(e) => {
+                eprintln!("[cas-attribution] unreadable attribution file — starting empty: {e}");
+                return Self::default();
+            }
+        };
+        Self {
+            projects: parsed.projects,
+        }
+    }
+
+    fn snapshot(&self) -> CasAttributionFile {
+        CasAttributionFile {
+            version: 1,
+            projects: self.projects.clone(),
+        }
+    }
+
+    fn record(&mut self, sha256: &str, project: &str) {
+        let key = sanitize_sha(sha256);
+        let entry = self.projects.entry(key).or_default();
+        if !entry.iter().any(|p| p.eq_ignore_ascii_case(project)) {
+            entry.push(project.to_string());
+        }
+    }
+
+    fn has(&self, sha256: &str, project: &str) -> bool {
+        self.projects
+            .get(&sanitize_sha(sha256))
+            .is_some_and(|projects| projects.iter().any(|p| p.eq_ignore_ascii_case(project)))
+    }
+
+    /// Drops the entries for `shas` (eviction bookkeeping). Returns `true`
+    /// when anything was removed.
+    fn remove_all(&mut self, shas: &[String]) -> bool {
+        let mut changed = false;
+        for sha in shas {
+            changed |= self.projects.remove(sha).is_some();
+        }
+        changed
+    }
+}
+
+/// Persists the attribution snapshot atomically (tmp + rename). Failure is
+/// non-fatal: the entry stays live in memory and a lost file only costs
+/// fail-closed serving of those blobs after a restart.
+fn persist_attribution(root: &Path, snapshot: &CasAttributionFile) -> std::io::Result<()> {
+    let tmp = root.join(format!(".tmp-attr-{}", uuid::Uuid::new_v4()));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        serde_json::to_writer(&mut f, snapshot)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, root.join(CAS_ATTRIBUTION_FILE))
+}
+
+/// True when `peer`'s tenant allowlist covers EVERY project (`"*"` wildcard,
+/// non-Untrusted tier) — the only case legacy unattributed blobs serve
+/// (issue #447 migration: flat blobs with no attribution entry fail closed
+/// for scoped peers).
+pub fn peer_allows_all_projects(peer: &MeshPeer) -> bool {
+    peer.trust_tier != crate::mesh::peers::TrustTier::Untrusted
+        && peer.allowed_projects.iter().any(|p| p == "*")
+}
 
 /// Outcome of writing one chunk into a [`CasStagingReceiver`].
 #[derive(Debug, PartialEq, Eq)]
@@ -137,7 +253,8 @@ pub struct CasAck {
 
 /// Content-addressed local cache. Verified artifacts live at `<root>/<sha256>`;
 /// in-flight staging files live at `<root>/.tmp-<id>`; the publish-side hash
-/// memo persists at `<root>/memo.json` (`mesh::cas_memo`).
+/// memo persists at `<root>/memo.json` (`mesh::cas_memo`) and the serve-side
+/// sha -> project attribution index at `<root>/attribution.json` (issue #447).
 #[derive(Clone)]
 pub struct CasStore {
     root: PathBuf,
@@ -146,20 +263,40 @@ pub struct CasStore {
     memo: Arc<Mutex<CasHashMemo>>,
     memo_hits: Arc<AtomicU64>,
     memo_misses: Arc<AtomicU64>,
+    // Serve-time tenant attribution (#447): shared across clones for the
+    // same reason as the memo — the worker, the router and the serve
+    // handler must observe one attribution map.
+    attribution: Arc<Mutex<CasAttribution>>,
+    /// Store-level byte budget (0 = unbounded). Blobs beyond it are evicted
+    /// least-recently-used on commit and at startup.
+    budget_bytes: u64,
 }
 
 impl CasStore {
-    /// Opens (creating if needed) the cache directory at `root`.
+    /// Opens (creating if needed) the cache directory at `root` with the
+    /// default store budget ([`DEFAULT_CAS_BUDGET_BYTES`]).
     pub fn new(root: impl Into<PathBuf>) -> std::io::Result<Self> {
+        Self::with_budget(root, DEFAULT_CAS_BUDGET_BYTES)
+    }
+
+    /// Opens the cache directory at `root` with an explicit store-level byte
+    /// budget (`0` disables enforcement). Startup eviction runs immediately,
+    /// so a store left over the budget is trimmed before it serves.
+    pub fn with_budget(root: impl Into<PathBuf>, budget_bytes: u64) -> std::io::Result<Self> {
         let root = root.into();
         std::fs::create_dir_all(&root)?;
         let memo = CasHashMemo::load(&root);
-        Ok(Self {
+        let attribution = CasAttribution::load(&root);
+        let store = Self {
             root,
             memo: Arc::new(Mutex::new(memo)),
             memo_hits: Arc::new(AtomicU64::new(0)),
             memo_misses: Arc::new(AtomicU64::new(0)),
-        })
+            attribution: Arc::new(Mutex::new(attribution)),
+            budget_bytes,
+        };
+        store.enforce_budget();
+        Ok(store)
     }
 
     /// Absolute path to the verified cache entry for `sha256`.
@@ -178,6 +315,8 @@ impl CasStore {
     }
 
     /// Atomically writes bytes into the cache under `sha256` (tmp + rename).
+    /// The blob carries NO project attribution: only peers whose allowlist
+    /// covers every project can ever have it served (fail-closed legacy path).
     pub fn write_bytes(&self, sha256: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
         let dest = self.cache_path(sha256);
         let tmp = self.staging_path(&format!("write-{}", uuid::Uuid::new_v4()));
@@ -187,7 +326,153 @@ impl CasStore {
             f.sync_all()?;
         }
         std::fs::rename(&tmp, &dest)?;
+        self.enforce_budget();
         Ok(dest)
+    }
+
+    // ---- #447: serve-time tenant attribution ----------------------------
+
+    /// Records (in memory) that `sha256` was provisioned under `project`'s
+    /// URN namespace. Callers follow up with [`Self::persist_attribution`]
+    /// for durability; an unpersisted entry costs fail-closed serving after
+    /// a restart, never a wrong serve.
+    pub fn record_attribution(&self, sha256: &str, project: &str) {
+        let mut attribution = self.attribution.lock().unwrap_or_else(|e| e.into_inner());
+        attribution.record(sha256, project);
+    }
+
+    /// Records `sha256` under `project` and persists the attribution snapshot
+    /// atomically (tmp + rename on the blocking pool). Failure is non-fatal.
+    pub async fn attribute(&self, sha256: &str, project: &str) {
+        let snapshot = {
+            let mut attribution = self.attribution.lock().unwrap_or_else(|e| e.into_inner());
+            attribution.record(sha256, project);
+            attribution.snapshot()
+        };
+        let root = self.root.clone();
+        let persisted =
+            tokio::task::spawn_blocking(move || persist_attribution(&root, &snapshot)).await;
+        if let Err(e) = persisted
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+        {
+            eprintln!("[cas-attribution] persist failed (entry stays in memory): {e}");
+        }
+    }
+
+    /// Whether `sha256` was provisioned under `project`'s URN namespace
+    /// (case-insensitive, mirroring `MeshPeer::allows_project`).
+    pub fn is_attributed(&self, sha256: &str, project: &str) -> bool {
+        let attribution = self.attribution.lock().unwrap_or_else(|e| e.into_inner());
+        attribution.has(sha256, project)
+    }
+
+    /// Serve-time resolution (#447): the cache path for `sha256` ONLY when the
+    /// blob exists AND the request URN's project corroborates the blob's
+    /// recorded attribution. Unattributed blobs (legacy flat files, lost
+    /// index) serve only when `allow_unattributed` is set — the router passes
+    /// `peer_allows_all_projects(&peer)`, so scoped peers fail closed.
+    /// Malformed URNs (no project part) fail closed outright.
+    pub fn serve_path(&self, urn: &str, sha256: &str, allow_unattributed: bool) -> Option<PathBuf> {
+        let project = extract_project_from_urn(urn)?;
+        let path = self.cache_path(sha256);
+        if !path.is_file() {
+            return None;
+        }
+        if self.is_attributed(sha256, &project) {
+            return Some(path);
+        }
+        if allow_unattributed {
+            return Some(path);
+        }
+        None
+    }
+
+    // ---- #447 finding 3: store-level byte budget ------------------------
+
+    /// Total bytes currently occupied by verified blobs (staging files,
+    /// memo and attribution metadata excluded).
+    pub fn store_size_bytes(&self) -> u64 {
+        self.blob_inventory().iter().map(|(_, size, _)| *size).sum()
+    }
+
+    /// The store-level byte budget (`0` = unbounded).
+    pub fn budget_bytes(&self) -> u64 {
+        self.budget_bytes
+    }
+
+    /// `(path, size, mtime)` of every verified blob in the store, oldest
+    /// first. A blob is any root-level file whose name is a plausible digest
+    /// (alnum, 8..=128 chars) — memo/attribution JSON and `.tmp-*` staging
+    /// files never match.
+    fn blob_inventory(&self) -> Vec<(PathBuf, u64, SystemTime)> {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut blobs = Vec::new();
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_digest_name = name.len() >= 8
+                && name.len() <= 128
+                && name.chars().all(|c| c.is_ascii_alphanumeric());
+            if !is_digest_name {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            blobs.push((path, meta.len(), mtime));
+        }
+        blobs.sort_by_key(|(_, _, mtime)| *mtime);
+        blobs
+    }
+
+    /// Evicts least-recently-used blobs (by filesystem mtime) until the store
+    /// is back under its byte budget, then prunes the attribution index of
+    /// evicted digests. `budget == 0` disables enforcement. Runs on the
+    /// caller's (blocking) context — the store's write paths all execute on
+    /// the blocking pool or at startup.
+    fn enforce_budget(&self) {
+        if self.budget_bytes == 0 {
+            return;
+        }
+        let blobs = self.blob_inventory();
+        let mut total: u64 = blobs.iter().map(|(_, size, _)| *size).sum();
+        if total <= self.budget_bytes {
+            return;
+        }
+        let mut evicted: Vec<String> = Vec::new();
+        for (path, size, _) in blobs {
+            if total <= self.budget_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(size);
+                if let Some(name) = path.file_name() {
+                    evicted.push(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+        if !evicted.is_empty() {
+            eprintln!(
+                "[cas-store] budget {} bytes exceeded — evicted {} blob(s), store now {total} bytes",
+                self.budget_bytes,
+                evicted.len()
+            );
+            let snapshot = {
+                let mut attribution = self.attribution.lock().unwrap_or_else(|e| e.into_inner());
+                attribution.remove_all(&evicted);
+                attribution.snapshot()
+            };
+            if let Err(e) = persist_attribution(&self.root, &snapshot) {
+                eprintln!("[cas-attribution] post-eviction persist failed: {e}");
+            }
+        }
     }
 
     /// Path for an in-flight staging file identified by `id`.
@@ -261,7 +546,9 @@ impl CasStore {
             std::fs::rename(&tmp, &dest)?;
             Ok(total)
         })();
-        if copied.is_err() {
+        if copied.is_ok() {
+            self.enforce_budget();
+        } else {
             let _ = std::fs::remove_file(&tmp);
         }
         copied
@@ -465,10 +752,15 @@ impl CasStagingReceiver {
         &self.staging_path
     }
 
-    /// Promotes the staging file into the verified cache, returning the cache path.
+    /// Promotes the staging file into the verified cache, returning the cache
+    /// path. The promoted blob carries no project attribution — the receiver
+    /// records it (from the fetch URN) via `CasStore::attribute` right after
+    /// a successful commit, so an unattributed blob fails closed at serve
+    /// time (issue #447).
     pub fn commit(&self, store: &CasStore) -> std::io::Result<PathBuf> {
         let dest = store.cache_path(&self.expected_sha256);
         std::fs::rename(&self.staging_path, &dest)?;
+        store.enforce_budget();
         Ok(dest)
     }
 
@@ -478,11 +770,14 @@ impl CasStagingReceiver {
     }
 }
 
-/// Async closure resolving an artifact URN (and expected digest) to its raw
-/// bytes on the serving node. Returns `None` when the artifact is unavailable
-/// or the caller is not permitted to fetch it.
+/// Async closure resolving an artifact URN (and expected digest) to the
+/// serving node's on-disk blob path. The trailing flag is the allow-all
+/// migration switch (`peer_allows_all_projects(&peer)`) that lets legacy
+/// unattributed blobs serve to wildcard-tenanted peers. Returns `None` when
+/// the artifact is unavailable, unattributed, or the caller is not permitted
+/// to fetch it.
 pub type CasArtifactSource =
-    Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
+    Arc<dyn Fn(&str, &str, bool) -> BoxFuture<'static, Option<PathBuf>> + Send + Sync>;
 
 /// Answers inbound CAS fetch requests on the serving node.
 #[derive(Clone)]
@@ -496,16 +791,23 @@ impl CasServeHandler {
         Arc::new(Self { source })
     }
 
-    /// Serves artifacts from a content-addressed [`CasStore`] cache by digest.
-    /// The cache read runs on the blocking pool so a large artifact never
-    /// stalls the async runtime.
+    /// Serves artifacts from a content-addressed [`CasStore`] cache. The
+    /// attribution corroboration (`serve_path`) runs before any byte is
+    /// resolved: the request URN's project must match the blob's recorded
+    /// attribution, and unattributed blobs pass only when the caller's peer
+    /// allowlist covers every project (issue #447). The caller streams the
+    /// returned path in bounded chunks — the blob is never materialized
+    /// whole into memory.
     pub fn from_store(store: Arc<CasStore>) -> Arc<Self> {
-        Self::new(Arc::new(move |_urn, sha256| {
+        Self::new(Arc::new(move |urn, sha256, allow_unattributed| {
             let store = store.clone();
+            let urn = urn.to_string();
             let sha256 = sha256.to_string();
             Box::pin(async move {
                 tokio::task::spawn_blocking(move || {
-                    store.read(&sha256).ok().filter(|b| !b.is_empty())
+                    store
+                        .serve_path(&urn, &sha256, allow_unattributed)
+                        .filter(|p| std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false))
                 })
                 .await
                 .ok()
@@ -514,9 +816,15 @@ impl CasServeHandler {
         }))
     }
 
-    /// Resolves the artifact bytes for `urn` + `expected_sha256`.
-    pub async fn resolve(&self, urn: &str, expected_sha256: &str) -> Option<Vec<u8>> {
-        (self.source)(urn, expected_sha256).await
+    /// Resolves the on-disk blob path for `urn` + `expected_sha256`, or `None`
+    /// when the fetch must be refused.
+    pub async fn resolve(
+        &self,
+        urn: &str,
+        expected_sha256: &str,
+        allow_unattributed: bool,
+    ) -> Option<PathBuf> {
+        (self.source)(urn, expected_sha256, allow_unattributed).await
     }
 }
 
@@ -877,5 +1185,239 @@ mod tests {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
         ));
+    }
+
+    // ---- #447: serve-time tenant attribution ----------------------------
+
+    /// A blob attributed to project-beta is served only to a URN naming
+    /// project-beta; the same digest under a project-alpha URN resolves to
+    /// nothing (the digest alone never authorizes a serve).
+    #[test]
+    fn test_serve_path_requires_matching_project_attribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::new(dir.path().join("cas")).unwrap();
+        let payload = b"cross-project secret";
+        let sha = Sha256::digest(payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        store.write_bytes(&sha, payload).unwrap();
+        store.record_attribution(&sha, "project-beta");
+
+        assert!(store
+            .serve_path("urn:kervan:artifact:project-beta:file", &sha, false)
+            .is_some());
+        assert!(
+            store
+                .serve_path("urn:kervan:artifact:project-alpha:file", &sha, false)
+                .is_none(),
+            "a project-alpha URN must never resolve a project-beta blob"
+        );
+        // Malformed URN: fail closed outright.
+        assert!(store.serve_path("not-a-urn", &sha, false).is_none());
+        // Missing blob: refuse even with matching attribution.
+        let missing = Sha256::digest(b"absent")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        store.record_attribution(&missing, "project-beta");
+        assert!(store
+            .serve_path("urn:kervan:artifact:project-beta:file", &missing, false)
+            .is_none());
+    }
+
+    /// Legacy flat blobs (no attribution entry) fail closed for scoped peers
+    /// and serve only to peers whose allowlist covers every project.
+    #[test]
+    fn test_unattributed_blob_fails_closed_unless_allow_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::new(dir.path().join("cas")).unwrap();
+        let payload = b"legacy flat blob";
+        let sha = Sha256::digest(payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        store.write_bytes(&sha, payload).unwrap();
+
+        assert!(store
+            .serve_path("urn:kervan:artifact:project-alpha:file", &sha, false)
+            .is_none());
+        assert!(store
+            .serve_path("urn:kervan:artifact:project-alpha:file", &sha, true)
+            .is_some());
+    }
+
+    /// Attribution persists across a store reopen: the persisted index is
+    /// loaded at construction and keeps the blob servable after a restart.
+    #[tokio::test]
+    async fn test_attribution_persists_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cas");
+        let store = CasStore::new(&root).unwrap();
+        let payload = b"durable attribution";
+        let sha = Sha256::digest(payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        store.write_bytes(&sha, payload).unwrap();
+        store.attribute(&sha, "project-durable").await;
+
+        let reopened = CasStore::new(&root).unwrap();
+        assert!(reopened.is_attributed(&sha, "project-durable"));
+        assert!(reopened
+            .serve_path("urn:kervan:artifact:project-durable:file", &sha, false)
+            .is_some());
+        assert!(reopened
+            .serve_path("urn:kervan:artifact:other:file", &sha, false)
+            .is_none());
+    }
+
+    /// peer_allows_all_projects mirrors `MeshPeer::allows_project`: only the
+    /// `"*"` wildcard at a non-Untrusted tier qualifies.
+    #[test]
+    fn test_peer_allows_all_projects_wildcard_only() {
+        let mut peer = MeshPeer {
+            node_id: "n".into(),
+            node_urn: "urn:kervan:node:n".into(),
+            alias: "a".into(),
+            public_key_base64: "k".into(),
+            trust_tier: crate::mesh::peers::TrustTier::Worker,
+            endpoints: vec![],
+            first_seen_at: 0,
+            last_seen_at: 0,
+            pinned_at: 0,
+            allowed_projects: vec!["project-a".into()],
+            last_seen_seq: 0,
+        };
+        assert!(!peer_allows_all_projects(&peer));
+        peer.allowed_projects = vec!["*".into()];
+        assert!(peer_allows_all_projects(&peer));
+        peer.trust_tier = crate::mesh::peers::TrustTier::Untrusted;
+        assert!(
+            !peer_allows_all_projects(&peer),
+            "the Untrusted tier must never qualify for the legacy allow-all path"
+        );
+    }
+
+    // ---- #447 finding 3: store-level byte budget ------------------------
+
+    /// Filling the store past its budget evicts least-recently-used blobs:
+    /// the total stays under the cap and the OLDEST blob (by mtime) is
+    /// evicted first while the newest survives.
+    #[test]
+    fn test_store_budget_evicts_least_recently_used() {
+        let dir = tempfile::tempdir().unwrap();
+        // Budget fits exactly two 1000-byte blobs.
+        let budget = 2000u64;
+        let store = CasStore::with_budget(dir.path().join("cas"), budget).unwrap();
+        assert_eq!(store.budget_bytes(), budget);
+
+        let make_blob = |i: u8| -> String {
+            let payload = vec![i; 1000];
+            let sha = Sha256::digest(&payload)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            let path = store.cache_path(&sha);
+            std::fs::write(&path, &payload).unwrap();
+            sha
+        };
+        let sha_a = make_blob(1);
+        let sha_b = make_blob(2);
+        // Distinct LRU recency: blob A oldest, B middle, C newest.
+        let base = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let stamp = |sha: &str, offset_secs: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(store.cache_path(sha))
+                .unwrap()
+                .set_modified(base + std::time::Duration::from_secs(offset_secs))
+                .unwrap();
+        };
+        stamp(&sha_a, 0);
+        stamp(&sha_b, 10);
+
+        // Third blob overflows the two-blob budget -> A (oldest) is evicted.
+        let sha_c = make_blob(3);
+        stamp(&sha_c, 20);
+        store.enforce_budget();
+
+        assert!(!store.contains(&sha_a), "oldest blob must be evicted first");
+        assert!(store.contains(&sha_b), "newer blob must survive");
+        assert!(store.contains(&sha_c), "newest blob must survive");
+        assert!(
+            store.store_size_bytes() <= budget,
+            "store size {} must stay under the {budget}-byte budget",
+            store.store_size_bytes()
+        );
+    }
+
+    /// A budget of 0 disables enforcement: the store grows unbounded.
+    #[test]
+    fn test_zero_budget_disables_enforcement() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::with_budget(dir.path().join("cas"), 0).unwrap();
+        // Distinct payloads so the writes cannot dedupe into one blob.
+        for i in 0u8..5 {
+            let payload = vec![7u8 + i; 10_000];
+            let sha = Sha256::digest(&payload)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            store.write_bytes(&sha, &payload).unwrap();
+        }
+        assert!(store.store_size_bytes() > 10_000);
+    }
+
+    /// store_size_bytes counts only verified blobs — staging files and the
+    /// memo/attribution metadata are excluded.
+    #[test]
+    fn test_store_size_counts_blobs_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::new(dir.path().join("cas")).unwrap();
+        let payload = vec![9u8; 4096];
+        let sha = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        store.write_bytes(&sha, &payload).unwrap();
+        std::fs::write(store.staging_path("inflight"), vec![0u8; 99_999]).unwrap();
+        std::fs::write(store.root.join("memo.json"), b"{}").unwrap();
+        assert_eq!(store.store_size_bytes(), 4096);
+    }
+
+    /// Eviction prunes the attribution index entries of evicted digests so a
+    /// re-published blob is re-attributed cleanly.
+    #[test]
+    fn test_eviction_prunes_attribution_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CasStore::with_budget(dir.path().join("cas"), 500).unwrap();
+        let payload = vec![3u8; 400];
+        let sha = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        store.write_bytes(&sha, &payload).unwrap();
+        store.record_attribution(&sha, "project-x");
+        assert!(store.is_attributed(&sha, "project-x"));
+
+        // Push the store over its budget with a newer blob: the old one is
+        // evicted and its attribution entry must go with it.
+        let new_payload = vec![4u8; 400];
+        let new_sha = Sha256::digest(&new_payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        store.write_bytes(&new_sha, &new_payload).unwrap();
+        store.record_attribution(&new_sha, "project-x");
+        store.enforce_budget();
+
+        assert!(!store.contains(&sha), "old blob must be evicted at the cap");
+        assert!(
+            !store.is_attributed(&sha, "project-x"),
+            "evicted digest must not keep a live attribution entry"
+        );
+        assert!(store.contains(&new_sha), "newer blob must survive");
+        assert!(store.is_attributed(&new_sha, "project-x"));
     }
 }

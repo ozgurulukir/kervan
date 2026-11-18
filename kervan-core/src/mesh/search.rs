@@ -27,6 +27,11 @@ fn default_search_top_k() -> usize {
     10
 }
 
+/// Server-side ceiling on the result count honored for one inbound federated
+/// search (issue #448): the requester-chosen `top_k` is clamped so no peer
+/// can inflate the answering node's work with an arbitrary count.
+pub const MAX_FEDERATED_SEARCH_TOP_K: usize = 50;
+
 /// Parameters for a cross-node federated search scatter query.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FederatedSearchRequest {
@@ -245,6 +250,9 @@ impl FederatedSearchHandler {
     ) -> FederatedSearchResponse {
         let start = Instant::now();
 
+        // 0. Server-side clamp on the requested result count (issue #448).
+        let top_k = request.top_k.min(MAX_FEDERATED_SEARCH_TOP_K);
+
         // 1. Tenant boundary check on explicit project filter
         if let Some(ref proj) = request.project_filter {
             if !peer.allows_project(proj) {
@@ -294,7 +302,7 @@ impl FederatedSearchHandler {
             item.owner_pubkey_fingerprint = Some(self.identity.node_id.chars().take(16).collect());
 
             results.push(item);
-            if results.len() >= request.top_k {
+            if results.len() >= top_k {
                 break;
             }
         }
@@ -306,5 +314,53 @@ impl FederatedSearchHandler {
             results,
             execution_ms: start.elapsed().as_millis() as u64,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::peers::TrustTier;
+
+    /// Issue #448: the requested result count is clamped server-side — a
+    /// peer asking for a huge top_k still receives at most
+    /// `MAX_FEDERATED_SEARCH_TOP_K` scrubbed, tenant-filtered items.
+    #[test]
+    fn test_answer_request_clamps_top_k_server_side() {
+        let identity = NodeIdentity::generate(Some("serving-node".to_string()));
+        let handler = FederatedSearchHandler::new(identity.clone());
+        let peer = MeshPeer {
+            node_id: "p".into(),
+            node_urn: "urn:kervan:node:p".into(),
+            alias: "p".into(),
+            public_key_base64: "k".into(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec![],
+            first_seen_at: 0,
+            last_seen_at: 0,
+            pinned_at: 0,
+            allowed_projects: vec!["proj".into()],
+            last_seen_seq: 0,
+        };
+        let raw: Vec<UnifiedSearchResultItem> = (0..200)
+            .map(|i| UnifiedSearchResultItem {
+                urn: format!("urn:kervan:artifact:proj:{i}"),
+                title: format!("item {i}"),
+                summary: String::new(),
+                score: 1.0,
+                category: "artifact".into(),
+                project: "proj".into(),
+                locality: ExecutionLocality::Local,
+                owner_pubkey_fingerprint: None,
+                min_viewer_tier: None,
+            })
+            .collect();
+        let request = FederatedSearchRequest::new("q".to_string(), vec![], 10_000, None);
+        let response = handler.answer_request(&request, &peer, raw);
+        assert_eq!(
+            response.results.len(),
+            MAX_FEDERATED_SEARCH_TOP_K,
+            "an unvalidated top_k must be clamped server-side"
+        );
     }
 }

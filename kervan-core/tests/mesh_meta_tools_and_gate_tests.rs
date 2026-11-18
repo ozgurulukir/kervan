@@ -5,11 +5,12 @@ use async_trait::async_trait;
 use kervan_core::engine::team::remote::{RemoteNodeCapability, RemoteNodeSelector};
 use kervan_core::engine::team::scheduler::DagNode;
 use kervan_core::engine::team::types::SubAgent;
-use kervan_core::mesh::abort::DistributedAbortHandler;
+use kervan_core::mesh::abort::{AbortOutcome, DistributedAbortHandler};
 use kervan_core::mesh::attestation::ToolAttestationEnvelope;
 use kervan_core::mesh::extraction::ExtractionGuard;
 use kervan_core::mesh::identity::NodeIdentity;
 use kervan_core::mesh::worker::MeshWorker;
+use kervan_core::mesh::TrustTier;
 use kervan_core::permissions::distributed_gate::{
     ConsentDecision, DistributedConsentError, DistributedConsentGate, RiskTier,
 };
@@ -536,11 +537,15 @@ async fn test_mesh_worker_execution_and_abort_handling() {
     worker.register_tool(Arc::new(EchoTool)).await;
 
     let abort_handler = DistributedAbortHandler::new();
-    let rx = abort_handler.register("call-42").await;
+    let rx = abort_handler
+        .register("call-42", "test-owner-peer", TrustTier::Director)
+        .await;
     assert!(!*rx.borrow());
 
-    let aborted = abort_handler.trigger_abort("call-42").await;
-    assert!(aborted);
+    let aborted = abort_handler
+        .trigger_abort("call-42", "test-owner-peer", TrustTier::Director)
+        .await;
+    assert!(matches!(aborted, AbortOutcome::Delivered));
     assert!(*rx.borrow());
 
     let req = MetaToolRpcRequest {
