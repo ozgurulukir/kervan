@@ -25,7 +25,7 @@ pub(crate) mod tools;
 pub(crate) mod trust;
 pub(crate) mod wake;
 
-use kervan_core::ipc::protocol::JSONRPC_METHOD_NOT_FOUND;
+use kervan_core::ipc::protocol::{JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -179,6 +179,28 @@ pub(super) async fn handle_shared_client(
             }
         };
 
+        // #457 finding 4: response/error/notification frames on the request
+        // connection used to fall through with no reply and no log — a
+        // client sending a notification-shaped request hung forever. They
+        // are now answered with an invalid-request error (id null per
+        // JSON-RPC) and logged.
+        if !matches!(msg, JsonRpcMessage::Request(_)) {
+            eprintln!(
+                "Shared client {} sent a non-request frame; replying invalid-request",
+                client_id
+            );
+            {
+                let mut conn_guard = writer.lock().await;
+                let _ = conn_guard
+                    .send_error(
+                        None,
+                        JSONRPC_INVALID_REQUEST,
+                        "Only JSON-RPC requests are accepted on this connection".into(),
+                    )
+                    .await;
+            }
+            continue;
+        }
         if let JsonRpcMessage::Request(req) = msg {
             let id = req.id.clone();
             match parse_client_method(&req) {
@@ -286,6 +308,24 @@ pub(super) async fn handle_shared_client(
                         }
 
                         ClientMethod::GitCommit { message } => {
+                            // #456 finding 2: a commit is a WRITE operation
+                            // (#456) — same guard as Compact: blocked while
+                            // an active submitter owns the session, so a
+                            // commit cannot race an in-flight turn. Full
+                            // permission-bridge scoping stays the documented
+                            // follow-up (needs the session-identity schema of
+                            // #442).
+                            if session.has_active_submitter().await {
+                                let mut conn_guard = writer.lock().await;
+                                let _ = conn_guard
+                                    .send_error(
+                                        Some(id.clone()),
+                                        -32000,
+                                        "gitCommit refused: a turn is active on this session; commits are write operations and cannot run concurrently with a submit.".to_string(),
+                                    )
+                                    .await;
+                                continue;
+                            }
                             scm_git_commit(&work_cwd, &writer, id, message).await;
                         }
 
@@ -568,22 +608,31 @@ pub(super) async fn handle_shared_client(
                         }
 
                         // ── Git Integration handlers ──
+                        // #456 finding 1: every git/GitHub operation runs in
+                        // the SESSION workspace (work_cwd), never the daemon
+                        // process cwd — a client attached to an approved
+                        // workspace must not be able to open a PR against a
+                        // different repository than the one it was
+                        // authorized for.
                         ClientMethod::GitPrList => {
-                            scm_git_pr_list(&writer, id).await;
+                            scm_git_pr_list(&work_cwd, &writer, id).await;
                         }
                         ClientMethod::GitPrCreate {
                             title,
                             body,
                             base,
-                            head: _,
+                            head,
                         } => {
-                            scm_git_pr_create(&writer, id, title, body, base).await;
+                            // #456 finding 1: the head field is plumbed
+                            // through instead of being silently discarded.
+                            scm_git_pr_create(&work_cwd, &writer, id, title, body, base, head)
+                                .await;
                         }
                         ClientMethod::GitBranchList => {
-                            scm_git_branch_list(&writer, id).await;
+                            scm_git_branch_list(&work_cwd, &writer, id).await;
                         }
                         ClientMethod::GitConflictCheck => {
-                            scm_git_conflict_check(&writer, id).await;
+                            scm_git_conflict_check(&work_cwd, &writer, id).await;
                         }
 
                         // ── Model Router handlers ──

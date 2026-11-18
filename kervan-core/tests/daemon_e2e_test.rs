@@ -306,7 +306,8 @@ async fn initialize(client: &Client, tag: &str, cwd: &Path) {
     client
         .request(
             "initialize",
-            json!({"cwd": cwd.to_string_lossy(), "settings": {}, "shared_session_id": tag}),
+            // #457: the daemon refuses initialize without a declared version.
+            json!({"cwd": cwd.to_string_lossy(), "settings": {}, "protocol_version": "1", "shared_session_id": tag}),
         )
         .await
         .expect("initialize ok");
@@ -512,6 +513,7 @@ async fn stream_events_are_stamped_with_owning_client_id() {
         json!({
             "cwd": guard.cwd.to_string_lossy(),
             "settings": {},
+            "protocol_version": "1",
             "shared_session_id": tag,
         })
     };

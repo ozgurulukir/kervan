@@ -51,7 +51,12 @@ impl PrManager {
 
     /// Check that the current directory is inside a git repository.
     async fn ensure_git_repo() -> Result<(), GitIntegrationError> {
-        let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], None)
+        Self::ensure_git_repo_in(None).await
+    }
+
+    /// #456: the repo check runs in the CALLER's workspace.
+    async fn ensure_git_repo_in(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
+        let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], cwd)
             .await
             .map_err(|_| GitIntegrationError::NotAGitRepo)?;
         if !output.success() {
@@ -72,9 +77,11 @@ impl PrManager {
         title: &str,
         body: Option<&str>,
         base: Option<&str>,
+        head: Option<&str>,
+        cwd: Option<&std::path::Path>,
     ) -> Result<PrInfo, GitIntegrationError> {
         Self::ensure_gh().await?;
-        Self::ensure_git_repo().await?;
+        Self::ensure_git_repo_in(cwd).await?;
 
         let args = [
             "pr",
@@ -94,12 +101,18 @@ impl PrManager {
             dynamic_args.push("--base".to_string());
             dynamic_args.push(b.to_string());
         }
+        if let Some(h) = head {
+            dynamic_args.push("--head".to_string());
+            dynamic_args.push(h.to_string());
+        }
 
         // Build the full args slice
         let dynamic_refs: Vec<&str> = dynamic_args.iter().map(|s| s.as_str()).collect();
         let all_args: Vec<&str> = args.iter().chain(dynamic_refs.iter()).copied().collect();
 
-        let output = run_command_async("gh", &all_args, None)
+        // #456: the PR is created in the caller's session workspace, never
+        // the daemon process cwd.
+        let output = run_command_async("gh", &all_args, cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -123,9 +136,12 @@ impl PrManager {
     ///
     /// # Arguments
     /// * `state` - Filter by state: "open", "closed", "merged", or None for all
-    pub async fn list_prs(state: Option<&str>) -> Result<Vec<PrInfo>, GitIntegrationError> {
+    pub async fn list_prs(
+        state: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Vec<PrInfo>, GitIntegrationError> {
         Self::ensure_gh().await?;
-        Self::ensure_git_repo().await?;
+        Self::ensure_git_repo_in(cwd).await?;
 
         let args = [
             "pr",
@@ -145,7 +161,8 @@ impl PrManager {
         let dynamic_refs: Vec<&str> = dynamic_args.iter().map(|s| s.as_str()).collect();
         let all_args: Vec<&str> = args.iter().chain(dynamic_refs.iter()).copied().collect();
 
-        let output = run_command_async("gh", &all_args, None)
+        // #456: listed in the caller's session workspace.
+        let output = run_command_async("gh", &all_args, cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -273,7 +290,7 @@ mod tests {
     async fn test_list_prs_without_gh_cli() {
         // When gh is not available, list_prs should return GhCliNotFound
         if !PrManager::is_gh_available().await {
-            let result = PrManager::list_prs(None).await;
+            let result = PrManager::list_prs(None, None).await;
             assert!(result.is_err());
             match result {
                 Err(GitIntegrationError::GhCliNotFound) => {} // expected

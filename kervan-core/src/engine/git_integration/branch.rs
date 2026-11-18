@@ -13,7 +13,12 @@ pub struct BranchManager;
 impl BranchManager {
     /// Ensure we are inside a git repository.
     async fn ensure_git_repo() -> Result<(), GitIntegrationError> {
-        let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], None)
+        Self::ensure_git_repo_in(None).await
+    }
+
+    /// #456: the repo check runs in the CALLER's workspace.
+    async fn ensure_git_repo_in(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
+        let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], cwd)
             .await
             .map_err(|_| GitIntegrationError::NotAGitRepo)?;
         if !output.success() {
@@ -36,15 +41,27 @@ impl BranchManager {
     /// Create a new branch and optionally switch to it.
     ///
     /// Uses `git checkout -b <name>` or `git branch <name> <from>`.
-    pub async fn create_branch(name: &str, from: Option<&str>) -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo().await?;
+    pub async fn create_branch(
+        name: &str,
+        from: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<(), GitIntegrationError> {
+        // #456 finding 3: reject option-looking names — a caller-supplied
+        // value beginning with a hyphen would be parsed as a git flag.
+        if name.starts_with('-') || from.is_some_and(|f| f.starts_with('-')) {
+            return Err(GitIntegrationError::CommandFailed(
+                "branch names must not begin with a hyphen (#456)".to_string(),
+            ));
+        }
+        Self::ensure_git_repo_in(cwd).await?;
 
-        let mut args = vec!["checkout", "-b", name];
+        // `--` separates refs from options (#456 finding 3).
+        let mut args = vec!["checkout", "-b", name, "--"];
         if let Some(base) = from {
             args.push(base);
         }
 
-        let output = run_command_async("git", &args, None)
+        let output = run_command_async("git", &args, cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
         if !output.success() {
@@ -54,10 +71,19 @@ impl BranchManager {
     }
 
     /// Switch to an existing branch.
-    pub async fn switch_branch(name: &str) -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo().await?;
+    pub async fn switch_branch(
+        name: &str,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<(), GitIntegrationError> {
+        // #456 finding 3: hyphen rejection + `--` separation.
+        if name.starts_with('-') {
+            return Err(GitIntegrationError::CommandFailed(
+                "branch names must not begin with a hyphen (#456)".to_string(),
+            ));
+        }
+        Self::ensure_git_repo_in(cwd).await?;
 
-        let output = run_command_async("git", &["checkout", name], None)
+        let output = run_command_async("git", &["checkout", "--", name], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -205,10 +231,13 @@ impl BranchManager {
     }
 
     /// List all branches with tracking information.
-    pub async fn list_branches() -> Result<Vec<BranchInfo>, GitIntegrationError> {
-        Self::ensure_git_repo().await?;
+    pub async fn list_branches(
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Vec<BranchInfo>, GitIntegrationError> {
+        Self::ensure_git_repo_in(cwd).await?;
 
-        let output = run_command_async("git", &["branch", "-vv"], None)
+        // #456: listed in the caller's session workspace.
+        let output = run_command_async("git", &["branch", "-vv"], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 

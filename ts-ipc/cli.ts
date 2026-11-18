@@ -501,6 +501,7 @@ async function runHealthCommand(args: string[]): Promise<number> {
     await client.request("initialize", {
       cwd: process.cwd(),
       settings: {},
+      protocol_version: "1", // #457: the daemon now refuses initialize without a declared version
       shared_session_id: "default",
     });
     data = await client.request<ToolHealthData>("toolHealth", {});
@@ -559,6 +560,7 @@ async function runMeshCommand(args: string[]): Promise<number> {
     await client.request("initialize", {
       cwd: process.cwd(),
       settings: {},
+      protocol_version: "1", // #457: the daemon now refuses initialize without a declared version
       shared_session_id: "mesh-control",
     });
 
@@ -621,6 +623,7 @@ async function runEvolutionCommand(args: string[]): Promise<number> {
     await client.request("initialize", {
       cwd: process.cwd(),
       settings: {},
+      protocol_version: "1", // #457: the daemon now refuses initialize without a declared version
       shared_session_id: "evolution-control",
     });
 

@@ -122,8 +122,13 @@ pub(super) async fn scm_git_commit(
     }
 }
 
-pub(super) async fn scm_git_pr_list(writer: WriterRef<'_>, id: RequestId) {
-    let result = match engine::git_integration::pr::PrManager::list_prs(None).await {
+pub(super) async fn scm_git_pr_list(
+    work_cwd: &std::path::PathBuf,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let result = match engine::git_integration::pr::PrManager::list_prs(None, Some(work_cwd)).await
+    {
         Ok(prs) => {
             let pr_list: Vec<serde_json::Value> = prs
                 .iter()
@@ -149,11 +154,13 @@ pub(super) async fn scm_git_pr_list(writer: WriterRef<'_>, id: RequestId) {
 }
 
 pub(super) async fn scm_git_pr_create(
+    work_cwd: &std::path::PathBuf,
     writer: WriterRef<'_>,
     id: RequestId,
     title: String,
     body: String,
     base: String,
+    head: String,
 ) {
     let body_opt = if body.is_empty() {
         None
@@ -165,48 +172,74 @@ pub(super) async fn scm_git_pr_create(
     } else {
         Some(base.as_str())
     };
-    let result =
-        match engine::git_integration::pr::PrManager::create_pr(&title, body_opt, base_opt).await {
-            Ok(pr) => serde_json::json!({
-                "success": true,
-                "number": pr.number,
-                "title": pr.title,
-                "url": pr.url,
-            }),
-            Err(e) => {
-                serde_json::json!({"success": false, "error": format!("{}", e)})
-            }
-        };
-    let mut conn_guard = writer.lock().await;
-    let _ = conn_guard.send_response(id, result).await;
-}
-
-pub(super) async fn scm_git_branch_list(writer: WriterRef<'_>, id: RequestId) {
-    let result = match engine::git_integration::branch::BranchManager::list_branches().await {
-        Ok(branches) => {
-            let branch_list: Vec<serde_json::Value> = branches
-                .iter()
-                .map(|b| {
-                    serde_json::json!({
-                        "name": b.name,
-                        "is_current": b.is_current,
-                        "ahead": b.ahead,
-                        "behind": b.behind,
-                        "last_commit": b.last_commit,
-                        "last_commit_msg": b.last_commit_msg,
-                    })
-                })
-                .collect();
-            serde_json::json!({"branches": branch_list, "count": branch_list.len()})
+    let head_opt = if head.is_empty() {
+        None
+    } else {
+        Some(head.as_str())
+    };
+    // #456 finding 1: head was silently discarded before — plumbed through
+    // so the client controls the PR head branch inside its own workspace.
+    let result = match engine::git_integration::pr::PrManager::create_pr(
+        &title,
+        body_opt,
+        base_opt,
+        head_opt,
+        Some(work_cwd),
+    )
+    .await
+    {
+        Ok(pr) => serde_json::json!({
+            "success": true,
+            "number": pr.number,
+            "title": pr.title,
+            "url": pr.url,
+        }),
+        Err(e) => {
+            serde_json::json!({"success": false, "error": format!("{}", e)})
         }
-        Err(e) => serde_json::json!({"error": format!("{}", e)}),
     };
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, result).await;
 }
 
-pub(super) async fn scm_git_conflict_check(writer: WriterRef<'_>, id: RequestId) {
-    let result = match engine::git_integration::conflict::ConflictResolver::detect_conflicts().await
+pub(super) async fn scm_git_branch_list(
+    work_cwd: &std::path::PathBuf,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let result =
+        match engine::git_integration::branch::BranchManager::list_branches(Some(work_cwd)).await {
+            Ok(branches) => {
+                let branch_list: Vec<serde_json::Value> = branches
+                    .iter()
+                    .map(|b| {
+                        serde_json::json!({
+                            "name": b.name,
+                            "is_current": b.is_current,
+                            "ahead": b.ahead,
+                            "behind": b.behind,
+                            "last_commit": b.last_commit,
+                            "last_commit_msg": b.last_commit_msg,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({"branches": branch_list, "count": branch_list.len()})
+            }
+            Err(e) => serde_json::json!({"error": format!("{}", e)}),
+        };
+    let mut conn_guard = writer.lock().await;
+    let _ = conn_guard.send_response(id, result).await;
+}
+
+pub(super) async fn scm_git_conflict_check(
+    work_cwd: &std::path::PathBuf,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let result = match engine::git_integration::conflict::ConflictResolver::detect_conflicts(Some(
+        work_cwd,
+    ))
+    .await
     {
         Ok(conflicts) => {
             let conflict_list: Vec<serde_json::Value> = conflicts

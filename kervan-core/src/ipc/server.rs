@@ -71,6 +71,27 @@ impl IpcServer {
                             | std::io::ErrorKind::ConnectionAborted
                     ) =>
                 {
+                    // #457 finding 5: only unlink an entry that IS a socket
+                    // owned by the current user — a name-squatted plain file
+                    // or foreign-owned entry must fail startup loudly, not
+                    // be silently deleted. The socket dir is owner-only in
+                    // the default layout, so this fires only when the dir
+                    // was redirected to a shared location.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let meta = std::fs::symlink_metadata(socket_path)?;
+                        let uid = unsafe { libc::getuid() };
+                        if !meta.file_type().is_socket() || meta.uid() != uid {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::PermissionDenied,
+                                format!(
+                                    "refusing to remove non-socket or foreign-owned entry at {}: delete it manually (#457)",
+                                    socket_path.display()
+                                ),
+                            ));
+                        }
+                    }
                     std::fs::remove_file(socket_path)?;
                 }
                 Err(error) => return Err(error),
