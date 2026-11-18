@@ -30,7 +30,13 @@ import {
   type SessionState,
 } from "./commands.js";
 import { splitMessage } from "./messageSplitter.js";
-import { isAllowedChat } from "./authorization.js";
+import {
+  isAllowedChat,
+  isAllowedSender,
+  isPrivilegedCommandAllowed,
+  isPromptBoundReply,
+  warnIfGroupWithoutSenderAllowlist,
+} from "./authorization.js";
 import {
   LATE_PERMISSION_ACK,
   TelegramPermissionManager,
@@ -77,10 +83,6 @@ const MAX_QUEUE_LENGTH = 5;
 /** Characters of tool output kept in error notifications. */
 const TOOL_OUTPUT_PREVIEW_CHARS = 500;
 
-// ═══════════════════════════════════════════════════════════════
-// Thinking-preview policy (💬 Thought previews)
-// ═══════════════════════════════════════════════════════════════
-
 /** How 💭 Thought previews are emitted across thinking→assistant transitions. */
 export type ThinkingPreviewMode = "off" | "capped" | "all";
 
@@ -124,7 +126,6 @@ export function createThinkingPreviewFlusher(deps: {
   /** Drops the chat's thinking accumulator. */
   clearAccumulator: (chatId: number) => void;
 }) {
-  // Per-chat budget: at most one 💭 preview per telegram turn (capped mode).
   const sentThisTurn = new Set<number>();
   return {
     /** Turn start: hand the chat a fresh one-preview budget. */
@@ -145,10 +146,6 @@ export function createThinkingPreviewFlusher(deps: {
      */
     async flush(chatId: number, acc: string | undefined): Promise<void> {
       if (!acc || acc.length === 0) return;
-      // Resolver guard first: with the ownership gate active this is always
-      // true for reached events, but the legacy-daemon fallback (no
-      // client_id) still accepts foreign events — those must be discarded
-      // silently, without spending the budget or leaking reasoning text.
       if (!deps.hasPendingResolver(chatId)) {
         deps.clearAccumulator(chatId);
         return;
@@ -177,9 +174,6 @@ export function createThinkingPreviewFlusher(deps: {
   };
 }
 
-// ═══════════════════════════════════════════════════════════════
-// Main gateway — bot construction, event wiring, shutdown
-// ═══════════════════════════════════════════════════════════════
 async function main() {
   const config = loadConfig();
 
@@ -196,12 +190,15 @@ async function main() {
     );
     process.exit(1);
   }
+  warnIfGroupWithoutSenderAllowlist(
+    config.allowedUserIds,
+    config.allowedChatIds,
+    (m) => logger.warn(m),
+  );
 
   logger.info("Kervan Telegram Gateway starting (daemon mode)...");
 
   // ── Egress proxy (fail fast, before any connection is made) ──
-  // Both the Bot transport and the raw file downloads route through this one
-  // fetch, so a configured proxy cannot be bypassed by a stray call site.
   let telegramFetch: typeof fetch;
   let egressMode: string;
   try {
@@ -220,8 +217,6 @@ async function main() {
   let sessionState: SessionState;
   let daemonConnector: DaemonConnector;
   let control: ControlChannel;
-  // This connection's shared-session client id. null = legacy daemon that
-  // never assigned one (ownership filtering disabled).
   let ownClientId: number | null = null;
   try {
     const conn = await connectToDaemon();
@@ -230,16 +225,11 @@ async function main() {
     daemonConnector = conn.connector;
     sessionState = conn.sessionState;
     ownClientId = conn.clientId;
-    // Observability: knowing whether stream/event filtering is actually
-    // enforced saves an entire diagnosis session when duplicate/foreign
-    // messages show up in the chat.
     logger.info(
       ownClientId !== null
         ? `Ownership gate ACTIVE (client_id=${ownClientId})`
         : "Ownership gate INACTIVE (legacy daemon, no client_id)",
     );
-    // Abort must not wait behind an in-flight turn on the serial main
-    // connection — deliver it via the dedicated control channel.
     control = await attachControlChannel({
       socketPath: conn.info.socket,
       initParams: conn.initParams,
@@ -251,10 +241,6 @@ async function main() {
   } catch (err: any) {
     const trustDeny = isWorkspaceUntrustedError(err);
     if (trustDeny) {
-      // Fail closed with the operator-facing remediation. No inline
-      // approval card on a messaging surface: reflexive taps are exactly
-      // the failure mode the trust gate exists to prevent. Grant from the
-      // host, then restart the gateway.
       logger.error(workspaceUntrustedMessage(trustDeny));
     } else {
       logger.error(`Failed to connect to daemon: ${err.message}`);
@@ -303,9 +289,6 @@ async function main() {
     botInfo = await bot.api.getMe();
     logger.info(`Telegram bot @${botInfo.username} ready.`);
 
-    // Keep the server-side command menu in sync with the registry. The menu
-    // persists per-bot at Telegram; without this, stale entries left by
-    // whatever previously used this bot token would linger forever.
     try {
       await bot.api.setMyCommands({
         commands: Object.entries(COMMAND_REGISTRY).map(([name, def]) => ({
@@ -316,7 +299,6 @@ async function main() {
     } catch (err: any) {
       logger.warn(`Failed to update command menu: ${err.message}`);
     }
-    // Same persistence applies to the bot description — keep it clean too.
     try {
       await bot.api.setMyDescription({
         description:
@@ -337,10 +319,6 @@ async function main() {
   });
 
   // ── Mailbox escalation push (issue #159) ──
-  // The daemon records envelope-loss escalations on the fleet event feed
-  // (<home>/events/live.jsonl), never on the IPC socket — tail the feed and
-  // push each one to the operator chat so envelope loss is noticed without
-  // watching the web feed.
   let escalationPush: EscalationPushHandle | null = null;
   const escalationChatId = resolveEscalationChat(config);
   if (escalationChatId === null) {
@@ -371,12 +349,9 @@ async function main() {
 
   // ── Per-chat state ──
   const chatQueue = new ChatQueue();
-  // Per-chat response accumulator and completion signal
   const accumulators = new Map<number, string>();
   const thinkingAccumulators = new Map<number, string>();
   const resultResolvers = new Map<number, () => void>();
-  // 💭 Thought preview policy: cap/knob decisions live in one place so the
-  // flush path stays thin (see createThinkingPreviewFlusher above).
   const thinkingPreviews = createThinkingPreviewFlusher({
     mode: THINKING_PREVIEW_MODE,
     sendMessage,
@@ -385,11 +360,8 @@ async function main() {
       thinkingAccumulators.delete(chatId);
     },
   });
-  // Per-chat pending attachments (for document/image uploads)
   const pendingAttachments = new Map<number, Record<string, unknown>[]>();
   let activeChatId: number | null = null;
-  // Chats whose queued message was left in place because another turn held the
-  // single slot; retried when that turn finishes (#471).
   const waitingChats = new Set<number>();
 
   // ── Permission prompt state ──
@@ -406,7 +378,6 @@ async function main() {
   ): Promise<"none" | "applied" | "stale"> {
     const pending = permissionManager.resolve(chatId);
     if (!pending) return "none";
-    // "Always" records a whole-tool allow rule keyed by the tool name.
     const rule = decision === "allow_always" ? pending.tool_name : undefined;
     let delivered = false;
     try {
@@ -426,7 +397,6 @@ async function main() {
       ? ""
       : "\n\n<i>(request already handled elsewhere)</i>";
     if (pending.message_id !== undefined) {
-      // Replacing the text also drops the inline keyboard.
       bot.api
         .editMessageText({
           chat_id: chatId,
@@ -445,10 +415,6 @@ async function main() {
 
   // ── Stream event handler ──
   ipcClient.onNotification("stream/event", async (params: unknown) => {
-    // Ownership gate (audit F2): a shared-session daemon fans every run's
-    // stream to ALL connected IPC clients. Keep only events produced by this
-    // connection's own run — foreign and untagged events are dropped (see
-    // kervan-ipc/gateway streamOwnership for the legacy-daemon fallback).
     if (!isOwnStreamEvent(params, ownClientId)) return;
     const event = params as Record<string, unknown>;
     const chatId = activeChatId;
@@ -457,8 +423,6 @@ async function main() {
     switch (event.type) {
       case "assistant_chunk": {
         const content = (event as { content: string }).content || "";
-        // Flush accumulated thinking per policy (cap/knob/resolver guard
-        // live in the flusher) before the reply text starts arriving.
         await thinkingPreviews.flush(chatId, thinkingAccumulators.get(chatId));
         const current = accumulators.get(chatId) ?? "";
         accumulators.set(chatId, current + content);
@@ -490,8 +454,6 @@ async function main() {
           target_path?: string;
         };
         const preview = JSON.stringify(pr.input ?? {}).slice(0, PREVIEW_CHARS);
-        // Mirror the daemon's exact auto-deny window for this ask (fallback
-        // = the daemon default, for malformed/old-daemon events).
         const timeoutSecs = Math.max(1, pr.ask_timeout_secs ?? 300);
         try {
           const sent = await sendMessage(
@@ -515,10 +477,6 @@ async function main() {
               message_id: (sent as { message_id?: number })?.message_id,
             },
             async (cid, toolUseId, reason) => {
-              // Expiry/supersede must deny with the daemon so the parked turn
-              // resumes. The daemon's own auto-deny always fires first (its
-              // timer starts before ours), so `delivered` is usually false
-              // here — notify the user for a real expiry regardless.
               try {
                 await control.request("permissionResponse", {
                   tool_use_id: toolUseId,
@@ -555,15 +513,11 @@ async function main() {
             await sendMessage(chatId, `❌ Tool error: ${truncated}`);
           } catch {}
         } else {
-          // Get output as string
           const outputStr =
             typeof tr.output === "string"
               ? tr.output
               : JSON.stringify(tr.output ?? "");
 
-          // Helper: extract images from tool result content items
-          // Supports multiple formats:
-          //   MCP format:      { type: "image", data: "base64...", mimeType: "image/png" }
           //   Anthropic format: { type: "image", source: { type: "base64", media_type: "image/png", data: "base64..." } }
           //   Content array:   { content: [{ type: "image", ... }] }
           function extractImagesFromContent(
@@ -1007,6 +961,11 @@ async function main() {
       logger.info(`Rejected: chat ${chatId}`);
       return;
     }
+    const senderId = msg.from?.id;
+    if (!isAllowedSender(senderId, config.allowedUserIds)) {
+      logger.info(`Rejected: user ${senderId} in chat ${chatId}`);
+      return;
+    }
 
     // ── Handle document uploads (PDF, DOCX) ──
     if (msg.document) {
@@ -1121,7 +1080,19 @@ async function main() {
     // through to commands/chat as usual.
     const permissionDecision = parsePermissionReply(msg.text);
     if (permissionDecision) {
-      if (permissionManager.get(chatId)) {
+      const pendingAsk = permissionManager.get(chatId);
+      if (pendingAsk) {
+        if (
+          !isPromptBoundReply(
+            pendingAsk.message_id,
+            msg.reply_to_message?.message_id,
+          )
+        ) {
+          logger.info(
+            `Permission keyword ignored: not a reply to prompt ${pendingAsk.message_id} in chat ${chatId}`,
+          );
+          return;
+        }
         const outcome = await applyPermissionDecision(
           chatId,
           permissionDecision,
@@ -1143,6 +1114,23 @@ async function main() {
     // Command routing
     const parsed = parseCommand(msg.text);
     if (parsed && isRegisteredCommand(msg.text)) {
+      if (
+        !isPrivilegedCommandAllowed(parsed.command, msg.chat.type === "private")
+      ) {
+        logger.info(
+          `Refused privileged command ${parsed.command} in non-DM chat ${chatId} (user ${senderId})`,
+        );
+        await sendMessage(
+          chatId,
+          `🔒 /${parsed.command.replace(/^\//, "")} is only available in a direct message with the bot (durable-state command, #469).`,
+        );
+        return;
+      }
+      if (parsed.command === "/trust" || parsed.command === "/config") {
+        logger.info(
+          `[audit] ${parsed.command} by user=${senderId} chat=${chatId}: ${parsed.args}`,
+        );
+      }
       const handler = commandHandlers[parsed.command];
       if (handler) {
         try {
@@ -1175,6 +1163,7 @@ async function main() {
     const cq = ctx.callbackQuery as
       | {
           data?: string;
+          from?: { id?: number };
           message?: { message_id?: number; chat?: { id?: number } };
         }
       | undefined;
@@ -1190,10 +1179,16 @@ async function main() {
         await ctx.answerCallbackQuery({ text: "Invalid request" });
         return;
       }
-      // Allowlist keys on the CHAT id (same policy as text messages) — never
-      // on cq.from.id, which in groups is a member, not the chat.
+
       if (!isAllowedChat(chatId, config.allowedChatIds)) {
         await ctx.answerCallbackQuery({ text: "Unauthorized chat" });
+        return;
+      }
+      if (!isAllowedSender(cq?.from?.id, config.allowedUserIds)) {
+        logger.info(
+          `Rejected permission callback: user ${cq?.from?.id} in chat ${chatId}`,
+        );
+        await ctx.answerCallbackQuery({ text: "Unauthorized user" });
         return;
       }
       const outcome = await applyPermissionDecision(chatId, decision);
