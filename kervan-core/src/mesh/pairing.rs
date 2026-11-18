@@ -52,18 +52,6 @@ pub struct DiscoveredPeer {
     pub reachable_endpoint: Option<String>,
 }
 
-/// Consent Gate request payload raised when a never-before-seen peer is discovered.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FirstEncounterConsentRequest {
-    pub node_id: String,
-    pub node_urn: String,
-    pub alias: String,
-    pub endpoint: String,
-    pub capabilities: Vec<String>,
-    pub sas_pin: String,
-    pub created_at: u64,
-}
-
 /// Detects local host platform and toolchain capabilities for discovery announcements.
 pub fn detect_system_capabilities(extra_caps: &[String]) -> Vec<String> {
     let mut caps = Vec::new();
@@ -110,6 +98,10 @@ pub fn detect_system_capabilities(extra_caps: &[String]) -> Vec<String> {
     caps
 }
 
+/// Upper bound on endpoints remembered per discovered peer (issue #446):
+/// discovery announcements cannot grow the cache entry without bound.
+pub const MAX_DISCOVERED_ENDPOINTS: usize = 8;
+
 /// In-memory cache of peers discovered via mDNS or UDP multicast.
 #[derive(Clone, Default)]
 pub struct PairingState {
@@ -123,7 +115,8 @@ impl PairingState {
         }
     }
 
-    /// Records or updates a discovered peer in the cache.
+    /// Records or updates a discovered peer in the cache. Stored endpoints
+    /// are capped at [`MAX_DISCOVERED_ENDPOINTS`] (issue #446).
     pub async fn record_peer(&self, peer: DiscoveredPeer) {
         let mut map = self.discovered.write().await;
         if let Some(existing) = map.get_mut(&peer.node_id) {
@@ -138,12 +131,15 @@ impl PairingState {
                 }
                 existing.endpoints.insert(0, ep);
             }
+            existing.endpoints.truncate(MAX_DISCOVERED_ENDPOINTS);
             if peer.reachability != ReachabilityStatus::Unchecked {
                 existing.reachability = peer.reachability;
                 existing.last_verified_at = peer.last_verified_at;
                 existing.reachable_endpoint = peer.reachable_endpoint;
             }
         } else {
+            let mut peer = peer;
+            peer.endpoints.truncate(MAX_DISCOVERED_ENDPOINTS);
             map.insert(peer.node_id.clone(), peer);
         }
     }
@@ -190,7 +186,9 @@ impl PairingState {
         None
     }
 
-    /// Prunes entries not seen within `ttl_secs`.
+    /// Prunes entries not seen within `ttl_secs`. Wired into the discovery
+    /// manager's periodic sweep task (issue #446) so beacons minting fresh
+    /// keypairs cannot grow the cache without bound.
     pub async fn prune_stale(&self, ttl_secs: u64) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -246,5 +244,52 @@ mod tests {
         assert!(caps
             .iter()
             .any(|c| c.contains("linux") || c.contains("windows") || c.contains("macos")));
+    }
+
+    fn discovered(node_id: &str, last_seen_at: u64) -> DiscoveredPeer {
+        DiscoveredPeer {
+            node_id: node_id.to_string(),
+            node_urn: format!("urn:kervan:node:{node_id}"),
+            alias: format!("alias-{node_id}"),
+            endpoints: vec!["10.0.0.9:4242".to_string()],
+            capabilities: vec![],
+            last_seen_at,
+            is_pinned: false,
+            is_blocked: false,
+            reachability: ReachabilityStatus::Unchecked,
+            last_verified_at: None,
+            reachable_endpoint: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_prune_stale_and_endpoint_cap() {
+        let state = PairingState::new();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        state.record_peer(discovered("fresh-peer", now)).await;
+        state
+            .record_peer(discovered("stale-peer", now - 10_000))
+            .await;
+        state.prune_stale(900).await;
+        let remaining = state.list_discovered().await;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].node_id, "fresh-peer");
+
+        let mut peer = discovered("cap-peer", now);
+        peer.endpoints = (0..MAX_DISCOVERED_ENDPOINTS + 3)
+            .map(|i| format!("10.0.0.{i}:4242"))
+            .collect();
+        state.record_peer(peer).await;
+        let stored = state
+            .find_discovered("cap-peer")
+            .await
+            .expect("Discovered")
+            .endpoints;
+        assert_eq!(stored.len(), MAX_DISCOVERED_ENDPOINTS);
+        assert!(stored.contains(&"10.0.0.0:4242".to_string()));
+        assert!(!stored.contains(&format!("10.0.0.{}:4242", MAX_DISCOVERED_ENDPOINTS + 2)));
     }
 }

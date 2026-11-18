@@ -25,6 +25,13 @@ use tokio::sync::{Notify, RwLock};
 /// RFC 6763 DNS-SD service type for Kervan mesh daemons, single-sourced in `crate::brand`.
 pub use crate::brand::MDNS_SERVICE_TYPE as MESH_SERVICE_TYPE;
 
+/// How often the discovered-peer cache sweep runs (issue #446).
+pub const DISCOVERY_PRUNE_INTERVAL_SECS: u64 = 60;
+/// Entries not refreshed by a beacon within this window are pruned from the
+/// discovered-peer cache (issue #446), so attackers minting fresh keypairs
+/// per beacon cannot grow local state without bound.
+pub const DISCOVERED_PEER_TTL_SECS: u64 = 900;
+
 /// Resolves the port a discovery beacon should advertise: the transport
 /// server's actually bound port when a listener is up (a `listen_port: 0`
 /// config gets an OS-assigned ephemeral port that peers must learn), else the
@@ -204,6 +211,25 @@ impl MeshDiscoveryManager {
                 m_mgr.run_multicast_loop(&m_addr).await;
             });
         }
+
+        // 4. Discovered-peer cache sweep (issue #446): prune_stale on a timer
+        // so the cache is bounded even under beacon floods with fresh
+        // keypairs. Lives on the manager's shutdown notify.
+        let p_pairing = pairing_state.clone();
+        let p_notify = shutdown_notify.clone();
+        tokio::spawn(async move {
+            let mut interval =
+                tokio::time::interval(Duration::from_secs(DISCOVERY_PRUNE_INTERVAL_SECS.max(1)));
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    _ = p_notify.notified() => break,
+                    _ = interval.tick() => {
+                        p_pairing.prune_stale(DISCOVERED_PEER_TTL_SECS).await;
+                    }
+                }
+            }
+        });
 
         Ok(mgr)
     }

@@ -291,9 +291,12 @@ async fn test_end_to_end_handshake_first_encounter_and_reconnection() {
         Ok(_) => panic!("Blocked node must be rejected during handshake"),
     };
     assert!(
+        // #445: the key denylist can now reject before the tier check, so
+        // the denylist wording is accepted alongside the tier wording.
         err_str.contains("blocked")
             || err_str.contains("Permission denied")
-            || err_str.contains("untrusted"),
+            || err_str.contains("untrusted")
+            || err_str.contains("denylisted"),
         "Error message should indicate node is blocked/untrusted: {err_str}"
     );
 

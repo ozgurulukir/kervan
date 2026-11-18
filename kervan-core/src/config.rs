@@ -1087,6 +1087,12 @@ pub struct MeshConfig {
         alias = "inboundConcurrency"
     )]
     pub inbound_concurrency: usize,
+    /// Maximum concurrent inbound mesh connection handlers (issue #446).
+    #[serde(
+        default = "default_mesh_max_concurrent_connections",
+        alias = "maxConcurrentConnections"
+    )]
+    pub max_concurrent_connections: usize,
 }
 
 fn default_mesh_cas_budget_bytes() -> u64 {
@@ -1095,6 +1101,10 @@ fn default_mesh_cas_budget_bytes() -> u64 {
 
 fn default_mesh_inbound_concurrency() -> usize {
     crate::mesh::router::DEFAULT_INBOUND_HANDLER_CONCURRENCY
+}
+
+fn default_mesh_max_concurrent_connections() -> usize {
+    64
 }
 
 fn default_discovery_mode() -> String {
@@ -1124,6 +1134,7 @@ impl Default for MeshConfig {
             state_dir: None,
             cas_budget_bytes: default_mesh_cas_budget_bytes(),
             inbound_concurrency: default_mesh_inbound_concurrency(),
+            max_concurrent_connections: default_mesh_max_concurrent_connections(),
         }
     }
 }

@@ -41,7 +41,11 @@ pub struct PendingConsentItem {
     pub created_at: u64,
 }
 
-pub type PendingConsentMap = HashMap<String, (PendingConsentItem, Arc<NoiseSession>)>;
+/// Pending consent entries carry no Noise session: the responder drops the
+/// framed stream once the handshake ends, so an approved candidate always
+/// re-establishes its channel through the normal pinned reconnect path
+/// (issue #446) — no session is ever inserted without a stream attached.
+pub type PendingConsentMap = HashMap<String, PendingConsentItem>;
 
 pub struct MeshServerState {
     pub identity: NodeIdentity,
@@ -58,6 +62,11 @@ pub struct MeshServerState {
     /// every established peer connection; the event-bridge-only fallback
     /// below applies only when no router was configured.
     pub stream_router: Arc<RwLock<Option<Arc<super::router::MeshStreamRouter>>>>,
+    /// Bounds concurrent inbound connection handlers (issue #446): each
+    /// accepted connection holds a permit for its handler's lifetime, so a
+    /// single host cannot exhaust descriptors at handshake rate. Sized from
+    /// `mesh.max_concurrent_connections` (global config only).
+    pub connection_permits: Arc<tokio::sync::Semaphore>,
 }
 
 /// Helper trait converting owned `PeerRegistry` or shared `Arc<RwLock<PeerRegistry>>`.
@@ -106,6 +115,9 @@ impl MeshTransportServer {
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
             event_bridge: Arc::new(RwLock::new(None)),
             stream_router: Arc::new(RwLock::new(None)),
+            connection_permits: Arc::new(tokio::sync::Semaphore::new(
+                config.max_concurrent_connections.max(1),
+            )),
         });
 
         let shutdown_notify = Arc::new(Notify::new());
@@ -119,8 +131,23 @@ impl MeshTransportServer {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, remote_addr)) => {
+                                // Issue #446: reject beyond the configured
+                                // handler cap instead of consuming another
+                                // descriptor per spawn.
+                                let permit = match try_acquire_connection_permit(
+                                    &s_state.connection_permits,
+                                ) {
+                                    Ok(permit) => permit,
+                                    Err(e) => {
+                                        eprintln!(
+                                            "[mesh] Connection from {remote_addr} refused: {e}"
+                                        );
+                                        continue;
+                                    }
+                                };
                                 let c_state = s_state.clone();
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     if let Err(e) = handle_incoming_connection(stream, remote_addr, c_state).await {
                                         eprintln!("[mesh] Connection error from {remote_addr}: {e}");
                                     }
@@ -142,14 +169,17 @@ impl MeshTransportServer {
         })
     }
 
-    /// Operator Consent Gate approval: pins the peer and activates session.
+    /// Operator Consent Gate approval: pins the peer. The channel itself is
+    /// NOT pre-seeded: the suspended handshake's stream is long gone, so the
+    /// approved peer re-establishes through the normal pinned reconnect path
+    /// (issue #446). `active_sessions` never reports a stream-less session.
     pub async fn approve_consent(
         &self,
         node_id: &str,
         trust_tier: TrustTier,
     ) -> Result<MeshPeer, io::Error> {
         let item_opt = self.state.pending_consent.write().await.remove(node_id);
-        let (item, session) = item_opt.ok_or_else(|| {
+        let item = item_opt.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "No pending consent found for node")
         })?;
 
@@ -162,16 +192,10 @@ impl MeshTransportServer {
             reg.pin_peer(peer.clone())?;
         }
 
-        self.state
-            .active_sessions
-            .write()
-            .await
-            .insert(peer.node_id.clone(), session);
-
         Ok(peer)
     }
 
-    /// Operator Consent Gate rejection: drops pending session.
+    /// Operator Consent Gate rejection: drops the pending candidate.
     pub async fn reject_consent(&self, node_id: &str) -> bool {
         self.state
             .pending_consent
@@ -188,7 +212,7 @@ impl MeshTransportServer {
             .read()
             .await
             .values()
-            .map(|(item, _)| item.clone())
+            .cloned()
             .collect()
     }
 
@@ -233,11 +257,28 @@ impl MeshTransportServer {
     }
 
     /// Blocks a peer by query, sets tier to Untrusted, and severs any active session.
+    /// The peer's Noise static key is captured from the live session before it
+    /// is dropped so the denylist binds both key flavors (issue #445).
     pub async fn block_peer(&self, query: &str) -> Result<Option<MeshPeer>, io::Error> {
         crate::mesh::refresh_registry(&self.state.registry).await;
+        // Resolve the target first so its live session can donate its
+        // remote Noise static key to the denylist record.
+        let node_id = {
+            let reg = self.state.registry.read().await;
+            reg.find_peer_id(query)
+        };
+        let noise_static_hex = match &node_id {
+            Some(id) => {
+                let sessions = self.state.active_sessions.read().await;
+                sessions
+                    .get(id)
+                    .map(|s| s.remote_noise_static_hex().to_string())
+            }
+            None => None,
+        };
         let blocked = {
             let mut reg = self.state.registry.write().await;
-            reg.block_peer(query)?
+            reg.block_peer(query, noise_static_hex.as_deref())?
         };
         if let Some(ref peer) = blocked {
             // Immediately drop active session to sever connection
@@ -423,9 +464,10 @@ impl MeshClient {
 
         let remote_static = initiator
             .get_remote_static()
-            .ok_or_else(|| io::Error::other("Missing remote static key"))?;
+            .ok_or_else(|| io::Error::other("Missing remote static key"))?
+            .to_vec();
         hello
-            .verify(remote_static)
+            .verify(&remote_static)
             .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
         eprintln!(
             "[mesh] Initiator verified remote hello from '{}' ({})",
@@ -459,7 +501,7 @@ impl MeshClient {
 
         let (peer, is_first_encounter) = {
             let reg = registry.read().await;
-            evaluate_remote_hello(&hello, &reg, Some(endpoint))
+            evaluate_remote_hello(&hello, &reg, Some(endpoint), &remote_static)
                 .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?
         };
         eprintln!(
@@ -585,6 +627,15 @@ async fn handle_incoming_connection_inner(
             )
         })?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "EOF on handshake"))??;
+    // Frame-type invariant (issue #446): both handshake frames are validated
+    // on the responder exactly like the initiator validates them — a
+    // non-handshake frame never reaches the Noise handshake reader.
+    if frame1.frame_type != MeshFrameType::Handshake {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected handshake frame (msg1)",
+        ));
+    }
     eprintln!(
         "[mesh] Responder received handshake msg1 ({} B) from {remote_addr}",
         frame1.payload.len()
@@ -625,6 +676,12 @@ async fn handle_incoming_connection_inner(
             )
         })?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "EOF on msg 3"))??;
+    if frame3.frame_type != MeshFrameType::Handshake {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected handshake frame (msg3)",
+        ));
+    }
     eprintln!(
         "[mesh] Responder received handshake msg3 ({} B) from {remote_addr}",
         frame3.payload.len()
@@ -640,9 +697,10 @@ async fn handle_incoming_connection_inner(
 
     let remote_static = responder
         .get_remote_static()
-        .ok_or_else(|| io::Error::other("Missing remote static key"))?;
+        .ok_or_else(|| io::Error::other("Missing remote static key"))?
+        .to_vec();
     remote_hello
-        .verify(remote_static)
+        .verify(&remote_static)
         .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
     eprintln!(
         "[mesh] Responder verified remote hello from '{}' ({})",
@@ -660,7 +718,12 @@ async fn handle_incoming_connection_inner(
     );
     let eval_result = {
         let reg = state.registry.read().await;
-        evaluate_remote_hello(&remote_hello, &reg, Some(&remote_addr.to_string()))
+        evaluate_remote_hello(
+            &remote_hello,
+            &reg,
+            Some(&remote_addr.to_string()),
+            &remote_static,
+        )
     };
 
     let (peer, is_first_encounter) = match eval_result {
@@ -702,7 +765,10 @@ async fn handle_incoming_connection_inner(
         // and the capacity bound (mesh.max_peers) is enforced by evicting the
         // oldest candidates — the map can no longer grow at handshake rate.
         // Admit and insert share one write acquisition so concurrent
-        // first-encounters cannot slip past the bound.
+        // first-encounters cannot slip past the bound. The Noise session is
+        // deliberately NOT retained (issue #446): its framed stream dies with
+        // this handler, so approval re-establishes via the pinned reconnect
+        // path instead of inserting a stream-less "active" session.
         {
             let mut pending = state.pending_consent.write().await;
             let evicted = admit_pending_consent(
@@ -716,7 +782,7 @@ async fn handle_incoming_connection_inner(
                     "[mesh] Consent Gate candidate '{evicted_node}' evicted (expired or capacity bound)"
                 );
             }
-            pending.insert(peer.node_id.clone(), (item, session.clone()));
+            pending.insert(peer.node_id.clone(), item);
         }
 
         // Notify client of quarantined Consent Gate status
@@ -788,7 +854,7 @@ fn matching_pending_ids(
 ) -> Vec<String> {
     pending
         .iter()
-        .filter(|(id, (item, _))| pred(id.as_str(), item))
+        .filter(|(id, item)| pred(id.as_str(), item))
         .map(|(id, _)| id.clone())
         .collect()
 }
@@ -805,7 +871,7 @@ fn resolve_pending_identifier(
     let stripped = q.strip_prefix("urn:kervan:node:").unwrap_or(q);
 
     // Exact node id and exact URN are unambiguous by construction.
-    for (node_id, (item, _)) in pending.iter() {
+    for (node_id, item) in pending.iter() {
         if node_id == stripped || item.candidate_peer.node_urn == q {
             return Ok(Some(node_id.clone()));
         }
@@ -861,7 +927,7 @@ fn admit_pending_consent(
     let mut evicted = Vec::new();
     let expired: Vec<String> = pending
         .iter()
-        .filter(|(_, (item, _))| now.saturating_sub(item.created_at) >= ttl_secs)
+        .filter(|(_, item)| now.saturating_sub(item.created_at) >= ttl_secs)
         .map(|(node_id, _)| node_id.clone())
         .collect();
     for node_id in expired {
@@ -871,7 +937,7 @@ fn admit_pending_consent(
     while pending.len() > max {
         let oldest = pending
             .iter()
-            .min_by_key(|(_, (item, _))| (item.created_at, item.candidate_peer.node_id.clone()))
+            .min_by_key(|(_, item)| (item.created_at, item.candidate_peer.node_id.clone()))
             .map(|(node_id, _)| node_id.clone());
         match oldest {
             Some(node_id) => {
@@ -884,22 +950,26 @@ fn admit_pending_consent(
     evicted
 }
 
+/// Acquires one of the bounded connection-handler permits (issue #446).
+/// Fails with `WouldBlock` semantics when the configured handler cap is
+/// already saturated — the caller rejects the connection immediately instead
+/// of holding another descriptor in a queue.
+fn try_acquire_connection_permit(
+    permits: &Arc<tokio::sync::Semaphore>,
+) -> Result<tokio::sync::OwnedSemaphorePermit, io::Error> {
+    permits.clone().try_acquire_owned().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "mesh concurrent connection handler limit reached",
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::noise::establish_in_memory_session_pair;
 
-    fn test_session() -> Arc<NoiseSession> {
-        let a = NodeIdentity::generate(Some("session-a".to_string()));
-        let b = NodeIdentity::generate(Some("session-b".to_string()));
-        let (session, _) = establish_in_memory_session_pair(&a, &b);
-        Arc::new(session)
-    }
-
-    fn pending_item(
-        node_id: &str,
-        created_at: u64,
-    ) -> (String, (PendingConsentItem, Arc<NoiseSession>)) {
+    fn pending_item(node_id: &str, created_at: u64) -> (String, PendingConsentItem) {
         let candidate = MeshPeer {
             node_id: node_id.to_string(),
             node_urn: format!("urn:kervan:node:{node_id}"),
@@ -915,15 +985,12 @@ mod tests {
         };
         (
             node_id.to_string(),
-            (
-                PendingConsentItem {
-                    candidate_peer: candidate,
-                    sas_code: format!("00{node_id}-000"),
-                    remote_addr: "127.0.0.1:9".to_string(),
-                    created_at,
-                },
-                test_session(),
-            ),
+            PendingConsentItem {
+                candidate_peer: candidate,
+                sas_code: format!("00{node_id}-000"),
+                remote_addr: "127.0.0.1:9".to_string(),
+                created_at,
+            },
         )
     }
 
@@ -938,8 +1005,8 @@ mod tests {
         map.insert(ka, va);
         map.insert(kb, vb);
         // Distinct SAS codes for the two candidates.
-        map.get_mut("aaaaaaaa1111").unwrap().0.sas_code = "111-111".to_string();
-        map.get_mut("aaaaaaaa2222").unwrap().0.sas_code = "222-222".to_string();
+        map.get_mut("aaaaaaaa1111").unwrap().sas_code = "111-111".to_string();
+        map.get_mut("aaaaaaaa2222").unwrap().sas_code = "222-222".to_string();
 
         // Exact node id, exact URN, and exact SAS resolve.
         assert_eq!(
@@ -962,8 +1029,8 @@ mod tests {
         );
 
         // Shared alias across two candidates: refused, not order-resolved.
-        map.get_mut("aaaaaaaa1111").unwrap().0.candidate_peer.alias = "shared".to_string();
-        map.get_mut("aaaaaaaa2222").unwrap().0.candidate_peer.alias = "shared".to_string();
+        map.get_mut("aaaaaaaa1111").unwrap().candidate_peer.alias = "shared".to_string();
+        map.get_mut("aaaaaaaa2222").unwrap().candidate_peer.alias = "shared".to_string();
         let err = resolve_pending_identifier(&map, "shared").unwrap_err();
         assert!(err.contains("2 pending consent candidates"), "{err}");
         assert!(
@@ -976,7 +1043,7 @@ mod tests {
         assert!(err.contains("node-id prefix"), "{err}");
 
         // Unique alias still resolves.
-        map.get_mut("aaaaaaaa2222").unwrap().0.candidate_peer.alias = "unique-b".to_string();
+        map.get_mut("aaaaaaaa2222").unwrap().candidate_peer.alias = "unique-b".to_string();
         assert_eq!(
             resolve_pending_identifier(&map, "UNIQUE-B")
                 .unwrap()
@@ -1054,5 +1121,23 @@ mod tests {
 
         assert_eq!(evicted, vec!["node-a".to_string()]);
         assert!(map.is_empty());
+    }
+
+    /// Issue #446: connection-handler permits are bounded — the last permit
+    /// is acquirable, and beyond the cap acquisition fails immediately with a
+    /// clear error instead of queueing another descriptor.
+    #[test]
+    fn connection_permit_cap_rejects_beyond_limit() {
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+
+        let first = try_acquire_connection_permit(&permits).expect("first permit");
+        assert_eq!(permits.available_permits(), 0);
+
+        let err = try_acquire_connection_permit(&permits).expect_err("cap exceeded");
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(err.to_string().contains("limit reached"));
+
+        drop(first);
+        assert!(try_acquire_connection_permit(&permits).is_ok());
     }
 }

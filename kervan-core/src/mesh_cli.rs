@@ -443,7 +443,7 @@ pub(crate) async fn handle_mesh_cli(args: &[String]) -> Result<(), Box<dyn std::
                 }
             } else {
                 let mut reg = kervan_core::mesh::PeerRegistry::load_or_create(&peers_path)?;
-                match reg.block_peer(target)? {
+                match reg.block_peer(target, None)? {
                     Some(peer) => {
                         println!(
                             "✓ Peer '{}' ({}) has been BLOCKED in registry.",
