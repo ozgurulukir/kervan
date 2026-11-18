@@ -337,26 +337,43 @@ const MAX_REDACTION_PASSES: usize = 8;
 
 /// The `key = value` rule, kept apart from the credential-shaped rules so a
 /// pass can span-extend exactly its matches (#384).
+///
+/// Quote-aware (#465): the key may be wrapped in quotes (the common JSON
+/// shape, `"api_key": "…"`), and the value is the rest of the non-whitespace
+/// run after the separator, terminating on a quote. The widened run class
+/// masks base64 blobs, URL-embedded credentials and env-style assignments
+/// (`TELEGRAM_BOT_TOKEN=…`) that the old `[A-Za-z0-9_.\-]` class truncated at
+/// the first `/` or `+`. Over-redaction of a non-secret run is acceptable and
+/// safer than leaking the tail.
 const KEYWORD_PATTERN: &str =
-    r#"(?i)(?:api[_-]?key|token|secret|password)\s*[:=]\s*['"]?([A-Za-z0-9_.\-]+)['"]?"#;
+    r#"(?i)["']?(?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*['"]?[^\s'"]+["']?"#;
 
-/// Every redaction rule, unchanged from the pre-#384 list — the fix is in how
-/// the spans are combined, not in what counts as a secret.
-const REDACTION_PATTERNS: [&str; 7] = [
-    r"(?i)Bearer\s+[A-Za-z0-9_.\-]{6,}",
+/// Every redaction rule. The keyword rule is span-extended separately (#384);
+/// the private-key / basic-auth rules cover credential shapes the keyword rule
+/// cannot name (#465).
+const REDACTION_PATTERNS: [&str; 10] = [
+    r#"(?i)Bearer\s+[^\s'"]+"#,
     KEYWORD_PATTERN,
     r"sk-[A-Za-z0-9_-]{16,}",
     r"ghp_[A-Za-z0-9]{36}",
     r"github_pat_[A-Za-z0-9_]{22,}",
     r"AKIA[0-9A-Z]{16}",
     r"xox[baprs]-[A-Za-z0-9_-]{10,}",
+    // URL with embedded basic-auth credentials (`scheme://user:pass@host`):
+    // the span ends before `@` so the host stays readable.
+    r"(?i)[a-z][a-z0-9+.-]*://[^\s:/@]+:[^\s/@]+",
+    // `Basic <base64>` credentials (`Authorization: Basic …`, proxy auth).
+    r"(?i)Basic\s+[A-Za-z0-9+/=_-]{8,}",
+    // PEM private-key header plus its base64 body lines; a bare header
+    // matches too, so an unterminated block still loses its marker.
+    r"(?i)-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY-----(?:\s[A-Za-z0-9+/=]{16,})*",
 ];
 
 /// Compiled rules plus the index of [`KEYWORD_PATTERN`] inside them.
 struct RedactionRules {
     patterns: Vec<regex::Regex>,
     /// Index into `patterns` of the `key = value` rule; its matches are
-    /// span-extended over `=`-joined continuations.
+    /// span-extended (trailing prose punctuation trimmed).
     keyword: usize,
 }
 
@@ -384,10 +401,10 @@ impl RedactionRules {
 /// the union of their byte spans is masked, so one rule can no longer consume a
 /// prefix of a longer secret and hand the remainder back to the caller:
 /// `api_key: api_key=SECRET` used to mask the outer pair and leave `=SECRET` in
-/// the clear. The `key=value` rule additionally extends its span over
-/// `=`-joined continuations, so a value that is itself a pair (or a base64 blob
-/// with `=` padding) is masked as a whole and the nesting depth does not cost
-/// extra passes.
+/// the clear. The `key=value` rule's value is the whole non-whitespace run
+/// after the separator (#465), so a value that is itself a pair, a base64 blob
+/// with `=` padding, or a URL with embedded credentials is masked as a whole
+/// and the nesting depth does not cost extra passes.
 ///
 /// Candidate spans come from an **overlapping** scan (#388): `find_iter` is
 /// non-overlapping, so a pair nested inside another pair's value
@@ -477,51 +494,33 @@ fn mask_one_pass(text: &str, rules: &RedactionRules) -> Option<String> {
     Some(out)
 }
 
-/// Byte class of a `key=value` value — mirrors the keyword rule's value class
-/// (`[A-Za-z0-9_.\-]`).
-fn is_pair_value_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_' || byte == b'-'
-}
-
 /// Byte offsets where the keyword rule can possibly start: an ASCII letter.
 /// Cheap pre-filter for the overlapping scan (#388) so it attempts a match only
-/// at plausible positions, never at every character boundary.
+/// at plausible positions, never at every character boundary. A quoted key
+/// still matches from the letter inside the quotes — the optional leading
+/// `["']?` matches empty there — so quote bytes need no candidate of their own.
 fn keyword_candidate_offsets(text: &str) -> impl Iterator<Item = usize> + '_ {
     text.char_indices()
         .filter(|(_, ch)| ch.is_ascii_alphabetic())
         .map(|(offset, _)| offset)
 }
 
-/// Extend a `key=value` match over `=`-joined continuations.
+/// Trim trailing sentence punctuation off a `key=value` match span.
 ///
-/// The keyword rule's value class excludes `=`, so `api_key: api_key=SECRET`
-/// matched only `api_key: api_key`. Continuing across a `=` that is followed by
-/// another value run pulls the whole pair into one span — "a value that
-/// legitimately contains `=`" (base64, a nested pair, a nested `ghp_…`) is then
-/// masked as a whole and nothing of the inner value survives. A trailing `=`
-/// run (`…ZA==` base64 padding, `api_key=`) is consumed too; a `=` followed by a
-/// non-value byte (space, `,`, `;`, newline) ends the span so surrounding prose
-/// is left alone. `:` is deliberately not a continuation joiner — it appears in
-/// prose and in URLs.
+/// Since #465 the keyword rule's value is the rest of the non-whitespace run
+/// after the separator, so a value followed by prose punctuation
+/// (`api_key=abc, then more text`) swallows the punctuation too. A credential
+/// never ends in sentence punctuation, so trimming it back keeps the
+/// surrounding prose readable while the secret stays fully masked. The value
+/// run itself (including `=` padding, `/`, `+`) is left untouched.
 ///
-/// Only ASCII bytes are ever consumed, so the returned index is a char boundary.
+/// Only ASCII bytes are ever examined, so the returned index is a char boundary.
 fn extend_keyword_span(text: &str, end: usize) -> usize {
+    const TRAILING_PUNCTUATION: [u8; 9] = *b",.;:!?)]}";
     let bytes = text.as_bytes();
     let mut cursor = end;
-    while bytes.get(cursor) == Some(&b'=') {
-        let mut after_eq = cursor;
-        while bytes.get(after_eq) == Some(&b'=') {
-            after_eq += 1;
-        }
-        if bytes.get(after_eq).copied().is_some_and(is_pair_value_byte) {
-            cursor = after_eq;
-            while bytes.get(cursor).copied().is_some_and(is_pair_value_byte) {
-                cursor += 1;
-            }
-        } else {
-            // Trailing `=` padding belongs to the value; stop after it.
-            return after_eq;
-        }
+    while cursor > 0 && TRAILING_PUNCTUATION.contains(&bytes[cursor - 1]) {
+        cursor -= 1;
     }
     cursor
 }

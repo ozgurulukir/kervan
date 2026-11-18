@@ -16,6 +16,7 @@ import {
   RESET,
 } from "../../colors.js";
 import { loadConfig } from "../../config.js";
+import { maskSecret } from "../../mask.js";
 import type { SessionCostResult } from "../../protocol/payloads.js";
 import type { CliCommand, CliContext } from "../types.js";
 
@@ -378,10 +379,9 @@ export const modelCommand: CliCommand = {
       // P2-2: Also fetch richer model config from daemon IPC (key masked)
       try {
         const mc = await ctx.client.request<any>("config.model", {});
-        const maskKey = (k: any) => {
-          if (!k || typeof k !== "string") return "(not set)";
-          return k.length > 8 ? `${k.slice(0, 4)}****${k.slice(-4)}` : "****";
-        };
+        // Shared mask (#465): at most 4 characters revealed, only for long keys.
+        const maskKey = (k: unknown) =>
+          typeof k === "string" && k !== "" ? maskSecret(k) : "(not set)";
         const p = mc.primary ?? {};
         console.log(`  ${FG_GRAY}── Model Details (config.model) ──${RESET}`);
         console.log(

@@ -10,3 +10,114 @@ test("redacts credentials from diagnostic messages", () => {
   assert.equal(result.includes("sk-test-secret"), false);
   assert.equal(result.includes("hunter2"), false);
 });
+
+/**
+ * Shared #465 test vectors. Mirrored verbatim in
+ * `kervan-core/src/engine/security.rs` (`ISSUE_465_VECTORS`) — both the Rust
+ * and the TypeScript redaction must fully mask every line. Legitimate
+ * divergences are pinned by dedicated tests: the TS logger additionally
+ * masks *bare* chat bot / app tokens by shape (no keyword prefix), while the
+ * Rust side stays keyword/shape-rule driven.
+ */
+const ISSUE_465_VECTORS: Array<[string, string[]]> = [
+  // Quoted JSON key and quoted value.
+  [`{"api_key":"s3cr3t-Value-99"}`, ["s3cr3t"]],
+  // Keyword with quoted value.
+  [`api_key: "sk-live-Abc123Xyz789Def456Ghi"`, ["sk-live-Abc123"]],
+  // Nested pair resolves in a single pass (span union).
+  ["token: token: s3cr3tValue", ["s3cr3tValue"]],
+  // Value containing `/`, `+` and `=` padding is not truncated.
+  ["secret = base64+/AbC123==", ["base64+", "AbC123"]],
+  // Env-style keyword-prefixed assignment with a `:` inside the value.
+  [
+    "TELEGRAM_BOT_TOKEN=123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+    ["AAHdqTcv"],
+  ],
+  // Bearer JWT (dots in the token).
+  [
+    "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sflKxwRJSMeKKF2QT4fwp",
+    ["eyJzdWIi", "sflKxw"],
+  ],
+  // Basic-auth credentials.
+  ["Authorization: Basic dXNlcjpodW50ZXIyMTM0NTY3OA==", ["dXNlcjpodW50ZXIy"]],
+  // Credentials embedded in a URL (non-keyword key).
+  [
+    "url: https://user:hunter2@host.example.com/path/to/resource",
+    ["hunter2", "user:"],
+  ],
+  // PEM private-key header plus body.
+  [
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/yGWybXQG4Fw5uSxsZgT6uTimHiQr",
+    ["MIIEpAIBAAKCAQEA0Z3VS5JJ"],
+  ],
+  // Quoted value with separator-adjacent quote.
+  [`password="p@ssw0rd-123"`, ["p@ssw0rd-123"]],
+  // Pre-existing credential shapes stay masked.
+  ["token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij", ["ghp_ABCDEFGH"]],
+  ["key: sk-abcdefghijklmnopqrstuv", ["sk-abcdefghij"]],
+];
+
+test("redacts the shared issue #465 vector set (single pass, span union)", () => {
+  for (const [line, forbidden] of ISSUE_465_VECTORS) {
+    const out = redactSensitiveText(line);
+    for (const fragment of forbidden) {
+      assert.ok(
+        !out.includes(fragment),
+        `fragment "${fragment}" survived for ${line}: ${out}`,
+      );
+    }
+  }
+});
+
+test("masks a nested pair in a single pass without a second call", () => {
+  // The TS mirror of the Rust single-pass pin: the span union resolves the
+  // nesting inside ONE redactSensitiveText call — the tail of the inner pair
+  // used to survive a single pass (the pre-#465 non-overlapping .replace).
+  const out = redactSensitiveText("token: token: s3cr3tValue");
+  assert.ok(!out.includes("s3cr3tValue"), out);
+});
+
+test("leaves prose with colons and plain URLs untouched", () => {
+  for (const line of [
+    "time: 12:30",
+    "https://a.b/c:d",
+    "note: this is fine",
+    "see key: value above",
+  ]) {
+    assert.equal(redactSensitiveText(line), line, `over-masked ${line}`);
+  }
+});
+
+test("masks bare chat bot tokens by shape without a keyword prefix (TS-only rule)", () => {
+  const telegram = redactSensitiveText(
+    "auth as 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX failed",
+  );
+  assert.ok(!telegram.includes("AAHdqTcv"), telegram);
+});
+
+test("masks a bare PEM header without a body", () => {
+  const out = redactSensitiveText(
+    "cert dump: -----BEGIN OPENSSH PRIVATE KEY----- end",
+  );
+  assert.ok(!out.includes("BEGIN OPENSSH"), out);
+  assert.ok(out.includes("cert dump:") && out.includes(" end"), out);
+});
+
+test("trims trailing prose punctuation off a pair span", () => {
+  assert.equal(
+    redactSensitiveText("set api_key=abc123; then deploy."),
+    "set [REDACTED]; then deploy.",
+  );
+});
+
+test("redaction is idempotent", () => {
+  for (const line of [
+    "api_key: api_key=s3cr3tValue",
+    "Authorization: Bearer abcdefghijklmnopqrstuvwx",
+    "no secrets here",
+    "",
+  ]) {
+    const once = redactSensitiveText(line);
+    assert.equal(redactSensitiveText(once), once, `not idempotent: ${line}`);
+  }
+});

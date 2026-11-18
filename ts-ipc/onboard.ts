@@ -16,6 +16,7 @@ import {
   syncProfilesToLegacy,
   type KervanConfig,
 } from "./config.js";
+import { maskSecret } from "./mask.js";
 import {
   isLoopbackBaseUrl,
   probeProvider,
@@ -378,12 +379,10 @@ export function detectEnvKey(apiType: string): string | null {
   );
 }
 
-/** Masked display form: "sk-a****abcd"; short values collapse to "****". */
+/** Masked display form via the shared mask (#465). */
 export function maskKeyDisplay(key: string | null | undefined): string {
-  if (!key) return "(none)";
-  const k = key.trim();
-  if (k.length > 8) return `${k.slice(0, 4)}****${k.slice(-4)}`;
-  return "****";
+  const k = key?.trim();
+  return k ? maskSecret(k) : "(none)";
 }
 
 // ── Interactive prompts ─────────────────────────────────────────────
