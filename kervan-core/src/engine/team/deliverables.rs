@@ -135,10 +135,12 @@ fn extract_fenced_block(text: &str, candidate_tags: &[&str]) -> Option<String> {
     }
 }
 
-/// Capture the initial base_version of an agent's deliverable from the catalog event log.
+/// Capture the initial base_version of an agent's deliverable using
+/// `resolve_artifact_targets` so capture and write share one stream key (#455).
 pub(crate) async fn capture_deliverable_base_version(
     cwd: &Path,
     agent: &mut SubAgent,
+    team_id: &str,
     catalog: &Option<Arc<crate::engine::catalog::CatalogStore>>,
 ) {
     let output_rel = agent
@@ -153,39 +155,11 @@ pub(crate) async fn capture_deliverable_base_version(
     };
 
     if let Some(cat_store) = catalog {
-        // A dispatch-stamped catalog slug is authoritative: it carries
-        // the registry identity cross-project URN lookups resolve
-        // against, which cwd-based detection can diverge from (git
-        // toplevel basename vs. registered subdirectory).
-        let project_slug = match cat_store.project_slug().await {
-            Some(stamped) => stamped,
-            None => crate::engine::catalog::NamingTemplateEngine::detect_project_slug(cwd).await,
+        let targets = resolve_artifact_targets(cwd, agent, &output_rel, &None, team_id, catalog);
+        let Some(targets) = targets.await else {
+            return;
         };
-        let (git_branch, git_commit, git_dirty) =
-            crate::engine::catalog::NamingTemplateEngine::detect_git_context(cwd).await;
-
-        let naming_engine = crate::engine::catalog::NamingTemplateEngine::new();
-        let ext = Path::new(&output_rel)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_string();
-
-        let ctx = crate::engine::catalog::naming::TemplateContext {
-            project: project_slug.clone(),
-            branch: git_branch,
-            commit: git_commit,
-            git_dirty,
-            agent: agent.id.clone(),
-            team_id: None,
-            ext,
-            original_stem: None,
-        };
-
-        let (_, pointer_rel) = naming_engine.resolve_artifact_paths(&output_rel, &ctx);
-        let stream_id =
-            crate::engine::catalog::deliverable::deliverable_stream_id(&project_slug, &pointer_rel);
-
+        let (_, stream_id) = targets.pointer_key;
         if let Ok(ver_opt) = cat_store.event_log().stream_version_async(stream_id).await {
             let ver_str = ver_opt
                 .map(|v| v.to_string())
@@ -252,6 +226,8 @@ struct ResolvedArtifactTargets {
     git_dirty: bool,
     normalized_versioned: std::path::PathBuf,
     normalized_pointer: std::path::PathBuf,
+    /// Canonical stream identity `(pointer_rel, stream_id)` (#455).
+    pointer_key: (std::path::PathBuf, String),
 }
 
 fn emit_team_error(
@@ -349,6 +325,15 @@ async fn resolve_artifact_targets(
         }
     };
 
+    // Canonical stream identity shared by capture and write (#455).
+    let pointer_rel_key = normalized_pointer
+        .strip_prefix(cwd)
+        .unwrap_or(&normalized_pointer)
+        .to_path_buf();
+    let stream_id =
+        crate::engine::catalog::deliverable::deliverable_stream_id(&project_slug, &pointer_rel_key);
+    let pointer_key = (pointer_rel_key, stream_id);
+
     Some(ResolvedArtifactTargets {
         project_slug,
         git_branch,
@@ -356,6 +341,7 @@ async fn resolve_artifact_targets(
         git_dirty,
         normalized_versioned,
         normalized_pointer,
+        pointer_key,
     })
 }
 
@@ -550,11 +536,7 @@ pub async fn maybe_persist_agent_artifact(
         &targets.project_slug,
         &resource_id,
     );
-    let prel = targets
-        .normalized_pointer
-        .strip_prefix(cwd)
-        .unwrap_or(&targets.normalized_pointer)
-        .to_path_buf();
+    let prel = targets.pointer_key.0.clone();
     let decision_urn = crate::engine::memory::decision_provenance_urn(
         &targets.project_slug,
         &agent.id,
@@ -663,10 +645,7 @@ pub async fn maybe_persist_agent_artifact(
                 actual_version,
                 kept_as,
             }) => {
-                let stream_id = crate::engine::catalog::deliverable::deliverable_stream_id(
-                    &targets.project_slug,
-                    &prel,
-                );
+                let stream_id = targets.pointer_key.1.clone();
                 let kept_path_display = kept_as
                     .as_ref()
                     .map(|p| p.display().to_string())
@@ -985,5 +964,26 @@ mod tests {
             .try_recv()
             .expect("TeamEvent::Error should be emitted on security rejection");
         assert!(matches!(ev, TeamEvent::Error { .. }));
+    }
+
+    /// #455: normalisation and absolute/relative variants resolve to one stream key.
+    #[tokio::test]
+    async fn capture_and_write_stream_keys_agree_across_normalisation_variants() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().to_path_buf();
+        let agent = SubAgent::new("agent-a", "");
+        let abs = cwd.join("docs/x.md").to_string_lossy().to_string();
+        let variants = ["docs/x.md", "./docs/x.md", "a/../docs/x.md", abs.as_str()];
+        let first = resolve_artifact_targets(&cwd, &agent, variants[0], &None, "team-1", &None)
+            .await
+            .expect("valid target")
+            .pointer_key;
+        for variant in &variants[1..] {
+            let key = resolve_artifact_targets(&cwd, &agent, variant, &None, "team-1", &None)
+                .await
+                .expect("valid target")
+                .pointer_key;
+            assert_eq!(key, first, "variant {variant} must agree");
+        }
     }
 }

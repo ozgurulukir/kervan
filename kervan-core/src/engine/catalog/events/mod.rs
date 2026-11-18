@@ -1,18 +1,18 @@
 pub mod fold;
 pub mod import;
+mod retention;
 pub mod schema;
 pub mod subscribe;
 pub mod types;
 
 pub use fold::*;
 pub use import::*;
-pub use schema::*;
-pub use subscribe::*;
-pub use types::*;
-
 use rusqlite::{params, Connection, OptionalExtension};
+pub use schema::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+pub use subscribe::*;
+pub use types::*;
 
 use crate::engine::catalog::CatalogError;
 
@@ -742,7 +742,6 @@ impl CatalogEventLog {
             .map_err(map_sqlite_err)?;
         Ok(())
     }
-
     // ── Async Facade ────────────────────────────────────────────────────────
 
     pub async fn append_async(

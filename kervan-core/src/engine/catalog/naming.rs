@@ -318,7 +318,9 @@ pub(crate) mod pathdiff {
     }
 }
 
-/// Replace characters that are invalid in filenames and branch paths.
+const SEGMENT_MAX_BYTES: usize = 64;
+
+/// Replace characters that are invalid in filenames and branch paths (#455).
 fn sanitize_path_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -328,12 +330,25 @@ fn sanitize_path_segment(s: &str) -> String {
             out.push('-');
         }
     }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "default".to_string()
-    } else {
-        trimmed.to_string()
+    let trimmed = out.trim_matches('-').to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return "default".to_string();
     }
+    if trimmed.len() <= SEGMENT_MAX_BYTES {
+        return trimmed;
+    }
+    // Deterministic digest suffix keeps long distinct inputs distinct.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&trimmed, &mut hasher);
+    let digest = format!("{:016x}", std::hash::Hasher::finish(&hasher));
+    let keep = SEGMENT_MAX_BYTES - 1 - 8;
+    let cut = trimmed
+        .char_indices()
+        .map(|(i, _)| i)
+        .take_while(|i| *i <= keep)
+        .last()
+        .unwrap_or(0);
+    format!("{}-{}", &trimmed[..cut], &digest[..8])
 }
 
 #[cfg(test)]
@@ -383,7 +398,10 @@ mod tests {
         assert_eq!(pointer, PathBuf::from("docs/history/AUDIT_REPORT.html"));
         let v_str = versioned.to_string_lossy();
         assert!(v_str.starts_with("docs/history/artifacts/kervan_master_1234567_"));
-        assert!(v_str.ends_with("_AUDIT_REPORT.html"));
+        // Stems are ASCII-lowercased by sanitize_path_segment (#455) so two
+        // case variants of the same name cannot collide on a
+        // case-insensitive filesystem.
+        assert!(v_str.ends_with("_audit_report.html"));
     }
 
     #[test]
@@ -425,5 +443,18 @@ mod tests {
         assert!(pointer.exists());
         let content = tokio::fs::read_to_string(&pointer).await.unwrap();
         assert_eq!(content, "Hello World");
+    }
+
+    #[test]
+    fn test_sanitize_path_segment_hardening() {
+        assert_eq!(sanitize_path_segment("."), "default");
+        assert_eq!(sanitize_path_segment(".."), "default");
+        assert_eq!(sanitize_path_segment("..."), "...");
+        assert_eq!(sanitize_path_segment("Feature"), "feature");
+        assert_eq!(sanitize_path_segment("FEATURE-BRANCH"), "feature-branch");
+        let long = "a".repeat(200);
+        let clamped = sanitize_path_segment(&long);
+        assert!(clamped.len() <= 65);
+        assert_ne!(clamped, sanitize_path_segment(&format!("{}b", long)));
     }
 }

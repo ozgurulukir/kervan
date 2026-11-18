@@ -57,14 +57,20 @@
   "kervan-core/src/engine/catalog/layers/artifacts.rs": 303,
   "kervan-core/src/engine/catalog/layers/prompts.rs": 307,
   "kervan-core/src/engine/catalog/layers/skills.rs": 335,
-  "kervan-core/src/engine/catalog/naming.rs": 430,
+  "kervan-core/src/engine/catalog/naming.rs": {
+    "max": 461,
+    "reason": "dot-segment, case-folding, and byte-budget hardening (#455)"
+  },
   "kervan-core/src/engine/catalog/projection/graph.rs": 380,
   "kervan-core/src/engine/catalog/projection/mod.rs": {
     "max": 622,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/catalog/search/bm25.rs": 337,
-  "kervan-core/src/engine/catalog/store.rs": 2141,
+  "kervan-core/src/engine/catalog/store.rs": {
+    "max": 2166,
+    "reason": "event-log retention window and logged compaction (#454)"
+  },
   "kervan-core/src/engine/compact/mod.rs": {
     "max": 345,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
@@ -129,8 +135,8 @@
   "kervan-core/src/engine/team/budget.rs": 565,
   "kervan-core/src/engine/team/deliverables.rs": 990,
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4293,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 4306,
+    "reason": "pass team_id to capture_deliverable_base_version (#455)"
   },
   "kervan-core/src/engine/team/policy.rs": 729,
   "kervan-core/src/engine/team/remote.rs": 331,
