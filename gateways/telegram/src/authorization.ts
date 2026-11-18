@@ -60,3 +60,24 @@ export function isPrivilegedCommandAllowed(
 ): boolean {
   return !PRIVILEGED_COMMANDS.has(command) || isPrivateChat;
 }
+
+export function warnIfGroupWithoutSenderAllowlist(
+  allowedUserIds: readonly number[],
+  allowedChatIds: readonly number[],
+  warn: (msg: string) => void,
+): void {
+  if (allowedUserIds.length === 0 && allowedChatIds.some(isGroupChatId)) {
+    warn(
+      "RISK: a group chat is allowlisted but telegram.allowedUserIds is empty — ANY group member can drive the daemon and approve tool calls. Set allowedUserIds to the numeric user ids allowed to operate the bot.",
+    );
+  }
+}
+
+export function isPromptBoundReply(
+  pendingMessageId: number | undefined,
+  replyToMessageId: number | undefined,
+): boolean {
+  return (
+    pendingMessageId !== undefined && replyToMessageId === pendingMessageId
+  );
+}
