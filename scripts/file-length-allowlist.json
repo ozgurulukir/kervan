@@ -246,9 +246,7 @@
   "kervan-core/src/tools/builtins/cron_tool.rs": 402,
   "kervan-core/src/tools/builtins/cron_tool_tests.rs": 585,
   "kervan-core/src/tools/builtins/evolve_tool.rs": 340,
-  "kervan-core/src/tools/builtins/file_edit_tool.rs": 374,
   "kervan-core/src/tools/builtins/file_read_tool.rs": 420,
-  "kervan-core/src/tools/builtins/file_write_tool.rs": 341,
   "kervan-core/src/tools/builtins/glob_tool.rs": 455,
   "kervan-core/src/tools/builtins/grep_tool.rs": 486,
   "kervan-core/src/tools/builtins/mailbox_tool.rs": 986,
@@ -270,7 +268,10 @@
   "kervan-core/src/tools/builtins/wake_tool.rs": 354,
   "kervan-core/src/tools/builtins/web_fetch_tool.rs": 518,
   "kervan-core/src/tools/builtins/web_search_tool.rs": 334,
-  "kervan-core/src/tools/executor.rs": 3289,
+  "kervan-core/src/tools/executor.rs": {
+    "max": 3331,
+    "reason": "server-side allow-always rule derivation (#442)"
+  },
   "kervan-core/src/trust_gate.rs": 521,
   "scripts/check-file-length.mjs": {
     "max": 867,

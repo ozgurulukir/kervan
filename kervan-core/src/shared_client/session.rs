@@ -23,8 +23,6 @@ pub(super) async fn scm_submit_message(
     prompt: serde_json::Value,
     attachments: Option<Vec<serde_json::Value>>,
 ) -> ScmFlow {
-    // The submitter lock is taken on the loop itself so
-    // a second submit still gets -32001 immediately.
     if !session.try_acquire_submitter(client_id).await {
         let mut conn_guard = writer.lock().await;
         let _ = conn_guard
@@ -253,12 +251,7 @@ pub(super) async fn scm_permission_response(
     decision: String,
     rule: Option<String>,
 ) {
-    // The client-supplied rule is IGNORED (#442 finding 2): a rule reaching
-    // persistence from the wire let any connected client mint a durable
-    // blanket allow (a tool-name rule matches every input) without a human
-    // seeing it. The executor derives the persisted rule server-side from
-    // the request the prompt actually showed; the marker `None` here means
-    // exactly that.
+    // Wire rule is ignored; executor derives allow-always rule server-side (#442).
     let _ = rule;
     let perm_decision = match decision.as_str() {
         "allow" => PermissionDecision::Allow,
