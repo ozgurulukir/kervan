@@ -144,7 +144,12 @@ impl Tool for CronTool {
          'get' to inspect a specific job by ID or name, \
          'add' to create a recurring job with name, schedule ('every 30m', 'every 2h', 'daily 09:00', 'weekly mon 09:00'), and prompt, \
          'remove' to delete a job by job_id or name, or \
-         'toggle' to enable or disable an existing job by job_id or name."
+         'toggle' to enable or disable an existing job by job_id or name. \
+         All wall-clock schedules (daily, weekly) run in UTC - state the \
+         timezone when telling the operator when a job will fire. Every job \
+         needs an existing working directory (defaults to the caller's cwd); \
+         daily and weekly windows catch up once if their scheduled time was \
+         missed."
             .to_string()
     }
 

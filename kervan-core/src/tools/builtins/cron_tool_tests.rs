@@ -129,7 +129,10 @@ mod tests {
         assert_eq!(list_res.data["count"], 0);
         assert_eq!(list_res.data["jobs"].as_array().unwrap().len(), 0);
 
-        // 2. Add first job (interval)
+        // 2. Add first job (interval). The job cwd must be a real
+        // directory (#461 finding 4): the fixture creates one.
+        let job_dir = temp.path().join("apps/core");
+        std::fs::create_dir_all(&job_dir).unwrap();
         let add_res1 = tool
             .call(
                 json!({
@@ -137,7 +140,7 @@ mod tests {
                     "name": "hourly-health-check",
                     "schedule": "every 1h",
                     "prompt": "Run cargo check and check for warnings",
-                    "cwd": "/workspace/apps/core"
+                    "cwd": job_dir.to_string_lossy()
                 }),
                 &ctx,
                 &progress,
@@ -150,7 +153,10 @@ mod tests {
         assert_eq!(id1.len(), 8);
         assert_eq!(add_res1.data["job"]["name"], "hourly-health-check");
         assert_eq!(add_res1.data["job"]["schedule"], "every 1h");
-        assert_eq!(add_res1.data["job"]["cwd"], "/workspace/apps/core");
+        assert_eq!(
+            add_res1.data["job"]["cwd"],
+            job_dir.to_string_lossy().as_ref()
+        );
 
         // 3. Add second job (daily)
         let add_res2 = tool
@@ -384,7 +390,10 @@ mod tests {
         let ctx = make_ctx(temp.path());
         let progress = NoopProgress;
 
-        // Add with aliases: job_name, instructions, interval, path
+        // Add with aliases: job_name, instructions, interval, path.
+        // The aliased "path" must be a real directory (#461 finding 4).
+        let alias_dir = temp.path().join("teams");
+        std::fs::create_dir_all(&alias_dir).unwrap();
         let add_res = tool
             .call(
                 json!({
@@ -392,7 +401,7 @@ mod tests {
                     "job_name": "alias-job",
                     "interval": "weekly mon 10:00",
                     "instructions": "Weekly team status sync",
-                    "path": "/workspace/teams"
+                    "path": alias_dir.to_string_lossy()
                 }),
                 &ctx,
                 &progress,
