@@ -1011,16 +1011,67 @@ fn remove_existing(path: &Path) -> std::io::Result<()> {
 
 /// Recursive tree copy preserving nothing but content + directory structure
 /// (mode bits are NOT carried across platforms, keeping the copy deterministic).
+/// Recursion and total-byte bounds for the bundle copy (#460 finding 2):
+/// a symlink to an ancestor used to recurse until the stack or disk was
+/// exhausted, and a symlink pointing outside the tree copied that file
+/// into the skills root.
+const COPY_MAX_DEPTH: usize = 32;
+const COPY_MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+
 fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()> {
+    copy_dir_bounded(source, destination, 0, &std::cell::Cell::new(0))
+}
+
+fn copy_dir_bounded(
+    source: &Path,
+    destination: &Path,
+    depth: usize,
+    copied: &std::cell::Cell<u64>,
+) -> std::io::Result<()> {
+    if depth > COPY_MAX_DEPTH {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "skill bundle exceeds the 32-level directory depth limit (symlink cycle? #460)",
+        ));
+    }
     std::fs::create_dir_all(destination)?;
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
         let from = entry.path();
         let to = destination.join(entry.file_name());
-        let metadata = std::fs::metadata(&from)?;
+        // SYMLINK METADATA (#460 finding 2): never follow — a link to an
+        // ancestor would recurse forever, a link outside the tree would
+        // copy foreign bytes in. Symlinks are skipped with a diagnostic;
+        // every other site in this module already used symlink metadata.
+        let metadata = match std::fs::symlink_metadata(&from) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!(
+                    "kervan skills: skipping unreadable entry {}: {}",
+                    from.display(),
+                    e
+                );
+                continue;
+            }
+        };
+        if metadata.is_symlink() {
+            eprintln!(
+                "kervan skills: skipping symlink in bundle: {}",
+                from.display()
+            );
+            continue;
+        }
         if metadata.is_dir() {
-            copy_dir(&from, &to)?;
+            copy_dir_bounded(&from, &to, depth + 1, copied)?;
         } else if metadata.is_file() {
+            let new_total = copied.get().saturating_add(metadata.len());
+            if new_total > COPY_MAX_TOTAL_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "skill bundle exceeds the 256 MiB copy budget (#460)",
+                ));
+            }
+            copied.set(new_total);
             std::fs::copy(&from, &to)?;
         }
     }

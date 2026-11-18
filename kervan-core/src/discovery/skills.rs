@@ -266,7 +266,18 @@ pub(crate) async fn discover_skills_diagnostic_with_homes(
         cwd: cwd.to_path_buf(),
         ..Default::default()
     };
-    let scoped = scan_scoped_with_homes(cwd, homes, &mut diag).await;
+    // #460 finding 3: shadow mode (gate off) + untrusted workspace =>
+    // user scope wins name collisions during dedupe.
+    let shadow_untrusted = gate
+        .map(|g| {
+            !g.enabled
+                && matches!(
+                    trust::lookup(&g.trusted_workspaces, cwd),
+                    TrustDecision::Untrusted { .. },
+                )
+        })
+        .unwrap_or(false);
+    let scoped = scan_scoped_with_homes(cwd, homes, &mut diag, shadow_untrusted).await;
     let (skills, events) = match gate {
         Some(gate) => apply_project_trust_gate_diagnostic(scoped, gate, cwd, &mut diag.skipped),
         None => (
@@ -303,7 +314,7 @@ pub(crate) async fn discover_skills_scoped_with_homes(
     // here — one pipeline, so collected reasons can never drift from the
     // scan that produced the catalog.
     let mut diag = SkillDiagnostics::default();
-    scan_scoped_with_homes(cwd, homes, &mut diag).await
+    scan_scoped_with_homes(cwd, homes, &mut diag, false).await
 }
 
 /// Outcome of resolving a skill by name against the workspace roots and trust gate (#351).
@@ -428,6 +439,7 @@ async fn scan_scoped_with_homes(
     cwd: &Path,
     homes: &UserHomes,
     diag: &mut SkillDiagnostics,
+    prefer_user_scope: bool,
 ) -> Vec<(SkillInfo, Scope)> {
     // Personal roots, in the documented precedence order (#322 + #371):
     // project scope beats user scope; within a scope the client-native
@@ -504,6 +516,18 @@ async fn scan_scoped_with_homes(
 
     // First-wins dedupe across the personal roots ONLY (#322): a
     // same-name skill from a later root is dropped with a shadow warning.
+    // #460 finding 3: while the trust gate is OFF and the workspace is
+    // untrusted, an untrusted workspace's project skill must not silently
+    // replace a same-named USER skill — the caller flips the order so user
+    // scope wins the dedupe (each dropped project entry keeps a shadow
+    // diagnostic naming the user entry that kept the slot).
+    if prefer_user_scope {
+        let (users, projects): (Vec<_>, Vec<_>) = personal
+            .into_iter()
+            .partition(|(_, scope)| *scope == Scope::User);
+        personal = users;
+        personal.extend(projects);
+    }
     let mut skills = dedupe_personal_first_wins(personal, &mut diag.skipped);
 
     // Plugin skills — order and no-dedupe behavior unchanged: a plugin
