@@ -46,9 +46,14 @@
   },
   "kervan-core/src/discovery/frontmatter.rs": 559,
   "kervan-core/src/discovery/mcp_config_tests.rs": 329,
-  "kervan-core/src/discovery/skills.rs": 1173,
-  "kervan-core/src/discovery/skills_tests.rs": 1770,
-  "kervan-core/src/doc_upload.rs": 304,
+  "kervan-core/src/discovery/skills.rs": {
+    "max": 1197,
+    "reason": "PR #496 skills discovery hardening"
+  },
+  "kervan-core/src/discovery/skills_tests.rs": {
+    "max": 1835,
+    "reason": "PR #496 skills discovery hardening"
+  },
   "kervan-core/src/engine/api_builder.rs": 1093,
   "kervan-core/src/engine/catalog/deliverable.rs": 461,
   "kervan-core/src/engine/catalog/event_bus.rs": 312,
@@ -256,7 +261,10 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/skills_cli.rs": 758,
-  "kervan-core/src/skills_install.rs": 2277,
+  "kervan-core/src/skills_install.rs": {
+    "max": 2328,
+    "reason": "PR #496 skills discovery hardening"
+  },
   "kervan-core/src/startup.rs": {
     "max": 2975,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
@@ -278,7 +286,10 @@
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": 583,
   "kervan-core/src/tools/builtins/project_tool_tests.rs": 427,
   "kervan-core/src/tools/builtins/remote_proxy.rs": 376,
-  "kervan-core/src/tools/builtins/skill_tool.rs": 1697,
+  "kervan-core/src/tools/builtins/skill_tool.rs": {
+    "max": 1764,
+    "reason": "PR #496 skills discovery hardening"
+  },
   "kervan-core/src/tools/builtins/subagent_task.rs": 815,
   "kervan-core/src/tools/builtins/task_tool.rs": 395,
   "kervan-core/src/tools/builtins/task_tool_tests.rs": 372,
