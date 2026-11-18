@@ -49,7 +49,6 @@ import * as fs from "fs";
 import * as os from "os";
 import { loadConfig, resolveApiKey, configPath } from "./config.js";
 import { maskKeyDisplay, runOnboard } from "./onboard.js";
-import { maskSecretValues } from "./mask.js";
 import { isLoopbackBaseUrl, probeProvider } from "./providerProbe.js";
 import { resolveCoreBinary, verifyCoreBinary } from "./coreBinary.js";
 // Single-sourced package version (scripts/release-sync-version.sh keeps this
@@ -81,10 +80,7 @@ import {
   FG_GRAY,
   FG_BRIGHT_WHITE,
 } from "./colors.js";
-import {
-  saveBase64Image,
-  displayIterm2Image,
-} from "./images.js";
+import { saveBase64Image, displayIterm2Image } from "./images.js";
 
 /** Extract image content blocks from a tool_result output, save & display them.
  *  Returns the number of images found. */

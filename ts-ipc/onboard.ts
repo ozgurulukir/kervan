@@ -379,16 +379,10 @@ export function detectEnvKey(apiType: string): string | null {
   );
 }
 
-/**
- * Masked display form via the shared mask (#465): at most 4 characters
- * (2 per side) revealed, and only for keys >= 12 chars; shorter values
- * render as a full-length star mask.
- */
+/** Masked display form via the shared mask (#465). */
 export function maskKeyDisplay(key: string | null | undefined): string {
-  if (!key) return "(none)";
-  const k = key.trim();
-  if (k === "") return "(none)";
-  return maskSecret(k);
+  const k = key?.trim();
+  return k ? maskSecret(k) : "(none)";
 }
 
 // ── Interactive prompts ─────────────────────────────────────────────
