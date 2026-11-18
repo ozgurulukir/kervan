@@ -58,13 +58,11 @@ mod tests {
         let temp = tempdir().unwrap();
         let (tool, _) = create_test_tool(temp.path());
 
-        // Read-only operations
         assert!(tool.is_read_only(&json!({ "operation": "list" })));
         assert!(tool.is_concurrency_safe(&json!({ "operation": "list" })));
         assert!(tool.is_read_only(&json!({ "operation": "LIST" })));
         assert!(tool.is_concurrency_safe(&json!({ "operation": "List" })));
 
-        // Mutating operations
         assert!(!tool.is_read_only(
             &json!({ "operation": "add", "name": "test", "schedule": "every 1h", "prompt": "hi" })
         ));
@@ -78,7 +76,6 @@ mod tests {
         assert!(!tool.is_read_only(&json!({ "operation": "toggle", "job_id": "123" })));
         assert!(!tool.is_concurrency_safe(&json!({ "operation": "toggle", "job_id": "123" })));
 
-        // Missing / unknown operations
         assert!(!tool.is_read_only(&json!({})));
         assert!(!tool.is_concurrency_safe(&json!({})));
         assert!(!tool.is_read_only(&json!({ "operation": "delete" })));
@@ -120,7 +117,6 @@ mod tests {
         let ctx = make_ctx(temp.path());
         let progress = NoopProgress;
 
-        // 1. Initial list should be empty
         let list_res = tool
             .call(json!({ "operation": "list" }), &ctx, &progress)
             .await
@@ -129,7 +125,8 @@ mod tests {
         assert_eq!(list_res.data["count"], 0);
         assert_eq!(list_res.data["jobs"].as_array().unwrap().len(), 0);
 
-        // 2. Add first job (interval)
+        let job_dir = temp.path().join("apps/core");
+        std::fs::create_dir_all(&job_dir).unwrap();
         let add_res1 = tool
             .call(
                 json!({
@@ -137,7 +134,7 @@ mod tests {
                     "name": "hourly-health-check",
                     "schedule": "every 1h",
                     "prompt": "Run cargo check and check for warnings",
-                    "cwd": "/workspace/apps/core"
+                    "cwd": job_dir.to_string_lossy()
                 }),
                 &ctx,
                 &progress,
@@ -150,9 +147,11 @@ mod tests {
         assert_eq!(id1.len(), 8);
         assert_eq!(add_res1.data["job"]["name"], "hourly-health-check");
         assert_eq!(add_res1.data["job"]["schedule"], "every 1h");
-        assert_eq!(add_res1.data["job"]["cwd"], "/workspace/apps/core");
+        assert_eq!(
+            add_res1.data["job"]["cwd"],
+            job_dir.to_string_lossy().as_ref()
+        );
 
-        // 3. Add second job (daily)
         let add_res2 = tool
             .call(
                 json!({
@@ -169,14 +168,12 @@ mod tests {
         assert!(!add_res2.is_error);
         let id2 = add_res2.data["job_id"].as_str().unwrap().to_string();
 
-        // 4. List returns 2 jobs
         let list_res2 = tool
             .call(json!({ "operation": "list" }), &ctx, &progress)
             .await
             .unwrap();
         assert_eq!(list_res2.data["count"], 2);
 
-        // 5. Toggle job 1 to disabled
         let toggle_res = tool
             .call(
                 json!({ "operation": "toggle", "job_id": &id1 }),
@@ -384,7 +381,10 @@ mod tests {
         let ctx = make_ctx(temp.path());
         let progress = NoopProgress;
 
-        // Add with aliases: job_name, instructions, interval, path
+        // Add with aliases: job_name, instructions, interval, path.
+        // The aliased "path" must be a real directory (#461 finding 4).
+        let alias_dir = temp.path().join("teams");
+        std::fs::create_dir_all(&alias_dir).unwrap();
         let add_res = tool
             .call(
                 json!({
@@ -392,7 +392,7 @@ mod tests {
                     "job_name": "alias-job",
                     "interval": "weekly mon 10:00",
                     "instructions": "Weekly team status sync",
-                    "path": "/workspace/teams"
+                    "path": alias_dir.to_string_lossy()
                 }),
                 &ctx,
                 &progress,

@@ -13,7 +13,15 @@ use tokio::sync::{broadcast, Mutex};
 
 const CRON_FILE: &str = "cron.json";
 /// How often the scheduler wakes up to check whether jobs are due.
-const CRON_TICK_INTERVAL_SECS: u64 = 30;
+/// Hard cap on stored jobs (#461 finding 5): a scripted loop or client
+/// cannot inflate cron.json and fan out unbounded sessions every tick.
+pub const MAX_CRON_JOBS: usize = 100;
+/// Hard cap on concurrently running cron sessions (#461 finding 5): each
+/// due job spawns a fresh engine per tick, so the in-flight guard needs a
+/// global ceiling in addition to the per-job one.
+const MAX_CONCURRENT_CRON_RUNS: usize = 8;
+pub use super::cron_schedule::SCHEDULE_TIMEZONE_NOTE;
+use super::cron_schedule::{parse_schedule, window_is_due, Schedule, CRON_TICK_INTERVAL_SECS};
 
 // ── Data structures ──
 
@@ -38,17 +46,6 @@ pub struct CronResult {
     pub job_name: String,
     pub text: String,
     pub timestamp: String,
-}
-
-/// Parsed schedule for internal use.
-#[derive(Debug)]
-enum Schedule {
-    /// Every N seconds
-    Interval(u64),
-    /// Daily at HH:MM (UTC)
-    Daily { hour: u32, minute: u32 },
-    /// Weekly on day at HH:MM (UTC), day 0=Mon..6=Sun
-    Weekly { day: u32, hour: u32, minute: u32 },
 }
 
 /// Seconds elapsed since a job's persisted `last_run`, clamped at zero.
@@ -137,7 +134,35 @@ impl CronManager {
         cwd: Option<String>,
     ) -> Result<CronJob, String> {
         // Validate schedule
-        parse_schedule(&schedule).map_err(|e| format!("Invalid schedule '{}': {}", schedule, e))?;
+        parse_schedule(&schedule).map_err(|e| {
+            format!(
+                "Invalid schedule '{}' ({}): {}",
+                schedule, SCHEDULE_TIMEZONE_NOTE, e
+            )
+        })?;
+
+        // Validate the working directory at add time (#461 finding 4): a
+        // job pinned to a nonexistent directory would silently skip every
+        // tick; canonicalize now so the job record carries a real path.
+        if let Some(dir) = cwd.as_deref() {
+            match std::fs::canonicalize(dir) {
+                Ok(path) if path.is_dir() => {}
+                _ => {
+                    return Err(format!(
+                        "Invalid cwd '{}': directory does not exist or is unreadable.",
+                        dir
+                    ));
+                }
+            }
+        };
+
+        // Job-count cap (#461 finding 5).
+        if self.jobs.lock().await.len() >= MAX_CRON_JOBS {
+            return Err(format!(
+                "Cannot add job '{}': the job cap ({}) is reached. Remove unused jobs first.",
+                name, MAX_CRON_JOBS
+            ));
+        }
 
         let job = CronJob {
             id: uuid::Uuid::new_v4().to_string()[..8].to_string(),
@@ -330,24 +355,55 @@ impl CronManager {
                         Instant::now(),
                         Duration::from_secs(*secs),
                     ),
-                    Schedule::Daily { hour, minute } => {
-                        let now_h = now.format("%H").to_string().parse::<u32>().unwrap_or(0);
-                        let now_m = now.format("%M").to_string().parse::<u32>().unwrap_or(0);
-                        let time_match = now_h == *hour && now_m == *minute;
-                        let last = last_check.get(&job.id);
-                        let not_recently = last.is_none_or(|l| l.elapsed().as_secs() > 120);
-                        time_match && not_recently
-                    }
-                    Schedule::Weekly { day, hour, minute } => {
-                        let now_dow = now.format("%u").to_string().parse::<u32>().unwrap_or(1) - 1; // 0=Mon
-                        let now_h = now.format("%H").to_string().parse::<u32>().unwrap_or(0);
-                        let now_m = now.format("%M").to_string().parse::<u32>().unwrap_or(0);
-                        let time_match = now_dow == *day && now_h == *hour && now_m == *minute;
-                        let last = last_check.get(&job.id);
-                        let not_recently = last.is_none_or(|l| l.elapsed().as_secs() > 120);
-                        time_match && not_recently
+                    // Daily/weekly use catch-up against the persisted
+                    // last_run (#461 finding 2): the window fires even when
+                    // the exact minute was skipped, and the 120s dedupe
+                    // window is replaced by the last_run bound.
+                    Schedule::Daily { .. } | Schedule::Weekly { .. } => {
+                        window_is_due(job.last_run.as_deref(), &schedule, now)
                     }
                 };
+
+                // Global fan-out ceiling (#461 finding 5): even with the
+                // per-job in-flight guard, many due jobs in one tick would
+                // spawn unbounded sessions; refuse beyond the cap.
+                if should_run && in_flight.lock().await.len() >= MAX_CONCURRENT_CRON_RUNS {
+                    eprintln!(
+                        "Cron: skipping job '{}' this tick - concurrent run cap ({}) reached",
+                        job.name, MAX_CONCURRENT_CRON_RUNS
+                    );
+                    continue;
+                }
+
+                // A job without a working directory (created over the RPC
+                // surface, which carries no cwd) refuses to run instead of
+                // defaulting to the home directory (#461 finding 4); a job
+                // whose directory vanished is skipped with a recorded
+                // error rather than silently falling back.
+                if should_run {
+                    match job.cwd.as_deref() {
+                        None => {
+                            last_check.insert(job.id.clone(), Instant::now());
+                            let error = format!("Job '{}' has no working directory; schedule it with an explicit cwd.", job.name);
+                            eprintln!("Cron: {}", error);
+                            self.update_job_result(&job.id, &error).await;
+                            continue;
+                        }
+                        Some(dir) => match std::fs::canonicalize(dir) {
+                            Ok(path) if path.is_dir() => {}
+                            _ => {
+                                last_check.insert(job.id.clone(), Instant::now());
+                                let error = format!(
+                                    "Job '{}' working directory is missing or unreadable: {}",
+                                    job.name, dir
+                                );
+                                eprintln!("Cron: {}", error);
+                                self.update_job_result(&job.id, &error).await;
+                                continue;
+                            }
+                        },
+                    }
+                }
 
                 if should_run {
                     {
@@ -393,128 +449,23 @@ impl CronManager {
     }
 }
 
-// ── Schedule parsing ──
-
-fn parse_schedule(s: &str) -> Result<Schedule, String> {
-    let s = s.trim().to_lowercase();
-
-    // "every 30m", "every 1h", "every 2h30m", "every 60s"
-    if let Some(rest) = s.strip_prefix("every ") {
-        let secs = parse_duration(rest)?;
-        if secs < 60 {
-            return Err("Minimum interval is 60 seconds".to_string());
-        }
-        return Ok(Schedule::Interval(secs));
-    }
-
-    // "daily 09:00"
-    if let Some(time) = s.strip_prefix("daily ") {
-        let (h, m) = parse_time(time)?;
-        return Ok(Schedule::Daily { hour: h, minute: m });
-    }
-
-    // "weekly mon 09:00"
-    if let Some(stripped) = s.strip_prefix("weekly ") {
-        let parts: Vec<&str> = stripped.split_whitespace().collect();
-        if parts.len() != 2 {
-            return Err("Expected: weekly <day> <HH:MM>".to_string());
-        }
-        let day = parse_day(parts[0])?;
-        let (h, m) = parse_time(parts[1])?;
-        return Ok(Schedule::Weekly {
-            day,
-            hour: h,
-            minute: m,
-        });
-    }
-
-    Err(format!(
-        "Unknown schedule format: '{}'. Use: every <duration>, daily <HH:MM>, weekly <day> <HH:MM>",
-        s
-    ))
-}
-
-fn parse_duration(s: &str) -> Result<u64, String> {
-    let mut total: u64 = 0;
-    let mut num_buf = String::new();
-
-    for c in s.chars() {
-        if c.is_ascii_digit() {
-            num_buf.push(c);
-        } else {
-            let n: u64 = num_buf
-                .parse()
-                .map_err(|_| format!("Invalid number in duration: {}", s))?;
-            num_buf.clear();
-            let multiplier = match c {
-                's' => 1,
-                'm' => 60,
-                'h' => 3600,
-                'd' => 86400,
-                _ => return Err(format!("Unknown duration unit: {}", c)),
-            };
-            total = total
-                .checked_add(
-                    n.checked_mul(multiplier)
-                        .ok_or_else(|| format!("Duration is too large: {s}"))?,
-                )
-                .ok_or_else(|| format!("Duration is too large: {s}"))?;
-        }
-    }
-
-    // Handle bare number (assume minutes)
-    if !num_buf.is_empty() {
-        let n: u64 = num_buf
-            .parse()
-            .map_err(|_| format!("Invalid number: {}", s))?;
-        total = total
-            .checked_add(
-                n.checked_mul(60)
-                    .ok_or_else(|| format!("Duration is too large: {s}"))?,
-            )
-            .ok_or_else(|| format!("Duration is too large: {s}"))?;
-    }
-
-    if total == 0 {
-        return Err("Duration cannot be zero".to_string());
-    }
-    Ok(total)
-}
-
 fn atomic_write_json(path: &Path, content: &str) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
-    std::fs::write(&temp_path, content)?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&temp_path)?;
+        // fsync before the rename so a crash cannot leave an empty or
+        // truncated state file behind (#461 finding 3).
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        // Owner-only, matching the config writer in the same crate.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o600))?;
+    }
     std::fs::rename(temp_path, path)
-}
-
-fn parse_time(s: &str) -> Result<(u32, u32), String> {
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() != 2 {
-        return Err(format!("Expected HH:MM, got: {}", s));
-    }
-    let h: u32 = parts[0]
-        .parse()
-        .map_err(|_| format!("Invalid hour: {}", parts[0]))?;
-    let m: u32 = parts[1]
-        .parse()
-        .map_err(|_| format!("Invalid minute: {}", parts[1]))?;
-    if h > 23 || m > 59 {
-        return Err(format!("Time out of range: {}:{}", h, m));
-    }
-    Ok((h, m))
-}
-
-fn parse_day(s: &str) -> Result<u32, String> {
-    match s {
-        "mon" | "monday" => Ok(0),
-        "tue" | "tuesday" => Ok(1),
-        "wed" | "wednesday" => Ok(2),
-        "thu" | "thursday" => Ok(3),
-        "fri" | "friday" => Ok(4),
-        "sat" | "saturday" => Ok(5),
-        "sun" | "sunday" => Ok(6),
-        _ => Err(format!("Unknown day: {}", s)),
-    }
 }
 
 #[cfg(test)]
