@@ -91,8 +91,15 @@ pub async fn lc_validate_initialize(
         }
     };
 
-    if let Some(protocol_version) = init_protocol_version {
-        if protocol_version != IPC_PROTOCOL_VERSION {
+    // #457 finding 2: the version check used to be nested in an optional
+    // branch, so a client that OMITTED the field bypassed negotiation
+    // entirely. A declared version must match, and an absent version is
+    // refused — every shipped client sends it (lockstep release policy);
+    // silently negotiating with an undeclared-version peer is exactly the
+    // stale-client hole this check exists for.
+    match init_protocol_version {
+        Some(protocol_version) if protocol_version == IPC_PROTOCOL_VERSION => {}
+        Some(protocol_version) => {
             let _ = conn
                 .send_error(
                     Some(init_id),
@@ -100,6 +107,19 @@ pub async fn lc_validate_initialize(
                     format!(
                         "Incompatible IPC protocol version '{}'; daemon supports '{}'. Upgrade the client or daemon.",
                         protocol_version, IPC_PROTOCOL_VERSION
+                    ),
+                )
+                .await;
+            return None;
+        }
+        None => {
+            let _ = conn
+                .send_error(
+                    Some(init_id),
+                    -32001,
+                    format!(
+                        "Missing IPC protocol version: the client must declare \"protocol_version\": \"{}\" in initialize (#457). Upgrade the client.",
+                        IPC_PROTOCOL_VERSION
                     ),
                 )
                 .await;

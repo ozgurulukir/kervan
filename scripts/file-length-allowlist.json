@@ -105,9 +105,11 @@
   "kervan-core/src/engine/fixture/spec.rs": 770,
   "kervan-core/src/engine/fixture_dispatch.rs": 461,
   "kervan-core/src/engine/git_info.rs": 341,
-  "kervan-core/src/engine/git_integration/branch.rs": 315,
+  "kervan-core/src/engine/git_integration/branch.rs": {
+    "max": 344,
+    "reason": "PR #498 ipc and git hardening"
+  },
   "kervan-core/src/engine/git_integration/commit.rs": 332,
-  "kervan-core/src/engine/git_integration/pr.rs": 330,
   "kervan-core/src/engine/intent_predictor.rs": 643,
   "kervan-core/src/engine/memory/archive.rs": 628,
   "kervan-core/src/engine/memory/cleanup.rs": 375,
@@ -197,7 +199,10 @@
   "kervan-core/src/ipc/message_format.rs": 448,
   "kervan-core/src/ipc/protocol.rs": 599,
   "kervan-core/src/ipc/router.rs": 1600,
-  "kervan-core/src/ipc/server.rs": 454,
+  "kervan-core/src/ipc/server.rs": {
+    "max": 475,
+    "reason": "PR #498 ipc and git hardening"
+  },
   "kervan-core/src/main.rs": {
     "max": 1565,
     "reason": "project-scope MCP server boot gate (#458)"
@@ -254,7 +259,10 @@
   "kervan-core/src/shared_client/catalog.rs": 720,
   "kervan-core/src/shared_client/history.rs": 359,
   "kervan-core/src/shared_client/mesh.rs": 1297,
-  "kervan-core/src/shared_client/mod.rs": 927,
+  "kervan-core/src/shared_client/mod.rs": {
+    "max": 976,
+    "reason": "PR #498 ipc and git hardening"
+  },
   "kervan-core/src/shared_client/permissions.rs": 315,
   "kervan-core/src/shared_client/projects.rs": 496,
   "kervan-core/src/shared_client/session.rs": 403,

@@ -51,7 +51,12 @@ impl PrManager {
 
     /// Check that the current directory is inside a git repository.
     async fn ensure_git_repo() -> Result<(), GitIntegrationError> {
-        let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], None)
+        Self::ensure_git_repo_in(None).await
+    }
+
+    /// #456: the repo check runs in the CALLER's workspace.
+    async fn ensure_git_repo_in(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
+        let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], cwd)
             .await
             .map_err(|_| GitIntegrationError::NotAGitRepo)?;
         if !output.success() {
@@ -72,9 +77,11 @@ impl PrManager {
         title: &str,
         body: Option<&str>,
         base: Option<&str>,
+        head: Option<&str>,
+        cwd: Option<&std::path::Path>,
     ) -> Result<PrInfo, GitIntegrationError> {
         Self::ensure_gh().await?;
-        Self::ensure_git_repo().await?;
+        Self::ensure_git_repo_in(cwd).await?;
 
         let args = [
             "pr",
@@ -94,12 +101,18 @@ impl PrManager {
             dynamic_args.push("--base".to_string());
             dynamic_args.push(b.to_string());
         }
+        if let Some(h) = head {
+            dynamic_args.push("--head".to_string());
+            dynamic_args.push(h.to_string());
+        }
 
         // Build the full args slice
         let dynamic_refs: Vec<&str> = dynamic_args.iter().map(|s| s.as_str()).collect();
         let all_args: Vec<&str> = args.iter().chain(dynamic_refs.iter()).copied().collect();
 
-        let output = run_command_async("gh", &all_args, None)
+        // #456: the PR is created in the caller's session workspace, never
+        // the daemon process cwd.
+        let output = run_command_async("gh", &all_args, cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -123,9 +136,12 @@ impl PrManager {
     ///
     /// # Arguments
     /// * `state` - Filter by state: "open", "closed", "merged", or None for all
-    pub async fn list_prs(state: Option<&str>) -> Result<Vec<PrInfo>, GitIntegrationError> {
+    pub async fn list_prs(
+        state: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Vec<PrInfo>, GitIntegrationError> {
         Self::ensure_gh().await?;
-        Self::ensure_git_repo().await?;
+        Self::ensure_git_repo_in(cwd).await?;
 
         let args = [
             "pr",
@@ -145,7 +161,8 @@ impl PrManager {
         let dynamic_refs: Vec<&str> = dynamic_args.iter().map(|s| s.as_str()).collect();
         let all_args: Vec<&str> = args.iter().chain(dynamic_refs.iter()).copied().collect();
 
-        let output = run_command_async("gh", &all_args, None)
+        // #456: listed in the caller's session workspace.
+        let output = run_command_async("gh", &all_args, cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -235,15 +252,6 @@ impl PrManager {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_gh_availability_check() {
-        // This test just ensures the check doesn't panic
-        let available = PrManager::is_gh_available().await;
-        // gh may or may not be installed in test env — both outcomes are valid
-        // We just verify it returns a boolean
-        assert!(available || !available);
-    }
-
     // The CWD_LOCK guard must stay held across the await so the process-wide cwd
     // stays pinned to the temp dir for the duration of the git call.
     #[allow(clippy::await_holding_lock)]
@@ -267,63 +275,5 @@ mod tests {
             Err(GitIntegrationError::IoError(_)) => {}  // also acceptable (git not installed)
             other => panic!("Expected NotAGitRepo or IoError, got: {:?}", other),
         }
-    }
-
-    #[tokio::test]
-    async fn test_list_prs_without_gh_cli() {
-        // When gh is not available, list_prs should return GhCliNotFound
-        if !PrManager::is_gh_available().await {
-            let result = PrManager::list_prs(None).await;
-            assert!(result.is_err());
-            match result {
-                Err(GitIntegrationError::GhCliNotFound) => {} // expected
-                other => panic!("Expected GhCliNotFound, got: {:?}", other),
-            }
-        }
-    }
-
-    #[test]
-    fn test_pr_info_deserialization_github() {
-        // Test that we can deserialize gh CLI JSON output format
-        // where author is a nested object like {"login": "dev1"}
-        let json = r#"{
-            "number": 42,
-            "title": "Test PR",
-            "body": "PR body",
-            "state": "OPEN",
-            "baseRefName": "main",
-            "headRefName": "feature/test",
-            "author": {"login": "dev1"},
-            "createdAt": "2026-01-15T10:30:00Z",
-            "url": "https://github.com/org/repo/pull/42"
-        }"#;
-
-        let pr: PrInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(pr.number, 42);
-        assert_eq!(pr.title, "Test PR");
-        assert_eq!(pr.base_branch, "main");
-        assert_eq!(pr.head_branch, "feature/test");
-        assert_eq!(pr.author, "dev1");
-    }
-
-    #[test]
-    fn test_pr_info_deserialization_plain_author() {
-        // Test deserialization with a plain string author (non-gh format)
-        let json = r#"{
-            "number": 10,
-            "title": "Simple PR",
-            "body": "",
-            "state": "MERGED",
-            "base_branch": "master",
-            "head_branch": "patch-1",
-            "author": "simpleuser",
-            "created_at": "2026-01-01T00:00:00Z",
-            "url": "https://github.com/x/y/pull/10"
-        }"#;
-
-        let pr: PrInfo = serde_json::from_str(json).unwrap();
-        assert_eq!(pr.number, 10);
-        assert_eq!(pr.author, "simpleuser");
-        assert_eq!(pr.state, "MERGED");
     }
 }

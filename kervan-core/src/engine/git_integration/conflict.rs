@@ -15,7 +15,13 @@ pub struct ConflictResolver;
 impl ConflictResolver {
     /// Ensure we are inside a git repository.
     async fn ensure_git_repo() -> Result<(), GitIntegrationError> {
-        let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], None)
+        Self::ensure_git_repo_in(None).await
+    }
+
+    /// #456: the repo check runs in the CALLER's workspace.
+    async fn ensure_git_repo_in(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
+        // #456: the repo check runs in the caller's session workspace.
+        let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], cwd)
             .await
             .map_err(|_| GitIntegrationError::NotAGitRepo)?;
         if !output.success() {
@@ -28,11 +34,14 @@ impl ConflictResolver {
     ///
     /// Uses `git diff --name-only --diff-filter=U` to list unmerged files,
     /// then extracts ours/theirs content from each file.
-    pub async fn detect_conflicts() -> Result<Vec<ConflictInfo>, GitIntegrationError> {
-        Self::ensure_git_repo().await?;
+    pub async fn detect_conflicts(
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Vec<ConflictInfo>, GitIntegrationError> {
+        // #456: detected in the caller's session workspace.
+        Self::ensure_git_repo_in(cwd).await?;
 
         // Find unmerged files
-        let output = run_command_async("git", &["diff", "--name-only", "--diff-filter=U"], None)
+        let output = run_command_async("git", &["diff", "--name-only", "--diff-filter=U"], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -272,7 +281,7 @@ line5
         let cwd = std::env::current_dir().unwrap();
         std::env::set_current_dir(tmp.path()).unwrap();
 
-        let result = ConflictResolver::detect_conflicts().await;
+        let result = ConflictResolver::detect_conflicts(None).await;
         std::env::set_current_dir(&cwd).unwrap();
 
         match result {
