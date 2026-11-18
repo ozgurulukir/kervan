@@ -1,8 +1,4 @@
-// Worker-side CAS manifest publication (issue #160 item 5).
 //
-// After an inbound `subagent_task` execution, the [`crate::mesh::MeshWorker`]
-// publishes the caller-requested deliverable files into the node's local
-// [`CasStore`] and injects a `deliverables` manifest ({path, urn, sha256})
 // into the attested response; the caller materializes them via the CAS return
 // leg (`remote_dispatch/cas_return.rs`).
 //
@@ -218,6 +214,7 @@ async fn publish_deliverables_inner(
             if let (Some(canon), Some(mtime)) = (&canon_file, mtime) {
                 if let Some(sha256) = store.memo_lookup_sha(project_slug, canon, len, mtime) {
                     memo_hits += 1;
+                    store.attribute(&sha256, project_slug).await;
                     manifest.push(PublishedDeliverable {
                         path: rel.clone(),
                         urn: artifact_urn(project_slug, &sha256),
@@ -262,6 +259,7 @@ async fn publish_deliverables_inner(
                 .memo_record_sha(project_slug, canon, len, mtime, &sha256)
                 .await;
         }
+        store.attribute(&sha256, project_slug).await;
         manifest.push(PublishedDeliverable {
             path: rel.clone(),
             urn: artifact_urn(project_slug, &sha256),
@@ -816,7 +814,9 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
-                name != "memo.json" && !name.starts_with(".tmp-")
+                name != "memo.json"
+                    && name != crate::mesh::cas::CAS_ATTRIBUTION_FILE
+                    && !name.starts_with(".tmp-")
             })
             .count()
     }

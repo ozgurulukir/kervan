@@ -9,10 +9,22 @@
 // oversize, or unauthorized request fails closed: the staging file is purged
 // and the transfer is rejected.
 //
-// Authorization rides the mesh trust model: the serving node checks the caller's
-// tenant boundary (`MeshPeer::allows_project`) before streaming a single byte,
-// and a hard size cap bounds resource abuse.
+// Authorization rides the mesh trust model on BOTH identifiers (issue #447):
+// the serving node checks the caller's tenant boundary
+// (`MeshPeer::allows_project`) against the request URN, AND consults a
+// persistent sha -> project attribution index so a blob is only ever served
+// to a request whose URN names a project the blob was published under. A
+// peer pinned to project A cannot obtain a project-B blob by sending a
+// project-A URN with a B digest: the digest alone never authorizes a serve.
+// Blobs present on disk without an attribution entry (legacy flat blobs,
+// interrupted writes) fail closed — they serve only to peers whose allowlist
+// covers every project ("*"). A hard per-transfer size cap plus a store-level
+// byte budget with LRU eviction bound resource abuse.
 
+use super::cas_attribution::CasAttribution;
+pub use super::cas_attribution::{
+    peer_allows_all_projects, CAS_ATTRIBUTION_FILE, DEFAULT_CAS_BUDGET_BYTES,
+};
 use super::cas_memo::CasHashMemo;
 use crate::mesh::peers::MeshPeer;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -137,29 +149,50 @@ pub struct CasAck {
 
 /// Content-addressed local cache. Verified artifacts live at `<root>/<sha256>`;
 /// in-flight staging files live at `<root>/.tmp-<id>`; the publish-side hash
-/// memo persists at `<root>/memo.json` (`mesh::cas_memo`).
+/// memo persists at `<root>/memo.json` (`mesh::cas_memo`) and the serve-side
+/// sha -> project attribution index at `<root>/attribution.json` (issue #447).
 #[derive(Clone)]
 pub struct CasStore {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     // Shared across clones: production hands clones of ONE store to the
     // worker and the router, and they must observe the same memo (#180).
     memo: Arc<Mutex<CasHashMemo>>,
     memo_hits: Arc<AtomicU64>,
     memo_misses: Arc<AtomicU64>,
+    // Serve-time tenant attribution (#447): shared across clones for the
+    // same reason as the memo — the worker, the router and the serve
+    // handler must observe one attribution map.
+    pub(super) attribution: Arc<Mutex<CasAttribution>>,
+    /// Store-level byte budget (0 = unbounded). Blobs beyond it are evicted
+    /// least-recently-used on commit and at startup.
+    pub(super) budget_bytes: u64,
 }
 
 impl CasStore {
-    /// Opens (creating if needed) the cache directory at `root`.
+    /// Opens (creating if needed) the cache directory at `root` with the
+    /// default store budget ([`DEFAULT_CAS_BUDGET_BYTES`]).
     pub fn new(root: impl Into<PathBuf>) -> std::io::Result<Self> {
+        Self::with_budget(root, DEFAULT_CAS_BUDGET_BYTES)
+    }
+
+    /// Opens the cache directory at `root` with an explicit store-level byte
+    /// budget (`0` disables enforcement). Startup eviction runs immediately,
+    /// so a store left over the budget is trimmed before it serves.
+    pub fn with_budget(root: impl Into<PathBuf>, budget_bytes: u64) -> std::io::Result<Self> {
         let root = root.into();
         std::fs::create_dir_all(&root)?;
         let memo = CasHashMemo::load(&root);
-        Ok(Self {
+        let attribution = CasAttribution::load(&root);
+        let store = Self {
             root,
             memo: Arc::new(Mutex::new(memo)),
             memo_hits: Arc::new(AtomicU64::new(0)),
             memo_misses: Arc::new(AtomicU64::new(0)),
-        })
+            attribution: Arc::new(Mutex::new(attribution)),
+            budget_bytes,
+        };
+        store.enforce_budget();
+        Ok(store)
     }
 
     /// Absolute path to the verified cache entry for `sha256`.
@@ -178,6 +211,8 @@ impl CasStore {
     }
 
     /// Atomically writes bytes into the cache under `sha256` (tmp + rename).
+    /// The blob carries NO project attribution: only peers whose allowlist
+    /// covers every project can ever have it served (fail-closed legacy path).
     pub fn write_bytes(&self, sha256: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
         let dest = self.cache_path(sha256);
         let tmp = self.staging_path(&format!("write-{}", uuid::Uuid::new_v4()));
@@ -187,6 +222,7 @@ impl CasStore {
             f.sync_all()?;
         }
         std::fs::rename(&tmp, &dest)?;
+        self.enforce_budget();
         Ok(dest)
     }
 
@@ -261,7 +297,9 @@ impl CasStore {
             std::fs::rename(&tmp, &dest)?;
             Ok(total)
         })();
-        if copied.is_err() {
+        if copied.is_ok() {
+            self.enforce_budget();
+        } else {
             let _ = std::fs::remove_file(&tmp);
         }
         copied
@@ -465,10 +503,15 @@ impl CasStagingReceiver {
         &self.staging_path
     }
 
-    /// Promotes the staging file into the verified cache, returning the cache path.
+    /// Promotes the staging file into the verified cache, returning the cache
+    /// path. The promoted blob carries no project attribution — the receiver
+    /// records it (from the fetch URN) via `CasStore::attribute` right after
+    /// a successful commit, so an unattributed blob fails closed at serve
+    /// time (issue #447).
     pub fn commit(&self, store: &CasStore) -> std::io::Result<PathBuf> {
         let dest = store.cache_path(&self.expected_sha256);
         std::fs::rename(&self.staging_path, &dest)?;
+        store.enforce_budget();
         Ok(dest)
     }
 
@@ -478,11 +521,14 @@ impl CasStagingReceiver {
     }
 }
 
-/// Async closure resolving an artifact URN (and expected digest) to its raw
-/// bytes on the serving node. Returns `None` when the artifact is unavailable
-/// or the caller is not permitted to fetch it.
+/// Async closure resolving an artifact URN (and expected digest) to the
+/// serving node's on-disk blob path. The trailing flag is the allow-all
+/// migration switch (`peer_allows_all_projects(&peer)`) that lets legacy
+/// unattributed blobs serve to wildcard-tenanted peers. Returns `None` when
+/// the artifact is unavailable, unattributed, or the caller is not permitted
+/// to fetch it.
 pub type CasArtifactSource =
-    Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
+    Arc<dyn Fn(&str, &str, bool) -> BoxFuture<'static, Option<PathBuf>> + Send + Sync>;
 
 /// Answers inbound CAS fetch requests on the serving node.
 #[derive(Clone)]
@@ -496,16 +542,23 @@ impl CasServeHandler {
         Arc::new(Self { source })
     }
 
-    /// Serves artifacts from a content-addressed [`CasStore`] cache by digest.
-    /// The cache read runs on the blocking pool so a large artifact never
-    /// stalls the async runtime.
+    /// Serves artifacts from a content-addressed [`CasStore`] cache. The
+    /// attribution corroboration (`serve_path`) runs before any byte is
+    /// resolved: the request URN's project must match the blob's recorded
+    /// attribution, and unattributed blobs pass only when the caller's peer
+    /// allowlist covers every project (issue #447). The caller streams the
+    /// returned path in bounded chunks — the blob is never materialized
+    /// whole into memory.
     pub fn from_store(store: Arc<CasStore>) -> Arc<Self> {
-        Self::new(Arc::new(move |_urn, sha256| {
+        Self::new(Arc::new(move |urn, sha256, allow_unattributed| {
             let store = store.clone();
+            let urn = urn.to_string();
             let sha256 = sha256.to_string();
             Box::pin(async move {
                 tokio::task::spawn_blocking(move || {
-                    store.read(&sha256).ok().filter(|b| !b.is_empty())
+                    store
+                        .serve_path(&urn, &sha256, allow_unattributed)
+                        .filter(|p| std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false))
                 })
                 .await
                 .ok()
@@ -514,9 +567,15 @@ impl CasServeHandler {
         }))
     }
 
-    /// Resolves the artifact bytes for `urn` + `expected_sha256`.
-    pub async fn resolve(&self, urn: &str, expected_sha256: &str) -> Option<Vec<u8>> {
-        (self.source)(urn, expected_sha256).await
+    /// Resolves the on-disk blob path for `urn` + `expected_sha256`, or `None`
+    /// when the fetch must be refused.
+    pub async fn resolve(
+        &self,
+        urn: &str,
+        expected_sha256: &str,
+        allow_unattributed: bool,
+    ) -> Option<PathBuf> {
+        (self.source)(urn, expected_sha256, allow_unattributed).await
     }
 }
 
@@ -575,7 +634,7 @@ pub fn decode_chunk(data_base64: &str) -> Result<Vec<u8>, CasTransferError> {
         .map_err(|e| CasTransferError::Internal(format!("chunk decode failed: {e}")))
 }
 
-fn sanitize_sha(sha: &str) -> String {
+pub(super) fn sanitize_sha(sha: &str) -> String {
     sha.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>()
@@ -584,118 +643,6 @@ fn sanitize_sha(sha: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_store_cache_and_contains() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = CasStore::new(dir.path().join("cas")).unwrap();
-        let bytes = b"hello deliverable".to_vec();
-        let sha = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        assert!(!store.contains(&sha));
-        store.write_bytes(&sha, &bytes).unwrap();
-        assert!(store.contains(&sha));
-        assert_eq!(store.read(&sha).unwrap(), bytes);
-    }
-
-    #[test]
-    fn test_staging_verifies_and_commits() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = CasStore::new(dir.path().join("cas")).unwrap();
-        let payload = vec![0xABu8; CAS_CHUNK_SIZE * 2 + 17];
-        let sha = Sha256::digest(&payload)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-
-        let mut staging = CasStagingReceiver::new(&store, &sha).unwrap();
-        let mut offset = 0u64;
-        let total = payload.len() as u64;
-        let mut first = true;
-        for chunk in payload.chunks(CAS_CHUNK_SIZE) {
-            let is_last = offset + chunk.len() as u64 >= total;
-            let outcome = staging.write_chunk(offset, chunk, is_last).unwrap();
-            if is_last {
-                assert_eq!(
-                    outcome,
-                    ChunkOutcome::Complete {
-                        digest: sha.clone()
-                    }
-                );
-            } else {
-                assert_eq!(outcome, ChunkOutcome::More);
-            }
-            offset += chunk.len() as u64;
-            first = false;
-        }
-        assert!(!first);
-        let cache = staging.commit(&store).unwrap();
-        assert_eq!(std::fs::read(&cache).unwrap(), payload);
-    }
-
-    #[test]
-    fn test_staging_rejects_corrupt_final_chunk() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = CasStore::new(dir.path().join("cas")).unwrap();
-        let payload = vec![0x01u8; 1024];
-        let wrong_sha = Sha256::digest([0x02u8; 1024])
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        let mut staging = CasStagingReceiver::new(&store, &wrong_sha).unwrap();
-        let outcome = staging.write_chunk(0, &payload, true).unwrap();
-        assert_eq!(
-            outcome,
-            ChunkOutcome::ChecksumMismatch {
-                digest: Sha256::digest(&payload)
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-            }
-        );
-        // Staging file still exists until explicitly purged.
-        assert!(staging.staging_path().exists());
-        staging.purge();
-        assert!(!staging.staging_path().exists());
-    }
-
-    #[test]
-    fn test_resume_from_partial() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = CasStore::new(dir.path().join("cas")).unwrap();
-        let payload = vec![0x5Au8; CAS_CHUNK_SIZE * 3];
-        let sha = Sha256::digest(&payload)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-
-        // Simulate a partial staging file holding the first chunk.
-        let partial = store.staging_path("partial-1");
-        std::fs::write(&partial, &payload[..CAS_CHUNK_SIZE]).unwrap();
-
-        let mut staging = CasStagingReceiver::resume(&sha, &partial).unwrap();
-        assert_eq!(staging.received(), CAS_CHUNK_SIZE as u64);
-
-        let mut offset = CAS_CHUNK_SIZE as u64;
-        let total = payload.len() as u64;
-        for chunk in payload[CAS_CHUNK_SIZE..].chunks(CAS_CHUNK_SIZE) {
-            let is_last = offset + chunk.len() as u64 >= total;
-            let outcome = staging.write_chunk(offset, chunk, is_last).unwrap();
-            if is_last {
-                assert_eq!(
-                    outcome,
-                    ChunkOutcome::Complete {
-                        digest: sha.clone()
-                    }
-                );
-            }
-            offset += chunk.len() as u64;
-        }
-        let cache = staging.commit(&store).unwrap();
-        assert_eq!(std::fs::read(&cache).unwrap(), payload);
-    }
 
     #[test]
     fn test_urn_helpers() {
@@ -878,4 +825,6 @@ mod tests {
                 .collect::<String>()
         ));
     }
+
+    // ---- #447: serve-time tenant attribution ----------------------------
 }

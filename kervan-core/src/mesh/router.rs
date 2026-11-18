@@ -1,38 +1,11 @@
-// Multi-Stream Inbound Router & Production Meta-Tool Dispatcher
 //
-// Invariants:
-// 1. One reader task per peer connection routes inbound frames by stream id:
-//    Stream 0x03 to the event bridge, Stream 0x04 to the agent mailbox (inbound
-//    envelopes are gate-checked and acked; acks retire the sender's queue),
-//    Stream 0x05 to pending-response correlation first and the MeshWorker
-//    sandbox second, Stream 0x07 to the DistributedAbortHandler, and Stream
-//    0x08 to the federated search leg (inbound requests are served from the
-//    local search closure; inbound responses resolve pending scatter queries).
-//    A single writer task drains the per-peer outbound channel, so exactly one
-//    task ever writes to the socket.
-// 2. Outbound meta-tool RPCs correlate responses by `call_id` and are bounded
-//    by a dispatch timeout; inbound results are only accepted for pending
-//    calls (anti-replay at the transport layer, in addition to envelope
-//    verification at the caller). Outbound federated-search queries correlate
-//    responses by `request_id` under the same pending-call contract.
-// 3. Inbound execution requests are gated structurally on EVERY request
-//    (issue #412): the caller must be a pinned peer at or above
-//    `MIN_INBOUND_EXECUTION_TIER`, and a declared `project_slug` must pass the
-//    tenant boundary (`peer.allows_project`, fail-closed). Refused requests
-//    and executed ones each emit a `remote_tool.executed` audit event.
-//    Inbound federated-search requests from peers absent from the pinned
-//    registry are dropped, and per-item project filtering plus secret
-//    scrubbing happen on the answering node before any bytes leave it.
-// 4. Worker execution failures are answered with signed error envelopes so
-//    the caller's attestation contract stays intact end-to-end.
 
 use super::abort::{DistributedAbortHandler, DistributedAbortSignal};
 use super::attestation::ToolAttestationEnvelope;
 use super::bridge::{MeshEventBridge, MeshSubscriptionFilter};
 use super::cas::{
-    decode_chunk, encode_chunk, peer_allows_urn, ArtifactChunkFrame, CasAck, CasServeHandler,
-    CasStagingReceiver, CasStore, CasTransferError, ChunkOutcome, FetchArtifactRequest,
-    CAS_CHUNK_SIZE, CAS_MAX_TRANSFER_BYTES,
+    ArtifactChunkFrame, CasAck, CasServeHandler, CasStagingReceiver, CasStore, CasTransferError,
+    FetchArtifactRequest, CAS_MAX_TRANSFER_BYTES,
 };
 use super::events_feed::{emit_global, EventKind, FeedEvent};
 use super::framing::{
@@ -44,7 +17,7 @@ use super::mailbox::{
     AgentMailbox, MailboxAck, MailboxEnvelope, MailboxError, MailboxWireDispatcher,
 };
 use super::noise::{HandshakeOutcome, NoiseSession};
-use super::peers::{PeerRegistry, TrustTier};
+use super::peers::{MeshPeer, PeerRegistry, TrustTier};
 use super::search::{
     FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
@@ -63,7 +36,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, Notify, RwLock};
+use tokio::sync::{mpsc, oneshot, Notify, RwLock, Semaphore};
 use tokio_util::codec::Framed;
 
 /// Default wall-clock ceiling for one cross-host meta-tool call (sub-agent
@@ -76,6 +49,25 @@ pub const DEFAULT_META_TOOL_TIMEOUT_SECS: u64 = 30 * 60;
 /// and `Worker` (executes tasks *assigned to it*) do not qualify; the mailbox
 /// path gates by per-kind `min_tier`, this path gates by one execution floor.
 pub const MIN_INBOUND_EXECUTION_TIER: TrustTier = TrustTier::Director;
+
+/// Minimum trust tier a pinned peer needs to issue an inbound federated
+/// search (issue #448). Observers receive cross-project scans without the
+/// execution-tier contract that justifies them, so they are refused; the
+/// per-item project and viewer-tier filters still apply to everyone.
+pub const MIN_INBOUND_SEARCH_TIER: TrustTier = TrustTier::Worker;
+
+/// Default cap on concurrently executing inbound frame handlers (mailbox
+/// envelopes, federated search, CAS fetch; issue #448). Each handler does
+/// blocking-pool I/O or a cross-project scan, so a pinned peer must not be
+/// able to fan out arbitrarily many at once. Configured via
+/// `mesh.inbound_concurrency`; additional frames are refused with a
+/// negative ack.
+pub const DEFAULT_INBOUND_HANDLER_CONCURRENCY: usize = 8;
+
+/// Cap on the initiator-side pending CAS transfer map per peer (issue #448):
+/// a caller may not accumulate unbounded half-open transfers against one
+/// peer. Beyond the cap the local fetch fails fast instead of inserting.
+pub const MAX_PENDING_CAS_PER_PEER: usize = 8;
 
 /// Async local-search closure answering inbound federated queries. The daemon
 /// binds this to the same memory/catalog layers [`crate::tools::builtins::UnifiedSearchTool`]
@@ -97,11 +89,11 @@ struct PendingSearch {
 }
 
 /// In-flight CAS deliverable transfer awaiting streaming chunks from a peer.
-struct PendingCas {
-    tx: oneshot::Sender<Result<std::path::PathBuf, CasTransferError>>,
-    node_id: String,
-    store: Arc<CasStore>,
-    staging: Arc<Mutex<CasStagingReceiver>>,
+pub(super) struct PendingCas {
+    pub(super) tx: oneshot::Sender<Result<std::path::PathBuf, CasTransferError>>,
+    pub(super) node_id: String,
+    pub(super) store: Arc<CasStore>,
+    pub(super) staging: Arc<Mutex<CasStagingReceiver>>,
 }
 
 /// Removes its pending search entry unless disarmed after a successful
@@ -124,16 +116,16 @@ impl Drop for PendingSearchGuard {
 }
 
 #[derive(Clone)]
-struct PeerConnection {
-    session: Arc<NoiseSession>,
+pub(super) struct PeerConnection {
+    pub(super) session: Arc<NoiseSession>,
     tx: mpsc::Sender<MeshFrame>,
 }
 
 /// Per-connection stream multiplexer doubling as the production
 /// [`RemoteToolDispatcher`] over Fleet Mesh Stream 0x05.
 pub struct MeshStreamRouter {
-    identity: NodeIdentity,
-    registry: Arc<RwLock<PeerRegistry>>,
+    pub(super) identity: NodeIdentity,
+    pub(super) registry: Arc<RwLock<PeerRegistry>>,
     bridge: RwLock<Option<Arc<MeshEventBridge>>>,
     worker: RwLock<Option<Arc<MeshWorker>>>,
     abort: DistributedAbortHandler,
@@ -142,13 +134,19 @@ pub struct MeshStreamRouter {
     search_handler: RwLock<Option<Arc<FederatedSearchHandler>>>,
     search_local: RwLock<Option<LocalFederatedSearch>>,
     cas_store: RwLock<Option<Arc<CasStore>>>,
-    cas_serve: RwLock<Option<Arc<CasServeHandler>>>,
-    cas_max_bytes: RwLock<usize>,
+    pub(super) cas_serve: RwLock<Option<Arc<CasServeHandler>>>,
+    pub(super) cas_max_bytes: RwLock<usize>,
     mailbox: RwLock<Option<Arc<AgentMailbox>>>,
+    /// Global cap on concurrently executing inbound frame handlers
+    /// (mailbox envelope, federated search, CAS fetch; issue #448). Frames
+    /// beyond the cap are refused with a negative ack instead of spawning.
+    /// `RwLock`d because the cap is replaceable at startup via
+    /// `set_inbound_concurrency` without `&mut self`.
+    inbound_permits: RwLock<Arc<Semaphore>>,
     pending: Mutex<HashMap<String, PendingCall>>,
     pending_searches: Arc<Mutex<HashMap<String, PendingSearch>>>,
-    pending_cas: Mutex<HashMap<String, PendingCas>>,
-    connections: Mutex<HashMap<String, PeerConnection>>,
+    pub(super) pending_cas: Mutex<HashMap<String, PendingCas>>,
+    pub(super) connections: Mutex<HashMap<String, PeerConnection>>,
     dial_lock: tokio::sync::Mutex<()>,
     shutdown_notify: Arc<Notify>,
 }
@@ -177,6 +175,9 @@ impl MeshStreamRouter {
             cas_serve: RwLock::new(None),
             cas_max_bytes: RwLock::new(CAS_MAX_TRANSFER_BYTES),
             mailbox: RwLock::new(None),
+            inbound_permits: RwLock::new(Arc::new(Semaphore::new(
+                DEFAULT_INBOUND_HANDLER_CONCURRENCY,
+            ))),
             pending: Mutex::new(HashMap::new()),
             pending_searches: Arc::new(Mutex::new(HashMap::new())),
             pending_cas: Mutex::new(HashMap::new()),
@@ -225,6 +226,37 @@ impl MeshStreamRouter {
         *self.cas_store.write().await = Some(store);
         *self.cas_serve.write().await = Some(serve);
         *self.cas_max_bytes.write().await = max_bytes;
+    }
+
+    /// Replaces the inbound handler concurrency cap (issue #448). A value of
+    /// 0 keeps the default: an unbounded inbound spawn surface is not an
+    /// offered configuration.
+    pub async fn set_inbound_concurrency(&self, max_concurrent: usize) {
+        let cap = if max_concurrent == 0 {
+            DEFAULT_INBOUND_HANDLER_CONCURRENCY
+        } else {
+            max_concurrent
+        };
+        *self.inbound_permits.write().await = Arc::new(Semaphore::new(cap));
+    }
+
+    /// Claims one inbound-handler permit, failing when the concurrency cap is
+    /// saturated (issue #448). The caller spawns its handler only on `Some`
+    /// and holds the permit for the handler's lifetime; on `None` the frame
+    /// is refused with a stream-appropriate negative ack.
+    async fn claim_inbound_permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.inbound_permits
+            .read()
+            .await
+            .clone()
+            .try_acquire_owned()
+            .ok()
+    }
+
+    /// Test/ops probe: whether one more inbound frame handler could run
+    /// right now (true = under the cap).
+    pub async fn has_inbound_capacity(&self) -> bool {
+        self.inbound_permits.read().await.available_permits() > 0
     }
 
     /// Binds the store-and-forward agent mailbox leg (Stream 0x04) and installs
@@ -318,7 +350,6 @@ impl MeshStreamRouter {
         let framed = Framed::new(stream, MeshFrameCodec);
         let (mut sink, mut reader) = framed.split();
 
-        // Writer task: the only writer to this socket.
         let w_notify = self.shutdown_notify.clone();
         tokio::spawn(async move {
             let mut rx = rx;
@@ -339,7 +370,6 @@ impl MeshStreamRouter {
             }
         });
 
-        // Reader task: multiplex inbound frames by stream id.
         let r_self = self.clone();
         let r_id = node_id.to_string();
         let r_session = session.clone();
@@ -475,10 +505,15 @@ impl MeshStreamRouter {
                 self.handle_meta_tool_frame(node_id, session, frame).await;
             }
             MeshFrameType::MailboxEnvelope if frame.stream_id == AGENT_MAILBOX_STREAM_ID => {
+                let Some(permit) = self.claim_inbound_permit().await else {
+                    self.refuse_saturated_mailbox(node_id, session, frame);
+                    return;
+                };
                 let n = node_id.to_string();
                 let s = session.clone();
                 let r_self = self.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     r_self.handle_mailbox_envelope(&n, &s, frame).await;
                 });
             }
@@ -488,10 +523,15 @@ impl MeshStreamRouter {
             MeshFrameType::FederatedSearchRequest
                 if frame.stream_id == FEDERATED_SEARCH_STREAM_ID =>
             {
+                let Some(permit) = self.claim_inbound_permit().await else {
+                    self.refuse_saturated_search(node_id, session, frame);
+                    return;
+                };
                 let n = node_id.to_string();
                 let s = session.clone();
                 let r_self = self.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     r_self.handle_search_request(&n, &s, frame).await;
                 });
             }
@@ -501,10 +541,15 @@ impl MeshStreamRouter {
                 self.resolve_search_response(node_id, session, frame);
             }
             MeshFrameType::CasFetchRequest if frame.stream_id == CAS_STREAM_ID => {
+                let Some(permit) = self.claim_inbound_permit().await else {
+                    self.refuse_saturated_cas_fetch(node_id, session, frame);
+                    return;
+                };
                 let n = node_id.to_string();
                 let s = session.clone();
                 let r_self = self.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     r_self.handle_cas_fetch(&n, &s, frame).await;
                 });
             }
@@ -518,7 +563,7 @@ impl MeshStreamRouter {
         }
     }
 
-    fn decrypt_and_parse<T: serde::de::DeserializeOwned>(
+    pub(super) fn decrypt_and_parse<T: serde::de::DeserializeOwned>(
         session: &NoiseSession,
         payload: &[u8],
         node_id: &str,
@@ -540,8 +585,13 @@ impl MeshStreamRouter {
         }
     }
 
+    /// Inbound Stream 0x07 abort (issue #448): the authenticated requesting
+    /// peer must OWN the execution (it registered it) or outrank the owner's
+    /// tier; the signal's claimed `originating_node_urn` is corroborated
+    /// against the registry when it maps to a pinned peer, and refusals are
+    /// journalled at warn.
     async fn handle_abort_frame(
-        &self,
+        self: &Arc<Self>,
         node_id: &str,
         session: &Arc<NoiseSession>,
         frame: MeshFrame,
@@ -554,11 +604,46 @@ impl MeshStreamRouter {
         ) else {
             return;
         };
-        if self.abort.trigger_abort(&signal.execution_id).await {
+        let requester = self.registry.read().await.get_peer(node_id).cloned();
+        let Some(peer) = requester else {
             eprintln!(
-                "[mesh-router] Abort propagated from peer '{node_id}' for execution '{}'",
+                "[mesh-router] [warn] abort for execution '{}' from unpinned peer '{node_id}' refused (fail-closed)",
                 signal.execution_id
             );
+            return;
+        };
+        if let Some(claimed_id) = self
+            .registry
+            .read()
+            .await
+            .find_peer_id(&signal.originating_node_urn)
+        {
+            if claimed_id != node_id {
+                eprintln!(
+                    "[mesh-router] [warn] abort for execution '{}' from peer '{node_id}' claims originating URN '{}' owned by '{claimed_id}' — refused (spoof guard)",
+                    signal.execution_id, signal.originating_node_urn
+                );
+                return;
+            }
+        }
+        match self
+            .abort
+            .trigger_abort(&signal.execution_id, node_id, peer.trust_tier)
+            .await
+        {
+            super::abort::AbortOutcome::Delivered => {
+                eprintln!(
+                    "[mesh-router] Abort propagated from peer '{node_id}' for execution '{}'",
+                    signal.execution_id
+                );
+            }
+            super::abort::AbortOutcome::Refused { reason } => {
+                eprintln!(
+                    "[mesh-router] [warn] abort for execution '{}' from peer '{node_id}' refused: {reason}",
+                    signal.execution_id
+                );
+            }
+            super::abort::AbortOutcome::UnknownExecution => {}
         }
     }
 
@@ -621,8 +706,11 @@ impl MeshStreamRouter {
     }
 
     /// Serves an inbound federated search query: fails closed for peers
-    /// absent from the pinned registry, executes the local search leg, and
-    /// answers with tenant-filtered, secret-scrubbed results.
+    /// absent from the pinned registry, enforces the search tier floor
+    /// (issue #448: observers are refused), refuses an unauthorized explicit
+    /// project filter BEFORE the local scan runs, clamps the requested
+    /// result count server-side, and answers with tenant-filtered,
+    /// secret-scrubbed results.
     async fn handle_search_request(
         self: &Arc<Self>,
         node_id: &str,
@@ -651,8 +739,70 @@ impl MeshStreamRouter {
             return;
         };
 
+        if let Err(msg) = self.gate_inbound_search(node_id, &peer, &request) {
+            eprintln!("[mesh-router] [warn] {msg}");
+            self.send_empty_search_response(node_id, &request).await;
+            return;
+        }
+
+        // Server-side clamp on the requested result count (issue #448).
+        let mut request = request;
+        request.top_k = request.top_k.min(super::search::MAX_FEDERATED_SEARCH_TOP_K);
+
         let raw_results = local_search(request.clone()).await;
         let response = handler.answer_request(&request, &peer, raw_results);
+        if let Ok(bytes) = serde_json::to_vec(&response) {
+            let _ = self
+                .send_encrypted(
+                    node_id,
+                    FEDERATED_SEARCH_STREAM_ID,
+                    MeshFrameType::FederatedSearchResponse,
+                    &bytes,
+                )
+                .await;
+        }
+    }
+
+    /// Structural gate for every inbound federated search (issue #448):
+    /// 1. The caller must be a pinned peer whose trust tier reaches
+    ///    [`MIN_INBOUND_SEARCH_TIER`] — observers get no cross-project scan.
+    /// 2. An explicit `project_filter` the peer is not allowed is refused
+    ///    BEFORE the local scan runs (the per-item filter in
+    ///    `FederatedSearchHandler::answer_request` stays as defense in
+    ///    depth, but a full cross-project read must not be paid for by a
+    ///    request that could never see the results).
+    fn gate_inbound_search(
+        &self,
+        caller_node_id: &str,
+        peer: &MeshPeer,
+        request: &FederatedSearchRequest,
+    ) -> Result<(), String> {
+        if peer.trust_tier.rank() < MIN_INBOUND_SEARCH_TIER.rank() {
+            return Err(format!(
+                "federated search from peer '{caller_node_id}' refused: tier '{}' is below the {MIN_INBOUND_SEARCH_TIER} search minimum",
+                peer.trust_tier
+            ));
+        }
+        if let Some(ref proj) = request.project_filter {
+            if !peer.allows_project(proj) {
+                return Err(format!(
+                    "federated search from peer '{caller_node_id}' for unauthorized project '{proj}' refused (tenant boundary, fail-closed)"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers a refused search with an empty result set echoing the request
+    /// id, so the scatter leg resolves immediately instead of timing out.
+    async fn send_empty_search_response(&self, node_id: &str, request: &FederatedSearchRequest) {
+        let response = FederatedSearchResponse {
+            request_id: request.request_id.clone(),
+            peer_node_id: self.identity.node_id.clone(),
+            peer_alias: String::new(),
+            results: Vec::new(),
+            execution_ms: 0,
+        };
         if let Ok(bytes) = serde_json::to_vec(&response) {
             let _ = self
                 .send_encrypted(
@@ -705,289 +855,6 @@ impl MeshStreamRouter {
 
     // --- CAS deliverable transfer (Stream 0x06) -------------------------------
 
-    /// Serves an inbound `CasFetchRequest`: fails closed for unpinned peers,
-    /// refuses unauthorized projects, then streams verified chunks back to the
-    /// caller. Each failure path answers with a `CasAck { ok: false }` so the
-    /// receiver resolves its pending transfer instead of hanging.
-    async fn handle_cas_fetch(
-        self: &Arc<Self>,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
-        let serve = self.cas_serve.read().await.clone();
-        let Some(serve) = serve else {
-            return;
-        };
-        let max_bytes = *self.cas_max_bytes.read().await;
-        let Some(req) = Self::decrypt_and_parse::<FetchArtifactRequest>(
-            session,
-            &frame.payload,
-            node_id,
-            "FetchArtifactRequest",
-        ) else {
-            return;
-        };
-        let peer = self.registry.read().await.get_peer(node_id).cloned();
-        let Some(peer) = peer else {
-            eprintln!(
-                "[mesh-router] Dropping CAS fetch from unpinned peer '{node_id}' (tenant boundary, fail-closed)"
-            );
-            self.send_cas_ack(node_id, &req, false, Some("unpinned peer".to_string()))
-                .await;
-            return;
-        };
-
-        if !peer_allows_urn(&peer, &req.urn) {
-            self.send_cas_ack(
-                node_id,
-                &req,
-                false,
-                Some(format!("unauthorized project for '{}'", req.urn)),
-            )
-            .await;
-            return;
-        }
-
-        let bytes = serve.resolve(&req.urn, &req.expected_sha256).await;
-        let Some(bytes) = bytes else {
-            self.send_cas_ack(
-                node_id,
-                &req,
-                false,
-                Some(format!("artifact '{}' not found", req.urn)),
-            )
-            .await;
-            return;
-        };
-
-        if bytes.len() as u64 > max_bytes as u64 {
-            self.send_cas_ack(
-                node_id,
-                &req,
-                false,
-                Some(format!("artifact exceeds {} byte cap", max_bytes)),
-            )
-            .await;
-            return;
-        }
-
-        let total = bytes.len() as u64;
-        let mut offset = req.start_offset.min(total);
-        let mut sent_any = false;
-        while offset < total {
-            let end = (offset + CAS_CHUNK_SIZE as u64).min(total);
-            let chunk = &bytes[offset as usize..end as usize];
-            let is_last = end >= total;
-            let frame_payload = ArtifactChunkFrame {
-                transfer_id: req.transfer_id.clone(),
-                urn: req.urn.clone(),
-                offset,
-                is_last,
-                data_base64: encode_chunk(chunk),
-            };
-            let Ok(serialized) = serde_json::to_vec(&frame_payload) else {
-                self.send_cas_ack(
-                    node_id,
-                    &req,
-                    false,
-                    Some("chunk serialization failed".to_string()),
-                )
-                .await;
-                return;
-            };
-            if self
-                .send_encrypted(node_id, CAS_STREAM_ID, MeshFrameType::CasChunk, &serialized)
-                .await
-                .is_err()
-            {
-                return;
-            }
-            sent_any = true;
-            offset = end;
-        }
-        if !sent_any {
-            // Resume-at-EOF or empty artifact: no chunk carries data, but the
-            // receiver still needs the final flag to finalize and verify.
-            let frame_payload = ArtifactChunkFrame {
-                transfer_id: req.transfer_id.clone(),
-                urn: req.urn.clone(),
-                offset,
-                is_last: true,
-                data_base64: String::new(),
-            };
-            if let Ok(serialized) = serde_json::to_vec(&frame_payload) {
-                let _ = self
-                    .send_encrypted(node_id, CAS_STREAM_ID, MeshFrameType::CasChunk, &serialized)
-                    .await;
-            }
-        }
-    }
-
-    /// Reassembles an inbound `CasChunk` for a pending transfer: writes the chunk
-    /// at its offset, enforces the size cap, and on the final chunk verifies the
-    /// rolling SHA-256, promotes the staging file into the cache on success, or
-    /// purges it on mismatch.
-    async fn handle_cas_chunk(
-        self: &Arc<Self>,
-        node_id: &str,
-        session: &Arc<NoiseSession>,
-        frame: MeshFrame,
-    ) {
-        let Some(chunk) = Self::decrypt_and_parse::<ArtifactChunkFrame>(
-            session,
-            &frame.payload,
-            node_id,
-            "ArtifactChunkFrame",
-        ) else {
-            return;
-        };
-
-        let (staging, store, expected_sha) = {
-            let pending = self.pending_cas.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = match pending.get(&chunk.transfer_id) {
-                Some(e) if e.node_id == node_id => e,
-                _ => return,
-            };
-            let expected = entry
-                .staging
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .expected_sha256()
-                .to_string();
-            (entry.staging.clone(), entry.store.clone(), expected)
-        };
-
-        let data = match decode_chunk(&chunk.data_base64) {
-            Ok(d) => d,
-            Err(_) => {
-                self.fail_pending(
-                    &chunk.transfer_id,
-                    node_id,
-                    CasTransferError::Internal("invalid chunk encoding".to_string()),
-                )
-                .await;
-                return;
-            }
-        };
-
-        let received = staging.lock().unwrap_or_else(|e| e.into_inner()).received();
-        let max_bytes = *self.cas_max_bytes.read().await;
-        if received + data.len() as u64 > max_bytes as u64 {
-            self.fail_pending(
-                &chunk.transfer_id,
-                node_id,
-                CasTransferError::Oversize {
-                    size: received + data.len() as u64,
-                    cap: max_bytes,
-                },
-            )
-            .await;
-            return;
-        }
-
-        let outcome = {
-            let staging = staging.clone();
-            let offset = chunk.offset;
-            let is_last = chunk.is_last;
-            tokio::task::spawn_blocking(move || {
-                staging
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .write_chunk(offset, &data, is_last)
-            })
-            .await
-        };
-        let outcome = match outcome {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => {
-                self.fail_pending(
-                    &chunk.transfer_id,
-                    node_id,
-                    CasTransferError::Internal(e.to_string()),
-                )
-                .await;
-                return;
-            }
-            Err(e) => {
-                self.fail_pending(
-                    &chunk.transfer_id,
-                    node_id,
-                    CasTransferError::Internal(e.to_string()),
-                )
-                .await;
-                return;
-            }
-        };
-
-        match outcome {
-            ChunkOutcome::More => {}
-            ChunkOutcome::Complete { digest } => {
-                let taken = self
-                    .pending_cas
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&chunk.transfer_id);
-                if let Some(entry) = taken {
-                    let committed = staging
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .commit(&store);
-                    match committed {
-                        Ok(path) => {
-                            let _ = entry.tx.send(Ok(path));
-                            self.send_cas_ack_to(node_id, &chunk, true, Some(digest), None)
-                                .await;
-                        }
-                        Err(e) => {
-                            staging.lock().unwrap_or_else(|e| e.into_inner()).purge();
-                            let _ = entry
-                                .tx
-                                .send(Err(CasTransferError::Internal(e.to_string())));
-                            self.send_cas_ack_to(
-                                node_id,
-                                &chunk,
-                                false,
-                                None,
-                                Some("promotion failed".to_string()),
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
-            ChunkOutcome::ChecksumMismatch { digest } => {
-                self.fail_pending(
-                    &chunk.transfer_id,
-                    node_id,
-                    CasTransferError::ChecksumMismatch {
-                        expected: expected_sha,
-                        actual: digest,
-                    },
-                )
-                .await;
-            }
-        }
-    }
-
-    /// Removes a pending CAS transfer, purges its staging file, and resolves the
-    /// awaiting caller with `err`.
-    async fn fail_pending(&self, transfer_id: &str, _node_id: &str, err: CasTransferError) {
-        let taken = self
-            .pending_cas
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(transfer_id);
-        if let Some(entry) = taken {
-            entry
-                .staging
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .purge();
-            let _ = entry.tx.send(Err(err));
-        }
-    }
-
     /// Receiver-side handler for the sender's final `CasAck` (refusal path):
     /// resolves a pending transfer that the serving node rejected. Acks are
     /// only honored for transfers owned by the sending peer.
@@ -1031,7 +898,7 @@ impl MeshStreamRouter {
     }
 
     /// Sends a `CasAck` from the serving node back to the requesting receiver.
-    async fn send_cas_ack(
+    pub(super) async fn send_cas_ack(
         &self,
         node_id: &str,
         req: &FetchArtifactRequest,
@@ -1055,7 +922,7 @@ impl MeshStreamRouter {
 
     /// Sends a `CasAck` from the receiver back to the serving node after
     /// verification completes.
-    async fn send_cas_ack_to(
+    pub(super) async fn send_cas_ack_to(
         &self,
         node_id: &str,
         chunk: &ArtifactChunkFrame,
@@ -1151,10 +1018,19 @@ impl MeshStreamRouter {
         };
         let transfer_id = uuid::Uuid::new_v4().to_string();
         let (otx, orx) = oneshot::channel();
-        self.pending_cas
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
+        {
+            // Per-peer bound on the pending-transfer map (issue #448): a
+            // caller may not accumulate unbounded half-open transfers
+            // against one peer.
+            let mut pending = self.pending_cas.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.values().filter(|c| c.node_id == node_id).count() >= MAX_PENDING_CAS_PER_PEER
+            {
+                return Err(std::io::Error::other(format!(
+                    "too many pending CAS transfers to peer '{node_id}' (cap {})",
+                    MAX_PENDING_CAS_PER_PEER
+                )));
+            }
+            pending.insert(
                 transfer_id.clone(),
                 PendingCas {
                     tx: otx,
@@ -1163,6 +1039,7 @@ impl MeshStreamRouter {
                     staging: staging.clone(),
                 },
             );
+        }
 
         let req = FetchArtifactRequest {
             transfer_id: transfer_id.clone(),
@@ -1325,7 +1202,22 @@ impl MeshStreamRouter {
             return;
         }
 
-        let abort_rx = self.abort.register(&request.call_id).await;
+        // Ownership registration (issue #448): the authenticated caller peer
+        // owns this execution — an inbound abort must come from this peer or
+        // one at or above its tier. The gate above already refused unpinned
+        // peers, so the tier lookup cannot fail here; Default (Untrusted)
+        // would only tighten the check.
+        let owner_tier = self
+            .registry
+            .read()
+            .await
+            .get_peer(node_id)
+            .map(|p| p.trust_tier)
+            .unwrap_or_default();
+        let abort_rx = self
+            .abort
+            .register(&request.call_id, node_id, owner_tier)
+            .await;
         let ctx = ToolContext {
             cwd: self.sandbox_base.clone().unwrap_or_default(),
             abort_signal: Arc::new(abort_rx),
@@ -1653,7 +1545,7 @@ impl MeshStreamRouter {
         Ok(node_id)
     }
 
-    fn send_frame(&self, node_id: &str, frame: MeshFrame) {
+    pub(super) fn send_frame(&self, node_id: &str, frame: MeshFrame) {
         if let Some(conn) = self
             .connections
             .lock()
@@ -1664,7 +1556,7 @@ impl MeshStreamRouter {
         }
     }
 
-    async fn send_encrypted(
+    pub(super) async fn send_encrypted(
         &self,
         node_id: &str,
         stream_id: u16,
@@ -2119,5 +2011,127 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("not authorized"), "{err}");
+    }
+
+    /// Issue #448: the inbound federated-search gate refuses unpinned peers
+    /// and observers (below the Worker search minimum), and refuses an
+    /// explicit project_filter the peer is not allowed — BEFORE any local
+    /// scan would run.
+    #[tokio::test]
+    async fn test_inbound_search_gate_requires_worker_tier_and_allowed_project() {
+        let router = test_router("search-gate");
+        let observer_id = NodeIdentity::generate(Some("observer-peer".to_string()));
+        pin_peer(
+            &router,
+            &pinned_peer(&observer_id, TrustTier::Observer, &["proj"]),
+        )
+        .await;
+        let worker_id = NodeIdentity::generate(Some("worker-search-peer".to_string()));
+        pin_peer(
+            &router,
+            &pinned_peer(&worker_id, TrustTier::Worker, &["proj-x"]),
+        )
+        .await;
+        let observer = router
+            .registry
+            .read()
+            .await
+            .get_peer(&observer_id.node_id)
+            .cloned()
+            .unwrap();
+        let worker = router
+            .registry
+            .read()
+            .await
+            .get_peer(&worker_id.node_id)
+            .cloned()
+            .unwrap();
+
+        let observer_req = FederatedSearchRequest::new("q".to_string(), vec![], 5, None);
+        let err = router
+            .gate_inbound_search(&observer_id.node_id, &observer, &observer_req)
+            .unwrap_err();
+        assert!(err.contains("below the"), "observer must be refused: {err}");
+
+        let scoped_req =
+            FederatedSearchRequest::new("q".to_string(), vec![], 5, Some("proj-y".to_string()));
+        let err = router
+            .gate_inbound_search(&worker_id.node_id, &worker, &scoped_req)
+            .unwrap_err();
+        assert!(
+            err.contains("unauthorized project"),
+            "an explicit unauthorized project_filter must be refused pre-scan: {err}"
+        );
+
+        let allowed_req =
+            FederatedSearchRequest::new("q".to_string(), vec![], 5, Some("proj-x".to_string()));
+        assert!(router
+            .gate_inbound_search(&worker_id.node_id, &worker, &allowed_req)
+            .is_ok());
+    }
+
+    /// Issue #448: inbound frames beyond the inbound concurrency cap are
+    /// refused, not executed — a saturated CAS fetch gets a negative ack
+    /// carrying a busy reason instead of a handler spawn.
+    #[tokio::test]
+    async fn test_saturated_inbound_cas_fetch_gets_negative_ack() {
+        let router = test_router("saturated-cas");
+        let peer_id = NodeIdentity::generate(Some("cas-peer".to_string()));
+        let (local_session, remote_session) =
+            establish_in_memory_session_pair(&router.identity, &peer_id);
+        let local_session = Arc::new(local_session);
+        let remote_session = Arc::new(remote_session);
+
+        router.set_inbound_concurrency(1).await;
+        // Hold the single permit: the router is saturated.
+        let permit = router.claim_inbound_permit().await;
+        assert!(permit.is_some(), "one permit must be claimable at cap 1");
+        assert!(!router.has_inbound_capacity().await);
+
+        let (tx, mut rx) = mpsc::channel::<MeshFrame>(16);
+        router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                peer_id.node_id.clone(),
+                PeerConnection {
+                    session: local_session.clone(),
+                    tx,
+                },
+            );
+
+        let req = FetchArtifactRequest {
+            transfer_id: "t-saturated".to_string(),
+            urn: "urn:kervan:artifact:proj-x:file".to_string(),
+            expected_sha256: "deadbeef".to_string(),
+            start_offset: 0,
+        };
+        let cipher = remote_session
+            .encrypt(&serde_json::to_vec(&req).expect("serialize"))
+            .expect("encrypt");
+        let frame = MeshFrame::new(CAS_STREAM_ID, MeshFrameType::CasFetchRequest, cipher);
+        router
+            .route_frame(&peer_id.node_id, &local_session, frame)
+            .await;
+
+        let ack_frame = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("negative ack must arrive")
+            .expect("channel open");
+        assert_eq!(ack_frame.frame_type, MeshFrameType::CasAck);
+        let plaintext = remote_session.decrypt(&ack_frame.payload).expect("decrypt");
+        let ack: CasAck = serde_json::from_slice(&plaintext).expect("parse ack");
+        assert!(!ack.ok, "a saturated fetch must be refused");
+        assert!(
+            ack.reason.as_deref().is_some_and(|r| r.contains("busy")),
+            "refusal must explain saturation: {:?}",
+            ack.reason
+        );
+
+        // With the permit released, the frame would be handled (not refused
+        // with a busy ack): capacity is observable again.
+        drop(permit);
+        assert!(router.has_inbound_capacity().await);
     }
 }

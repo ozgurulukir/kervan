@@ -759,3 +759,27 @@ fn test_w6_untrusted_viewer_sees_nothing_even_unstamped() {
         "Untrusted must see no fleet results, stamp or not"
     );
 }
+
+#[test]
+fn test_answer_request_clamps_top_k_server_side() {
+    use kervan_core::mesh::search::MAX_FEDERATED_SEARCH_TOP_K;
+    let identity = NodeIdentity::generate(Some("serving-node".to_string()));
+    let handler = FederatedSearchHandler::new(identity);
+    let peer = create_test_peer("p", vec!["proj"]);
+    let raw: Vec<UnifiedSearchResultItem> = (0..200)
+        .map(|i| UnifiedSearchResultItem {
+            urn: format!("urn:kervan:artifact:proj:{i}"),
+            title: format!("item {i}"),
+            summary: String::new(),
+            score: 1.0,
+            category: "artifact".into(),
+            project: "proj".into(),
+            locality: ExecutionLocality::Local,
+            owner_pubkey_fingerprint: None,
+            min_viewer_tier: None,
+        })
+        .collect();
+    let request = FederatedSearchRequest::new("q".to_string(), vec![], 10_000, None);
+    let response = handler.answer_request(&request, &peer, raw);
+    assert_eq!(response.results.len(), MAX_FEDERATED_SEARCH_TOP_K);
+}

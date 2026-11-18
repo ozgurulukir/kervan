@@ -1,12 +1,9 @@
 // Federated Omni-Search & Extraction-Guarded Scatter-Gather (Plan 23E)
 //
 // Invariants:
-// 1. Scatters queries across connected peers over authenticated transport.
-// 2. Peer records are strictly filtered against requesting peer's allowed_projects.
 // 2b. Sensitive-stamped catalog items (min_viewer_tier, #208 W6) surface
 //     only for tier-authorized viewers — the mesh TrustTier ranking, the
 //     same model the mailbox gate enforces. No parallel ACL.
-// 3. Outbound snippets and summaries pass through ExtractionGuard secret scrubbing.
 // 4. Heterogeneous search rankings are fused via Reciprocal Rank Fusion (RRF):
 //    RRF(d) = \sum \frac{1}{60 + rank(d)}.
 // 5. Locality badges and owner public key provenance are preserved in unified hit items.
@@ -26,6 +23,9 @@ use tokio::sync::RwLock;
 fn default_search_top_k() -> usize {
     10
 }
+
+/// Server-side ceiling on inbound federated search results (#448).
+pub const MAX_FEDERATED_SEARCH_TOP_K: usize = 50;
 
 /// Parameters for a cross-node federated search scatter query.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -245,7 +245,8 @@ impl FederatedSearchHandler {
     ) -> FederatedSearchResponse {
         let start = Instant::now();
 
-        // 1. Tenant boundary check on explicit project filter
+        let top_k = request.top_k.min(MAX_FEDERATED_SEARCH_TOP_K);
+
         if let Some(ref proj) = request.project_filter {
             if !peer.allows_project(proj) {
                 return FederatedSearchResponse {
@@ -258,7 +259,6 @@ impl FederatedSearchHandler {
             }
         }
 
-        // 2. Filter by peer's allowed projects and scrub secrets
         let mut results = Vec::new();
         for mut item in raw_results {
             if !peer.allows_project(&item.project) {
@@ -294,7 +294,7 @@ impl FederatedSearchHandler {
             item.owner_pubkey_fingerprint = Some(self.identity.node_id.chars().take(16).collect());
 
             results.push(item);
-            if results.len() >= request.top_k {
+            if results.len() >= top_k {
                 break;
             }
         }

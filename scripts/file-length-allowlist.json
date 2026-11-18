@@ -38,8 +38,8 @@
   },
   "kervan-core/src/bin/kervan-team.rs": 1300,
   "kervan-core/src/config.rs": {
-    "max": 3113,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 3140,
+    "reason": "mesh.cas_budget_bytes and mesh.inbound_concurrency config keys (#447, #448)"
   },
   "kervan-core/src/discovery/frontmatter.rs": 559,
   "kervan-core/src/discovery/mcp_config_tests.rs": 329,
@@ -140,7 +140,7 @@
   },
   "kervan-core/src/engine/team/policy.rs": 729,
   "kervan-core/src/engine/team/remote.rs": 331,
-  "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": 1201,
+  "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": 1145,
   "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": 539,
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1755,
@@ -190,17 +190,26 @@
   "kervan-core/src/mcp/manager.rs": 960,
   "kervan-core/src/mcp/transport.rs": 380,
   "kervan-core/src/mesh/bridge.rs": 568,
-  "kervan-core/src/mesh/cas.rs": 882,
+  "kervan-core/src/mesh/cas.rs": {
+    "max": 831,
+    "reason": "cargo fmt line alignment (#447)"
+  },
   "kervan-core/src/mesh/cas_publish.rs": 1343,
   "kervan-core/src/mesh/discovery.rs": 665,
   "kervan-core/src/mesh/events_feed.rs": 481,
   "kervan-core/src/mesh/framing.rs": 301,
   "kervan-core/src/mesh/identity.rs": 425,
   "kervan-core/src/mesh/legacy_state.rs": 332,
-  "kervan-core/src/mesh/mailbox.rs": 2822,
+  "kervan-core/src/mesh/mailbox.rs": {
+    "max": 2891,
+    "reason": "server-side MAX_MAILBOX_TTL_SECS clamp (#448)"
+  },
   "kervan-core/src/mesh/noise.rs": 413,
   "kervan-core/src/mesh/peers.rs": 734,
-  "kervan-core/src/mesh/router.rs": 2124,
+  "kervan-core/src/mesh/router.rs": {
+    "max": 2139,
+    "reason": "inbound concurrency semaphore and abort ownership gate (#448)"
+  },
   "kervan-core/src/mesh/search.rs": 311,
   "kervan-core/src/mesh/thread.rs": 1644,
   "kervan-core/src/mesh/transport.rs": 1059,

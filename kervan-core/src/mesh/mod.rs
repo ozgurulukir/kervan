@@ -8,6 +8,7 @@ pub mod attestation;
 pub mod beacon;
 pub mod bridge;
 pub mod cas;
+pub mod cas_attribution;
 pub mod cas_memo;
 pub mod cas_publish;
 pub mod dedup;
@@ -22,6 +23,9 @@ pub mod noise;
 pub mod pairing;
 pub mod peers;
 pub mod router;
+mod router_cas;
+mod router_cas_rx;
+mod router_saturation;
 pub mod sandbox;
 pub mod search;
 pub mod state;
@@ -31,13 +35,14 @@ pub mod transport;
 pub mod wire_scrubber;
 pub mod worker;
 
-pub use abort::DistributedAbortHandler;
+pub use abort::{AbortOutcome, DistributedAbortHandler};
 pub use attestation::{AttestationError, ToolAttestationEnvelope};
 pub use beacon::{DiscoveryBeaconPayload, MulticastBeaconChannel, DEFAULT_MULTICAST_ADDR};
 pub use bridge::{ActivePeerBridge, MeshEventBridge, MeshSubscriptionFilter};
 pub use cas::{
-    ArtifactChunkFrame, CasAck, CasArtifactSource, CasServeHandler, CasStagingReceiver, CasStore,
-    CasTransferError, FetchArtifactRequest, CAS_CHUNK_SIZE, CAS_MAX_TRANSFER_BYTES,
+    peer_allows_all_projects, ArtifactChunkFrame, CasAck, CasArtifactSource, CasServeHandler,
+    CasStagingReceiver, CasStore, CasTransferError, FetchArtifactRequest, CAS_CHUNK_SIZE,
+    CAS_MAX_TRANSFER_BYTES, DEFAULT_CAS_BUDGET_BYTES,
 };
 pub use dedup::DedupRingBuffer;
 pub use discovery::{MeshDiscoveryManager, MESH_SERVICE_TYPE};
@@ -55,7 +60,7 @@ pub use mailbox::{
     node_id_from_urn, AgentMailbox, ArtifactVersionResolver, CatalogArtifactResolver, MailboxAck,
     MailboxDrainOutcome, MailboxEnvelope, MailboxError, MailboxMessageType, MailboxStats,
     MailboxWireDispatcher, DEFAULT_MAILBOX_CAPACITY, DEFAULT_MAILBOX_TTL_SECS, MAILBOX_WAKE_KIND,
-    MAX_MAILBOX_PAYLOAD_BYTES,
+    MAX_MAILBOX_PAYLOAD_BYTES, MAX_MAILBOX_TTL_SECS,
 };
 pub use noise::{
     compute_sas_code, establish_in_memory_session_pair, HandshakeHello, HandshakeOutcome,
@@ -68,13 +73,17 @@ pub use pairing::{
 pub use peers::{
     refresh_registry, MeshPeer, PeerKeyStatus, PeerRegistry, RegistryReload, TrustTier,
 };
-pub use router::{MeshStreamRouter, MeshToolDispatcher, DEFAULT_META_TOOL_TIMEOUT_SECS};
+pub use router::{
+    MeshStreamRouter, MeshToolDispatcher, DEFAULT_INBOUND_HANDLER_CONCURRENCY,
+    DEFAULT_META_TOOL_TIMEOUT_SECS, MAX_PENDING_CAS_PER_PEER, MIN_INBOUND_SEARCH_TIER,
+};
 pub use sandbox::{
     ensure_sandbox_dir, resolve_remote_worktree_base, resolve_remote_worktree_base_in,
 };
 pub use search::{
     merge_with_rrf, FederatedSearchDispatcher, FederatedSearchHandler, FederatedSearchRequest,
     FederatedSearchResponse, FederatedSearchScatter, UnifiedSearchResultItem,
+    MAX_FEDERATED_SEARCH_TOP_K,
 };
 pub use state::{mesh_state_paths, resolve_mesh_state_dir, resolve_mesh_state_dir_in};
 pub use sync::{EventCatchupSync, EventSyncRequest, EventSyncResponse};

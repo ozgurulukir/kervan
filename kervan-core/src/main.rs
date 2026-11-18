@@ -1299,6 +1299,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(sandbox_base),
                 );
                 router.set_bridge(bridge.clone()).await;
+                router
+                    .set_inbound_concurrency(kervan_config.mesh.inbound_concurrency)
+                    .await;
 
                 // Store-and-forward agent mailbox (Stream 0x04, issue #115):
                 // enveloped messages survive peer downtime, flush on the next
@@ -1354,18 +1357,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .await;
                 }
 
-                // CAS deliverable-transfer leg (Stream 0x06): serves locally
-                // cached artifacts to authorized peers over the existing session
-                // multiplex, and receives the worker-side publication of
-                // caller-requested deliverables (issue #160 item 5).
-                // Authorization rides the pin registry's tenant boundary;
-                // integrity rides the receiver's SHA-256 verification.
                 {
                     let cas_cache_dir =
                         kervan_core::mesh::state::resolve_mesh_state_dir(Some(&kervan_config.mesh))
                             .join("cache")
                             .join("cas");
-                    if let Ok(cas_store) = kervan_core::mesh::cas::CasStore::new(cas_cache_dir) {
+                    if let Ok(cas_store) = kervan_core::mesh::cas::CasStore::with_budget(
+                        cas_cache_dir,
+                        kervan_config.mesh.cas_budget_bytes,
+                    ) {
                         let cas_store = Arc::new(cas_store);
                         mesh_worker.set_cas_store(cas_store.clone());
                         // Origin-side provenance (#208 W5): manifest-declared

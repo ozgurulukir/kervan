@@ -1074,6 +1074,27 @@ pub struct MeshConfig {
     /// When unset, resolves to the global user home directory (`~/.kervan/`).
     #[serde(default, alias = "stateDir", skip_serializing_if = "Option::is_none")]
     pub state_dir: Option<String>,
+    /// Store-level byte budget for the CAS deliverable cache (default 512 MiB).
+    /// Blobs beyond the budget are evicted least-recently-used on commit and
+    /// at startup. `0` disables enforcement (unbounded store).
+    #[serde(default = "default_mesh_cas_budget_bytes", alias = "casBudgetBytes")]
+    pub cas_budget_bytes: u64,
+    /// Maximum concurrently executing inbound mesh frame handlers — mailbox
+    /// envelopes, federated search, CAS fetch (default 8, issue #448).
+    /// Additional frames are refused with a negative ack.
+    #[serde(
+        default = "default_mesh_inbound_concurrency",
+        alias = "inboundConcurrency"
+    )]
+    pub inbound_concurrency: usize,
+}
+
+fn default_mesh_cas_budget_bytes() -> u64 {
+    crate::mesh::cas::DEFAULT_CAS_BUDGET_BYTES
+}
+
+fn default_mesh_inbound_concurrency() -> usize {
+    crate::mesh::router::DEFAULT_INBOUND_HANDLER_CONCURRENCY
 }
 
 fn default_discovery_mode() -> String {
@@ -1101,6 +1122,8 @@ impl Default for MeshConfig {
             multicast_addr: default_multicast_addr(),
             remote_worktree_base: None,
             state_dir: None,
+            cas_budget_bytes: default_mesh_cas_budget_bytes(),
+            inbound_concurrency: default_mesh_inbound_concurrency(),
         }
     }
 }
@@ -2242,13 +2265,17 @@ pub fn reload_config_from_path(
     }
     if current.mesh.bind_addr != new_cfg.mesh.bind_addr
         || current.mesh.listen_port != new_cfg.mesh.listen_port
+        || current.mesh.cas_budget_bytes != new_cfg.mesh.cas_budget_bytes
+        || current.mesh.inbound_concurrency != new_cfg.mesh.inbound_concurrency
     {
         non_reloadable_ignored.push(
-            "mesh.bind_addr/listen_port (requires daemon restart to rebind mesh listener)"
+            "mesh.bind_addr/listen_port/cas_budget_bytes/inbound_concurrency (requires daemon restart to rebind the mesh listener, resize the CAS budget, or apply the inbound concurrency cap)"
                 .to_string(),
         );
         new_cfg.mesh.bind_addr = current.mesh.bind_addr.clone();
         new_cfg.mesh.listen_port = current.mesh.listen_port;
+        new_cfg.mesh.cas_budget_bytes = current.mesh.cas_budget_bytes;
+        new_cfg.mesh.inbound_concurrency = current.mesh.inbound_concurrency;
     }
 
     set_tool_output_threshold(new_cfg.tool_output_threshold_chars);
