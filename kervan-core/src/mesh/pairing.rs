@@ -262,48 +262,31 @@ mod tests {
         }
     }
 
-    /// Issue #446: stale discovered peers are pruned so fresh-keypair beacon
-    /// floods cannot grow the cache without bound.
     #[tokio::test]
-    async fn test_prune_stale_drops_expired_discovered_peers() {
+    async fn test_prune_stale_and_endpoint_cap() {
         let state = PairingState::new();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-
         state.record_peer(discovered("fresh-peer", now)).await;
         state
             .record_peer(discovered("stale-peer", now - 10_000))
             .await;
-
         state.prune_stale(900).await;
-
         let remaining = state.list_discovered().await;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].node_id, "fresh-peer");
-    }
-
-    /// Issue #446: stored endpoints per discovered peer are capped at
-    /// [`MAX_DISCOVERED_ENDPOINTS`]; the newest survive, the oldest rotate out.
-    #[tokio::test]
-    async fn test_record_peer_caps_discovered_endpoints() {
-        let state = PairingState::new();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
 
         let mut peer = discovered("cap-peer", now);
         peer.endpoints = (0..MAX_DISCOVERED_ENDPOINTS + 3)
             .map(|i| format!("10.0.0.{i}:4242"))
             .collect();
         state.record_peer(peer).await;
-
         let stored = state
             .find_discovered("cap-peer")
             .await
-            .expect("Discovered peer")
+            .expect("Discovered")
             .endpoints;
         assert_eq!(stored.len(), MAX_DISCOVERED_ENDPOINTS);
         assert!(stored.contains(&"10.0.0.0:4242".to_string()));

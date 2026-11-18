@@ -488,3 +488,111 @@ async fn test_consent_lifecycle_no_preseeded_session_and_key_denylist() {
 
     server_b.shutdown();
 }
+
+#[test]
+fn test_key_denylist_blocks_reentry_under_new_urn() {
+    use kervan_core::mesh::peers::{MeshPeer, PeerRegistry, TrustTier};
+    let dir = tempfile::TempDir::new().expect("TempDir");
+    let path = dir.path().join("mesh_peers.json");
+    let mut reg = PeerRegistry::load_or_create(&path).expect("Create registry");
+
+    let peer = MeshPeer {
+        node_id: "aa11".to_string(),
+        node_urn: "urn:kervan:node:aa11".to_string(),
+        alias: "revoked-worker".to_string(),
+        public_key_base64: "aWRlbnRpdHkta2V5".to_string(),
+        trust_tier: TrustTier::Worker,
+        endpoints: vec![],
+        first_seen_at: 10,
+        last_seen_at: 10,
+        pinned_at: 10,
+        allowed_projects: vec![],
+        last_seen_seq: 0,
+    };
+    reg.pin_peer(peer).expect("Pin peer");
+    reg.block_peer("aa11", Some("aa".repeat(32)).as_deref())
+        .expect("Block")
+        .expect("Found");
+
+    assert!(reg.is_key_blocked("aWRlbnRpdHkta2V5", &"bb".repeat(32)));
+    assert!(reg.is_key_blocked("c2VuYXRpb24ta2V5", &"aa".repeat(32)));
+    assert!(!reg.is_key_blocked("unknown-key", &"cc".repeat(32)));
+
+    let mut reloaded = PeerRegistry::load_or_create(&path).expect("Reload");
+    assert_eq!(reloaded.blocked_key_records().len(), 1);
+    assert!(reloaded.is_key_blocked("aWRlbnRpdHkta2V5", &"bb".repeat(32)));
+
+    reloaded
+        .unblock_peer("aa11", TrustTier::Worker)
+        .expect("Unblock")
+        .expect("Found");
+    assert!(!reloaded.is_key_blocked("aWRlbnRpdHkta2V5", &"aa".repeat(32)));
+    assert!(reloaded.blocked_key_records().is_empty());
+}
+
+#[test]
+fn test_record_heartbeat_caps_stored_endpoints() {
+    use kervan_core::mesh::peers::{MeshPeer, PeerRegistry, TrustTier, MAX_PEER_ENDPOINTS};
+    let dir = tempfile::TempDir::new().expect("TempDir");
+    let path = dir.path().join("mesh_peers.json");
+    let mut reg = PeerRegistry::load_or_create(&path).expect("Create registry");
+
+    let peer = MeshPeer {
+        node_id: "cap-peer".to_string(),
+        node_urn: "urn:kervan:node:cap-peer".to_string(),
+        alias: "capped".to_string(),
+        public_key_base64: "Y2FwLWtleQ==".to_string(),
+        trust_tier: TrustTier::Worker,
+        endpoints: vec!["10.0.0.1:1".to_string()],
+        first_seen_at: 10,
+        last_seen_at: 10,
+        pinned_at: 10,
+        allowed_projects: vec![],
+        last_seen_seq: 0,
+    };
+    reg.pin_peer(peer).expect("Pin peer");
+
+    for i in 2..=MAX_PEER_ENDPOINTS + 4 {
+        reg.record_heartbeat("cap-peer", Some(&format!("10.0.0.{i}:1")))
+            .expect("Heartbeat");
+    }
+
+    let stored = reg.get_peer("cap-peer").expect("Peer").endpoints.clone();
+    assert_eq!(stored.len(), MAX_PEER_ENDPOINTS);
+    assert!(!stored.contains(&"10.0.0.1:1".to_string()));
+    assert!(stored.contains(&format!("10.0.0.{}:1", MAX_PEER_ENDPOINTS + 4)));
+}
+
+#[test]
+fn test_concurrent_registry_mutations() {
+    use kervan_core::mesh::peers::{MeshPeer, PeerRegistry, TrustTier};
+    let dir = tempfile::TempDir::new().expect("TempDir");
+    let path = dir.path().join("mesh_peers.json");
+
+    let mut reg1 = PeerRegistry::load_or_create(&path).expect("Create reg1");
+    let mut reg2 = PeerRegistry::load_or_create(&path).expect("Create reg2");
+
+    let make = |id: &str, alias: &str, pk: &str| MeshPeer {
+        node_id: id.to_string(),
+        node_urn: format!("urn:kervan:node:{id}"),
+        alias: alias.to_string(),
+        public_key_base64: pk.to_string(),
+        trust_tier: TrustTier::Worker,
+        endpoints: vec![],
+        first_seen_at: 10,
+        last_seen_at: 10,
+        pinned_at: 10,
+        allowed_projects: vec![],
+        last_seen_seq: 0,
+    };
+
+    reg1.pin_peer(make("node_1", "worker-1", "cGsx"))
+        .expect("Pin p1");
+    assert!(reg2.reload_if_modified().expect("Reg2 reload"));
+    assert!(reg2.get_peer("node_1").is_some());
+    reg2.pin_peer(make("node_2", "worker-2", "cGsy"))
+        .expect("Pin p2");
+    assert!(reg1.reload_if_modified().expect("Reg1 reload"));
+    assert!(reg1.get_peer("node_1").is_some());
+    assert!(reg1.get_peer("node_2").is_some());
+}
