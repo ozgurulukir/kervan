@@ -26,9 +26,25 @@ pub(crate) const SENSITIVE_ENV_KEYS: &[&str] = &[
     "WHATSAPP_TOKEN",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "AWS_ACCESS_KEY_ID",
     "GITHUB_TOKEN",
     "GH_TOKEN",
     "KERVAN_API_KEY",
+    // Uncovered credential surface named in issue #443: the fixed list
+    // below is still a partial mitigation (an allowlist inversion is a
+    // broader policy change), but the named variables no longer leak.
+    "SSH_AUTH_SOCK",
+    "KUBECONFIG",
+    "DOCKER_HOST",
+    "DOCKER_CONFIG",
+    "NPM_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "AZURE_CLIENT_SECRET",
+    "SLACK_BOT_TOKEN",
+    "DISCORD_TOKEN",
+    "HF_TOKEN",
+    "VERCEL_TOKEN",
 ];
 
 /// BashTool - executes shell commands via /bin/bash -c
@@ -245,22 +261,45 @@ impl Tool for BashTool {
         let result = tokio::select! {
             r = async {
                 match tokio::time::timeout(timeout_duration, async {
-                    let mut stdout_bytes = Vec::new();
-                    let mut stderr_bytes = Vec::new();
-                    let (stdout_res, stderr_res) = tokio::join!(
-                        read_capped(stdout_pipe, output_cap, &mut stdout_bytes),
-                        read_capped(stderr_pipe, output_cap, &mut stderr_bytes),
-                    );
-                    let (stdout_capped, stderr_capped) = match (stdout_res, stderr_res) {
-                        (Ok(a), Ok(b)) => (a, b),
-                        (Err(e), _) | (_, Err(e)) => return Err(e),
+                    // Kill on the FIRST cap, not after both readers join
+                    // (#443 finding 3): if stdout hits the cap while a
+                    // backgrounded child holds stderr open, the join used
+                    // to never complete and the call waited out the whole
+                    // timeout. The tree is killed as soon as either stream
+                    // caps; the remaining reader then drains to EOF.
+                    let mut stdout_fut = Box::pin(read_capped_owned(stdout_pipe, output_cap));
+                    let mut stderr_fut = Box::pin(read_capped_owned(stderr_pipe, output_cap));
+                    let mut stdout_res: Option<std::io::Result<(Vec<u8>, bool)>> = None;
+                    let mut stderr_res: Option<std::io::Result<(Vec<u8>, bool)>> = None;
+                    let mut killed = false;
+                    let ((stdout_bytes, stdout_capped), (stderr_bytes, stderr_capped)) = loop {
+                        tokio::select! {
+                            r = &mut stdout_fut, if stdout_res.is_none() => {
+                                stdout_res = Some(r);
+                                if matches!(&stdout_res, Some(Ok((_, true)))) && !killed {
+                                    kill_process_tree(child_id);
+                                    killed = true;
+                                }
+                            }
+                            r = &mut stderr_fut, if stderr_res.is_none() => {
+                                stderr_res = Some(r);
+                                if matches!(&stderr_res, Some(Ok((_, true)))) && !killed {
+                                    kill_process_tree(child_id);
+                                    killed = true;
+                                }
+                            }
+                            else => match (stdout_res.take(), stderr_res.take()) {
+                                (Some(Ok(a)), Some(Ok(b))) => break (a, b),
+                                (Some(Err(e)), _) | (_, Some(Err(e))) => {
+                                    return Err(ToolError::ExecutionFailed(format!(
+                                        "Command execution failed: {}",
+                                        e
+                                    )));
+                                }
+                                _ => unreachable!("both readers must resolve"),
+                            }
+                        }
                     };
-                    if stdout_capped || stderr_capped {
-                        // A capped writer would block forever on the full
-                        // pipe; kill the tree (group-wide) before waiting
-                        // for the exit status.
-                        kill_process_tree(child_id);
-                    }
                     let status = child.wait().await?;
                     Ok((status, stdout_bytes, stderr_bytes, stdout_capped, stderr_capped))
                 })
@@ -344,6 +383,18 @@ impl Tool for BashTool {
             Err(e) => Err(e),
         }
     }
+}
+
+/// Owning-buffer variant of `read_capped` for the select-based kill-on-
+/// first-cap race (#443 finding 3): each reader owns its buffer so the
+/// two futures can be polled independently.
+async fn read_capped_owned<R: tokio::io::AsyncRead + Unpin>(
+    reader: Option<R>,
+    cap: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut buf = Vec::new();
+    let capped = read_capped(reader, cap, &mut buf).await?;
+    Ok((buf, capped))
 }
 
 /// Read `reader` into `buf` with a hard running cap: at most `cap + 1`
@@ -568,6 +619,36 @@ mod tests {
             .await
             .expect("`yes` must be terminated at the output cap, not run to timeout");
 
+        let stdout = result.data.get("stdout").unwrap().as_str().unwrap();
+        assert!(stdout.contains("[output truncated at"));
+    }
+
+    /// #443 finding 3: the tree is killed on the FIRST capped stream, not
+    /// after both readers join. `yes` caps stdout immediately while the
+    /// backgrounded `sleep` holds the stderr write end open for the full
+    /// minute — the old post-join kill waited out that minute.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_bash_cap_on_one_stream_kills_before_the_other_closes() {
+        let started = std::time::Instant::now();
+        let tool = BashTool::new();
+        let ctx = make_context();
+        let progress = NoopProgress;
+
+        let result = tool
+            .call(
+                json!({"command": "yes & sleep 60", "timeout": 60000}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .expect("the capped stream must trigger the kill, not the timeout");
+
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "must return well before the 60s background sleep dies of old age (took {:?})",
+            started.elapsed()
+        );
         let stdout = result.data.get("stdout").unwrap().as_str().unwrap();
         assert!(stdout.contains("[output truncated at"));
     }

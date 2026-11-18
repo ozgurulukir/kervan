@@ -110,6 +110,33 @@ impl SandboxConfig {
         args.push("--chdir".into());
         args.push(workdir.into());
 
+        // Namespace isolation (#444): without these the sandbox shares the
+        // host PID namespace (the sandboxed command can see and signal every
+        // host process and reach the host filesystem through /proc/<pid>/root),
+        // the host IPC/UTS namespaces, and the daemon environment. The PID
+        // namespace is the boundary the tool advertises to the model.
+        args.push("--unshare-pid".into());
+        args.push("--unshare-ipc".into());
+        args.push("--unshare-uts".into());
+        args.push("--unshare-cgroup-try".into());
+        // --unshare-user requires bubbling the bind mounts; bubblewrap
+        // sets it up itself when no explicit user namespace flags are
+        // given, and enabling it explicitly breaks the ro-bind layout on
+        // kernels without unprivileged userns. PID+IPC+UTS+cgroup give the
+        // process/credential boundary the description claims.
+        args.push("--new-session".into());
+        // Environment allowlist (#443/#444): the daemon environment used to
+        // pass through whole (SSH_AUTH_SOCK, KUBECONFIG, DOCKER_HOST, provider
+        // keys). Clear it, then re-add ONLY the configured allowlist — the
+        // same set the Docker path already honors.
+        args.push("--clearenv".into());
+        for env in &self.env_passthrough {
+            if let Ok(val) = std::env::var(env) {
+                args.push("--setenv".into());
+                args.push(env.clone());
+                args.push(val);
+            }
+        }
         // Die with parent
         args.push("--die-with-parent".into());
 
@@ -245,7 +272,7 @@ impl SandboxConfig {
     pub fn description(&self) -> &str {
         match &self.backend {
             SandboxBackend::None => "No sandbox (direct execution)",
-            SandboxBackend::Bubblewrap => "Bubblewrap (Linux namespace isolation)",
+            SandboxBackend::Bubblewrap => "Bubblewrap sandbox: PID/IPC/UTS namespace isolation, scrubbed environment, network optional (filesystem limited to the mounted paths; NOT a full security boundary)",
             SandboxBackend::Docker { .. } => "Docker (container isolation)",
         }
     }
@@ -324,6 +351,73 @@ mod tests {
         assert!(cmd.starts_with("bwrap"));
         assert!(cmd.contains("cargo test"));
         assert!(cmd.contains("/home/user/project"));
+    }
+
+    /// #444: the bwrap argument vector must isolate namespaces and scrub
+    /// the environment — the PID namespace especially, since sharing it
+    /// lets the sandboxed command reach the host filesystem through
+    /// /proc/<pid>/root and signal the daemon.
+    #[test]
+    fn test_bwrap_unshares_namespaces_and_clears_env() {
+        let config = SandboxConfig {
+            backend: SandboxBackend::Bubblewrap,
+            rw_mounts: vec![],
+            ro_mounts: vec![],
+            allow_network: true,
+            workdir: None,
+            ..SandboxConfig::default()
+        };
+        let args = config.build_command_args("true", Path::new("/tmp"));
+        for flag in [
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--new-session",
+            "--clearenv",
+            "--die-with-parent",
+        ] {
+            assert!(
+                args.iter().any(|a| a == flag),
+                "bwrap args must contain {flag}: {args:?}"
+            );
+        }
+    }
+
+    /// #443/#444: only the configured env allowlist is re-added after
+    /// --clearenv; the rest of the daemon environment (SSH_AUTH_SOCK,
+    /// provider keys, ...) must not reach the sandboxed process.
+    #[test]
+    fn test_bwrap_env_allowlist_only() {
+        // A variable that is set on this host but deliberately NOT in the
+        // default allowlist.
+        std::env::set_var("KERVAN_SANDBOX_TEST_MARKER", "secret-value");
+        let config = SandboxConfig {
+            backend: SandboxBackend::Bubblewrap,
+            rw_mounts: vec![],
+            ro_mounts: vec![],
+            allow_network: true,
+            workdir: None,
+            ..SandboxConfig::default()
+        };
+        let args = config.build_command_args("true", Path::new("/tmp"));
+        // Every allowlisted name that exists on the host appears as a
+        // --setenv <name> <value> triple.
+        for name in &config.env_passthrough {
+            if std::env::var(name).is_ok() {
+                assert!(
+                    args.windows(3).any(|w| w[0] == "--setenv" && w[1] == *name),
+                    "allowlisted env {name} must be passed via --setenv"
+                );
+            }
+        }
+        // A non-allowlisted variable must never appear.
+        assert!(
+            !args
+                .windows(3)
+                .any(|w| w[0] == "--setenv" && w[1] == "KERVAN_SANDBOX_TEST_MARKER"),
+            "non-allowlisted env must not reach the sandbox"
+        );
+        std::env::remove_var("KERVAN_SANDBOX_TEST_MARKER");
     }
 
     #[test]

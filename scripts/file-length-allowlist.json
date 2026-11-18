@@ -127,7 +127,10 @@
     "max": 2293,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/engine/sandbox/mod.rs": 347,
+  "kervan-core/src/engine/sandbox/mod.rs": {
+    "max": 441,
+    "reason": "bwrap namespace isolation and env allowlist (#444)"
+  },
   "kervan-core/src/engine/security.rs": 907,
   "kervan-core/src/engine/session_memory.rs": 399,
   "kervan-core/src/engine/session_persistence.rs": 1938,
@@ -244,7 +247,10 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": 340,
-  "kervan-core/src/tools/builtins/bash_tool.rs": 710,
+  "kervan-core/src/tools/builtins/bash_tool.rs": {
+    "max": 791,
+    "reason": "kill-on-first-cap select race and expanded sensitive env scrub (#443)"
+  },
   "kervan-core/src/tools/builtins/catalog_tool.rs": 1430,
   "kervan-core/src/tools/builtins/cron_tool.rs": 402,
   "kervan-core/src/tools/builtins/cron_tool_tests.rs": 585,
