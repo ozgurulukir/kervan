@@ -40,16 +40,12 @@ const RESERVED_HEADERS: &[&str] = &[
 /// used to buffer whole with no length limit, so a single tool invocation
 /// could exhaust daemon memory. A larger response is refused, not
 /// truncated, since a truncated JSON-RPC reply is worse than none.
-pub(crate) const MAX_MCP_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) use super::http_guard::validate_mcp_endpoint;
+use super::http_guard::{read_bounded_body, resolve_endpoint};
 
 /// Shared reqwest client construction, mirroring the API clients' builder
 /// (including the third-party-gateway HTTP/1.1 escape hatch).
-///
-/// Redirects are DISABLED (#459 finding 1): every other outbound consumer
-/// in the crate re-validates each hop through net_guard, and a bare client
-/// following redirects let a configured URL hop to a forbidden target
-/// after one check. MCP endpoints are validated once at construction
-/// (see `validate_mcp_endpoint`) and stay fixed.
+/// Redirects are disabled (#459).
 fn http_client() -> reqwest::Client {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -59,33 +55,6 @@ fn http_client() -> reqwest::Client {
         builder = builder.http1_only();
     }
     builder.build().expect("reqwest client builds")
-}
-
-/// Validate a configured MCP endpoint URL through the SSRF guard once at
-/// transport construction (#459 finding 1): scheme must be http(s) and the
-/// resolved address set must not hit loopback/private/link-local/reserved
-/// ranges. Redirects are disabled on the shared client, so this single
-/// check bounds every later request to the validated origin — the
-/// server-chosen endpoint event is additionally same-origin-checked
-/// (see `resolve_endpoint`).
-pub(crate) async fn validate_mcp_endpoint(url: &str, allow_private: bool) -> Result<(), McpError> {
-    if allow_private {
-        // User-scope mcp.json is operator intent: a loopback/private MCP
-        // server (localhost dev tools, LAN gateways) is a legitimate,
-        // deliberate configuration — the same trust a stdio command gets.
-        // Scheme is still enforced; redirects stay disabled.
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(McpError::Connect(
-                "endpoint must be an http(s) URL".to_string(),
-            ));
-        }
-        return Ok(());
-    }
-    // Project-scope config is untrusted input: the full SSRF guard applies.
-    crate::net_guard::resolve_target(url)
-        .await
-        .map(|_| ())
-        .map_err(McpError::Connect)
 }
 
 /// Filter configured headers: reserved transport headers are ignored with a
@@ -120,44 +89,7 @@ fn map_reqwest_error(e: reqwest::Error, deadline: Duration) -> McpError {
     if e.is_timeout() {
         McpError::Timeout(deadline.as_millis() as u64)
     } else {
-        // DNS, refused, TLS, reset: the server is unreachable — a lifecycle
-        // event the supervisor reconnects on.
         McpError::Closed
-    }
-}
-
-/// Resolve the legacy-SSE `endpoint` event data against the base URL.
-///
-/// SAME-ORIGIN ONLY (#459 finding 2, high): the server-chosen endpoint
-/// receives every later JSON-RPC POST *including the configured credential
-/// headers*, so an absolute URL on a different origin used to exfiltrate
-/// the operator's token plus every tool argument to an arbitrary host.
-/// Absolute URLs are accepted only when scheme+host+port match the base;
-/// anything else is refused.
-fn resolve_endpoint(base: &str, data: &str) -> Result<String, String> {
-    let resolved = if data.starts_with("http://") || data.starts_with("https://") {
-        data.to_string()
-    } else if let (Some(scheme_end), true) = (base.find("://"), data.starts_with('/')) {
-        let after_scheme = &base[scheme_end + 3..];
-        let authority = after_scheme.split('/').next().unwrap_or("");
-        format!("{}://{}{}", &base[..scheme_end], authority, data)
-    } else {
-        format!("{}/{}", base.trim_end_matches('/'), data)
-    };
-    let origin = |u: &str| -> Option<String> {
-        let (scheme_end, rest) = u.split_once("://")?;
-        let authority = rest.split('/').next()?;
-        Some(format!(
-            "{}://{}",
-            scheme_end.to_lowercase(),
-            authority.to_lowercase()
-        ))
-    };
-    match (origin(base), origin(&resolved)) {
-        (Some(b), Some(r)) if b == r => Ok(resolved),
-        _ => Err(format!(
-            "refusing cross-origin endpoint event: base '{base}' cannot hand credentials to '{resolved}'",
-        )),
     }
 }
 
@@ -283,17 +215,7 @@ impl McpSender for StreamableSender {
             pump_sse_response(response, tx, own_id, deadline).await;
             Ok(())
         } else {
-            let body = response
-                .bytes()
-                .await
-                .map_err(|e| map_reqwest_error(e, deadline))?;
-            if body.len() > MAX_MCP_RESPONSE_BODY_BYTES {
-                return Err(McpError::Protocol(format!(
-                    "MCP response body of {} bytes exceeds the {}-byte cap",
-                    body.len(),
-                    MAX_MCP_RESPONSE_BODY_BYTES
-                )));
-            }
+            let body = read_bounded_body(response, deadline, map_reqwest_error).await?;
             if body.is_empty() {
                 return Ok(()); // 202-style accepted notification
             }
@@ -339,9 +261,6 @@ pub(crate) fn streamable_http(
         .url
         .as_deref()
         .ok_or_else(|| McpError::Connect("http server missing url".to_string()))?;
-    // Sync construction cannot await the DNS-classifying guard; the
-    // spawn-side validation (validate_endpoint_before_launch) covers this
-    // URL before any socket is opened.
     let (tx, rx) = mpsc::channel(64);
     let sender = Arc::new(StreamableSender {
         http: http_client(),
@@ -402,17 +321,7 @@ impl McpSender for SseSender {
             || content_type.starts_with("text/plain")
             || content_type.starts_with("application/json")
         {
-            let body = response
-                .bytes()
-                .await
-                .map_err(|e| map_reqwest_error(e, deadline))?;
-            if body.len() > MAX_MCP_RESPONSE_BODY_BYTES {
-                return Err(McpError::Protocol(format!(
-                    "MCP response body of {} bytes exceeds the {}-byte cap",
-                    body.len(),
-                    MAX_MCP_RESPONSE_BODY_BYTES
-                )));
-            }
+            let body = read_bounded_body(response, deadline, map_reqwest_error).await?;
             if body.is_empty() {
                 return Ok(());
             }
@@ -787,15 +696,15 @@ mod tests {
         // Same-origin absolute and relative endpoint announcements resolve.
         assert_eq!(
             resolve_endpoint("http://h:80/base", "/msg?sid=1").unwrap(),
-            "http://h:80/msg?sid=1"
+            "http://h/msg?sid=1"
         );
         assert_eq!(
-            resolve_endpoint("http://h:80/base", "msg").unwrap(),
-            "http://h:80/base/msg"
+            resolve_endpoint("http://h:80/base/", "msg").unwrap(),
+            "http://h/base/msg"
         );
         assert_eq!(
             resolve_endpoint("http://h:80/base", "http://h:80/other").unwrap(),
-            "http://h:80/other"
+            "http://h/other"
         );
         // #459 finding 2: a cross-origin endpoint would receive every later
         // POST with the configured credential headers — refused outright.

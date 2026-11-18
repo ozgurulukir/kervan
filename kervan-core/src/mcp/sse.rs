@@ -34,6 +34,17 @@ pub(crate) struct SseParser {
     buffer: String,
 }
 
+fn push_normalized(buf: &mut String, text: &str) {
+    if buf.ends_with('\r') && text.starts_with('\n') {
+        buf.pop();
+    }
+    if text.contains("\r\n") {
+        buf.push_str(&text.replace("\r\n", "\n"));
+    } else {
+        buf.push_str(text);
+    }
+}
+
 impl SseParser {
     pub fn new() -> Self {
         Self::default()
@@ -41,11 +52,9 @@ impl SseParser {
 
     pub fn feed(&mut self, chunk: &[u8]) {
         self.pending_bytes.extend_from_slice(chunk);
-        // Decode as much as possible; an incomplete trailing sequence stays
-        // buffered until its continuation arrives.
         match std::str::from_utf8(&self.pending_bytes) {
             Ok(text) => {
-                self.buffer.push_str(text);
+                push_normalized(&mut self.buffer, text);
                 self.pending_bytes.clear();
             }
             Err(e) => {
@@ -53,23 +62,14 @@ impl SseParser {
                 if valid > 0 {
                     let text =
                         std::str::from_utf8(&self.pending_bytes[..valid]).expect("validated slice");
-                    // Normalize line endings on the NEW slice only (#459
-                    // finding 5): re-normalizing the whole buffer per chunk
-                    // was quadratic in the buffered length.
-                    let normalized = text.replace("\r\n", "\n");
-                    self.buffer.push_str(&normalized);
+                    push_normalized(&mut self.buffer, text);
                     self.pending_bytes.drain(..valid);
                 }
                 if self.pending_bytes.len() > SSE_MAX_PENDING_BYTES {
-                    // Not SSE text: drop the undecodable prefix.
                     self.pending_bytes.clear();
                 }
                 return;
             }
-        }
-        // CRLF-only servers must not starve the blank-line split.
-        if self.buffer.contains("\r\n") {
-            self.buffer = self.buffer.replace("\r\n", "\n");
         }
         if self.buffer.len() > SSE_MAX_EVENT_BYTES {
             self.buffer.clear();

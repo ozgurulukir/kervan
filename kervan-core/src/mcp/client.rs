@@ -85,8 +85,6 @@ impl McpClient {
         startup_timeout: Duration,
     ) -> Result<(Self, Vec<McpToolDef>), McpError> {
         let (sender, inbound_rx) = open_connection(spec, startup_timeout).await?;
-        // Streamable HTTP was introduced by the 2025-03-26 revision; stdio
-        // and legacy SSE keep the original (every conforming server accepts
         // it, newer revisions can be rejected outright).
         let protocol_version = if spec.server_type == "http" {
             MCP_PROTOCOL_VERSION_HTTP
@@ -423,6 +421,7 @@ pub(crate) fn stdio_spec(name: &str, command: &str, env: HashMap<String, String>
         server_type: "stdio".to_string(),
         url: None,
         disabled: false,
+        project_scope: false,
         source: "user".to_string(),
         config_path: "test".to_string(),
         env,

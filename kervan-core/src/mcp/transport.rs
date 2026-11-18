@@ -17,25 +17,13 @@ use crate::ipc::protocol::{decode_ndjson_line, encode_ndjson, JsonRpcMessage};
 
 use super::client::McpError;
 
-/// Outbound half of an MCP connection, shared (Arc) between the client's
-/// request path and its inbound-reply path. `send` returns once the
-/// transport accepted the message; response routing happens through the
-/// inbound channel and the client's pending demux.
 #[async_trait]
 pub(crate) trait McpSender: Send + Sync {
-    /// Deliver one message. `deadline` is the caller's write budget; a
-    /// transport that cannot accept the message within it returns
-    /// [`McpError::Timeout`].
     async fn send(&self, msg: &JsonRpcMessage, deadline: Duration) -> Result<(), McpError>;
 
-    /// Terminate the connection. Idempotent. stdio: close stdin → grace →
-    /// force-kill. HTTP: best-effort session teardown.
     async fn close(&self);
 }
 
-/// A write failure with a closed/reset pipe means the peer is gone —
-/// surface that as Closed so callers treat it as a lifecycle event, not an
-/// incidental IO error.
 pub(crate) fn map_write_error(e: std::io::Error) -> McpError {
     if matches!(
         e.kind(),
@@ -47,7 +35,6 @@ pub(crate) fn map_write_error(e: std::io::Error) -> McpError {
     }
 }
 
-/// Open a transport for a discovered server entry. Dispatches on
 /// `server_type`; inbound messages arrive on the returned channel (ends when
 /// the connection dies).
 pub(crate) async fn open_connection(
@@ -67,8 +54,6 @@ pub(crate) async fn open_connection(
             .await
         }
         "http" => {
-            // SSRF guard on the configured endpoint (#459 finding 1) before
-            // any socket is opened for the sync-built sender.
             let url = spec
                 .url
                 .as_deref()
@@ -101,11 +86,6 @@ pub(crate) async fn spawn_stdio(
         cmd.env_remove(key);
     }
     cmd.envs(env);
-    // A PROJECT-supplied env block is applied BEFORE the scrub re-runs
-    // (#458): the configured env of a working-directory mcp.json
-    // must not reintroduce a credential the scrub just removed (its
-    // provenance is a cloned repository, not deliberate operator config).
-    // User-scope env keeps the documented "configured env wins" behavior.
     if project_scope {
         for key in crate::tools::builtins::bash_tool::SENSITIVE_ENV_KEYS {
             cmd.env_remove(key);
@@ -145,8 +125,6 @@ pub(crate) async fn spawn_stdio(
     });
 
     let (tx, rx) = mpsc::channel::<JsonRpcMessage>(64);
-    // Inbound pump: child stdout lines → decoded messages. Non-JSON lines
-    // (banners, log output) are skipped; EOF ends the channel.
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -183,10 +161,6 @@ impl McpSender for StdioSender {
                 None => Err(McpError::Closed),
             }
         };
-        // A write that outlives the budget means the server stopped reading
-        // stdin. Fail as Closed, not Timeout: a cancelled write_all can
-        // leave a truncated line on the pipe, which would corrupt every
-        // later message — the connection is not safely usable.
         match tokio::time::timeout(deadline, write).await {
             Ok(res) => res,
             Err(_) => Err(McpError::Closed),
@@ -354,7 +328,6 @@ pub(crate) mod http_harness {
                 for chunk in chunks {
                     let _ = stream.write_all(&chunk).await;
                     let _ = stream.flush().await;
-                    // Small pause so the client observes events separately.
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 let _ = stream.shutdown().await;
@@ -365,7 +338,6 @@ pub(crate) mod http_harness {
     async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Request> {
         let mut buf = Vec::new();
         let mut byte = [0u8; 1];
-        // Read until the header block terminator.
         loop {
             let n = stream.read(&mut byte).await.ok()?;
             if n == 0 {

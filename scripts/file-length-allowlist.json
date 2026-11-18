@@ -41,8 +41,8 @@
   },
   "kervan-core/src/bin/kervan-team.rs": 1300,
   "kervan-core/src/config.rs": {
-    "max": 3151,
-    "reason": "mesh.max_concurrent_connections config key (#446)"
+    "max": 3167,
+    "reason": "mcp_allow_project_scope global-only config key (#458)"
   },
   "kervan-core/src/discovery/frontmatter.rs": 559,
   "kervan-core/src/discovery/mcp_config_tests.rs": 329,
@@ -190,7 +190,10 @@
   "kervan-core/src/ipc/protocol.rs": 599,
   "kervan-core/src/ipc/router.rs": 1600,
   "kervan-core/src/ipc/server.rs": 454,
-  "kervan-core/src/main.rs": 1557,
+  "kervan-core/src/main.rs": {
+    "max": 1565,
+    "reason": "project-scope MCP server boot gate (#458)"
+  },
   "kervan-core/src/mcp/client.rs": 706,
   "kervan-core/src/mcp/http.rs": 729,
   "kervan-core/src/mcp/manager.rs": 960,
