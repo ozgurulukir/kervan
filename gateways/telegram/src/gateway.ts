@@ -30,7 +30,12 @@ import {
   type SessionState,
 } from "./commands.js";
 import { splitMessage } from "./messageSplitter.js";
-import { isAllowedChat } from "./authorization.js";
+import {
+  isAllowedChat,
+  isAllowedSender,
+  isGroupChatId,
+  isPrivilegedCommandAllowed,
+} from "./authorization.js";
 import {
   LATE_PERMISSION_ACK,
   TelegramPermissionManager,
@@ -195,6 +200,16 @@ async function main() {
       "Cannot start because no chat allowlist is configured. To fix, set allowedChatIds in config.json.",
     );
     process.exit(1);
+  }
+  // #469: an allowlisted GROUP without a sender allowlist means every
+  // member (and anyone a member invites) inherits full daemon control.
+  if (
+    config.allowedUserIds.length === 0 &&
+    config.allowedChatIds.some(isGroupChatId)
+  ) {
+    logger.warn(
+      "RISK: a group chat is allowlisted but telegram.allowedUserIds is empty — ANY group member can drive the daemon and approve tool calls. Set allowedUserIds to the numeric user ids allowed to operate the bot.",
+    );
   }
 
   logger.info("Kervan Telegram Gateway starting (daemon mode)...");
@@ -1007,6 +1022,15 @@ async function main() {
       logger.info(`Rejected: chat ${chatId}`);
       return;
     }
+    // Sender allowlist (#469): chat membership alone is not authorization —
+    // in a group every member (and invitee) used to inherit full control.
+    const senderId = msg.from?.id;
+    if (!isAllowedSender(senderId, config.allowedUserIds)) {
+      logger.info(
+        `Rejected: user ${senderId} in chat ${chatId} (not on allowedUserIds)`,
+      );
+      return;
+    }
 
     // ── Handle document uploads (PDF, DOCX) ──
     if (msg.document) {
@@ -1121,7 +1145,22 @@ async function main() {
     // through to commands/chat as usual.
     const permissionDecision = parsePermissionReply(msg.text);
     if (permissionDecision) {
-      if (permissionManager.get(chatId)) {
+      const pendingAsk = permissionManager.get(chatId);
+      if (pendingAsk) {
+        // Approval is bound to the prompt (#469 finding 2): a keyword
+        // counts only as a REPLY to the prompt message, so a forwarded
+        // "yes" or a conversational "yes, do that" cannot silently resolve
+        // a request the sender was never shown. The request stays pending
+        // and times out to deny.
+        const repliedToPrompt =
+          pendingAsk.message_id !== undefined &&
+          msg.reply_to_message?.message_id === pendingAsk.message_id;
+        if (!repliedToPrompt) {
+          logger.info(
+            `Permission keyword ignored: not a reply to prompt ${pendingAsk.message_id} in chat ${chatId}`,
+          );
+          return;
+        }
         const outcome = await applyPermissionDecision(
           chatId,
           permissionDecision,
@@ -1143,6 +1182,28 @@ async function main() {
     // Command routing
     const parsed = parseCommand(msg.text);
     if (parsed && isRegisteredCommand(msg.text)) {
+      // Privileged commands require a direct message (#469 finding 3):
+      // trust grants, configuration, tasks, teams and cron persist durable
+      // daemon state, and in a group chat that collapses authorization to
+      // "anyone in the room".
+      if (
+        !isPrivilegedCommandAllowed(parsed.command, msg.chat.type === "private")
+      ) {
+        logger.info(
+          `Refused privileged command ${parsed.command} in non-DM chat ${chatId} (user ${senderId})`,
+        );
+        await sendMessage(
+          chatId,
+          `🔒 /${parsed.command.replace(/^\//, "")} is only available in a direct message with the bot (durable-state command, #469).`,
+        );
+        return;
+      }
+      // Audit durable-state mutations with the granting identity (#469).
+      if (parsed.command === "/trust" || parsed.command === "/config") {
+        logger.info(
+          `[audit] ${parsed.command} by user=${senderId} chat=${chatId}: ${parsed.args}`,
+        );
+      }
       const handler = commandHandlers[parsed.command];
       if (handler) {
         try {
@@ -1175,6 +1236,7 @@ async function main() {
     const cq = ctx.callbackQuery as
       | {
           data?: string;
+          from?: { id?: number };
           message?: { message_id?: number; chat?: { id?: number } };
         }
       | undefined;
@@ -1190,10 +1252,19 @@ async function main() {
         await ctx.answerCallbackQuery({ text: "Invalid request" });
         return;
       }
-      // Allowlist keys on the CHAT id (same policy as text messages) — never
-      // on cq.from.id, which in groups is a member, not the chat.
+      // Chat allowlist (validated at startup) plus the #469 sender
+      // allowlist: a member who may not drive the daemon may not approve
+      // its tool calls either.
       if (!isAllowedChat(chatId, config.allowedChatIds)) {
         await ctx.answerCallbackQuery({ text: "Unauthorized chat" });
+        return;
+      }
+      const callbackSenderId = cq?.from?.id;
+      if (!isAllowedSender(callbackSenderId, config.allowedUserIds)) {
+        logger.info(
+          `Rejected permission callback: user ${callbackSenderId} in chat ${chatId}`,
+        );
+        await ctx.answerCallbackQuery({ text: "Unauthorized user" });
         return;
       }
       const outcome = await applyPermissionDecision(chatId, decision);

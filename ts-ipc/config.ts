@@ -19,6 +19,14 @@ export interface ModelProfile {
 export interface TelegramConfig {
   token: string;
   allowedChatIds: number[];
+  /**
+   * Sender (numeric Telegram user id) allowlist (#469). Non-empty: ONLY
+   * these users may drive the daemon in ANY chat (groups included) — chat
+   * membership alone is not authorization. Empty: legacy chat-id-only
+   * policy; the gateway warns when a group chat is allowlisted without a
+   * sender list.
+   */
+  allowedUserIds: number[];
   /** Explicit egress proxy URL; null = fall back to standard proxy env vars. */
   proxy: string | null;
   /**
@@ -277,6 +285,7 @@ export function createDefaultConfig(): KervanConfig {
     telegram: {
       token: "",
       allowedChatIds: [],
+      allowedUserIds: [],
       proxy: null,
       escalationChatId: null,
     },
@@ -442,6 +451,9 @@ export function loadConfig(customPath?: string): KervanConfig {
       typeof tg.token === "string"
         ? tg.token
         : (process.env.TELEGRAM_BOT_TOKEN ?? ""),
+    allowedUserIds: Array.isArray(tg.allowedUserIds)
+      ? (tg.allowedUserIds as unknown[]).filter((n): n is number => typeof n === "number")
+      : [],
     allowedChatIds: Array.isArray(tg.allowedChatIds)
       ? tg.allowedChatIds.filter(
           (id: unknown): id is number =>

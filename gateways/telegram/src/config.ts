@@ -19,6 +19,7 @@ export function loadConfig(customPath?: string): TelegramConfig {
     cfg.telegram ?? {
       token: process.env.TELEGRAM_BOT_TOKEN || "",
       allowedChatIds: [],
+      allowedUserIds: [],
       proxy: null,
       escalationChatId: null,
     }
