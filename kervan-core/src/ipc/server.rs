@@ -79,7 +79,7 @@ impl IpcServer {
                     // was redirected to a shared location.
                     #[cfg(unix)]
                     {
-                        use std::os::unix::fs::PermissionsExt;
+                        use std::os::unix::fs::{FileTypeExt, MetadataExt};
                         let meta = std::fs::symlink_metadata(socket_path)?;
                         let uid = unsafe { libc::getuid() };
                         if !meta.file_type().is_socket() || meta.uid() != uid {
