@@ -1,6 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { securityResponseHeaders } from "./securityHeaders.js";
 
 describe("securityResponseHeaders", () => {
