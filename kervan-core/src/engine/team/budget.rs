@@ -66,39 +66,18 @@ impl TeamBudgetGuard {
 
     /// Breach reason when the shared spend (+ `pending_tokens` not yet folded
     /// in by the calling agent) has met or exceeded a cap. Cost checks see
-    /// only recorded spend: an in-flight agent's cost lands at its terminal
-    /// `Result`.
+    /// only recorded spend.
     pub fn breach_reason(&self, pending_tokens: u64) -> Option<String> {
-        let tokens = self.spend_tokens.load(Ordering::Relaxed) + pending_tokens;
-        if let Some(max) = self.max_tokens {
-            if tokens >= max {
-                return Some(format!(
-                    "team token budget reached: {tokens} >= {max} tokens"
-                ));
-            }
-        }
-        let cents = self.spend_cents.load(Ordering::Relaxed);
-        if let Some(max_cents) = self.max_cost_cents {
-            if cents >= max_cents {
-                return Some(format!(
-                    "team cost budget reached: ${:.2} >= ${:.2}",
-                    cents as f64 / 100.0,
-                    max_cents as f64 / 100.0
-                ));
-            }
-        }
-        None
+        self.breach_reason_live(pending_tokens, 0.0)
     }
 
     /// Live mid-run breach check (#450 finding 1): the recorded ledger plus
-    /// the CALLING AGENT's not-yet-recorded per-turn spend (tokens AND
-    /// cost). The old check passed only a token delta, so the default
-    /// cost-only cap (per-agent token cap unset) had nothing to compare
-    /// against and no agent could trip on cost while running — a team of N
-    /// concurrent agents could overshoot the cap by up to N per-agent
-    /// budgets before any spend landed.
+    /// the calling agent's not-yet-recorded per-turn spend (tokens AND cost).
     pub fn breach_reason_live(&self, pending_tokens: u64, pending_cost_usd: f64) -> Option<String> {
-        let tokens = self.spend_tokens.load(Ordering::Relaxed) + pending_tokens;
+        let tokens = self
+            .spend_tokens
+            .load(Ordering::Relaxed)
+            .saturating_add(pending_tokens);
         if let Some(max) = self.max_tokens {
             if tokens >= max {
                 return Some(format!(
@@ -107,7 +86,10 @@ impl TeamBudgetGuard {
             }
         }
         let pending_cents = (pending_cost_usd * 100.0).round().max(0.0) as u64;
-        let cents = self.spend_cents.load(Ordering::Relaxed) + pending_cents;
+        let cents = self
+            .spend_cents
+            .load(Ordering::Relaxed)
+            .saturating_add(pending_cents);
         if let Some(max_cents) = self.max_cost_cents {
             if cents >= max_cents {
                 return Some(format!(
