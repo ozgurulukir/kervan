@@ -494,15 +494,16 @@ fn mask_one_pass(text: &str, rules: &RedactionRules) -> Option<String> {
     Some(out)
 }
 
-/// Byte offsets where the keyword rule can possibly start: an ASCII letter.
-/// Cheap pre-filter for the overlapping scan (#388) so it attempts a match only
-/// at plausible positions, never at every character boundary. A quoted key
-/// still matches from the letter inside the quotes — the optional leading
-/// `["']?` matches empty there — so quote bytes need no candidate of their own.
+/// Byte offsets where the keyword rule can possibly start (#388, #465).
 fn keyword_candidate_offsets(text: &str) -> impl Iterator<Item = usize> + '_ {
-    text.char_indices()
-        .filter(|(_, ch)| ch.is_ascii_alphabetic())
-        .map(|(offset, _)| offset)
+    let bytes = text.as_bytes();
+    (0..bytes.len()).filter(move |&i| {
+        let t = &bytes[i..];
+        (t.len() >= 6 && t[..3].eq_ignore_ascii_case(b"api"))
+            || (t.len() >= 5 && t[..5].eq_ignore_ascii_case(b"token"))
+            || (t.len() >= 6 && t[..6].eq_ignore_ascii_case(b"secret"))
+            || (t.len() >= 8 && t[..8].eq_ignore_ascii_case(b"password"))
+    })
 }
 
 /// Trim trailing sentence punctuation off a `key=value` match span.

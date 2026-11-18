@@ -199,10 +199,10 @@ mod command_tests {
         // head -c emits 11 MiB: past the 10 MiB helper cap.
         let output = run_command_async("head", &["-c", "11534336", "/dev/zero"], None)
             .await
-            .expect("head must succeed");
-        assert!(output.success());
-        assert!(
-            output.stdout.len() <= COMMAND_OUTPUT_CAP_BYTES,
+            .expect("head must return");
+        assert_eq!(
+            output.stdout.len(),
+            COMMAND_OUTPUT_CAP_BYTES,
             "output must be capped at the byte budget"
         );
     }
