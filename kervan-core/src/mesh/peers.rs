@@ -117,18 +117,47 @@ pub enum PeerKeyStatus {
     },
 }
 
+/// Upper bound on endpoints stored per peer record (issue #446): discovery
+/// and heartbeat updates can no longer grow the list without bound.
+pub const MAX_PEER_ENDPOINTS: usize = 8;
+
+/// A denylisted key binding (issue #445). Revocation is enforced by key, not
+/// only by URN, so a blocked party cannot re-enter consent under a fresh
+/// node id. Either field may be absent when only one key flavor was known at
+/// block time; a record blocks whenever EITHER listed key matches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedKeyRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_key_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_static_key_hex: Option<String>,
+    pub blocked_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_node_id: Option<String>,
+}
+
+/// Sibling file persisting the key denylist next to `mesh_peers.json`.
+const BLOCKED_KEYS_FILE_NAME: &str = "mesh_blocked_keys.json";
+
 /// Registry of trusted mesh peers backed by `~/.kervan/mesh_peers.json`.
 #[derive(Clone, Debug)]
 pub struct PeerRegistry {
     path: PathBuf,
     peers: HashMap<String, MeshPeer>,
     last_mtime: Option<SystemTime>,
+    blocked_keys: Vec<BlockedKeyRecord>,
+}
+
+/// Resolves the denylist file path sibling to a peer registry file.
+pub fn blocked_keys_path(peer_registry_path: &Path) -> PathBuf {
+    peer_registry_path.with_file_name(BLOCKED_KEYS_FILE_NAME)
 }
 
 impl PeerRegistry {
     /// Loads or creates an empty peer registry at the specified path.
     pub fn load_or_create<P: AsRef<Path>>(path: P) -> Result<Self, std::io::Error> {
         let p = path.as_ref().to_path_buf();
+        let blocked_keys = load_blocked_keys(&blocked_keys_path(&p))?;
         if p.exists() {
             let metadata = fs::metadata(&p)?;
             let last_mtime = metadata.modified().ok();
@@ -138,12 +167,14 @@ impl PeerRegistry {
                 path: p,
                 peers: map,
                 last_mtime,
+                blocked_keys,
             })
         } else {
             let mut reg = Self {
                 path: p,
                 peers: HashMap::new(),
                 last_mtime: None,
+                blocked_keys,
             };
             reg.save_to_disk()?;
             Ok(reg)
@@ -198,6 +229,13 @@ impl PeerRegistry {
     /// Looks up a peer by its 64-char hex node ID.
     pub fn get_peer(&self, node_id: &str) -> Option<&MeshPeer> {
         self.peers.get(node_id)
+    }
+
+    /// Exact-URN lookup for security-relevant resolution paths (issue #445):
+    /// no alias fallback and no hex-prefix matching — only a byte-exact URN
+    /// equality names a pinned record here.
+    pub fn get_peer_by_urn(&self, node_urn: &str) -> Option<&MeshPeer> {
+        self.peers.values().find(|p| p.node_urn == node_urn)
     }
 
     /// Looks up a peer by its human-readable alias.
@@ -256,22 +294,39 @@ impl PeerRegistry {
     }
 
     /// Marks a peer as Untrusted (blocked), revoking its access immediately.
-    pub fn block_peer(&mut self, query: &str) -> Result<Option<MeshPeer>, std::io::Error> {
+    ///
+    /// The peer's identity key is added to the key denylist (issue #445), and
+    /// `noise_static_key_hex` — when captured from a live session — is
+    /// recorded alongside it, so re-entry under a fresh node URN is denied
+    /// at the handshake. The URN-tier block stays as before.
+    pub fn block_peer(
+        &mut self,
+        query: &str,
+        noise_static_key_hex: Option<&str>,
+    ) -> Result<Option<MeshPeer>, std::io::Error> {
         let node_id = match self.find_peer_id(query) {
             Some(id) => id,
             None => return Ok(None),
         };
         if let Some(peer) = self.peers.get_mut(&node_id) {
             peer.trust_tier = TrustTier::Untrusted;
+            self.blocked_keys.push(BlockedKeyRecord {
+                identity_key_base64: Some(peer.public_key_base64.clone()),
+                noise_static_key_hex: noise_static_key_hex.map(|s| s.to_string()),
+                blocked_at: now_secs(),
+                reason_node_id: Some(peer.node_id.clone()),
+            });
             let updated = peer.clone();
             self.save_to_disk()?;
+            self.save_blocked_keys()?;
             Ok(Some(updated))
         } else {
             Ok(None)
         }
     }
 
-    /// Restores a peer's trust tier from Untrusted back to an authorized tier.
+    /// Restores a peer's trust tier from Untrusted back to an authorized tier,
+    /// removing the peer's key denylist records so re-pairing is possible.
     pub fn unblock_peer(
         &mut self,
         query: &str,
@@ -279,7 +334,27 @@ impl PeerRegistry {
     ) -> Result<Option<MeshPeer>, std::io::Error> {
         let node_id = match self.find_peer_id(query) {
             Some(id) => id,
-            None => return Ok(None),
+            None => {
+                // The peer record may already be gone (removed while
+                // blocked). The key-denylist records carry that identity's
+                // node id, so unblocking must still clear them by the
+                // queried URN/id — otherwise a removed-and-unblocked peer
+                // stays denylisted forever.
+                let stripped = query
+                    .trim()
+                    .strip_prefix("urn:kervan:node:")
+                    .unwrap_or(query.trim());
+                if stripped.len() != 64 {
+                    return Ok(None);
+                }
+                let before = self.blocked_keys.len();
+                self.blocked_keys
+                    .retain(|rec| rec.reason_node_id.as_deref() != Some(stripped));
+                if self.blocked_keys.len() < before {
+                    self.save_blocked_keys()?;
+                }
+                return Ok(None);
+            }
         };
         let new_tier = if tier == TrustTier::Untrusted {
             TrustTier::Worker
@@ -288,12 +363,36 @@ impl PeerRegistry {
         };
         if let Some(peer) = self.peers.get_mut(&node_id) {
             peer.trust_tier = new_tier;
+            let identity = peer.public_key_base64.clone();
+            // Remove records linked to this peer by identity key or by the
+            // reason node id (covers noise-only captures from block time).
+            self.blocked_keys.retain(|rec| {
+                rec.identity_key_base64.as_deref() != Some(identity.as_str())
+                    && rec.reason_node_id.as_deref() != Some(node_id.as_str())
+            });
             let updated = peer.clone();
             self.save_to_disk()?;
+            self.save_blocked_keys()?;
             Ok(Some(updated))
         } else {
             Ok(None)
         }
+    }
+
+    /// Returns `true` when either presented key is denylisted (issue #445).
+    /// Inputs are authenticated before reaching here: the identity key is
+    /// covered by the hello signature and the Noise static key by the XX
+    /// handshake, so unauthenticated input cannot poison this match.
+    pub fn is_key_blocked(&self, identity_key_base64: &str, noise_static_key_hex: &str) -> bool {
+        self.blocked_keys.iter().any(|rec| {
+            rec.identity_key_base64.as_deref() == Some(identity_key_base64)
+                || rec.noise_static_key_hex.as_deref() == Some(noise_static_key_hex)
+        })
+    }
+
+    /// Read-only view of the current key denylist (observability/tests).
+    pub fn blocked_key_records(&self) -> &[BlockedKeyRecord] {
+        &self.blocked_keys
     }
 
     /// Sets a peer's trust tier (admin, director, worker, observer, untrusted).
@@ -348,6 +447,7 @@ impl PeerRegistry {
     }
 
     /// Updates last-seen timestamp and appends new endpoint if provided.
+    /// Endpoint growth is capped at [`MAX_PEER_ENDPOINTS`] (issue #446).
     pub fn record_heartbeat(
         &mut self,
         node_id: &str,
@@ -358,8 +458,15 @@ impl PeerRegistry {
             let mut changed = false;
             if let Some(ep) = endpoint {
                 if !peer.endpoints.contains(&ep.to_string()) {
-                    peer.endpoints.push(ep.to_string());
-                    changed = true;
+                    if peer.endpoints.len() < MAX_PEER_ENDPOINTS {
+                        peer.endpoints.push(ep.to_string());
+                        changed = true;
+                    } else {
+                        // Rotate: drop the oldest recorded endpoint to make room.
+                        peer.endpoints.remove(0);
+                        peer.endpoints.push(ep.to_string());
+                        changed = true;
+                    }
                 }
             }
             if changed {
@@ -446,24 +553,55 @@ impl PeerRegistry {
 
         let unique_ext = format!("tmp.{}", uuid::Uuid::new_v4());
         let temp_path = self.path.with_extension(unique_ext);
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true).mode(0o600);
-            let mut file = options.open(&temp_path)?;
-            file.write_all(&json)?;
-            file.flush()?;
-        }
-        #[cfg(not(unix))]
-        {
-            fs::write(&temp_path, &json)?;
-        }
+        write_atomic(&temp_path, &json)?;
         fs::rename(&temp_path, &self.path)?;
         self.last_mtime = fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         Ok(())
     }
+
+    /// Atomically persists the key denylist to its sibling file.
+    fn save_blocked_keys(&self) -> Result<(), std::io::Error> {
+        let target = blocked_keys_path(&self.path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_vec_pretty(&self.blocked_keys).map_err(std::io::Error::other)?;
+        let unique_ext = format!("tmp.{}", uuid::Uuid::new_v4());
+        let temp_path = target.with_extension(unique_ext);
+        write_atomic(&temp_path, &json)?;
+        fs::rename(&temp_path, &target)?;
+        Ok(())
+    }
+}
+
+/// Writes bytes to `path` with restrictive permissions on Unix. The rename to
+/// the final destination is the caller's job (atomic swap pattern).
+fn write_atomic(temp_path: &Path, json: &[u8]) -> Result<(), std::io::Error> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true).mode(0o600);
+        let mut file = options.open(temp_path)?;
+        file.write_all(json)?;
+        file.flush()?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(temp_path, json)?;
+    }
+    Ok(())
+}
+
+/// Loads the key denylist from disk; a missing file yields an empty list.
+fn load_blocked_keys(path: &Path) -> Result<Vec<BlockedKeyRecord>, std::io::Error> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let data = fs::read(path)?;
+    serde_json::from_slice(&data)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 /// Registry state freshly loaded from disk, ready to be applied under a lock.
@@ -605,7 +743,7 @@ mod tests {
 
         // Block peer1 by alias
         let blocked = reg
-            .block_peer("worker-1")
+            .block_peer("worker-1", None)
             .expect("Block peer")
             .expect("Found");
         assert_eq!(blocked.trust_tier, TrustTier::Untrusted);
@@ -680,6 +818,93 @@ mod tests {
             daemon_reg.get_peer("node_alpha_1234").unwrap().trust_tier,
             TrustTier::Admin
         );
+    }
+
+    /// Issue #445: blocking records the peer's keys; a fresh node URN
+    /// presenting the same identity key (or Noise static key) is denied
+    /// before the first-encounter branch. Unblocking clears the records so
+    /// re-pairing is possible.
+    #[test]
+    fn test_key_denylist_blocks_reentry_under_new_urn() {
+        let dir = TempDir::new().expect("TempDir");
+        let path = dir.path().join("mesh_peers.json");
+        let mut reg = PeerRegistry::load_or_create(&path).expect("Create registry");
+
+        let peer = MeshPeer {
+            node_id: "aa11".to_string(),
+            node_urn: "urn:kervan:node:aa11".to_string(),
+            alias: "revoked-worker".to_string(),
+            public_key_base64: "aWRlbnRpdHkta2V5".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec![],
+            first_seen_at: 10,
+            last_seen_at: 10,
+            pinned_at: 10,
+            allowed_projects: vec![],
+            last_seen_seq: 0,
+        };
+        reg.pin_peer(peer).expect("Pin peer");
+
+        reg.block_peer("aa11", Some("aa".repeat(32)).as_deref())
+            .expect("Block")
+            .expect("Found");
+
+        // Same identity key under a brand-new node id: denied.
+        assert!(reg.is_key_blocked("aWRlbnRpdHkta2V5", &"bb".repeat(32)));
+        // Noise static key alone: denied.
+        assert!(reg.is_key_blocked("c2VuYXRpb24ta2V5", &"aa".repeat(32)));
+        // Unknown pair: not denied.
+        assert!(!reg.is_key_blocked("unknown-key", &"cc".repeat(32)));
+
+        // Records persist across a reload.
+        let mut reloaded = PeerRegistry::load_or_create(&path).expect("Reload");
+        assert_eq!(reloaded.blocked_key_records().len(), 1);
+        assert!(reloaded.is_key_blocked("aWRlbnRpdHkta2V5", &"bb".repeat(32)));
+
+        // Unblock clears the denylist entries for this peer.
+        reloaded
+            .unblock_peer("aa11", TrustTier::Worker)
+            .expect("Unblock")
+            .expect("Found");
+        assert!(!reloaded.is_key_blocked("aWRlbnRpdHkta2V5", &"aa".repeat(32)));
+        assert!(reloaded.blocked_key_records().is_empty());
+        let after_unblock = PeerRegistry::load_or_create(&path).expect("Reload");
+        assert!(after_unblock.blocked_key_records().is_empty());
+    }
+
+    /// Issue #446: stored endpoints per peer are capped; the oldest endpoint
+    /// rotates out instead of growing the record without bound.
+    #[test]
+    fn test_record_heartbeat_caps_stored_endpoints() {
+        let dir = TempDir::new().expect("TempDir");
+        let path = dir.path().join("mesh_peers.json");
+        let mut reg = PeerRegistry::load_or_create(&path).expect("Create registry");
+
+        let peer = MeshPeer {
+            node_id: "cap-peer".to_string(),
+            node_urn: "urn:kervan:node:cap-peer".to_string(),
+            alias: "capped".to_string(),
+            public_key_base64: "Y2FwLWtleQ==".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec!["10.0.0.1:1".to_string()],
+            first_seen_at: 10,
+            last_seen_at: 10,
+            pinned_at: 10,
+            allowed_projects: vec![],
+            last_seen_seq: 0,
+        };
+        reg.pin_peer(peer).expect("Pin peer");
+
+        for i in 2..=MAX_PEER_ENDPOINTS + 4 {
+            reg.record_heartbeat("cap-peer", Some(&format!("10.0.0.{i}:1")))
+                .expect("Heartbeat");
+        }
+
+        let stored = reg.get_peer("cap-peer").expect("Peer").endpoints.clone();
+        assert_eq!(stored.len(), MAX_PEER_ENDPOINTS);
+        // The first seen endpoint rotated out; the newest is present.
+        assert!(!stored.contains(&"10.0.0.1:1".to_string()));
+        assert!(stored.contains(&format!("10.0.0.{}:1", MAX_PEER_ENDPOINTS + 4)));
     }
 
     #[test]

@@ -415,7 +415,7 @@ pub(super) async fn scm_mesh_block(
 
     let (_, peers_path) = get_state_paths(shared);
     match PeerRegistry::load_or_create(&peers_path) {
-        Ok(mut reg) => match reg.block_peer(&identifier) {
+        Ok(mut reg) => match reg.block_peer(&identifier, None) {
             Ok(Some(peer)) => {
                 let mut guard = writer.lock().await;
                 let _ = guard

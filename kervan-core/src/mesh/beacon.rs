@@ -43,7 +43,11 @@ impl DiscoveryBeaconPayload {
         capabilities: &[String],
     ) -> Result<Self, io::Error> {
         let ts = now_secs();
-        let canonical = canonical_beacon_msg(&identity.node_id, port, ts);
+        // Wire format v2 (issue #446): the alias is covered by the signature,
+        // so alias squatting (signing one id's beacon with a foreign alias)
+        // is cryptographically rejected. Peers are the same binary family;
+        // beacons with the alias-unbound v1 signature fail verification.
+        let canonical = canonical_beacon_msg(&identity.node_id, &identity.alias, port, ts);
         let sig_bytes = identity.sign(canonical.as_bytes())?;
 
         Ok(Self {
@@ -112,7 +116,7 @@ impl DiscoveryBeaconPayload {
         sig_arr.copy_from_slice(&sig_bytes);
         let signature = Signature::from_bytes(&sig_arr);
 
-        let canonical = canonical_beacon_msg(&self.node_id, self.port, self.ts);
+        let canonical = canonical_beacon_msg(&self.node_id, &self.alias, self.port, self.ts);
         vk.verify(canonical.as_bytes(), &signature).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -124,8 +128,15 @@ impl DiscoveryBeaconPayload {
     }
 }
 
-pub fn canonical_beacon_msg(node_id: &str, port: u16, ts: u64) -> String {
-    format!("kervan:mesh:beacon:v1:{}:{}:{}", node_id, port, ts)
+/// Canonical signed message of a discovery beacon (issue #446 wire format):
+/// the advertised alias is bound into the signature alongside the node id,
+/// port, and timestamp, so an attacker cannot re-announce a legitimately
+/// signed id under a squatted alias.
+pub fn canonical_beacon_msg(node_id: &str, alias: &str, port: u16, ts: u64) -> String {
+    format!(
+        "kervan:mesh:beacon:v1:{}:{}:{}:{}",
+        node_id, alias, port, ts
+    )
 }
 
 fn now_secs() -> u64 {
@@ -248,5 +259,36 @@ mod tests {
         let mut expired = beacon;
         expired.ts -= 120;
         assert!(expired.verify(Some(60)).is_err());
+    }
+
+    /// Issue #446: the alias is covered by the beacon signature. A tampered
+    /// alias fails verification, and a beacon signed with the alias-unbound
+    /// legacy message (v1 wire format) is rejected — both sides must be the
+    /// same binary family for discovery to work.
+    #[test]
+    fn test_beacon_alias_is_signature_bound() {
+        let id = NodeIdentity::generate(Some("honest-alias".to_string()));
+        let beacon = DiscoveryBeaconPayload::create(&id, 4242, &[]).expect("Create beacon");
+
+        // Alias tampering (squatting) fails verification.
+        let mut squatted = beacon.clone();
+        squatted.alias = "victim-alias".to_string();
+        assert!(squatted.verify(Some(60)).is_err());
+
+        // Legacy alias-unbound signature (old wire format) is rejected.
+        let legacy_canonical = format!(
+            "kervan:mesh:beacon:v1:{}:{}:{}",
+            id.node_id, beacon.port, beacon.ts
+        );
+        let legacy_sig = id.sign(legacy_canonical.as_bytes()).expect("Sign legacy");
+        let mut legacy = beacon.clone();
+        legacy.sig = BASE64.encode(legacy_sig);
+        assert!(
+            legacy.verify(Some(60)).is_err(),
+            "alias-unbound legacy signature must fail verification"
+        );
+
+        // The properly alias-bound beacon still verifies.
+        assert!(beacon.verify(Some(60)).is_ok());
     }
 }

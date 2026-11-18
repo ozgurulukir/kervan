@@ -17,6 +17,28 @@ use thiserror::Error;
 
 pub const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 
+/// Maximum tolerated clock skew (seconds) for `HandshakeHello` freshness.
+/// Generous by design: Noise ephemerals remain the replay defense, this only
+/// hardens stale-hello reuse (issue #445).
+pub const HELLO_MAX_SKEW_SECS: u64 = 300;
+
+/// Protocol string mixed into every Noise handshake transcript (issue #446).
+/// Both peers MUST mix identical prologue bytes or the handshake fails, so
+/// the transcript (and its SAS code) is bound to this application context.
+pub const MESH_HANDSHAKE_PROLOGUE_PROTOCOL: &[u8] = b"kervan-mesh/1";
+
+/// Role byte appended to the prologue: in this protocol the TCP dialer is
+/// always the Noise initiator (XX message order already differentiates the
+/// roles; the byte makes the assignment explicit in the transcript).
+pub const MESH_HANDSHAKE_ROLE_BYTE: u8 = 0x01;
+
+/// Full handshake prologue mixed into both handshake builders.
+pub fn handshake_prologue() -> Vec<u8> {
+    let mut prologue = MESH_HANDSHAKE_PROLOGUE_PROTOCOL.to_vec();
+    prologue.push(MESH_HANDSHAKE_ROLE_BYTE);
+    prologue
+}
+
 #[derive(Error, Debug)]
 pub enum NoiseError {
     #[error("Snow cryptographic protocol error: {0}")]
@@ -32,6 +54,8 @@ pub enum NoiseError {
     },
     #[error("Peer '{0}' is blocked/untrusted")]
     BlockedPeer(String),
+    #[error("Peer '{0}' presented a denylisted key")]
+    BlockedKey(String),
     #[error("Invalid handshake state transition: {0}")]
     InvalidState(String),
 }
@@ -49,7 +73,12 @@ pub struct HandshakeHello {
 impl HandshakeHello {
     pub fn create(identity: &NodeIdentity, noise_static_pub: &[u8]) -> Result<Self, NoiseError> {
         let timestamp = now_secs();
-        let payload = format!("{}:{}", identity.node_urn, hex_encode(noise_static_pub));
+        // Wire format v2 (issue #445): the timestamp is bound into the signed
+        // payload so a stolen signature cannot be replayed stale. Peers are
+        // the same binary family (lockstep-shipped daemon + clients), so the
+        // format change ships safely.
+        let payload =
+            signed_hello_payload(&identity.node_urn, &hex_encode(noise_static_pub), timestamp);
         let sig = identity
             .sign(payload.as_bytes())
             .map_err(|e| NoiseError::IdentityVerification(e.to_string()))?;
@@ -63,6 +92,16 @@ impl HandshakeHello {
         })
     }
 
+    /// Verifies the hello against the Noise-derived remote static key and
+    /// returns the derived Ed25519 verifying key.
+    ///
+    /// Identity binding (issue #445): the advertised `node_urn` must equal
+    /// `NODE_URN_PREFIX` + the lowercase hex of the presented Ed25519 public
+    /// key. Because the URN is compared against the hex constructed from the
+    /// decoded 32-byte key, an accepted hello necessarily carries a
+    /// 64-lowercase-hex node id — no separate shape validation is possible
+    /// to bypass. Freshness: the timestamp must sit inside
+    /// [`HELLO_MAX_SKEW_SECS`] of local time.
     pub fn verify(&self, expected_noise_static_pub: &[u8]) -> Result<VerifyingKey, NoiseError> {
         let pub_bytes = BASE64
             .decode(&self.public_key_base64)
@@ -79,6 +118,22 @@ impl HandshakeHello {
         let vk = VerifyingKey::from_bytes(&key_arr)
             .map_err(|e| NoiseError::IdentityVerification(e.to_string()))?;
 
+        let derived_urn = format!("{}{}", NODE_URN_PREFIX, hex_encode(&pub_bytes));
+        if self.node_urn != derived_urn {
+            return Err(NoiseError::IdentityVerification(format!(
+                "advertised node URN does not bind to the presented signing key \
+                 (expected '{derived_urn}')"
+            )));
+        }
+
+        let now = now_secs();
+        if now.abs_diff(self.timestamp) > HELLO_MAX_SKEW_SECS {
+            return Err(NoiseError::IdentityVerification(format!(
+                "handshake hello timestamp outside the {}s skew window",
+                HELLO_MAX_SKEW_SECS
+            )));
+        }
+
         let sig_bytes = BASE64
             .decode(&self.signature_base64)
             .map_err(|e| NoiseError::IdentityVerification(e.to_string()))?;
@@ -92,19 +147,27 @@ impl HandshakeHello {
         let mut sig_arr = [0u8; 64];
         sig_arr.copy_from_slice(&sig_bytes);
 
-        let payload = format!(
-            "{}:{}",
-            self.node_urn,
-            hex_encode(expected_noise_static_pub)
+        let payload = signed_hello_payload(
+            &self.node_urn,
+            &hex_encode(expected_noise_static_pub),
+            self.timestamp,
         );
         if !NodeIdentity::verify_signature(&vk, payload.as_bytes(), &sig_arr) {
             return Err(NoiseError::IdentityVerification(
-                "Ed25519 signature over Noise static key is invalid".to_string(),
+                "Ed25519 signature over the hello payload (node URN, Noise static \
+                 key, timestamp) is invalid"
+                    .to_string(),
             ));
         }
 
         Ok(vk)
     }
+}
+
+/// Canonical signed payload of a handshake hello (issue #445 wire format):
+/// `"<node_urn>:<hex(noise_static_pub)>:<timestamp>"`.
+fn signed_hello_payload(node_urn: &str, noise_static_hex: &str, timestamp: u64) -> String {
+    format!("{node_urn}:{noise_static_hex}:{timestamp}")
 }
 
 /// Computes a human-readable SAS verification code (e.g. "742-109") from handshake hash.
@@ -121,14 +184,28 @@ pub fn compute_sas_code(handshake_hash: &[u8]) -> String {
 pub struct NoiseSession {
     transport: Arc<Mutex<TransportState>>,
     pub remote_peer: MeshPeer,
+    /// Lowercase hex of the remote Noise X25519 static key, captured from the
+    /// completed handshake. Public key material (exchanged on the wire anyway);
+    /// used to key the peer denylist (issue #445).
+    remote_noise_static_hex: String,
 }
 
 impl NoiseSession {
     pub fn new(transport: TransportState, remote_peer: MeshPeer) -> Self {
+        let remote_noise_static_hex = transport
+            .get_remote_static()
+            .map(hex_encode)
+            .unwrap_or_default();
         Self {
             transport: Arc::new(Mutex::new(transport)),
             remote_peer,
+            remote_noise_static_hex,
         }
+    }
+
+    /// Hex of the remote Noise static key bound into this session.
+    pub fn remote_noise_static_hex(&self) -> &str {
+        &self.remote_noise_static_hex
     }
 
     /// Encrypts an outbound payload into a ciphertext buffer.
@@ -172,8 +249,9 @@ pub enum HandshakeOutcome {
 pub fn build_initiator(identity: &NodeIdentity) -> Result<HandshakeState, NoiseError> {
     let static_secret = identity.derive_noise_static_secret();
     let builder: Builder = Builder::new(NOISE_PATTERN.parse()?);
-    // snow 0.10: local_private_key validates and returns the builder.
+    // snow 0.10: builder methods validate and return the builder.
     let state = builder
+        .prologue(&handshake_prologue())?
         .local_private_key(&static_secret)?
         .build_initiator()?;
     Ok(state)
@@ -184,21 +262,33 @@ pub fn build_responder(identity: &NodeIdentity) -> Result<HandshakeState, NoiseE
     let static_secret = identity.derive_noise_static_secret();
     let builder: Builder = Builder::new(NOISE_PATTERN.parse()?);
     let state = builder
+        .prologue(&handshake_prologue())?
         .local_private_key(&static_secret)?
         .build_responder()?;
     Ok(state)
 }
 
 /// Evaluates a verified remote hello against the registry and derives peer metadata.
+///
+/// `noise_static_pub` is the remote Noise static key observed in the completed
+/// handshake (authenticated by the XX exchange itself). Both it and the
+/// hello's Ed25519 identity key are checked against the registry's key
+/// denylist BEFORE any first-encounter path (issue #445): a blocked party
+/// cannot re-enter consent under a fresh node URN.
 pub fn evaluate_remote_hello(
     hello: &HandshakeHello,
     registry: &PeerRegistry,
     endpoint: Option<&str>,
+    noise_static_pub: &[u8],
 ) -> Result<(MeshPeer, bool), NoiseError> {
     let node_id = hello
         .node_urn
         .strip_prefix(NODE_URN_PREFIX)
         .unwrap_or(&hello.node_urn);
+
+    if registry.is_key_blocked(&hello.public_key_base64, &hex_encode(noise_static_pub)) {
+        return Err(NoiseError::BlockedKey(hello.alias.clone()));
+    }
 
     match registry.verify_peer_key(node_id, &hello.public_key_base64) {
         PeerKeyStatus::PinnedMatch(peer) => {
