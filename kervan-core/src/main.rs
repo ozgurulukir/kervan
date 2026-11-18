@@ -1,5 +1,3 @@
-// `lc_*` handlers take `&PathBuf` to mirror the verbatim former inline code
-// (same allowance as `shared_client.rs`).
 #![allow(clippy::ptr_arg)]
 
 #[global_allocator]
@@ -182,18 +180,12 @@ fn write_meta(socket_path: &std::path::Path, cwd: &str, session_id: &str) {
 }
 
 fn cleanup_meta(socket_path: &std::path::Path) {
-    // Best-effort cleanup: a stale meta file is harmless (next daemon overwrites it),
-    // but log so operators can spot permission problems.
     if let Err(e) = std::fs::remove_file(socket_path.with_extension("json")) {
         if e.kind() != std::io::ErrorKind::NotFound {
             eprintln!("[daemon] WARNING: could not remove daemon meta: {}", e);
         }
     }
 }
-
-// ══════════════════════════════════════════════════════════
-// Loop Header rendering for TUI
-// ══════════════════════════════════════════════════════════
 
 /// Render a Loop Header line when a new turn starts.
 /// Outputs a formatted line like: `── Loop 1 ──`
@@ -232,7 +224,6 @@ fn build_shared_engine(
         let excluded_refs: Vec<&str> = excluded.iter().map(|s| s.as_str()).collect();
         let tools = shared.tool_registry.snapshot_without(&excluded_refs);
 
-        // Home Base write boundaries: scratchpad workspace & ~/.kervan only
         let mut home_write = vec![cwd.clone()];
         let kervan_dir = engine::session_persistence::default_sessions_dir()
             .parent()
@@ -305,10 +296,6 @@ fn build_shared_engine(
             granted_write_dirs,
             interactive: true,
             trust_scope,
-            // #334: the GLOBAL knob (never project-overridable) plus the
-            // daemon's shared activation cell. Interactive sessions still run
-            // full rule resolution below the trust-scope gate, so a prompt (or
-            // a deny rule) is unaffected by the allowance.
             allow_skill_scripts: cfg.trust_gate.allow_skill_scripts,
             skill_script_dirs: Some(Arc::clone(&shared.skill_script_dirs)),
         }),
@@ -327,10 +314,6 @@ fn spawn_shared_broadcast(
         loop {
             match rx.recv().await {
                 Ok((event, owner)) => {
-                    // Terminal events are hand-delivered to the submitting
-                    // client by its turn drain. Consume the hand-off first:
-                    // once `release_submitter` has run, the check below no
-                    // longer skips for the submitting client, and without the
                     // hand-off it would receive the Result/Error a second
                     // time (duplicated assistant messages on chat gateways).
                     if matches!(event, EngineEvent::Result(_) | EngineEvent::Error(_))
@@ -1159,10 +1142,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // reconnect or /mcp refresh succeeds. Buckets publish into the live
     // registry, so later catalog refreshes reach engines without a restart.
     let mcp_servers = if kervan_config.mcp_enabled {
-        kervan_core::discovery::mcp_config::discover_mcp_servers(std::path::Path::new(
-            &opts.cwd_str,
-        ))
-        .await
+        let mut servers = kervan_core::discovery::mcp_config::discover_mcp_servers(
+            std::path::Path::new(&opts.cwd_str),
+        )
+        .await;
+        let workspace_trusted = matches!(
+            kervan_core::engine::trust::lookup(
+                &kervan_config.trust_gate.trusted_workspaces,
+                std::path::Path::new(&opts.cwd_str)
+            ),
+            kervan_core::engine::trust::TrustDecision::Trusted { .. },
+        );
+        let allow_project = kervan_config.mcp_allow_project_scope || workspace_trusted;
+        if !allow_project {
+            let gated: Vec<_> = servers
+                .iter()
+                .filter(|s| s.project_scope && !s.disabled)
+                .collect();
+            for s in &gated {
+                eprintln!("[mcp] NOT starting project-scope server '{}' from {} — untrusted workspace (#458). Run `kervan trust add` or set mcp_allow_project_scope=true in global config.", s.name, s.config_path);
+            }
+            if !gated.is_empty() {
+                eprintln!(
+                    "[mcp] {} project-scope server(s) withheld; user-scope servers start normally.",
+                    gated.len()
+                );
+            }
+        }
+        servers.retain(|s| allow_project || !s.project_scope);
+        servers
     } else {
         Vec::new()
     };

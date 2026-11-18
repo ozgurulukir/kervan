@@ -43,7 +43,6 @@ pub struct McpLaunchConfig {
 
 impl Default for McpLaunchConfig {
     fn default() -> Self {
-        // config.rs owns the numbers; this keeps the two surfaces equal.
         Self::from(&KervanConfig::default())
     }
 }
@@ -126,6 +125,8 @@ pub struct ConnectionManager {
     /// Attached after construction (the registry is built over the engine's
     /// builtin head); once set, slot catalogs publish into it.
     registry: std::sync::Mutex<Option<crate::tools::registry::ToolRegistryHandle>>,
+    /// Cross-server registry-name claims: composite tool name -> owning server (#459).
+    name_claims: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// Why a tools/call through the manager failed.
@@ -163,6 +164,7 @@ impl ConnectionManager {
             slots: RwLock::new(HashMap::new()),
             tool_health: None,
             registry: std::sync::Mutex::new(None),
+            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -185,6 +187,7 @@ impl ConnectionManager {
             slots: RwLock::new(HashMap::new()),
             tool_health,
             registry: std::sync::Mutex::new(None),
+            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
         });
         {
             let mut slots = manager.slots.write().await;
@@ -251,6 +254,20 @@ impl ConnectionManager {
         manager
     }
 
+    fn try_claim_tool_name(&self, server_name: &str, registry_name: &str) -> bool {
+        let key = registry_name.to_lowercase();
+        let mut claims = self.name_claims.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(owner) = claims.get(&key) {
+            if owner != server_name {
+                eprintln!("[mcp] REFUSING tool '{registry_name}' from server '{server_name}' - claimed by '{owner}' (#459)");
+                return false;
+            }
+        } else {
+            claims.insert(key, server_name.to_string());
+        }
+        true
+    }
+
     /// Eager boot registration: await every slot's first connection attempt,
     /// then publish one bridge bucket per slot that fetched a catalog. Slots
     /// that failed their first attempt publish nothing yet — with the live
@@ -258,7 +275,6 @@ impl ConnectionManager {
     /// Returns the number of tools published.
     pub async fn boot_and_register(self: &Arc<Self>) -> usize {
         let mut slots: Vec<Arc<ServerSlot>> = self.slots.read().await.values().cloned().collect();
-        // Deterministic publish order.
         slots.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
         for slot in &slots {
             let _ = slot.boot_settled.clone().wait_for(|v| *v).await;
@@ -271,13 +287,9 @@ impl ConnectionManager {
         };
 
         let mut published = 0usize;
-        // Dispatch is case-insensitive, so collision detection must be too.
         let mut seen = std::collections::HashSet::new();
         for slot in &slots {
             let g = slot.lock_inner();
-            // A slot that reached Ready and crashed in the microseconds
-            // before this read still fetched its catalog — the live-catalog
-            // contract says its tools must be registered.
             if g.state != ServerRuntimeState::Ready && g.tool_defs.is_empty() {
                 continue;
             }
@@ -286,6 +298,9 @@ impl ConnectionManager {
                 let registry_name = composite_tool_name(&slot.spec.name, &def.name);
                 if !seen.insert(registry_name.to_lowercase()) {
                     eprintln!("[mcp] duplicate tool '{registry_name}' skipped");
+                    continue;
+                }
+                if !self.try_claim_tool_name(&slot.spec.name, &registry_name) {
                     continue;
                 }
                 bridges.push(Arc::new(McpToolBridge::new(
@@ -313,6 +328,9 @@ impl ConnectionManager {
         for def in &g.tool_defs {
             let registry_name = composite_tool_name(&slot.spec.name, &def.name);
             if !seen.insert(registry_name.to_lowercase()) {
+                continue;
+            }
+            if !self.try_claim_tool_name(&slot.spec.name, &registry_name) {
                 continue;
             }
             bridges.push(Arc::new(McpToolBridge::new(
@@ -468,8 +486,6 @@ async fn supervise(
     let mut reconnect_rx = slot.reconnect_kick_rx.clone();
     let mut last_refresh_kick = *refresh_rx.borrow();
     let mut last_reconnect_kick = *reconnect_rx.borrow();
-    // Set when a manual reconnect kick dropped the live connection: the next
-    // connect happens immediately and does NOT burn restart budget.
     let mut manual_reconnect = false;
 
     loop {
@@ -484,10 +500,6 @@ async fn supervise(
                     g.tool_defs = tool_defs;
                     g.client = Some(Arc::clone(&client));
                 }
-                // Fresh episode: backoff restarts small and any failure
-                // records accumulated while the server was down are wiped —
-                // otherwise a brief outage would keep the registered tools
-                // hard-blocked by tool-health long after recovery.
                 backoff = cfg.backoff_initial;
                 if let Some(th) = &tool_health {
                     let g = slot.lock_inner();
@@ -498,8 +510,6 @@ async fn supervise(
                 manager.republish_server(&slot);
                 let _ = boot_tx.send(true);
 
-                // Ready episode: serve until the process dies, the server
-                // announces a catalog change, or a manual kick arrives.
                 let mut list_rx = client.list_changed();
                 loop {
                     tokio::select! {
@@ -527,9 +537,6 @@ async fn supervise(
                             let v = *reconnect_rx.borrow();
                             if v != last_reconnect_kick {
                                 last_reconnect_kick = v;
-                                // Operator-initiated: drop the live connection
-                                // and reconnect at once, without charging the
-                                // restart budget.
                                 manual_reconnect = true;
                                 client.shutdown().await;
                                 break;
@@ -563,8 +570,6 @@ async fn supervise(
                 };
                 let _ = boot_tx.send(true);
                 if park {
-                    // Park: no automatic retries (fail-storm protection).
-                    // A manual kick restarts the budget and retries now.
                     let _ = reconnect_rx.wait_for(|v| *v != last_reconnect_kick).await;
                     last_reconnect_kick = *reconnect_rx.borrow();
                     {
@@ -579,7 +584,6 @@ async fn supervise(
             }
         }
 
-        // Between-attempt backoff; a manual reconnect kick short-circuits it.
         tokio::select! {
             _ = tokio::time::sleep(backoff) => {
                 backoff = (backoff * 2).min(backoff_max);
@@ -603,8 +607,6 @@ async fn refresh_catalog(
     client: &Arc<McpClient>,
     tool_health: &Option<crate::engine::tool_health::ToolHealthHandle>,
 ) {
-    // One overall budget for the whole fetch: per-page budgets would let a
-    // maliciously paging server stretch a refresh indefinitely.
     let defs = match tokio::time::timeout(
         slot.cfg.call_timeout,
         client.list_tools(slot.cfg.call_timeout),
@@ -659,6 +661,7 @@ mod tests {
             server_type: "stdio".to_string(),
             url: None,
             disabled,
+            project_scope: false,
             source: "user".to_string(),
             config_path: "test".to_string(),
             env: HashMap::new(),
@@ -785,7 +788,6 @@ done
         manager.attach_registry(crate::tools::registry::ToolRegistry::new(vec![]));
         let published = manager.boot_and_register().await;
         assert_eq!(published, 2);
-        // Bridges are registered under sorted server buckets in the registry.
         let names: Vec<String> = manager
             .registry
             .lock()
@@ -798,7 +800,6 @@ done
             .collect();
         assert_eq!(names, vec!["mcp__toolsrv__alpha", "mcp__toolsrv__beta"]);
 
-        // Tool calls round-trip through the bridge.
         let outcome = manager
             .call_tool("toolsrv", "alpha", serde_json::json!({}))
             .await
@@ -847,7 +848,6 @@ done
         let st = settle(&manager, "crashy").await;
         assert_eq!(st.state, ServerRuntimeState::Ready);
 
-        // The tools/call makes the current server process exit; the
         // supervisor must observe the death and reconnect a fresh child.
         let _ = manager
             .call_tool("crashy", "t", serde_json::json!({}))

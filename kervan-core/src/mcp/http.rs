@@ -36,11 +36,20 @@ const RESERVED_HEADERS: &[&str] = &[
     "mcp-session-id",
 ];
 
+/// Hard ceiling on one MCP HTTP response body (#459 finding 4): the body
+/// used to buffer whole with no length limit, so a single tool invocation
+/// could exhaust daemon memory. A larger response is refused, not
+/// truncated, since a truncated JSON-RPC reply is worse than none.
+pub(crate) use super::http_guard::validate_mcp_endpoint;
+use super::http_guard::{read_bounded_body, resolve_endpoint};
+
 /// Shared reqwest client construction, mirroring the API clients' builder
 /// (including the third-party-gateway HTTP/1.1 escape hatch).
+/// Redirects are disabled (#459).
 fn http_client() -> reqwest::Client {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("kervan-core/", env!("CARGO_PKG_VERSION")));
     if crate::config::is_http1_only_env() {
         builder = builder.http1_only();
@@ -80,22 +89,7 @@ fn map_reqwest_error(e: reqwest::Error, deadline: Duration) -> McpError {
     if e.is_timeout() {
         McpError::Timeout(deadline.as_millis() as u64)
     } else {
-        // DNS, refused, TLS, reset: the server is unreachable — a lifecycle
-        // event the supervisor reconnects on.
         McpError::Closed
-    }
-}
-
-/// Resolve the legacy-SSE `endpoint` event data against the base URL.
-fn resolve_endpoint(base: &str, data: &str) -> String {
-    if data.starts_with("http://") || data.starts_with("https://") {
-        data.to_string()
-    } else if let (Some(scheme_end), true) = (base.find("://"), data.starts_with('/')) {
-        let after_scheme = &base[scheme_end + 3..];
-        let authority = after_scheme.split('/').next().unwrap_or("");
-        format!("{}://{}{}", &base[..scheme_end], authority, data)
-    } else {
-        format!("{}/{}", base.trim_end_matches('/'), data)
     }
 }
 
@@ -221,10 +215,7 @@ impl McpSender for StreamableSender {
             pump_sse_response(response, tx, own_id, deadline).await;
             Ok(())
         } else {
-            let body = response
-                .bytes()
-                .await
-                .map_err(|e| map_reqwest_error(e, deadline))?;
+            let body = read_bounded_body(response, deadline, map_reqwest_error).await?;
             if body.is_empty() {
                 return Ok(()); // 202-style accepted notification
             }
@@ -330,10 +321,7 @@ impl McpSender for SseSender {
             || content_type.starts_with("text/plain")
             || content_type.starts_with("application/json")
         {
-            let body = response
-                .bytes()
-                .await
-                .map_err(|e| map_reqwest_error(e, deadline))?;
+            let body = read_bounded_body(response, deadline, map_reqwest_error).await?;
             if body.is_empty() {
                 return Ok(());
             }
@@ -374,6 +362,10 @@ pub(crate) async fn legacy_sse(
         .url
         .as_deref()
         .ok_or_else(|| McpError::Connect("sse server missing url".to_string()))?;
+    // SSRF guard on the configured endpoint (#459 finding 1): scheme and
+    // resolved address set validated once; redirects are disabled on the
+    // client so no hop can leave the validated target.
+    validate_mcp_endpoint(url, !spec.project_scope).await?;
     let http = http_client();
     // No per-request timeout here: this response IS the standing stream
     // (reqwest request timeouts cover the body too, which would kill the
@@ -404,7 +396,7 @@ pub(crate) async fn legacy_sse(
             parser.feed(&bytes);
             while let Some(event) = parser.next_event() {
                 if event.event.as_deref() == Some("endpoint") {
-                    return Ok(resolve_endpoint(url, &event.data));
+                    return resolve_endpoint(url, &event.data).map_err(McpError::Connect);
                 }
             }
         }
@@ -475,6 +467,7 @@ mod tests {
         McpServerInfo {
             name: "httpdemo".to_string(),
             command: None,
+            project_scope: false,
             args: vec![],
             server_type: "http".to_string(),
             url: Some(url.to_string()),
@@ -700,18 +693,24 @@ mod tests {
 
     #[test]
     fn resolve_endpoint_variants() {
+        // Same-origin absolute and relative endpoint announcements resolve.
         assert_eq!(
-            resolve_endpoint("http://h:80/base", "/msg?sid=1"),
-            "http://h:80/msg?sid=1"
+            resolve_endpoint("http://h:80/base", "/msg?sid=1").unwrap(),
+            "http://h/msg?sid=1"
         );
         assert_eq!(
-            resolve_endpoint("http://h:80/base", "http://other/x"),
-            "http://other/x"
+            resolve_endpoint("http://h:80/base/", "msg").unwrap(),
+            "http://h/base/msg"
         );
         assert_eq!(
-            resolve_endpoint("http://h:80/base", "msg"),
-            "http://h:80/base/msg"
+            resolve_endpoint("http://h:80/base", "http://h:80/other").unwrap(),
+            "http://h/other"
         );
+        // #459 finding 2: a cross-origin endpoint would receive every later
+        // POST with the configured credential headers — refused outright.
+        let err = resolve_endpoint("http://h:80/base", "http://other/x")
+            .expect_err("cross-origin endpoint must be refused");
+        assert!(err.contains("cross-origin"), "names the refusal: {err}");
     }
 
     #[test]

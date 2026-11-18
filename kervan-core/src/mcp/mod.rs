@@ -10,6 +10,7 @@ mod bridge;
 pub mod client;
 pub(crate) mod demux;
 mod http;
+mod http_guard;
 pub mod manager;
 mod sse;
 mod transport;

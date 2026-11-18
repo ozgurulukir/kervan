@@ -15,15 +15,34 @@ pub(crate) struct SseEvent {
     pub data: String,
 }
 
+/// Hard buffer ceilings for the SSE parser (#459 finding 5): a hostile or
+/// faulty server could previously grow both buffers without bound (an
+/// undecodable first byte never drained; an event with no blank line grew
+/// the text buffer forever) at quadratic re-normalization cost.
+pub(crate) const SSE_MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
+/// An undecodable prefix past this size means the stream is not SSE text:
+/// drop it instead of hoarding bytes that can never decode.
+const SSE_MAX_PENDING_BYTES: usize = 8 * 1024;
 /// Byte-stream to event-stream collector. Feed raw network chunks (which may
 /// split UTF-8 sequences and events at arbitrary points); pop complete
-/// events.
+/// events. `feed` clamps both buffers to the ceilings above.
 #[derive(Default)]
 pub(crate) struct SseParser {
     /// Raw bytes not yet decodable (a chunk split a UTF-8 sequence).
     pending_bytes: Vec<u8>,
     /// Decoded text not yet forming a complete event (no blank line yet).
     buffer: String,
+}
+
+fn push_normalized(buf: &mut String, text: &str) {
+    if buf.ends_with('\r') && text.starts_with('\n') {
+        buf.pop();
+    }
+    if text.contains("\r\n") {
+        buf.push_str(&text.replace("\r\n", "\n"));
+    } else {
+        buf.push_str(text);
+    }
 }
 
 impl SseParser {
@@ -33,11 +52,9 @@ impl SseParser {
 
     pub fn feed(&mut self, chunk: &[u8]) {
         self.pending_bytes.extend_from_slice(chunk);
-        // Decode as much as possible; an incomplete trailing sequence stays
-        // buffered until its continuation arrives.
         match std::str::from_utf8(&self.pending_bytes) {
             Ok(text) => {
-                self.buffer.push_str(text);
+                push_normalized(&mut self.buffer, text);
                 self.pending_bytes.clear();
             }
             Err(e) => {
@@ -45,14 +62,17 @@ impl SseParser {
                 if valid > 0 {
                     let text =
                         std::str::from_utf8(&self.pending_bytes[..valid]).expect("validated slice");
-                    self.buffer.push_str(text);
+                    push_normalized(&mut self.buffer, text);
                     self.pending_bytes.drain(..valid);
                 }
+                if self.pending_bytes.len() > SSE_MAX_PENDING_BYTES {
+                    self.pending_bytes.clear();
+                }
+                return;
             }
         }
-        // CRLF-only servers must not starve the blank-line split.
-        if self.buffer.contains("\r\n") {
-            self.buffer = self.buffer.replace("\r\n", "\n");
+        if self.buffer.len() > SSE_MAX_EVENT_BYTES {
+            self.buffer.clear();
         }
     }
 
@@ -176,5 +196,40 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].data, "partial");
         assert_eq!(events[1].data, "more");
+    }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    /// #459 finding 5: an undecodable prefix cannot grow the pending buffer
+    /// without bound — past SSE_MAX_PENDING_BYTES it is dropped.
+    #[test]
+    fn pending_bytes_are_capped() {
+        let mut p = SseParser::new();
+        let junk = vec![0xFFu8; SSE_MAX_PENDING_BYTES * 4];
+        p.feed(&junk);
+        assert!(
+            p.pending_bytes.len() <= SSE_MAX_PENDING_BYTES,
+            "pending buffer must be clamped, got {}",
+            p.pending_bytes.len()
+        );
+    }
+
+    /// #459 finding 5: an event with no blank line cannot grow the text
+    /// buffer without bound.
+    #[test]
+    fn text_buffer_is_capped() {
+        let mut p = SseParser::new();
+        let line = format!("data: {}\n", "x".repeat(1024));
+        for _ in 0..(SSE_MAX_EVENT_BYTES / 1024) + 16 {
+            p.feed(line.as_bytes());
+        }
+        assert!(
+            p.buffer.len() <= SSE_MAX_EVENT_BYTES + 4096,
+            "text buffer must be clamped, got {}",
+            p.buffer.len()
+        );
     }
 }

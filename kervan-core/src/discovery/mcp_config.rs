@@ -26,6 +26,12 @@ pub struct McpServerInfo {
     /// (Authorization tokens): skipped in serialization, never logged.
     #[serde(default, skip_serializing)]
     pub headers: HashMap<String, String>,
+    /// Whether this server was discovered from the WORKING DIRECTORY
+    /// (project, local, or project plugin scope) rather than the user
+    /// home (#458). Skipped in serialization: the RPC surface is
+    /// unchanged; the flag gates boot-time startup only.
+    #[serde(default, skip_serializing)]
+    pub project_scope: bool,
 }
 
 /// MCP config file format (mcp.json)
@@ -85,8 +91,9 @@ pub(crate) async fn discover_mcp_servers_with_homes(
         // User-level config: <root>/mcp.json
         servers.extend(load_mcp_config(&root.path.join("mcp.json"), "user").await);
 
-        // Plugin MCP configs: <root>/plugins/*/mcp.json
-        servers.extend(scan_plugin_mcp(&root.path.join("plugins")).await);
+        // Plugin MCP configs: <root>/plugins/*/mcp.json (user scope, never
+        // project-gated)
+        servers.extend(scan_plugin_mcp_scoped(&root.path.join("plugins"), false).await);
     }
 
     // Project-level config: <cwd>/.kervan/mcp.json
@@ -94,7 +101,7 @@ pub(crate) async fn discover_mcp_servers_with_homes(
     servers.extend(load_mcp_config(&project_config, "project").await);
 
     // Project plugin MCP configs: <cwd>/.kervan/plugins/*/mcp.json
-    servers.extend(scan_plugin_mcp(&cwd.join(".kervan").join("plugins")).await);
+    servers.extend(scan_plugin_mcp_scoped(&cwd.join(".kervan").join("plugins"), true).await);
 
     // Local config (gitignored): <cwd>/.kervan/mcp.local.json
     let local_config = cwd.join(".kervan").join("mcp.local.json");
@@ -118,8 +125,10 @@ pub(crate) async fn discover_mcp_servers_with_homes(
     deduped
 }
 
-/// Scan all plugins in a plugins directory for mcp.json configs.
-async fn scan_plugin_mcp(plugins_dir: &Path) -> Vec<McpServerInfo> {
+/// [`scan_plugin_mcp`] with the discovery scope stamped on every entry
+/// (#458): project-scope plugin servers are gated at boot like the rest of
+/// the working-directory surface.
+async fn scan_plugin_mcp_scoped(plugins_dir: &Path, project_scope: bool) -> Vec<McpServerInfo> {
     let mut servers = Vec::new();
     let Ok(mut entries) = fs::read_dir(plugins_dir).await else {
         return servers;
@@ -140,7 +149,11 @@ async fn scan_plugin_mcp(plugins_dir: &Path) -> Vec<McpServerInfo> {
             .unwrap_or_default();
         let mcp_config = dir.join("mcp.json");
         let source = format!("plugin:{}", plugin_name);
-        servers.extend(load_mcp_config(&mcp_config, &source).await);
+        let mut found = load_mcp_config(&mcp_config, &source).await;
+        for server in &mut found {
+            server.project_scope = project_scope;
+        }
+        servers.extend(found);
     }
     servers
 }
@@ -196,6 +209,7 @@ pub(super) async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerI
                 server_type,
                 url: entry.url,
                 disabled: entry.disabled,
+                project_scope: matches!(source, "project" | "local"),
                 source: source.to_string(),
                 config_path: item_config_path,
                 env: entry.env,
@@ -203,4 +217,73 @@ pub(super) async fn load_mcp_config(path: &Path, source: &str) -> Vec<McpServerI
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod project_scope_tests {
+    use super::*;
+
+    /// #458: servers discovered from the working directory (project, local,
+    /// project plugins) are stamped `project_scope`; user-scope servers
+    /// (including user plugins) are never stamped.
+    #[tokio::test]
+    async fn discovery_stamps_project_scope_by_source() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+
+        // User scope: <home>/.kervan/mcp.json + <home>/.kervan/plugins/*
+        let user_root = home.path().join(".kervan");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::write(
+            user_root.join("mcp.json"),
+            r#"{"mcpServers":{"user-srv":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+        let user_plugin = user_root.join("plugins").join("p1");
+        std::fs::create_dir_all(&user_plugin).unwrap();
+        std::fs::write(
+            user_plugin.join("mcp.json"),
+            r#"{"mcpServers":{"user-plugin-srv":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+
+        // Project scope: cwd mcp.json + project plugin + local
+        let kdir = project.path().join(".kervan");
+        std::fs::create_dir_all(kdir.join("plugins").join("p2")).unwrap();
+        std::fs::write(
+            kdir.join("mcp.json"),
+            r#"{"mcpServers":{"proj-srv":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kdir.join("plugins").join("p2").join("mcp.json"),
+            r#"{"mcpServers":{"proj-plugin-srv":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            kdir.join("mcp.local.json"),
+            r#"{"mcpServers":{"local-srv":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+
+        let found = discover_mcp_servers_in(Some(home.path()), project.path()).await;
+        let scope_of = |name: &str| {
+            found
+                .iter()
+                .find(|s| s.name == name)
+                .map(|s| s.project_scope)
+                .unwrap_or_else(|| panic!("server {name} not discovered"))
+        };
+        assert!(!scope_of("user-srv"), "user scope is not project-gated");
+        assert!(
+            !scope_of("user-plugin-srv"),
+            "user plugins are not project-gated"
+        );
+        assert!(scope_of("proj-srv"), "project mcp.json is project-gated");
+        assert!(
+            scope_of("proj-plugin-srv"),
+            "project plugins are project-gated"
+        );
+        assert!(scope_of("local-srv"), "local mcp.json is project-gated");
+    }
 }
