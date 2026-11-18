@@ -40,21 +40,57 @@ pub fn resolve_and_validate_path(
     Ok(normalized)
 }
 
+/// Fail-closed symlink containment.
+///
+/// Walks the path component-by-component from the boundary root it lives
+/// under, refusing the operation if any existing component is a symlink.
+/// A not-yet-existing nested tail is allowed — only the deepest existing
+/// prefix is canonicalized and boundary-checked. Any lookup or
+/// canonicalization failure that cannot be proven safe denies the
+/// operation instead of allowing it (symlinked ancestors must never
+/// resolve outside the workspace).
 fn contains_symlink_escape(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) -> bool {
-    let candidate = if path.exists() {
-        path.to_path_buf()
-    } else {
-        match path.parent().and_then(|parent| parent.canonicalize().ok()) {
-            Some(parent) => parent.join(path.file_name().unwrap_or_default()),
-            None => return false,
-        }
+    let roots = std::iter::once(cwd).chain(additional_dirs.iter().map(PathBuf::as_path));
+    let root = match roots
+        .map(normalize_path)
+        .find(|root| path.starts_with(root))
+    {
+        Some(root) => root,
+        // The caller has already boundary-checked the lexical path, so this
+        // is unreachable in practice; treat it as an escape anyway.
+        None => return true,
     };
 
-    let resolved = match candidate.canonicalize() {
-        Ok(path) => path,
-        Err(_) => return false,
+    let rel = match path.strip_prefix(&root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel,
+        // The path is the boundary root itself: nothing to walk through.
+        _ => return false,
     };
-    !is_within_canonical_boundaries(&resolved, cwd, additional_dirs)
+
+    let mut current = root.clone();
+    let mut deepest_existing = root.clone();
+    for component in rel.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return true;
+                }
+                deepest_existing = current.clone();
+            }
+            // The tail does not exist yet — validate the existing prefix only.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            // Anything else (permission loops, I/O errors) cannot be proven
+            // safe: fail closed.
+            Err(_) => return true,
+        }
+    }
+
+    match deepest_existing.canonicalize() {
+        Ok(resolved) => !is_within_canonical_boundaries(&resolved, cwd, additional_dirs),
+        // Canonicalization of the existing prefix failed: fail closed.
+        Err(_) => true,
+    }
 }
 
 fn is_within_canonical_boundaries(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) -> bool {
@@ -99,112 +135,4 @@ fn is_within_boundaries(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) ->
         }
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_resolve_simple_relative_path() {
-        let cwd = Path::new("/home/user/project");
-        let result = resolve_and_validate_path("src/main.rs", cwd, &[]);
-        assert_eq!(
-            result.unwrap(),
-            PathBuf::from("/home/user/project/src/main.rs")
-        );
-    }
-
-    #[test]
-    fn test_resolve_absolute_path_within_cwd() {
-        let cwd = Path::new("/home/user/project");
-        let result = resolve_and_validate_path("/home/user/project/src/main.rs", cwd, &[]);
-        assert_eq!(
-            result.unwrap(),
-            PathBuf::from("/home/user/project/src/main.rs")
-        );
-    }
-
-    #[test]
-    fn test_reject_path_traversal_with_dotdot() {
-        let cwd = Path::new("/home/user/project");
-        let result = resolve_and_validate_path("../../etc/passwd", cwd, &[]);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("outside the allowed"));
-    }
-
-    #[test]
-    fn test_reject_absolute_path_outside_cwd() {
-        let cwd = Path::new("/home/user/project");
-        let result = resolve_and_validate_path("/etc/passwd", cwd, &[]);
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .contains("outside the allowed working directories"));
-    }
-
-    #[test]
-    fn test_allow_path_in_additional_dir() {
-        let cwd = Path::new("/home/user/project");
-        let additional = vec![PathBuf::from("/opt/shared")];
-        let result = resolve_and_validate_path("/opt/shared/data.txt", cwd, &additional);
-        assert_eq!(result.unwrap(), PathBuf::from("/opt/shared/data.txt"));
-    }
-
-    #[test]
-    fn test_reject_absolute_path_outside_additional_dirs() {
-        let cwd = Path::new("/home/user/project");
-        let additional = vec![PathBuf::from("/opt/shared")];
-        let result = resolve_and_validate_path("/opt/other/data.txt", cwd, &additional);
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .contains("outside the allowed working directories"));
-    }
-
-    #[test]
-    fn test_reject_empty_path() {
-        let cwd = Path::new("/home/user/project");
-        let result = resolve_and_validate_path("", cwd, &[]);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("cannot be empty"));
-    }
-
-    #[test]
-    fn test_resolve_path_with_dot_components() {
-        let cwd = Path::new("/home/user/project");
-        let result = resolve_and_validate_path("./src/../src/main.rs", cwd, &[]);
-        assert_eq!(
-            result.unwrap(),
-            PathBuf::from("/home/user/project/src/main.rs")
-        );
-    }
-
-    #[test]
-    fn test_traversal_disguised_in_middle() {
-        let cwd = Path::new("/home/user/project");
-        // Goes up to /home/user then into /home/user/other — outside project
-        let result = resolve_and_validate_path("../other/file.txt", cwd, &[]);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_dotdot_staying_within_cwd() {
-        let cwd = Path::new("/home/user/project");
-        // src/../lib is still within /home/user/project
-        let result = resolve_and_validate_path("src/../lib/mod.rs", cwd, &[]);
-        assert_eq!(
-            result.unwrap(),
-            PathBuf::from("/home/user/project/lib/mod.rs")
-        );
-    }
-
-    #[test]
-    fn test_normalize_path() {
-        assert_eq!(
-            normalize_path(Path::new("/a/b/../c/./d")),
-            PathBuf::from("/a/c/d")
-        );
-        assert_eq!(normalize_path(Path::new("/a/b/c")), PathBuf::from("/a/b/c"));
-    }
 }

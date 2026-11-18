@@ -681,6 +681,24 @@ crash, kill or ENOSPC mid-write can no longer leave a truncated or zero-length
 canonical JSON (object keys re-sorted, 2-space re-indent), so the formatting
 of unmodified cells is normalised for the entire file.
 
+**Fail-closed path containment and atomic file writes (issue #441):** the
+file tools' `contains_symlink_escape` gate no longer fails open. It now
+walks the validated path component-by-component from the boundary root,
+refusing the operation when ANY existing component is a symlink, when the
+deepest existing prefix cannot be canonicalized, or when metadata lookup
+fails for any reason other than a not-yet-created tail (a missing nested
+directory inside the workspace still succeeds — only the deepest existing
+prefix is canonicalized and boundary-checked). Previously a target under a
+symlinked ancestor whose parent did not yet exist canonicalized to
+"failed" and was ALLOWED, letting `create_dir_all` follow the symlink and
+write outside the workspace. `FileWrite` and `FileEdit` now land their
+bytes through `fs_atomic::write_atomic_async` (temp file + atomic rename,
+matching `NotebookEditTool`), so an interrupt can no longer leave a
+truncated or zero-length file; `write_atomic` additionally fsyncs the
+parent directory on unix so the rename survives a crash (best-effort
+no-op on Windows, where no portable directory-fsync exists). `FileWrite`
+keeps its `.kervan/backups/` pre-write copy.
+
 ### 📎 Document Upload Hardening (`docx_extract`)
 
 Daemon-side attachment parsing (IPC `doc_upload`, e.g. gateway file uploads) runs on the crate-internal DOCX extractor (`kervan-core/src/docx_extract/`), not a third-party OOXML library, because the input is untrusted:
