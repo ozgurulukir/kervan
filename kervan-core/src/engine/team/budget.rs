@@ -89,6 +89,36 @@ impl TeamBudgetGuard {
         }
         None
     }
+
+    /// Live mid-run breach check (#450 finding 1): the recorded ledger plus
+    /// the CALLING AGENT's not-yet-recorded per-turn spend (tokens AND
+    /// cost). The old check passed only a token delta, so the default
+    /// cost-only cap (per-agent token cap unset) had nothing to compare
+    /// against and no agent could trip on cost while running — a team of N
+    /// concurrent agents could overshoot the cap by up to N per-agent
+    /// budgets before any spend landed.
+    pub fn breach_reason_live(&self, pending_tokens: u64, pending_cost_usd: f64) -> Option<String> {
+        let tokens = self.spend_tokens.load(Ordering::Relaxed) + pending_tokens;
+        if let Some(max) = self.max_tokens {
+            if tokens >= max {
+                return Some(format!(
+                    "team token budget reached: {tokens} >= {max} tokens"
+                ));
+            }
+        }
+        let pending_cents = (pending_cost_usd * 100.0).round().max(0.0) as u64;
+        let cents = self.spend_cents.load(Ordering::Relaxed) + pending_cents;
+        if let Some(max_cents) = self.max_cost_cents {
+            if cents >= max_cents {
+                return Some(format!(
+                    "team cost budget reached: ${:.2} >= ${:.2}",
+                    cents as f64 / 100.0,
+                    max_cents as f64 / 100.0
+                ));
+            }
+        }
+        None
+    }
 }
 
 /// Fold a completed agent run's authoritative spend into the team ledger.
@@ -560,5 +590,44 @@ mod tests {
         assert_eq!(wall_duration_ms(&start, &end), Some(2000));
         assert_eq!(wall_duration_ms(&None, &end), None);
         assert_eq!(wall_duration_ms(&start, &None), None);
+    }
+
+    /// #450 finding 1: the LIVE breach check counts the calling agent's
+    /// not-yet-recorded cost, so a cost-only cap trips mid-run.
+    #[test]
+    fn live_breach_counts_pending_cost() {
+        let guard = TeamBudgetGuard::new(&TeamBudget {
+            max_cost_usd: Some(1.00),
+            max_tokens: None,
+            max_time_secs: None,
+        });
+        // No recorded spend, no pending cost: fine.
+        assert!(guard.breach_reason_live(0, 0.0).is_none());
+        // Recorded spend 0.60 + in-flight 0.50 = 1.10 >= 1.00: trips.
+        guard.record(0, 0.60);
+        let reason = guard
+            .breach_reason_live(0, 0.50)
+            .expect("pending cost must trip the cap mid-run");
+        assert!(reason.contains("cost budget reached"));
+        // Below the cap with the same pending delta: no trip.
+        let guard2 = TeamBudgetGuard::new(&TeamBudget {
+            max_cost_usd: Some(1.00),
+            max_tokens: None,
+            max_time_secs: None,
+        });
+        guard2.record(0, 0.60);
+        assert!(guard2.breach_reason_live(0, 0.30).is_none());
+    }
+
+    /// The token-only path still works for callers passing only tokens.
+    #[test]
+    fn legacy_breach_reason_unchanged() {
+        let guard = TeamBudgetGuard::new(&TeamBudget {
+            max_cost_usd: Some(1.00),
+            max_tokens: Some(100),
+            max_time_secs: None,
+        });
+        assert!(guard.breach_reason(100).is_some());
+        assert!(guard.breach_reason(50).is_none());
     }
 }
