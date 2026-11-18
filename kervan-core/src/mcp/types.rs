@@ -74,7 +74,21 @@ pub fn map_call_result(result: &Value) -> CallToolOutcome {
                     has_non_text = true;
                 }
             }
-            let joined = texts.join("\n");
+            let mut joined = texts.join("\n");
+            // Clamp the mapped text (#459 finding 4): the concatenation of
+            // every text block used to enter the conversation unbounded —
+            // the one uncapped untrusted ingest path in the crate.
+            const MAX_MAPPED_TEXT_CHARS: usize = 512 * 1024;
+            if joined.len() > MAX_MAPPED_TEXT_CHARS {
+                joined.truncate(MAX_MAPPED_TEXT_CHARS);
+                // Never split a UTF-8 sequence.
+                while !joined.is_char_boundary(joined.len()) {
+                    joined.pop();
+                }
+                joined.push_str("\n[mcp: output truncated at ");
+                joined.push_str(&MAX_MAPPED_TEXT_CHARS.to_string());
+                joined.push_str(" chars]");
+            }
             if has_non_text {
                 json!({ "text": joined, "content": items })
             } else {
@@ -159,5 +173,30 @@ mod tests {
         let outcome = map_call_result(&json!({}));
         assert_eq!(outcome.data, json!(""));
         assert!(!outcome.is_error);
+    }
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// #459 finding 4: the mapped text of a tool result is clamped with an
+    /// explicit truncation marker — the conversation cannot absorb an
+    /// unbounded concatenation.
+    #[test]
+    fn mapped_text_is_clamped() {
+        let big = "x".repeat(600 * 1024);
+        let result = json!({
+            "content": [{ "type": "text", "text": big }]
+        });
+        let outcome = map_call_result(&result);
+        let text = serde_json::to_string(&outcome.data).unwrap();
+        assert!(
+            text.len() < 600 * 1024,
+            "payload must be clamped, got {} bytes",
+            text.len()
+        );
+        assert!(text.contains("output truncated"), "marker present");
     }
 }

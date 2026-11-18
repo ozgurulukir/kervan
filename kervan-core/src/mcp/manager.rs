@@ -126,6 +126,13 @@ pub struct ConnectionManager {
     /// Attached after construction (the registry is built over the engine's
     /// builtin head); once set, slot catalogs publish into it.
     registry: std::sync::Mutex<Option<crate::tools::registry::ToolRegistryHandle>>,
+    /// Cross-server registry-name claims: sanitized composite tool name ->
+    /// owning server (#459 finding 3). Composite names are not injective
+    /// (`(a, b__c)` and `(a__b, c)` sanitize to the same name), and lookup
+    /// is first-match over server-name-sorted buckets — so a collision used
+    /// to silently shadow. Now the SECOND server to claim a name is refused
+    /// its tool (loudly), instead of an allow rule silently covering both.
+    name_claims: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 /// Why a tools/call through the manager failed.
@@ -163,6 +170,7 @@ impl ConnectionManager {
             slots: RwLock::new(HashMap::new()),
             tool_health: None,
             registry: std::sync::Mutex::new(None),
+            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -185,6 +193,7 @@ impl ConnectionManager {
             slots: RwLock::new(HashMap::new()),
             tool_health,
             registry: std::sync::Mutex::new(None),
+            name_claims: std::sync::Mutex::new(std::collections::HashMap::new()),
         });
         {
             let mut slots = manager.slots.write().await;
@@ -282,11 +291,25 @@ impl ConnectionManager {
                 continue;
             }
             let mut bridges: Vec<Arc<dyn Tool>> = Vec::new();
+            let mut claims = self.name_claims.lock().unwrap_or_else(|e| e.into_inner());
             for def in &g.tool_defs {
                 let registry_name = composite_tool_name(&slot.spec.name, &def.name);
-                if !seen.insert(registry_name.to_lowercase()) {
+                let claim_key = registry_name.to_lowercase();
+                if !seen.insert(claim_key.clone()) {
                     eprintln!("[mcp] duplicate tool '{registry_name}' skipped");
                     continue;
+                }
+                if let Some(owner) = claims.get(&claim_key) {
+                    if owner != &slot.spec.name {
+                        eprintln!(
+                            "[mcp] REFUSING tool '{registry_name}' from server '{}' - the name is already claimed by server '{}' (ambiguous composite name, #459). Rename one of the servers in mcp.json.",
+                            slot.spec.name,
+                            owner
+                        );
+                        continue;
+                    }
+                } else {
+                    claims.insert(claim_key, slot.spec.name.clone());
                 }
                 bridges.push(Arc::new(McpToolBridge::new(
                     Arc::clone(self),
@@ -310,10 +333,24 @@ impl ConnectionManager {
         let g = slot.lock_inner();
         let mut bridges: Vec<Arc<dyn Tool>> = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut claims = self.name_claims.lock().unwrap_or_else(|e| e.into_inner());
         for def in &g.tool_defs {
             let registry_name = composite_tool_name(&slot.spec.name, &def.name);
-            if !seen.insert(registry_name.to_lowercase()) {
+            let claim_key = registry_name.to_lowercase();
+            if !seen.insert(claim_key.clone()) {
                 continue;
+            }
+            if let Some(owner) = claims.get(&claim_key) {
+                if owner != &slot.spec.name {
+                    eprintln!(
+                        "[mcp] REFUSING tool '{registry_name}' from server '{}' - claimed by '{}' (#459)",
+                        slot.spec.name,
+                        owner
+                    );
+                    continue;
+                }
+            } else {
+                claims.insert(claim_key, slot.spec.name.clone());
             }
             bridges.push(Arc::new(McpToolBridge::new(
                 Arc::clone(self),

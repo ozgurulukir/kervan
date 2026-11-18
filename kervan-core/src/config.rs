@@ -244,6 +244,18 @@ pub struct KervanConfig {
     /// prefix small and makes catalog refreshes cheap (default true).
     #[serde(default = "default_mcp_deferred_tools")]
     pub mcp_deferred_tools: bool,
+    /// Start MCP servers discovered from the WORKING DIRECTORY
+    /// (#458): `<cwd>/.kervan/mcp.json`, `<cwd>/.kervan/plugins/*/mcp.json`
+    /// and the local (gitignored) variant execute their configured commands
+    /// with operator privileges on boot. Default false — deny by default,
+    /// the same posture project-scope skills get from the trust gate. A
+    /// workspace becomes eligible when the operator sets this true in the
+    /// GLOBAL config, or when the workspace trust gate explicitly trusts
+    /// the workspace. Global-config-only — deliberately absent from
+    /// PROJECT_OVERRIDABLE_KEYS so a repo-local config cannot authorize
+    /// its own code.
+    #[serde(default)]
+    pub mcp_allow_project_scope: bool,
 
     // === New: Named model profiles (P1-1) ===
     /// Named model profiles (new format). Each profile has its own api_type,
@@ -1271,6 +1283,7 @@ impl Default for KervanConfig {
             mcp_call_timeout_secs: default_mcp_call_timeout_secs(),
             mcp_max_restarts: default_mcp_max_restarts(),
             mcp_deferred_tools: default_mcp_deferred_tools(),
+            mcp_allow_project_scope: false,
             model_profiles: HashMap::new(),
             primary_profile: None,
             fallback_profiles: Vec::new(),
@@ -1502,6 +1515,9 @@ pub fn save_config_to(config: &KervanConfig, path: &std::path::Path) -> Result<(
 /// Security boundary: All security-sensitive, operational, network, wake,
 /// credential, permission, author, and MCP fields are strictly denied by construction.
 pub const PROJECT_OVERRIDABLE_KEYS: &[&str] = &[
+    // NOTE (#458): `mcp_allow_project_scope` is deliberately NOT here — a
+    // repo-local config must not be able to authorize executing its own
+    // MCP servers.
     "model",
     "primary_profile",
     "max_turns",

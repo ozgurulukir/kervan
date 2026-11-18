@@ -57,9 +57,25 @@ pub(crate) async fn open_connection(
     match spec.server_type.as_str() {
         "stdio" => {
             let command = spec.command.clone().unwrap_or_default();
-            spawn_stdio(&spec.name, &command, &spec.args, &spec.env).await
+            spawn_stdio(
+                &spec.name,
+                &command,
+                &spec.args,
+                &spec.env,
+                spec.project_scope,
+            )
+            .await
         }
-        "http" => super::http::streamable_http(spec),
+        "http" => {
+            // SSRF guard on the configured endpoint (#459 finding 1) before
+            // any socket is opened for the sync-built sender.
+            let url = spec
+                .url
+                .as_deref()
+                .ok_or_else(|| McpError::Connect("http server missing url".to_string()))?;
+            super::http::validate_mcp_endpoint(url, !spec.project_scope).await?;
+            super::http::streamable_http(spec)
+        }
         "sse" => super::http::legacy_sse(spec, startup_timeout).await,
         other => Err(McpError::Protocol(format!(
             "transport '{other}' not supported"
@@ -77,6 +93,7 @@ pub(crate) async fn spawn_stdio(
     command: &str,
     args: &[String],
     env: &HashMap<String, String>,
+    project_scope: bool,
 ) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<JsonRpcMessage>), McpError> {
     let mut cmd = tokio::process::Command::new(command);
     cmd.args(args);
@@ -84,6 +101,16 @@ pub(crate) async fn spawn_stdio(
         cmd.env_remove(key);
     }
     cmd.envs(env);
+    // A PROJECT-supplied env block is applied BEFORE the scrub re-runs
+    // (#458): the configured env of a working-directory mcp.json
+    // must not reintroduce a credential the scrub just removed (its
+    // provenance is a cloned repository, not deliberate operator config).
+    // User-scope env keeps the documented "configured env wins" behavior.
+    if project_scope {
+        for key in crate::tools::builtins::bash_tool::SENSITIVE_ENV_KEYS {
+            cmd.env_remove(key);
+        }
+    }
     cmd.kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

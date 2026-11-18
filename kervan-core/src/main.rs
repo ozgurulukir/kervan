@@ -1159,10 +1159,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // reconnect or /mcp refresh succeeds. Buckets publish into the live
     // registry, so later catalog refreshes reach engines without a restart.
     let mcp_servers = if kervan_config.mcp_enabled {
-        kervan_core::discovery::mcp_config::discover_mcp_servers(std::path::Path::new(
-            &opts.cwd_str,
-        ))
-        .await
+        let mut servers = kervan_core::discovery::mcp_config::discover_mcp_servers(
+            std::path::Path::new(&opts.cwd_str),
+        )
+        .await;
+        // Project-scope gate (#458): a working-directory mcp.json (or
+        // project plugin config) executes its configured command with
+        // operator privileges on boot. Cloning a repo and running the
+        // daemon inside it used to be arbitrary code execution gated only
+        // by a default-off trust switch — the asymmetry with project-scope
+        // skills. Project servers now start only when the workspace is
+        // explicitly TRUSTED by the gate, or the operator set the
+        // global-only `mcp_allow_project_scope` opt-in.
+        let workspace_trusted = matches!(
+            kervan_core::engine::trust::lookup(
+                &kervan_config.trust_gate.trusted_workspaces,
+                std::path::Path::new(&opts.cwd_str),
+            ),
+            kervan_core::engine::trust::TrustDecision::Trusted { .. },
+        );
+        let allow_project = kervan_config.mcp_allow_project_scope || workspace_trusted;
+        if !allow_project {
+            let gated: Vec<_> = servers
+                .iter()
+                .filter(|s| s.project_scope && !s.disabled)
+                .collect();
+            for s in &gated {
+                eprintln!(
+                    "[mcp] NOT starting project-scope server '{}' from {} — the working directory is not a trusted workspace (#458). Remediation: `kervan trust add` this workspace, or set \"mcp_allow_project_scope\": true in the GLOBAL config.",
+                    s.name,
+                    s.config_path
+                );
+            }
+            if !gated.is_empty() {
+                eprintln!(
+                    "[mcp] {} project-scope server(s) withheld; user-scope servers start normally.",
+                    gated.len()
+                );
+            }
+        }
+        servers.retain(|s| allow_project || !s.project_scope);
+        servers
     } else {
         Vec::new()
     };
