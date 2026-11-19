@@ -116,10 +116,34 @@ impl IpcServer {
     }
 
     /// Accept a new connection, wrapping it in BufReader/BufWriter.
+    ///
+    /// A peer running as a different effective user is refused and logged, and
+    /// the accept loop keeps serving (#457 finding 1). The socket directory is
+    /// already `0700` and the socket `0600`, so the kernel is the real
+    /// boundary; this check makes it explicit and auditable instead of
+    /// implicit.
     pub async fn accept(&self) -> std::io::Result<IpcConnection> {
-        let stream = ipc::accept(&self.listener).await?;
-        let (reader, writer) = ipc::split_stream(stream);
-        Ok(IpcConnection { reader, writer })
+        loop {
+            let stream = ipc::accept(&self.listener).await?;
+            match ipc::peer_identity(&stream) {
+                ipc::PeerIdentity::DifferentUser {
+                    daemon_euid,
+                    peer_euid,
+                } => {
+                    eprintln!(
+                        "Refusing IPC connection from uid {} (daemon runs as uid {})",
+                        peer_euid, daemon_euid
+                    );
+                    // Dropping the stream closes it before any handshake.
+                    drop(stream);
+                    continue;
+                }
+                ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => {
+                    let (reader, writer) = ipc::split_stream(stream);
+                    return Ok(IpcConnection { reader, writer });
+                }
+            }
+        }
     }
 
     /// Returns the socket path.

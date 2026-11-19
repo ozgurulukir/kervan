@@ -1368,11 +1368,32 @@ pub fn load_config() -> KervanConfig {
     load_config_from(&config_path())
 }
 
+/// Warn about configuration keys this build does not recognise (#457 finding 6).
+///
+/// Unknown top-level keys land in the flattened `extra` catch-all instead of
+/// being rejected. A misspelled key therefore leaves its setting at the default
+/// while the operator believes the restriction is on — a silent security
+/// downgrade. Naming the keys turns that into a visible warning.
+pub fn warn_unknown_config_keys(config: &KervanConfig) {
+    if config.extra.is_empty() {
+        return;
+    }
+    let mut names: Vec<&str> = config.extra.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    eprintln!(
+        "Warning: unrecognised configuration key(s): {}. A misspelled key leaves its setting at the default.",
+        names.join(", ")
+    );
+}
+
 /// Load configuration from a specific path (for testing).
 pub fn load_config_from(path: &std::path::Path) -> KervanConfig {
     let mut config = match std::fs::read_to_string(path) {
         Ok(content) => match serde_json::from_str::<KervanConfig>(&content) {
-            Ok(config) => config,
+            Ok(config) => {
+                warn_unknown_config_keys(&config);
+                config
+            }
             Err(e) => {
                 eprintln!(
                     "Warning: invalid config JSON at {}: {}, using defaults",
@@ -3198,5 +3219,25 @@ pub(crate) mod tests {
             cfg.model_profiles.get("primary").unwrap().context_window,
             64_000
         );
+    }
+}
+
+#[cfg(test)]
+mod unknown_config_key_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_keys_are_collected_so_they_can_be_warned_about() {
+        let config: KervanConfig = serde_json::from_str(r#"{"model": "m"}"#).unwrap();
+        assert!(config.extra.is_empty());
+
+        let config: KervanConfig =
+            serde_json::from_str(r#"{"model": "m", "max_turns_typo": 5}"#).unwrap();
+        assert!(config.extra.contains_key("max_turns_typo"));
+
+        // Exercises the warning path; a misspelled security key must at least be
+        // named on stderr rather than silently ignored (#457 finding 6).
+        warn_unknown_config_keys(&config);
+        warn_unknown_config_keys(&KervanConfig::default());
     }
 }
