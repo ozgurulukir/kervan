@@ -221,10 +221,13 @@ pub fn env_allowlist_gaps(ambient: &[(OsString, OsString)]) -> EnvAllowlistGaps 
         if inherited {
             continue;
         }
-        if SENSITIVE_ENV_KEYS.contains(name) {
-            gaps.blocked.push((*name).to_string());
-        } else {
+        // Classified with the same predicate the setter warns with, so a name
+        // the configuration can never apply is never advertised as "add it to
+        // bash_env_allowlist" — advice that could not possibly work.
+        if crate::config::ignored_bash_env_allowlist_names(&[(*name).to_string()]).is_empty() {
             gaps.addable.push((*name).to_string());
+        } else {
+            gaps.blocked.push((*name).to_string());
         }
     }
     gaps
@@ -785,8 +788,7 @@ mod tests {
         let _knobs = crate::config::tests::KNOB_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _restore = crate::config::tests::EnvAllowlistGuard;
-        let _restore_allowlist = crate::config::tests::EnvAllowlistGuard;
+        let _restore = crate::config::tests::EnvAllowlistGuard::capture();
         let ambient: Vec<(OsString, OsString)> =
             vec![(OsString::from("CFLAGS"), OsString::from("-O2"))];
 
