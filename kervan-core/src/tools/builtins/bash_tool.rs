@@ -786,6 +786,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let _restore = crate::config::tests::EnvAllowlistGuard;
+        let _restore_allowlist = crate::config::tests::EnvAllowlistGuard;
         let ambient: Vec<(OsString, OsString)> =
             vec![(OsString::from("CFLAGS"), OsString::from("-O2"))];
 

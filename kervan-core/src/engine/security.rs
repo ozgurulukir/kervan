@@ -158,7 +158,14 @@ fn wrapper_spec_of(name: &str) -> Option<WrapperSpec> {
             filling_flags: &[],
         },
         "flock" => WrapperSpec {
-            value_flags: &["-w", "-E", "--timeout", "--conflict-exit-code"],
+            value_flags: &[
+                "-w",
+                "-E",
+                "-c",
+                "--timeout",
+                "--conflict-exit-code",
+                "--command",
+            ],
             positionals: 1,
             filling_flags: &[],
         },
@@ -469,6 +476,19 @@ fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), Str
         check_command_at_depth(&payload, depth + 1)?;
     }
 
+    // A wrapper walk that consumes every option token can leave arbitrary text
+    // in command position (`flock /tmp/l -c '<cmd>'` used to resolve to the
+    // command name `<cmd>`), and a name that is empty or contains whitespace is
+    // not a command at all. Re-check the remainder instead of letting an
+    // unrecognizable name through.
+    if command.is_empty() || command.contains(char::is_whitespace) {
+        let remainder = args.join(" ");
+        if !remainder.trim().is_empty() {
+            check_command_at_depth(&remainder, depth + 1)?;
+        }
+        return Ok(());
+    }
+
     // Piping straight into an interpreter: `curl … | bash`.
     if separator == '|' && INTERPRETER_NAMES.contains(&command.as_str()) {
         return Err(format!(
@@ -546,6 +566,14 @@ fn strip_shell_scaffolding(segment: &str) -> &str {
             .trim_end_matches(';');
         if !word.is_empty() && KEYWORDS.contains(&word) {
             rest = &trimmed[word.len()..];
+            // `function <name> { … }` — the name is not the command either.
+            if word == "function" {
+                let after = rest.trim_start();
+                let function_name = after.split(char::is_whitespace).next().unwrap_or_default();
+                if !function_name.is_empty() {
+                    rest = &after[function_name.len()..];
+                }
+            }
             continue;
         }
         return trimmed;
@@ -568,51 +596,38 @@ fn command_payloads(command: &str, args: &[String]) -> Vec<String> {
         return out;
     }
 
-    let flag_carrier = INTERPRETER_NAMES.contains(&name.as_str())
-        || matches!(name.as_str(), "su" | "runuser" | "script");
-    if flag_carrier {
+    if carries_command_string(&name) {
         for (index, arg) in args.iter().enumerate() {
-            let is_command_flag = arg == "--command"
-                || arg == "-c"
-                || (arg.starts_with('-')
-                    && !arg.starts_with("--")
-                    && arg.len() > 1
-                    && arg[1..].contains('c'));
-            if is_command_flag {
-                if let Some(payload) = args.get(index + 1) {
-                    out.push(payload.clone());
+            match command_flag_form(&name, arg) {
+                Some(CommandFlagForm::Separated) => {
+                    // `env -S <value> <rest…>` and the shell `-c` forms append
+                    // the remaining arguments to the command string.
+                    let mut payload = args.get(index + 1).cloned().unwrap_or_default();
+                    if name == "env" {
+                        let tail = args[index + 1..].join(" ");
+                        if !tail.trim().is_empty() {
+                            payload = tail;
+                        }
+                    }
+                    if !payload.trim().is_empty() {
+                        out.push(payload);
+                    }
+                    break;
                 }
-                break;
+                Some(CommandFlagForm::Attached) => {
+                    let mut payload = attached_flag_value(&name, arg);
+                    let tail = args[index + 1..].join(" ");
+                    if !tail.trim().is_empty() {
+                        payload.push(' ');
+                        payload.push_str(&tail);
+                    }
+                    if !payload.trim().is_empty() {
+                        out.push(payload);
+                    }
+                    break;
+                }
+                None => {}
             }
-        }
-    }
-
-    // `env -S '<cmd>'` / `--split-string` word-splits its value and execs the
-    // first word, so the value is a command.
-    if name == "env" {
-        // `env -S <value> <rest…>` splits `<value>` into words and appends
-        // `<rest…>`, so the whole tail is the command line it will execute.
-        let split_at = args
-            .iter()
-            .position(|arg| arg == "-S" || arg == "--split-string");
-        if let Some(index) = split_at {
-            let rest = args[index + 1..].join(" ");
-            if !rest.trim().is_empty() {
-                out.push(rest);
-            }
-        } else if let Some(index) = args
-            .iter()
-            .position(|arg| arg.starts_with("--split-string="))
-        {
-            let mut rest = args[index]
-                .trim_start_matches("--split-string=")
-                .to_string();
-            let tail = args[index + 1..].join(" ");
-            if !tail.trim().is_empty() {
-                rest.push(' ');
-                rest.push_str(&tail);
-            }
-            out.push(rest);
         }
     }
 
@@ -666,47 +681,52 @@ fn effective_command(tokens: &[String]) -> (String, Vec<String>) {
         i += 1;
         let mut positionals = spec.positionals;
         let mut positional_filled = false;
+        let mut options_ended = false;
         while i < tokens.len() {
             let candidate = &tokens[i];
 
-            // `--` ends option parsing: whatever follows is the command.
-            if candidate == "--" {
-                i += 1;
-                break;
-            }
-
-            if candidate.starts_with('-') && candidate.len() > 1 {
-                let flag = match candidate.find('=') {
-                    Some(eq) => &candidate[..eq],
-                    None => candidate.as_str(),
-                };
-                let attached_value = candidate.contains('=');
-                // `env -S <cmd…>` hands the rest of the line to the shell it
-                // splits and execs, so nothing after it is a wrapper operand.
-                if name == "env"
-                    && (flag == "-S"
-                        || flag == "--split-string"
-                        || flag.starts_with("--split-string="))
-                {
-                    return (name, tokens[last_wrapper + 1..].to_vec());
-                }
-                if spec.filling_flags.contains(&flag)
-                    || attached_short_flag(spec.filling_flags, candidate)
-                {
-                    positional_filled = true;
-                }
-                i += 1;
-                // A value-taking flag consumes the following token, unless the
-                // value is attached (`--user=root`).
-                if !attached_value && spec.value_flags.contains(&flag) && i < tokens.len() {
+            if !options_ended {
+                // `--` ends *option* parsing, not the wrapper: the operands that
+                // follow it (timeout's duration, chroot's new root) still come
+                // before the command.
+                if candidate == "--" {
+                    options_ended = true;
                     i += 1;
+                    continue;
                 }
-                continue;
-            }
 
-            if is_env_assignment(candidate) {
-                i += 1;
-                continue;
+                if candidate.starts_with('-') && candidate.len() > 1 {
+                    let flag = match candidate.find('=') {
+                        Some(eq) => &candidate[..eq],
+                        None => candidate.as_str(),
+                    };
+                    let attached_value = candidate.contains('=');
+                    // A wrapper that hands a *command string* to a shell
+                    // (`su -c'<cmd>'`, `env -S'<cmd>'`, `flock -c '<cmd>'`)
+                    // runs the rest of its line, so nothing after that flag is a
+                    // wrapper operand. Report the wrapper so the payload is
+                    // re-checked instead of silently skipped.
+                    if command_flag_form(&name, candidate).is_some() {
+                        return (name, tokens[last_wrapper + 1..].to_vec());
+                    }
+                    if spec.filling_flags.contains(&flag)
+                        || attached_short_flag(spec.filling_flags, candidate)
+                    {
+                        positional_filled = true;
+                    }
+                    i += 1;
+                    // A value-taking flag consumes the following token, unless
+                    // the value is attached (`--user=root`).
+                    if !attached_value && spec.value_flags.contains(&flag) && i < tokens.len() {
+                        i += 1;
+                    }
+                    continue;
+                }
+
+                if is_env_assignment(candidate) {
+                    i += 1;
+                    continue;
+                }
             }
 
             if positionals > 0 && !positional_filled {
@@ -742,6 +762,92 @@ fn effective_command(tokens: &[String]) -> (String, Vec<String>) {
 /// a shell, rather than a single executable name plus its arguments.
 fn wrapper_passes_command_string(name: &str) -> bool {
     matches!(name, "watch" | "systemd-run")
+}
+
+/// How a wrapper's own flag carries a command string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandFlagForm {
+    /// The command string is the next token (`-c '<cmd>'`).
+    Separated,
+    /// The command string is glued to the flag (`-c'<cmd>'`, `--command=<cmd>`).
+    Attached,
+}
+
+/// Wrappers that run a command string handed to them in a flag value.
+fn carries_command_string(name: &str) -> bool {
+    INTERPRETER_NAMES.contains(&name)
+        || matches!(name, "su" | "runuser" | "script" | "flock" | "env")
+}
+
+fn command_string_flag(wrapper: &str) -> &'static str {
+    if wrapper == "env" {
+        "-S"
+    } else {
+        "-c"
+    }
+}
+
+/// Which form of command-string flag `candidate` is, if it is one for `wrapper`.
+///
+/// `tokenize` strips quotes without splitting, so `bash -c'<cmd>'` arrives as the
+/// single token `-c<cmd>`: the attached form has to be recognised explicitly or
+/// the most natural spelling of the whole class passes unchecked.
+fn command_flag_form(wrapper: &str, candidate: &str) -> Option<CommandFlagForm> {
+    if !carries_command_string(wrapper) {
+        return None;
+    }
+    let long = if wrapper == "env" {
+        "--split-string"
+    } else {
+        "--command"
+    };
+    let short = command_string_flag(wrapper);
+    if candidate == short || candidate == long {
+        return Some(CommandFlagForm::Separated);
+    }
+    if candidate
+        .strip_prefix(long)
+        .is_some_and(|rest| rest.starts_with('='))
+    {
+        return Some(CommandFlagForm::Attached);
+    }
+    if !candidate.starts_with('-') || candidate.starts_with("--") || candidate.len() < 3 {
+        return None;
+    }
+    let letter = short.trim_start_matches('-').chars().next()?;
+    let cluster = &candidate[1..];
+    match cluster.find(letter) {
+        // A cluster that ends at the letter (`-lS`, `-lc`) takes the value from
+        // the next token; anything after it is the value itself.
+        Some(position) if cluster[position + 1..].is_empty() => Some(CommandFlagForm::Separated),
+        Some(_) => Some(CommandFlagForm::Attached),
+        None => None,
+    }
+}
+
+/// The value glued onto a command-string flag (`-c'<cmd>'` → `<cmd>`).
+fn attached_flag_value(wrapper: &str, arg: &str) -> String {
+    let long = if wrapper == "env" {
+        "--split-string"
+    } else {
+        "--command"
+    };
+    if let Some(rest) = arg
+        .strip_prefix(long)
+        .and_then(|rest| rest.strip_prefix('='))
+    {
+        return rest.to_string();
+    }
+    let letter = command_string_flag(wrapper)
+        .trim_start_matches('-')
+        .chars()
+        .next()
+        .unwrap_or('c');
+    let cluster = arg.trim_start_matches('-');
+    match cluster.find(letter) {
+        Some(position) => cluster[position + 1..].to_string(),
+        None => String::new(),
+    }
 }
 
 /// `-uroot` — a filling flag with its value glued on.
@@ -1709,6 +1815,71 @@ mod tests {
         assert!(check_dangerous_command("echo bash -c 'rm -rf /'").is_ok());
         assert!(check_dangerous_command("grep -rn 'bash -c' docs/").is_ok());
         assert!(check_dangerous_command("git commit -m 'block >/etc/passwd bypass'").is_ok());
+    }
+
+    #[test]
+    fn test_third_review_double_dash_and_attached_command_flags() {
+        // `--` ends option parsing but NOT the wrapper: the operands that follow
+        // it still come before the command. Breaking out of the walk there
+        // (round 2) let the real command land in the argument list.
+        assert!(check_dangerous_command("timeout -- 5 rm -rf /").is_err());
+        assert!(check_dangerous_command("chroot -- /tmp rm -rf /").is_err());
+        assert!(check_dangerous_command("flock -- /tmp/l rm -rf /").is_err());
+        assert!(check_dangerous_command("chrt -- 5 rm -rf /").is_err());
+
+        // `tokenize` strips quotes without splitting, so `-c'<cmd>'` arrives as
+        // one token `-c<cmd>`: the attached form is the most natural spelling of
+        // the whole class and it was passing unchecked.
+        assert!(check_dangerous_command("bash -c'rm -rf /'").is_err());
+        assert!(check_dangerous_command("sh -c\"rm -rf /\"").is_err());
+        assert!(check_dangerous_command("su -c'rm -rf /' root").is_err());
+        assert!(check_dangerous_command("su -uroot -c'rm -rf /'").is_err());
+        assert!(check_dangerous_command("script -c'rm -rf /' /dev/null").is_err());
+        // Clustered short flags that end at the command letter take the value
+        // from the next token.
+        assert!(check_dangerous_command("su -lc 'rm -rf /'").is_err());
+
+        // Same for the long form and for a wrapper's own command flag.
+        assert!(check_dangerous_command("su root --command=rm -rf /").is_err());
+        assert!(check_dangerous_command("flock -c 'rm -rf /'").is_err());
+        assert!(check_dangerous_command("flock /tmp/l -c 'rm -rf /'").is_err());
+
+        // `env -S` in its clustered and attached spellings.
+        assert!(check_dangerous_command("env -S'rm -rf /'").is_err());
+        assert!(check_dangerous_command("env -Srm -rf /").is_err());
+        assert!(check_dangerous_command("env -iS 'rm -rf /'").is_err());
+        assert!(check_dangerous_command("env -iSrm -rf /").is_err());
+        assert!(check_dangerous_command("env FOO=1 -Srm -rf /").is_err());
+
+        // `function <name> { … }` — stripping the keyword used to leave the
+        // function name in command position.
+        assert!(check_dangerous_command("function f { rm -rf /; }; f").is_err());
+    }
+
+    #[test]
+    fn test_third_review_attached_forms_keep_ordinary_commands_allowed() {
+        for cmd in [
+            "bash -c'exit 0'",
+            "python3 -c'print(1)'",
+            "su -c 'whoami' root",
+            "su -lc 'whoami'",
+            "flock -n /tmp/lock.f -c 'make'",
+            "flock /tmp/lock.f cargo build",
+            "script -q /dev/null -c 'make'",
+            "env -i bash -lc 'which cargo'",
+            "timeout --signal=KILL 5 sleep 1",
+            "timeout 300 cargo test",
+            "taskset -c 0-3 cargo test",
+            "chrt -f 10 make",
+            "env FOO=bar make",
+            "git commit -m 'fix (broken) thing'",
+            "cargo test 2>&1 | tail -20",
+        ] {
+            assert!(
+                check_dangerous_command(cmd).is_ok(),
+                "ordinary command must stay allowed: {cmd}"
+            );
+        }
     }
 
     // === Memory content tests =============================================

@@ -1259,9 +1259,12 @@ fn bash_env_allowlist_slot() -> &'static RwLock<Vec<String>> {
 /// silent no-op cannot hide behind a successful `config set`.
 pub(crate) fn ignored_bash_env_allowlist_names(extra: &[String]) -> Vec<String> {
     let never = crate::tools::builtins::bash_tool::NEVER_INHERIT_ENV_KEYS;
+    // `allowed_child_env` drops both lists, so both are reported: a configured
+    // credential name (`KUBECONFIG`) is exactly as inert as `LD_PRELOAD`.
+    let sensitive = crate::tools::builtins::bash_tool::SENSITIVE_ENV_KEYS;
     extra
         .iter()
-        .filter(|name| never.contains(&name.as_str()))
+        .filter(|name| never.contains(&name.as_str()) || sensitive.contains(&name.as_str()))
         .cloned()
         .collect()
 }
@@ -2802,6 +2805,38 @@ pub(crate) mod tests {
     /// (observed: 12 vs the clamped floor 1 under --test-threads=2).
     pub(crate) static KNOB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Restores the process-global atomic knobs on drop, including when an
+    /// assertion panics.
+    ///
+    /// Leaving `max_parallel_tools` at a test's value makes the next reader
+    /// order-dependent: `test_reload_config_from_path` asserts it is 24 through
+    /// `reload_config_from_path`, while
+    /// `test_apply_config_mutation_allowlist_and_atomics` sets 12 through
+    /// `apply_config_mutation`.
+    pub(crate) struct KnobGuard {
+        output_threshold: usize,
+        bash_timeout_ms: u64,
+        parallel_tools: usize,
+    }
+
+    impl KnobGuard {
+        pub(crate) fn capture() -> Self {
+            Self {
+                output_threshold: tool_output_threshold(),
+                bash_timeout_ms: bash_max_timeout_ms(),
+                parallel_tools: max_parallel_tools(),
+            }
+        }
+    }
+
+    impl Drop for KnobGuard {
+        fn drop(&mut self) {
+            set_tool_output_threshold(self.output_threshold);
+            set_bash_max_timeout_ms(self.bash_timeout_ms);
+            set_max_parallel_tools(self.parallel_tools);
+        }
+    }
+
     /// Restores the process-global `bash_env_allowlist` on drop, including when
     /// an assertion panics. A manual restore at the end of a test is skipped on
     /// panic, which leaves a widened allowlist installed for every later test in
@@ -2818,6 +2853,7 @@ pub(crate) mod tests {
     #[test]
     fn test_atomic_knob_setters_and_readers() {
         let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         set_tool_output_threshold(123_456);
         assert_eq!(tool_output_threshold(), 123_456);
 
@@ -2879,18 +2915,24 @@ pub(crate) mod tests {
     fn test_bash_env_allowlist_names_that_can_never_apply_are_reported() {
         // Ordinary build variables are applicable, so nothing is reported.
         assert_eq!(
-            ignored_bash_env_allowlist_names(&["CFLAGS".to_string(), "KUBECONFIG".to_string()]),
+            ignored_bash_env_allowlist_names(&["CFLAGS".to_string(), "RUSTFLAGS".to_string()]),
             Vec::<String>::new()
         );
-        // Loader and shell-injection variables are never inherited, whatever the
-        // configuration says, so the no-op is named instead of staying silent.
+        // Both denylists are enforced by `allowed_child_env`, so both must be
+        // reported: loader/shell-injection names, and credential names (a
+        // configured `KUBECONFIG` is as inert as a configured `LD_PRELOAD`).
         assert_eq!(
             ignored_bash_env_allowlist_names(&[
                 "CFLAGS".to_string(),
                 "LD_PRELOAD".to_string(),
                 "BASH_ENV".to_string(),
+                "KUBECONFIG".to_string(),
             ]),
-            vec!["LD_PRELOAD".to_string(), "BASH_ENV".to_string()]
+            vec![
+                "LD_PRELOAD".to_string(),
+                "BASH_ENV".to_string(),
+                "KUBECONFIG".to_string()
+            ]
         );
     }
 
@@ -2900,6 +2942,7 @@ pub(crate) mod tests {
     #[test]
     fn test_apply_config_mutation_allowlist_and_atomics() {
         let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         let mut cfg = KervanConfig::default();
 
         // Mutating max_parallel_tools updates cfg and atomic
@@ -2983,6 +3026,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_reload_config_from_path() {
+        // `reload_config_from_path` writes the same atomics the knob tests do,
+        // so it has to hold the same lock and restore what it changed.
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.json");
 
@@ -3026,6 +3073,8 @@ pub(crate) mod tests {
 
     #[test]
     fn camel_case_secret_leaves_fail_closed() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         // Issue #181 pin: the secret gate keys on a lowercase contains(), so
         // the camelCase spellings the TS gateway loader reads are refused
         // exactly like their snake_case sources — verified by inspection
@@ -3042,6 +3091,8 @@ pub(crate) mod tests {
 
     #[test]
     fn string_coercion_retry_lands_on_the_normalized_leaf() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         // Issue #181 pin: a string value on a renamed numeric leaf takes the
         // coercion retry AND the normalized (camelCase) JSON path — the
         // mutation succeeds instead of failing on the uncoercible string,
@@ -3059,6 +3110,8 @@ pub(crate) mod tests {
 
     #[test]
     fn odd_cased_gateway_leaf_normalizes_to_the_serialized_spelling() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         // Issue #181: `DM_POLICY` (odd casing) used to skip the rename table
         // and land verbatim — serde ignored the unknown field, so the
         // mutation was a silent no-op. The case-insensitive leaf lookup
@@ -3205,6 +3258,8 @@ pub(crate) mod tests {
     /// reset them to the serde defaults (hardcoded model).
     #[test]
     fn reload_applies_profiles_only_edit() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.json");
 
@@ -3245,6 +3300,8 @@ pub(crate) mod tests {
     /// profile's values, so the persisted file and the running state agree.
     #[test]
     fn mutation_of_primary_profile_syncs_legacy_fields() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         let mut cfg = KervanConfig::default();
         cfg.model_profiles.insert(
             "fast".to_string(),
@@ -3283,6 +3340,8 @@ pub(crate) mod tests {
     /// privileged confirm gate, like `permissions.*` leaves).
     #[test]
     fn bare_permissions_key_is_allowed_and_privileged() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         assert!(is_allowed_config_key("permissions"));
         assert!(is_privileged_config_key("permissions"));
 
@@ -3298,6 +3357,8 @@ pub(crate) mod tests {
     /// mutation — both representations end up agreeing.
     #[test]
     fn legacy_model_edit_writes_through_to_active_profile() {
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = KnobGuard::capture();
         let mut cfg = KervanConfig {
             primary_profile: Some("primary".to_string()),
             ..Default::default()

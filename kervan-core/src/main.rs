@@ -510,11 +510,36 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     // here forever while holding one of the 64 client permits, so 64 silent
     // sockets would lock every legitimate client out.
     const PRE_HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+    // The idle timeout alone is too loose once reloads are counted: 8 reloads at
+    // 120 s each would hold a permit for 16 minutes. A single wall-clock bound on
+    // the whole pre-handshake phase keeps the permit hold time honest.
+    const PRE_HANDSHAKE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+    let pre_handshake_started = std::time::Instant::now();
     let (init_request, init_method) = {
         let mut recovery_served: usize = 0;
         loop {
+            let remaining = PRE_HANDSHAKE_TOTAL_TIMEOUT
+                .checked_sub(pre_handshake_started.elapsed())
+                .unwrap_or(std::time::Duration::ZERO);
+            if remaining.is_zero() {
+                eprintln!(
+                    "Refusing client: pre-handshake phase exceeded {}s",
+                    PRE_HANDSHAKE_TOTAL_TIMEOUT.as_secs()
+                );
+                let _ = conn
+                    .send_error(
+                        None,
+                        JSONRPC_INVALID_REQUEST,
+                        format!(
+                            "Pre-handshake phase exceeded {}s",
+                            PRE_HANDSHAKE_TOTAL_TIMEOUT.as_secs()
+                        ),
+                    )
+                    .await;
+                return;
+            }
             let read = tokio::time::timeout(
-                PRE_HANDSHAKE_IDLE_TIMEOUT,
+                PRE_HANDSHAKE_IDLE_TIMEOUT.min(remaining),
                 ipc::lifecycle::lc_read_next_init_request(&mut conn),
             )
             .await;
@@ -522,10 +547,22 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 Ok(Some(pair)) => pair,
                 Ok(None) => return,
                 Err(_) => {
+                    // Tell the client rather than dropping the socket silently:
+                    // the recovery-cap path below does the same.
                     eprintln!(
                         "Refusing client: no request within {}s of connecting",
                         PRE_HANDSHAKE_IDLE_TIMEOUT.as_secs()
                     );
+                    let _ = conn
+                        .send_error(
+                            None,
+                            JSONRPC_INVALID_REQUEST,
+                            format!(
+                                "No request within {}s of connecting",
+                                PRE_HANDSHAKE_IDLE_TIMEOUT.as_secs()
+                            ),
+                        )
+                        .await;
                     return;
                 }
             };

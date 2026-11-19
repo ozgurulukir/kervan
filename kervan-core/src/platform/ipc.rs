@@ -135,18 +135,22 @@ pub fn peer_identity(stream: &TransportStream) -> PeerIdentity {
     // SO_PEERCRED)`, and the failure mode of folding it into `Unknown` would be
     // to serve a connection whose identity was never established.
     let peer_euid = match stream.peer_creds() {
-        Ok(credentials) => credentials.euid(),
+        // `euid()` returning `None` on a unix socket is as unverifiable as an
+        // error: neither leaves an identity to compare.
+        Ok(credentials) => match credentials.euid() {
+            Some(euid) => euid,
+            None => return PeerIdentity::Unverifiable,
+        },
         Err(_) => return PeerIdentity::Unverifiable,
     };
 
-    match peer_euid {
-        Some(peer) if !peer_is_trusted(Some(peer), daemon_euid) => PeerIdentity::DifferentUser {
+    if !peer_is_trusted(Some(peer_euid), daemon_euid) {
+        return PeerIdentity::DifferentUser {
             daemon_euid,
-            peer_euid: peer,
-        },
-        Some(peer) => PeerIdentity::SameUser(Some(peer)),
-        None => PeerIdentity::Unknown,
+            peer_euid,
+        };
     }
+    PeerIdentity::SameUser(Some(peer_euid))
 }
 
 /// Windows named pipes do not expose a uid to compare, so the transport ACL
