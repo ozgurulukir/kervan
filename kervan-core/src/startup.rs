@@ -16,6 +16,11 @@ use std::sync::Arc;
 /// connecting.
 const SHUTDOWN_CHECK_INTERVAL_MS: u64 = 500;
 
+/// Ceiling on simultaneous IPC clients. Each client owns a QueryEngine plus
+/// broadcast, cron and wake subscribers, so this is a resource bound, not a
+/// style preference (#457 finding 4b).
+const MAX_CONCURRENT_CLIENTS: usize = 64;
+
 use kervan_core::{api, config, engine, ipc, permissions, state, tools};
 
 use api::client::ApiClientConfig;
@@ -1984,6 +1989,10 @@ pub(super) async fn run_accept_loop(
     should_exit: &Arc<AtomicBool>,
 ) {
     let should_exit_clone = Arc::clone(should_exit);
+    // Bound simultaneous clients (#457 finding 4b). Every accepted connection
+    // spawns broadcast, cron and wake subscribers, so an unbounded accept loop
+    // is a resource-exhaustion path.
+    let client_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CLIENTS));
     loop {
         if should_exit.load(Ordering::Relaxed) {
             eprintln!("should_exit detected — breaking accept loop");
@@ -2012,9 +2021,22 @@ pub(super) async fn run_accept_loop(
                 break;
             }
             Some(Ok(conn)) => {
+                let permit = match Arc::clone(&client_slots).try_acquire_owned() {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        eprintln!(
+                            "Refusing client: {} connections already active (limit {})",
+                            MAX_CONCURRENT_CLIENTS, MAX_CONCURRENT_CLIENTS
+                        );
+                        drop(conn);
+                        continue;
+                    }
+                };
                 eprintln!("Client connected");
                 let client_shared = shared.clone();
                 tokio::spawn(async move {
+                    // Held for the lifetime of the connection.
+                    let _permit = permit;
                     crate::handle_client(conn, client_shared).await;
                 });
             }

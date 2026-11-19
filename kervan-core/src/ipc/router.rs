@@ -10,7 +10,10 @@ use super::protocol::JsonRpcRequest;
 pub enum RouterError {
     #[error("Unknown method: {0}")]
     UnknownMethod(String),
-    #[error("Invalid params: {0}")]
+    // The detail is kept for the daemon log only. `Display` is what reaches the
+    // peer, and it deliberately omits the text: serde's message names internal
+    // Rust types and field names (#457 finding 3).
+    #[error("Invalid params")]
     InvalidParams(String),
 }
 
@@ -941,7 +944,38 @@ mod tests {
         assert_eq!(err.to_string(), "Unknown method: foo");
 
         let err = RouterError::InvalidParams("bad field".to_string());
-        assert_eq!(err.to_string(), "Invalid params: bad field");
+        assert_eq!(err.to_string(), "Invalid params");
+    }
+
+    #[test]
+    fn test_invalid_params_display_does_not_leak_internals() {
+        // #457 finding 3: the peer must not see serde's internal type and field
+        // names, but the daemon log still needs them.
+        let err = RouterError::InvalidParams("missing field `cwd` at line 1 column 12".to_string());
+        assert_eq!(err.to_string(), "Invalid params");
+        assert!(format!("{:?}", err).contains("cwd"));
+    }
+
+    #[test]
+    fn test_method_classification_is_pinned_against_serde_wording() {
+        // Classification still leans on serde's English phrasing. These two
+        // assertions pin the phrasings in use, so a serde upgrade that renames
+        // them fails HERE instead of silently reclassifying errors at runtime.
+        let err =
+            parse_client_method(&make_request("no_such_method_at_all", json!({}))).unwrap_err();
+        assert!(
+            matches!(&err, RouterError::UnknownMethod(_)),
+            "unknown method misclassified as {:?}",
+            err
+        );
+
+        let err =
+            parse_client_method(&make_request("initialize", json!({"model": "test"}))).unwrap_err();
+        assert!(
+            matches!(&err, RouterError::InvalidParams(_)),
+            "bad params misclassified as {:?}",
+            err
+        );
     }
 
     #[test]

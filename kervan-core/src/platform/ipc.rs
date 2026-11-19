@@ -88,6 +88,62 @@ pub async fn accept(listener: &TransportListener) -> io::Result<TransportStream>
     listener.accept().await
 }
 
+/// Outcome of identifying the process on the other end of a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerIdentity {
+    /// The peer runs as the same effective user as the daemon (the only
+    /// supported case). Carries the uid when the platform reports it.
+    SameUser(Option<u32>),
+    /// The peer runs as a different effective user; the connection must be
+    /// refused (#457 finding 1).
+    DifferentUser { daemon_euid: u32, peer_euid: u32 },
+    /// The platform cannot report peer credentials, so the OS-level ACL on the
+    /// transport is the only boundary (Windows named pipes are created
+    /// owner-only).
+    Unknown,
+}
+
+/// Should a peer with `peer_euid` be allowed to talk to a daemon running as
+/// `daemon_euid`?
+///
+/// Pure, so the policy is testable without a second operating-system user:
+/// equal uids pass, a differing uid is refused, and an unreportable uid falls
+/// back to the transport ACL rather than locking every client out.
+pub fn peer_is_trusted(peer_euid: Option<u32>, daemon_euid: u32) -> bool {
+    match peer_euid {
+        Some(peer) => peer == daemon_euid,
+        None => true,
+    }
+}
+
+/// Identify the effective user of an accepted connection.
+#[cfg(unix)]
+pub fn peer_identity(stream: &TransportStream) -> PeerIdentity {
+    use interprocess::local_socket::traits::StreamCommon as _;
+
+    let daemon_euid = unsafe { libc::geteuid() };
+    let peer_euid = stream
+        .peer_creds()
+        .ok()
+        .and_then(|credentials| credentials.euid());
+
+    match peer_euid {
+        Some(peer) if !peer_is_trusted(Some(peer), daemon_euid) => PeerIdentity::DifferentUser {
+            daemon_euid,
+            peer_euid: peer,
+        },
+        Some(peer) => PeerIdentity::SameUser(Some(peer)),
+        None => PeerIdentity::Unknown,
+    }
+}
+
+/// Windows named pipes do not expose a uid to compare; the pipe is created
+/// owner-only, so the transport ACL is the boundary.
+#[cfg(not(unix))]
+pub fn peer_identity(_stream: &TransportStream) -> PeerIdentity {
+    PeerIdentity::Unknown
+}
+
 /// Split a transport stream into an exclusive buffered reader and writer
 /// (concurrent full-duplex use is safe). This is the single splitting funnel
 /// used by the server, clients and tests.
@@ -101,3 +157,54 @@ pub type BufReaderTransport = tokio::io::BufReader<TransportReadHalf>;
 
 /// Buffered writer over a transport write half.
 pub type BufWriterTransport = tokio::io::BufWriter<TransportWriteHalf>;
+
+#[cfg(test)]
+mod peer_identity_tests {
+    use super::*;
+
+    #[test]
+    fn same_euid_is_trusted() {
+        assert!(peer_is_trusted(Some(1000), 1000));
+    }
+
+    #[test]
+    fn different_euid_is_refused() {
+        // Root is the case that matters: the daemon runs unprivileged, so a
+        // privileged peer is still not the same identity.
+        assert!(!peer_is_trusted(Some(0), 1000));
+        assert!(!peer_is_trusted(Some(1001), 1000));
+    }
+
+    #[test]
+    fn unreportable_euid_falls_back_to_the_transport_acl() {
+        // Windows named pipes report no uid and are created owner-only, so the
+        // fallback must not lock every client out.
+        assert!(peer_is_trusted(None, 1000));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepted_same_process_connection_reports_this_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer.sock");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let listener = bind(&path).unwrap();
+            let connect_path = path.clone();
+            let client = tokio::spawn(async move { connect(&connect_path).await });
+            let accepted = accept(&listener).await.unwrap();
+            let _client_stream = client.await.unwrap().unwrap();
+
+            match peer_identity(&accepted) {
+                PeerIdentity::SameUser(Some(uid)) => {
+                    assert_eq!(uid, unsafe { libc::geteuid() });
+                }
+                other => panic!("expected SameUser, got {other:?}"),
+            }
+        });
+    }
+}

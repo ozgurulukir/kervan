@@ -496,17 +496,63 @@ impl Drop for SubmitterGuard {
 /// Handle a single client connection. Each client gets its own QueryEngine
 /// with independent conversation history.
 async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
-    // Wait for initialize request (handshake + protocol/resume validation)
-    let (init_request, init_method) = loop {
-        let (req, method) = match ipc::lifecycle::lc_read_next_init_request(&mut conn).await {
-            Some(pair) => pair,
-            None => return,
-        };
-        if let Some(rpc) = recovery::RecoveryRpc::from_method(&method) {
-            recovery::serve(&mut conn, &shared, rpc, req.id.clone()).await;
-            continue;
+    // Wait for initialize request (handshake + protocol/resume validation).
+    //
+    // Bounded (#457 finding 4c): without a cap a peer that never initialises can
+    // park in this loop forever, and every `config.reload` served before the
+    // handshake costs a configuration re-read plus a trust-registry re-parse.
+    const MAX_PRE_HANDSHAKE_REQUESTS: usize = 32;
+    const MAX_PRE_HANDSHAKE_RECOVERY_RPCS: usize = 8;
+    let (init_request, init_method) = {
+        let mut seen_requests: usize = 0;
+        let mut recovery_served: usize = 0;
+        loop {
+            seen_requests += 1;
+            if seen_requests > MAX_PRE_HANDSHAKE_REQUESTS {
+                eprintln!(
+                    "Refusing client: exceeded {} requests without initialize",
+                    MAX_PRE_HANDSHAKE_REQUESTS
+                );
+                let _ = conn
+                    .send_error(
+                        None,
+                        JSONRPC_INVALID_REQUEST,
+                        format!(
+                            "Exceeded {} pre-handshake requests without 'initialize'",
+                            MAX_PRE_HANDSHAKE_REQUESTS
+                        ),
+                    )
+                    .await;
+                return;
+            }
+            let (req, method) = match ipc::lifecycle::lc_read_next_init_request(&mut conn).await {
+                Some(pair) => pair,
+                None => return,
+            };
+            if let Some(rpc) = recovery::RecoveryRpc::from_method(&method) {
+                recovery_served += 1;
+                if recovery_served > MAX_PRE_HANDSHAKE_RECOVERY_RPCS {
+                    eprintln!(
+                        "Refusing client: exceeded {} pre-handshake recovery requests",
+                        MAX_PRE_HANDSHAKE_RECOVERY_RPCS
+                    );
+                    let _ = conn
+                        .send_error(
+                            Some(req.id),
+                            JSONRPC_INVALID_REQUEST,
+                            format!(
+                                "Exceeded {} pre-handshake recovery requests",
+                                MAX_PRE_HANDSHAKE_RECOVERY_RPCS
+                            ),
+                        )
+                        .await;
+                    return;
+                }
+                recovery::serve(&mut conn, &shared, rpc, req.id.clone()).await;
+                continue;
+            }
+            break (req, method);
         }
-        break (req, method);
     };
     let (init_id, init_cwd, init_model, init_shared_session_id) =
         match ipc::lifecycle::lc_validate_initialize(&mut conn, init_request, init_method).await {
