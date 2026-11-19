@@ -56,9 +56,10 @@ pub(crate) const SENSITIVE_ENV_KEYS: &[&str] = &[
 /// inherited" and users opt specific names back in with
 /// `bash_env_allowlist` in the config.
 ///
-/// Deliberately absent: `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`,
-/// `SHELLOPTS`, `PS4` (shell behaviour injection) and `SSH_AUTH_SOCK`,
-/// `KUBECONFIG`, `DOCKER_HOST` (credential surface).
+/// Not inheritable at all: `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`,
+/// `SHELLOPTS`, `PS4`, `IFS` (see `NEVER_INHERIT_ENV_KEYS`) and
+/// `SSH_AUTH_SOCK`, `KUBECONFIG`, `DOCKER_HOST` (see `SENSITIVE_ENV_KEYS`).
+/// Naming any of them in `bash_env_allowlist` does not re-admit them.
 pub(crate) const SAFE_ENV_KEYS: &[&str] = &[
     "PATH",
     "HOME",
@@ -85,6 +86,27 @@ pub(crate) const SAFE_ENV_KEYS: &[&str] = &[
 /// nothing under `XDG_` is a credential.
 pub(crate) const SAFE_ENV_PREFIXES: &[&str] = &["LC_", "XDG_"];
 
+/// Variables never inherited, even when named in `bash_env_allowlist`.
+///
+/// These change how the child's dynamic loader or shell behaves, which is code
+/// execution inside the tool rather than configuration. `SENSITIVE_ENV_KEYS`
+/// covers credentials; this covers the injection surface, so the promise in the
+/// `SAFE_ENV_KEYS` doc comment is enforced rather than merely implied by
+/// absence from the allowlist.
+pub(crate) const NEVER_INHERIT_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "LD_DEBUG",
+    "BASH_ENV",
+    "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PS4",
+    "IFS",
+    "PROMPT_COMMAND",
+];
+
 /// Select the variables a Bash child inherits.
 ///
 /// Pure so the policy is unit-testable without mutating the process
@@ -110,6 +132,12 @@ pub(crate) fn allowed_child_env(
         if SENSITIVE_ENV_KEYS
             .iter()
             .any(|sensitive| *sensitive == name.as_ref())
+        {
+            continue;
+        }
+        if NEVER_INHERIT_ENV_KEYS
+            .iter()
+            .any(|blocked| *blocked == name.as_ref())
         {
             continue;
         }
@@ -713,6 +741,29 @@ mod tests {
             .map(|(_, value)| value.to_string_lossy().into_owned())
             .unwrap();
         assert_eq!(path, "/usr/local/bin:/usr/bin:/bin");
+    }
+
+    #[test]
+    fn env_extra_cannot_readmit_loader_or_shell_injection_vars() {
+        let ambient: Vec<(OsString, OsString)> = vec![
+            ("LD_PRELOAD".into(), "/tmp/evil.so".into()),
+            ("BASH_ENV".into(), "/tmp/evil.sh".into()),
+            ("MY_BUILD_FLAG".into(), "1".into()),
+        ];
+        let extra = [
+            "LD_PRELOAD".to_string(),
+            "BASH_ENV".to_string(),
+            "MY_BUILD_FLAG".to_string(),
+        ];
+        let names: Vec<String> = allowed_child_env(&ambient, &extra)
+            .iter()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+
+        assert!(!names.contains(&"LD_PRELOAD".to_string()));
+        assert!(!names.contains(&"BASH_ENV".to_string()));
+        // Opting a plain variable back in still works.
+        assert!(names.contains(&"MY_BUILD_FLAG".to_string()));
     }
 
     #[test]

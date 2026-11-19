@@ -2049,6 +2049,9 @@ pub fn is_allowed_config_key(key: &str) -> bool {
             // Env pass-through for Bash children. Allowed so it is hot-reloadable
             // instead of needing a restart, but privileged below: it widens what
             // a subprocess can see, so a silent agent-driven change is not ok.
+            // Scope of that gate: the IPC (config.set) path only. Anyone who can
+            // write config.json and trigger a reload applies it regardless —
+            // true of every privileged key, not just this one.
             | "bash_env_allowlist"
             | "max_parallel_tools"
             | "primary_profile"
