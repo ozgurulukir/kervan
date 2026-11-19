@@ -45,7 +45,11 @@ export default {
   "*.rs": [
     "rustfmt --edition 2021",
     () => [
-      "cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
+      // `-D warnings` so this gate and `npm run lint` judge the crate by the
+      // same rule. Without it a commit carrying a clippy warning passed the
+      // hook and then failed `verify-all`, which teaches people to trust
+      // neither.
+      "cargo clippy --manifest-path kervan-core/Cargo.toml --all-targets --all-features -- -D warnings",
       "cargo check --manifest-path kervan-core/Cargo.toml --all-targets --all-features",
     ],
   ],
