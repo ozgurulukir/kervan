@@ -124,6 +124,84 @@ pub(crate) fn allowed_child_env(
     selected
 }
 
+/// Environment variables that commonly steer builds and toolchains. If one is
+/// set for the daemon but is not allowlisted, a Bash child cannot see it, which
+/// surfaces later as an unexplained build failure ("it worked before"). Named
+/// here so the daemon can warn once at startup instead.
+pub const BUILD_ENV_OF_INTEREST: &[&str] = &[
+    "CC",
+    "CXX",
+    "CFLAGS",
+    "CXXFLAGS",
+    "CPPFLAGS",
+    "LDFLAGS",
+    "RUSTFLAGS",
+    "PKG_CONFIG_PATH",
+    "GOPATH",
+    "GOFLAGS",
+    "JAVA_HOME",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "NIX_PATH",
+    "NIX_PROFILES",
+    "KUBECONFIG",
+    "SSH_AUTH_SOCK",
+    "DOCKER_HOST",
+    "AWS_PROFILE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+];
+
+/// The gap between the daemon's environment and what a Bash child inherits.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct EnvAllowlistGaps {
+    /// Set for the daemon, absent from children, and addable via
+    /// `bash_env_allowlist`.
+    pub addable: Vec<String>,
+    /// Set for the daemon, absent from children, and never addable because the
+    /// name is on the sensitive denylist.
+    pub blocked: Vec<String>,
+}
+
+impl EnvAllowlistGaps {
+    pub fn is_empty(&self) -> bool {
+        self.addable.is_empty() && self.blocked.is_empty()
+    }
+}
+
+/// Compare `ambient` against the allowlist policy for the build variables
+/// operators actually rely on, so startup can name them instead of letting the
+/// change stay silent.
+pub fn env_allowlist_gaps(ambient: &[(OsString, OsString)]) -> EnvAllowlistGaps {
+    let extra = crate::config::bash_env_allowlist_extra();
+    let mut gaps = EnvAllowlistGaps::default();
+
+    for name in BUILD_ENV_OF_INTEREST {
+        if !ambient.iter().any(|(key, _)| key.to_str() == Some(*name)) {
+            continue;
+        }
+        let candidate = [(OsString::from(*name), OsString::from(""))];
+        let inherited = allowed_child_env(&candidate, &extra)
+            .iter()
+            .any(|(key, _)| key.to_str() == Some(*name));
+        if inherited {
+            continue;
+        }
+        if SENSITIVE_ENV_KEYS.contains(name) {
+            gaps.blocked.push((*name).to_string());
+        } else {
+            gaps.addable.push((*name).to_string());
+        }
+    }
+    gaps
+}
+
 /// BashTool - executes shell commands via /bin/bash -c
 ///
 /// Optionally wraps commands through a sandbox (Bubblewrap / Docker) when
@@ -238,7 +316,11 @@ impl Tool for BashTool {
             None => String::new(),
         };
         format!(
-            "Execute bash commands. Use this to run shell commands on the system.{}",
+            "Execute bash commands. Use this to run shell commands on the system.{}\n\
+             The child environment is rebuilt from an allowlist (PATH, HOME, USER, SHELL, TERM, \
+             LANG, LC_*, XDG_*, toolchain homes); any other variable is NOT inherited. If a build \
+             needs something like CC, CFLAGS or RUSTFLAGS that is missing, ask the operator to add \
+             it to \"bash_env_allowlist\" rather than working around it.",
             sandbox_desc
         )
     }
@@ -631,6 +713,24 @@ mod tests {
             .map(|(_, value)| value.to_string_lossy().into_owned())
             .unwrap();
         assert_eq!(path, "/usr/local/bin:/usr/bin:/bin");
+    }
+
+    #[test]
+    fn env_gaps_name_addable_and_blocked_variables() {
+        let ambient: Vec<(OsString, OsString)> = vec![
+            ("CFLAGS".into(), "-O2".into()),
+            ("PATH".into(), "/usr/bin".into()),
+            ("KUBECONFIG".into(), "/tmp/kube".into()),
+        ];
+        let gaps = env_allowlist_gaps(&ambient);
+        assert_eq!(gaps.addable, vec!["CFLAGS".to_string()]);
+        assert_eq!(gaps.blocked, vec!["KUBECONFIG".to_string()]);
+    }
+
+    #[test]
+    fn env_gaps_are_silent_when_nothing_interesting_is_set() {
+        let ambient: Vec<(OsString, OsString)> = vec![("PATH".into(), "/usr/bin".into())];
+        assert!(env_allowlist_gaps(&ambient).is_empty());
     }
 
     #[cfg(unix)]

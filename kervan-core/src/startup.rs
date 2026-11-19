@@ -426,6 +426,27 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
     // both are enforced deep inside tools that carry no config handle.
     config::init_bash_max_timeout_ms(kervan_config.bash_max_timeout_ms);
     config::init_bash_env_allowlist(kervan_config.bash_env_allowlist.clone());
+
+    // One-time warning: the Bash tool rebuilds child environments from an
+    // allowlist (#443), so a build variable the daemon has but the allowlist
+    // does not name will be missing inside Bash calls. Say it at boot instead of
+    // letting it surface later as an unexplained build failure.
+    {
+        let ambient: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
+        let gaps = tools::builtins::bash_tool::env_allowlist_gaps(&ambient);
+        if !gaps.addable.is_empty() {
+            eprintln!(
+                "Warning: these environment variables are set for the daemon but are NOT passed to Bash tool children: {}. Add them to \"bash_env_allowlist\" in config.json if builds need them.",
+                gaps.addable.join(", ")
+            );
+        }
+        if !gaps.blocked.is_empty() {
+            eprintln!(
+                "Warning: these credential/loader variables are never passed to Bash tool children: {}. Point the tool at its own config instead (e.g. ~/.kube/config for kubectl).",
+                gaps.blocked.join(", ")
+            );
+        }
+    }
     config::init_max_parallel_tools(kervan_config.max_parallel_tools);
     // Install the fleet event feed global so emit sites (wake, mailbox,
     // executor, remote dispatch) record activity. Before this install — and
