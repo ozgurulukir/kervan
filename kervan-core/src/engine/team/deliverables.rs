@@ -304,7 +304,11 @@ async fn resolve_artifact_targets(
         }
     };
 
-    let normalized_pointer = match crate::tools::builtins::path_utils::resolve_and_validate_path(
+    // The pointer is a symlink this workspace maintains (<name>.<ext> →
+    // <name>.v<n>.<ext>), so it needs the pointer-aware validator. The strict
+    // one refuses the link this code created on the previous revision, which
+    // silently dropped every second revision of a deliverable.
+    let normalized_pointer = match crate::tools::builtins::path_utils::resolve_and_validate_pointer(
         &pointer_rel.to_string_lossy(),
         cwd,
         &[],
