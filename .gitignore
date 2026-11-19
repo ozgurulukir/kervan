@@ -77,3 +77,15 @@ BAOCLAW.md
 **/.arch_audit_tmp/
 kervan-core/audit-security-report.md
 kervan-core/docs/audit/
+
+# Local machine state (per-checkout; never repo content)
+.claude/
+.zcode/
+# GitNexus-generated index notes (regenerated locally; this repo uses KERVAN.md)
+CLAUDE.md
+# Generated marketing asset; no doc references it
+assets/social-card.png
+# Workspace-scoped Kervan store for the nested crate: catalog events, backups
+kervan-core/.kervan/
+# One-off audit engine for a historical plan's gap list
+scripts/verify_gaps.py
