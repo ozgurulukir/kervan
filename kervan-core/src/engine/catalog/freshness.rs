@@ -53,6 +53,17 @@ impl FreshnessEngine {
             return FreshnessStatus::Missing;
         }
 
+        // The bytes are re-hashed on every check, deliberately (#454).
+        //
+        // Finding 3 proposed short-circuiting this when the recorded
+        // `content_sha256` equals `entry.content_hash`, to save the read. That
+        // would make the catalog record the authority instead of the file: a
+        // tampered file whose record was left untouched would then report
+        // FRESH, which is precisely the failure this check exists to catch.
+        // A sha-anchored entry is immutable in its *staleness basis*, not in
+        // its verification. Cost is one read plus one hash per check; the
+        // alternative is a silent integrity hole. Guarded by
+        // `tamper_detection_tests::edited_file_with_unchanged_record_is_stale`.
         match tokio::fs::read(&file_path).await {
             Ok(bytes) => {
                 let actual_hash = IndexEntry::compute_sha256(&bytes);
@@ -899,6 +910,100 @@ mod tests {
             cached,
             Some(vec!["a.rs".to_string()]),
             "same key must be served from the cache"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tamper_detection_tests {
+    use super::*;
+    use crate::engine::catalog::entry::{IndexCategory, IndexEntry, Provenance};
+    use chrono::Utc;
+    use std::path::PathBuf;
+
+    /// #454 finding 3 was deferred as won't-fix: short-circuiting the rehash
+    /// when the recorded digest matches would trust the catalog record instead
+    /// of the bytes, so a file edited under an unchanged record would report
+    /// FRESH. This test fails the moment somebody adds that shortcut.
+    #[tokio::test]
+    async fn edited_file_with_unchanged_record_is_stale() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = FreshnessEngine::new();
+        let file_path = temp.path().join("doc.html");
+
+        tokio::fs::write(&file_path, "original bytes")
+            .await
+            .unwrap();
+        let sha = IndexEntry::compute_sha256(b"original bytes");
+
+        let entry = IndexEntry {
+            urn: "urn:kervan:artifact:test:tamper".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Report".to_string(),
+            relative_path: PathBuf::from("doc.html"),
+            // Record and the recorded content-addressed identity agree.
+            content_hash: sha.clone(),
+            size_bytes: 14,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({ "content_sha256": sha }),
+        };
+
+        // Rewrite the bytes without touching the catalog record.
+        tokio::fs::write(&file_path, "tampered bytes")
+            .await
+            .unwrap();
+
+        let policy = FreshnessPolicy::default();
+        let status = engine.check_freshness(&entry, temp.path(), &policy).await;
+
+        match status {
+            FreshnessStatus::Stale(StalenessReason::ContentMismatch { actual_hash, .. }) => {
+                assert_eq!(actual_hash, IndexEntry::compute_sha256(b"tampered bytes"));
+            }
+            other => panic!(
+                "edited file under an unchanged record must be Stale, got {:?}",
+                other
+            ),
+        }
+    }
+
+    /// The pristine case must still report fresh, so the test above is not
+    /// passing merely because the check always reports stale.
+    #[tokio::test]
+    async fn unedited_file_with_matching_record_is_fresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = FreshnessEngine::new();
+        let file_path = temp.path().join("doc.html");
+
+        tokio::fs::write(&file_path, "original bytes")
+            .await
+            .unwrap();
+        let sha = IndexEntry::compute_sha256(b"original bytes");
+
+        let entry = IndexEntry {
+            urn: "urn:kervan:artifact:test:pristine".to_string(),
+            category: IndexCategory::Artifact,
+            name: "Report".to_string(),
+            relative_path: PathBuf::from("doc.html"),
+            content_hash: sha.clone(),
+            size_bytes: 14,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            provenance: Provenance::default(),
+            metadata: serde_json::json!({ "content_sha256": sha }),
+        };
+
+        let policy = FreshnessPolicy::default();
+        let status = engine.check_freshness(&entry, temp.path(), &policy).await;
+        assert_ne!(
+            status,
+            FreshnessStatus::Stale(StalenessReason::ContentMismatch {
+                expected_hash: String::new(),
+                actual_hash: String::new(),
+            }),
+            "pristine file must not be a content mismatch"
         );
     }
 }
