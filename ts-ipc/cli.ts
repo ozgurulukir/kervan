@@ -1291,6 +1291,7 @@ async function main() {
   const initParams = {
     cwd: effectiveCwd,
     settings: { ...thinkingSettings },
+    protocol_version: "1",
     shared_session_id: "default",
   };
 

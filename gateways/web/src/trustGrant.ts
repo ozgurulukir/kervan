@@ -93,6 +93,7 @@ export async function grantWorkspaceTrust(
     await ipc.request("initialize", {
       cwd: opts.cwd,
       settings: {},
+      protocol_version: "1",
       shared_session_id: TRUST_GRANT_SESSION,
     });
 

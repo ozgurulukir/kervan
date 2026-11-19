@@ -559,12 +559,12 @@ async function main() {
       currentSessionId: sharedSessionId,
     };
 
-    // Both connections must initialize with identical params: the daemon
-    // derives the shared session key from cwd + shared_session_id, so the
-    // control connection only reaches the submitter's session if they match.
+    // Both connections must share identical init params so the daemon's
+    // shared session key (cwd + shared_session_id) matches across both.
     const initParams = {
       cwd: wsCwd,
       settings: {},
+      protocol_version: "1",
       shared_session_id: sharedSessionId,
     };
 

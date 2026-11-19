@@ -27,6 +27,7 @@ export function buildTuiInitParams(config: IpcConfig): Record<string, unknown> {
     cwd: config.cwd || process.cwd(),
     model: config.model,
     settings: {},
+    protocol_version: "1",
     shared_session_id: "tui",
   };
 }

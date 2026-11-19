@@ -55,6 +55,7 @@ export async function connectToDaemon(
         const initParams = {
           cwd: telegramCwd,
           settings: {},
+          protocol_version: "1",
           shared_session_id: telegramSession,
         };
         const result = await client.request<InitializeResult>(
@@ -99,6 +100,7 @@ export async function connectToDaemon(
         const initParams = {
           cwd: telegramCwd,
           settings: {},
+          protocol_version: "1",
           shared_session_id: telegramSession,
         };
         const result = await client.request<InitializeResult>(
