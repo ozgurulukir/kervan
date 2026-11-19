@@ -420,6 +420,7 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
     // Same pattern for the Bash timeout ceiling and the parallel-tool cap:
     // both are enforced deep inside tools that carry no config handle.
     config::init_bash_max_timeout_ms(kervan_config.bash_max_timeout_ms);
+    config::init_bash_env_allowlist(kervan_config.bash_env_allowlist.clone());
     config::init_max_parallel_tools(kervan_config.max_parallel_tools);
     // Install the fleet event feed global so emit sites (wake, mailbox,
     // executor, remote dispatch) record activity. Before this install — and
