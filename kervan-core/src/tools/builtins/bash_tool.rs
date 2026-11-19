@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,6 +47,82 @@ pub(crate) const SENSITIVE_ENV_KEYS: &[&str] = &[
     "HF_TOKEN",
     "VERCEL_TOKEN",
 ];
+
+/// Environment variables passed through to a Bash child (issue #443-B).
+///
+/// The child environment is rebuilt from this allowlist rather than filtered
+/// by a denylist. A denylist can never be complete — any credential variable
+/// minted after this build would leak silently — so the default is "not
+/// inherited" and users opt specific names back in with
+/// `bash_env_allowlist` in the config.
+///
+/// Deliberately absent: `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`,
+/// `SHELLOPTS`, `PS4` (shell behaviour injection) and `SSH_AUTH_SOCK`,
+/// `KUBECONFIG`, `DOCKER_HOST` (credential surface).
+pub(crate) const SAFE_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "COLORTERM",
+    "PWD",
+    "TMPDIR",
+    "TZ",
+    "LANG",
+    "LANGUAGE",
+    "DISPLAY",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "SSH_TTY",
+    "XDG_RUNTIME_DIR",
+];
+
+/// Variable-name prefixes passed through wholesale. `LC_*` carries locale
+/// selection (needed for correct `sort`, `grep` ranges and terminal width);
+/// nothing under `XDG_` is a credential.
+pub(crate) const SAFE_ENV_PREFIXES: &[&str] = &["LC_", "XDG_"];
+
+/// Select the variables a Bash child inherits.
+///
+/// Pure so the policy is unit-testable without mutating the process
+/// environment. Rules, in order: allowed by name, by prefix, or by explicit
+/// configuration; then the sensitive denylist wins, so a name on both lists is
+/// dropped. `PATH` is always present with a sane fallback, because `env_clear`
+/// without it makes even `ls` unresolvable.
+pub(crate) fn allowed_child_env(
+    ambient: &[(OsString, OsString)],
+    extra: &[String],
+) -> Vec<(OsString, OsString)> {
+    let mut selected: Vec<(OsString, OsString)> = Vec::new();
+    for (key, value) in ambient {
+        let name = key.to_string_lossy();
+        let allowlisted = SAFE_ENV_KEYS.contains(&name.as_ref())
+            || SAFE_ENV_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            || extra.iter().any(|configured| configured == name.as_ref());
+        if !allowlisted {
+            continue;
+        }
+        if SENSITIVE_ENV_KEYS
+            .iter()
+            .any(|sensitive| *sensitive == name.as_ref())
+        {
+            continue;
+        }
+        selected.push((key.clone(), value.clone()));
+    }
+    if !selected.iter().any(|(key, _)| key == "PATH") {
+        selected.push((
+            OsString::from("PATH"),
+            OsString::from("/usr/local/bin:/usr/bin:/bin"),
+        ));
+    }
+    selected
+}
 
 /// BashTool - executes shell commands via /bin/bash -c
 ///
@@ -212,9 +289,15 @@ impl Tool for BashTool {
             cmd.arg(arg);
         }
 
-        // Sanitize child environment to prevent exfiltration of credentials
-        for key in SENSITIVE_ENV_KEYS {
-            cmd.env_remove(key);
+        // Environment hygiene (issue #443-B): rebuild the child environment
+        // from an allowlist instead of filtering a denylist. Anything not
+        // built in and not named in `bash_env_allowlist` is dropped, so a
+        // credential variable this build has never heard of does not leak.
+        let ambient: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let allowlisted = allowed_child_env(&ambient, &crate::config::bash_env_allowlist_extra());
+        cmd.env_clear();
+        for (key, value) in allowlisted {
+            cmd.env(key, value);
         }
 
         // Spawn the child as its own process-group leader so abort/timeout
@@ -481,6 +564,73 @@ mod tests {
             locality: Default::default(),
             caller_node_urn: None,
         }
+    }
+
+    #[test]
+    fn test_allowed_child_env_is_allowlisted() {
+        let ambient: Vec<(OsString, OsString)> = vec![
+            ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
+            ("HOME".into(), "/home/tester".into()),
+            ("LC_ALL".into(), "C.UTF-8".into()),
+            ("XDG_CACHE_HOME".into(), "/home/tester/.cache".into()),
+            // Neither allowlisted nor on the sensitive denylist: the old
+            // denylist model leaked exactly this kind of variable.
+            ("SOME_NEW_VENDOR_TOKEN".into(), "secret-value".into()),
+            // On the sensitive denylist.
+            ("OPENAI_API_KEY".into(), "sk-should-not-leak".into()),
+            // Shell-behaviour and loader injection surface.
+            ("BASH_ENV".into(), "/tmp/evil.sh".into()),
+            ("LD_PRELOAD".into(), "/tmp/evil.so".into()),
+            ("SSH_AUTH_SOCK".into(), "/tmp/agent.sock".into()),
+        ];
+        let selected = allowed_child_env(&ambient, &[]);
+        let names: Vec<String> = selected
+            .iter()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+
+        assert!(names.contains(&"PATH".to_string()));
+        assert!(names.contains(&"HOME".to_string()));
+        assert!(names.contains(&"LC_ALL".to_string()));
+        assert!(names.contains(&"XDG_CACHE_HOME".to_string()));
+        assert!(!names.contains(&"SOME_NEW_VENDOR_TOKEN".to_string()));
+        assert!(!names.contains(&"OPENAI_API_KEY".to_string()));
+        assert!(!names.contains(&"BASH_ENV".to_string()));
+        assert!(!names.contains(&"LD_PRELOAD".to_string()));
+        assert!(!names.contains(&"SSH_AUTH_SOCK".to_string()));
+    }
+
+    #[test]
+    fn test_allowed_child_env_extra_list_and_denylist_precedence() {
+        let ambient: Vec<(OsString, OsString)> = vec![
+            ("MY_BUILD_FLAG".into(), "1".into()),
+            ("OPENAI_API_KEY".into(), "sk-should-not-leak".into()),
+        ];
+
+        // Opting a name back in through the config works…
+        let selected = allowed_child_env(&ambient, &["MY_BUILD_FLAG".to_string()]);
+        let names: Vec<String> = selected
+            .iter()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&"MY_BUILD_FLAG".to_string()));
+
+        // …but the sensitive denylist still wins over the extra list.
+        let selected = allowed_child_env(&ambient, &["OPENAI_API_KEY".to_string()]);
+        let names: Vec<String> = selected
+            .iter()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert!(!names.contains(&"OPENAI_API_KEY".to_string()));
+
+        // PATH is always supplied so `env_clear` cannot make `ls` unresolvable.
+        assert!(names.contains(&"PATH".to_string()));
+        let path = selected
+            .iter()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, value)| value.to_string_lossy().into_owned())
+            .unwrap();
+        assert_eq!(path, "/usr/local/bin:/usr/bin:/bin");
     }
 
     #[cfg(unix)]

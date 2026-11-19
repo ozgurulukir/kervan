@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 struct RedactedSecret<'a>(&'a Option<String>);
 
@@ -203,6 +204,13 @@ pub struct KervanConfig {
     /// `timeout` above it is clamped down (default 600_000).
     #[serde(default = "default_bash_max_timeout_ms")]
     pub bash_max_timeout_ms: u64,
+    /// Extra environment variable names to pass through to Bash children on
+    /// top of the built-in allowlist (issue #443-B). A Bash child's environment
+    /// is rebuilt from an allowlist, so a variable that is neither built in nor
+    /// named here is *not* inherited — that is the point: a denylist can never
+    /// name every credential.
+    #[serde(default)]
+    pub bash_env_allowlist: Vec<String>,
     /// Maximum number of concurrency-safe tools executed in parallel per
     /// turn; excess requests queue on a semaphore (default 8).
     #[serde(default = "default_max_parallel_tools")]
@@ -1238,6 +1246,33 @@ pub fn bash_max_timeout_ms() -> u64 {
     BASH_MAX_TIMEOUT_MS.load(Ordering::Relaxed)
 }
 
+static BASH_ENV_ALLOWLIST_EXTRA: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
+
+fn bash_env_allowlist_slot() -> &'static RwLock<Vec<String>> {
+    BASH_ENV_ALLOWLIST_EXTRA.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Replace the configured extra pass-through list for Bash children.
+pub fn set_bash_env_allowlist(extra: Vec<String>) {
+    if let Ok(mut guard) = bash_env_allowlist_slot().write() {
+        *guard = extra;
+    }
+}
+
+/// Initialize the extra pass-through list from the loaded config.
+pub fn init_bash_env_allowlist(extra: Vec<String>) {
+    set_bash_env_allowlist(extra);
+}
+
+/// Environment variable names configured to pass through to Bash children in
+/// addition to the built-in allowlist.
+pub fn bash_env_allowlist_extra() -> Vec<String> {
+    bash_env_allowlist_slot()
+        .read()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
 static MAX_PARALLEL_TOOLS: AtomicUsize = AtomicUsize::new(default_max_parallel_tools());
 
 /// Set the process-wide parallel-tool cap. Clamped to minimum 1.
@@ -1274,6 +1309,7 @@ impl Default for KervanConfig {
             max_budget_usd: None,
             max_tokens: default_max_tokens(),
             bash_max_timeout_ms: default_bash_max_timeout_ms(),
+            bash_env_allowlist: Vec::new(),
             max_parallel_tools: default_max_parallel_tools(),
             micro_compact_min_age_secs: default_micro_compact_min_age_secs(),
             micro_compact_min_chars: default_micro_compact_min_chars(),
