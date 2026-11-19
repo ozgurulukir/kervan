@@ -48,6 +48,10 @@ struct WrapperSpec {
     value_flags: &'static [&'static str],
     /// Positional operands that come before the wrapped command begins.
     positionals: usize,
+    /// Flags that already fill a positional slot. `runuser -u root rm -rf /`
+    /// names the user with `-u`, so the optional username positional must not
+    /// then swallow `rm` as well.
+    filling_flags: &'static [&'static str],
 }
 
 fn wrapper_spec_of(name: &str) -> Option<WrapperSpec> {
@@ -74,22 +78,32 @@ fn wrapper_spec_of(name: &str) -> Option<WrapperSpec> {
                 "--close-from",
             ],
             positionals: 0,
+            filling_flags: &["-u", "--user"],
+        },
+        "pkexec" => WrapperSpec {
+            value_flags: &["--user"],
+            positionals: 0,
+            filling_flags: &[],
         },
         "env" => WrapperSpec {
             value_flags: &["-u", "-C", "-S", "--unset", "--chdir", "--split-string"],
             positionals: 0,
+            filling_flags: &[],
         },
         "timeout" => WrapperSpec {
             value_flags: &["-s", "-k", "--signal", "--kill-after"],
             positionals: 1,
+            filling_flags: &[],
         },
         "nice" => WrapperSpec {
             value_flags: &["-n", "--adjustment"],
             positionals: 0,
+            filling_flags: &[],
         },
         "ionice" => WrapperSpec {
             value_flags: &["-c", "-n", "-p", "--class", "--classdata", "--pid"],
             positionals: 0,
+            filling_flags: &[],
         },
         "xargs" => WrapperSpec {
             value_flags: &[
@@ -110,10 +124,12 @@ fn wrapper_spec_of(name: &str) -> Option<WrapperSpec> {
                 "--eof",
             ],
             positionals: 0,
+            filling_flags: &[],
         },
         "chroot" => WrapperSpec {
             value_flags: &["--userspec", "--groups"],
             positionals: 1,
+            filling_flags: &[],
         },
         "su" | "runuser" => WrapperSpec {
             value_flags: &[
@@ -129,18 +145,106 @@ fn wrapper_spec_of(name: &str) -> Option<WrapperSpec> {
                 "--supp-group",
             ],
             positionals: 1,
+            filling_flags: &["-u", "--user"],
         },
         "exec" => WrapperSpec {
             value_flags: &["-a"],
             positionals: 0,
+            filling_flags: &[],
         },
         "stdbuf" => WrapperSpec {
             value_flags: &["-i", "-o", "-e"],
             positionals: 0,
+            filling_flags: &[],
+        },
+        "flock" => WrapperSpec {
+            value_flags: &["-w", "-E", "--timeout", "--conflict-exit-code"],
+            positionals: 1,
+            filling_flags: &[],
+        },
+        "strace" | "ltrace" => WrapperSpec {
+            value_flags: &[
+                "-o",
+                "-p",
+                "-s",
+                "-e",
+                "-u",
+                "-a",
+                "-b",
+                "-I",
+                "--output",
+                "--attach",
+                "--user",
+                "--trace",
+                "--string-limit",
+            ],
+            positionals: 0,
+            filling_flags: &[],
+        },
+        "nsenter" => WrapperSpec {
+            value_flags: &["-t", "-S", "-G", "--target", "--setuid", "--setgid", "--wd"],
+            positionals: 0,
+            filling_flags: &[],
+        },
+        "unshare" => WrapperSpec {
+            value_flags: &["--map-user", "--map-group", "--setgroups"],
+            positionals: 0,
+            filling_flags: &[],
+        },
+        "script" => WrapperSpec {
+            value_flags: &[
+                "-c",
+                "-t",
+                "-T",
+                "-O",
+                "-I",
+                "-E",
+                "-B",
+                "--command",
+                "--timing",
+                "--log-timing",
+                "--log-out",
+                "--log-in",
+                "--echo",
+                "--log-io",
+            ],
+            positionals: 1,
+            filling_flags: &[],
+        },
+        "watch" => WrapperSpec {
+            value_flags: &["-n", "--interval"],
+            positionals: 0,
+            filling_flags: &[],
+        },
+        "chrt" => WrapperSpec {
+            value_flags: &["-p", "--pid"],
+            positionals: 1,
+            filling_flags: &[],
+        },
+        "taskset" => WrapperSpec {
+            value_flags: &["-c", "--cpu-list"],
+            positionals: 1,
+            filling_flags: &["-c", "--cpu-list"],
+        },
+        "systemd-run" => WrapperSpec {
+            value_flags: &[
+                "-u",
+                "-p",
+                "-E",
+                "--unit",
+                "--property",
+                "--setenv",
+                "--description",
+                "--slice",
+                "--working-directory",
+            ],
+            positionals: 0,
+            filling_flags: &[],
         },
         "nohup" | "setsid" | "time" | "command" | "builtin" | "busybox" => WrapperSpec {
             value_flags: &[],
             positionals: 0,
+            filling_flags: &[],
         },
         _ => return None,
     };
@@ -271,6 +375,13 @@ fn split_segments(cmd: &str) -> Vec<(char, String)> {
             '|' if current.trim_end().ends_with('>') || current.trim_end().ends_with('<') => {
                 current.push(c);
             }
+            // Subshell and case-pattern brackets delimit simple commands,
+            // and leaving `(rm` glued to `(` hides both the command and any
+            // redirect target (`(echo x > /etc/passwd)`).
+            '(' | ')' => {
+                out.push((separator, std::mem::take(&mut current)));
+                separator = ';';
+            }
             ';' | '\n' | '|' | '&' => {
                 out.push((separator, std::mem::take(&mut current)));
                 separator = c;
@@ -336,6 +447,10 @@ fn tokenize(segment: &str) -> Vec<String> {
 
 /// Assert one simple command's tokens against the rule set.
 fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), String> {
+    // Shell scaffolding is stripped before tokenizing: `(rm -rf /)`,
+    // `{ rm -rf /; }`, `! rm -rf /` and `then rm -rf /` all put something other
+    // than the command in command position.
+    let segment = strip_shell_scaffolding(segment);
     let tokens = tokenize(segment);
     if tokens.is_empty() {
         return Ok(());
@@ -345,15 +460,14 @@ fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), Str
     // and the command may be separated by wrappers (`sudo tee > /etc/passwd`).
     check_redirects(&tokens)?;
 
-    // Command strings hidden as arguments (`bash -c '<cmd>'`, `eval '<cmd>'`,
-    // `su -c '<cmd>'`) are commands too.
-    for payload in nested_command_payloads(&tokens) {
+    let (command, args) = effective_command(&tokens);
+
+    // A command string hidden as an argument (`bash -c '<cmd>'`, `eval '<cmd>'`,
+    // `su -c '<cmd>'`, `env -S '<cmd>'`) is a command. Only the effective
+    // command is a carrier — `echo eval 'rm -rf /'` merely prints text.
+    for payload in command_payloads(&command, &args) {
         check_command_at_depth(&payload, depth + 1)?;
     }
-
-    let Some((command, args)) = effective_command(&tokens) else {
-        return Ok(());
-    };
 
     // Piping straight into an interpreter: `curl … | bash`.
     if separator == '|' && INTERPRETER_NAMES.contains(&command.as_str()) {
@@ -377,6 +491,7 @@ fn check_segment(separator: char, segment: &str, depth: usize) -> Result<(), Str
         "rm" => check_rm(&args),
         "dd" => check_dd(&args),
         "chmod" => check_chmod(&args),
+        "tee" => check_tee(&args),
         "init" | "telinit" => {
             if args.iter().any(|a| a == "0" || a == "6") {
                 Err(format!(
@@ -409,44 +524,119 @@ fn is_mkfs(name: &str) -> bool {
     }
 }
 
-/// Command strings hidden as arguments to another shell or to `eval`.
-fn nested_command_payloads(tokens: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let name = basename(&tokens[i]).to_lowercase();
+/// Strip shell grouping and reserved words so the command sits in command
+/// position: `(rm -rf /)`, `{ rm -rf /; }`, `! rm -rf /`, `then rm -rf /`.
+fn strip_shell_scaffolding(segment: &str) -> &str {
+    const KEYWORDS: &[&str] = &[
+        "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "for", "case", "esac",
+        "in", "select", "function",
+    ];
+    let mut rest = segment;
+    loop {
+        let trimmed = rest.trim_start();
+        let without_grouping = trimmed.trim_start_matches(['(', '{', ')', '}', '!']);
+        if without_grouping.len() != trimmed.len() {
+            rest = without_grouping;
+            continue;
+        }
+        let word = trimmed
+            .split(char::is_whitespace)
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(';');
+        if !word.is_empty() && KEYWORDS.contains(&word) {
+            rest = &trimmed[word.len()..];
+            continue;
+        }
+        return trimmed;
+    }
+}
 
-        if name == "eval" {
-            let rest = tokens[i + 1..].join(" ");
+/// Command strings that `command` runs as a command line of their own.
+///
+/// `eval '<cmd>'`, `bash -c '<cmd>'`, `su -c '<cmd>'`, `env -S '<cmd>'`,
+/// `script -c '<cmd>'`, and the positional command of `watch`/`systemd-run`.
+fn command_payloads(command: &str, args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let name = command.to_lowercase();
+
+    if name == "eval" {
+        let rest = args.join(" ");
+        if !rest.trim().is_empty() {
+            out.push(rest);
+        }
+        return out;
+    }
+
+    let flag_carrier = INTERPRETER_NAMES.contains(&name.as_str())
+        || matches!(name.as_str(), "su" | "runuser" | "script");
+    if flag_carrier {
+        for (index, arg) in args.iter().enumerate() {
+            let is_command_flag = arg == "--command"
+                || arg == "-c"
+                || (arg.starts_with('-')
+                    && !arg.starts_with("--")
+                    && arg.len() > 1
+                    && arg[1..].contains('c'));
+            if is_command_flag {
+                if let Some(payload) = args.get(index + 1) {
+                    out.push(payload.clone());
+                }
+                break;
+            }
+        }
+    }
+
+    // `env -S '<cmd>'` / `--split-string` word-splits its value and execs the
+    // first word, so the value is a command.
+    if name == "env" {
+        // `env -S <value> <rest…>` splits `<value>` into words and appends
+        // `<rest…>`, so the whole tail is the command line it will execute.
+        let split_at = args
+            .iter()
+            .position(|arg| arg == "-S" || arg == "--split-string");
+        if let Some(index) = split_at {
+            let rest = args[index + 1..].join(" ");
             if !rest.trim().is_empty() {
                 out.push(rest);
             }
+        } else if let Some(index) = args
+            .iter()
+            .position(|arg| arg.starts_with("--split-string="))
+        {
+            let mut rest = args[index]
+                .trim_start_matches("--split-string=")
+                .to_string();
+            let tail = args[index + 1..].join(" ");
+            if !tail.trim().is_empty() {
+                rest.push(' ');
+                rest.push_str(&tail);
+            }
+            out.push(rest);
+        }
+    }
+
+    // `watch '<cmd>'` and `systemd-run … <cmd>` run their remaining arguments.
+    if matches!(name.as_str(), "watch" | "systemd-run") {
+        let mut index = 0;
+        while index < args.len() {
+            let arg = &args[index];
+            if arg.starts_with('-') && !arg.contains('=') && arg.len() > 1 {
+                // `-n 5` / `--interval 5` style: the value follows.
+                if matches!(arg.as_str(), "-n" | "-p" | "-E" | "-u" | "--interval") {
+                    index += 1;
+                }
+                index += 1;
+                continue;
+            }
             break;
         }
-
-        let takes_command =
-            INTERPRETER_NAMES.contains(&name.as_str()) || matches!(name.as_str(), "su" | "runuser");
-        if takes_command {
-            let mut j = i + 1;
-            while j < tokens.len() {
-                let flag = &tokens[j];
-                let is_command_flag = flag == "--command"
-                    || flag == "-c"
-                    || (flag.starts_with('-')
-                        && !flag.starts_with("--")
-                        && flag.len() > 1
-                        && flag[1..].contains('c'));
-                if is_command_flag {
-                    if let Some(payload) = tokens.get(j + 1) {
-                        out.push(payload.clone());
-                    }
-                    break;
-                }
-                j += 1;
-            }
+        let rest = args[index.min(args.len())..].join(" ");
+        if !rest.trim().is_empty() {
+            out.push(rest);
         }
-        i += 1;
     }
+
     out
 }
 
@@ -454,9 +644,12 @@ fn nested_command_payloads(tokens: &[String]) -> Vec<String> {
 /// commands, and return the command actually being run plus its arguments.
 ///
 /// `sudo -u root rm -rf /`, `env FOO=bar rm -rf /` and `timeout 10 rm -rf /`
-/// all resolve to `("rm", [...])`.
-fn effective_command(tokens: &[String]) -> Option<(String, Vec<String>)> {
+/// all resolve to `("rm", [...])`. `--` always ends option parsing, and a flag
+/// that already fills a wrapper's positional slot stops it from eating the
+/// command (`runuser -u root rm -rf /`).
+fn effective_command(tokens: &[String]) -> (String, Vec<String>) {
     let mut i = 0;
+    let mut last_wrapper = 0;
     while i < tokens.len() {
         let token = &tokens[i];
         // `KEY=value` environment assignment.
@@ -466,13 +659,21 @@ fn effective_command(tokens: &[String]) -> Option<(String, Vec<String>)> {
         }
         let name = basename(token).to_lowercase();
         let Some(spec) = wrapper_spec_of(&name) else {
-            return Some((name, tokens[i + 1..].to_vec()));
+            return (name, tokens[i + 1..].to_vec());
         };
 
+        last_wrapper = i;
         i += 1;
         let mut positionals = spec.positionals;
+        let mut positional_filled = false;
         while i < tokens.len() {
             let candidate = &tokens[i];
+
+            // `--` ends option parsing: whatever follows is the command.
+            if candidate == "--" {
+                i += 1;
+                break;
+            }
 
             if candidate.starts_with('-') && candidate.len() > 1 {
                 let flag = match candidate.find('=') {
@@ -480,6 +681,20 @@ fn effective_command(tokens: &[String]) -> Option<(String, Vec<String>)> {
                     None => candidate.as_str(),
                 };
                 let attached_value = candidate.contains('=');
+                // `env -S <cmd…>` hands the rest of the line to the shell it
+                // splits and execs, so nothing after it is a wrapper operand.
+                if name == "env"
+                    && (flag == "-S"
+                        || flag == "--split-string"
+                        || flag.starts_with("--split-string="))
+                {
+                    return (name, tokens[last_wrapper + 1..].to_vec());
+                }
+                if spec.filling_flags.contains(&flag)
+                    || attached_short_flag(spec.filling_flags, candidate)
+                {
+                    positional_filled = true;
+                }
                 i += 1;
                 // A value-taking flag consumes the following token, unless the
                 // value is attached (`--user=root`).
@@ -494,7 +709,7 @@ fn effective_command(tokens: &[String]) -> Option<(String, Vec<String>)> {
                 continue;
             }
 
-            if positionals > 0 {
+            if positionals > 0 && !positional_filled {
                 positionals -= 1;
                 i += 1;
                 continue;
@@ -502,8 +717,42 @@ fn effective_command(tokens: &[String]) -> Option<(String, Vec<String>)> {
 
             break;
         }
+
+        // `watch '<cmd>'` and `systemd-run … <cmd>` take a command *string*, so
+        // everything after their own options is that string rather than a bare
+        // executable name.
+        if wrapper_passes_command_string(&name) {
+            return (name, tokens[i..].to_vec());
+        }
     }
-    None
+
+    // Every token was consumed by wrapper options (`env -S '<cmd>'`,
+    // `sudo -u root`, `nice -n 10`). Report the innermost wrapper so a command
+    // string carried in one of its value flags is still inspected.
+    match tokens.get(last_wrapper) {
+        Some(token) => (
+            basename(token).to_lowercase(),
+            tokens[last_wrapper + 1..].to_vec(),
+        ),
+        None => (String::new(), Vec::new()),
+    }
+}
+
+/// Wrappers whose remaining arguments form a command *string* that they hand to
+/// a shell, rather than a single executable name plus its arguments.
+fn wrapper_passes_command_string(name: &str) -> bool {
+    matches!(name, "watch" | "systemd-run")
+}
+
+/// `-uroot` — a filling flag with its value glued on.
+fn attached_short_flag(filling_flags: &[&str], candidate: &str) -> bool {
+    filling_flags.iter().any(|flag| {
+        flag.len() == 2
+            && flag.starts_with('-')
+            && !flag.starts_with("--")
+            && candidate.len() > 2
+            && candidate.starts_with(flag)
+    })
 }
 
 fn basename(token: &str) -> &str {
@@ -688,7 +937,22 @@ fn check_dd(args: &[String]) -> Result<(), String> {
                     arg.trim()
                 ));
             }
+            // `of=` is a write redirect in disguise: it must obey the same
+            // protected-file rule as `>`.
+            check_write_target(&lower[index + 3..])?;
         }
+    }
+    Ok(())
+}
+
+/// `tee` writes its operands, so `… | tee /etc/passwd` is a redirect in
+/// disguise and gets the same treatment.
+fn check_tee(args: &[String]) -> Result<(), String> {
+    for arg in args {
+        if arg.starts_with('-') {
+            continue;
+        }
+        check_write_target(arg)?;
     }
     Ok(())
 }
@@ -1353,6 +1617,98 @@ mod tests {
         assert!(check_dangerous_command("mkfs /dev/sda1").is_err());
         assert!(check_dangerous_command("mkfs.ext4 /dev/sda1").is_err());
         assert!(check_dangerous_command("./mkfs-check.sh /dev/sda").is_ok());
+    }
+
+    #[test]
+    fn test_second_review_grouping_keywords_and_runuser() {
+        // Shell grouping used to hide the command behind the bracket, and a
+        // bracket glued to the redirect target defeated the write check.
+        assert!(check_dangerous_command("(rm -rf /)").is_err());
+        assert!(check_dangerous_command("( rm -rf / )").is_err());
+        assert!(check_dangerous_command("((rm -rf /))").is_err());
+        assert!(check_dangerous_command("{ rm -rf /; }").is_err());
+        assert!(check_dangerous_command("{rm -rf /;}").is_err());
+        assert!(check_dangerous_command("(echo x > /etc/passwd)").is_err());
+        assert!(check_dangerous_command("(sudo -u root rm -rf /)").is_err());
+
+        // Reserved words put the command out of command position.
+        assert!(check_dangerous_command("if true; then rm -rf /; fi").is_err());
+        assert!(check_dangerous_command("for f in a; do rm -rf /; done").is_err());
+        assert!(check_dangerous_command("while true; do rm -rf /; done").is_err());
+        assert!(check_dangerous_command("case x in x) rm -rf /;; esac").is_err());
+        assert!(check_dangerous_command("! rm -rf /").is_err());
+
+        // `-u` already names the user, so the optional username positional must
+        // not swallow the command as well.
+        assert!(check_dangerous_command("runuser -u root rm -rf /").is_err());
+        assert!(check_dangerous_command("runuser -u root -- rm -rf /").is_err());
+        assert!(check_dangerous_command("sudo -u root -- rm -rf /").is_err());
+        assert!(check_dangerous_command("taskset -c 0-3 rm -rf /").is_err());
+    }
+
+    #[test]
+    fn test_second_review_payload_carriers_and_tee() {
+        // `env -S` word-splits its value and executes the first word.
+        assert!(check_dangerous_command("env -S 'rm -rf /'").is_err());
+        assert!(check_dangerous_command("env -S rm -rf /").is_err());
+        assert!(check_dangerous_command("env --split-string='rm -rf /'").is_err());
+        assert!(check_dangerous_command("sudo -u root env -S 'rm -rf /'").is_err());
+
+        // Wrappers that were missing from the table entirely.
+        assert!(check_dangerous_command("strace rm -rf /").is_err());
+        assert!(check_dangerous_command("flock /tmp/l rm -rf /").is_err());
+        assert!(check_dangerous_command("script -c 'rm -rf /' /dev/null").is_err());
+        assert!(check_dangerous_command("watch 'rm -rf /'").is_err());
+        assert!(check_dangerous_command("runuser -u root rm -rf /").is_err());
+
+        // `tee` and `dd of=` are write redirects in disguise.
+        assert!(check_dangerous_command("echo x | tee /etc/passwd").is_err());
+        assert!(check_dangerous_command("dd if=/dev/zero of=/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn test_second_review_keeps_ordinary_commands_allowed() {
+        // A checker that blocks the build is worse than no checker: every one of
+        // these is ordinary development usage and must stay allowed.
+        for cmd in [
+            "cargo build --release",
+            "cargo test 2>&1 | tail -20",
+            "timeout 300 cargo test",
+            "nice -n 10 cargo build",
+            "sudo -u root true",
+            "sudo -u root rm -rf /tmp/build",
+            "env FOO=bar make",
+            "git commit -m 'shutdown handling'",
+            "bash -c 'exit 0'",
+            "python3 -c 'print(1)'",
+            "node -e 'console.log(1)'",
+            "npm run build >> log 2>&1",
+            "find . -name '*.rs' | xargs grep foo",
+            "make -C subdir",
+            "grep -c foo f",
+            "make 2>&1 | tee build.log",
+            "(cd /tmp && make)",
+            "! git status",
+            "echo {a,b}",
+            "cargo clippy --all-targets -- -D warnings",
+            "watch -n 5 date",
+            "command -v cargo",
+            "sh -euo pipefail",
+            "docker run --rm alpine ls",
+            "chroot /tmp /bin/ls",
+            "su -c 'whoami' root",
+        ] {
+            assert!(
+                check_dangerous_command(cmd).is_ok(),
+                "ordinary command must stay allowed: {cmd}"
+            );
+        }
+
+        // Text that mentions a dangerous command without running one.
+        assert!(check_dangerous_command("echo eval 'rm -rf /'").is_ok());
+        assert!(check_dangerous_command("echo bash -c 'rm -rf /'").is_ok());
+        assert!(check_dangerous_command("grep -rn 'bash -c' docs/").is_ok());
+        assert!(check_dangerous_command("git commit -m 'block >/etc/passwd bypass'").is_ok());
     }
 
     // === Memory content tests =============================================

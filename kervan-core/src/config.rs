@@ -1252,8 +1252,34 @@ fn bash_env_allowlist_slot() -> &'static RwLock<Vec<String>> {
     BASH_ENV_ALLOWLIST_EXTRA.get_or_init(|| RwLock::new(Vec::new()))
 }
 
+/// Names in `extra` that the Bash tool will never inherit, whatever the
+/// configuration says (the loader and shell-injection variables).
+///
+/// Split out so the "configured but never applied" case is testable, and so a
+/// silent no-op cannot hide behind a successful `config set`.
+pub(crate) fn ignored_bash_env_allowlist_names(extra: &[String]) -> Vec<String> {
+    let never = crate::tools::builtins::bash_tool::NEVER_INHERIT_ENV_KEYS;
+    extra
+        .iter()
+        .filter(|name| never.contains(&name.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// Replace the configured extra pass-through list for Bash children.
+///
+/// The list is stored as configured, but names that can never take effect are
+/// reported: the whole promise of this knob is that the value is hot-applied,
+/// so a name that will silently do nothing is a configuration mistake worth
+/// saying out loud.
 pub fn set_bash_env_allowlist(extra: Vec<String>) {
+    let ignored = ignored_bash_env_allowlist_names(&extra);
+    if !ignored.is_empty() {
+        eprintln!(
+            "warning: bash_env_allowlist names variables that are never inherited and will have no effect: {}",
+            ignored.join(", ")
+        );
+    }
     if let Ok(mut guard) = bash_env_allowlist_slot().write() {
         *guard = extra;
     }
@@ -2776,6 +2802,19 @@ pub(crate) mod tests {
     /// (observed: 12 vs the clamped floor 1 under --test-threads=2).
     pub(crate) static KNOB_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Restores the process-global `bash_env_allowlist` on drop, including when
+    /// an assertion panics. A manual restore at the end of a test is skipped on
+    /// panic, which leaves a widened allowlist installed for every later test in
+    /// the same process (observed as order-dependence between the config knob
+    /// tests and `bash_tool`'s `env_allowlist_gaps` readers).
+    pub(crate) struct EnvAllowlistGuard;
+
+    impl Drop for EnvAllowlistGuard {
+        fn drop(&mut self) {
+            set_bash_env_allowlist(Vec::new());
+        }
+    }
+
     #[test]
     fn test_atomic_knob_setters_and_readers() {
         let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2795,6 +2834,12 @@ pub(crate) mod tests {
 
     #[test]
     fn test_bash_env_allowlist_is_privileged_and_hot_applied() {
+        // Same process-global as the atomic knobs, so take the same lock, and
+        // restore through a guard so a panic cannot leak a widened allowlist
+        // into later tests.
+        let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_bash_env_allowlist(Vec::new());
+        let _restore = EnvAllowlistGuard;
         let mut cfg = KervanConfig::default();
 
         // It widens what a child process can see, so an agent-driven silent
@@ -2830,6 +2875,29 @@ pub(crate) mod tests {
         assert!(bash_env_allowlist_extra().is_empty());
     }
 
+    #[test]
+    fn test_bash_env_allowlist_names_that_can_never_apply_are_reported() {
+        // Ordinary build variables are applicable, so nothing is reported.
+        assert_eq!(
+            ignored_bash_env_allowlist_names(&["CFLAGS".to_string(), "KUBECONFIG".to_string()]),
+            Vec::<String>::new()
+        );
+        // Loader and shell-injection variables are never inherited, whatever the
+        // configuration says, so the no-op is named instead of staying silent.
+        assert_eq!(
+            ignored_bash_env_allowlist_names(&[
+                "CFLAGS".to_string(),
+                "LD_PRELOAD".to_string(),
+                "BASH_ENV".to_string(),
+            ]),
+            vec!["LD_PRELOAD".to_string(), "BASH_ENV".to_string()]
+        );
+    }
+
+    // NOTE: an earlier revision dropped this attribute while inserting the test
+    // above it, which silently disabled the whole 131-line body below (the
+    // compiler reported only "function is never used").
+    #[test]
     fn test_apply_config_mutation_allowlist_and_atomics() {
         let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = KervanConfig::default();

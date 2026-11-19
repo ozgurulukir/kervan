@@ -98,9 +98,18 @@ pub enum PeerIdentity {
     /// refused (#457 finding 1).
     DifferentUser { daemon_euid: u32, peer_euid: u32 },
     /// The platform cannot report peer credentials, so the OS-level ACL on the
-    /// transport is the only boundary (Windows named pipes are created
-    /// owner-only).
+    /// transport is the only boundary.
+    ///
+    /// On Windows the named pipe is created with the daemon token's *default*
+    /// DACL (owner, `SYSTEM` and `Administrators`) — not owner-only — and
+    /// `PIPE_REJECT_REMOTE_CLIENTS` plus `FILE_FLAG_FIRST_PIPE_INSTANCE` are
+    /// set, so a different standard user is denied by the kernel.
     Unknown,
+    /// Unix: peer credentials are supposed to be available but the query
+    /// failed. Refused rather than served — folding this into [`Self::Unknown`]
+    /// would silently disable the check on the one platform where it can be
+    /// authoritative.
+    Unverifiable,
 }
 
 /// Should a peer with `peer_euid` be allowed to talk to a daemon running as
@@ -122,10 +131,13 @@ pub fn peer_identity(stream: &TransportStream) -> PeerIdentity {
     use interprocess::local_socket::traits::StreamCommon as _;
 
     let daemon_euid = unsafe { libc::geteuid() };
-    let peer_euid = stream
-        .peer_creds()
-        .ok()
-        .and_then(|credentials| credentials.euid());
+    // An `Err` here is not "no opinion": on Linux this is `getsockopt(
+    // SO_PEERCRED)`, and the failure mode of folding it into `Unknown` would be
+    // to serve a connection whose identity was never established.
+    let peer_euid = match stream.peer_creds() {
+        Ok(credentials) => credentials.euid(),
+        Err(_) => return PeerIdentity::Unverifiable,
+    };
 
     match peer_euid {
         Some(peer) if !peer_is_trusted(Some(peer), daemon_euid) => PeerIdentity::DifferentUser {
@@ -137,8 +149,9 @@ pub fn peer_identity(stream: &TransportStream) -> PeerIdentity {
     }
 }
 
-/// Windows named pipes do not expose a uid to compare; the pipe is created
-/// owner-only, so the transport ACL is the boundary.
+/// Windows named pipes do not expose a uid to compare, so the transport ACL
+/// is the boundary (see [`PeerIdentity::Unknown`] for what that ACL actually
+/// is).
 #[cfg(not(unix))]
 pub fn peer_identity(_stream: &TransportStream) -> PeerIdentity {
     PeerIdentity::Unknown

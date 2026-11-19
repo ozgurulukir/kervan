@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -31,6 +32,10 @@ pub enum IpcError {
 pub struct IpcServer {
     listener: TransportListener,
     socket_path: PathBuf,
+    /// Counts refused connections so a refusal flood cannot turn into one
+    /// blocking `eprintln!` per `accept()` iteration (there is no rate limit
+    /// above this code).
+    refused_connections: AtomicU64,
 }
 
 /// A single IPC connection with buffered read/write
@@ -112,37 +117,47 @@ impl IpcServer {
         Ok(Self {
             listener,
             socket_path: socket_path.to_path_buf(),
+            refused_connections: AtomicU64::new(0),
         })
     }
 
     /// Accept a new connection, wrapping it in BufReader/BufWriter.
     ///
-    /// A peer running as a different effective user is refused and logged, and
-    /// the accept loop keeps serving (#457 finding 1). The socket directory is
-    /// already `0700` and the socket `0600`, so the kernel is the real
-    /// boundary; this check makes it explicit and auditable instead of
+    /// A peer whose identity cannot be established is refused and logged, and
+    /// the accept loop keeps serving (#457 finding 1, second review). The socket
+    /// directory is already `0700` and the socket `0600`, so the kernel is the
+    /// real boundary; this check makes it explicit and auditable instead of
     /// implicit.
+    ///
+    /// Logging is bounded: the first few refusals and then every thousandth are
+    /// reported, so a refusal flood costs a counter increment rather than a
+    /// blocking write on the accept task per attempt.
     pub async fn accept(&self) -> std::io::Result<IpcConnection> {
         loop {
             let stream = ipc::accept(&self.listener).await?;
-            match ipc::peer_identity(&stream) {
+            let refusal = match ipc::peer_identity(&stream) {
+                ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => None,
                 ipc::PeerIdentity::DifferentUser {
                     daemon_euid,
                     peer_euid,
-                } => {
-                    eprintln!(
-                        "Refusing IPC connection from uid {} (daemon runs as uid {})",
-                        peer_euid, daemon_euid
-                    );
-                    // Dropping the stream closes it before any handshake.
-                    drop(stream);
-                    continue;
+                } => Some(format!(
+                    "uid {peer_euid} (daemon runs as uid {daemon_euid})"
+                )),
+                ipc::PeerIdentity::Unverifiable => {
+                    Some("unverifiable peer credentials".to_string())
                 }
-                ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => {
-                    let (reader, writer) = ipc::split_stream(stream);
-                    return Ok(IpcConnection { reader, writer });
+            };
+            if let Some(reason) = refusal {
+                let seen = self.refused_connections.fetch_add(1, Ordering::Relaxed) + 1;
+                if seen <= 5 || seen.is_multiple_of(1000) {
+                    eprintln!("Refusing IPC connection from {reason}; {seen} refused so far");
                 }
+                // Dropping the stream closes it before any handshake.
+                drop(stream);
+                continue;
             }
+            let (reader, writer) = ipc::split_stream(stream);
+            return Ok(IpcConnection { reader, writer });
         }
     }
 

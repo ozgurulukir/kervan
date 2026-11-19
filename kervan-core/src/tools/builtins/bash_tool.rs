@@ -779,6 +779,29 @@ mod tests {
     }
 
     #[test]
+    fn env_gaps_honour_the_configured_allowlist() {
+        // The two preceding gap tests never set `extra`, so a regression where
+        // the configured list is ignored entirely would leave them green.
+        let _knobs = crate::config::tests::KNOB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _restore = crate::config::tests::EnvAllowlistGuard;
+        let ambient: Vec<(OsString, OsString)> =
+            vec![(OsString::from("CFLAGS"), OsString::from("-O2"))];
+
+        crate::config::set_bash_env_allowlist(vec!["CFLAGS".to_string()]);
+        let configured = env_allowlist_gaps(&ambient);
+        assert!(
+            configured.is_empty(),
+            "a configured variable is not a gap: {configured:?}"
+        );
+
+        crate::config::set_bash_env_allowlist(Vec::new());
+        let unconfigured = env_allowlist_gaps(&ambient);
+        assert_eq!(unconfigured.addable, vec!["CFLAGS".to_string()]);
+    }
+
+    #[test]
     fn env_gaps_are_silent_when_nothing_interesting_is_set() {
         let ambient: Vec<(OsString, OsString)> = vec![("PATH".into(), "/usr/bin".into())];
         assert!(env_allowlist_gaps(&ambient).is_empty());
