@@ -144,7 +144,14 @@ Configuration can be dynamically reloaded or modified at runtime without restart
 
 - `/config` — View current running configuration (credentials automatically masked).
 - `/config reload` — Re-read `~/.kervan/config.json` from disk, syncing models, concurrency limits, and operational knobs without gateway disconnects. The CLI form `kervan config reload` sends the same IPC without opening a session, so it also works in an untrusted or moved workspace (see [Workspace Trust](#workspace-trust-kervan-trust)).
-- `/config set <key> <value> [--confirm]` — Atomically mutate a configuration key on disk and in memory (e.g. `/config set max_parallel_tools 12`). Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`) require `--confirm`. **CLI-only** — gateway chat surfaces (Telegram/WhatsApp/Feishu/Web) expose `/config` `reload`/`show` only, never mutation.
+- `/config set <key> <value> [--confirm]` — Atomically mutate a configuration key on disk and in memory (e.g. `/config set max_parallel_tools 12`). Privileged keys (`permissions.*`, `network.*`, `wake.webhook_bind`, `teams.tool_permissions`, `bash_env_allowlist`) require `--confirm`. **CLI-only** — gateway chat surfaces (Telegram/WhatsApp/Feishu/Web) expose `/config` `reload`/`show` only, never mutation.
+- **Bash tool environment** — Bash children start with an environment rebuilt from an allowlist (`PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, `LC_*`, `XDG_*`, toolchain homes). A variable Kervan has never heard of is **not** inherited, so a `CFLAGS`/`RUSTFLAGS`-driven build that worked before can fail inside the Bash tool. Add the names you need, effective immediately and without a restart:
+
+  ```text
+  /config set bash_env_allowlist '["CC","CFLAGS","RUSTFLAGS"]' --confirm
+  ```
+
+  Credential and loader names (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `KUBECONFIG`, `LD_PRELOAD`, `BASH_ENV`) can never be re-enabled; point the tool at its own config instead (e.g. `~/.kube/config` for `kubectl`). The daemon prints a startup warning naming any build variable that is set but will not be inherited.
 
 ---
 

@@ -2026,6 +2026,7 @@ pub fn is_privileged_config_key(key: &str) -> bool {
         || lower == "teams.tool_permissions"
         || lower.starts_with("mesh.")
         || lower == "mesh"
+        || lower == "bash_env_allowlist"
 }
 
 /// Returns true if the key is recognized and allowed to be mutated.
@@ -2045,6 +2046,10 @@ pub fn is_allowed_config_key(key: &str) -> bool {
             | "max_retries_per_model"
             | "tool_output_threshold_chars"
             | "bash_max_timeout_ms"
+            // Env pass-through for Bash children. Allowed so it is hot-reloadable
+            // instead of needing a restart, but privileged below: it widens what
+            // a subprocess can see, so a silent agent-driven change is not ok.
+            | "bash_env_allowlist"
             | "max_parallel_tools"
             | "primary_profile"
             | "telemetry_enabled"
@@ -2182,7 +2187,7 @@ impl LegacyProfileEdit {
 
 /// Apply a mutation to `cfg`, validating keys, permissions, and deserialization.
 /// Also updates any corresponding process-wide atomics (`max_parallel_tools`,
-/// `bash_max_timeout_ms`, `tool_output_threshold_chars`).
+/// `bash_max_timeout_ms`, `tool_output_threshold_chars`, `bash_env_allowlist`).
 pub fn apply_config_mutation(
     cfg: &mut KervanConfig,
     key: &str,
@@ -2302,6 +2307,8 @@ pub fn apply_config_mutation(
         set_bash_max_timeout_ms(new_cfg.bash_max_timeout_ms);
     } else if key == "tool_output_threshold_chars" {
         set_tool_output_threshold(new_cfg.tool_output_threshold_chars);
+    } else if key == "bash_env_allowlist" {
+        set_bash_env_allowlist(new_cfg.bash_env_allowlist.clone());
     }
 
     *cfg = new_cfg;
@@ -2365,6 +2372,7 @@ pub fn reload_config_from_path(
     set_tool_output_threshold(new_cfg.tool_output_threshold_chars);
     set_bash_max_timeout_ms(new_cfg.bash_max_timeout_ms);
     set_max_parallel_tools(new_cfg.max_parallel_tools);
+    set_bash_env_allowlist(new_cfg.bash_env_allowlist.clone());
 
     *current = new_cfg;
     Ok(ReloadOutcome {
@@ -2783,6 +2791,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_bash_env_allowlist_is_privileged_and_hot_applied() {
+        let mut cfg = KervanConfig::default();
+
+        // It widens what a child process can see, so an agent-driven silent
+        // change is refused: --confirm is required.
+        assert!(matches!(
+            apply_config_mutation(
+                &mut cfg,
+                "bash_env_allowlist",
+                serde_json::json!(["MY_BUILD_FLAG"]),
+                false
+            ),
+            Err(ConfigMutationError::ConfirmationRequired(_))
+        ));
+        assert!(bash_env_allowlist_extra().is_empty());
+
+        let res = apply_config_mutation(
+            &mut cfg,
+            "bash_env_allowlist",
+            serde_json::json!(["MY_BUILD_FLAG"]),
+            true,
+        )
+        .expect("privileged mutation with confirm must succeed");
+        assert_eq!(res, serde_json::json!(["MY_BUILD_FLAG"]));
+
+        // Applied to the process-wide allowlist without a reload or restart.
+        assert_eq!(
+            bash_env_allowlist_extra(),
+            vec!["MY_BUILD_FLAG".to_string()]
+        );
+
+        // Restore process-global state for the rest of the suite.
+        set_bash_env_allowlist(Vec::new());
+        assert!(bash_env_allowlist_extra().is_empty());
+    }
+
     fn test_apply_config_mutation_allowlist_and_atomics() {
         let _knobs = KNOB_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = KervanConfig::default();
