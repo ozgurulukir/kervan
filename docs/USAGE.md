@@ -151,7 +151,7 @@ Configuration can be dynamically reloaded or modified at runtime without restart
   /config set bash_env_allowlist '["CC","CFLAGS","RUSTFLAGS"]' --confirm
   ```
 
-  Credential and loader names (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `KUBECONFIG`, `LD_PRELOAD`, `BASH_ENV`) can never be re-enabled; point the tool at its own config instead (e.g. `~/.kube/config` for `kubectl`). The daemon prints a startup warning naming any build variable that is set but will not be inherited.
+  Credential and loader names (`*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `KUBECONFIG`, `LD_PRELOAD`, `BASH_ENV`) can never be re-enabled; point the tool at its own config instead (e.g. `~/.kube/config` for `kubectl`). The daemon prints a startup warning naming any build variable that is set but will not be inherited — it goes to the daemon log (`/run/user/<uid>/kervan.log` on Linux), not to `journalctl`.
 
 ---
 
@@ -184,8 +184,15 @@ systemctl --user enable --now kervan        # start at boot + start now
 systemctl --user status kervan
 systemctl --user restart kervan
 systemctl --user stop kervan
-journalctl --user -u kervan -f              # view logs
+journalctl --user -u kervan -f              # systemd unit + SOCKET line
+tail -f /run/user/$(id -u)/kervan.log       # the daemon's own output
 ```
+
+In daemon mode the process redirects its own stdout/stderr into
+`/run/user/<uid>/kervan.log` (next to the socket), so `journalctl` only carries
+the unit lines and the `SOCKET:` announcement — startup warnings, tool errors
+and panics land in that log file. It lives on `tmpfs` and does not survive a
+reboot.
 
 #### macOS (launchd)
 
@@ -574,8 +581,9 @@ systemctl --user status kervan
 ls -la /run/user/$(id -u)/kervan.sock
 
 # 3. Check the logs
-journalctl --user -u kervan -f      # Linux
-tail -f /tmp/kervan-daemon.stderr.log  # macOS
+journalctl --user -u kervan -f             # Linux: unit + SOCKET line
+tail -f /run/user/$(id -u)/kervan.log      # Linux: daemon stdout/stderr
+tail -f /tmp/kervan-daemon.stderr.log      # macOS
 Get-EventLog -LogName Application -Source KervanDaemon  # Windows
 ```
 

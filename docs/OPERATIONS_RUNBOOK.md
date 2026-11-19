@@ -135,6 +135,9 @@ if [ "$(uname -s)" = "Darwin" ]; then
 else
   systemctl --user status kervan
   journalctl --user -u kervan --since "15 minutes ago" --no-pager
+  # The daemon redirects its own stdout/stderr here, so this is where startup
+  # warnings and tool errors actually are (tmpfs: gone after a reboot).
+  tail -n 200 "/run/user/$(id -u)/kervan.log" 2>/dev/null
 fi
 ```
 
