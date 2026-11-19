@@ -35,8 +35,8 @@ use permissions::gate::PermissionGate;
 use state::manager::{CoreState, StateManager};
 use tools::builtins::{
     BashTool, CronTool, FileEditTool, FileReadTool, FileWriteTool, ImageEditTool, ImageGenTool,
-    MemorySearchTool, MemoryTool, NotebookEditTool, ProjectNoteTool, ProjectTool, TaskTool,
-    TeamTool, TodoWriteTool, ToolSearchTool, WakeTool, WebFetchTool, WebSearchTool,
+    MemorySearchTool, MemoryTool, NotebookEditTool, ProjectTool, TaskTool, TeamTool, TodoWriteTool,
+    ToolSearchTool, WakeTool, WebFetchTool, WebSearchTool,
 };
 
 use crate::{resolve_daemon_socket, SharedState};
@@ -715,7 +715,6 @@ pub(super) async fn build_engine_registry(
         // search tool and the IPC control plane.
         Arc::new(MemoryTool::new(Arc::clone(memory_store))),
         Arc::new(MemorySearchTool::new(Arc::clone(memory_store))),
-        Arc::new(ProjectNoteTool::new()),
         // 24B: agent-facing mesh mailbox (send/inbox/reply) — late-bound via
         // MeshHandleSet so handle binding order never matters.
         Arc::new(tools::builtins::MailboxTool::new(kit.mesh.clone())),
@@ -894,7 +893,7 @@ pub(super) fn build_team_guidance_prompt(resolved_skills: &[String]) -> String {
      - **Scheduled & Periodic Tasks:** When the user asks for scheduled recurring checks, periodic audits, or future reminders, use `CronTool(operation: \"add\", name: \"...\", schedule: \"...\", prompt: \"...\")`. Use `CronTool(operation: \"list\")` to inspect scheduled jobs.\n\
      - **Event-Driven Wake-ups:** When the user wants something to happen automatically when an event fires (a team or background task finishing, a catalog artifact appearing, a cron job ending, an inbound webhook), use `WakeTool(operation: \"add\", name: \"...\", event_pattern: \"team.completed|task.completed|artifact.created|cron.job_finished|*\", prompt: \"...\")` instead of scheduling a polling cron job. Pass `TaskTool(operation: \"start\", ..., on_completion: \"<subscription name or follow-up prompt>\")` to react to a task's result the moment it lands. Inspect recent wakes with `WakeTool(operation: \"history\")`.\n\
      - **Background & Asynchronous Tasks:** When the user asks to run long-running builds, tests, or benchmarks in the background while continuing conversation, use `TaskTool(operation: \"start\", description: \"...\", prompt: \"...\")`. Inspect progress or fetch finished results with `TaskTool(operation: \"status\", task_id: \"...\")` or `TaskTool(operation: \"list\")`, and cancel tasks with `TaskTool(operation: \"stop\", task_id: \"...\")`.\n\
-     - **Self-Improvement & Rules:** Use `Evolve(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, `ProjectNoteTool(note: \"...\")` to preserve project conventions in `KERVAN.md`, and `TodoWriteTool` for complex multi-phase task tracking.\n\
+     - **Self-Improvement & Rules:** Use `Evolve(operation: \"create_skill\"|\"improve_skill\")` to distill reusable workflows into skills, and `TodoWriteTool` for complex multi-phase task tracking. When you discover a project convention that should outlive the session, record it with `FileEditTool` in the project instruction files: `KERVAN.md` for machine-local notes — the loader injects the first non-empty of `.kervan/KERVAN.md` then `KERVAN.md` and stops, so a non-empty `.kervan/KERVAN.md` — even a bare heading — shadows the root file and silently discards it: read both before writing, write to the file that is actually loaded, and keep it short since its full contents are paid for in every request — and `AGENTS.md` for conventions that belong in git (shared and reviewable; read it when you need the architecture, tooling and invariant rules, it is not auto-loaded). Prefer editing an existing note over appending a duplicate.\n\
      - **Dynamic Tool Discovery:** Use `ToolSearchTool(query: \"...\")` to discover available built-in or MCP tools on demand.\n\
      - **Distributed Fleet & Remote Node Affinity:** In multi-host meshes, sub-agents can declare `node_affinity` (e.g. `node_affinity: \"gpu-server-01\"`), `required_capabilities` (e.g. `required_capabilities: [\"cuda\", \"docker\"]`), and — in the team DAG spec or the inline `TeamTool` agents list — `deliverables` (relative paths published into the executing node's CAS store and returned as a verified manifest) to route specialized tasks to connected mesh peers. A routed sub-agent executes in an ephemeral sandbox worktree on the peer host, and its results come back Ed25519-attestation verified and tagged `locality: \"remote\"`. Routing fails loudly when no connected peer matches (or the mesh transport is unavailable); set `fallback_local: true` to explicitly allow local execution when the peer cannot be resolved."
         .to_string();
@@ -2188,7 +2187,14 @@ mod resolve_session_tests {
         // the identifier schema-driven invocation actually resolves.
         assert!(prompt_str.contains("Evolve(operation:"));
         assert!(!prompt_str.contains("EvolveTool"));
-        assert!(prompt_str.contains("ProjectNoteTool"));
+        // ProjectNoteTool was removed: it appended blindly to <cwd>/KERVAN.md,
+        // which the loader can shadow behind .kervan/KERVAN.md, and blind
+        // appends have no dedupe, no dates and no size cap. The affordance is
+        // preserved by pointing at the instruction files with FileEditTool.
+        assert!(!prompt_str.contains("ProjectNoteTool"));
+        assert!(prompt_str.contains("AGENTS.md"));
+        assert!(prompt_str.contains("KERVAN.md"));
+        assert!(prompt_str.contains("FileEditTool"));
         assert!(prompt_str.contains("TodoWriteTool"));
         assert!(prompt_str.contains("ToolSearchTool"));
         assert!(prompt_str.contains("team-orchestration"));

@@ -15,7 +15,6 @@ pub mod memory_search_tool;
 pub mod memory_tool;
 pub mod notebook_edit_tool;
 pub mod path_utils;
-pub mod project_note_tool;
 pub mod skill_tool;
 pub mod team_tool;
 pub mod todo_write_tool;
@@ -34,7 +33,6 @@ pub use mailbox_tool::MailboxTool;
 pub use memory_search_tool::MemorySearchTool;
 pub use memory_tool::MemoryTool;
 pub use notebook_edit_tool::NotebookEditTool;
-pub use project_note_tool::ProjectNoteTool;
 pub use skill_tool::SkillTool;
 // #329: the daemon owns one shared, swappable trust-gate snapshot cell and
 // re-seeds it on `config reload` / `trust add` / `trust revoke`.
@@ -67,7 +65,6 @@ pub mod cron_tool_tests;
 pub mod evolve_tool_tests;
 pub mod image_gen_tool_tests;
 pub mod memory_tool_tests;
-pub mod project_note_tool_tests;
 pub mod project_tool_tests;
 // task_tool_tests has top-level imports, so it must stay cfg(test)-gated.
 #[cfg(test)]
