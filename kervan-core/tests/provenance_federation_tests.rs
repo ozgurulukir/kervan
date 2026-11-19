@@ -173,7 +173,11 @@ fn pin_caller(registry: &mut PeerRegistry, caller: &NodeIdentity, grants: Vec<St
         node_urn: caller.node_urn.clone(),
         alias: caller.alias.clone(),
         public_key_base64: caller.public_key_base64.clone(),
-        trust_tier: TrustTier::Worker,
+        // `MIN_INBOUND_EXECUTION_TIER` is Director since the fail-closed tier
+        // gate landed, so a Worker pin is refused before the dispatch is even
+        // attempted. The refusal itself is covered by the router's own gate
+        // tests; these tests are about provenance, not admission.
+        trust_tier: TrustTier::Director,
         endpoints: vec![],
         first_seen_at: 100,
         last_seen_at: 100,
