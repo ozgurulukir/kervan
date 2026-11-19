@@ -91,7 +91,6 @@ A closed learning loop:
 | Evolve                          | Self-improvement: create/improve skills, export training data                   |
 | Todo                            | Task list management                                                            |
 | Notebook                        | Jupyter notebook editing                                                        |
-| ProjectNote                     | Project-level notes                                                             |
 | ToolSearch                      | Search across all registered tools                                              |
 | ProjectTool                     | Multi-workspace discovery and project registry management                       |
 | CatalogTool                     | Query and register the central asset catalog (deliverables, history, decisions) |
