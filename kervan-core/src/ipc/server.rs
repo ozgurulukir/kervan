@@ -163,17 +163,38 @@ impl IpcServer {
     /// listener would hand back whichever genuine client happened to connect
     /// first — closing it under that client while leaving our own probe behind to
     /// be served as a client. `SO_PEERCRED` is a property of the platform, not of
-    /// a particular socket, so a private listener proves exactly the same thing
-    /// with no shared state to race. (Found in adversarial review of this very
-    /// commit.)
+    /// a particular socket, so a private listener in the same directory proves
+    /// exactly the same thing with no shared state to race. (Found in adversarial
+    /// review of the commit that introduced the production-listener version.)
+    ///
+    /// Only [`PeerCredProbe::Unavailable`] aborts startup. A probe that could not
+    /// even be set up says nothing about peer credentials, so it warns instead of
+    /// turning a socket-directory quirk into an outage.
     #[cfg(unix)]
     pub async fn verify_peer_identity(&self) -> std::io::Result<()> {
-        let probe_path = self.socket_path.with_extension("selfcheck.sock");
-        // A file left by a crashed start would make `bind` fail with AddrInUse.
-        let _ = std::fs::remove_file(&probe_path);
-        let result = self.probe_peer_identity(&probe_path).await;
-        let _ = std::fs::remove_file(&probe_path);
-        result
+        let probe_path = selfcheck_path(&self.socket_path);
+        // A stale entry from a crashed start would make `bind` fail with
+        // AddrInUse. Remove it only if it is the kind of entry this function
+        // creates — the same discipline `bind` applies to the real socket, so a
+        // name-squatted file is never silently deleted.
+        remove_own_socket(&probe_path);
+        let probed = self.probe_peer_identity(&probe_path).await;
+        remove_own_socket(&probe_path);
+
+        match probed {
+            PeerCredProbe::Confirmed => Ok(()),
+            PeerCredProbe::Unavailable => Err(std::io::Error::other(format!(
+                "IPC peer credentials are unavailable for {} — every client would be refused, so the daemon refuses to start rather than run half-dead",
+                self.socket_path.display()
+            ))),
+            PeerCredProbe::Inconclusive(error) => {
+                eprintln!(
+                    "warning: could not self-test IPC peer credentials for {} ({error}); serving anyway",
+                    self.socket_path.display()
+                );
+                Ok(())
+            }
+        }
     }
 
     /// Without unix peer credentials there is nothing to verify: the Windows
@@ -184,44 +205,50 @@ impl IpcServer {
     }
 
     #[cfg(unix)]
-    async fn probe_peer_identity(&self, probe_path: &Path) -> std::io::Result<()> {
-        let listener = ipc::bind(probe_path)?;
+    async fn probe_peer_identity(&self, probe_path: &Path) -> PeerCredProbe {
+        let listener = match ipc::bind(probe_path) {
+            Ok(listener) => listener,
+            // Not a verdict on peer credentials: we never got to ask.
+            Err(error) => return PeerCredProbe::Inconclusive(error.to_string()),
+        };
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(probe_path, std::fs::Permissions::from_mode(0o600))?;
+            if let Err(error) =
+                std::fs::set_permissions(probe_path, std::fs::Permissions::from_mode(0o600))
+            {
+                return PeerCredProbe::Inconclusive(error.to_string());
+            }
         }
 
         // A `DifferentUser` answer is retried rather than fatal: it means someone
         // else connected to the probe first, and refusing that peer would be the
-        // correct behaviour, not a defect. `Unverifiable` is fatal immediately —
-        // it is a property of the platform, not of whoever happened to connect.
+        // correct behaviour, not a defect. `Unverifiable` is decisive — it is a
+        // property of the platform, not of whoever happened to connect.
         for _ in 0..3 {
-            let client = ipc::connect(probe_path).await?;
-            let accepted = ipc::accept(&listener).await?;
+            let client = match ipc::connect(probe_path).await {
+                Ok(client) => client,
+                Err(error) => return PeerCredProbe::Inconclusive(error.to_string()),
+            };
+            let accepted = match ipc::accept(&listener).await {
+                Ok(accepted) => accepted,
+                Err(error) => return PeerCredProbe::Inconclusive(error.to_string()),
+            };
             let identity = ipc::peer_identity(&accepted);
             drop(accepted);
             drop(client);
 
             match identity {
-                ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => return Ok(()),
-                ipc::PeerIdentity::Unverifiable => {
-                    return Err(std::io::Error::other(format!(
-                        "IPC peer credentials are unavailable for {} — every client would be refused, so the daemon refuses to start rather than run half-dead",
-                        self.socket_path.display()
-                    )));
+                ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => {
+                    return PeerCredProbe::Confirmed
                 }
+                ipc::PeerIdentity::Unverifiable => return PeerCredProbe::Unavailable,
                 ipc::PeerIdentity::DifferentUser { .. } => continue,
             }
         }
 
         // Every attempt was answered by someone else. Serving is still correct
-        // (those peers are refused), so this is not fatal — but it is unusual
-        // enough to say out loud.
-        eprintln!(
-            "warning: IPC peer-identity self-test was answered by a different user on every attempt for {}",
-            self.socket_path.display()
-        );
-        Ok(())
+        // (those peers are refused), so this is not fatal.
+        PeerCredProbe::Inconclusive("a different user answered every probe attempt".to_string())
     }
 
     /// Returns the socket path.
@@ -394,6 +421,46 @@ async fn send_json<T: serde::Serialize>(
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     writer.write_all(&bytes).await?;
     writer.flush().await
+}
+
+/// Outcome of the startup peer-credential probe.
+#[cfg(unix)]
+enum PeerCredProbe {
+    /// The platform reported our own uid for our own connection.
+    Confirmed,
+    /// The platform has the syscall but could not answer: every real client
+    /// would be refused. Fatal.
+    Unavailable,
+    /// The probe itself could not run (no writable directory, no queue slot).
+    /// Says nothing about peer credentials.
+    Inconclusive(String),
+}
+
+/// Path of the throwaway probe socket that sits beside the real one.
+///
+/// Appended rather than replacing the extension: `with_extension` maps
+/// `kervan.sock` and `kervan.pid` onto the same name, so two daemons writing
+/// different files in one directory would fight over a single probe path.
+#[cfg(unix)]
+fn selfcheck_path(socket_path: &Path) -> std::path::PathBuf {
+    let mut name = socket_path.as_os_str().to_os_string();
+    name.push(".selfcheck");
+    std::path::PathBuf::from(name)
+}
+
+/// Remove `path` only if it is a socket owned by this user.
+///
+/// Mirrors the #457 rule `bind` applies to the real socket path: never unlink
+/// something a caller cannot prove it owns.
+#[cfg(unix)]
+fn remove_own_socket(path: &Path) {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        let uid = unsafe { libc::getuid() };
+        if meta.file_type().is_socket() && meta.uid() == uid {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Why a peer is refused, phrased for the log; `None` means "serve it".
@@ -676,8 +743,9 @@ mod selfcheck_tests {
             .expect("self-test must pass on this platform");
 
         // The throwaway probe socket is gone.
+        let probe = selfcheck_path(&path);
         assert!(
-            !path.with_extension("selfcheck.sock").exists(),
+            !probe.exists(),
             "the probe listener must clean up after itself"
         );
 
@@ -696,5 +764,39 @@ mod selfcheck_tests {
         .expect("the queued client must survive the self-test")
         .expect("the queued client must still be connected");
         assert_eq!(&buf, b"nonce\n");
+    }
+
+    /// The probe must never adopt or delete an entry it does not own, and a probe
+    /// that cannot run must not be read as "peer credentials are broken".
+    #[tokio::test]
+    async fn a_squatted_probe_name_is_not_deleted_and_does_not_abort_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kervan.sock");
+        let server = IpcServer::bind(&path).await.unwrap();
+
+        // A plain file where the probe socket would go: `bind` cannot use it, so
+        // the probe is inconclusive — it must not delete the file, and it must
+        // not refuse to serve.
+        let squatted = selfcheck_path(&path);
+        std::fs::write(&squatted, b"not mine").unwrap();
+
+        server
+            .verify_peer_identity()
+            .await
+            .expect("an unrunnable probe must not abort startup");
+        assert_eq!(
+            std::fs::read(&squatted).unwrap(),
+            b"not mine",
+            "the probe must never delete an entry it did not create"
+        );
+    }
+
+    #[test]
+    fn probe_path_does_not_collide_with_a_sibling_file_extension() {
+        // `with_extension` would map both of these onto `kervan.selfcheck`.
+        assert_ne!(
+            selfcheck_path(Path::new("/run/user/1000/kervan.sock")),
+            selfcheck_path(Path::new("/run/user/1000/kervan.pid"))
+        );
     }
 }

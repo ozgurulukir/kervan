@@ -813,6 +813,12 @@ mod tests {
 
     #[test]
     fn env_gaps_are_silent_when_nothing_interesting_is_set() {
+        // Reads the same process-global as its siblings; take the lock so the
+        // suite has one rule rather than an exception nobody remembers.
+        let _knobs = crate::config::tests::KNOB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _restore = crate::config::tests::EnvAllowlistGuard::capture();
         let ambient: Vec<(OsString, OsString)> = vec![("PATH".into(), "/usr/bin".into())];
         assert!(env_allowlist_gaps(&ambient).is_empty());
     }
