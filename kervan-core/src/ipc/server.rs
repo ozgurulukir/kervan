@@ -135,21 +135,10 @@ impl IpcServer {
     pub async fn accept(&self) -> std::io::Result<IpcConnection> {
         loop {
             let stream = ipc::accept(&self.listener).await?;
-            let refusal = match ipc::peer_identity(&stream) {
-                ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => None,
-                ipc::PeerIdentity::DifferentUser {
-                    daemon_euid,
-                    peer_euid,
-                } => Some(format!(
-                    "uid {peer_euid} (daemon runs as uid {daemon_euid})"
-                )),
-                ipc::PeerIdentity::Unverifiable => {
-                    Some("unverifiable peer credentials".to_string())
-                }
-            };
+            let refusal = refusal_reason(&ipc::peer_identity(&stream));
             if let Some(reason) = refusal {
                 let seen = self.refused_connections.fetch_add(1, Ordering::Relaxed) + 1;
-                if seen <= 5 || seen.is_multiple_of(1000) {
+                if should_log_refusal(seen) {
                     eprintln!("Refusing IPC connection from {reason}; {seen} refused so far");
                 }
                 // Dropping the stream closes it before any handshake.
@@ -159,6 +148,51 @@ impl IpcServer {
             let (reader, writer) = ipc::split_stream(stream);
             return Ok(IpcConnection { reader, writer });
         }
+    }
+
+    /// Prove that this process can identify its IPC peers *before* it serves.
+    ///
+    /// On unix `SO_PEERCRED` is expected to answer. If it does not,
+    /// [`Self::accept`] refuses every real client and the daemon stays up
+    /// forever, serving nobody — no error, no crash, just a socket that hangs.
+    /// Connecting to ourselves once converts that silent half-death into a loud
+    /// startup failure.
+    ///
+    /// A `DifferentUser` probe is retried rather than fatal: another process can
+    /// win the accept race, and refusing *that* peer is the correct behaviour, not
+    /// a defect. `Unverifiable` is fatal immediately — it is a property of the
+    /// platform, not of whoever happened to connect.
+    pub async fn verify_peer_identity(&self) -> std::io::Result<()> {
+        for _ in 0..3 {
+            let probe = ipc::connect(&self.socket_path).await?;
+            let accepted = ipc::accept(&self.listener).await?;
+            let identity = ipc::peer_identity(&accepted);
+            // Close both halves before deciding: the accept loop must not be
+            // handed a probe connection to serve as a client.
+            drop(accepted);
+            drop(probe);
+
+            match identity {
+                // `Unknown` is the Windows named-pipe case: the DACL is the
+                // boundary and there is nothing to prove.
+                ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => return Ok(()),
+                ipc::PeerIdentity::Unverifiable => {
+                    return Err(std::io::Error::other(format!(
+                        "IPC peer credentials are unavailable for {} — every client would be refused, so the daemon refuses to start rather than run half-dead",
+                        self.socket_path.display()
+                    )));
+                }
+                ipc::PeerIdentity::DifferentUser { .. } => continue,
+            }
+        }
+        // Every attempt was answered by someone else. Serving is still correct
+        // (those peers are refused), so this is not fatal — but it is unusual
+        // enough to say out loud.
+        eprintln!(
+            "warning: IPC peer-identity self-test was answered by a different user on every attempt for {}",
+            self.socket_path.display()
+        );
+        Ok(())
     }
 
     /// Returns the socket path.
@@ -331,6 +365,33 @@ async fn send_json<T: serde::Serialize>(
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     writer.write_all(&bytes).await?;
     writer.flush().await
+}
+
+/// Why a peer is refused, phrased for the log; `None` means "serve it".
+///
+/// Extracted from [`IpcServer::accept`] so the policy is testable without a live
+/// socket: everything left in `accept` is I/O, this is the only place that
+/// decides.
+fn refusal_reason(identity: &ipc::PeerIdentity) -> Option<String> {
+    match identity {
+        ipc::PeerIdentity::SameUser(_) | ipc::PeerIdentity::Unknown => None,
+        ipc::PeerIdentity::DifferentUser {
+            daemon_euid,
+            peer_euid,
+        } => Some(format!(
+            "uid {peer_euid} (daemon runs as uid {daemon_euid})"
+        )),
+        ipc::PeerIdentity::Unverifiable => Some("unverifiable peer credentials".to_string()),
+    }
+}
+
+/// Whether the `seen`-th refusal is written to the log.
+///
+/// Bounded so a refusal flood costs a counter increment rather than a blocking
+/// write per attempt: the first five are always reported (enough to diagnose a
+/// client that just started), then one in a thousand as a liveness heartbeat.
+fn should_log_refusal(seen: u64) -> bool {
+    seen <= 5 || seen.is_multiple_of(1000)
 }
 
 #[cfg(test)]
@@ -509,5 +570,54 @@ mod tests {
         assert!(socket_path.exists());
 
         drop(server);
+    }
+}
+
+#[cfg(test)]
+mod refusal_policy_tests {
+    use super::*;
+
+    #[test]
+    fn same_user_and_unknown_are_served() {
+        assert_eq!(
+            refusal_reason(&ipc::PeerIdentity::SameUser(Some(1000))),
+            None
+        );
+        assert_eq!(refusal_reason(&ipc::PeerIdentity::SameUser(None)), None);
+        assert_eq!(refusal_reason(&ipc::PeerIdentity::Unknown), None);
+    }
+
+    #[test]
+    fn a_different_uid_is_refused_and_both_uids_are_named() {
+        let reason = refusal_reason(&ipc::PeerIdentity::DifferentUser {
+            daemon_euid: 1000,
+            peer_euid: 0,
+        })
+        .expect("a different uid must be refused");
+        assert!(reason.contains("uid 0"), "{reason}");
+        assert!(reason.contains("daemon runs as uid 1000"), "{reason}");
+    }
+
+    #[test]
+    fn unverifiable_credentials_are_refused() {
+        let reason = refusal_reason(&ipc::PeerIdentity::Unverifiable)
+            .expect("unverifiable credentials must be refused");
+        assert!(reason.contains("unverifiable"), "{reason}");
+    }
+
+    #[test]
+    fn log_gate_reports_the_head_then_one_in_a_thousand() {
+        for seen in 1..=5 {
+            assert!(should_log_refusal(seen), "refusal {seen} should be logged");
+        }
+        for seen in [6, 7, 999, 1001, 1500, 1999] {
+            assert!(
+                !should_log_refusal(seen),
+                "refusal {seen} must stay off the log"
+            );
+        }
+        for seen in [1000, 2000, 10_000] {
+            assert!(should_log_refusal(seen), "refusal {seen} is the heartbeat");
+        }
     }
 }

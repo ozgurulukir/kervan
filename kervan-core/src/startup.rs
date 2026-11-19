@@ -337,6 +337,12 @@ pub(super) async fn bind_and_announce(
     // check-then-delete race during daemon startup.
     let server = IpcServer::bind(&socket_path).await?;
 
+    // Fail closed before announcing: if peer credentials cannot be read here,
+    // every client would be refused and the daemon would sit up and useless.
+    // Deliberately before the daemon-mode stderr redirect, so the reason lands
+    // on the launching terminal instead of only in the socket log.
+    server.verify_peer_identity().await?;
+
     // Output socket path for clients to find
     println!("SOCKET:{}", socket_path.display());
     use std::io::Write;
