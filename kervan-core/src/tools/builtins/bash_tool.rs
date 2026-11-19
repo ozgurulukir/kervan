@@ -771,6 +771,13 @@ mod tests {
 
     #[test]
     fn env_gaps_name_addable_and_blocked_variables() {
+        // `env_allowlist_gaps` reads the process-global list, so this reader must
+        // take the same lock as the writer, or a sibling test that installs
+        // `CFLAGS` can make the expectation below flap.
+        let _knobs = crate::config::tests::KNOB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _restore = crate::config::tests::EnvAllowlistGuard::capture();
         let ambient: Vec<(OsString, OsString)> = vec![
             ("CFLAGS".into(), "-O2".into()),
             ("PATH".into(), "/usr/bin".into()),
