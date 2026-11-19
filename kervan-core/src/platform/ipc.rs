@@ -98,22 +98,34 @@ pub enum PeerIdentity {
     /// refused (#457 finding 1).
     DifferentUser { daemon_euid: u32, peer_euid: u32 },
     /// The platform cannot report peer credentials, so the OS-level ACL on the
-    /// transport is the only boundary (Windows named pipes are created
-    /// owner-only).
+    /// transport is the only boundary.
+    ///
+    /// On Windows the named pipe is created with the daemon token's *default*
+    /// DACL (owner, `SYSTEM` and `Administrators`) — not owner-only — and
+    /// `PIPE_REJECT_REMOTE_CLIENTS` plus `FILE_FLAG_FIRST_PIPE_INSTANCE` are
+    /// set, so a different standard user is denied by the kernel.
     Unknown,
+    /// Unix: peer credentials are supposed to be available but the query
+    /// failed. Refused rather than served — folding this into [`Self::Unknown`]
+    /// would silently disable the check on the one platform where it can be
+    /// authoritative.
+    Unverifiable,
 }
 
 /// Should a peer with `peer_euid` be allowed to talk to a daemon running as
 /// `daemon_euid`?
 ///
 /// Pure, so the policy is testable without a second operating-system user:
-/// equal uids pass, a differing uid is refused, and an unreportable uid falls
-/// back to the transport ACL rather than locking every client out.
-pub fn peer_is_trusted(peer_euid: Option<u32>, daemon_euid: u32) -> bool {
-    match peer_euid {
-        Some(peer) => peer == daemon_euid,
-        None => true,
-    }
+/// equal uids pass, any other uid is refused.
+///
+/// There is deliberately no `Option` here. "No uid to compare" is not a policy
+/// question this function can answer: [`peer_identity`] maps it to
+/// [`PeerIdentity::Unverifiable`] and refuses the connection *before* reaching
+/// this point, and on platforms without peer credentials the transport ACL
+/// decides. An `Option` parameter invited a `None => true` arm that would have
+/// silently disabled the check on the one platform where it is authoritative.
+pub fn peer_is_trusted(peer_euid: u32, daemon_euid: u32) -> bool {
+    peer_euid == daemon_euid
 }
 
 /// Identify the effective user of an accepted connection.
@@ -122,23 +134,31 @@ pub fn peer_identity(stream: &TransportStream) -> PeerIdentity {
     use interprocess::local_socket::traits::StreamCommon as _;
 
     let daemon_euid = unsafe { libc::geteuid() };
-    let peer_euid = stream
-        .peer_creds()
-        .ok()
-        .and_then(|credentials| credentials.euid());
-
-    match peer_euid {
-        Some(peer) if !peer_is_trusted(Some(peer), daemon_euid) => PeerIdentity::DifferentUser {
-            daemon_euid,
-            peer_euid: peer,
+    // An `Err` here is not "no opinion": on Linux this is `getsockopt(
+    // SO_PEERCRED)`, and the failure mode of folding it into `Unknown` would be
+    // to serve a connection whose identity was never established.
+    let peer_euid = match stream.peer_creds() {
+        // `euid()` returning `None` on a unix socket is as unverifiable as an
+        // error: neither leaves an identity to compare.
+        Ok(credentials) => match credentials.euid() {
+            Some(euid) => euid,
+            None => return PeerIdentity::Unverifiable,
         },
-        Some(peer) => PeerIdentity::SameUser(Some(peer)),
-        None => PeerIdentity::Unknown,
+        Err(_) => return PeerIdentity::Unverifiable,
+    };
+
+    if !peer_is_trusted(peer_euid, daemon_euid) {
+        return PeerIdentity::DifferentUser {
+            daemon_euid,
+            peer_euid,
+        };
     }
+    PeerIdentity::SameUser(Some(peer_euid))
 }
 
-/// Windows named pipes do not expose a uid to compare; the pipe is created
-/// owner-only, so the transport ACL is the boundary.
+/// Windows named pipes do not expose a uid to compare, so the transport ACL
+/// is the boundary (see [`PeerIdentity::Unknown`] for what that ACL actually
+/// is).
 #[cfg(not(unix))]
 pub fn peer_identity(_stream: &TransportStream) -> PeerIdentity {
     PeerIdentity::Unknown
@@ -164,22 +184,23 @@ mod peer_identity_tests {
 
     #[test]
     fn same_euid_is_trusted() {
-        assert!(peer_is_trusted(Some(1000), 1000));
+        assert!(peer_is_trusted(1000, 1000));
     }
 
     #[test]
     fn different_euid_is_refused() {
         // Root is the case that matters: the daemon runs unprivileged, so a
         // privileged peer is still not the same identity.
-        assert!(!peer_is_trusted(Some(0), 1000));
-        assert!(!peer_is_trusted(Some(1001), 1000));
+        assert!(!peer_is_trusted(0, 1000));
+        assert!(!peer_is_trusted(1001, 1000));
     }
 
     #[test]
-    fn unreportable_euid_falls_back_to_the_transport_acl() {
-        // Windows named pipes report no uid and are created owner-only, so the
-        // fallback must not lock every client out.
-        assert!(peer_is_trusted(None, 1000));
+    fn an_unreportable_euid_is_not_a_trust_decision() {
+        // `peer_identity` returns `Unverifiable` and the connection is refused
+        // before this policy is consulted, so there is no `None` arm to test:
+        // the strictest uid this function can be handed is an unrelated one.
+        assert!(!peer_is_trusted(1001, 1000));
     }
 
     #[cfg(unix)]

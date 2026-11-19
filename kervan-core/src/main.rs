@@ -498,36 +498,73 @@ impl Drop for SubmitterGuard {
 async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     // Wait for initialize request (handshake + protocol/resume validation).
     //
-    // Bounded (#457 finding 4c): without a cap a peer that never initialises can
-    // park in this loop forever, and every `config.reload` served before the
-    // handshake costs a configuration re-read plus a trust-registry re-parse.
-    const MAX_PRE_HANDSHAKE_REQUESTS: usize = 32;
+    // Bounded (#457 finding 4c, second review). The only request that can be
+    // served before the handshake is a recovery RPC, and the only recovery RPC
+    // is `config.reload` — every other method ends this loop and is rejected by
+    // `lc_validate_initialize`. Each reload costs a configuration re-read plus a
+    // trust-registry re-parse, so that is what the cap is on. A documented
+    // client needs exactly one (`kervan config reload` connects, sends one
+    // reload, disconnects).
     const MAX_PRE_HANDSHAKE_RECOVERY_RPCS: usize = 8;
+    // Without a read timeout a peer that connects and never sends anything parks
+    // here forever while holding one of the 64 client permits, so 64 silent
+    // sockets would lock every legitimate client out.
+    const PRE_HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+    // The idle timeout alone is too loose once reloads are counted: 8 reloads at
+    // 120 s each would hold a permit for 16 minutes. A single wall-clock bound on
+    // the whole pre-handshake phase keeps the permit hold time honest.
+    const PRE_HANDSHAKE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+    let pre_handshake_started = std::time::Instant::now();
     let (init_request, init_method) = {
-        let mut seen_requests: usize = 0;
         let mut recovery_served: usize = 0;
         loop {
-            seen_requests += 1;
-            if seen_requests > MAX_PRE_HANDSHAKE_REQUESTS {
+            let remaining = PRE_HANDSHAKE_TOTAL_TIMEOUT
+                .checked_sub(pre_handshake_started.elapsed())
+                .unwrap_or(std::time::Duration::ZERO);
+            if remaining.is_zero() {
                 eprintln!(
-                    "Refusing client: exceeded {} requests without initialize",
-                    MAX_PRE_HANDSHAKE_REQUESTS
+                    "Refusing client: pre-handshake phase exceeded {}s",
+                    PRE_HANDSHAKE_TOTAL_TIMEOUT.as_secs()
                 );
                 let _ = conn
                     .send_error(
                         None,
                         JSONRPC_INVALID_REQUEST,
                         format!(
-                            "Exceeded {} pre-handshake requests without 'initialize'",
-                            MAX_PRE_HANDSHAKE_REQUESTS
+                            "Pre-handshake phase exceeded {}s",
+                            PRE_HANDSHAKE_TOTAL_TIMEOUT.as_secs()
                         ),
                     )
                     .await;
                 return;
             }
-            let (req, method) = match ipc::lifecycle::lc_read_next_init_request(&mut conn).await {
-                Some(pair) => pair,
-                None => return,
+            let read = tokio::time::timeout(
+                PRE_HANDSHAKE_IDLE_TIMEOUT.min(remaining),
+                ipc::lifecycle::lc_read_next_init_request(&mut conn),
+            )
+            .await;
+            let (req, method) = match read {
+                Ok(Some(pair)) => pair,
+                Ok(None) => return,
+                Err(_) => {
+                    // Tell the client rather than dropping the socket silently:
+                    // the recovery-cap path below does the same.
+                    eprintln!(
+                        "Refusing client: no request within {}s of connecting",
+                        PRE_HANDSHAKE_IDLE_TIMEOUT.as_secs()
+                    );
+                    let _ = conn
+                        .send_error(
+                            None,
+                            JSONRPC_INVALID_REQUEST,
+                            format!(
+                                "No request within {}s of connecting",
+                                PRE_HANDSHAKE_IDLE_TIMEOUT.as_secs()
+                            ),
+                        )
+                        .await;
+                    return;
+                }
             };
             if let Some(rpc) = recovery::RecoveryRpc::from_method(&method) {
                 recovery_served += 1;

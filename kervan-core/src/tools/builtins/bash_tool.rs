@@ -56,9 +56,10 @@ pub(crate) const SENSITIVE_ENV_KEYS: &[&str] = &[
 /// inherited" and users opt specific names back in with
 /// `bash_env_allowlist` in the config.
 ///
-/// Deliberately absent: `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`,
-/// `SHELLOPTS`, `PS4` (shell behaviour injection) and `SSH_AUTH_SOCK`,
-/// `KUBECONFIG`, `DOCKER_HOST` (credential surface).
+/// Not inheritable at all: `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`,
+/// `SHELLOPTS`, `PS4`, `IFS` (see `NEVER_INHERIT_ENV_KEYS`) and
+/// `SSH_AUTH_SOCK`, `KUBECONFIG`, `DOCKER_HOST` (see `SENSITIVE_ENV_KEYS`).
+/// Naming any of them in `bash_env_allowlist` does not re-admit them.
 pub(crate) const SAFE_ENV_KEYS: &[&str] = &[
     "PATH",
     "HOME",
@@ -85,6 +86,27 @@ pub(crate) const SAFE_ENV_KEYS: &[&str] = &[
 /// nothing under `XDG_` is a credential.
 pub(crate) const SAFE_ENV_PREFIXES: &[&str] = &["LC_", "XDG_"];
 
+/// Variables never inherited, even when named in `bash_env_allowlist`.
+///
+/// These change how the child's dynamic loader or shell behaves, which is code
+/// execution inside the tool rather than configuration. `SENSITIVE_ENV_KEYS`
+/// covers credentials; this covers the injection surface, so the promise in the
+/// `SAFE_ENV_KEYS` doc comment is enforced rather than merely implied by
+/// absence from the allowlist.
+pub(crate) const NEVER_INHERIT_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "LD_DEBUG",
+    "BASH_ENV",
+    "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PS4",
+    "IFS",
+    "PROMPT_COMMAND",
+];
+
 /// Select the variables a Bash child inherits.
 ///
 /// Pure so the policy is unit-testable without mutating the process
@@ -110,6 +132,12 @@ pub(crate) fn allowed_child_env(
         if SENSITIVE_ENV_KEYS
             .iter()
             .any(|sensitive| *sensitive == name.as_ref())
+        {
+            continue;
+        }
+        if NEVER_INHERIT_ENV_KEYS
+            .iter()
+            .any(|blocked| *blocked == name.as_ref())
         {
             continue;
         }
@@ -193,10 +221,13 @@ pub fn env_allowlist_gaps(ambient: &[(OsString, OsString)]) -> EnvAllowlistGaps 
         if inherited {
             continue;
         }
-        if SENSITIVE_ENV_KEYS.contains(name) {
-            gaps.blocked.push((*name).to_string());
-        } else {
+        // Classified with the same predicate the setter warns with, so a name
+        // the configuration can never apply is never advertised as "add it to
+        // bash_env_allowlist" — advice that could not possibly work.
+        if crate::config::ignored_bash_env_allowlist_names(&[(*name).to_string()]).is_empty() {
             gaps.addable.push((*name).to_string());
+        } else {
+            gaps.blocked.push((*name).to_string());
         }
     }
     gaps
@@ -716,7 +747,37 @@ mod tests {
     }
 
     #[test]
+    fn env_extra_cannot_readmit_loader_or_shell_injection_vars() {
+        let ambient: Vec<(OsString, OsString)> = vec![
+            ("LD_PRELOAD".into(), "/tmp/evil.so".into()),
+            ("BASH_ENV".into(), "/tmp/evil.sh".into()),
+            ("MY_BUILD_FLAG".into(), "1".into()),
+        ];
+        let extra = [
+            "LD_PRELOAD".to_string(),
+            "BASH_ENV".to_string(),
+            "MY_BUILD_FLAG".to_string(),
+        ];
+        let names: Vec<String> = allowed_child_env(&ambient, &extra)
+            .iter()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+
+        assert!(!names.contains(&"LD_PRELOAD".to_string()));
+        assert!(!names.contains(&"BASH_ENV".to_string()));
+        // Opting a plain variable back in still works.
+        assert!(names.contains(&"MY_BUILD_FLAG".to_string()));
+    }
+
+    #[test]
     fn env_gaps_name_addable_and_blocked_variables() {
+        // `env_allowlist_gaps` reads the process-global list, so this reader must
+        // take the same lock as the writer, or a sibling test that installs
+        // `CFLAGS` can make the expectation below flap.
+        let _knobs = crate::config::tests::KNOB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _restore = crate::config::tests::EnvAllowlistGuard::capture();
         let ambient: Vec<(OsString, OsString)> = vec![
             ("CFLAGS".into(), "-O2".into()),
             ("PATH".into(), "/usr/bin".into()),
@@ -728,7 +789,36 @@ mod tests {
     }
 
     #[test]
+    fn env_gaps_honour_the_configured_allowlist() {
+        // The two preceding gap tests never set `extra`, so a regression where
+        // the configured list is ignored entirely would leave them green.
+        let _knobs = crate::config::tests::KNOB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _restore = crate::config::tests::EnvAllowlistGuard::capture();
+        let ambient: Vec<(OsString, OsString)> =
+            vec![(OsString::from("CFLAGS"), OsString::from("-O2"))];
+
+        crate::config::set_bash_env_allowlist(vec!["CFLAGS".to_string()]);
+        let configured = env_allowlist_gaps(&ambient);
+        assert!(
+            configured.is_empty(),
+            "a configured variable is not a gap: {configured:?}"
+        );
+
+        crate::config::set_bash_env_allowlist(Vec::new());
+        let unconfigured = env_allowlist_gaps(&ambient);
+        assert_eq!(unconfigured.addable, vec!["CFLAGS".to_string()]);
+    }
+
+    #[test]
     fn env_gaps_are_silent_when_nothing_interesting_is_set() {
+        // Reads the same process-global as its siblings; take the lock so the
+        // suite has one rule rather than an exception nobody remembers.
+        let _knobs = crate::config::tests::KNOB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _restore = crate::config::tests::EnvAllowlistGuard::capture();
         let ambient: Vec<(OsString, OsString)> = vec![("PATH".into(), "/usr/bin".into())];
         assert!(env_allowlist_gaps(&ambient).is_empty());
     }

@@ -191,7 +191,10 @@ fn pin_record(registry: &mut PeerRegistry, peer: &NodeIdentity, grants: Vec<Stri
         node_urn: peer.node_urn.clone(),
         alias: peer.alias.clone(),
         public_key_base64: peer.public_key_base64.clone(),
-        trust_tier: TrustTier::Worker,
+        // Pinned at the inbound-execution minimum: `MIN_INBOUND_EXECUTION_TIER`
+        // is Director, so a Worker pin is refused before dispatch. The refusal
+        // path has its own router tests; these fixtures are about publication.
+        trust_tier: TrustTier::Director,
         endpoints: vec![],
         first_seen_at: 100,
         last_seen_at: 100,

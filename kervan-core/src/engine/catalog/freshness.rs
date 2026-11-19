@@ -997,13 +997,15 @@ mod tamper_detection_tests {
 
         let policy = FreshnessPolicy::default();
         let status = engine.check_freshness(&entry, temp.path(), &policy).await;
-        assert_ne!(
+        // Must be exactly Fresh. An earlier revision asserted `!= Stale(
+        // ContentMismatch { expected_hash: "", actual_hash: "" })`, which is
+        // vacuous: check_freshness always populates both hashes with real
+        // 64-char digests, so that value is unconstructible and the assertion
+        // held for Missing, Expired, Dirty and real mismatches alike.
+        assert_eq!(
             status,
-            FreshnessStatus::Stale(StalenessReason::ContentMismatch {
-                expected_hash: String::new(),
-                actual_hash: String::new(),
-            }),
-            "pristine file must not be a content mismatch"
+            FreshnessStatus::Fresh,
+            "pristine file with a matching record must be Fresh"
         );
     }
 }
