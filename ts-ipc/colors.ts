@@ -23,7 +23,3 @@ export const FG_WHITE = noColor ? "" : `${ESC}97m`; // bright white
 export const FG_GRAY = noColor ? "" : `${ESC}38;2;160;160;160m`; // lighter gray (visible on dark bg)
 export const FG_BRIGHT_WHITE = noColor ? "" : `${ESC}97m`;
 export const BG_DARK = noColor ? "" : `${ESC}48;2;30;30;30m`;
-
-// Clawd body color (warm tan/beige)
-export const FG_CLAWD = noColor ? "" : `${ESC}38;2;210;180;140m`;
-export const BG_CLAWD = noColor ? "" : `${ESC}48;2;60;50;40m`;
