@@ -153,6 +153,8 @@ export interface KervanConfig {
   max_parallel_tools: number;
   bash_max_timeout_ms: number;
   tool_output_threshold_chars: number;
+  project_instructions_max_total_bytes: number;
+  project_instructions_max_file_bytes: number;
   mcp_startup_timeout_secs: number;
   mcp_max_restarts: number;
   mcp_deferred_tools: boolean;
@@ -270,6 +272,8 @@ export function createDefaultConfig(): KervanConfig {
     // builds to 120s and truncate tool output at 10K instead of the documented 200K.
     bash_max_timeout_ms: 600_000,
     tool_output_threshold_chars: 200_000,
+    project_instructions_max_total_bytes: 16 * 1024,
+    project_instructions_max_file_bytes: 32 * 1024,
     mcp_startup_timeout_secs: 10,
     mcp_max_restarts: 10,
     mcp_deferred_tools: true,

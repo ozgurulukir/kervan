@@ -2157,9 +2157,10 @@ mod tests {
         let total = content.len();
         std::fs::write(dir.path().join("AGENTS.md"), &content).unwrap();
 
-        // Must not panic slicing at a mid-character byte offset, and the
-        // warning must report the backed-off boundary plus the true size.
-        let result = load_project_instructions(dir.path()).expect("instructions load");
+        // Pin the per-file cap at 32 KiB and give the total budget headroom so
+        // this test keeps exercising the per-file UTF-8 boundary (issue #548).
+        let result = load_project_instructions_with_caps(dir.path(), 32 * 1024, 64 * 1024)
+            .expect("instructions load");
         assert!(result.contains(&format!("## AGENTS.md ({} bytes", total)));
         assert!(result.contains(&format!(
             "[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
@@ -2169,6 +2170,56 @@ mod tests {
         // The straddling character and everything after it were cut off.
         assert!(!result.contains('€'));
         assert!(!result.contains("tail after boundary"));
+    }
+
+    // Regression (issue #548): the total budget is spent in deterministic
+    // order (AGENTS.md → .kervan/KERVAN.md → KERVAN.md); later files are the
+    // first to be truncated when it runs out, with a visible warning.
+    #[test]
+    fn test_instruction_total_budget_truncates_later_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let kervan_dir = dir.path().join(".kervan");
+        std::fs::create_dir_all(&kervan_dir).unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "A".repeat(100)).unwrap();
+        std::fs::write(kervan_dir.join("KERVAN.md"), "B".repeat(100)).unwrap();
+        std::fs::write(dir.path().join("KERVAN.md"), "C".repeat(100)).unwrap();
+
+        let result =
+            load_project_instructions_with_caps(dir.path(), 1000, 100).expect("instructions load");
+        // All three blocks are present; the first fits, the others are cut.
+        assert!(result.contains("## AGENTS.md (100 bytes"));
+        assert!(result.contains("## .kervan/KERVAN.md (100 bytes"));
+        assert!(result.contains("## KERVAN.md (100 bytes"));
+        assert!(
+            result.matches("[WARNING: Truncated").count() >= 2,
+            "later files must show a visible truncation warning: {result}"
+        );
+    }
+
+    // Regression (issue #548): a file far above the cap is read with a bounded
+    // take(), so content beyond the cap never reaches the injected instructions.
+    #[test]
+    fn test_instruction_oversized_file_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = format!("{}{}", "x".repeat(64 * 1024), "SENTINEL_AFTER_CAP");
+        std::fs::write(dir.path().join("AGENTS.md"), &content).unwrap();
+
+        let result =
+            load_project_instructions_with_caps(dir.path(), 1024, 1024).expect("instructions load");
+        assert!(!result.contains("SENTINEL_AFTER_CAP"));
+        assert!(result.contains(&format!("(total was {} bytes)", content.len())));
+    }
+
+    #[test]
+    fn test_default_instruction_caps() {
+        assert_eq!(
+            crate::config::default_project_instructions_max_total_bytes(),
+            16 * 1024
+        );
+        assert_eq!(
+            crate::config::default_project_instructions_max_file_bytes(),
+            32 * 1024
+        );
     }
 
     // --- build_system_prompt with project_instructions tests ---

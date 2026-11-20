@@ -428,6 +428,12 @@ pub(super) fn load_config_and_api_client(opts: &CliOptions) -> (KervanConfig, Ar
     // The executor reads the tool-output cap through this process-wide
     // accessor (it has no config handle at the truncation sites).
     config::init_tool_output_threshold(kervan_config.tool_output_threshold_chars);
+    // Instruction-injection caps are read by the loader (which has no config
+    // handle), so seed the process-wide values from the loaded config too.
+    config::init_project_instruction_caps(
+        kervan_config.project_instructions_max_total_bytes,
+        kervan_config.project_instructions_max_file_bytes,
+    );
     // Same pattern for the Bash timeout ceiling and the parallel-tool cap:
     // both are enforced deep inside tools that carry no config handle.
     config::init_bash_max_timeout_ms(kervan_config.bash_max_timeout_ms);

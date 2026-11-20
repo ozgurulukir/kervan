@@ -25,6 +25,11 @@ use crate::engine::tool_loop::{build_tool_result_message, extract_text, extract_
 /// reporting a silent, text-less success.
 const MAX_EMPTY_STREAM_RETRIES: u32 = 2;
 
+/// How many times a stream that ends without its terminal MessageStop/[DONE]
+/// event is retried before failing (issue #560). A truncated answer is never
+/// reported as a completed turn.
+const MAX_TRUNCATED_STREAM_RETRIES: u32 = 2;
+
 /// How many times a `model_context_window_exceeded` turn is retried after a
 /// compaction before the query fails with a `context_overflow` error.
 /// Guards against a compaction that made no progress (e.g. the whole
@@ -68,6 +73,16 @@ async fn append_transcript(writer: &mut Option<TranscriptWriter>, entry: &Transc
                 e, entry.entry_type
             );
         }
+    }
+}
+
+/// Map a message's content shape to its transcript entry type. Internal
+/// system/progress messages are not user or assistant turns.
+fn transcript_entry_type(content: &MessageContent) -> Option<TranscriptEntryType> {
+    match content {
+        MessageContent::User { .. } => Some(TranscriptEntryType::UserMessage),
+        MessageContent::Assistant { .. } => Some(TranscriptEntryType::AssistantMessage),
+        MessageContent::System { .. } | MessageContent::Progress { .. } => None,
     }
 }
 
@@ -120,6 +135,8 @@ pub async fn run_query_loop(
 
     // Consecutive empty-stream retries (see MAX_EMPTY_STREAM_RETRIES).
     let mut empty_stream_retries: u32 = 0;
+    // Consecutive truncated-stream retries (see MAX_TRUNCATED_STREAM_RETRIES).
+    let mut truncated_stream_retries: u32 = 0;
     // Consecutive context-overflow compaction retries (see
     // MAX_OVERFLOW_COMPACT_RETRIES).
     let mut overflow_retries: u32 = 0;
@@ -174,17 +191,20 @@ pub async fn run_query_loop(
         }
     }
 
-    // Write the user message that was just added (last message in the vec)
+    // Write the user message that was just added (last message in the vec),
+    // deriving the entry type from the message shape rather than assuming it.
     if let Some(last_msg) = messages.last() {
-        append_transcript(
-            &mut transcript_writer,
-            &TranscriptEntry {
-                timestamp: last_msg.timestamp.clone(),
-                entry_type: TranscriptEntryType::UserMessage,
-                data: serde_json::to_value(last_msg).unwrap_or_default(),
-            },
-        )
-        .await;
+        if let Some(entry_type) = transcript_entry_type(&last_msg.content) {
+            append_transcript(
+                &mut transcript_writer,
+                &TranscriptEntry {
+                    timestamp: last_msg.timestamp.clone(),
+                    entry_type,
+                    data: serde_json::to_value(last_msg).unwrap_or_default(),
+                },
+            )
+            .await;
+        }
         // Index user message for cross-session search
         if let (Some(ref db), Some(ref sid)) = (&cross_db, &config.session_id) {
             if let MessageContent::User { message, .. } = &last_msg.content {
@@ -566,7 +586,56 @@ pub async fn run_query_loop(
                 .await;
                 return;
             }
-            Ok(StreamIngest::Continue(turn)) => turn,
+            Ok(StreamIngest::Continue(turn)) => {
+                // A complete turn clears the truncated-stream streak.
+                truncated_stream_retries = 0;
+                turn
+            }
+            Ok(StreamIngest::RetryableError(err)) => {
+                truncated_stream_retries = truncated_stream_retries.saturating_add(1);
+                if truncated_stream_retries > MAX_TRUNCATED_STREAM_RETRIES {
+                    let _ = tx.send(EngineEvent::Error(err.clone())).await;
+                    record_query_trajectory(
+                        &config,
+                        &traj_prompt,
+                        std::mem::take(&mut traj_actions),
+                        crate::engine::evolution::TrajectoryOutcome::Error {
+                            code: err.code.clone(),
+                            message: err.message.clone(),
+                        },
+                        start_time.elapsed().as_millis() as u64,
+                    )
+                    .await;
+                    send_terminal_result(
+                        &tx,
+                        start_time,
+                        &cost_tracker,
+                        total_usage,
+                        turn_count,
+                        QueryStatus::Error,
+                        Some(err),
+                        None,
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+                eprintln!(
+                    "Truncated stream (attempt {}/{}): {}, retrying...",
+                    truncated_stream_retries, MAX_TRUNCATED_STREAM_RETRIES, err.message
+                );
+                let _ = tx
+                    .send(EngineEvent::Progress {
+                        tool_use_id: String::new(),
+                        data: serde_json::json!({"message": format!("Incomplete stream response, retrying ({}/{})", truncated_stream_retries, MAX_TRUNCATED_STREAM_RETRIES)}),
+                    })
+                    .await;
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    500 * u64::from(truncated_stream_retries),
+                ))
+                .await;
+                continue;
+            }
             Ok(StreamIngest::Aborted) => {
                 // Parity with the loop-top abort: record before returning.
                 record_query_trajectory(
@@ -618,19 +687,15 @@ pub async fn run_query_loop(
             overflow_retries = 0;
         }
 
-        // Record the assistant turn in history, transcript, and cross-session index
-        record_assistant_turn(
+        // Append the assistant message to history now. Transcript/index writes
+        // are deferred until after the empty-stream decision so a retried or
+        // compacted turn leaves no phantom transcript row (issue #560).
+        let assistant_msg = append_assistant_message(
             messages,
             &assistant_content_blocks,
             &stop_reason,
-            &config,
-            &mut transcript_writer,
-            &cross_db,
-            &tx,
             &cost_tracker,
-            &total_usage,
-        )
-        .await;
+        );
 
         // Check for tool_use blocks
         let tool_uses = extract_tool_uses(&assistant_content_blocks);
@@ -739,6 +804,17 @@ pub async fn run_query_loop(
             }
 
             // No tools → query complete
+            record_assistant_turn(
+                &assistant_msg,
+                &assistant_content_blocks,
+                &config,
+                &mut transcript_writer,
+                &cross_db,
+                &tx,
+                &cost_tracker,
+                &total_usage,
+            )
+            .await;
             let text = extract_text(&assistant_content_blocks);
             // Emit TurnEnd for the final turn (no tools)
             let _ = tx
@@ -792,6 +868,17 @@ pub async fn run_query_loop(
         }
 
         // Execute the tool-call turn (events, tools, transcript, TurnEnd)
+        record_assistant_turn(
+            &assistant_msg,
+            &assistant_content_blocks,
+            &config,
+            &mut transcript_writer,
+            &cross_db,
+            &tx,
+            &cost_tracker,
+            &total_usage,
+        )
+        .await;
         execute_tool_turn(
             messages,
             &tool_uses,
@@ -1064,7 +1151,7 @@ async fn enforce_token_budget(
             }).await;
 
             // Circuit breaker: skip compact after too many consecutive failures.
-            if config.compact_fail_count >= MAX_COMPACT_FAILURES {
+            if config.compact_fail_count >= crate::engine::failover::MAX_COMPACT_FAILURES {
                 eprintln!(
                     "Compact circuit breaker: {} consecutive failures, skipping",
                     config.compact_fail_count
@@ -1117,21 +1204,14 @@ pub use crate::engine::failover::{call_api_with_fallback, ApiCallOutcome};
 
 pub use crate::engine::stream_ingest::{ingest_stream_events, IngestedTurn, StreamIngest};
 
-/// Append the assistant message to history,
-#[allow(clippy::too_many_arguments)]
-/// write transcript + cross-session index entries, and emit StateUpdate.
-async fn record_assistant_turn(
+/// Build the assistant message and append it to history. Transcript and index
+/// writes are deferred to `record_assistant_turn` until the turn is kept.
+fn append_assistant_message(
     messages: &mut Vec<Message>,
     assistant_content_blocks: &[ContentBlock],
     stop_reason: &Option<String>,
-    config: &QueryLoopConfig,
-    transcript_writer: &mut Option<TranscriptWriter>,
-    cross_db: &Option<crate::engine::cross_session_db::CrossSessionDb>,
-    tx: &mpsc::Sender<EngineEvent>,
     cost_tracker: &CostTracker,
-    total_usage: &Usage,
-) {
-    // Build assistant message and append to history
+) -> Message {
     let assistant_msg = Message {
         uuid: uuid::Uuid::new_v4().to_string(),
         timestamp: chrono::Utc::now().to_rfc3339(),
@@ -1147,17 +1227,34 @@ async fn record_assistant_turn(
         },
     };
     messages.push(assistant_msg.clone());
+    assistant_msg
+}
 
-    // Write assistant message to transcript
-    append_transcript(
-        &mut *transcript_writer,
-        &TranscriptEntry {
-            timestamp: assistant_msg.timestamp.clone(),
-            entry_type: TranscriptEntryType::AssistantMessage,
-            data: serde_json::to_value(&assistant_msg).unwrap_or_default(),
-        },
-    )
-    .await;
+/// Write transcript + cross-session index entries and emit StateUpdate for an
+/// assistant turn that is being kept in history.
+#[allow(clippy::too_many_arguments)]
+async fn record_assistant_turn(
+    assistant_msg: &Message,
+    assistant_content_blocks: &[ContentBlock],
+    config: &QueryLoopConfig,
+    transcript_writer: &mut Option<TranscriptWriter>,
+    cross_db: &Option<crate::engine::cross_session_db::CrossSessionDb>,
+    tx: &mpsc::Sender<EngineEvent>,
+    cost_tracker: &CostTracker,
+    total_usage: &Usage,
+) {
+    // Write assistant message to transcript, deriving the type from its shape.
+    if let Some(entry_type) = transcript_entry_type(&assistant_msg.content) {
+        append_transcript(
+            &mut *transcript_writer,
+            &TranscriptEntry {
+                timestamp: assistant_msg.timestamp.clone(),
+                entry_type,
+                data: serde_json::to_value(assistant_msg).unwrap_or_default(),
+            },
+        )
+        .await;
+    }
     // Index assistant text for cross-session search
     if let (Some(ref db), Some(ref sid)) = (cross_db, &config.session_id) {
         let text: String = assistant_content_blocks
@@ -1438,9 +1535,6 @@ pub use crate::engine::compact::{
     adjust_compact_split, compact_messages, context_overflow_compact, micro_compact,
     reactive_compact, session_memory_compact, tail_chars,
 };
-
-/// Maximum consecutive compact failures before the circuit breaker trips.
-const MAX_COMPACT_FAILURES: usize = 3;
 
 /// Turn a JSON payload into a trajectory action summary: secret-masked, then
 /// capped at 300 chars.

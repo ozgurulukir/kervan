@@ -85,6 +85,8 @@ test("createDefaultConfig defaults match the daemon's authoritative config value
   // The daemon owns these knobs (config.rs / docs/CONFIGURATION.md). Persisting
   // a smaller value here would silently tighten its caps on the next load.
   assert.equal(cfg.tool_output_threshold_chars, 200_000);
+  assert.equal(cfg.project_instructions_max_total_bytes, 16 * 1024);
+  assert.equal(cfg.project_instructions_max_file_bytes, 32 * 1024);
   assert.equal(cfg.bash_max_timeout_ms, 600_000);
   assert.equal(cfg.mcp_startup_timeout_secs, 10);
   assert.equal(cfg.mcp_max_restarts, 10);

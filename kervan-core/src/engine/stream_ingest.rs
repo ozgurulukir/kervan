@@ -27,6 +27,9 @@ pub enum StreamIngest {
     Aborted,
     /// Fatal failure: an Error event was already sent to `tx`.
     Fatal(EngineError),
+    /// The stream ended before its terminal `MessageStop`/`[DONE]` event.
+    /// Accumulated content is incomplete; the caller must retry the API call.
+    RetryableError(EngineError),
 }
 
 /// Send the terminal `Result` event that ends a query.
@@ -116,6 +119,10 @@ pub async fn ingest_stream_events(
     let mut current_tool_input_json = String::new();
     let mut current_thinking_text = String::new();
     let mut stop_reason: Option<String> = None;
+    // Whether the provider's terminal event was observed. EOF without it means
+    // the answer is truncated and must be retried, not reported as complete
+    // (issue #560).
+    let mut terminal_seen = false;
     // Track what kind of block we're in: "text", "tool_use", "thinking", or ""
     let mut current_block_type = String::new();
 
@@ -338,6 +345,7 @@ pub async fn ingest_stream_events(
                     }
                 }
                 ApiStreamEvent::MessageStop => {
+                    terminal_seen = true;
                     break;
                 }
                 ApiStreamEvent::Error { error } => {
@@ -370,6 +378,16 @@ pub async fn ingest_stream_events(
                 return StreamIngest::Fatal(err);
             }
         }
+    }
+
+    if !terminal_seen {
+        return StreamIngest::RetryableError(EngineError {
+            code: "stream_truncated".to_string(),
+            message:
+                "Stream ended before the terminal MessageStop event; the response is incomplete"
+                    .to_string(),
+            details: None,
+        });
     }
 
     StreamIngest::Continue(IngestedTurn {

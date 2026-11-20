@@ -83,7 +83,13 @@ pub fn build_tool_result_message(results: &[ToolExecutionResult]) -> Message {
             let content = match &raw_output {
                 Value::String(s) => Value::String(truncate_tool_result_text(s)),
                 Value::Null => Value::String(String::new()),
-                Value::Array(arr) => Value::Array(arr.clone()),
+                // Content blocks (e.g. MCP image/text arrays) must pass through
+                // the same char-capped guard as strings; returning a raw clone
+                // let a large array re-enter history on every turn (issue #560).
+                Value::Array(arr) => {
+                    let s = serde_json::to_string(arr).unwrap_or_default();
+                    Value::String(truncate_tool_result_text(&s))
+                }
                 other => {
                     let s = serde_json::to_string(other).unwrap_or_default();
                     Value::String(truncate_tool_result_text(&s))
@@ -273,6 +279,23 @@ mod tests {
         assert_eq!(message.content[0]["type"], "tool_result");
         assert_eq!(message.content[0]["tool_use_id"], "t1");
         let _: &ApiUserMessage = &message; // schema shape stays intact
+    }
+
+    // Regression (issue #560): array-shaped tool results must be serialized
+    // and capped, not passed through at full size.
+    #[test]
+    fn oversized_array_is_truncated_with_char_count() {
+        let _threshold = default_threshold_guard();
+        let arr = json!(["x".repeat(250_000), "second block"]);
+        let msg = build_tool_result_message(&[result_with_output(arr)]);
+        let MessageContent::User { message, .. } = msg.content else {
+            panic!("expected user message");
+        };
+        let rendered = message.content[0]["content"].as_str().unwrap();
+        assert!(rendered.contains("truncated"), "marker missing");
+        assert!(rendered.contains("total chars"));
+        // The array is now a JSON string, not a raw array value.
+        assert!(rendered.starts_with('['));
     }
 
     /// Regression (issue #439): accumulation near `u64::MAX` saturates in

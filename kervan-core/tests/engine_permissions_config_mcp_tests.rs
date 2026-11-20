@@ -110,7 +110,8 @@ fn test_bounded_git_reminder() {
         untracked_files: files,
     });
 
-    let reminder = build_dynamic_reminder(&config).expect("reminder should be generated");
+    let reminder = build_dynamic_reminder(&config, config.recent_messages_for_rules.len())
+        .expect("reminder should be generated");
     assert!(reminder.contains("Staged:"));
     assert!(reminder.contains("(... and 70 more files)"));
     assert!(reminder.contains("Untracked:"));
