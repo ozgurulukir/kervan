@@ -20,9 +20,15 @@ pub enum PermissionDecision {
 
 /// Permission decision channel — maintained in QueryEngine,
 /// used by ToolExecutor to wait for user responses.
+/// Pending prompts are keyed by the session that raised them plus the
+/// tool-use id, so a response from a different session cannot approve a
+/// destructive prompt it merely learned the id of (ids appear in transcripts
+/// and gateway messages).
+pub type PendingKey = (String, String);
+
 #[derive(Clone)]
 pub struct PermissionGate {
-    pending: Arc<RwLock<HashMap<String, oneshot::Sender<PermissionDecision>>>>,
+    pending: Arc<RwLock<HashMap<PendingKey, oneshot::Sender<PermissionDecision>>>>,
 }
 
 impl PermissionGate {
@@ -34,26 +40,40 @@ impl PermissionGate {
 
     fn write_pending(
         &self,
-    ) -> std::sync::RwLockWriteGuard<'_, HashMap<String, oneshot::Sender<PermissionDecision>>> {
+    ) -> std::sync::RwLockWriteGuard<'_, HashMap<PendingKey, oneshot::Sender<PermissionDecision>>>
+    {
         self.pending.write().unwrap_or_else(|e| e.into_inner())
     }
 
     fn read_pending(
         &self,
-    ) -> std::sync::RwLockReadGuard<'_, HashMap<String, oneshot::Sender<PermissionDecision>>> {
+    ) -> std::sync::RwLockReadGuard<'_, HashMap<PendingKey, oneshot::Sender<PermissionDecision>>>
+    {
         self.pending.read().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Register a pending permission request, returns a receiver to await the decision.
-    pub fn request(&self, tool_use_id: &str) -> oneshot::Receiver<PermissionDecision> {
+    pub fn request(
+        &self,
+        session_id: &str,
+        tool_use_id: &str,
+    ) -> oneshot::Receiver<PermissionDecision> {
         let (tx, rx) = oneshot::channel();
-        self.write_pending().insert(tool_use_id.to_string(), tx);
+        self.write_pending()
+            .insert((session_id.to_string(), tool_use_id.to_string()), tx);
         rx
     }
 
-    /// Submit a user's permission decision. Returns true if the decision was delivered.
-    pub fn respond(&self, tool_use_id: &str, decision: PermissionDecision) -> bool {
-        if let Some(tx) = self.write_pending().remove(tool_use_id) {
+    /// Submit a user's permission decision. Only the session that raised the
+    /// prompt may answer it. Returns true if the decision was delivered.
+    pub fn respond(
+        &self,
+        session_id: &str,
+        tool_use_id: &str,
+        decision: PermissionDecision,
+    ) -> bool {
+        let key = (session_id.to_string(), tool_use_id.to_string());
+        if let Some(tx) = self.write_pending().remove(&key) {
             tx.send(decision).is_ok()
         } else {
             false
@@ -79,10 +99,10 @@ mod tests {
     #[tokio::test]
     async fn test_request_respond_pair() {
         let gate = PermissionGate::new();
-        let rx = gate.request("tu_001");
+        let rx = gate.request("s1", "tu_001");
         assert_eq!(gate.pending_count(), 1);
 
-        let sent = gate.respond("tu_001", PermissionDecision::Allow);
+        let sent = gate.respond("s1", "tu_001", PermissionDecision::Allow);
         assert!(sent);
         assert_eq!(gate.pending_count(), 0);
 
@@ -93,9 +113,9 @@ mod tests {
     #[tokio::test]
     async fn test_respond_deny() {
         let gate = PermissionGate::new();
-        let rx = gate.request("tu_002");
+        let rx = gate.request("s1", "tu_002");
 
-        gate.respond("tu_002", PermissionDecision::Deny);
+        gate.respond("s1", "tu_002", PermissionDecision::Deny);
         let decision = rx.await.unwrap();
         assert_eq!(decision, PermissionDecision::Deny);
     }
@@ -103,9 +123,10 @@ mod tests {
     #[tokio::test]
     async fn test_respond_allow_always() {
         let gate = PermissionGate::new();
-        let rx = gate.request("tu_003");
+        let rx = gate.request("s1", "tu_003");
 
         gate.respond(
+            "s1",
             "tu_003",
             PermissionDecision::AllowAlways {
                 rule: Some("Bash(git *)".to_string()),
@@ -123,21 +144,21 @@ mod tests {
     #[tokio::test]
     async fn test_respond_unknown_id_returns_false() {
         let gate = PermissionGate::new();
-        let sent = gate.respond("nonexistent", PermissionDecision::Allow);
+        let sent = gate.respond("s1", "nonexistent", PermissionDecision::Allow);
         assert!(!sent);
     }
 
     #[tokio::test]
     async fn test_concurrent_requests() {
         let gate = PermissionGate::new();
-        let rx1 = gate.request("tu_a");
-        let rx2 = gate.request("tu_b");
-        let rx3 = gate.request("tu_c");
+        let rx1 = gate.request("s1", "tu_a");
+        let rx2 = gate.request("s1", "tu_b");
+        let rx3 = gate.request("s1", "tu_c");
         assert_eq!(gate.pending_count(), 3);
 
-        gate.respond("tu_b", PermissionDecision::Deny);
-        gate.respond("tu_a", PermissionDecision::Allow);
-        gate.respond("tu_c", PermissionDecision::AllowAlways { rule: None });
+        gate.respond("s1", "tu_b", PermissionDecision::Deny);
+        gate.respond("s1", "tu_a", PermissionDecision::Allow);
+        gate.respond("s1", "tu_c", PermissionDecision::AllowAlways { rule: None });
 
         assert_eq!(rx1.await.unwrap(), PermissionDecision::Allow);
         assert_eq!(rx2.await.unwrap(), PermissionDecision::Deny);
@@ -151,10 +172,10 @@ mod tests {
     #[tokio::test]
     async fn test_dropped_receiver_respond_returns_false() {
         let gate = PermissionGate::new();
-        let rx = gate.request("tu_drop");
+        let rx = gate.request("s1", "tu_drop");
         drop(rx); // receiver dropped before respond
 
-        let sent = gate.respond("tu_drop", PermissionDecision::Allow);
+        let sent = gate.respond("s1", "tu_drop", PermissionDecision::Allow);
         assert!(!sent); // send fails because receiver is gone
     }
 
@@ -162,7 +183,7 @@ mod tests {
     fn test_clone_shares_state() {
         let gate = PermissionGate::new();
         let gate2 = gate.clone();
-        let _rx = gate.request("tu_shared");
+        let _rx = gate.request("s1", "tu_shared");
         assert_eq!(gate2.pending_count(), 1);
     }
 
@@ -175,7 +196,7 @@ mod tests {
     #[tokio::test]
     async fn test_timeout_auto_deny() {
         let gate = PermissionGate::new();
-        let rx = gate.request("tu_timeout");
+        let rx = gate.request("s1", "tu_timeout");
 
         // Use a very short timeout to simulate the 5-minute timeout behavior
         let decision = match tokio::time::timeout(std::time::Duration::from_millis(10), rx).await {
@@ -190,13 +211,13 @@ mod tests {
     #[tokio::test]
     async fn test_multiple_respond_same_id_second_fails() {
         let gate = PermissionGate::new();
-        let rx = gate.request("tu_dup");
+        let rx = gate.request("s1", "tu_dup");
 
-        let first = gate.respond("tu_dup", PermissionDecision::Allow);
+        let first = gate.respond("s1", "tu_dup", PermissionDecision::Allow);
         assert!(first);
 
         // Second respond for same id should fail (already removed)
-        let second = gate.respond("tu_dup", PermissionDecision::Deny);
+        let second = gate.respond("s1", "tu_dup", PermissionDecision::Deny);
         assert!(!second);
 
         let decision = rx.await.unwrap();
@@ -219,5 +240,33 @@ mod tests {
         let json = serde_json::to_value(&always).unwrap();
         assert_eq!(json["type"], "allow_always");
         assert_eq!(json["rule"], "Bash");
+    }
+
+    #[tokio::test]
+    async fn only_owning_session_can_answer_a_prompt() {
+        let gate = PermissionGate::new();
+        let rx = gate.request("session-a", "tu_shared_id");
+
+        // A different session that learned the id cannot approve the prompt.
+        assert!(!gate.respond("session-b", "tu_shared_id", PermissionDecision::Allow));
+        assert_eq!(gate.pending_count(), 1);
+
+        // The owning session can, and only once.
+        assert!(gate.respond("session-a", "tu_shared_id", PermissionDecision::Deny));
+        assert_eq!(gate.pending_count(), 0);
+        assert_eq!(rx.await.unwrap(), PermissionDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn same_tool_use_id_in_two_sessions_are_independent() {
+        let gate = PermissionGate::new();
+        let rx_a = gate.request("session-a", "tu_same");
+        let rx_b = gate.request("session-b", "tu_same");
+        assert_eq!(gate.pending_count(), 2);
+
+        assert!(gate.respond("session-a", "tu_same", PermissionDecision::Allow));
+        assert!(gate.respond("session-b", "tu_same", PermissionDecision::Deny));
+        assert_eq!(rx_a.await.unwrap(), PermissionDecision::Allow);
+        assert_eq!(rx_b.await.unwrap(), PermissionDecision::Deny);
     }
 }

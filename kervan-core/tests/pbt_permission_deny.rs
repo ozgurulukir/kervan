@@ -170,6 +170,7 @@ proptest! {
             let bridge = kervan_core::permissions::PermissionBridge {
                 manager: Arc::new(tokio::sync::RwLock::new(permission_manager)),
                 gate: permission_gate,
+                session_id: String::new(),
                 granted_dirs: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
                 granted_write_dirs: std::sync::Arc::new(std::sync::RwLock::new(Vec::new())),
                     interactive: true,

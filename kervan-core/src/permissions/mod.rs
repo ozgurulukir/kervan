@@ -16,8 +16,9 @@ use manager::PermissionManager;
 
 /// Manager + gate pair handed to a query engine so its tools can prompt the
 /// user interactively. Cloned per turn into the query loop; the gate shares
-/// its pending-request map across clones, so a `permissionResponse` arriving
-/// on any daemon connection resolves prompts from every session.
+/// its pending-request map across clones, but each prompt is keyed by the
+/// owning `session_id`, so a `permissionResponse` only resolves prompts raised
+/// by the session that sent it.
 /// Live allow-list of extra directories the Glob/Grep search tools may read
 /// beyond the project cwd. Seeded at startup from
 /// `ToolPermissionContext::additional_search_dirs` (config
@@ -44,6 +45,10 @@ pub type GrantedWriteDirs = Arc<std::sync::RwLock<Vec<std::path::PathBuf>>>;
 pub struct PermissionBridge {
     pub manager: Arc<tokio::sync::RwLock<PermissionManager>>,
     pub gate: gate::PermissionGate,
+    /// Session that owns this bridge's prompts. Pending approvals are keyed by
+    /// `(session_id, tool_use_id)` so only this session may answer them. Empty
+    /// for headless bridges, which never prompt a human.
+    pub session_id: String,
     /// Out-of-cwd directories Glob/Grep are allowed to search (see
     /// [`GrantedSearchDirs`]).
     pub granted_dirs: GrantedSearchDirs,
@@ -95,6 +100,7 @@ impl PermissionBridge {
         Self {
             manager,
             gate: gate::PermissionGate::new(),
+            session_id: String::new(),
             granted_dirs,
             granted_write_dirs,
             interactive: false,

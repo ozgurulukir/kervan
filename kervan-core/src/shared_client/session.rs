@@ -247,6 +247,7 @@ pub(super) async fn scm_permission_response(
     shared: &SharedState,
     writer: WriterRef<'_>,
     id: RequestId,
+    session_id: &str,
     tool_use_id: String,
     decision: String,
     rule: Option<String>,
@@ -258,7 +259,10 @@ pub(super) async fn scm_permission_response(
         "allow_always" => PermissionDecision::AllowAlways { rule: None },
         _ => PermissionDecision::Deny,
     };
-    let delivered = shared.permission_gate.respond(&tool_use_id, perm_decision);
+    // Only the session that raised the prompt may answer it.
+    let delivered = shared
+        .permission_gate
+        .respond(session_id, &tool_use_id, perm_decision);
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
         .send_response(id, serde_json::json!({"delivered": delivered}))

@@ -252,14 +252,6 @@ fn find_matching_rule_in_list(
         .any(|rule| matches_rule(rule, tool_name, input_description, scope))
 }
 
-fn is_read_only_tool(tool_name: &str) -> bool {
-    // "Read" is deliberately NOT a pattern: it would match FileRead, whose
-    // out-of-cwd reads must reach the interactive prompt even in Plan mode
-    // (a name-based Plan-mode allow cannot see the path).
-    let read_only_patterns = ["Grep", "Glob", "Search"];
-    read_only_patterns.iter().any(|p| tool_name.contains(p))
-}
-
 fn find_matching_rule_in_map(
     rules: &ToolPermissionRulesBySource,
     tool_name: &str,
@@ -311,15 +303,16 @@ impl PermissionManager {
     /// 2. Headless toolbelt overlay (runtime seeds; only a derived headless
     ///    manager ever carries entries)
     /// 3. Allow rules
-    /// 4. Ask rules
-    /// 5. Mode-specific defaults
-    /// 6. Default: Ask
+    /// 4. Ask rules (before bypass so configured asks cannot be skipped)
+    /// 5. Bypass mode
+    /// 6. Mode-specific defaults
+    /// 7. Default: Ask
     pub fn check_permission(
         &self,
         tool_name: &str,
         input_description: Option<&str>,
     ) -> PermissionResult {
-        self.check_permission_with_field(tool_name, input_description, None)
+        self.check_permission_with_read_only(tool_name, input_description, None, false)
     }
 
     /// Like [`Self::check_permission`], but scopes ALLOW/ASK/headless rule
@@ -331,6 +324,20 @@ impl PermissionManager {
         tool_name: &str,
         input_description: Option<&str>,
         permission_field: Option<&str>,
+    ) -> PermissionResult {
+        self.check_permission_with_read_only(tool_name, input_description, permission_field, false)
+    }
+
+    /// Full check used by the executor. `is_read_only` is the tool's declared
+    /// property, so Plan mode never grants based on a tool-name substring: an
+    /// MCP tool named `...search_replace` is not read-only just because its
+    /// name contains "Search" (issue #558).
+    pub fn check_permission_with_read_only(
+        &self,
+        tool_name: &str,
+        input_description: Option<&str>,
+        permission_field: Option<&str>,
+        is_read_only: bool,
     ) -> PermissionResult {
         let allow_scope = match permission_field {
             Some(field) => InputMatchScope::CanonicalField(field),
@@ -366,12 +373,7 @@ impl PermissionManager {
             return PermissionResult::Allow;
         }
 
-        // Step 3: In BypassPermissions mode, allow all non-denied tools
-        if ctx.mode == PermissionMode::BypassPermissions {
-            return PermissionResult::Allow;
-        }
-
-        // Step 4: Check allow rules
+        // Step 3: Check allow rules
         if find_matching_rule_in_map(
             &ctx.always_allow_rules,
             tool_name,
@@ -381,7 +383,8 @@ impl PermissionManager {
             return PermissionResult::Allow;
         }
 
-        // Step 5: Check ask rules
+        // Step 4: Check ask rules before the bypass short-circuit — an
+        // explicitly configured ask must win even in BypassPermissions mode.
         if find_matching_rule_in_map(
             &ctx.always_ask_rules,
             tool_name,
@@ -396,9 +399,15 @@ impl PermissionManager {
             };
         }
 
-        // Step 6: Plan mode - allow read-only tools, ask for others
+        // Step 5: In BypassPermissions mode, allow all remaining non-denied,
+        // non-ask tools.
+        if ctx.mode == PermissionMode::BypassPermissions {
+            return PermissionResult::Allow;
+        }
+
+        // Step 6: Plan mode - allow only tools that declare themselves read-only.
         if ctx.mode == PermissionMode::Plan {
-            if is_read_only_tool(tool_name) {
+            if is_read_only {
                 return PermissionResult::Allow;
             }
             return PermissionResult::Ask {
@@ -868,37 +877,59 @@ mod tests {
         ctx.mode = PermissionMode::Plan;
 
         let manager = PermissionManager::new(ctx);
+        let check =
+            |tool: &str, ro: bool| manager.check_permission_with_read_only(tool, None, None, ro);
 
-        // Grep/Glob/WebSearch are auto-allowed in Plan mode...
+        // Tools that declare themselves read-only are auto-allowed...
+        assert_eq!(check("GrepTool", true), PermissionResult::Allow);
+        assert_eq!(check("GlobTool", true), PermissionResult::Allow);
+        assert_eq!(check("WebSearch", true), PermissionResult::Allow);
+
+        // ...even a tool whose name says nothing about being read-only.
+        assert_eq!(check("CustomReader", true), PermissionResult::Allow);
+
+        // A mutating tool is asked even if its name looks read-only: the
+        // name is never consulted.
         assert_eq!(
-            manager.check_permission("GrepTool", None),
-            PermissionResult::Allow
-        );
-        assert_eq!(
-            manager.check_permission("GlobTool", None),
-            PermissionResult::Allow
-        );
-        assert_eq!(
-            manager.check_permission("WebSearch", None),
-            PermissionResult::Allow
-        );
-        // ...but FileRead deliberately is NOT: the Plan-mode allow is
-        // name-based and cannot see the path, so an out-of-cwd read would
-        // fail silently at the validator. FileRead goes to Ask instead —
-        // the executor's read-only branch auto-proceeds for in-cwd paths
-        // and prompts for out-of-cwd ones.
-        assert_eq!(
-            manager.check_permission("FileRead", None),
+            check("mcp__srv__search_replace", false),
             PermissionResult::Ask {
-                message: "Tool 'FileRead' requires permission in Plan mode".to_string()
+                message: "Tool 'mcp__srv__search_replace' requires permission in Plan mode"
+                    .to_string()
             }
         );
+        assert!(matches!(
+            check("GrepTool", false),
+            PermissionResult::Ask { .. }
+        ));
+        assert!(matches!(check("Bash", false), PermissionResult::Ask { .. }));
+        assert!(matches!(
+            check("FileWrite", false),
+            PermissionResult::Ask { .. }
+        ));
+    }
 
-        // Write tools should ask
-        let result = manager.check_permission("Bash", None);
-        assert!(matches!(result, PermissionResult::Ask { .. }));
-        let result = manager.check_permission("FileWrite", None);
-        assert!(matches!(result, PermissionResult::Ask { .. }));
+    #[test]
+    fn bypass_mode_still_honours_always_ask_rules() {
+        let mut ctx = empty_context();
+        ctx.mode = PermissionMode::BypassPermissions;
+        ctx.always_ask_rules.insert(
+            "system".to_string(),
+            vec![PermissionRule {
+                tool_name: "DeployTool".to_string(),
+                rule_content: None,
+            }],
+        );
+
+        let manager = PermissionManager::new(ctx);
+        assert!(matches!(
+            manager.check_permission("DeployTool", None),
+            PermissionResult::Ask { .. }
+        ));
+        // Unconfigured tools still bypass.
+        assert_eq!(
+            manager.check_permission("Bash", None),
+            PermissionResult::Allow
+        );
     }
 
     #[test]
