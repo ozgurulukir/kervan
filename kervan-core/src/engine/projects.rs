@@ -20,6 +20,11 @@ pub struct ProjectEntry {
 
 pub struct ProjectRegistry {
     entries: Mutex<Vec<ProjectEntry>>,
+    /// Serializes read-modify-save mutations. A snapshot must be taken and
+    /// persisted under this lock, otherwise two concurrent mutations can each
+    /// save a stale snapshot and lose one of the updates. The entries lock is
+    /// released before the awaited save; only this lock spans it.
+    save_lock: Mutex<()>,
     file_path: PathBuf,
 }
 
@@ -37,6 +42,7 @@ impl ProjectRegistry {
         eprintln!("Projects: loaded {} entries", entries.len());
         Self {
             entries: Mutex::new(entries),
+            save_lock: Mutex::new(()),
             file_path,
         }
     }
@@ -46,6 +52,7 @@ impl ProjectRegistry {
         let entries = Self::load(&file_path);
         Self {
             entries: Mutex::new(entries),
+            save_lock: Mutex::new(()),
             file_path,
         }
     }
@@ -187,6 +194,7 @@ impl ProjectRegistry {
 
     /// Register a new project. Returns error if cwd already exists.
     pub async fn register(&self, cwd: String, description: String) -> Result<ProjectEntry, String> {
+        let _save_guard = self.save_lock.lock().await;
         let mut entries = self.entries.lock().await;
 
         // Check for duplicate cwd
@@ -205,12 +213,15 @@ impl ProjectRegistry {
             last_accessed: Some(chrono::Utc::now().to_rfc3339()),
         };
         entries.push(entry.clone());
-        self.save(&entries);
+        let snapshot = entries.clone();
+        drop(entries);
+        self.save_atomic(&snapshot).await;
         Ok(entry)
     }
 
     /// Update last_accessed timestamp for a project.
     pub async fn touch(&self, cwd: &str) {
+        let _save_guard = self.save_lock.lock().await;
         let mut entries = self.entries.lock().await;
         for e in entries.iter_mut() {
             if e.cwd == cwd {
@@ -218,7 +229,9 @@ impl ProjectRegistry {
                 break;
             }
         }
-        self.save(&entries);
+        let snapshot = entries.clone();
+        drop(entries);
+        self.save_atomic(&snapshot).await;
     }
 
     /// Update description for a project.
@@ -227,6 +240,7 @@ impl ProjectRegistry {
         id_prefix: &str,
         description: String,
     ) -> Result<(), String> {
+        let _save_guard = self.save_lock.lock().await;
         let mut entries = self.entries.lock().await;
         let matches: Vec<usize> = entries
             .iter()
@@ -238,7 +252,9 @@ impl ProjectRegistry {
             0 => Err("Project not found".to_string()),
             1 => {
                 entries[matches[0]].description = description;
-                self.save(&entries);
+                let snapshot = entries.clone();
+                drop(entries);
+                self.save_atomic(&snapshot).await;
                 Ok(())
             }
             _ => Err("Ambiguous prefix".to_string()),
@@ -279,9 +295,19 @@ impl ProjectRegistry {
         }
     }
 
-    fn save(&self, entries: &[ProjectEntry]) {
+    async fn save_atomic(&self, entries: &[ProjectEntry]) {
         if let Ok(json) = serde_json::to_string_pretty(entries) {
-            let _ = std::fs::write(&self.file_path, json);
+            let path = self.file_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+                if std::fs::write(&tmp, json.as_bytes()).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            })
+            .await;
         }
     }
 }
@@ -289,6 +315,32 @@ impl ProjectRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: without a save lock, two concurrent registrations could
+    /// each snapshot the entries after their own mutation but persist in the
+    /// opposite order, leaving only one entry on disk (lost update).
+    #[tokio::test]
+    async fn test_concurrent_registers_persist_every_mutation() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("projects.json");
+        let reg = std::sync::Arc::new(ProjectRegistry::new_with_path(file.clone()));
+
+        let mut tasks = Vec::new();
+        for i in 0..20 {
+            let reg = std::sync::Arc::clone(&reg);
+            tasks.push(tokio::spawn(async move {
+                reg.register(format!("/proj/{}", i), format!("Project {}", i))
+                    .await
+                    .unwrap();
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+
+        let reloaded = ProjectRegistry::new_with_path(file);
+        assert_eq!(reloaded.list().await.len(), 20);
+    }
 
     #[tokio::test]
     async fn test_find_project_resolution_variants() {

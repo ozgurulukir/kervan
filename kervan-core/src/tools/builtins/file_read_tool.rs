@@ -122,53 +122,61 @@ impl Tool for FileReadTool {
         // Check file cache for full-file reads (no offset/limit)
         if offset == 0 && limit.is_none() {
             if let Some(ref cache_arc) = context.file_cache {
-                let mut cache = cache_arc.lock().await;
-                let status = cache.check(&resolved);
-                match status {
-                    crate::infra::file_cache::CacheStatus::Hit => {
+                let hit_stub = {
+                    let mut cache = cache_arc.lock().await;
+                    let status = cache.check(&resolved);
+                    if status == crate::infra::file_cache::CacheStatus::Hit {
                         cache.touch(&resolved);
                         let stub = cache
                             .build_stub(&resolved)
                             .unwrap_or_else(|| "[File cache hit: content unchanged.]".to_string());
-                        // A cache hit returns a one-line stub, NOT the file body —
-                        // so `lines_read` must be 0. Reporting the file's real line
-                        // count here made the transcript claim lines were delivered
-                        // that the model never saw (issue #415, defect 4); the stub
-                        // text itself carries the cached file's line count.
-                        return Ok(ToolResult {
-                            data: json!({
-                                "content": stub,
-                                "file_path": resolved.to_string_lossy(),
-                                "lines_read": 0,
-                                "offset": 0,
-                                "cache_hit": true,
-                            }),
-                            is_error: false,
-                        });
+                        Some(stub)
+                    } else {
+                        None
                     }
-                    _ => {
-                        // Miss or Changed — read the file and update cache
-                        let content = tokio::fs::read_to_string(&resolved).await.map_err(|e| {
-                            ToolError::ExecutionFailed(format!("Failed to read file: {}", e))
-                        })?;
-                        cache.record(&resolved, &content);
+                };
 
-                        let lines: Vec<&str> = content.lines().collect();
-                        let total_lines = lines.len();
-                        let result_content = content;
-
-                        return Ok(ToolResult {
-                            data: json!({
-                                "content": result_content,
-                                "file_path": resolved.to_string_lossy(),
-                                "total_lines": total_lines,
-                                "lines_read": total_lines,
-                                "offset": 0,
-                            }),
-                            is_error: false,
-                        });
-                    }
+                if let Some(stub) = hit_stub {
+                    // A cache hit returns a one-line stub, NOT the file body —
+                    // so `lines_read` must be 0. Reporting the file's real line
+                    // count here made the transcript claim lines were delivered
+                    // that the model never saw (issue #415, defect 4); the stub
+                    // text itself carries the cached file's line count.
+                    return Ok(ToolResult {
+                        data: json!({
+                            "content": stub,
+                            "file_path": resolved.to_string_lossy(),
+                            "lines_read": 0,
+                            "offset": 0,
+                            "cache_hit": true,
+                        }),
+                        is_error: false,
+                    });
                 }
+
+                // Miss or Changed — read the file WITHOUT holding the cache lock
+                let content = tokio::fs::read_to_string(&resolved).await.map_err(|e| {
+                    ToolError::ExecutionFailed(format!("Failed to read file: {}", e))
+                })?;
+                {
+                    let mut cache = cache_arc.lock().await;
+                    cache.record(&resolved, &content);
+                }
+
+                let lines: Vec<&str> = content.lines().collect();
+                let total_lines = lines.len();
+                let result_content = content;
+
+                return Ok(ToolResult {
+                    data: json!({
+                        "content": result_content,
+                        "file_path": resolved.to_string_lossy(),
+                        "total_lines": total_lines,
+                        "lines_read": total_lines,
+                        "offset": 0,
+                    }),
+                    is_error: false,
+                });
             }
         }
 

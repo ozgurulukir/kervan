@@ -152,7 +152,12 @@ impl SessionMemory {
     }
 
     /// Write a new summary to memory (and persist to disk).
-    pub fn update(&self, summary: String) {
+    ///
+    /// The disk write runs on the blocking pool and is awaited, so the summary
+    /// is durable before this returns — including on shutdown paths that call
+    /// `process::exit` immediately afterwards. The content mutex is released
+    /// before the await; no lock is held across it.
+    pub async fn update(&self, summary: String) {
         // Security scan before persisting memory
         if let Err(reason) = validate_memory_content(&summary) {
             eprintln!("Memory content blocked by security scan: {}", reason);
@@ -168,19 +173,32 @@ impl SessionMemory {
         } else {
             summary
         };
-        let mut guard = self.content.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = truncated;
+        let content_to_write = {
+            let mut guard = self.content.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = truncated;
+            guard.clone()
+        }; // content lock released before the awaited disk write
         if self.file_path.as_os_str().is_empty() {
             return;
         }
-        if let Err(error) =
-            crate::engine::session_persistence::atomic_write(&self.file_path, &guard)
-        {
-            eprintln!(
+        let file_path = self.file_path.clone();
+        let display_path = file_path.clone();
+        let write_result = tokio::task::spawn_blocking(move || {
+            crate::engine::session_persistence::atomic_write(&file_path, &content_to_write)
+        })
+        .await;
+        match write_result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!(
                 "[session-memory] WARNING: failed to persist {}: {}",
-                self.file_path.display(),
+                display_path.display(),
                 error
-            );
+            ),
+            Err(error) => eprintln!(
+                "[session-memory] WARNING: persistence task for {} failed: {}",
+                display_path.display(),
+                error
+            ),
         }
     }
 
@@ -267,25 +285,26 @@ mod tests {
         assert!(sm.should_update(6));
     }
 
-    #[test]
-    fn test_update_and_get() {
+    #[tokio::test]
+    async fn test_update_and_get() {
         let dir = tempfile::tempdir().unwrap();
         let sm = SessionMemory::load_in(dir.path(), "unit-update");
         let summary = "# Session Memory\n- Did stuff".to_string();
-        sm.update(summary.clone());
+        sm.update(summary.clone()).await;
         assert_eq!(sm.get(), summary);
         sm.clear();
         assert!(sm.get().is_empty());
     }
 
-    #[test]
-    fn test_should_update_rebases_after_history_shrinks() {
+    #[tokio::test]
+    async fn test_should_update_rebases_after_history_shrinks() {
         use crate::engine::compact::session_memory_compact;
         use crate::models::message::{ApiUserMessage, Message, MessageContent};
 
         let dir = tempfile::tempdir().unwrap();
         let sm = SessionMemory::load_in(dir.path(), "unit-rebase");
-        sm.update("# Memory\nA real summary with plenty of content.".to_string());
+        sm.update("# Memory\nA real summary with plenty of content.".to_string())
+            .await;
 
         let mut mem: Vec<Message> = (0..50)
             .map(|i| Message {
@@ -323,11 +342,12 @@ mod tests {
         assert!(sm.should_update(mem.len() + UPDATE_INTERVAL));
     }
 
-    #[test]
-    fn test_messages_since_update() {
+    #[tokio::test]
+    async fn test_messages_since_update() {
         let dir = tempfile::tempdir().unwrap();
         let sm = SessionMemory::load_in(dir.path(), "unit-since");
-        sm.update("# Memory\nA real summary with plenty of content.".to_string());
+        sm.update("# Memory\nA real summary with plenty of content.".to_string())
+            .await;
         // Baseline resets to 0 on load → freshness unknown, not "0 old".
         assert_eq!(sm.messages_since_update(30), None);
         sm.set_message_count(20);
@@ -336,47 +356,63 @@ mod tests {
         assert_eq!(sm.messages_since_update(5), Some(0));
     }
 
-    #[test]
-    fn test_is_available() {
+    #[tokio::test]
+    async fn test_is_available() {
         let dir = tempfile::tempdir().unwrap();
         let sm = SessionMemory::load_in(dir.path(), "unit-available");
-        sm.update("# Memory\nThis is a real summary with enough content.".to_string());
+        sm.update("# Memory\nThis is a real summary with enough content.".to_string())
+            .await;
         assert!(sm.is_available());
-        sm.update("".to_string());
+        sm.update("".to_string()).await;
         assert!(!sm.is_available());
     }
 
-    #[test]
-    fn test_set_message_count() {
+    #[tokio::test]
+    async fn test_set_message_count() {
         let dir = tempfile::tempdir().unwrap();
         let sm = SessionMemory::load_in(dir.path(), "unit-count");
         sm.update(
             "# Memory\nThis is a real summary with enough content to pass the threshold."
                 .to_string(),
-        );
+        )
+        .await;
         sm.set_message_count(10);
         assert!(!sm.should_update(19));
         assert!(sm.should_update(20));
     }
 
-    #[test]
-    fn test_truncation() {
+    #[tokio::test]
+    async fn test_truncation() {
         let dir = tempfile::tempdir().unwrap();
         let sm = SessionMemory::load_in(dir.path(), "unit-truncation");
         let long = "X".repeat(10_000);
-        sm.update(long.clone());
+        sm.update(long.clone()).await;
         assert!(sm.get().len() < long.len());
         assert!(sm.get().contains("[Summary truncated"));
     }
 
-    #[test]
-    fn test_invalid_session_id_disables_persistence_without_fallback_path() {
+    #[tokio::test]
+    async fn test_invalid_session_id_disables_persistence_without_fallback_path() {
         let dir = tempfile::tempdir().unwrap();
         let sm = SessionMemory::load_in(dir.path(), "../invalid-session");
 
         assert!(sm.file_path().as_os_str().is_empty());
-        sm.update("summary that remains in memory only".to_string());
+        sm.update("summary that remains in memory only".to_string())
+            .await;
         assert_eq!(sm.get(), "summary that remains in memory only");
+    }
+
+    /// Regression: the old fire-and-forget `handle.spawn` could drop the
+    /// summary on shutdown and ran blocking `std::fs` I/O on a tokio worker.
+    /// `update` must await a `spawn_blocking` write so the file is durable
+    /// before it returns.
+    #[tokio::test]
+    async fn test_update_persists_summary_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let sm = SessionMemory::load_in(dir.path(), "unit-persist");
+        let summary = "# Session Memory\n- persisted before returning".to_string();
+        sm.update(summary.clone()).await;
+        assert_eq!(std::fs::read_to_string(sm.file_path()).unwrap(), summary);
     }
 
     /// Regression (issue #409 defect 3): the background summariser had no

@@ -118,7 +118,7 @@ const ALL_SOURCE_FILES = [
  */
 const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "cli.ts": ["readline", "path", "child_process", "fs", "os"],
-  "client.ts": ["net"],
+  "client.ts": ["net", "string_decoder"],
   "index.ts": [],
   "markdownRenderer.ts": [],
   "colors.ts": [],

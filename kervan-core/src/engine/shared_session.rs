@@ -214,7 +214,7 @@ impl SharedSession {
     }
 }
 
-fn restore_persisted_state(
+async fn restore_persisted_state(
     engine: &mut QueryEngine,
     session_id: &str,
     persisted: PersistedSession,
@@ -255,7 +255,7 @@ fn restore_persisted_state(
             .as_ref()
             .is_none_or(|sm| sm.get().trim().is_empty());
         if memory_empty {
-            engine.seed_session_memory(&summary);
+            engine.seed_session_memory(&summary).await;
         }
     }
     has_messages || has_summary
@@ -355,9 +355,10 @@ impl SessionRegistry {
         let _lifecycle_guard = self.lifecycle.lock().await;
         let mut sessions = self.sessions.lock().await;
         self.get_or_create_unlocked(&mut sessions, session_id, config_factory)
+            .await
     }
 
-    fn get_or_create_unlocked(
+    async fn get_or_create_unlocked(
         &self,
         sessions: &mut HashMap<String, Arc<SharedSession>>,
         session_id: &str,
@@ -374,9 +375,12 @@ impl SessionRegistry {
                 .find(|e| e.session_id == session_id)
                 .map(|e| e.created_at.clone());
             let resumed =
-                session_persistence::load_session_state(&self.persistence_dir, session_id)
-                    .map(|persisted| restore_persisted_state(&mut engine, session_id, persisted))
-                    .unwrap_or(false);
+                match session_persistence::load_session_state(&self.persistence_dir, session_id) {
+                    Some(persisted) => {
+                        restore_persisted_state(&mut engine, session_id, persisted).await
+                    }
+                    None => false,
+                };
             let session = match created_at {
                 Some(created) => Arc::new(SharedSession::with_created_at(engine, 256, created)),
                 None => Arc::new(SharedSession::new(engine, 256)),
@@ -426,8 +430,9 @@ impl SessionRegistry {
         }
 
         let mut sessions = self.sessions.lock().await;
-        let (target_session, target_is_new, _) =
-            self.get_or_create_unlocked(&mut sessions, target_id, config_factory);
+        let (target_session, target_is_new, _) = self
+            .get_or_create_unlocked(&mut sessions, target_id, config_factory)
+            .await;
         drop(sessions);
         if target_session.engine_read().await.get_cwd() != target_cwd {
             if target_is_new {
@@ -597,7 +602,7 @@ impl SessionRegistry {
         };
         if let Some(session) = session {
             let mut engine = session.engine_write().await;
-            restore_persisted_state(&mut engine, session_id, persisted)
+            restore_persisted_state(&mut engine, session_id, persisted).await
         } else {
             false
         }
@@ -863,8 +868,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn restore_seeds_snapshot_summary_when_memory_file_is_empty() {
+    #[tokio::test]
+    async fn restore_seeds_snapshot_summary_when_memory_file_is_empty() {
         let dir = CanonTestDir::new();
         let cwd = dir.path().join("proj");
         let (mut engine, sm) = make_engine_with_memory(cwd.clone(), "sess-a", &dir);
@@ -874,7 +879,8 @@ mod tests {
             &mut engine,
             "sess-a",
             make_persisted("sess-a", &cwd, Some(summary.clone())),
-        );
+        )
+        .await;
 
         assert!(restored);
         assert_eq!(sm.get(), summary);
@@ -882,14 +888,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sm.file_path()).unwrap(), summary);
     }
 
-    #[test]
-    fn restore_never_overwrites_fresher_memory_with_stale_snapshot() {
+    #[tokio::test]
+    async fn restore_never_overwrites_fresher_memory_with_stale_snapshot() {
         let dir = CanonTestDir::new();
         let cwd = dir.path().join("proj");
         let (mut engine, sm) = make_engine_with_memory(cwd.clone(), "sess-b", &dir);
 
         let fresh = "## Fresh summary\n- reflects the latest turns".to_string();
-        sm.update(fresh.clone());
+        sm.update(fresh.clone()).await;
 
         let restored = restore_persisted_state(
             &mut engine,
@@ -899,7 +905,8 @@ mod tests {
                 &cwd,
                 Some("## Stale snapshot\n- from an old boot".to_string()),
             ),
-        );
+        )
+        .await;
 
         assert!(restored);
         assert_eq!(sm.get(), fresh);

@@ -146,6 +146,7 @@ pub struct PeerRegistry {
     peers: HashMap<String, MeshPeer>,
     last_mtime: Option<SystemTime>,
     blocked_keys: Vec<BlockedKeyRecord>,
+    last_persisted_seqs: HashMap<String, u64>,
 }
 
 /// Resolves the denylist file path sibling to a peer registry file.
@@ -168,6 +169,7 @@ impl PeerRegistry {
                 peers: map,
                 last_mtime,
                 blocked_keys,
+                last_persisted_seqs: HashMap::new(),
             })
         } else {
             let mut reg = Self {
@@ -175,6 +177,7 @@ impl PeerRegistry {
                 peers: HashMap::new(),
                 last_mtime: None,
                 blocked_keys,
+                last_persisted_seqs: HashMap::new(),
             };
             reg.save_to_disk()?;
             Ok(reg)
@@ -287,10 +290,19 @@ impl PeerRegistry {
         if let Some(peer) = self.peers.get_mut(node_id) {
             if seq > peer.last_seen_seq {
                 peer.last_seen_seq = seq;
-                self.save_to_disk()?;
+                let last = self.last_persisted_seqs.get(node_id).copied().unwrap_or(0);
+                if last == 0 || seq.saturating_sub(last) >= 50 {
+                    self.last_persisted_seqs.insert(node_id.to_string(), seq);
+                    self.save_to_disk()?;
+                }
             }
         }
         Ok(())
+    }
+
+    /// Flush any in-memory peer sequences to disk.
+    pub fn flush_peer_seqs(&mut self) -> Result<(), std::io::Error> {
+        self.save_to_disk()
     }
 
     /// Marks a peer as Untrusted (blocked), revoking its access immediately.
@@ -769,6 +781,51 @@ mod tests {
             .expect("Set tier")
             .expect("Found");
         assert_eq!(tiered.trust_tier, TrustTier::Observer);
+    }
+
+    /// Regression: seq updates under the 50-event debounce are only in
+    /// memory until `flush_peer_seqs()` persists them. A shutdown that skips
+    /// the flush loses the high-water mark and replays already-seen events.
+    #[test]
+    fn test_flush_peer_seqs_persists_pending_high_water_mark() {
+        let dir = TempDir::new().expect("TempDir");
+        let path = dir.path().join("mesh_peers.json");
+        let mut reg = PeerRegistry::load_or_create(&path).expect("Create registry");
+
+        let peer = MeshPeer {
+            node_id: "seq-peer".to_string(),
+            node_urn: "urn:kervan:node:seq-peer".to_string(),
+            alias: "seq-worker".to_string(),
+            public_key_base64: "c2VxLWtleQ==".to_string(),
+            trust_tier: TrustTier::Worker,
+            endpoints: vec![],
+            first_seen_at: 100,
+            last_seen_at: 100,
+            pinned_at: 100,
+            allowed_projects: vec!["*".to_string()],
+            last_seen_seq: 0,
+        };
+        reg.pin_peer(peer).expect("Pin peer");
+
+        // First update persists (last == 0); the next ones stay in memory
+        // because they are below the 50-event debounce threshold.
+        reg.update_peer_seq("seq-peer", 1).expect("first seq");
+        for seq in 2..=10 {
+            reg.update_peer_seq("seq-peer", seq).expect("debounced seq");
+        }
+        assert_eq!(reg.get_peer("seq-peer").unwrap().last_seen_seq, 10);
+
+        let on_disk = || {
+            PeerRegistry::load_or_create(&path)
+                .expect("Reload")
+                .get_peer("seq-peer")
+                .unwrap()
+                .last_seen_seq
+        };
+        assert_eq!(on_disk(), 1, "debounced seq must still be in memory only");
+
+        reg.flush_peer_seqs().expect("Flush pending seqs");
+        assert_eq!(on_disk(), 10, "flush must persist the high-water mark");
     }
 
     #[test]

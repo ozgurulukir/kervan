@@ -5,6 +5,12 @@ use kervan_core::ipc::protocol::JSONRPC_INVALID_PARAMS;
 use super::WriterRef;
 use crate::SharedState;
 
+/// Serializes the whole read-modify-save-write cycle of `config.set`.
+/// The RwLock read guard is dropped after cloning, so two concurrent sets
+/// could otherwise each clone the same pre-mutation config and persist a
+/// stale snapshot, leaving disk and live state diverged (TOCTOU lost update).
+static CONFIG_SET_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(super) async fn scm_model_list(writer: WriterRef<'_>, id: RequestId) {
     let result = ipc::handlers::model::handle_model_list();
     let mut conn_guard = writer.lock().await;
@@ -252,8 +258,12 @@ pub(super) async fn scm_config_set(
     confirm: bool,
 ) {
     let (mutation_result, updated_cfg) = {
-        let mut cfg_guard = shared.kervan_config.write().unwrap();
-        let mut cloned = cfg_guard.clone();
+        // Held only across this synchronous block; dropped before any await
+        // below so the async handler future stays Send.
+        let _mutation_guard = CONFIG_SET_MUTATION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut cloned = shared.kervan_config.read().unwrap().clone();
         match kervan_core::config::apply_config_mutation(&mut cloned, &key, value.clone(), confirm)
         {
             Ok(ret_val) => {
@@ -265,6 +275,7 @@ pub(super) async fn scm_config_set(
                         None,
                     )
                 } else {
+                    let mut cfg_guard = shared.kervan_config.write().unwrap();
                     *cfg_guard = cloned.clone();
                     (Ok(ret_val), Some(cloned))
                 }

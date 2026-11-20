@@ -411,6 +411,15 @@ impl MeshEventBridge {
         (active, fwd, recv)
     }
 
+    /// Persist event-sequence high-water marks that are still only in memory
+    /// because the 50-event debounce has not fired yet. Called from the
+    /// daemon's graceful shutdown so pending seqs are not lost on exit.
+    pub async fn flush_peer_seqs(&self) {
+        if let Err(error) = self.peer_registry.write().await.flush_peer_seqs() {
+            eprintln!("[mesh-bridge] WARNING: failed to flush peer seqs: {error}");
+        }
+    }
+
     /// Shuts down the bridge.
     pub fn shutdown(&self) {
         self.shutdown_notify.notify_waiters();

@@ -324,10 +324,15 @@ pub async fn ingest_stream_events(
                         // This anchors future estimates to the truth, so subsequent
                         // tiktoken-based deltas only need to count newly-added messages.
                         if start_usage.input_tokens > 0 {
-                            let mut counter = config.token_counter.lock().await;
-                            counter.calibrate(start_usage.input_tokens, messages.len());
+                            // Clone the calibrated counter so the mutex guard is
+                            // dropped before the awaited disk write.
+                            let counter_snapshot = {
+                                let mut counter = config.token_counter.lock().await;
+                                counter.calibrate(start_usage.input_tokens, messages.len());
+                                counter.clone()
+                            };
                             if let Some(ref sid) = config.session_id {
-                                counter.save_baseline(sid);
+                                counter_snapshot.save_baseline(sid).await;
                             }
                         }
                     }

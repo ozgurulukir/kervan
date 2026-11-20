@@ -269,7 +269,9 @@ pub async fn cmd_catalog_list(args: &[String]) -> Result<(), String> {
         let target = if path != "-" { path } else { urn };
 
         let short_name = if name.len() > 28 {
-            format!("{}...", &name[..25])
+            let truncated =
+                crate::tools::builtins::unified_search_types::truncate_to_char_boundary(name, 25);
+            format!("{}...", truncated)
         } else {
             name.to_string()
         };
