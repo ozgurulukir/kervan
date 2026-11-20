@@ -424,6 +424,55 @@ async fn extract_and_upsert_decisions_if_any(
     }
 }
 
+/// Deterministic on-disk location for content that lost a version conflict.
+/// The `reject` policy removes the versioned file, so the losing content is
+/// preserved here (derived from the versioned path plus a content hash) and
+/// its path is recorded in `saved_artifact` so it stays retrievable.
+fn conflict_sidecar_path(normalized_versioned: &Path, content: &str) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(content.as_bytes());
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let short = &digest[..12.min(digest.len())];
+    let file_name = normalized_versioned
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("artifact");
+    normalized_versioned.with_file_name(format!("{file_name}.conflict-{short}.sidecar"))
+}
+
+/// Decide whether a catalog row exists for a freshly recorded deliverable.
+/// On a failed registration emit an error event and record the cause in agent
+/// metadata, but never stamp `saved_artifact`/`artifact_urn` — the file may be
+/// on disk with no index row, so search and projection would disagree.
+fn catalog_registration_ok(
+    registration: &Result<(), crate::engine::catalog::CatalogError>,
+    agent: &mut SubAgent,
+    event_tx: &Option<tokio::sync::broadcast::Sender<TeamEvent>>,
+    team_id: &str,
+) -> bool {
+    match registration {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("[team] Failed to register artifact in catalog: {}", e);
+            emit_team_error(
+                event_tx,
+                team_id,
+                &agent.id,
+                format!("Failed to register artifact in catalog: {e}"),
+            );
+            agent
+                .metadata
+                .insert("catalog_registration_error".to_string(), e.to_string());
+            false
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finalize_saved_artifact(
     agent: &mut SubAgent,
@@ -603,25 +652,25 @@ pub async fn maybe_persist_agent_artifact(
                         "content_sha256": content_hash,
                     }),
                 };
-                if let Err(e) = cat_store.insert(entry).await {
-                    eprintln!("[team] Failed to register artifact in catalog: {}", e);
+                let registration = cat_store.insert(entry).await;
+                if catalog_registration_ok(&registration, agent, event_tx, team_id) {
+                    finalize_saved_artifact(
+                        agent,
+                        pointer_path.display().to_string(),
+                        versioned_path.display().to_string(),
+                        &urn,
+                        Some(version),
+                        path_display,
+                        bytes_len,
+                        event_tx,
+                        team_id,
+                        memory_store,
+                        &content,
+                        &decision_urn,
+                        &targets.normalized_versioned,
+                    )
+                    .await;
                 }
-                finalize_saved_artifact(
-                    agent,
-                    pointer_path.display().to_string(),
-                    versioned_path.display().to_string(),
-                    &urn,
-                    Some(version),
-                    path_display,
-                    bytes_len,
-                    event_tx,
-                    team_id,
-                    memory_store,
-                    &content,
-                    &decision_urn,
-                    &targets.normalized_versioned,
-                )
-                .await;
             }
             Ok(crate::engine::catalog::DeliverableOutcome::Unchanged {
                 version,
@@ -656,6 +705,40 @@ pub async fn maybe_persist_agent_artifact(
                     .as_ref()
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
+                // Under `reject` the versioned file was already removed, so
+                // preserve the losing content at a deterministic sidecar path
+                // and point saved_artifact at it — otherwise the output exists
+                // only inside the agent result and is lost to search/readers.
+                let sidecar = conflict_sidecar_path(&targets.normalized_versioned, &content);
+                match crate::fs_atomic::write_atomic_async(
+                    sidecar.clone(),
+                    content.as_bytes().to_vec(),
+                )
+                .await
+                {
+                    Ok(()) => {
+                        let sidecar_display = sidecar.display().to_string();
+                        agent
+                            .metadata
+                            .insert("saved_artifact".to_string(), sidecar_display.clone());
+                        agent
+                            .metadata
+                            .insert("conflict_sidecar".to_string(), sidecar_display);
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[team] Failed to write conflict sidecar to '{}': {}",
+                            sidecar.display(),
+                            e
+                        );
+                        emit_team_error(
+                            event_tx,
+                            team_id,
+                            &agent.id,
+                            format!("Failed to preserve conflicted artifact: {e}"),
+                        );
+                    }
+                }
                 if let Some(ref kept) = kept_as {
                     agent.metadata.insert(
                         "conflicted_artifact".to_string(),
@@ -1044,5 +1127,101 @@ mod tests {
                 .pointer_key;
             assert_eq!(key, first, "variant {variant} must agree");
         }
+    }
+
+    #[test]
+    fn conflict_sidecar_path_is_deterministic_and_in_same_dir() {
+        let versioned = Path::new("/tmp/cwd/docs/report.v2.md");
+        let a = conflict_sidecar_path(versioned, "conflicting content");
+        let b = conflict_sidecar_path(versioned, "conflicting content");
+        let c = conflict_sidecar_path(versioned, "different content");
+        assert_eq!(a, b, "same content must map to the same sidecar path");
+        assert_ne!(a, c, "different content must not share a sidecar path");
+        assert_eq!(a.parent(), versioned.parent());
+        assert!(a.to_string_lossy().ends_with(".sidecar"));
+        assert!(a.to_string_lossy().contains(".conflict-"));
+    }
+
+    #[tokio::test]
+    async fn conflict_outcome_writes_retrievable_sidecar() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path();
+        let catalog = Arc::new(crate::engine::catalog::CatalogStore::new_in_memory());
+
+        let mut agent = SubAgent::new("writer", "Task").with_output_file("docs/report.md");
+        // A stale base version forces the optimistic-concurrency precondition
+        // to fail; `reject` then removes the versioned file entirely.
+        agent
+            .metadata
+            .insert("base_version".to_string(), "1".to_string());
+
+        let text = "Output:\n```markdown\n# Conflicting report\n\nFresh findings.\n```";
+        let (tx, mut rx) = tokio::sync::broadcast::channel(10);
+        maybe_persist_agent_artifact(
+            cwd,
+            &mut agent,
+            text,
+            &[],
+            &Some(tx),
+            "team-conflict",
+            &Some(catalog),
+            crate::engine::catalog::ConflictPolicy::Reject,
+            &None,
+        )
+        .await;
+
+        let saved = agent
+            .metadata
+            .get("saved_artifact")
+            .expect("conflict must record a retrievable path");
+        let sidecar = std::path::PathBuf::from(saved);
+        assert!(
+            sidecar.exists(),
+            "sidecar must exist: {}",
+            sidecar.display()
+        );
+        let content = tokio::fs::read_to_string(&sidecar).await.unwrap();
+        assert_eq!(content, "# Conflicting report\n\nFresh findings.");
+        assert!(saved.ends_with(".sidecar"));
+
+        let event = rx.try_recv().expect("ArtifactConflict event expected");
+        assert!(matches!(event, TeamEvent::ArtifactConflict { .. }));
+    }
+
+    #[tokio::test]
+    async fn failed_catalog_registration_is_not_stamped_as_saved() {
+        let mut agent = SubAgent::new("writer", "Task");
+        let (tx, mut rx) = tokio::sync::broadcast::channel(10);
+        let registration: Result<(), crate::engine::catalog::CatalogError> = Err(
+            crate::engine::catalog::CatalogError::Storage("insert failed".to_string()),
+        );
+
+        let ok = catalog_registration_ok(&registration, &mut agent, &Some(tx), "team-1");
+        assert!(!ok);
+        assert!(!agent.metadata.contains_key("saved_artifact"));
+        assert!(!agent.metadata.contains_key("artifact_urn"));
+        assert_eq!(
+            agent
+                .metadata
+                .get("catalog_registration_error")
+                .map(String::as_str),
+            Some("Storage error: insert failed")
+        );
+        match rx.try_recv().expect("Error event expected") {
+            TeamEvent::Error { error, .. } => assert!(error.contains("insert failed")),
+            other => panic!("Expected Error event, got {other:?}"),
+        }
+
+        // A successful registration is reported as such without recording a
+        // failure in metadata.
+        let mut ok_agent = SubAgent::new("writer-2", "Task");
+        let (tx_ok, _) = tokio::sync::broadcast::channel(10);
+        assert!(catalog_registration_ok(
+            &Ok(()),
+            &mut ok_agent,
+            &Some(tx_ok),
+            "team-1"
+        ));
+        assert!(!ok_agent.metadata.contains_key("catalog_registration_error"));
     }
 }

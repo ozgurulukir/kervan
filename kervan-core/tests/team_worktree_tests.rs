@@ -105,7 +105,7 @@ async fn test_worktree_manager_create_commit_merge_ff_cleanup() {
     assert!(content.contains("pub fn feature_a()"));
 
     // 5. Cleanup
-    WorktreeManager::cleanup_worktree(repo, &wt.path, &wt.branch_name)
+    WorktreeManager::cleanup_worktree_force(repo, &wt.path, &wt.branch_name)
         .await
         .expect("cleanup worktree");
     assert!(!wt.path.exists());
@@ -186,10 +186,10 @@ async fn test_worktree_parallel_three_way_merge() {
     assert!(repo.join("service_b.rs").exists());
 
     // Cleanup both worktrees
-    WorktreeManager::cleanup_worktree(repo, &wt1.path, &wt1.branch_name)
+    WorktreeManager::cleanup_worktree_force(repo, &wt1.path, &wt1.branch_name)
         .await
         .expect("cleanup wt1");
-    WorktreeManager::cleanup_worktree(repo, &wt2.path, &wt2.branch_name)
+    WorktreeManager::cleanup_worktree_force(repo, &wt2.path, &wt2.branch_name)
         .await
         .expect("cleanup wt2");
 }
@@ -284,10 +284,10 @@ async fn test_worktree_conflict_leaves_main_intact() {
     assert!(!main_content.contains(">>>>>>>"));
 
     // Cleanup
-    WorktreeManager::cleanup_worktree(repo, &wt1.path, &wt1.branch_name)
+    WorktreeManager::cleanup_worktree_force(repo, &wt1.path, &wt1.branch_name)
         .await
         .expect("cleanup wt1");
-    WorktreeManager::cleanup_worktree(repo, &wt2.path, &wt2.branch_name)
+    WorktreeManager::cleanup_worktree_force(repo, &wt2.path, &wt2.branch_name)
         .await
         .expect("cleanup wt2");
 }
@@ -370,7 +370,7 @@ async fn test_worktree_author_inheritance_and_custom_override() {
     .expect("git log author");
     assert_eq!(author_out.stdout.trim(), "Automation Bot <bot@acme.corp>");
 
-    WorktreeManager::cleanup_worktree(repo, &wt.path, &wt.branch_name)
+    WorktreeManager::cleanup_worktree_force(repo, &wt.path, &wt.branch_name)
         .await
         .expect("cleanup");
 }
@@ -435,7 +435,7 @@ async fn test_worktree_squash_merge_preserves_staging_ownership() {
         .expect("git status");
     assert!(status.stdout.contains("A  uncommitted_feat.rs"));
 
-    WorktreeManager::cleanup_worktree(repo, &wt.path, &wt.branch_name)
+    WorktreeManager::cleanup_worktree_force(repo, &wt.path, &wt.branch_name)
         .await
         .expect("cleanup");
 }
@@ -468,7 +468,7 @@ async fn test_worktree_sanitizes_identifiers_and_prevents_traversal() {
     assert!(!wt.branch_name.contains('/'.to_string().repeat(2).as_str()));
     assert!(!wt.branch_name.contains(".."));
 
-    WorktreeManager::cleanup_worktree(repo, &wt.path, &wt.branch_name)
+    WorktreeManager::cleanup_worktree_force(repo, &wt.path, &wt.branch_name)
         .await
         .expect("cleanup");
     assert!(!wt.path.exists());
