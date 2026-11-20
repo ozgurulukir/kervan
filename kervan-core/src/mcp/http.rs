@@ -24,8 +24,8 @@ use crate::discovery::mcp_config::McpServerInfo;
 use crate::ipc::protocol::{JsonRpcMessage, RequestId};
 
 use super::client::McpError;
-use super::sse::SseParser;
-use super::transport::McpSender;
+use super::sse::{SseParser, SSE_MAX_EVENT_BYTES};
+use super::transport::{Inbound, McpSender};
 
 /// Reserved header names a per-server `headers` entry may not override.
 const RESERVED_HEADERS: &[&str] = &[
@@ -101,23 +101,45 @@ fn map_reqwest_error(e: reqwest::Error, deadline: Duration) -> McpError {
     }
 }
 
+/// Bounded, secret-redacted preview of a malformed reply body (#565). A
+/// dropped parse error used to leave the request pending until timeout; now
+/// the operator sees a short preview without leaking a full credential.
+const REPLY_PREVIEW_BYTES: usize = 512;
+const REPLY_PREVIEW_CHARS: usize = 256;
+
+fn parse_reply_body(body: &[u8]) -> Result<JsonRpcMessage, McpError> {
+    serde_json::from_slice(body).map_err(|_| {
+        let head = &body[..body.len().min(REPLY_PREVIEW_BYTES)];
+        let preview = crate::engine::security::redact_secrets(&String::from_utf8_lossy(head))
+            .chars()
+            .take(REPLY_PREVIEW_CHARS)
+            .collect::<String>();
+        McpError::Protocol(format!("malformed JSON-RPC reply body: '{preview}'"))
+    })
+}
+
 /// Drain an SSE response body into the inbound channel. Stops at stream end
 /// or `deadline`; if `own_id` is set, stops right after the matching
 /// response (servers close POST streams after answering; trailing events
 /// are not waited for).
 async fn pump_sse_response(
     response: reqwest::Response,
-    tx: mpsc::Sender<JsonRpcMessage>,
+    tx: mpsc::Sender<Inbound>,
     own_id: Option<RequestId>,
     deadline: Duration,
-) {
+) -> Result<(), McpError> {
     let mut stream = response.bytes_stream();
     let mut parser = SseParser::new();
-    let _ = tokio::time::timeout(deadline, async move {
+    let pumped = tokio::time::timeout(deadline, async move {
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
                     parser.feed(&bytes);
+                    if parser.is_poisoned() {
+                        return Err(format!(
+                            "SSE event exceeded the {SSE_MAX_EVENT_BYTES}-byte cap"
+                        ));
+                    }
                     while let Some(event) = parser.next_event() {
                         let named_ok = matches!(event.event.as_deref(), None | Some("message"));
                         if !named_ok {
@@ -133,16 +155,21 @@ async fn pump_sse_response(
                             }
                             _ => false,
                         };
-                        if tx.send(msg).await.is_err() || done {
-                            return;
+                        if tx.send(Inbound::Message(msg)).await.is_err() || done {
+                            return Ok(());
                         }
                     }
                 }
-                Err(_) => return,
+                Err(_) => return Ok(()),
             }
         }
+        Ok(())
     })
     .await;
+    match pumped {
+        Ok(Ok(())) | Err(_) => Ok(()),
+        Ok(Err(message)) => Err(McpError::Protocol(message)),
+    }
 }
 
 // ─── Streamable HTTP (server_type "http") ─────────────────────────────────
@@ -156,7 +183,7 @@ struct StreamableSender {
     /// The inbound channel. Held so the channel stays open between calls;
     /// taken on a fatal send error so a dead server surfaces as channel end
     /// (the client then reports the connection gone).
-    tx: Mutex<Option<mpsc::Sender<JsonRpcMessage>>>,
+    tx: Mutex<Option<mpsc::Sender<Inbound>>>,
 }
 
 #[async_trait]
@@ -220,16 +247,16 @@ impl McpSender for StreamableSender {
             .to_string();
         if content_type.starts_with("text/event-stream") {
             let tx = self.tx_channel().await?;
-            pump_sse_response(response, tx, own_id, deadline).await;
+            pump_sse_response(response, tx, own_id, deadline).await?;
             Ok(())
         } else {
             let body = read_bounded_body(response, deadline, map_reqwest_error).await?;
             if body.is_empty() {
                 return Ok(()); // 202-style accepted notification
             }
-            let reply: JsonRpcMessage = serde_json::from_slice(&body)?;
+            let reply = parse_reply_body(&body)?;
             let tx = self.tx_channel().await?;
-            let _ = tx.send(reply).await;
+            let _ = tx.send(Inbound::Message(reply)).await;
             Ok(())
         }
     }
@@ -256,23 +283,27 @@ impl McpSender for StreamableSender {
 impl StreamableSender {
     /// A live channel handle for pumps/inline replies. `None` after a fatal
     /// error or close — callers drop their message (the client is gone).
-    async fn tx_channel(&self) -> Result<mpsc::Sender<JsonRpcMessage>, McpError> {
+    async fn tx_channel(&self) -> Result<mpsc::Sender<Inbound>, McpError> {
         self.tx.lock().await.clone().ok_or(McpError::Closed)
     }
 }
 
 /// Open a Streamable HTTP connection (server_type `http`).
-pub(crate) fn streamable_http(
+///
+/// Endpoint validation and address pinning happen HERE, not only at the
+/// caller (#565): a new call site cannot re-open SSRF/DNS-rebinding by
+/// handing in an unvalidated target.
+pub(crate) async fn streamable_http(
     spec: &McpServerInfo,
-    target: Option<&crate::net_guard::GuardedTarget>,
-) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<JsonRpcMessage>), McpError> {
+) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<Inbound>), McpError> {
     let url = spec
         .url
         .as_deref()
         .ok_or_else(|| McpError::Connect("http server missing url".to_string()))?;
+    let target = validate_mcp_endpoint(url, !spec.project_scope).await?;
     let (tx, rx) = mpsc::channel(64);
     let sender = Arc::new(StreamableSender {
-        http: http_client(target),
+        http: http_client(target.as_ref()),
         endpoint: url.to_string(),
         headers: configured_headers(&spec.headers),
         session: std::sync::Mutex::new(None),
@@ -293,7 +324,7 @@ struct SseSender {
     get_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Channel handle for servers that answer POSTs inline instead of on
     /// the GET stream.
-    tx: Arc<Mutex<Option<mpsc::Sender<JsonRpcMessage>>>>,
+    tx: Arc<Mutex<Option<mpsc::Sender<Inbound>>>>,
 }
 
 #[async_trait]
@@ -343,14 +374,13 @@ impl McpSender for SseSender {
             if body.is_empty() {
                 return Ok(());
             }
-            if let Ok(reply) = serde_json::from_slice::<JsonRpcMessage>(&body) {
-                let tx = self.tx_channel().await?;
-                let _ = tx.send(reply).await;
-            }
+            let reply = parse_reply_body(&body)?;
+            let tx = self.tx_channel().await?;
+            let _ = tx.send(Inbound::Message(reply)).await;
         } else if content_type.starts_with("text/event-stream") {
             // Reply-bearing POST stream: same treatment as streamable.
             let tx = self.tx_channel().await?;
-            pump_sse_response(response, tx, None, deadline).await;
+            pump_sse_response(response, tx, None, deadline).await?;
         }
         Ok(())
     }
@@ -364,7 +394,7 @@ impl McpSender for SseSender {
 }
 
 impl SseSender {
-    async fn tx_channel(&self) -> Result<mpsc::Sender<JsonRpcMessage>, McpError> {
+    async fn tx_channel(&self) -> Result<mpsc::Sender<Inbound>, McpError> {
         self.tx.lock().await.clone().ok_or(McpError::Closed)
     }
 }
@@ -375,7 +405,7 @@ impl SseSender {
 pub(crate) async fn legacy_sse(
     spec: &McpServerInfo,
     startup_timeout: Duration,
-) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<JsonRpcMessage>), McpError> {
+) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<Inbound>), McpError> {
     let url = spec
         .url
         .as_deref()
@@ -412,6 +442,11 @@ pub(crate) async fn legacy_sse(
             };
             let bytes = chunk.map_err(|e| map_reqwest_error(e, startup_timeout))?;
             parser.feed(&bytes);
+            if parser.is_poisoned() {
+                return Err(McpError::Protocol(format!(
+                    "SSE event exceeded the {SSE_MAX_EVENT_BYTES}-byte cap"
+                )));
+            }
             while let Some(event) = parser.next_event() {
                 if event.event.as_deref() == Some("endpoint") {
                     return resolve_endpoint(url, &event.data).map_err(McpError::Connect);
@@ -422,7 +457,7 @@ pub(crate) async fn legacy_sse(
     .await
     .map_err(|_| McpError::Timeout(startup_timeout.as_millis() as u64))??;
 
-    let (tx, rx) = mpsc::channel(64);
+    let (tx, rx) = mpsc::channel::<Inbound>(64);
     let get_tx = tx.clone();
     let tx_holder = Arc::new(Mutex::new(Some(tx)));
     let tx_holder_for_get = Arc::clone(&tx_holder);
@@ -434,6 +469,16 @@ pub(crate) async fn legacy_sse(
                 match chunk {
                     Ok(bytes) => {
                         parser.feed(&bytes);
+                        if parser.is_poisoned() {
+                            // The oversized event carried the reply: fail every
+                            // waiter instead of letting them time out (#565).
+                            let _ = tx
+                                .send(Inbound::Fatal(format!(
+                                    "SSE event exceeded the {SSE_MAX_EVENT_BYTES}-byte cap"
+                                )))
+                                .await;
+                            return;
+                        }
                         while let Some(event) = parser.next_event() {
                             if event.event.as_deref() == Some("endpoint") {
                                 continue; // already handled
@@ -442,7 +487,7 @@ pub(crate) async fn legacy_sse(
                             else {
                                 continue;
                             };
-                            if tx.send(msg).await.is_err() {
+                            if tx.send(Inbound::Message(msg)).await.is_err() {
                                 return;
                             }
                         }
@@ -475,6 +520,15 @@ mod tests {
     use std::collections::HashMap;
 
     const INIT_RESULT: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}}"#;
+
+    /// Unwrap the message half of an inbound event; a fatal error in a test
+    /// means a transport bug, not an expected outcome.
+    fn message_of(event: Option<Inbound>) -> JsonRpcMessage {
+        match event.expect("inbound event") {
+            Inbound::Message(msg) => msg,
+            Inbound::Fatal(msg) => panic!("unexpected fatal transport error: {msg}"),
+        }
+    }
 
     fn init_body() -> Value {
         json!({
@@ -544,7 +598,7 @@ mod tests {
     async fn streamable_json_roundtrip_with_session_and_headers() {
         let (server, _seen) = streamable_json_server().await;
         let spec = http_spec(&format!("{}/mcp", server.url));
-        let (sender, mut rx) = streamable_http(&spec, None).unwrap();
+        let (sender, mut rx) = streamable_http(&spec).await.unwrap();
 
         // Handshake over the transport.
         sender
@@ -554,7 +608,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let init_reply = rx.recv().await.expect("init reply");
+        let init_reply = message_of(rx.recv().await);
         match init_reply {
             JsonRpcMessage::Response(r) => {
                 assert_eq!(r.id, RequestId::Number(1));
@@ -572,7 +626,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let list_reply = rx.recv().await.expect("tools/list reply");
+        let list_reply = message_of(rx.recv().await);
         match list_reply {
             JsonRpcMessage::Response(r) => {
                 assert!(r.result["tools"].as_array().unwrap().len() == 1);
@@ -606,7 +660,7 @@ mod tests {
             }
         }));
         let spec = http_spec(&format!("{}/mcp", server.url));
-        let (sender, mut rx) = streamable_http(&spec, None).unwrap();
+        let (sender, mut rx) = streamable_http(&spec).await.unwrap();
         sender
             .send(
                 &serde_json::from_value::<JsonRpcMessage>(json!({
@@ -617,7 +671,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let reply = rx.recv().await.expect("streamed reply");
+        let reply = message_of(rx.recv().await);
         match reply {
             JsonRpcMessage::Response(r) => {
                 assert_eq!(r.result["content"][0]["text"], json!("streamed"));
@@ -633,7 +687,7 @@ mod tests {
             Response::json(401, "{\"error\":\"unauthorized\"}".to_string())
         }));
         let spec = http_spec(&format!("{}/mcp", server.url));
-        let (sender, _rx) = streamable_http(&spec, None).unwrap();
+        let (sender, _rx) = streamable_http(&spec).await.unwrap();
         let err = sender
             .send(
                 &serde_json::from_value::<JsonRpcMessage>(init_body()).unwrap(),
@@ -649,7 +703,7 @@ mod tests {
     async fn unreachable_server_maps_to_closed_and_ends_channel() {
         // Port 1 on localhost is reliably closed in test environments.
         let spec = http_spec("http://127.0.0.1:1/mcp");
-        let (sender, mut rx) = streamable_http(&spec, None).unwrap();
+        let (sender, mut rx) = streamable_http(&spec).await.unwrap();
         let err = sender
             .send(
                 &serde_json::from_value::<JsonRpcMessage>(init_body()).unwrap(),
@@ -705,7 +759,7 @@ mod tests {
             .await
             .unwrap();
         // The reply arrives on the GET stream.
-        let reply = rx.recv().await.expect("GET-stream reply");
+        let reply = message_of(rx.recv().await);
         match reply {
             JsonRpcMessage::Response(r) => assert_eq!(r.id, RequestId::Number(5)),
             other => panic!("expected response, got {other:?}"),
@@ -745,5 +799,90 @@ mod tests {
             filtered,
             vec![("Authorization".to_string(), "x".to_string())]
         );
+    }
+
+    /// #565: a non-empty 2xx body that is not JSON-RPC must fail the send
+    /// with a protocol error carrying a bounded, redacted preview.
+    #[tokio::test]
+    async fn unparsable_reply_is_protocol_error_with_bounded_preview() {
+        let secret = "sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let server = FakeServer::start(Arc::new(move |_req: Request| {
+            Response::json(
+                200,
+                format!("{secret} {}", "x".repeat(REPLY_PREVIEW_BYTES * 2)),
+            )
+        }));
+        let spec = http_spec(&format!("{}/mcp", server.url));
+        let (sender, _rx) = streamable_http(&spec).await.unwrap();
+        let err = sender
+            .send(
+                &serde_json::from_value::<JsonRpcMessage>(init_body()).unwrap(),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        match err {
+            McpError::Protocol(msg) => {
+                assert!(msg.contains("malformed JSON-RPC reply body"), "got {msg}");
+                assert!(
+                    msg.len() < REPLY_PREVIEW_CHARS + 64,
+                    "preview must be bounded, got {} chars",
+                    msg.len()
+                );
+                assert!(
+                    !msg.contains(secret),
+                    "credential leaked into preview: {msg}"
+                );
+            }
+            other => panic!("expected Protocol, got {other}"),
+        }
+        sender.close().await;
+    }
+
+    /// #565: an oversized SSE event poisons the parser and the send fails
+    /// with a protocol error instead of leaving the request to time out.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sse_overflow_surfaces_protocol_error() {
+        let server = FakeServer::start(Arc::new(|_req: Request| Response::Sse {
+            status: 200,
+            chunks: vec![
+                b"event: message\ndata: ".to_vec(),
+                vec![b'x'; SSE_MAX_EVENT_BYTES + 1024],
+                b"\n\n".to_vec(),
+            ],
+        }));
+        let spec = http_spec(&format!("{}/mcp", server.url));
+        let (sender, _rx) = streamable_http(&spec).await.unwrap();
+        let err = sender
+            .send(
+                &serde_json::from_value::<JsonRpcMessage>(init_body()).unwrap(),
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::Protocol(_)), "got {err}");
+        sender.close().await;
+    }
+
+    /// #565: validation lives inside `streamable_http`, so a new caller
+    /// cannot re-open SSRF by handing in an unvalidated target.
+    #[tokio::test]
+    async fn streamable_http_rejects_unvalidated_endpoint() {
+        let spec = http_spec("file:///etc/passwd");
+        let err = streamable_http(&spec)
+            .await
+            .err()
+            .expect("expected rejection");
+        assert!(matches!(err, McpError::Connect(_)), "got {err}");
+
+        // A project-scoped server pointing at loopback is refused by the
+        // private-range guard that used to live only in the caller.
+        let mut spec = http_spec("http://127.0.0.1:9999/mcp");
+        spec.project_scope = true;
+        let err = streamable_http(&spec)
+            .await
+            .err()
+            .expect("expected rejection");
+        assert!(matches!(err, McpError::Connect(_)), "got {err}");
     }
 }

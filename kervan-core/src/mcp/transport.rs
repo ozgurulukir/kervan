@@ -24,6 +24,14 @@ pub(crate) trait McpSender: Send + Sync {
     async fn close(&self);
 }
 
+/// One item on the transport→client inbound channel. `Fatal` lets a
+/// background pump (e.g. a poisoned SSE stream) fail every in-flight request
+/// with a protocol error instead of leaving them to time out (#565).
+pub(crate) enum Inbound {
+    Message(JsonRpcMessage),
+    Fatal(String),
+}
+
 pub(crate) fn map_write_error(e: std::io::Error) -> McpError {
     if matches!(
         e.kind(),
@@ -87,7 +95,7 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
 pub(crate) async fn open_connection(
     spec: &crate::discovery::mcp_config::McpServerInfo,
     startup_timeout: std::time::Duration,
-) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<JsonRpcMessage>), McpError> {
+) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<Inbound>), McpError> {
     match spec.server_type.as_str() {
         "stdio" => {
             let command = spec.command.clone().unwrap_or_default();
@@ -100,14 +108,10 @@ pub(crate) async fn open_connection(
             )
             .await
         }
-        "http" => {
-            let url = spec
-                .url
-                .as_deref()
-                .ok_or_else(|| McpError::Connect("http server missing url".to_string()))?;
-            let target = super::http::validate_mcp_endpoint(url, !spec.project_scope).await?;
-            super::http::streamable_http(spec, target.as_ref())
-        }
+        // Endpoint validation/pinning lives inside `streamable_http` itself
+        // (#565): a new call site cannot skip it by passing an unvalidated
+        // target.
+        "http" => super::http::streamable_http(spec).await,
         "sse" => super::http::legacy_sse(spec, startup_timeout).await,
         other => Err(McpError::Protocol(format!(
             "transport '{other}' not supported"
@@ -126,7 +130,7 @@ pub(crate) async fn spawn_stdio(
     args: &[String],
     env: &HashMap<String, String>,
     project_scope: bool,
-) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<JsonRpcMessage>), McpError> {
+) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<Inbound>), McpError> {
     let mut cmd = tokio::process::Command::new(command);
     cmd.args(args);
     for key in crate::tools::builtins::bash_tool::SENSITIVE_ENV_KEYS {
@@ -176,7 +180,7 @@ pub(crate) async fn spawn_stdio(
         }
     });
 
-    let (tx, rx) = mpsc::channel::<JsonRpcMessage>(64);
+    let (tx, rx) = mpsc::channel::<Inbound>(64);
     let sender_for_stdout = Arc::clone(&sender);
     let stdout_name = server_name.to_string();
     tokio::spawn(async move {
@@ -185,7 +189,7 @@ pub(crate) async fn spawn_stdio(
             match read_bounded_line(&mut reader, MAX_STDIO_LINE_BYTES).await {
                 Ok(Some(line)) => {
                     if let Ok(msg) = decode_ndjson_line(&line) {
-                        if tx.send(msg).await.is_err() {
+                        if tx.send(Inbound::Message(msg)).await.is_err() {
                             break; // client gone
                         }
                     }
