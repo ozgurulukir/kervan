@@ -16,7 +16,7 @@ pub async fn check_artifact_freshness(
 
     if catalog_path_override.is_none() {
         let live_result: Result<serde_json::Value, String> =
-            tokio::time::timeout(std::time::Duration::from_millis(500), async {
+            tokio::time::timeout(std::time::Duration::from_millis(5000), async {
                 let mut conn = connect_to_daemon().await?;
                 let params = serde_json::json!({
                     "urn_or_path": urn_or_path,

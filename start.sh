@@ -45,7 +45,7 @@ API_TYPE=$(read_api_type)
 
 # Check API key based on api_type
 if [ "$API_TYPE" = "openai" ]; then
-  if [ -z "$OPENAI_API_KEY" ]; then
+  if [ -z "${OPENAI_API_KEY:-}" ]; then
     echo "╔══════════════════════════════════════════════╗"
     echo "║  OPENAI_API_KEY is not set.                  ║"
     echo "║  (api_type is 'openai' in config.json)       ║"
@@ -60,7 +60,7 @@ if [ "$API_TYPE" = "openai" ]; then
     exit 1
   fi
 else
-  if [ -z "$ANTHROPIC_API_KEY" ]; then
+  if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
     echo "╔══════════════════════════════════════════════╗"
     echo "║  ANTHROPIC_API_KEY is not set.               ║"
     echo "║  (api_type is 'anthropic' in config.json)    ║"

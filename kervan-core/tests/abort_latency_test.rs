@@ -1,4 +1,4 @@
-//! Integration test: verify abort signal propagates within 50ms.
+//! Integration test: verify abort signal propagates within 100ms.
 
 use std::time::Instant;
 use tokio::sync::watch;
@@ -13,8 +13,8 @@ async fn test_abort_wait_fires_promptly() {
     handle.await.unwrap();
     let elapsed = send_time.elapsed();
     assert!(
-        elapsed.as_millis() < 500,
-        "wait_for_abort wakeup took {}ms, expected responsive wakeup (< 500ms)",
+        elapsed.as_millis() < 100,
+        "wait_for_abort wakeup took {}ms, expected responsive wakeup (< 100ms)",
         elapsed.as_millis()
     );
 }
