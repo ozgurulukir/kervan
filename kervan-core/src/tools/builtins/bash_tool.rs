@@ -648,7 +648,6 @@ fn truncate_output(output: &str, max_bytes: usize, hit_cap: bool) -> String {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 #[path = "bash_tool_tests.rs"]
 mod tests;
 

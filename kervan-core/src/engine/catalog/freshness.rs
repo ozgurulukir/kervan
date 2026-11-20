@@ -324,8 +324,8 @@ impl FreshnessEngine {
         Some(files)
     }
 
-    /// Number of memoized diff results (test seam: proves failures are not
-    /// cached while determinate results are).
+    /// Number of memoized diff results. Public introspection accessor used to
+    /// confirm failures are not cached while determinate results are.
     pub fn diff_cache_len(&self) -> usize {
         self.diff_cache.try_read().map(|c| c.len()).unwrap_or(0)
     }

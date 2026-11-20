@@ -63,6 +63,9 @@ else
   if printf '%s\n' "$files" | grep -qE 'Cargo\.(toml|lock)$'; then rust_changed=1; fi
 fi
 
+echo "pre-push: checking file-length ratchet…"
+node scripts/check-file-length.mjs || exit 1
+
 if [ "$rust_changed" = "0" ]; then
   echo "pre-push: no Rust changes in this push — tests not needed"
   exit 0
@@ -73,9 +76,6 @@ if [ ! -x "$CARGO" ]; then
   echo "pre-push: cargo not found — install Rust, or push with SKIP_HOOKS=1" >&2
   exit 1
 fi
-
-echo "pre-push: checking file-length ratchet…"
-node scripts/check-file-length.mjs || exit 1
 
 echo "pre-push: Rust changed → cargo test (full suite, a few minutes)…"
 TMP_RUNDIR=$(mktemp -d)
