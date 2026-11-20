@@ -252,24 +252,40 @@ pub(super) async fn scm_config_set(
     confirm: bool,
 ) {
     let (mutation_result, updated_cfg) = {
-        let mut cloned = shared.kervan_config.read().unwrap().clone();
-        match kervan_core::config::apply_config_mutation(&mut cloned, &key, value.clone(), confirm)
-        {
-            Ok(ret_val) => {
-                if let Err(e) = cloned.save() {
+        let mut ret = None;
+        let mut err = None;
+        let cfg_path = kervan_core::config::config_path();
+        let res = kervan_core::config::modify_config_file(&cfg_path, |disk_cfg| {
+            match kervan_core::config::apply_config_mutation(disk_cfg, &key, value.clone(), confirm)
+            {
+                Ok(ret_val) => {
+                    ret = Some(ret_val);
+                    Ok(())
+                }
+                Err(e) => {
+                    err = Some(e);
+                    Err(std::io::Error::other("mutation rejected"))
+                }
+            }
+        });
+        match res {
+            Ok((new_cfg, _)) => {
+                let mut cfg_guard = shared.kervan_config.write().unwrap();
+                *cfg_guard = new_cfg.clone();
+                (Ok(ret.unwrap()), Some(new_cfg))
+            }
+            Err(e) => {
+                if let Some(mutation_err) = err {
+                    (Err(mutation_err), None)
+                } else {
                     (
                         Err(kervan_core::config::ConfigMutationError::IoError(
                             e.to_string(),
                         )),
                         None,
                     )
-                } else {
-                    let mut cfg_guard = shared.kervan_config.write().unwrap();
-                    *cfg_guard = cloned.clone();
-                    (Ok(ret_val), Some(cloned))
                 }
             }
-            Err(e) => (Err(e), None),
         }
     };
 
@@ -277,6 +293,10 @@ pub(super) async fn scm_config_set(
         Ok(ret_val) => {
             if let Some(new_cfg) = updated_cfg {
                 shared.memory_store.set_decay_config(new_cfg.memory.clone());
+                shared
+                    .memory_archive
+                    .set_max_entries(new_cfg.memory.max_entries);
+                shared.memory_cleanup.update_config(new_cfg.memory.clone());
                 {
                     // Same contract as config.reload (issue #420): the
                     // permissions block applies live in BOTH directions —
@@ -290,17 +310,20 @@ pub(super) async fn scm_config_set(
             }
             let mut val_for_resp = ret_val;
             mask_secret_values(&mut val_for_resp);
+            let mut resp_json = serde_json::json!({
+                "success": true,
+                "key": key,
+                "value": val_for_resp,
+            });
+            if key == "openai_base_url" || key == "api_type" || key == "wake.webhook_bind" {
+                let warn = format!(
+                    "Setting '{key}' requires a daemon restart to take effect on the running daemon/API client."
+                );
+                eprintln!("[config] Warning: {warn}");
+                resp_json["warning"] = serde_json::Value::String(warn);
+            }
             let mut conn_guard = writer.lock().await;
-            let _ = conn_guard
-                .send_response(
-                    id,
-                    serde_json::json!({
-                        "success": true,
-                        "key": key,
-                        "value": val_for_resp,
-                    }),
-                )
-                .await;
+            let _ = conn_guard.send_response(id, resp_json).await;
             let _ = conn_guard
                 .send_notification(
                     "config/reloaded",

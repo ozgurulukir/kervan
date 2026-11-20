@@ -936,9 +936,36 @@ impl<'a> ToolMap<'a> {
         let mut index = std::collections::HashMap::with_capacity(tools.len() * 2);
         for (i, tool) in tools.iter().enumerate() {
             let primary = tool.name().to_ascii_lowercase();
-            index.entry(primary).or_insert(i);
+            if let Some(&existing) = index.get(&primary) {
+                let existing_name = tools
+                    .get(existing)
+                    .map(|t: &Arc<dyn Tool>| t.name())
+                    .unwrap_or("");
+                eprintln!(
+                    "WARNING: Tool name collision: '{}' already registered by '{}', skipping duplicate from '{}'",
+                    primary,
+                    existing_name,
+                    tool.name()
+                );
+            } else {
+                index.insert(primary, i);
+            }
             for alias in tool.aliases() {
-                index.entry(alias.to_ascii_lowercase()).or_insert(i);
+                let lower = alias.to_ascii_lowercase();
+                if let Some(&existing) = index.get(&lower) {
+                    let existing_name = tools
+                        .get(existing)
+                        .map(|t: &Arc<dyn Tool>| t.name())
+                        .unwrap_or("");
+                    eprintln!(
+                        "WARNING: Tool alias collision: '{}' for '{}' already registered by '{}', skipping duplicate",
+                        alias,
+                        tool.name(),
+                        existing_name
+                    );
+                } else {
+                    index.insert(lower, i);
+                }
             }
         }
         Self { tools, index }

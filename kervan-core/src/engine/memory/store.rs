@@ -27,6 +27,8 @@ pub enum MemoryError {
     /// Content rejected by the memory security scan (credential patterns,
     /// invisible unicode, prompt-injection phrasing).
     Rejected(String),
+    /// Invalid or ambiguous memory ID prefix
+    InvalidId(String),
 }
 
 impl std::fmt::Display for MemoryError {
@@ -38,6 +40,7 @@ impl std::fmt::Display for MemoryError {
                 write!(f, "Corrupted entry at line {}: {}", line, reason)
             }
             Self::Rejected(reason) => write!(f, "{}", reason),
+            Self::InvalidId(reason) => write!(f, "Invalid ID: {}", reason),
         }
     }
 }
@@ -47,7 +50,7 @@ impl std::error::Error for MemoryError {
         match self {
             Self::Io(e) => Some(e),
             Self::Serde(e) => Some(e),
-            Self::Corrupted { .. } | Self::Rejected(_) => None,
+            Self::Corrupted { .. } | Self::Rejected(_) | Self::InvalidId(_) => None,
         }
     }
 }
@@ -138,6 +141,8 @@ pub struct MemoryStore {
     persist: Mutex<()>,
     /// Active memory decay and budget configuration.
     decay_config: std::sync::RwLock<DecayConfig>,
+    /// Timestamp of last record_recall file write for debouncing (#517).
+    last_recall_write: Mutex<Option<std::time::Instant>>,
 }
 
 impl MemoryStore {
@@ -162,6 +167,7 @@ impl MemoryStore {
             file_path: Mutex::new(file_path),
             persist: Mutex::new(()),
             decay_config: std::sync::RwLock::new(DecayConfig::default()),
+            last_recall_write: Mutex::new(None),
         }
     }
 
@@ -196,11 +202,13 @@ impl MemoryStore {
             file_path: Mutex::new(file_path),
             persist: Mutex::new(()),
             decay_config: std::sync::RwLock::new(DecayConfig::default()),
+            last_recall_write: Mutex::new(None),
         }
     }
 
     /// Switch to a different project's memory store.
     pub async fn switch_project(&self, cwd: &std::path::Path) {
+        let _persist = self.persist.lock().await;
         let new_path = if cwd.join(".kervan").exists() {
             cwd.join(".kervan").join(MEMORY_FILE)
         } else {
@@ -614,28 +622,44 @@ impl MemoryStore {
     /// Delete a memory by ID prefix.
     ///
     /// Returns `Ok(true)` if a memory was deleted, `Ok(false)` if no match found.
-    /// Returns `Err(MemoryError)` if the file rewrite fails.
+    /// Returns `Err(MemoryError)` if the file rewrite fails or prefix is invalid/ambiguous.
     pub async fn delete(&self, id_prefix: &str) -> Result<bool, MemoryError> {
+        let id_prefix = id_prefix.trim();
+        if id_prefix.len() < 8 {
+            return Err(MemoryError::InvalidId(
+                "Memory ID prefix must be at least 8 characters".to_string(),
+            ));
+        }
         // Lock order: persist → entries, so a delete's whole-file rewrite can
         // never interleave with an add's append (which would drop it).
         let _persist = self.persist.lock().await;
-        let entries_snapshot;
         let mut entries = self.entries.lock().await;
-        let before = entries.len();
-        entries.retain(|e| !e.id.starts_with(id_prefix));
-        if entries.len() < before {
-            entries_snapshot = entries.clone();
-            drop(entries);
-            let fp = self.file_path.lock().await.clone();
-            // Asynchronous whole-file atomic rewrite — entries lock already released
-            if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
-                eprintln!("ERROR: memory delete write failed: {}", e);
-                return Err(e);
-            }
-            Ok(true)
-        } else {
-            Ok(false)
+        let matching_indices: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.id.starts_with(id_prefix))
+            .map(|(i, _)| i)
+            .collect();
+        if matching_indices.is_empty() {
+            return Ok(false);
         }
+        if matching_indices.len() > 1 {
+            return Err(MemoryError::InvalidId(format!(
+                "Ambiguous memory ID '{}' matches {} entries",
+                id_prefix,
+                matching_indices.len()
+            )));
+        }
+        entries.remove(matching_indices[0]);
+        let entries_snapshot = entries.clone();
+        drop(entries);
+        let fp = self.file_path.lock().await.clone();
+        // Asynchronous whole-file atomic rewrite — entries lock already released
+        if let Err(e) = Self::write_all_async(&fp, &entries_snapshot).await {
+            eprintln!("ERROR: memory delete write failed: {}", e);
+            return Err(e);
+        }
+        Ok(true)
     }
 
     /// Clear all memories.
@@ -752,10 +776,10 @@ impl MemoryStore {
     /// death-clock; without it the time-only decay archives everything
     /// purely by age.
     pub async fn record_recall(&self, ids: &[String], config: &DecayConfig) {
-        // Persist lock held across mutation AND snapshot so the rewrite can
-        // never clobber a concurrently appended entry.
+        // Persist lock held across mutation, snapshot AND write so the rewrite can
+        // never clobber a concurrently appended entry or race with switch_project (#517).
+        let _persist = self.persist.lock().await;
         let snapshot = {
-            let _persist = self.persist.lock().await;
             let mut entries = self.entries.lock().await;
             let mut changed = 0usize;
             for entry in entries.iter_mut() {
@@ -769,6 +793,18 @@ impl MemoryStore {
             }
             entries.clone()
         };
+
+        // Debounce whole-file rewrites: if a rewrite occurred within the last 500ms,
+        // skip this immediate write to avoid O(store) disk I/O on every search query (#517).
+        let mut last_write = self.last_recall_write.lock().await;
+        let now = std::time::Instant::now();
+        if let Some(prev) = *last_write {
+            if now.duration_since(prev) < std::time::Duration::from_millis(500) {
+                return;
+            }
+        }
+        *last_write = Some(now);
+
         let fp = self.file_path.lock().await.clone();
         if let Err(e) = Self::write_all_async(&fp, &snapshot).await {
             eprintln!("ERROR: memory recall persist failed: {}", e);
@@ -854,13 +890,30 @@ impl MemoryStore {
         id_prefix: &str,
         archive: &MemoryArchive,
     ) -> Option<MemoryEntry> {
+        let id_prefix = id_prefix.trim();
+        if id_prefix.len() < 8 {
+            eprintln!("archive_by_id rejected: prefix '{id_prefix}' is under 8 characters");
+            return None;
+        }
         let _persist = self.persist.lock().await;
         let (memory, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
-
-            // Find and remove the memory
-            let pos = entries.iter().position(|e| e.id.starts_with(id_prefix))?;
-            let memory = entries.remove(pos);
+            let matching_indices: Vec<usize> = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.id.starts_with(id_prefix))
+                .map(|(i, _)| i)
+                .collect();
+            if matching_indices.len() != 1 {
+                if matching_indices.len() > 1 {
+                    eprintln!(
+                        "archive_by_id rejected: ambiguous prefix '{id_prefix}' matches {} entries",
+                        matching_indices.len()
+                    );
+                }
+                return None;
+            }
+            let memory = entries.remove(matching_indices[0]);
             (memory, entries.clone())
         };
 
@@ -1071,7 +1124,7 @@ impl MemoryStore {
 /// Restrict a memory file to owner-only permissions (best-effort, unix only).
 /// The store holds everything the model has been told across sessions, so a
 /// world-readable file would leak it to every local account.
-async fn ensure_private_perms_async(path: &std::path::Path) {
+pub(crate) async fn ensure_private_perms_async(path: &std::path::Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

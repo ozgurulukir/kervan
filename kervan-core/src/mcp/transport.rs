@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use crate::ipc::protocol::{decode_ndjson_line, encode_ndjson, JsonRpcMessage};
@@ -33,6 +33,53 @@ pub(crate) fn map_write_error(e: std::io::Error) -> McpError {
     } else {
         McpError::Io(e)
     }
+}
+
+/// Hard cap on one stdio NDJSON line (reuse 8 MiB bound, #526 finding 2).
+const MAX_STDIO_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, std::io::Error> {
+    use tokio::io::AsyncBufReadExt;
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("stdio line exceeded {max_bytes} bytes"),
+                ));
+            }
+            buf.extend_from_slice(&available[..pos]);
+            reader.consume(pos + 1);
+            break;
+        } else {
+            if buf.len() + available.len() > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("stdio line exceeded {max_bytes} bytes"),
+                ));
+            }
+            buf.extend_from_slice(available);
+            let len = available.len();
+            reader.consume(len);
+        }
+    }
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
 }
 
 /// `server_type`; inbound messages arrive on the returned channel (ends when
@@ -58,8 +105,8 @@ pub(crate) async fn open_connection(
                 .url
                 .as_deref()
                 .ok_or_else(|| McpError::Connect("http server missing url".to_string()))?;
-            super::http::validate_mcp_endpoint(url, !spec.project_scope).await?;
-            super::http::streamable_http(spec)
+            let target = super::http::validate_mcp_endpoint(url, !spec.project_scope).await?;
+            super::http::streamable_http(spec, target.as_ref())
         }
         "sse" => super::http::legacy_sse(spec, startup_timeout).await,
         other => Err(McpError::Protocol(format!(
@@ -110,10 +157,15 @@ pub(crate) async fn spawn_stdio(
         .take()
         .ok_or_else(|| McpError::Spawn("child stderr not captured".into()))?;
 
+    let sender = Arc::new(StdioSender {
+        stdin: tokio::sync::Mutex::new(stdin),
+        child: tokio::sync::Mutex::new(Some(child)),
+    });
+
     let err_name = server_name.to_string();
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut reader = BufReader::new(stderr);
+        while let Ok(Some(line)) = read_bounded_line(&mut reader, MAX_STDIO_LINE_BYTES).await {
             let shown = if line.chars().count() > 500 {
                 let t: String = line.chars().take(500).collect();
                 format!("{t}…")
@@ -125,21 +177,31 @@ pub(crate) async fn spawn_stdio(
     });
 
     let (tx, rx) = mpsc::channel::<JsonRpcMessage>(64);
+    let sender_for_stdout = Arc::clone(&sender);
+    let stdout_name = server_name.to_string();
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Ok(msg) = decode_ndjson_line(&line) {
-                if tx.send(msg).await.is_err() {
-                    break; // client gone
+        let mut reader = BufReader::new(stdout);
+        loop {
+            match read_bounded_line(&mut reader, MAX_STDIO_LINE_BYTES).await {
+                Ok(Some(line)) => {
+                    if let Ok(msg) = decode_ndjson_line(&line) {
+                        if tx.send(msg).await.is_err() {
+                            break; // client gone
+                        }
+                    }
+                }
+                Ok(None) => break, // EOF
+                Err(e) => {
+                    eprintln!(
+                        "[mcp:{stdout_name}] stdio line error: {e} — closing sender and terminating child"
+                    );
+                    sender_for_stdout.close().await;
+                    break;
                 }
             }
         }
     });
 
-    let sender = Arc::new(StdioSender {
-        stdin: tokio::sync::Mutex::new(stdin),
-        child: tokio::sync::Mutex::new(Some(child)),
-    });
     Ok((sender, rx))
 }
 

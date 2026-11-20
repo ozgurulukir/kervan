@@ -44,10 +44,19 @@ pub struct MemoryArchive {
     /// Path to the archive file.
     file_path: Mutex<PathBuf>,
     /// Maximum number of entries before cleanup.
-    max_entries: usize,
+    max_entries: std::sync::atomic::AtomicUsize,
 }
 
 impl MemoryArchive {
+    pub fn max_entries(&self) -> usize {
+        self.max_entries.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_max_entries(&self, max: usize) {
+        self.max_entries
+            .store(max, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Load the memory archive from the global ~/.kervan/memory_archive.jsonl.
     ///
     /// Creates an empty archive if the file doesn't exist.
@@ -63,7 +72,7 @@ impl MemoryArchive {
         Self {
             entries: Mutex::new(entries),
             file_path: Mutex::new(file_path),
-            max_entries: DEFAULT_MAX_ARCHIVE_SIZE,
+            max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
         }
     }
 
@@ -74,14 +83,14 @@ impl MemoryArchive {
         Self {
             entries: Mutex::new(entries),
             file_path: Mutex::new(file_path),
-            max_entries: DEFAULT_MAX_ARCHIVE_SIZE,
+            max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
         }
     }
 
     /// Load archive with custom configuration.
     pub fn load_with_config(config: &DecayConfig) -> Self {
-        let mut archive = Self::load();
-        archive.max_entries = config.max_entries;
+        let archive = Self::load();
+        archive.set_max_entries(config.max_entries);
         archive
     }
 
@@ -104,12 +113,13 @@ impl MemoryArchive {
         Self {
             entries: Mutex::new(entries),
             file_path: Mutex::new(file_path),
-            max_entries: DEFAULT_MAX_ARCHIVE_SIZE,
+            max_entries: std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_ARCHIVE_SIZE),
         }
     }
 
     /// Read archived memories from file.
     fn read_file(path: &PathBuf) -> Vec<MemoryEntry> {
+        let _ = crate::platform::perms::secure_file(path);
         let content = match std::fs::read_to_string(path) {
             Ok(c) => c,
             Err(_) => return Vec::new(),
@@ -141,6 +151,7 @@ impl MemoryArchive {
             );
             return;
         }
+        crate::engine::memory::store::ensure_private_perms_async(&tmp).await;
         if let Err(e) = tokio::fs::rename(&tmp, path).await {
             eprintln!(
                 "[memory-archive] WARNING: could not rename archive {}: {} — archived memories may be lost",
@@ -148,6 +159,7 @@ impl MemoryArchive {
                 e
             );
         }
+        crate::engine::memory::store::ensure_private_perms_async(path).await;
     }
 
     /// Archive a single memory entry.
@@ -188,6 +200,8 @@ impl MemoryArchive {
                     );
                 } else {
                     let _ = f.flush().await;
+                    drop(f);
+                    crate::engine::memory::store::ensure_private_perms_async(&fp).await;
                 }
             }
             Err(e) => {
@@ -227,13 +241,14 @@ impl MemoryArchive {
             }
 
             // Check if cleanup is needed
-            let deleted_count = if entries.len() > self.max_entries {
-                let delete_count = entries.len() - self.max_entries;
+            let max = self.max_entries();
+            let deleted_count = if entries.len() > max {
+                let delete_count = entries.len() - max;
                 // Remove oldest entries (at the beginning)
                 entries.drain(0..delete_count);
                 eprintln!(
                     "Archive cleanup: removed {} old entries (limit: {})",
-                    delete_count, self.max_entries
+                    delete_count, max
                 );
                 delete_count
             } else {
@@ -335,6 +350,8 @@ impl MemoryArchive {
                 fp.display(),
                 e
             );
+        } else {
+            crate::engine::memory::store::ensure_private_perms_async(&fp).await;
         }
 
         count
@@ -347,7 +364,7 @@ impl MemoryArchive {
 
     /// Check if the archive has exceeded the size limit.
     pub async fn needs_cleanup(&self) -> bool {
-        self.entries.lock().await.len() > self.max_entries
+        self.entries.lock().await.len() > self.max_entries()
     }
 
     /// Perform cleanup on the archive.
@@ -358,11 +375,12 @@ impl MemoryArchive {
         let (delete_count, entries_snapshot) = {
             let mut entries = self.entries.lock().await;
 
-            if entries.len() <= self.max_entries {
+            let max = self.max_entries();
+            if entries.len() <= max {
                 return 0;
             }
 
-            let delete_count = entries.len() - self.max_entries;
+            let delete_count = entries.len() - max;
             entries.drain(0..delete_count);
             (delete_count, entries.clone())
         };

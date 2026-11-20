@@ -368,7 +368,7 @@ impl Tool for TeamTool {
     }
 
     fn is_concurrency_safe(&self, _input: &Value) -> bool {
-        true
+        false
     }
 
     fn prompt(&self) -> String {
@@ -1495,7 +1495,7 @@ mod tests {
         assert!(tool.aliases().contains(&"Agent"));
         assert!(tool.aliases().contains(&"Team"));
         assert!(!tool.is_read_only(&json!({})));
-        assert!(tool.is_concurrency_safe(&json!({})));
+        assert!(!tool.is_concurrency_safe(&json!({})));
 
         let schema = tool.input_schema();
         let props = schema.properties.unwrap();

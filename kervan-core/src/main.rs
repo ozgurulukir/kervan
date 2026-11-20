@@ -591,15 +591,29 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
             break (req, method);
         }
     };
-    let (init_id, init_cwd, init_model, init_shared_session_id) =
-        match ipc::lifecycle::lc_validate_initialize(&mut conn, init_request, init_method).await {
+    let cfg_snapshot = shared.kervan_config.read().unwrap().clone();
+    let (init_id, init_cwd, init_model, init_shared_session_id, init_settings) =
+        match ipc::lifecycle::lc_validate_initialize(
+            &mut conn,
+            init_request,
+            init_method,
+            &cfg_snapshot,
+        )
+        .await
+        {
             Some(t) => t,
             None => return,
         };
 
-    let model = init_model
-        .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
-        .unwrap_or_else(|| shared.kervan_config.read().unwrap().model.clone());
+    // Model resolution precedence order (#502):
+    // 1. Client-supplied initialize `model` parameter
+    // 2. Environment variable `ANTHROPIC_MODEL`
+    // 3. Configured default `model` from ~/.kervan/config.json
+    let model = ipc::lifecycle::resolve_model_precedence(
+        init_model,
+        std::env::var("ANTHROPIC_MODEL").ok(),
+        &cfg_snapshot.model,
+    );
     let mut work_cwd = init_cwd;
 
     // ── Workspace trust gate (Phase 1) ──
@@ -716,6 +730,36 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                 .project_registry
                 .ensure_registered(&work_cwd.to_string_lossy(), None)
                 .await;
+        }
+
+        // Apply initialize settings (#502)
+        if let Some(thinking) = init_settings.get("thinking") {
+            if let Some(mode) = thinking.get("mode").and_then(|v| v.as_str()) {
+                let mut engine = session.engine_write().await;
+                match mode {
+                    "enabled" => {
+                        let budget = thinking
+                            .get("budget_tokens")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(10240) as u32;
+                        engine.update_thinking_config(
+                            crate::engine::query_engine::ThinkingConfig::Enabled {
+                                budget_tokens: budget,
+                            },
+                        );
+                    }
+                    "adaptive" => {
+                        engine.update_thinking_config(
+                            crate::engine::query_engine::ThinkingConfig::Adaptive,
+                        );
+                    }
+                    _ => {
+                        engine.update_thinking_config(
+                            crate::engine::query_engine::ThinkingConfig::Disabled,
+                        );
+                    }
+                }
+            }
         }
 
         // ── Resume session history: snapshot-first, legacy transcript fallback ──

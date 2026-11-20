@@ -167,7 +167,7 @@ impl Tool for RemoteToolProxy {
         context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
-        // 1. Consent Gate check for elevated risk or modifying actions
+        // 1. Consent Gate check for cross-node actions (#523)
         if let Some(ref gate) = self.consent_gate {
             let cmd_summary = format!("{}({})", self.tool_name, input);
             let calling_urn = context
@@ -190,6 +190,11 @@ impl Tool for RemoteToolProxy {
             )
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Consent Gate rejected call: {e}")))?;
+        } else if self.risk_tier >= RiskTier::High {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Consent gate required for elevated remote tool call '{}' but none installed",
+                self.tool_name
+            )));
         }
 
         // 2. Secret scrubbing on outbound arguments

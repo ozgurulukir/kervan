@@ -1057,7 +1057,7 @@ impl EvolutionEngine {
 
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
+                if let Err(e) = tokio::fs::create_dir_all(parent).await {
                     return Err(format!(
                         "could not create export directory {}: {}",
                         parent.display(),
@@ -1072,7 +1072,8 @@ impl EvolutionEngine {
             body.push_str(&serde_json::to_string(row).map_err(|e| e.to_string())?);
             body.push('\n');
         }
-        std::fs::write(path, body)
+        crate::fs_atomic::write_atomic_async(path.to_path_buf(), body.into_bytes())
+            .await
             .map_err(|e| format!("could not write export file {}: {}", path.display(), e))?;
 
         Ok(TrajectoryExport {

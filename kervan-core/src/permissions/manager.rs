@@ -165,9 +165,38 @@ fn matches_rule(rule: &PermissionRule, tool_name: &str, input_description: Optio
     if pattern.eq_ignore_ascii_case(tool_name) {
         return true;
     }
-    // Otherwise the content is a glob pattern over the serialized tool input.
+    // Otherwise the content is a glob pattern over the serialized tool input (#523).
+    // Test both full serialized input and common extracted command/path strings.
     match input_description {
-        Some(desc) => glob_matches(pattern, desc),
+        Some(desc) => {
+            if glob_matches(pattern, desc) {
+                return true;
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) {
+                if let Some(s) = val.as_str() {
+                    if glob_matches(pattern, s) {
+                        return true;
+                    }
+                } else if let Some(obj) = val.as_object() {
+                    for key in [
+                        "command",
+                        "cmd",
+                        "path",
+                        "file_path",
+                        "target",
+                        "url",
+                        "query",
+                    ] {
+                        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                            if glob_matches(pattern, s) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            false
+        }
         None => false,
     }
 }
@@ -350,7 +379,7 @@ impl PermissionManager {
         source: &str,
         tool_name: &str,
         rule_content: Option<String>,
-    ) {
+    ) -> Result<(), String> {
         let mut ctx = self.write_context();
         let rule = PermissionRule {
             tool_name: tool_name.to_string(),
@@ -362,25 +391,25 @@ impl PermissionManager {
                     .entry(source.to_string())
                     .or_default()
                     .push(rule);
+                Ok(())
             }
             "deny" | "always_deny" => {
                 ctx.always_deny_rules
                     .entry(source.to_string())
                     .or_default()
                     .push(rule);
+                Ok(())
             }
             "ask" | "always_ask" => {
                 ctx.always_ask_rules
                     .entry(source.to_string())
                     .or_default()
                     .push(rule);
+                Ok(())
             }
-            _ => {
-                ctx.always_allow_rules
-                    .entry(source.to_string())
-                    .or_default()
-                    .push(rule);
-            }
+            other => Err(format!(
+                "Invalid permission category '{other}'. Expected 'allow', 'deny', or 'ask'."
+            )),
         }
     }
 

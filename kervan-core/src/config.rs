@@ -1602,8 +1602,12 @@ pub fn save_default_config_to(path: &std::path::Path) -> Result<(), std::io::Err
     save_config_to(&KervanConfig::default(), path)
 }
 
-/// Save a configuration to a specific path.
-pub fn save_config_to(config: &KervanConfig, path: &std::path::Path) -> Result<(), std::io::Error> {
+static CONFIG_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn save_config_to_unlocked(
+    config: &KervanConfig,
+    path: &std::path::Path,
+) -> Result<(), std::io::Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
         #[cfg(unix)]
@@ -1624,6 +1628,32 @@ pub fn save_config_to(config: &KervanConfig, path: &std::path::Path) -> Result<(
     }
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// Save a configuration to a specific path.
+pub fn save_config_to(config: &KervanConfig, path: &std::path::Path) -> Result<(), std::io::Error> {
+    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    save_config_to_unlocked(config, path)
+}
+
+/// Atomically modify the configuration file at `path` under process-wide mutual exclusion.
+/// Loads the freshest state from disk, applies `mutate`, and saves it back (#524).
+pub fn modify_config_file<F, T>(
+    path: &std::path::Path,
+    mutate: F,
+) -> Result<(KervanConfig, T), std::io::Error>
+where
+    F: FnOnce(&mut KervanConfig) -> Result<T, std::io::Error>,
+{
+    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut config = if path.exists() {
+        load_config_from(path)
+    } else {
+        KervanConfig::default()
+    };
+    let result = mutate(&mut config)?;
+    save_config_to_unlocked(&config, path)?;
+    Ok((config, result))
 }
 
 /// Single source of truth (SSOT) allowlist of configuration keys that an
@@ -2395,6 +2425,27 @@ pub fn reload_config_from_path(
         .map_err(|e| ConfigReloadError::InvalidJson(e.to_string()))?;
 
     apply_env_override(&mut new_cfg);
+
+    // Tier 3: Re-apply workspace-level overrides (<cwd>/.kervan/config.json) (#524)
+    if let Ok(cwd) = std::env::current_dir() {
+        let project_cfg_path = cwd.join(".kervan").join("config.json");
+        let global_path = config_path();
+        let is_same = if let (Ok(p1), Ok(p2)) =
+            (global_path.canonicalize(), project_cfg_path.canonicalize())
+        {
+            p1 == p2
+        } else {
+            global_path == project_cfg_path
+        };
+        if !is_same && project_cfg_path.exists() {
+            if let Ok(content) = std::fs::read_to_string(&project_cfg_path) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+                    new_cfg.merge_project_override(&val);
+                }
+            }
+        }
+    }
+
     // Same finalization as the startup loader (issue #420): without
     // normalize_profiles + sync_profiles_to_legacy a profiles-only edit is
     // inert, and a profiles-only file without a top-level "model" resets

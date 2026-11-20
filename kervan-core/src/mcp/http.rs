@@ -45,12 +45,20 @@ use super::http_guard::{read_bounded_body, resolve_endpoint};
 
 /// Shared reqwest client construction, mirroring the API clients' builder
 /// (including the third-party-gateway HTTP/1.1 escape hatch).
-/// Redirects are disabled (#459).
-fn http_client() -> reqwest::Client {
+/// Redirects are disabled (#459), and verified target IP addresses are pinned
+/// to defeat DNS rebinding (#526).
+fn http_client(target: Option<&crate::net_guard::GuardedTarget>) -> reqwest::Client {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("kervan-core/", env!("CARGO_PKG_VERSION")));
+    if let Some(target) = target {
+        if let Some(host) = target.url.host_str() {
+            for addr in &target.addrs {
+                builder = builder.resolve(host, *addr);
+            }
+        }
+    }
     if crate::config::is_http1_only_env() {
         builder = builder.http1_only();
     }
@@ -256,6 +264,7 @@ impl StreamableSender {
 /// Open a Streamable HTTP connection (server_type `http`).
 pub(crate) fn streamable_http(
     spec: &McpServerInfo,
+    target: Option<&crate::net_guard::GuardedTarget>,
 ) -> Result<(Arc<dyn McpSender>, mpsc::Receiver<JsonRpcMessage>), McpError> {
     let url = spec
         .url
@@ -263,7 +272,7 @@ pub(crate) fn streamable_http(
         .ok_or_else(|| McpError::Connect("http server missing url".to_string()))?;
     let (tx, rx) = mpsc::channel(64);
     let sender = Arc::new(StreamableSender {
-        http: http_client(),
+        http: http_client(target),
         endpoint: url.to_string(),
         headers: configured_headers(&spec.headers),
         session: std::sync::Mutex::new(None),
@@ -283,9 +292,8 @@ struct SseSender {
     /// inbound channel, which is how the client learns the connection died.
     get_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Channel handle for servers that answer POSTs inline instead of on
-    /// the GET stream. The GET task holds its own clone, so taking this on
-    /// a fatal error does not end the channel prematurely.
-    tx: Mutex<Option<mpsc::Sender<JsonRpcMessage>>>,
+    /// the GET stream.
+    tx: Arc<Mutex<Option<mpsc::Sender<JsonRpcMessage>>>>,
 }
 
 #[async_trait]
@@ -301,13 +309,23 @@ impl McpSender for SseSender {
         for (k, v) in &self.headers {
             req = req.header(k, v);
         }
-        let response = req
-            .send()
-            .await
-            .map_err(|e| map_reqwest_error(e, deadline))?;
+        let response = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let mapped = map_reqwest_error(e, deadline);
+                if matches!(mapped, McpError::Closed) {
+                    self.close().await;
+                }
+                return Err(mapped);
+            }
+        };
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(map_http_status(status));
+            let mapped = map_http_status(status);
+            if matches!(mapped, McpError::Closed) {
+                self.close().await;
+            }
+            return Err(mapped);
         }
         // Per the legacy wire format the POST answer is 202 with an empty
         // body; replies arrive on the GET stream. Some servers answer
@@ -362,11 +380,11 @@ pub(crate) async fn legacy_sse(
         .url
         .as_deref()
         .ok_or_else(|| McpError::Connect("sse server missing url".to_string()))?;
-    // SSRF guard on the configured endpoint (#459 finding 1): scheme and
-    // resolved address set validated once; redirects are disabled on the
-    // client so no hop can leave the validated target.
-    validate_mcp_endpoint(url, !spec.project_scope).await?;
-    let http = http_client();
+    // SSRF guard on the configured endpoint (#459 finding 1, #526 finding 3): scheme and
+    // resolved address set validated once; address set is pinned into the client
+    // so no subsequent request can rebind to private IP ranges.
+    let target = validate_mcp_endpoint(url, !spec.project_scope).await?;
+    let http = http_client(target.as_ref());
     // No per-request timeout here: this response IS the standing stream
     // (reqwest request timeouts cover the body too, which would kill the
     // session after the handshake budget). Endpoint negotiation below is
@@ -406,6 +424,8 @@ pub(crate) async fn legacy_sse(
 
     let (tx, rx) = mpsc::channel(64);
     let get_tx = tx.clone();
+    let tx_holder = Arc::new(Mutex::new(Some(tx)));
+    let tx_holder_for_get = Arc::clone(&tx_holder);
     let get_task = tokio::spawn(async move {
         let tx = get_tx;
         // Standing inbound pump: the session's reply channel.
@@ -432,6 +452,8 @@ pub(crate) async fn legacy_sse(
             }
         })
         .await;
+        // When GET stream ends or fails, drop tx in SseSender so the receiver detects EOF (#526)
+        tx_holder_for_get.lock().await.take();
     });
 
     let sender = Arc::new(SseSender {
@@ -439,7 +461,7 @@ pub(crate) async fn legacy_sse(
         post_url,
         headers: configured_headers(&spec.headers),
         get_task: Mutex::new(Some(get_task)),
-        tx: Mutex::new(Some(tx)),
+        tx: tx_holder,
     });
     Ok((sender, rx))
 }
@@ -522,7 +544,7 @@ mod tests {
     async fn streamable_json_roundtrip_with_session_and_headers() {
         let (server, _seen) = streamable_json_server().await;
         let spec = http_spec(&format!("{}/mcp", server.url));
-        let (sender, mut rx) = streamable_http(&spec).unwrap();
+        let (sender, mut rx) = streamable_http(&spec, None).unwrap();
 
         // Handshake over the transport.
         sender
@@ -584,7 +606,7 @@ mod tests {
             }
         }));
         let spec = http_spec(&format!("{}/mcp", server.url));
-        let (sender, mut rx) = streamable_http(&spec).unwrap();
+        let (sender, mut rx) = streamable_http(&spec, None).unwrap();
         sender
             .send(
                 &serde_json::from_value::<JsonRpcMessage>(json!({
@@ -611,7 +633,7 @@ mod tests {
             Response::json(401, "{\"error\":\"unauthorized\"}".to_string())
         }));
         let spec = http_spec(&format!("{}/mcp", server.url));
-        let (sender, _rx) = streamable_http(&spec).unwrap();
+        let (sender, _rx) = streamable_http(&spec, None).unwrap();
         let err = sender
             .send(
                 &serde_json::from_value::<JsonRpcMessage>(init_body()).unwrap(),
@@ -627,7 +649,7 @@ mod tests {
     async fn unreachable_server_maps_to_closed_and_ends_channel() {
         // Port 1 on localhost is reliably closed in test environments.
         let spec = http_spec("http://127.0.0.1:1/mcp");
-        let (sender, mut rx) = streamable_http(&spec).unwrap();
+        let (sender, mut rx) = streamable_http(&spec, None).unwrap();
         let err = sender
             .send(
                 &serde_json::from_value::<JsonRpcMessage>(init_body()).unwrap(),

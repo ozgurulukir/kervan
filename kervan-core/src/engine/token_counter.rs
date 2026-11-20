@@ -71,9 +71,11 @@ impl TokenCounter {
     /// previous `chars / 4` heuristic (which undercounted Chinese by 4-8×).
     /// Falls back to a `chars * 3 / 4` estimate if the tokeniser fails to load.
     pub fn count_text_tokens(text: &str) -> u64 {
-        match tiktoken_rs::cl100k_base() {
-            Ok(bpe) => bpe.encode_with_special_tokens(text).len() as u64,
-            Err(_) => (text.chars().count() as u64).saturating_mul(3) / 4,
+        static BPE: std::sync::OnceLock<Option<tiktoken_rs::CoreBPE>> = std::sync::OnceLock::new();
+        let bpe = BPE.get_or_init(|| tiktoken_rs::cl100k_base().ok());
+        match bpe {
+            Some(bpe) => bpe.encode_with_special_tokens(text).len() as u64,
+            None => (text.chars().count() as u64).saturating_mul(3) / 4,
         }
     }
 

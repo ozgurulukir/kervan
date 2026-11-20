@@ -1458,8 +1458,10 @@ pub(super) async fn assemble_shared_state(
     let team_executor = Arc::new(engine::team::TeamManager::new());
 
     // Create memory archive and cleanup scheduler for periodic memory maintenance
-    let memory_archive = Arc::new(engine::memory::MemoryArchive::load());
     let memory_decay_config = kervan_config.memory.clone();
+    let memory_archive = Arc::new(engine::memory::MemoryArchive::load_with_config(
+        &memory_decay_config,
+    ));
     let memory_cleanup = Arc::new(engine::memory::MemoryCleanupScheduler::new(
         Arc::clone(&memory_store),
         Arc::clone(&memory_archive),

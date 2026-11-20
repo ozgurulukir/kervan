@@ -4,20 +4,23 @@ use std::time::Duration;
 /// Hard ceiling on one MCP HTTP response body (#459 finding 4).
 pub(crate) const MAX_MCP_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
 
-/// Validate a configured MCP endpoint URL at transport construction (#459 finding 1).
-pub(crate) async fn validate_mcp_endpoint(url: &str, allow_private: bool) -> Result<(), McpError> {
+/// Validate a configured MCP endpoint URL at transport construction (#459 finding 1, #526 finding 3).
+pub(crate) async fn validate_mcp_endpoint(
+    url: &str,
+    allow_private: bool,
+) -> Result<Option<crate::net_guard::GuardedTarget>, McpError> {
     if allow_private {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err(McpError::Connect(
                 "endpoint must be an http(s) URL".to_string(),
             ));
         }
-        return Ok(());
+        return Ok(None);
     }
-    crate::net_guard::resolve_target(url)
+    let target = crate::net_guard::resolve_target(url)
         .await
-        .map(|_| ())
-        .map_err(McpError::Connect)
+        .map_err(McpError::Connect)?;
+    Ok(Some(target))
 }
 
 /// Resolve the legacy-SSE `endpoint` event data against `base`, enforcing

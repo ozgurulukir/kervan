@@ -57,7 +57,7 @@ impl Tool for GrepTool {
     }
 
     fn aliases(&self) -> Vec<&str> {
-        vec!["Grep", "Search"]
+        vec!["Grep"]
     }
 
     fn input_schema(&self) -> JsonSchema {
@@ -303,7 +303,7 @@ mod tests {
     fn test_grep_tool_properties() {
         let tool = GrepTool::new();
         assert_eq!(tool.name(), "GrepTool");
-        assert_eq!(tool.aliases(), vec!["Grep", "Search"]);
+        assert_eq!(tool.aliases(), vec!["Grep"]);
         assert!(tool.is_read_only(&json!({})));
         assert!(tool.is_concurrency_safe(&json!({})));
     }
