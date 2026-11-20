@@ -188,6 +188,13 @@ fn matches_rule(
 
     match scope {
         InputMatchScope::CanonicalField(field) => {
+            // Interactive allow-always grants persist the exact serialized
+            // input as rule_content. Honor those grants so field scoping does
+            // not silently invalidate them. An exact full-input match cannot
+            // be satisfied by a decoy field.
+            if pattern.as_str() == desc {
+                return true;
+            }
             // Restrictive: only the tool's canonical action field may satisfy
             // an allow rule. A decoy field (e.g. CronTool's `query`) must not
             // approve a destructive `operation`.
@@ -733,6 +740,35 @@ mod tests {
             ),
             PermissionResult::Allow
         );
+    }
+
+    #[test]
+    fn allow_always_full_input_grant_survives_canonical_field_scoping() {
+        // "Always allow" persists the exact serialized input as rule_content.
+        // Field scoping must not invalidate such grants, while a decoy field
+        // must still be rejected and a different input must not be broadened.
+        let exact = r#"{"job_id":"victim","operation":"remove"}"#;
+        let mut ctx = empty_context();
+        ctx.always_allow_rules.insert(
+            "user".to_string(),
+            vec![PermissionRule {
+                tool_name: "CronTool".to_string(),
+                rule_content: Some(exact.to_string()),
+            }],
+        );
+        let manager = PermissionManager::new(ctx);
+        assert_eq!(
+            manager.check_permission_with_field("CronTool", Some(exact), Some("operation")),
+            PermissionResult::Allow
+        );
+        assert!(matches!(
+            manager.check_permission_with_field(
+                "CronTool",
+                Some(r#"{"job_id":"other","operation":"remove"}"#),
+                Some("operation"),
+            ),
+            PermissionResult::Ask { .. }
+        ));
     }
 
     // --- PermissionManager tests ---
