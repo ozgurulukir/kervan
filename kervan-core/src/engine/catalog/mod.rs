@@ -29,7 +29,7 @@ pub use layers::{default_layers, IndexLayer, LayerRegistry, SyncReport};
 pub use naming::{ArtifactRetention, NamingTemplateEngine};
 pub use policy::{FreshnessPolicy, FreshnessStatus, StalenessReason};
 pub use search::CatalogSearchEngine;
-pub use store::{CatalogEvent, CatalogQuery, CatalogStore};
+pub use store::{CatalogEvent, CatalogQuery, CatalogStore, FleetVisibility};
 
 /// Errors encountered in catalog operations.
 #[derive(Debug, thiserror::Error)]

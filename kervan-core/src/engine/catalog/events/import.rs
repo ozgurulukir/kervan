@@ -5,6 +5,31 @@ use crate::engine::catalog::events::types::{InputRef, Precondition, UncommittedE
 use crate::engine::catalog::events::CatalogEventLog;
 use crate::engine::catalog::CatalogError;
 
+/// Reads and parses all `IndexEntry` objects from a `catalog.jsonl` snapshot file (#510).
+pub fn import_catalog_snapshot(jsonl_path: &Path) -> Result<Vec<IndexEntry>, CatalogError> {
+    if !jsonl_path.exists() {
+        return Ok(Vec::new());
+    }
+    let content = std::fs::read_to_string(jsonl_path).map_err(CatalogError::Io)?;
+    let mut entries = Vec::new();
+    for (line_num, raw_line) in content.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let entry: IndexEntry = serde_json::from_str(line).map_err(|e| {
+            CatalogError::Storage(format!(
+                "Cannot import catalog snapshot at {}:{}: corrupt entry JSON: {}",
+                jsonl_path.display(),
+                line_num + 1,
+                e
+            ))
+        })?;
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 /// Performs an idempotent, one-time import of legacy `catalog.jsonl` into an empty event log.
 pub fn import_legacy_catalog_if_empty(
     log: &CatalogEventLog,

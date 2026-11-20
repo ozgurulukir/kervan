@@ -57,8 +57,11 @@ impl EventWatcher {
         filter: WatchFilter,
         max_lag: usize,
     ) -> Result<Self, CatalogError> {
-        let last_seq = log.last_seq()?;
         let start_pos = from_seq.unwrap_or(0);
+
+        // 1. Subscribe to live broadcast bus FIRST (#512: buffer events before reading head)
+        let rx = log.subscribe_events();
+        let last_seq = log.last_seq()?;
 
         if let Some(requested) = from_seq {
             if requested > last_seq {
@@ -68,9 +71,6 @@ impl EventWatcher {
                 )));
             }
         }
-
-        // 1. Subscribe to live broadcast bus FIRST (buffers events arriving during replay)
-        let rx = log.subscribe_events();
 
         // 2. Read historical committed events up to last_seq
         let historical = log.read_all_filtered(Some(start_pos), None, &filter)?;
@@ -109,6 +109,7 @@ impl EventWatcher {
             if let Some(event) = self.buffered.pop_front() {
                 if event.seq > self.last_delivered_seq {
                     self.last_delivered_seq = event.seq;
+                    self.last_processed_seq = self.last_processed_seq.max(event.seq);
                     return Ok(Some(event));
                 }
                 continue; // Dedup
@@ -118,8 +119,8 @@ impl EventWatcher {
             match self.rx.recv().await {
                 Ok(arc_rec) => {
                     let rec = (*arc_rec).clone();
-                    if rec.seq <= self.last_processed_seq {
-                        continue; // Dedup already processed events
+                    if rec.seq <= self.last_delivered_seq || rec.seq <= self.last_processed_seq {
+                        continue; // Dedup already processed or delivered events (#512)
                     }
 
                     // Gap detected in live stream (e.g. cross-process commit or missed broadcast)

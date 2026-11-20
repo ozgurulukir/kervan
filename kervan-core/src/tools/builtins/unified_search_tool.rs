@@ -212,6 +212,31 @@ impl UnifiedSearchTool {
                             }),
                         });
                     }
+
+                    // #511: Enforce LocalOnly filter on hybrid engine search hits
+                    if let Some(ref reg) = self.project_registry {
+                        let projects = reg.list().await;
+                        del_hits.retain(|h| {
+                            for p in &projects {
+                                let p_slug = PathBuf::from(&p.cwd)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(&p.id)
+                                    .to_string();
+                                if (p_slug.eq_ignore_ascii_case(&h.project)
+                                    || p.id.eq_ignore_ascii_case(&h.project))
+                                    && crate::config::workspace_fleet_visibility_override(
+                                        std::path::Path::new(&p.cwd),
+                                    ) == Some(
+                                        crate::engine::catalog::store::FleetVisibility::LocalOnly,
+                                    )
+                                {
+                                    return false;
+                                }
+                            }
+                            true
+                        });
+                    }
                 }
             }
 
