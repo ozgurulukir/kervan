@@ -891,18 +891,29 @@ impl TeamExecutor {
             .cwd
             .clone()
             .unwrap_or_else(|| self.default_cwd.to_string_lossy().to_string());
-        for agent in &result.team.agents {
-            if let Some(ref sid) = agent.session_id {
-                let _ = crate::engine::session_persistence::upsert_registry_entry_with_type(
-                    &sessions_dir,
-                    sid,
-                    &cwd_str,
-                    &result.team.created_at,
-                    &now,
-                    crate::engine::session_persistence::SessionType::TeamAgent,
-                    Some(result.team.id.clone()),
-                );
-            }
+        let sids: Vec<String> = result
+            .team
+            .agents
+            .iter()
+            .filter_map(|a| a.session_id.clone())
+            .collect();
+        if !sids.is_empty() {
+            let created_at = result.team.created_at.clone();
+            let team_id = result.team.id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                for sid in sids {
+                    let _ = crate::engine::session_persistence::upsert_registry_entry_with_type(
+                        &sessions_dir,
+                        &sid,
+                        &cwd_str,
+                        &created_at,
+                        &now,
+                        crate::engine::session_persistence::SessionType::TeamAgent,
+                        Some(team_id.clone()),
+                    );
+                }
+            })
+            .await;
         }
 
         // Emit team/completed event
@@ -1080,7 +1091,11 @@ impl TeamExecutor {
         wave_index: usize,
         prompt: String,
         shared_state: &Arc<RwLock<crate::engine::team::types::SharedState>>,
+        abort_rx: &tokio::sync::watch::Receiver<bool>,
     ) {
+        if *abort_rx.borrow() {
+            return;
+        }
         let Some(ref gate) = self.checkpoint_gate else {
             return;
         };
@@ -1098,7 +1113,17 @@ impl TeamExecutor {
                 prompt: Some(prompt),
             });
         }
-        gate.wait_for_resume().await;
+        let mut rx = abort_rx.clone();
+        tokio::select! {
+            _ = gate.wait_for_resume() => {},
+            _ = async {
+                while !*rx.borrow_and_update() {
+                    if rx.changed().await.is_err() { break; }
+                }
+            } => {
+                return;
+            }
+        }
         let injected = gate.drain_injected_state().await;
         if !injected.is_empty() {
             let mut lock = shared_state.write().await;
@@ -1155,11 +1180,28 @@ impl TeamExecutor {
                 let text = result.text.clone().unwrap_or_default();
                 let agent_wt_dir = agent.worktree_path.as_ref().map(PathBuf::from);
                 let effective_artifact_cwd = agent_wt_dir.as_deref().unwrap_or(cwd);
+                let mut files_written = result.files_written.clone();
+                if let Some(rel_out) = agent
+                    .output_file
+                    .as_deref()
+                    .or_else(|| agent.metadata.get("output_file").map(|s| s.as_str()))
+                    .or_else(|| agent.metadata.get("artifact_path").map(|s| s.as_str()))
+                {
+                    let p = Path::new(rel_out);
+                    let abs = if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        effective_artifact_cwd.join(p)
+                    };
+                    if abs.exists() && !files_written.iter().any(|f| f == rel_out) {
+                        files_written.push(rel_out.to_string());
+                    }
+                }
                 deliverables::maybe_persist_agent_artifact(
                     effective_artifact_cwd,
                     agent,
                     &text,
-                    &result.files_written,
+                    &files_written,
                     &self.event_tx,
                     team_id,
                     &self.kit.catalog,
@@ -1662,6 +1704,7 @@ impl TeamExecutor {
             0,
             "Wave 0 completed. Ready for review or state injection.".into(),
             &shared_state,
+            &abort_rx,
         )
         .await;
 
@@ -1837,6 +1880,7 @@ impl TeamExecutor {
                 wave_idx,
                 format!("Wave {wave_idx} completed. Ready for review or state injection."),
                 &shared_state,
+                &abort_rx,
             )
             .await;
         }
@@ -2282,6 +2326,7 @@ impl TeamExecutor {
                                 "DAG Wave {current_wave_idx} completed. Ready for review or state injection."
                             ),
                             &shared_state,
+                            &abort_rx,
                         )
                         .await;
                     }

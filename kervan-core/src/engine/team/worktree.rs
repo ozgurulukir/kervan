@@ -201,8 +201,44 @@ impl WorktreeManager {
             let _ = tokio::fs::write(&gitignore_file, "*\n!.gitignore\n").await;
         }
 
-        // Clean up prior residue if branch or dir exists
-        let _ = Self::cleanup_worktree(repo_root, &worktree_dir, &branch_name).await;
+        // Clean up prior residue if branch or dir exists (#515)
+        // If the worktree directory exists and contains uncommitted changes,
+        // preserve it by archiving so unmerged agent work is never destroyed.
+        if worktree_dir.exists()
+            && Self::has_uncommitted_changes(&worktree_dir)
+                .await
+                .must_preserve()
+        {
+            let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+            let file_name = worktree_dir
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let archived_dir = parent_dir.join(format!("{}_archived_{ts}", file_name));
+            eprintln!(
+                "[team] Preserving dirty worktree residue from '{}' to '{}'",
+                worktree_dir.display(),
+                archived_dir.display()
+            );
+            // Rename the dirty worktree directory first so the files survive!
+            let _ = tokio::fs::rename(&worktree_dir, &archived_dir).await;
+            // Prune git's metadata for the old worktree path
+            let _ = run_command_async("git", &["worktree", "prune"], Some(repo_root)).await;
+            // Rename the branch so any unmerged commits also survive
+            let _ = run_command_async(
+                "git",
+                &[
+                    "branch",
+                    "-m",
+                    &branch_name,
+                    &format!("{branch_name}-archived-{ts}"),
+                ],
+                Some(repo_root),
+            )
+            .await;
+        } else {
+            let _ = Self::cleanup_worktree(repo_root, &worktree_dir, &branch_name).await;
+        }
 
         let base = base_ref.unwrap_or("HEAD");
         let path_str = worktree_dir.to_string_lossy().to_string();

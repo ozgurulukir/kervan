@@ -375,27 +375,29 @@ async fn is_blocked_by_authored_no_clobber(
         })
     });
     if let Some(target) = authored_target {
-        if let Ok(existing) = tokio::fs::read_to_string(target).await {
-            if existing != content {
-                eprintln!(
-                    "[team] No-clobber: deliverable already authored by agent '{}' at {}; \
-                     final message not persisted there",
-                    agent.id,
-                    target.display()
-                );
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::ArtifactConflict {
-                        team_id: team_id.to_string(),
-                        agent_id: agent.id.clone(),
-                        stream_id: target.display().to_string(),
-                        expected_version: None,
-                        actual_version: None,
-                        path: target.display().to_string(),
-                        policy: "no_clobber_agent_authored".to_string(),
-                    });
-                }
-                return true;
+        let is_different = match tokio::fs::read_to_string(target).await {
+            Ok(existing) => existing != content,
+            Err(_) => target.exists(), // unreadable/binary existing files must not be clobbered (#515)
+        };
+        if is_different {
+            eprintln!(
+                "[team] No-clobber: deliverable already authored by agent '{}' at {}; \
+                 final message not persisted there",
+                agent.id,
+                target.display()
+            );
+            if let Some(ref tx) = event_tx {
+                let _ = tx.send(TeamEvent::ArtifactConflict {
+                    team_id: team_id.to_string(),
+                    agent_id: agent.id.clone(),
+                    stream_id: target.display().to_string(),
+                    expected_version: None,
+                    actual_version: None,
+                    path: target.display().to_string(),
+                    policy: "no_clobber_agent_authored".to_string(),
+                });
             }
+            return true;
         }
     }
     false

@@ -98,6 +98,7 @@ pub struct ActivePeerBridge {
     pub filter: MeshSubscriptionFilter,
     pub last_seen_seq: AtomicU64,
     pub tx: mpsc::Sender<MeshFrame>,
+    pub send_lock: std::sync::Mutex<()>,
 }
 
 /// Cross-host event bridge forwarding local events to peers and ingesting remote events.
@@ -197,6 +198,15 @@ impl MeshEventBridge {
                 continue;
             }
 
+            // Tenant boundary check (#520): peer must be authorized for this project
+            if !peer
+                .session
+                .remote_peer
+                .allows_project(&envelope.source_project)
+            {
+                continue;
+            }
+
             // Subscription check
             if !peer.filter.matches(&envelope) {
                 continue;
@@ -206,6 +216,8 @@ impl MeshEventBridge {
             outbound.hop_count += 1;
 
             if let Ok(json_bytes) = serde_json::to_vec(&outbound) {
+                // Serialize per-peer encrypt and enqueue under send_lock (#521)
+                let _send_guard = peer.send_lock.lock().unwrap_or_else(|e| e.into_inner());
                 if let Ok(ciphertext) = peer.session.encrypt(&json_bytes) {
                     let frame = MeshFrame::new(
                         EVENT_BUS_STREAM_ID,
@@ -296,10 +308,11 @@ impl MeshEventBridge {
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
                 let hist = self.history.read().await;
-                let response = EventCatchupSync::generate_sync_response(
+                let response = EventCatchupSync::generate_sync_response_for_peer(
                     &self.identity.node_urn,
                     &request,
                     hist.iter(),
+                    Some(&session.remote_peer),
                 );
 
                 let resp_bytes = serde_json::to_vec(&response)
@@ -360,6 +373,7 @@ impl MeshEventBridge {
             filter: MeshSubscriptionFilter::all(),
             last_seen_seq: AtomicU64::new(session.remote_peer.last_seen_seq),
             tx: tx.clone(),
+            send_lock: std::sync::Mutex::new(()),
         };
         self.peers
             .write()

@@ -49,12 +49,26 @@ impl EventCatchupSync {
         request: &EventSyncRequest,
         history: impl IntoIterator<Item = &'a CatalogEventEnvelope>,
     ) -> EventSyncResponse {
+        Self::generate_sync_response_for_peer(origin_node, request, history, None)
+    }
+
+    /// Evaluates an `EventSyncRequest` against a historical buffer and generates an `EventSyncResponse`,
+    /// enforcing tenant boundary restrictions for `peer` (#520).
+    pub fn generate_sync_response_for_peer<'a>(
+        origin_node: impl Into<String>,
+        request: &EventSyncRequest,
+        history: impl IntoIterator<Item = &'a CatalogEventEnvelope>,
+        peer: Option<&super::peers::MeshPeer>,
+    ) -> EventSyncResponse {
         let mut matching_events = Vec::new();
         let mut min_seq = u64::MAX;
         let mut max_seq = 0u64;
 
         for env in history {
-            if env.seq > request.since_seq && request.filter.matches(env) {
+            if env.seq > request.since_seq
+                && request.filter.matches(env)
+                && peer.is_none_or(|p| p.allows_project(&env.source_project))
+            {
                 if env.seq < min_seq {
                     min_seq = env.seq;
                 }

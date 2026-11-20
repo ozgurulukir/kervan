@@ -115,10 +115,29 @@ impl Drop for PendingSearchGuard {
     }
 }
 
+/// Removes its pending call entry unless disarmed, preventing leaked slots
+/// when the caller future is dropped/cancelled mid-await (#521).
+struct PendingCallGuard<'a> {
+    pending: &'a Mutex<HashMap<String, PendingCall>>,
+    call_id: &'a str,
+    armed: bool,
+}
+
+impl<'a> Drop for PendingCallGuard<'a> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(self.call_id);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PeerConnection {
     pub(super) session: Arc<NoiseSession>,
-    tx: mpsc::Sender<MeshFrame>,
+    pub(super) tx: mpsc::Sender<MeshFrame>,
 }
 
 /// Per-connection stream multiplexer doubling as the production
@@ -147,7 +166,7 @@ pub struct MeshStreamRouter {
     pending_searches: Arc<Mutex<HashMap<String, PendingSearch>>>,
     pub(super) pending_cas: Mutex<HashMap<String, PendingCas>>,
     pub(super) connections: Mutex<HashMap<String, PeerConnection>>,
-    dial_lock: tokio::sync::Mutex<()>,
+    dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     shutdown_notify: Arc<Notify>,
 }
 
@@ -182,7 +201,7 @@ impl MeshStreamRouter {
             pending_searches: Arc::new(Mutex::new(HashMap::new())),
             pending_cas: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
-            dial_lock: tokio::sync::Mutex::new(()),
+            dial_locks: Mutex::new(HashMap::new()),
             shutdown_notify: Arc::new(Notify::new()),
         })
     }
@@ -1170,9 +1189,21 @@ impl MeshStreamRouter {
                 return;
             }
         };
+        let Some(permit) = self.claim_inbound_permit().await else {
+            eprintln!("[mesh-router] rejecting inbound MetaToolRpc: saturated (exceeded inbound permit concurrency)");
+            let _ = self
+                .send_attested_error(
+                    node_id,
+                    &request.call_id,
+                    "node saturated: inbound execution concurrency limit reached",
+                )
+                .await;
+            return;
+        };
         let r_self = self.clone();
         let exec_node = node_id.to_string();
         tokio::spawn(async move {
+            let _permit = permit;
             r_self.execute_inbound_request(&exec_node, request).await;
         });
     }
@@ -1386,42 +1417,37 @@ impl MeshStreamRouter {
                 },
             );
 
+        let mut guard = PendingCallGuard {
+            pending: &self.pending,
+            call_id: &request.call_id,
+            armed: true,
+        };
+
         let bytes =
             serde_json::to_vec(&request).map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
-        let send_res = self
-            .send_encrypted(
-                &node_id,
-                META_TOOL_STREAM_ID,
-                MeshFrameType::MetaToolRpc,
-                &bytes,
-            )
-            .await;
-        if let Err(e) = send_res {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&request.call_id);
-            return Err(e);
-        }
+        self.send_encrypted(
+            &node_id,
+            META_TOOL_STREAM_ID,
+            MeshFrameType::MetaToolRpc,
+            &bytes,
+        )
+        .await?;
 
         match tokio::time::timeout(timeout, orx).await {
-            Ok(Ok(res)) => res,
+            Ok(Ok(res)) => {
+                guard.armed = false;
+                res
+            }
             Ok(Err(_)) => Err(ToolError::ExecutionFailed(format!(
                 "mesh call '{}' to '{}' was cancelled locally",
                 request.call_id, target_node_urn
             ))),
-            Err(_) => {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&request.call_id);
-                Err(ToolError::ExecutionFailed(format!(
-                    "mesh call '{}' to node '{}' timed out after {}s",
-                    request.call_id,
-                    target_node_urn,
-                    timeout.as_secs()
-                )))
-            }
+            Err(_) => Err(ToolError::ExecutionFailed(format!(
+                "mesh call '{}' to node '{}' timed out after {}s",
+                request.call_id,
+                target_node_urn,
+                timeout.as_secs()
+            ))),
         }
     }
 
@@ -1454,6 +1480,14 @@ impl MeshStreamRouter {
         }
     }
 
+    fn get_peer_dial_lock(&self, node_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.dial_locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks
+            .entry(node_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
     /// Returns the registry node id for a peer, dialing an outbound connection
     /// through the router's own multiplexer when none is attached yet.
     async fn ensure_connection(
@@ -1478,8 +1512,10 @@ impl MeshStreamRouter {
             }
         }
 
-        // Serialize dials so concurrent first calls share one connection.
-        let _guard = self.dial_lock.lock().await;
+        // Serialize dials per peer so concurrent first calls share one connection (#521)
+        // without blocking dials to other healthy peers.
+        let peer_dial_lock = self.get_peer_dial_lock(&node_id);
+        let _guard = peer_dial_lock.lock().await;
         {
             let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             if conns.contains_key(&node_id) {
@@ -1563,16 +1599,17 @@ impl MeshStreamRouter {
         frame_type: MeshFrameType,
         plaintext: &[u8],
     ) -> Result<(), ToolError> {
-        let cipher = {
-            let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            let conn = conns.get(node_id).ok_or_else(|| {
-                ToolError::ExecutionFailed(format!("no active mesh connection to '{node_id}'"))
-            })?;
-            conn.session
-                .encrypt(plaintext)
-                .map_err(|e| ToolError::ExecutionFailed(format!("mesh encryption failed: {e}")))?
-        };
-        self.send_frame(node_id, MeshFrame::new(stream_id, frame_type, cipher));
+        let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = conns.get(node_id).ok_or_else(|| {
+            ToolError::ExecutionFailed(format!("no active mesh connection to '{node_id}'"))
+        })?;
+        let cipher = conn
+            .session
+            .encrypt(plaintext)
+            .map_err(|e| ToolError::ExecutionFailed(format!("mesh encryption failed: {e}")))?;
+        let _ = conn
+            .tx
+            .try_send(MeshFrame::new(stream_id, frame_type, cipher));
         Ok(())
     }
 

@@ -45,9 +45,34 @@ impl TeamManager {
         }
     }
 
-    /// Store a team in the manager.
+    /// Store a team in the manager with capacity eviction (#516).
     pub async fn store_team(&self, team: AgentTeam) {
-        self.teams.write().await.insert(team.id.clone(), team);
+        let mut teams = self.teams.write().await;
+        const MAX_STORED_TEAMS: usize = 100;
+        if teams.len() >= MAX_STORED_TEAMS {
+            // Prune oldest finished teams
+            let finished_ids: Vec<String> = teams
+                .iter()
+                .filter(|(_, t)| {
+                    matches!(
+                        t.status,
+                        crate::engine::team::types::TeamStatus::Completed
+                            | crate::engine::team::types::TeamStatus::Failed
+                            | crate::engine::team::types::TeamStatus::Aborted
+                    )
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in finished_ids.into_iter().take(20) {
+                teams.remove(&id);
+            }
+        }
+        teams.insert(team.id.clone(), team);
+    }
+
+    /// Remove a team from the manager (#516).
+    pub async fn remove_team(&self, team_id: &str) -> Option<AgentTeam> {
+        self.teams.write().await.remove(team_id)
     }
 
     /// Register an active running team handle.

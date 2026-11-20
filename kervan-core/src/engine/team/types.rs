@@ -352,6 +352,10 @@ impl SharedState {
         message: impl Into<String>,
         progress: f64,
     ) {
+        const MAX_PROGRESS_REPORTS: usize = 500;
+        if self.progress.len() >= MAX_PROGRESS_REPORTS {
+            self.progress.remove(0);
+        }
         self.progress.push(ProgressReport {
             agent_id: agent_id.into(),
             message: message.into(),
@@ -571,6 +575,7 @@ impl AgentTeam {
         self.completed_at = Some(chrono::Utc::now().to_rfc3339());
         self.shared_state
             .set("error", serde_json::json!(error.into()));
+        self.calculate_totals();
     }
 
     /// Abort the team execution.
@@ -579,6 +584,7 @@ impl AgentTeam {
         self.completed_at = Some(chrono::Utc::now().to_rfc3339());
         self.shared_state
             .set("abort_reason", serde_json::json!(reason.into()));
+        self.calculate_totals();
     }
 
     /// Calculate total tokens and cost from all agents.
