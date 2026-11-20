@@ -201,7 +201,10 @@
   "kervan-core/src/ipc/events.rs": 342,
   "kervan-core/src/ipc/message_format.rs": 448,
   "kervan-core/src/ipc/protocol.rs": 599,
-  "kervan-core/src/ipc/router.rs": 1600,
+  "kervan-core/src/ipc/router.rs": {
+    "max": 620,
+    "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509)"
+  },
   "kervan-core/src/ipc/server.rs": {
     "max": 475,
     "reason": "PR #498 ipc and git hardening"
