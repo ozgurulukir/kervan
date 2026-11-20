@@ -414,6 +414,12 @@ impl MeshStreamRouter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(node_id);
+        // Release the per-peer dial lock so disconnected peers do not leak
+        // entries in `dial_locks` for the lifetime of the daemon (#521).
+        self.dial_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(node_id);
         let stale: Vec<String> = {
             let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending
@@ -1603,6 +1609,12 @@ impl MeshStreamRouter {
         let conn = conns.get(node_id).ok_or_else(|| {
             ToolError::ExecutionFailed(format!("no active mesh connection to '{node_id}'"))
         })?;
+        // Serialize encrypt+enqueue under the session's shared send_lock (#521)
+        let _send_guard = conn
+            .session
+            .send_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let cipher = conn
             .session
             .encrypt(plaintext)
@@ -2105,6 +2117,123 @@ mod tests {
         assert!(router
             .gate_inbound_search(&worker_id.node_id, &worker, &allowed_req)
             .is_ok());
+    }
+
+    /// Router sends and bridge event forwarding share one `NoiseSession`;
+    /// their encrypt+enqueue sequences must be serialized by the session's
+    /// `send_lock` or the peer sees frames out of nonce order and AES-GCM
+    /// decryption desyncs (#521).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_router_and_bridge_encrypt_enqueue_share_send_lock() {
+        use crate::engine::catalog::event_bus::{CatalogEventEnvelope, FleetEventBus};
+        use crate::engine::catalog::CatalogEvent;
+
+        let router = test_router("order");
+        let peer = NodeIdentity::generate(Some("order-peer".to_string()));
+        let (local_session, remote_session) =
+            establish_in_memory_session_pair(&router.identity, &peer);
+        let local_session = Arc::new(local_session);
+        let remote_session = Arc::new(remote_session);
+
+        let (tx, mut rx) = mpsc::channel::<MeshFrame>(4096);
+        router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                peer.node_id.clone(),
+                PeerConnection {
+                    session: local_session.clone(),
+                    tx: tx.clone(),
+                },
+            );
+
+        // Bridge attached to the SAME session + channel as the router.
+        let bus = Arc::new(FleetEventBus::new(64));
+        let dir = std::env::temp_dir().join(format!("bridge-order-{}", uuid::Uuid::new_v4()));
+        let registry = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir).expect("registry"),
+        ));
+        let bridge = MeshEventBridge::start(router.identity.clone(), bus, registry);
+        bridge
+            .register_peer_channel(
+                peer.node_id.clone(),
+                local_session.clone(),
+                tx.clone(),
+                MeshSubscriptionFilter::all(),
+            )
+            .await;
+
+        const ROUTER_FRAMES: usize = 200;
+        const BRIDGE_FRAMES: usize = 200;
+
+        let r_router = router.clone();
+        let r_id = peer.node_id.clone();
+        let router_task = tokio::spawn(async move {
+            for i in 0..ROUTER_FRAMES {
+                let payload = format!("router-{i}");
+                let _ = r_router
+                    .send_encrypted(
+                        &r_id,
+                        META_TOOL_STREAM_ID,
+                        MeshFrameType::MetaToolRpc,
+                        payload.as_bytes(),
+                    )
+                    .await;
+            }
+        });
+
+        let r_bridge = bridge.clone();
+        let bridge_task = tokio::spawn(async move {
+            for i in 0..BRIDGE_FRAMES {
+                let envelope = CatalogEventEnvelope {
+                    seq: i as u64,
+                    timestamp: i as u64,
+                    source_project: "order-test".to_string(),
+                    urn: None,
+                    event: CatalogEvent::EntryRemoved {
+                        urn: format!("urn:kervan:artifact:order:{i}"),
+                    },
+                    origin_node: None,
+                    hop_count: 0,
+                    correlation_id: None,
+                };
+                r_bridge.forward_local_event(envelope).await;
+            }
+        });
+
+        router_task.await.expect("router task");
+        bridge_task.await.expect("bridge task");
+        bridge.shutdown();
+
+        // 2 startup frames from register_peer_channel + both concurrent bursts.
+        let expected = 2 + ROUTER_FRAMES + BRIDGE_FRAMES;
+        let mut router_seen = 0usize;
+        let mut event_seen = 0usize;
+        for _ in 0..expected {
+            let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("frame must arrive")
+                .expect("channel open");
+            // If encrypt and enqueue were not atomic under one shared lock,
+            // nonce order inverts and this decrypt fails or yields garbage.
+            let plaintext = remote_session
+                .decrypt(&frame.payload)
+                .expect("frame must decrypt in nonce order");
+            match frame.frame_type {
+                MeshFrameType::MetaToolRpc => {
+                    assert!(
+                        String::from_utf8_lossy(&plaintext).starts_with("router-"),
+                        "unexpected router frame payload"
+                    );
+                    router_seen += 1;
+                }
+                MeshFrameType::EventBroadcast => event_seen += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(router_seen, ROUTER_FRAMES);
+        assert_eq!(event_seen, BRIDGE_FRAMES);
     }
 
     /// Issue #448: inbound frames beyond the inbound concurrency cap are

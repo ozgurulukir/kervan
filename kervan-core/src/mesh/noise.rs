@@ -188,6 +188,13 @@ pub struct NoiseSession {
     /// completed handshake. Public key material (exchanged on the wire anyway);
     /// used to key the peer denylist (issue #445).
     remote_noise_static_hex: String,
+    /// Single per-session lock shared by every outbound encrypt+enqueue site
+    /// (router sends and bridge event forwarding). Noise AEAD nonces are
+    /// allocated inside `encrypt()`, so encrypt and channel enqueue must be
+    /// atomic across all senders or the peer receives frames out of nonce
+    /// order and the session desyncs (#521). Living on the session means every
+    /// `Arc<NoiseSession>` clone — router and bridge alike — shares it.
+    pub send_lock: Arc<Mutex<()>>,
 }
 
 impl NoiseSession {
@@ -200,6 +207,7 @@ impl NoiseSession {
             transport: Arc::new(Mutex::new(transport)),
             remote_peer,
             remote_noise_static_hex,
+            send_lock: Arc::new(Mutex::new(())),
         }
     }
 

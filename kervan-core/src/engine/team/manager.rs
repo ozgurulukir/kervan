@@ -47,27 +47,34 @@ impl TeamManager {
 
     /// Store a team in the manager with capacity eviction (#516).
     pub async fn store_team(&self, team: AgentTeam) {
-        let mut teams = self.teams.write().await;
         const MAX_STORED_TEAMS: usize = 100;
-        if teams.len() >= MAX_STORED_TEAMS {
-            // Prune oldest finished teams
-            let finished_ids: Vec<String> = teams
-                .iter()
-                .filter(|(_, t)| {
-                    matches!(
-                        t.status,
-                        crate::engine::team::types::TeamStatus::Completed
-                            | crate::engine::team::types::TeamStatus::Failed
-                            | crate::engine::team::types::TeamStatus::Aborted
-                    )
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in finished_ids.into_iter().take(20) {
-                teams.remove(&id);
+        let finished_ids: Vec<String> = {
+            let teams = self.teams.read().await;
+            if teams.len() < MAX_STORED_TEAMS {
+                Vec::new()
+            } else {
+                teams
+                    .iter()
+                    .filter(|(_, t)| {
+                        matches!(
+                            t.status,
+                            crate::engine::team::types::TeamStatus::Completed
+                                | crate::engine::team::types::TeamStatus::Failed
+                                | crate::engine::team::types::TeamStatus::Aborted
+                        )
+                    })
+                    .map(|(id, _)| id.clone())
+                    .take(20)
+                    .collect()
             }
+        };
+        // Evict through remove_team so there is one removal path for stored
+        // teams (#516). The read guard above is dropped before taking the
+        // write lock here, avoiding a self-deadlock.
+        for id in finished_ids {
+            let _ = self.remove_team(&id).await;
         }
-        teams.insert(team.id.clone(), team);
+        self.teams.write().await.insert(team.id.clone(), team);
     }
 
     /// Remove a team from the manager (#516).

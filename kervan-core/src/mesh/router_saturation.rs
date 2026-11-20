@@ -113,6 +113,12 @@ impl MeshStreamRouter {
     ) {
         let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(conn) = conns.get(node_id) {
+            // Serialize encrypt+enqueue under the session's shared send_lock (#521)
+            let _send_guard = conn
+                .session
+                .send_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Ok(c) = conn.session.encrypt(plaintext) {
                 let _ = conn.tx.try_send(MeshFrame::new(stream_id, frame_type, c));
             }

@@ -98,7 +98,6 @@ pub struct ActivePeerBridge {
     pub filter: MeshSubscriptionFilter,
     pub last_seen_seq: AtomicU64,
     pub tx: mpsc::Sender<MeshFrame>,
-    pub send_lock: std::sync::Mutex<()>,
 }
 
 /// Cross-host event bridge forwarding local events to peers and ingesting remote events.
@@ -216,8 +215,12 @@ impl MeshEventBridge {
             outbound.hop_count += 1;
 
             if let Ok(json_bytes) = serde_json::to_vec(&outbound) {
-                // Serialize per-peer encrypt and enqueue under send_lock (#521)
-                let _send_guard = peer.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+                // Serialize encrypt+enqueue under the session's shared send_lock (#521)
+                let _send_guard = peer
+                    .session
+                    .send_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Ok(ciphertext) = peer.session.encrypt(&json_bytes) {
                     let frame = MeshFrame::new(
                         EVENT_BUS_STREAM_ID,
@@ -317,12 +320,18 @@ impl MeshEventBridge {
 
                 let resp_bytes = serde_json::to_vec(&response)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-                let ciphertext = session
-                    .encrypt(&resp_bytes)
-                    .map_err(|e| io::Error::other(e.to_string()))?;
 
                 let peers_guard = self.peers.read().await;
                 if let Some(peer) = peers_guard.get(peer_node_id) {
+                    // Hold the session's shared send_lock across encrypt+enqueue (#521)
+                    let _send_guard = peer
+                        .session
+                        .send_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let ciphertext = session
+                        .encrypt(&resp_bytes)
+                        .map_err(|e| io::Error::other(e.to_string()))?;
                     let _ = peer.tx.try_send(MeshFrame::new(
                         EVENT_BUS_STREAM_ID,
                         MeshFrameType::EventSyncResponse,
@@ -373,7 +382,6 @@ impl MeshEventBridge {
             filter: MeshSubscriptionFilter::all(),
             last_seen_seq: AtomicU64::new(session.remote_peer.last_seen_seq),
             tx: tx.clone(),
-            send_lock: std::sync::Mutex::new(()),
         };
         self.peers
             .write()
@@ -382,14 +390,13 @@ impl MeshEventBridge {
 
         // Transmit local subscription filter frame to peer
         if let Ok(filter_bytes) = serde_json::to_vec(&local_filter) {
+            let _send_guard = session.send_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(ciphertext) = session.encrypt(&filter_bytes) {
-                let _ = tx
-                    .send(MeshFrame::new(
-                        EVENT_BUS_STREAM_ID,
-                        MeshFrameType::SubscriptionFilter,
-                        ciphertext,
-                    ))
-                    .await;
+                let _ = tx.try_send(MeshFrame::new(
+                    EVENT_BUS_STREAM_ID,
+                    MeshFrameType::SubscriptionFilter,
+                    ciphertext,
+                ));
             }
         }
 
@@ -400,14 +407,13 @@ impl MeshEventBridge {
             local_filter,
         );
         if let Ok(req_bytes) = serde_json::to_vec(&sync_req) {
+            let _send_guard = session.send_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(ciphertext) = session.encrypt(&req_bytes) {
-                let _ = tx
-                    .send(MeshFrame::new(
-                        EVENT_BUS_STREAM_ID,
-                        MeshFrameType::EventSyncRequest,
-                        ciphertext,
-                    ))
-                    .await;
+                let _ = tx.try_send(MeshFrame::new(
+                    EVENT_BUS_STREAM_ID,
+                    MeshFrameType::EventSyncRequest,
+                    ciphertext,
+                ));
             }
         }
     }
