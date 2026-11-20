@@ -141,7 +141,10 @@
     "max": 441,
     "reason": "bwrap namespace isolation and env allowlist (#444)"
   },
-  "kervan-core/src/engine/security.rs": 907,
+  "kervan-core/src/engine/security.rs": {
+    "max": 1542,
+    "reason": "split unit tests into sub-300-line test modules and grandfather core rules (#509)"
+  },
   "kervan-core/src/engine/session_memory.rs": 399,
   "kervan-core/src/engine/session_persistence.rs": 1938,
   "kervan-core/src/engine/shared_session.rs": 1271,
