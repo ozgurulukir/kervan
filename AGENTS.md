@@ -20,7 +20,7 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
 - `gateways/` — Chat surface gateways (`telegram/`, `feishu/`, `whatsapp/`, `web/`) connecting to the daemon over `$XDG_RUNTIME_DIR/kervan.sock`.
 - `docs/` — Canonical technical documentation (`INTERNALS.md`, `CONFIGURATION.md`, `TEAMS.md`, etc.; `README.zh-CN.md` mirrors).
 - Instruction files, in load order: `AGENTS.md` (tracked) → `.kervan/KERVAN.md` (tracked, project notes) → `KERVAN.md` (gitignored, machine-local operator notes). All three are inlined for every agent, so put durable shared rules here and machine-specific paths, schedules, or credentials-adjacent notes in `KERVAN.md`.
-- `.kervan/skills/` — Domain skills, loaded on demand via `Skill(skill: "<name>")` (`__list__` prints the catalog). The runtime list is authoritative: check it before improvising a multi-stage workflow. `scripts/sync-skills-catalog.sh` regenerates the human-readable catalog between `<!-- KERVAN:SKILLS_REGISTRY_START -->` and `<!-- KERVAN:SKILLS_REGISTRY_END -->` in `$KERVAN_HOME/workspace/KERVAN.md` — a different file from the gitignored repo-root `KERVAN.md` above. Run it after adding or renaming a skill, but note its output is currently read by nothing (the loader inlines only the three files above), tracked as #551.
+- `.kervan/skills/` — Domain skills, loaded on demand via `Skill(skill: "<name>")`. `Skill(skill: "__list__")` is the single source of truth for the runtime catalog: check it before improvising a multi-stage workflow. There is no generated human-readable catalog — a script used to write one into `$KERVAN_HOME/workspace/KERVAN.md`, but no loader ever inlined that file (#551), so it was removed.
 
 ---
 

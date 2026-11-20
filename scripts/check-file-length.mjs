@@ -479,8 +479,8 @@ Policy: docs/FILE-LENGTH.md`;
 
 export function countLines(filePath) {
   const text = fs.readFileSync(filePath, "utf8");
-  if (text.length === 0) return 0;
-  return text.split(/\r?\n/).length;
+  // wc -l counts newline characters: a newline-terminated N-line file is N.
+  return (text.match(/\n/g) || []).length;
 }
 
 export function listTrackedSourceFiles(cwd = process.cwd()) {

@@ -57,6 +57,23 @@ confirm `git describe --tags --exact-match HEAD` prints the release tag,
 confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
 `cargo build --release` inside `kervan-core/` for the artifact.
 
+## Tag release artifacts
+
+Pushing a `v*` tag runs the `release-build` job in `.github/workflows/ci.yml`.
+It builds both Rust binaries, fails if either is missing, and creates (or
+updates) the GitHub Release for that tag with these assets:
+
+- `kervan-core` — the daemon
+- `kervan-team` — the multi-agent team CLI
+- `release-metadata.txt` — version, commit, platform and toolchain versions
+
+The job declares `contents: write` scoped to itself; every other job keeps the
+global `contents: read`. The two binaries are one release unit — `install.sh`
+copies the pair and the Windows package contains both — so the job fails rather
+than publish a daemon without its team CLI (#574). The offline test
+`scripts/release-artifacts.test.mjs` asserts the workflow's artifact list still
+names both binaries.
+
 ## Supported Platforms and Recovery
 
 - Linux and macOS are supported for the Rust daemon and Unix-socket IPC.
@@ -77,7 +94,8 @@ confirm that tag equals `v` + the `kervan-core/Cargo.toml` version, and run
 
 The Windows asset is packaged from locally built release binaries with
 `scripts/package-windows.ps1` (reads the version from
-`kervan-core/Cargo.toml`):
+`kervan-core/Cargo.toml`). The tag job has already created the release, so the
+`gh release upload` below attaches the zip to it:
 
 ```powershell
 # Prerequisites: cargo build --release (kervan-core/) + npm run build (ts-ipc/)

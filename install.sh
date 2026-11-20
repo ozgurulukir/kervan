@@ -243,22 +243,13 @@ if [ -d "$SCRIPT_DIR/kervan-core/tests/fixtures" ]; then
   echo "✓ DAG templates & fixtures → $INSTALL_DIR/fixtures/"
 fi
 
-# 7b. Sync Domain Skills Guide into workspace KERVAN.md
-# Gate on presence, not the executable bit (#474): a tree extracted from an
-# archive (zip, git checkout on a bit-dropping filesystem) loses the +x bit
-# and the step silently skipped; invoking via bash is bit-independent.
-if [ -f "$SCRIPT_DIR/scripts/sync-skills-catalog.sh" ]; then
-  bash "$SCRIPT_DIR/scripts/sync-skills-catalog.sh" "$INSTALL_DIR/workspace/KERVAN.md"
-  echo "✓ Domain Skills Guide synced → $INSTALL_DIR/workspace/KERVAN.md"
-fi
-
 # 8. Launcher functions
 make_launcher() {
   local name="$1" target_subpath="$2" help="$3"
   cat > "$BIN_DIR/$name" << EOF
 #!/bin/bash
 # Kervan $name — $help
-export KERVAN_HOME="\${KERVAN_HOME:-\$HOME/.kervan}"
+export KERVAN_HOME="\${KERVAN_HOME:-$INSTALL_DIR}"
 export KERVAN_CORE_BIN="\$KERVAN_HOME/bin/kervan-core"
 export KERVAN_TEAM_BIN="\$KERVAN_HOME/bin/kervan-team"
 export PATH="\$KERVAN_HOME/bin:\$PATH"
@@ -271,17 +262,19 @@ EOF
 }
 
 # CLI launcher (fast prebundled .mjs first, tsx fallback)
-cat > "$BIN_DIR/kervan" << 'LAUNCHER'
+# Unquoted heredoc bakes the resolved INSTALL_DIR in as the default; every
+# runtime `$` is escaped so it survives into the generated launcher (#575).
+cat > "$BIN_DIR/kervan" << LAUNCHER
 #!/bin/bash
-export KERVAN_HOME="${KERVAN_HOME:-$HOME/.kervan}"
-export KERVAN_CORE_BIN="$KERVAN_HOME/bin/kervan-core"
-export KERVAN_TEAM_BIN="$KERVAN_HOME/bin/kervan-team"
-export PATH="$KERVAN_HOME/bin:$PATH"
+export KERVAN_HOME="\${KERVAN_HOME:-$INSTALL_DIR}"
+export KERVAN_CORE_BIN="\$KERVAN_HOME/bin/kervan-core"
+export KERVAN_TEAM_BIN="\$KERVAN_HOME/bin/kervan-team"
+export PATH="\$KERVAN_HOME/bin:\$PATH"
 
-if [ -f "$KERVAN_HOME/ts-ipc/dist/kervan.mjs" ]; then
-  exec node "$KERVAN_HOME/ts-ipc/dist/kervan.mjs" "$@"
+if [ -f "\$KERVAN_HOME/ts-ipc/dist/kervan.mjs" ]; then
+  exec node "\$KERVAN_HOME/ts-ipc/dist/kervan.mjs" "\$@"
 else
-  exec "$KERVAN_HOME/node_modules/.bin/tsx" "$KERVAN_HOME/ts-ipc/cli.ts" "$@"
+  exec "\$KERVAN_HOME/node_modules/.bin/tsx" "\$KERVAN_HOME/ts-ipc/cli.ts" "\$@"
 fi
 LAUNCHER
 chmod +x "$BIN_DIR/kervan"
@@ -306,7 +299,11 @@ fi
 # never references a file that no longer exists.
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 if [ -d "$SYSTEMD_DIR" ] && [ -f "$SYSTEMD_DIR/kervan.service" ]; then
-  if grep -q "ExecStartPre.*mcp-servers" "$SYSTEMD_DIR/kervan.service" 2>/dev/null; then
+  # Never rewrite a unit that launches a binary from another prefix (#575):
+  # only the install directory's own unit is ours to touch.
+  exec_starts="$(grep -E "^ExecStart=" "$SYSTEMD_DIR/kervan.service" 2>/dev/null || true)"
+  if [[ "$exec_starts" == *"$INSTALL_DIR"* ]] \
+    && grep -q "ExecStartPre.*mcp-servers" "$SYSTEMD_DIR/kervan.service" 2>/dev/null; then
     sed -i "/ExecStartPre=.*mcp-servers/d" "$SYSTEMD_DIR/kervan.service"
     echo "✓ Removed obsolete mcp-servers hook from kervan.service"
     echo "  Run: systemctl --user daemon-reload"

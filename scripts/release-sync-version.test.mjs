@@ -1,0 +1,159 @@
+// Self-tests for the version-sync check — `node --test scripts/release-sync-version.test.mjs`
+//
+// Each test builds a throwaway monorepo tree (its own Cargo.toml, manifests
+// and lockfile) and runs the real script against it, so the checked-in
+// version files are never read or written.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, test } from "node:test";
+
+const REAL_ROOT = path.resolve(import.meta.dirname, "..");
+const SCRIPT = path.join(REAL_ROOT, "scripts/release-sync-version.sh");
+const VERSION = "1.2.3";
+const LOCK_KEYS = [
+  "",
+  "ts-ipc",
+  "gateways/telegram",
+  "gateways/web",
+  "gateways/feishu",
+  "gateways/whatsapp",
+];
+const MANIFESTS = [
+  "package.json",
+  "ts-ipc/package.json",
+  "gateways/telegram/package.json",
+  "gateways/web/package.json",
+  "gateways/feishu/package.json",
+  "gateways/whatsapp/package.json",
+];
+const tmpDirs = [];
+
+after(() => {
+  for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function makeTree() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-versync-"));
+  tmpDirs.push(root);
+  fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+  fs.mkdirSync(path.join(root, "kervan-core"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "kervan-core/Cargo.toml"),
+    `[package]\nname = "kervan-core"\nversion = "${VERSION}"\n`,
+  );
+  fs.copyFileSync(SCRIPT, path.join(root, "scripts/release-sync-version.sh"));
+  for (const manifest of MANIFESTS) {
+    const target = path.join(root, manifest);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(
+      target,
+      `${JSON.stringify({ version: VERSION }, null, 2)}\n`,
+    );
+  }
+  writeLock(root, (lock) => {
+    for (const key of LOCK_KEYS) lock.packages[key] = { version: VERSION };
+  });
+  return root;
+}
+
+function writeLock(root, mutate) {
+  const lockPath = path.join(root, "package-lock.json");
+  const lock = {
+    name: "kervan-monorepo",
+    version: VERSION,
+    lockfileVersion: 3,
+    packages: {},
+  };
+  mutate(lock);
+  fs.writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+}
+
+function runCheck(root) {
+  const result = spawnSync(
+    "bash",
+    [path.join(root, "scripts/release-sync-version.sh"), "--check"],
+    {
+      encoding: "utf8",
+    },
+  );
+  return {
+    status: result.status,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+function assertDrift(root, label) {
+  const result = runCheck(root);
+  assert.equal(
+    result.status,
+    1,
+    `${label} must fail --check; stdout: ${result.stdout}`,
+  );
+  assert.match(result.stderr, /DRIFT:/);
+}
+
+describe("release-sync-version --check", () => {
+  test("an in-sync tree passes", () => {
+    const result = runCheck(makeTree());
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /OK:/);
+  });
+
+  for (const key of LOCK_KEYS) {
+    test(`a stale lockfile version at '${key}' is reported as drift`, () => {
+      const root = makeTree();
+      writeLock(root, (lock) => {
+        for (const k of LOCK_KEYS) lock.packages[k] = { version: VERSION };
+        lock.packages[key].version = "0.0.1";
+      });
+      assertDrift(root, `stale '${key}'`);
+      assert.match(
+        runCheck(root).stderr,
+        new RegExp(
+          `package-lock.json '${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}'`,
+        ),
+      );
+    });
+  }
+
+  test("a missing root version is reported as drift", () => {
+    const root = makeTree();
+    writeLock(root, (lock) => {
+      for (const k of LOCK_KEYS) lock.packages[k] = { version: VERSION };
+      delete lock.packages[""].version;
+    });
+    assertDrift(root, "missing root version");
+  });
+
+  test("a null root version is reported as drift", () => {
+    const root = makeTree();
+    writeLock(root, (lock) => {
+      for (const k of LOCK_KEYS) lock.packages[k] = { version: VERSION };
+      lock.packages[""].version = null;
+    });
+    assertDrift(root, "null root version");
+  });
+
+  test("a non-string root version is reported as drift", () => {
+    const root = makeTree();
+    writeLock(root, (lock) => {
+      for (const k of LOCK_KEYS) lock.packages[k] = { version: VERSION };
+      lock.packages[""].version = 123;
+    });
+    assertDrift(root, "numeric root version");
+  });
+
+  test("a missing workspace entry is reported as drift", () => {
+    const root = makeTree();
+    writeLock(root, (lock) => {
+      for (const k of LOCK_KEYS) lock.packages[k] = { version: VERSION };
+      delete lock.packages["gateways/web"];
+    });
+    assertDrift(root, "missing workspace entry");
+  });
+});

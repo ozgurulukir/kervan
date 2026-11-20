@@ -656,15 +656,15 @@ rm ~/.local/bin/kervan*
 `./install.sh` builds the Rust core and then lays everything into
 `${KERVAN_HOME:-$HOME/.kervan}`:
 
-| Path                                 | Contents                                                      |
-| ------------------------------------ | ------------------------------------------------------------- |
-| `bin/kervan-core`, `bin/kervan-team` | Rust daemon/team binaries                                     |
-| `ts-ipc/`, `gateways/*`              | CLI bundle + gateway sources                                  |
-| `skills/`                            | the first-party built-in skills (see below)                   |
-| `skills/.kervan-bundled.json`        | installer marker (provenance + edit protection)               |
-| `fixtures/`                          | DAG templates used by the test suite                          |
-| `workspace/KERVAN.md`                | workspace instructions with the Domain Skills Guide synced in |
-| `docs/`                              | documentation copies                                          |
+| Path                                 | Contents                                        |
+| ------------------------------------ | ----------------------------------------------- |
+| `bin/kervan-core`, `bin/kervan-team` | Rust daemon/team binaries                       |
+| `ts-ipc/`, `gateways/*`              | CLI bundle + gateway sources                    |
+| `skills/`                            | the first-party built-in skills (see below)     |
+| `skills/.kervan-bundled.json`        | installer marker (provenance + edit protection) |
+| `fixtures/`                          | DAG templates used by the test suite            |
+| `workspace/`                         | isolated scratchpad workspace (`chmod 700`)     |
+| `docs/`                              | documentation copies                            |
 
 ### The skills step
 
