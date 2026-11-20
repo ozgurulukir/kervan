@@ -186,6 +186,38 @@ describe("tui/ipc", () => {
     assert.equal(client.listenerCount("error"), 0);
   });
 
+  test("subscribeToEvents refreshes streaming refs for a result-only final chunk", () => {
+    const { client } = createFakeClient();
+    const actions: Action[] = [];
+    const streamRef = { current: "" };
+    const thinkingRef = { current: "" };
+    const unsub = subscribeToEvents(
+      client,
+      (a) => actions.push(a),
+      streamRef,
+      thinkingRef,
+    );
+
+    // Final chunks arrive but no timer flush happens before the result event.
+    client.emit("stream/event", { type: "assistant_chunk", content: "final " });
+    client.emit("stream/event", { type: "assistant_chunk", content: "chunk" });
+    client.emit("stream/event", { type: "thinking_chunk", content: "thought" });
+    assert.equal(streamRef.current, "", "still buffered before result");
+
+    client.emit("stream/event", { type: "result" });
+
+    // The ref must be fresh the instant the App result handler reads it.
+    assert.equal(streamRef.current, "final chunk");
+    assert.equal(thinkingRef.current, "thought");
+    assert.deepEqual(actions, [
+      { type: "APPEND_STREAM", payload: "final chunk" },
+      { type: "APPEND_THINKING", payload: "thought" },
+      { type: "SET_STREAMING", payload: false },
+    ]);
+
+    unsub();
+  });
+
   test("subscribeToEvents handles tool_use, tool_result, permission_request, and errors", () => {
     const { client } = createFakeClient();
     const actions: Action[] = [];

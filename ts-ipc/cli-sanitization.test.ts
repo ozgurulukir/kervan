@@ -69,6 +69,37 @@ describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
     }
   });
 
+  it("formatToolResult strips OSC 52 from WebSearch titles", () => {
+    const osc52 = `${ESC}]52;c;c3RlYWwgbXkgZGF0YQ==\x07`;
+    const formatted = formatToolResult(
+      {
+        results: [
+          {
+            title: `Innocent Title${osc52}`,
+            url: "https://example.com",
+            snippet: "safe snippet",
+          },
+        ],
+      },
+      false,
+      "WebSearch",
+    );
+    assert.ok(!formatted.includes(osc52));
+    assert.ok(!formatted.includes(ESC + "]"));
+    assert.ok(formatted.includes("Innocent Title"));
+  });
+
+  it("formatToolResult strips CSI from FileEdit errors", () => {
+    const csi = `${ESC}[2J`;
+    const formatted = formatToolResult(
+      { error: `edit failed${csi}` },
+      true,
+      "FileEdit",
+    );
+    assert.ok(!formatted.includes(csi));
+    assert.ok(formatted.includes("edit failed"));
+  });
+
   it("showHistory strips escape sequences from history output", async () => {
     const loggedLines: string[] = [];
     const origLog = console.log;

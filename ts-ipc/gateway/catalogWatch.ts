@@ -181,10 +181,12 @@ export class CatalogWatch {
           return;
         }
         await this.onEvent(event);
-        this._lastDeliveredSeq = Math.max(this._lastDeliveredSeq, event.seq);
         if (this.autoCheckpoint && this.consumerName) {
           await this.checkpoint(event.seq);
         }
+        // Only advance the in-memory cursor once the checkpoint is durable.
+        // A failed checkpoint must leave the event eligible for redelivery.
+        this._lastDeliveredSeq = Math.max(this._lastDeliveredSeq, event.seq);
       })
       .catch((err) => {
         if (this.onError) {

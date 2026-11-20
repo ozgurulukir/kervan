@@ -4,6 +4,7 @@ import {
   sanitizeAttachments,
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_DATA_CHARS,
+  MAX_TOTAL_ATTACHMENT_DATA_CHARS,
 } from "./attachments.js";
 
 describe("sanitizeAttachments (#535)", () => {
@@ -110,5 +111,59 @@ describe("sanitizeAttachments (#535)", () => {
     ];
 
     assert.equal(sanitizeAttachments(input), undefined);
+  });
+
+  test("rejects MIME types outside the explicit per-type allowlist", () => {
+    const input = [
+      {
+        type: "image",
+        source: { type: "base64", media_type: "image/svg+xml", data: "abc" },
+      },
+      {
+        type: "document",
+        source: { type: "base64", media_type: "application/zip", data: "abc" },
+      },
+      // MIME from the other attachment family is inconsistent with `type`.
+      {
+        type: "image",
+        source: { type: "base64", media_type: "application/pdf", data: "abc" },
+      },
+      {
+        type: "document",
+        source: { type: "base64", media_type: "image/png", data: "abc" },
+      },
+    ];
+    assert.equal(sanitizeAttachments(input), undefined);
+  });
+
+  test("rejects payloads that are not base64", () => {
+    const input = [
+      {
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: "image/png",
+          data: "data:image/png;base64,abc",
+        },
+      },
+    ];
+    assert.equal(sanitizeAttachments(input), undefined);
+  });
+
+  test("caps aggregate payload size across all attachments", () => {
+    const input = Array.from({ length: 3 }, (_, i) => ({
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: "image/png",
+        data: String.fromCharCode(97 + i).repeat(MAX_ATTACHMENT_DATA_CHARS),
+      },
+    }));
+    const result = sanitizeAttachments(input);
+    assert.ok(result);
+    assert.equal(
+      result.length,
+      Math.floor(MAX_TOTAL_ATTACHMENT_DATA_CHARS / MAX_ATTACHMENT_DATA_CHARS),
+    );
   });
 });

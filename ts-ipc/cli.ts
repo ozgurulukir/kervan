@@ -5,7 +5,7 @@
  */
 import * as readline from "readline";
 import * as path from "path";
-import { spawn, spawnSync, execFileSync, ChildProcess } from "child_process";
+import { spawn, spawnSync, execFileSync } from "child_process";
 import { getCliLogLevel } from "./logger.js";
 import { formatToolResult, formatToolUse } from "./cli/toolFormatting.js";
 import { renderMarkdown } from "./markdownRenderer.js";
@@ -45,6 +45,7 @@ import {
   wantsHelp,
 } from "./cli/oneShotCommands.js";
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
+import { startVoiceRecorder } from "./cli/voiceRecorder.js";
 import * as fs from "fs";
 import * as os from "os";
 import { loadConfig, resolveApiKey, configPath } from "./config.js";
@@ -2360,49 +2361,9 @@ async function main() {
         `\n${FG_ORANGE}${BOLD}🎤 Recording...${RESET} ${DIM}Press Enter to stop.${RESET}`,
       );
 
-      // Start recording with arecord (Linux) or sox (cross-platform fallback)
-      const recorderProc = await new Promise<ChildProcess | null>((resolve) => {
-        let settled = false;
-        try {
-          const proc = spawn(
-            "arecord",
-            ["-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav", tmpWav],
-            {
-              stdio: ["pipe", "ignore", "ignore"],
-            },
-          );
-          proc.on("error", () => {
-            if (settled) return;
-            settled = true;
-            // Fallback to sox/rec
-            try {
-              const fallback = spawn(
-                "rec",
-                ["-r", "16000", "-c", "1", "-b", "16", tmpWav],
-                {
-                  stdio: ["pipe", "ignore", "ignore"],
-                },
-              );
-              fallback.on("error", () => resolve(null));
-              setTimeout(() => {
-                if (!fallback.killed && fallback.exitCode === null) {
-                  resolve(fallback);
-                }
-              }, 50);
-            } catch {
-              resolve(null);
-            }
-          });
-          setTimeout(() => {
-            if (!settled && !proc.killed && proc.exitCode === null) {
-              settled = true;
-              resolve(proc);
-            }
-          }, 50);
-        } catch {
-          resolve(null);
-        }
-      });
+      // Start recording with arecord (Linux) or sox/rec (fallback). A recorder
+      // that spawns then exits immediately (no device) is handled by the helper.
+      const recorderProc = await startVoiceRecorder(tmpWav);
 
       if (!recorderProc) {
         console.log(

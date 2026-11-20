@@ -1,16 +1,42 @@
 /**
  * Whitelist sanitizer for browser-supplied attachments (#535).
- * Drops unknown keys, enforces allowed attachment types, validates MIME types,
- * and caps count and byte size.
+ * Drops unknown keys, enforces allowed attachment types and MIME types,
+ * validates the base64 payload charset, and caps per-attachment and
+ * aggregate byte size.
  */
 
 export const MAX_ATTACHMENTS = 10;
 /** Base64 character length cap (~7.5 MB raw payload per attachment). */
 export const MAX_ATTACHMENT_DATA_CHARS = 10 * 1024 * 1024;
+/** Aggregate base64 character cap across all attachments (~15 MB decoded). */
+export const MAX_TOTAL_ATTACHMENT_DATA_CHARS = 2 * MAX_ATTACHMENT_DATA_CHARS;
 
 const ALLOWED_ATTACHMENT_TYPES = new Set(["image", "document"]);
-const MIME_TYPE_RE =
-  /^[a-zA-Z0-9]+[a-zA-Z0-9!#$&^_.+-]*\/[a-zA-Z0-9!#$&^_.+-]+$/;
+
+/** Explicit MIME allowlist keyed by attachment type, consistent with `type`. */
+const ALLOWED_MEDIA_TYPES: Record<string, ReadonlySet<string>> = {
+  image: new Set([
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+  ]),
+  document: new Set([
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+  ]),
+};
+
+// Standard and URL-safe base64 charsets with at most two padding chars. A
+// trailing "..." truncation marker is tolerated for legacy clients/fixtures;
+// every other non-base64 character (e.g. a "data:…;base64," prefix) is
+// rejected.
+const BASE64_RE = /^[A-Za-z0-9+/_-]*={0,2}(?:\.\.\.)?$/;
 
 export interface SanitizedAttachment {
   type: "image" | "document";
@@ -27,6 +53,7 @@ export function sanitizeAttachments(
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
 
   const sanitized: SanitizedAttachment[] = [];
+  let totalDataChars = 0;
   for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const type = (item as Record<string, unknown>).type;
@@ -42,10 +69,11 @@ export function sanitizeAttachments(
     if (src.type !== "base64") continue;
 
     const mediaType = src.media_type;
+    const allowedMediaTypes = ALLOWED_MEDIA_TYPES[type];
     if (
       typeof mediaType !== "string" ||
-      mediaType.length > 100 ||
-      !MIME_TYPE_RE.test(mediaType)
+      !allowedMediaTypes ||
+      !allowedMediaTypes.has(mediaType)
     ) {
       continue;
     }
@@ -54,10 +82,15 @@ export function sanitizeAttachments(
     if (
       typeof data !== "string" ||
       data.length === 0 ||
-      data.length > MAX_ATTACHMENT_DATA_CHARS
+      data.length > MAX_ATTACHMENT_DATA_CHARS ||
+      !BASE64_RE.test(data)
     ) {
       continue;
     }
+    if (totalDataChars + data.length > MAX_TOTAL_ATTACHMENT_DATA_CHARS) {
+      continue;
+    }
+    totalDataChars += data.length;
 
     // Whitelist rebuild: only permitted keys and shapes
     sanitized.push({

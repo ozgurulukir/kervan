@@ -8,6 +8,11 @@ import { Action } from "./types.js";
 
 export type IpcEventHandler = (event: IpcEvent) => void;
 
+/** Minimal ref shape the TUI app hands down as the streaming source of truth. */
+export interface StreamingBufferRef {
+  current: string;
+}
+
 export interface IpcEvent {
   type: string;
   [key: string]: unknown;
@@ -71,6 +76,8 @@ export async function createIpcConnection(
 export function subscribeToEvents(
   client: IpcClient,
   dispatch: React.Dispatch<Action>,
+  streamingContentRef?: StreamingBufferRef,
+  thinkingContentRef?: StreamingBufferRef,
 ): () => void {
   const handlers: Array<() => void> = [];
 
@@ -86,10 +93,15 @@ export function subscribeToEvents(
 
   const flushBuffers = () => {
     if (streamBuf) {
+      // The App's result handler runs in this same notification tick, before
+      // React can re-render and copy the dispatched state back into the ref.
+      // Update the ref synchronously so the trailing chunk is never lost.
+      if (streamingContentRef) streamingContentRef.current += streamBuf;
       dispatch({ type: "APPEND_STREAM", payload: streamBuf });
       streamBuf = "";
     }
     if (thinkingBuf) {
+      if (thinkingContentRef) thinkingContentRef.current += thinkingBuf;
       dispatch({ type: "APPEND_THINKING", payload: thinkingBuf });
       thinkingBuf = "";
     }

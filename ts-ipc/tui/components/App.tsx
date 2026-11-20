@@ -161,7 +161,12 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
 
   // Subscribe to IPC events
   useEffect(() => {
-    const unsubscribe = subscribeToEvents(client, dispatch);
+    const unsubscribe = subscribeToEvents(
+      client,
+      dispatch,
+      streamingContentRef,
+      thinkingContentRef,
+    );
     return unsubscribe;
   }, [client]);
 

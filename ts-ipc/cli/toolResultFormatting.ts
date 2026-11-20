@@ -10,12 +10,34 @@ import {
 } from "../colors.js";
 import { sanitizeTerminalText } from "../sanitize.js";
 
+/**
+ * Strip terminal escapes from every string in a tool result once, at the
+ * entry boundary. Every tool-specific branch below then interpolates only
+ * sanitized data, so no field (WebSearch title/url/snippet, FileEdit error
+ * or diff, Glob filename, ToolSearch name, …) can leak an OSC 52 / CSI
+ * sequence. The color codes added by this module are applied afterwards and
+ * therefore stay intact.
+ */
+function sanitizeOutput(value: unknown): unknown {
+  if (typeof value === "string") return sanitizeTerminalText(value);
+  if (Array.isArray(value)) return value.map(sanitizeOutput);
+  if (value && typeof value === "object") {
+    const clean: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value)) {
+      clean[key] = sanitizeOutput(v);
+    }
+    return clean;
+  }
+  return value;
+}
+
 export function formatToolResult(
   output: unknown,
   isError: boolean,
   toolName?: string,
   _toolInput?: unknown,
 ): string {
+  output = sanitizeOutput(output);
   const prefix = isError ? `${FG_RED}✗${RESET}` : `${FG_GREEN}✓${RESET}`;
 
   if (typeof output === "string")

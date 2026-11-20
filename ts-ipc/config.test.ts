@@ -357,3 +357,44 @@ test("saveConfig writes with 0o600 mode immediately and leaves no temp files (#5
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("loadConfig preserves a configured feishu.allowedUserIds allowlist", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-feishu-"));
+  try {
+    const filePath = path.join(tmpDir, "config.json");
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        feishu: {
+          appId: "cli_123",
+          appSecret: "secret",
+          allowedChatIds: ["oc_chat_1"],
+          // Non-string entries are dropped, matching the chat-id filter.
+          allowedUserIds: ["ou_user_1", "ou_user_2", 42],
+        },
+      }),
+    );
+
+    const cfg = loadConfig(filePath);
+    assert.deepStrictEqual(cfg.feishu?.allowedUserIds, [
+      "ou_user_1",
+      "ou_user_2",
+    ]);
+    // Empty list keeps the legacy "allow all" behavior.
+    assert.deepStrictEqual(createDefaultConfig().feishu?.allowedUserIds, []);
+
+    // A daemon save/load round trip must not drop the operator's allowlist.
+    saveConfig(cfg, filePath);
+    const reloaded = loadConfig(filePath);
+    assert.deepStrictEqual(reloaded.feishu?.allowedUserIds, [
+      "ou_user_1",
+      "ou_user_2",
+    ]);
+    assert.strictEqual(
+      reloaded.gateways.feishu?.allowedUserIds?.[0],
+      "ou_user_1",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

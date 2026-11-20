@@ -147,6 +147,57 @@ describe("Gateway CatalogWatch Cursor", () => {
     watcher.stop();
   });
 
+  it("does not advance the cursor when checkpoint persistence fails", async () => {
+    let notifHandler: ((params: unknown) => void) | null = null;
+    let checkpointAttempts = 0;
+    const mockClient = {
+      call: async (method: string, params: Record<string, unknown>) => {
+        if (method === "catalogWatch") return { status: "watching" };
+        if (method === "catalogCheckpoint") {
+          if (params.seq !== undefined) {
+            checkpointAttempts++;
+            throw new Error("checkpoint write failed");
+          }
+          return { consumer: params.consumer, seq: null };
+        }
+        throw new Error(`Unexpected method: ${method}`);
+      },
+      onNotification: (_m: string, h: (params: unknown) => void) => {
+        notifHandler = h;
+        return () => {};
+      },
+    } as unknown as IpcClient;
+
+    const errors: Error[] = [];
+    const watcher = new CatalogWatch({
+      client: mockClient,
+      consumerName: "gateway-web",
+      onEvent: () => {},
+      onError: (err) => errors.push(err),
+    });
+    await watcher.start();
+
+    notifHandler!({
+      seq: 7,
+      stream_id: "urn:kervan:doc:7",
+      version: 1,
+      event_type: "catalog.entry_created",
+      schema_ver: 1,
+      payload: "{}",
+      recorded_at: "2026-10-05T00:00:00Z",
+    });
+    await watcher.waitForPending();
+
+    assert.equal(checkpointAttempts, 1);
+    assert.equal(
+      watcher.lastDeliveredSeq,
+      -1,
+      "cursor must not advance when checkpoint persistence fails",
+    );
+    assert.equal(errors.length, 1);
+    watcher.stop();
+  });
+
   it("redelivers event after failed onEvent handler (#527)", async () => {
     let notifHandler: ((params: unknown) => void) | null = null;
     const mockClient = {
