@@ -74,7 +74,12 @@ if [ ! -x "$CARGO" ]; then
   exit 1
 fi
 
+echo "pre-push: checking file-length ratchet…"
+node scripts/check-file-length.mjs || exit 1
+
 echo "pre-push: Rust changed → cargo test (full suite, a few minutes)…"
-"$CARGO" test --manifest-path kervan-core/Cargo.toml --no-fail-fast || exit 1
+TMP_RUNDIR=$(mktemp -d)
+trap 'rm -rf "$TMP_RUNDIR"' EXIT
+XDG_RUNTIME_DIR="$TMP_RUNDIR" "$CARGO" test --manifest-path kervan-core/Cargo.toml --no-fail-fast || exit 1
 
 echo "pre-push: ok"
