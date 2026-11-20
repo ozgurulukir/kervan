@@ -2146,6 +2146,31 @@ mod tests {
         assert!(result.is_none());
     }
 
+    #[test]
+    fn test_load_project_instructions_truncates_at_multibyte_char_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        // Place a 3-byte character so it straddles byte 32768 (the 32 KiB
+        // cap): 32767 ASCII bytes, then '€' starting at byte 32767.
+        let mut content = "a".repeat(32 * 1024 - 1);
+        content.push('€');
+        content.push_str("tail after boundary");
+        let total = content.len();
+        std::fs::write(dir.path().join("AGENTS.md"), &content).unwrap();
+
+        // Must not panic slicing at a mid-character byte offset, and the
+        // warning must report the backed-off boundary plus the true size.
+        let result = load_project_instructions(dir.path()).expect("instructions load");
+        assert!(result.contains(&format!("## AGENTS.md ({} bytes", total)));
+        assert!(result.contains(&format!(
+            "[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
+            32 * 1024 - 1,
+            total
+        )));
+        // The straddling character and everything after it were cut off.
+        assert!(!result.contains('€'));
+        assert!(!result.contains("tail after boundary"));
+    }
+
     // --- build_system_prompt with project_instructions tests ---
 
     #[test]

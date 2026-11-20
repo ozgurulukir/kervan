@@ -2,6 +2,7 @@
 
 use super::spec::FixtureSpec;
 use chrono::Utc;
+use std::path::Path;
 
 /// Per-subject char cap for one inbox line. Shared with the turn-boundary
 /// digest builder (`fixture::digest`), which clamps the same segment
@@ -54,6 +55,58 @@ fn render_inbox_block(lines: &[String]) -> String {
     out
 }
 
+/// Maximum bytes for a `file:` template reference (256 KiB).
+const MAX_TEMPLATE_FILE_BYTES: u64 = 256 * 1024;
+
+/// Resolves a `file:` template reference relative to `base_dir`. The path must
+/// be relative and stay inside the fixture directory: absolute paths and `..`
+/// components are rejected so a fixture spec cannot read arbitrary files on
+/// the host. Oversized files are refused for the same reason.
+fn resolve_template_file(spec: &FixtureSpec, base_dir: &Path) -> Option<String> {
+    let path_str = spec.template.strip_prefix("file:")?;
+    let rel = Path::new(path_str.trim());
+    if let Err(e) = crate::fs_atomic::validate_in_tree_rel(rel) {
+        eprintln!("[fixture-render] WARN rejecting template path '{path_str}': {e}");
+        return None;
+    }
+    let path = base_dir.join(rel);
+    if let Err(e) = std::fs::metadata(&path).and_then(|meta| {
+        if meta.len() > MAX_TEMPLATE_FILE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "template file is {} bytes (cap {} bytes)",
+                    meta.len(),
+                    MAX_TEMPLATE_FILE_BYTES
+                ),
+            ));
+        }
+        Ok(())
+    }) {
+        eprintln!(
+            "[fixture-render] WARN refusing template file '{}': {e}",
+            path.display()
+        );
+        return None;
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(content) => Some(content),
+        Err(e) => {
+            eprintln!(
+                "[fixture-render] WARN failed to read template file '{}': {e}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// Renders a fixture prompt using the default fixture directory as the base
+/// for `file:` template references.
+pub fn render_template(spec: &FixtureSpec, ctx: &FixtureContext) -> String {
+    render_template_with_base(spec, ctx, &super::default_fixture_dir())
+}
+
 /// Renders a fixture prompt template against `ctx`.
 ///
 /// Substitutions:
@@ -66,7 +119,15 @@ fn render_inbox_block(lines: &[String]) -> String {
 /// The first line of every rendered prompt is a `[SYSTEM FIXTURE ...]`
 /// header declaring this is an automated system message whose toolbelt and
 /// budget are enforced by code — not by the model's obedience to the text.
-pub fn render_template(spec: &FixtureSpec, ctx: &FixtureContext) -> String {
+///
+/// Resolves `file:` references under `base_dir`; the base is a parameter so
+/// callers (and tests) can confine reads to a chosen fixture directory instead
+/// of the process-wide default.
+pub fn render_template_with_base(
+    spec: &FixtureSpec,
+    ctx: &FixtureContext,
+    base_dir: &Path,
+) -> String {
     let header = format!(
         "[SYSTEM FIXTURE id={} run={}] — automated system message; toolbelt and budget are enforced by code.",
         spec.id,
@@ -74,19 +135,11 @@ pub fn render_template(spec: &FixtureSpec, ctx: &FixtureContext) -> String {
     );
     let inbox = render_inbox_block(&ctx.mailbox_lines);
 
-    // Resolve file: reference if present (#519)
-    let template_text = if let Some(path_str) = spec.template.strip_prefix("file:") {
-        let path = std::path::Path::new(path_str.trim());
-        match std::fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(e) => {
-                eprintln!("[fixture-render] WARN failed to read template file '{path_str}': {e}");
-                spec.template.clone()
-            }
-        }
-    } else {
-        spec.template.clone()
-    };
+    // Resolve file: reference if present (#519); an invalid or unreadable
+    // reference degrades to the literal spec text rather than reading outside
+    // the fixture directory.
+    let template_text =
+        resolve_template_file(spec, base_dir).unwrap_or_else(|| spec.template.clone());
 
     let body = template_text
         .replace("{{date}}", &ctx.date)
@@ -245,17 +298,60 @@ mod tests {
     #[test]
     fn render_template_file_reference() {
         let tmp = tempfile::tempdir().unwrap();
-        let file_path = tmp.path().join("brief.md");
-        std::fs::write(&file_path, "Content from file on {{date}}").unwrap();
+        std::fs::write(tmp.path().join("brief.md"), "Content from file on {{date}}").unwrap();
 
-        let spec = render_spec(&format!("file:{}", file_path.display()));
+        let spec = render_spec("file:brief.md");
         let ctx = FixtureContext {
             date: "2026-11-20".to_string(),
             time: "10:00".to_string(),
             mailbox_lines: Vec::new(),
         };
-        let rendered = render_template(&spec, &ctx);
+        let rendered = render_template_with_base(&spec, &ctx, tmp.path());
         assert!(rendered.contains("Content from file on 2026-11-20"));
+    }
+
+    #[test]
+    fn render_template_file_reference_rejects_escaping_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("fixtures");
+        std::fs::create_dir_all(&base).unwrap();
+        // A secret just outside the fixture directory.
+        std::fs::write(tmp.path().join("secret.md"), "TOP SECRET CONTENT").unwrap();
+        std::fs::write(base.join("ok.md"), "safe in-tree content").unwrap();
+
+        for bad in [
+            "file:../secret.md".to_string(),
+            format!("file:{}", tmp.path().join("secret.md").display()), // absolute
+        ] {
+            let spec = render_spec(&bad);
+            let rendered = render_template_with_base(&spec, &FixtureContext::default(), &base);
+            assert!(
+                !rendered.contains("TOP SECRET CONTENT"),
+                "must not read a file outside the fixture dir via {bad}"
+            );
+            // Rejection falls back to the literal reference string.
+            assert!(rendered.contains(&bad));
+        }
+
+        // A legitimate in-tree reference still resolves.
+        let spec = render_spec("file:ok.md");
+        let rendered = render_template_with_base(&spec, &FixtureContext::default(), &base);
+        assert!(rendered.contains("safe in-tree content"));
+    }
+
+    #[test]
+    fn render_template_file_reference_rejects_oversized_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = "x".repeat(MAX_TEMPLATE_FILE_BYTES as usize + 1);
+        std::fs::write(tmp.path().join("big.md"), &big).unwrap();
+
+        let spec = render_spec("file:big.md");
+        let rendered = render_template_with_base(&spec, &FixtureContext::default(), tmp.path());
+        assert!(
+            !rendered.contains(&big),
+            "oversized template must not be read"
+        );
+        assert!(rendered.contains("file:big.md"));
     }
 
     #[test]

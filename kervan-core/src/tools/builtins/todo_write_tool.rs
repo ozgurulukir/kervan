@@ -19,7 +19,7 @@ impl TodoWriteTool {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct TodoItem {
     text: String,
     completed: bool,
@@ -240,7 +240,7 @@ impl Tool for TodoWriteTool {
                     Vec::new()
                 } else {
                     let end = match limit {
-                        Some(l) => std::cmp::min(offset + l, matching.len()),
+                        Some(l) => std::cmp::min(offset.saturating_add(l), matching.len()),
                         None => matching.len(),
                     };
                     matching[offset..end].to_vec()
@@ -260,7 +260,7 @@ impl Tool for TodoWriteTool {
                 out
             }
             "archive" => {
-                let (to_archive, remaining): (Vec<TodoItem>, Vec<TodoItem>) =
+                let (mut to_archive, remaining): (Vec<TodoItem>, Vec<TodoItem>) =
                     items.into_iter().partition(|it| it.completed);
                 items = remaining;
 
@@ -289,10 +289,25 @@ impl Tool for TodoWriteTool {
                                         e
                                     ))
                                 })?;
-                        serde_json::from_str(&content).unwrap_or_default()
+                        // Refuse a corrupt archive for the same reason as
+                        // todo.json: defaulting to an empty vec would wipe
+                        // every previously archived item on the next write.
+                        serde_json::from_str(&content).map_err(|e| {
+                            ToolError::ExecutionFailed(format!(
+                                "{} is corrupted ({}). Repair or remove it before archiving again.",
+                                archive_path.display(),
+                                e
+                            ))
+                        })?
                     } else {
                         Vec::new()
                     };
+
+                    // Idempotent append: skip items already archived. A prior
+                    // run may have committed the archive but failed to commit
+                    // todo.json; without this guard the next archive would
+                    // duplicate those completed items.
+                    to_archive.retain(|item| !existing_archive.contains(item));
                     let archived_count = to_archive.len();
                     existing_archive.extend(to_archive);
 
@@ -303,11 +318,14 @@ impl Tool for TodoWriteTool {
                                 e
                             ))
                         })?;
-                    tokio::fs::write(&archive_path, serialized)
-                        .await
-                        .map_err(|e| {
-                            ToolError::ExecutionFailed(format!("Failed to write archive: {}", e))
-                        })?;
+                    crate::fs_atomic::write_atomic_async(
+                        archive_path.clone(),
+                        serialized.into_bytes(),
+                    )
+                    .await
+                    .map_err(|e| {
+                        ToolError::ExecutionFailed(format!("Failed to write archive: {}", e))
+                    })?;
 
                     json!({
                         "archived": archived_count,
@@ -331,7 +349,7 @@ impl Tool for TodoWriteTool {
             })?;
             let serialized = serde_json::to_string_pretty(&items)
                 .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize: {}", e)))?;
-            tokio::fs::write(&todo_path, serialized)
+            crate::fs_atomic::write_atomic_async(todo_path.clone(), serialized.into_bytes())
                 .await
                 .map_err(|e| {
                     ToolError::ExecutionFailed(format!("Failed to write todo.json: {}", e))
@@ -707,5 +725,159 @@ mod tests {
         assert_eq!(res_archive_empty.data["archived"], 0);
         assert_eq!(res_archive_empty.data["remaining"], 1);
         assert!(res_archive_empty.data["path"].is_null());
+    }
+
+    #[tokio::test]
+    async fn test_corrupt_archive_is_not_silently_reset() {
+        let tmp = TempDir::new().unwrap();
+        let tool = TodoWriteTool::new();
+        let ctx = make_context(tmp.path().to_path_buf());
+        let progress = NoopProgress;
+
+        tool.call(
+            json!({"operation": "add", "text": "Task 0"}),
+            &ctx,
+            &progress,
+        )
+        .await
+        .unwrap();
+        tool.call(
+            json!({"operation": "complete", "index": 0}),
+            &ctx,
+            &progress,
+        )
+        .await
+        .unwrap();
+
+        let kervan_dir = tmp.path().join(".kervan");
+        let date_str = chrono::Utc::now().format("%Y%m%d").to_string();
+        let archive_path = kervan_dir.join(format!("todo-archive-{}.json", date_str));
+        std::fs::create_dir_all(&kervan_dir).unwrap();
+        std::fs::write(&archive_path, "{not valid json").unwrap();
+
+        let result = tool
+            .call(json!({"operation": "archive"}), &ctx, &progress)
+            .await;
+        assert!(
+            result.is_err(),
+            "a corrupt archive must abort the operation"
+        );
+
+        // The corrupt bytes stay in place for manual recovery, and the
+        // completed item remains in the live list (the archive was aborted).
+        assert_eq!(
+            std::fs::read_to_string(&archive_path).unwrap(),
+            "{not valid json"
+        );
+        let list = tool
+            .call(json!({"operation": "list"}), &ctx, &progress)
+            .await
+            .unwrap();
+        assert_eq!(list.data["total"], 1);
+    }
+
+    #[tokio::test]
+    async fn test_failed_second_write_does_not_duplicate_archive() {
+        let tmp = TempDir::new().unwrap();
+        let tool = TodoWriteTool::new();
+        let ctx = make_context(tmp.path().to_path_buf());
+        let progress = NoopProgress;
+
+        for i in 0..2 {
+            tool.call(
+                json!({"operation": "add", "text": format!("Task {}", i)}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        }
+        tool.call(
+            json!({"operation": "complete", "index": 0}),
+            &ctx,
+            &progress,
+        )
+        .await
+        .unwrap();
+        tool.call(
+            json!({"operation": "complete", "index": 1}),
+            &ctx,
+            &progress,
+        )
+        .await
+        .unwrap();
+
+        let kervan_dir = tmp.path().join(".kervan");
+        let todo_path = kervan_dir.join("todo.json");
+        let date_str = chrono::Utc::now().format("%Y%m%d").to_string();
+        let archive_path = kervan_dir.join(format!("todo-archive-{}.json", date_str));
+
+        // Simulate a prior archive run that committed the archive write but
+        // failed to commit todo.json: the completed items now live in BOTH
+        // files. Re-archiving must not append them a second time.
+        let live = std::fs::read_to_string(&todo_path).unwrap();
+        std::fs::write(&archive_path, &live).unwrap();
+
+        let res = tool
+            .call(json!({"operation": "archive"}), &ctx, &progress)
+            .await
+            .unwrap();
+        assert_eq!(res.data["archived"], 0);
+
+        let archived: Vec<TodoItem> =
+            serde_json::from_str(&std::fs::read_to_string(&archive_path).unwrap()).unwrap();
+        assert_eq!(
+            archived.len(),
+            2,
+            "completed items must appear exactly once in the archive"
+        );
+
+        // The live todo.json is now committed with only open items (none left).
+        let live_after: Vec<TodoItem> =
+            serde_json::from_str(&std::fs::read_to_string(&todo_path).unwrap()).unwrap();
+        assert!(live_after.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_list_huge_offset_and_limit_do_not_overflow() {
+        let tmp = TempDir::new().unwrap();
+        let tool = TodoWriteTool::new();
+        let ctx = make_context(tmp.path().to_path_buf());
+        let progress = NoopProgress;
+
+        for i in 0..2 {
+            tool.call(
+                json!({"operation": "add", "text": format!("Task {}", i)}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        }
+
+        // A huge offset past the list length yields an empty page, no panic.
+        let result = tool
+            .call(
+                json!({"operation": "list", "offset": u64::MAX}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.data["items"].as_array().unwrap().len(), 0);
+
+        // An in-range offset with a huge limit would overflow `offset + limit`
+        // on 64-bit (debug builds panic) without saturating_add.
+        let result = tool
+            .call(
+                json!({"operation": "list", "offset": 1, "limit": u64::MAX}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.data["total"], 2);
+        assert_eq!(result.data["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result.data["items"][0]["index"], 1);
     }
 }
