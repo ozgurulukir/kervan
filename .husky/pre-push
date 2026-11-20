@@ -75,6 +75,8 @@ if [ ! -x "$CARGO" ]; then
 fi
 
 echo "pre-push: Rust changed → cargo test (full suite, a few minutes)…"
-"$CARGO" test --manifest-path kervan-core/Cargo.toml --no-fail-fast || exit 1
+TEST_TMP=$(mktemp -d)
+trap 'rm -rf "$TEST_TMP"' EXIT INT TERM
+XDG_RUNTIME_DIR="$TEST_TMP" "$CARGO" test --manifest-path kervan-core/Cargo.toml --no-fail-fast || exit 1
 
 echo "pre-push: ok"
