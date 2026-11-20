@@ -414,12 +414,9 @@ impl MeshStreamRouter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(node_id);
-        // Release the per-peer dial lock so disconnected peers do not leak
-        // entries in `dial_locks` for the lifetime of the daemon (#521).
-        self.dial_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(node_id);
+        // Keep the per-peer dial lock for the daemon's lifetime. Removing it
+        // here lets an in-flight dial on the old Arc race a fresh dial under a
+        // new lock, producing duplicate connections for one node (#521).
         let stale: Vec<String> = {
             let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending
