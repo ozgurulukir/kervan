@@ -433,10 +433,10 @@ impl CrossSessionDb {
             let mut context_parts: Vec<String> = Vec::new();
 
             if let Some(rid) = msg_rowid {
-                // Previous message
+                // Previous message within the same session (#513: scope to same session to prevent cross-session leaks)
                 if let Ok(prev) = conn.query_row(
-                    "SELECT role, content FROM messages WHERE id = ?1",
-                    params![rid - 1],
+                    "SELECT role, content FROM messages WHERE session_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT 1",
+                    params![&sr.session_id, rid],
                     |row| {
                         let role: String = row.get(0)?;
                         let content: String = row.get(1)?;
@@ -448,10 +448,10 @@ impl CrossSessionDb {
 
                 context_parts.push(format!(">>> {}", sr.snippet));
 
-                // Next message
+                // Next message within the same session (#513: scope to same session to prevent cross-session leaks)
                 if let Ok(next) = conn.query_row(
-                    "SELECT role, content FROM messages WHERE id = ?1",
-                    params![rid + 1],
+                    "SELECT role, content FROM messages WHERE session_id = ?1 AND id > ?2 ORDER BY id ASC LIMIT 1",
+                    params![&sr.session_id, rid],
                     |row| {
                         let role: String = row.get(0)?;
                         let content: String = row.get(1)?;
@@ -507,6 +507,19 @@ impl CrossSessionDb {
             Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
             Err(_) => vec![],
         }
+    }
+
+    /// Delete a session and all its messages (including FTS entries via triggers) from the database (#513).
+    pub fn delete_session(&self, session_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM messages WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| format!("Failed to delete messages for session {session_id}: {e}"))?;
+        conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+            .map_err(|e| format!("Failed to delete session {session_id}: {e}"))?;
+        Ok(())
     }
 }
 

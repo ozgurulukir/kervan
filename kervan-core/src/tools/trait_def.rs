@@ -70,6 +70,16 @@ pub trait Tool: Send + Sync {
         vec![]
     }
 
+    /// The canonical action field of this tool's input, used to scope ALLOW
+    /// rule glob matching. When `Some`, allow/ask/headless rules match ONLY
+    /// this field's value — a decoy field must never satisfy an allow rule.
+    /// `None` (default) keeps the legacy behavior of matching the full
+    /// serialized input plus known command/path fields. DENY rules always
+    /// remain unrestricted regardless of this value.
+    fn permission_field(&self) -> Option<&str> {
+        None
+    }
+
     /// JSON Schema for the tool's input
     fn input_schema(&self) -> JsonSchema;
 

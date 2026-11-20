@@ -214,21 +214,47 @@ pub(super) async fn scm_export(
             .await;
     } else {
         let markdown = engine::export::format_transcript_to_markdown(&export_entries);
-        let file_path = output_path.unwrap_or_else(|| {
-            work_cwd
-                .join(engine::export::default_export_filename())
-                .to_string_lossy()
-                .to_string()
-        });
+        let file_path = match output_path {
+            Some(ref user_path) => {
+                let target = std::path::Path::new(user_path);
+                match kervan_core::mesh::ExtractionGuard::assert_worktree_containment(
+                    work_cwd, target,
+                ) {
+                    Ok(contained) => contained,
+                    Err(e) => {
+                        let mut conn_guard = writer.lock().await;
+                        let _ = conn_guard
+                            .send_error(Some(id), -32000, format!("Export path rejected: {e}"))
+                            .await;
+                        return;
+                    }
+                }
+            }
+            None => {
+                let exports_dir = work_cwd.join("exports");
+                let _ = tokio::fs::create_dir_all(&exports_dir).await;
+                exports_dir.join(engine::export::default_export_filename())
+            }
+        };
+
+        if let Some(parent) = file_path.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+
+        let write_res = kervan_core::fs_atomic::write_atomic_async(
+            file_path.clone(),
+            markdown.clone().into_bytes(),
+        )
+        .await;
 
         let mut conn_guard = writer.lock().await;
-        match std::fs::write(&file_path, &markdown) {
+        match write_res {
             Ok(()) => {
                 let _ = conn_guard
                     .send_response(
                         id,
                         serde_json::json!({
-                            "file_path": file_path,
+                            "file_path": file_path.to_string_lossy(),
                             "message_count": export_entries.len(),
                             "size_bytes": markdown.len(),
                         }),

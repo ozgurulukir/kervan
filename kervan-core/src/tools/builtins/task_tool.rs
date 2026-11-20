@@ -94,6 +94,10 @@ impl Tool for TaskTool {
         "TaskTool"
     }
 
+    fn permission_field(&self) -> Option<&str> {
+        Some("operation")
+    }
+
     fn aliases(&self) -> Vec<&str> {
         vec!["task", "bg_task", "background_task", "BackgroundTaskTool"]
     }

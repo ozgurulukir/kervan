@@ -265,6 +265,8 @@ fn kind_chars_ok(s: &str) -> bool {
 
 pub struct WakeManager {
     subscriptions: Mutex<Vec<WakeSubscription>>,
+    /// Serializes persistence writes across concurrent wake add/remove/toggle/stamp operations (#513).
+    persist_lock: Mutex<()>,
     config_path: PathBuf,
     /// Broadcast channel for wake results → all clients.
     result_tx: broadcast::Sender<WakeResult>,
@@ -328,6 +330,7 @@ impl WakeManager {
         let (result_tx, _) = broadcast::channel(64);
         Self {
             subscriptions: Mutex::new(subscriptions),
+            persist_lock: Mutex::new(()),
             config_path,
             result_tx,
             history: Mutex::new(VecDeque::new()),
@@ -402,6 +405,7 @@ impl WakeManager {
             }
         }
 
+        let _persist = self.persist_lock.lock().await;
         let subscriptions = self.subscriptions.lock().await;
         if subscriptions
             .iter()
@@ -441,6 +445,7 @@ impl WakeManager {
 
     /// Remove a subscription by ID.
     pub async fn remove_subscription(&self, id: &str) -> bool {
+        let _persist = self.persist_lock.lock().await;
         let (removed, snapshot) = {
             let mut subscriptions = self.subscriptions.lock().await;
             let before = subscriptions.len();
@@ -460,6 +465,7 @@ impl WakeManager {
 
     /// Enable/disable a subscription.
     pub async fn toggle_subscription(&self, id: &str) -> Option<bool> {
+        let _persist = self.persist_lock.lock().await;
         let (result, snapshot) = {
             let mut subscriptions = self.subscriptions.lock().await;
             let mut result = None;
@@ -777,6 +783,7 @@ impl WakeManager {
         min_interval_secs: u64,
         now: &chrono::DateTime<chrono::Utc>,
     ) -> Result<(), String> {
+        let _persist = self.persist_lock.lock().await;
         let snapshot = {
             let mut subscriptions = self.subscriptions.lock().await;
             let Some(sub) = subscriptions.iter_mut().find(|s| s.id == sub_id) else {
@@ -801,6 +808,7 @@ impl WakeManager {
     }
 
     async fn stamp_result(&self, sub_id: &str, text: &str) {
+        let _persist = self.persist_lock.lock().await;
         let snapshot = {
             let mut subscriptions = self.subscriptions.lock().await;
             for sub in subscriptions.iter_mut() {

@@ -709,6 +709,17 @@ fn summary_freshness_note(age: Option<usize>) -> Option<String> {
     }
 }
 
+fn format_file_list(label: &str, files: &[String]) -> String {
+    const MAX_FILES: usize = 50;
+    if files.len() <= MAX_FILES {
+        format!("{label}: {}", files.join(", "))
+    } else {
+        let shown = files[..MAX_FILES].join(", ");
+        let remaining = files.len() - MAX_FILES;
+        format!("{label}: {shown} (... and {remaining} more files)")
+    }
+}
+
 /// Build a `<system-reminder>` user message containing **dynamic** information
 /// that changes between turns (git status, session memory, etc.).
 ///
@@ -727,16 +738,13 @@ pub fn build_dynamic_reminder(config: &QueryLoopConfig) -> Option<String> {
         if git_info.has_changes {
             let mut change_lines: Vec<String> = Vec::new();
             if !git_info.staged_files.is_empty() {
-                change_lines.push(format!("Staged: {}", git_info.staged_files.join(", ")));
+                change_lines.push(format_file_list("Staged", &git_info.staged_files));
             }
             if !git_info.modified_files.is_empty() {
-                change_lines.push(format!("Modified: {}", git_info.modified_files.join(", ")));
+                change_lines.push(format_file_list("Modified", &git_info.modified_files));
             }
             if !git_info.untracked_files.is_empty() {
-                change_lines.push(format!(
-                    "Untracked: {}",
-                    git_info.untracked_files.join(", ")
-                ));
+                change_lines.push(format_file_list("Untracked", &git_info.untracked_files));
             }
             git_parts.push(format!("Changed files:\n{}", change_lines.join("\n")));
         }

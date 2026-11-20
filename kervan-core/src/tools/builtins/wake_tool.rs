@@ -33,6 +33,10 @@ impl Tool for WakeTool {
         "WakeTool"
     }
 
+    fn permission_field(&self) -> Option<&str> {
+        Some("operation")
+    }
+
     fn aliases(&self) -> Vec<&str> {
         vec![
             "wake",

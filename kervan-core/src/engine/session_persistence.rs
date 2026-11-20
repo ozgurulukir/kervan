@@ -974,7 +974,26 @@ pub fn delete_session(sessions_dir: &Path, session_id: &str) -> io::Result<()> {
 
     let mut index = load_registry_unlocked(sessions_dir);
     index.sessions.retain(|e| e.session_id != session_id);
-    save_registry_unlocked(sessions_dir, &index)
+    let res = save_registry_unlocked(sessions_dir, &index);
+
+    // Also clean up CrossSessionDb records (#513).
+    let db_path = sessions_dir
+        .parent()
+        .map(|p| p.join("cross_session.db"))
+        .filter(|p| p.exists());
+    let db_res = match db_path {
+        Some(p) => crate::engine::cross_session_db::CrossSessionDb::with_path(&p),
+        None => crate::engine::cross_session_db::CrossSessionDb::new(),
+    };
+    if let Ok(db) = db_res {
+        if let Err(e) = db.delete_session(session_id) {
+            eprintln!(
+                "[session-persist] WARNING: could not delete cross-session records for {session_id}: {e}"
+            );
+        }
+    }
+
+    res
 }
 
 /// Truncate a session's JSONL transcript to empty, keeping every other

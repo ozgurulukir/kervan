@@ -48,11 +48,28 @@ pub(super) async fn scm_permission_grant(
     let category = match action.to_ascii_lowercase().as_str() {
         "deny" => "deny",
         "ask" => "ask",
-        _ => "allow",
+        "allow" => "allow",
+        other => {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard
+                .send_error(
+                    Some(id),
+                    -32602,
+                    format!(
+                        "Invalid permission action '{other}'. Expected 'allow', 'deny', or 'ask'."
+                    ),
+                )
+                .await;
+            return;
+        }
     };
     {
         let mgr = shared.permission_manager.write().await;
-        mgr.add_rule(category, "user", &tool, rule_content.clone());
+        if let Err(e) = mgr.add_rule(category, "user", &tool, rule_content.clone()) {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32602, e).await;
+            return;
+        }
         if permanent {
             crate::permissions::persist_context_to_config(&mgr.get_context());
         }
@@ -128,7 +145,11 @@ pub(super) async fn scm_permissions_add_rule(
 ) {
     {
         let mgr = shared.permission_manager.write().await;
-        mgr.add_rule(&category, "config", &tool_name, rule_content.clone());
+        if let Err(e) = mgr.add_rule(&category, "config", &tool_name, rule_content.clone()) {
+            let mut conn_guard = writer.lock().await;
+            let _ = conn_guard.send_error(Some(id), -32602, e).await;
+            return;
+        }
         crate::permissions::persist_context_to_config(&mgr.get_context());
     }
     let mut conn_guard = writer.lock().await;

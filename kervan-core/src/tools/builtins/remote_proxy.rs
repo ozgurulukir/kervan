@@ -167,7 +167,7 @@ impl Tool for RemoteToolProxy {
         context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
-        // 1. Consent Gate check for elevated risk or modifying actions
+        // 1. Consent Gate check for cross-node actions (#523)
         if let Some(ref gate) = self.consent_gate {
             let cmd_summary = format!("{}({})", self.tool_name, input);
             let calling_urn = context
@@ -190,6 +190,11 @@ impl Tool for RemoteToolProxy {
             )
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Consent Gate rejected call: {e}")))?;
+        } else if self.risk_tier.is_elevated() {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Consent gate required for elevated remote tool call '{}' but none installed",
+                self.tool_name
+            )));
         }
 
         // 2. Secret scrubbing on outbound arguments
@@ -370,6 +375,44 @@ mod tests {
         assert!(
             err_msg.contains("Security Alert"),
             "Must report security alert on attestation failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn medium_risk_remote_call_without_gate_fails_closed() {
+        let worker_id = NodeIdentity::generate(Some("gpu-node-01".to_string()));
+        let worker_pub_bytes = worker_id.verifying_key().unwrap().to_bytes();
+        let dispatcher = Arc::new(MockDispatcher {
+            worker_identity: worker_id.clone(),
+            should_tamper: Mutex::new(false),
+        });
+        let proxy = RemoteToolProxy::new(
+            "medium_risk_tool",
+            &worker_id.node_urn,
+            "gpu-node-01",
+            &worker_pub_bytes,
+            JsonSchema {
+                schema_type: "object".to_string(),
+                properties: None,
+                required: None,
+                description: None,
+            },
+            RiskTier::Medium,
+            false,
+            dispatcher,
+            None, // no consent gate installed
+        )
+        .unwrap();
+
+        let ctx = ToolContext::default();
+        let progress = crate::engine::query_engine::NoopProgressSender;
+        let err = proxy
+            .call(serde_json::json!({}), &ctx, &progress)
+            .await
+            .expect_err("a Medium-risk cross-node call with no gate must fail closed");
+        assert!(
+            err.to_string().contains("Consent gate required"),
+            "expected fail-closed consent error, got: {err}"
         );
     }
 }

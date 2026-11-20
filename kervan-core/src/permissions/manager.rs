@@ -149,8 +149,25 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
     dp[p_len][t_len]
 }
 
+/// Selects which parts of the serialized tool input a rule's content glob may
+/// match. DENY rules stay conservative (match everything); ALLOW/ASK/headless
+/// rules are restricted to the tool's canonical action field when it declares
+/// one, so a decoy field can never satisfy an allow rule (#545).
+#[derive(Clone, Copy)]
+enum InputMatchScope<'a> {
+    /// Match the full serialized input and every extracted command/path field.
+    Unrestricted,
+    /// Match ONLY the value of this canonical action field.
+    CanonicalField(&'a str),
+}
+
 /// Check if a permission rule matches the given tool name and input description.
-fn matches_rule(rule: &PermissionRule, tool_name: &str, input_description: Option<&str>) -> bool {
+fn matches_rule(
+    rule: &PermissionRule,
+    tool_name: &str,
+    input_description: Option<&str>,
+    scope: InputMatchScope<'_>,
+) -> bool {
     // Tool name must match (case-insensitive)
     if !rule.tool_name.eq_ignore_ascii_case(tool_name) {
         return false;
@@ -165,10 +182,61 @@ fn matches_rule(rule: &PermissionRule, tool_name: &str, input_description: Optio
     if pattern.eq_ignore_ascii_case(tool_name) {
         return true;
     }
-    // Otherwise the content is a glob pattern over the serialized tool input.
-    match input_description {
-        Some(desc) => glob_matches(pattern, desc),
-        None => false,
+    let Some(desc) = input_description else {
+        return false;
+    };
+
+    match scope {
+        InputMatchScope::CanonicalField(field) => {
+            // Interactive allow-always grants persist the exact serialized
+            // input as rule_content. Honor those grants so field scoping does
+            // not silently invalidate them. An exact full-input match cannot
+            // be satisfied by a decoy field.
+            if pattern.as_str() == desc {
+                return true;
+            }
+            // Restrictive: only the tool's canonical action field may satisfy
+            // an allow rule. A decoy field (e.g. CronTool's `query`) must not
+            // approve a destructive `operation`.
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) else {
+                return false;
+            };
+            val.get(field)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| glob_matches(pattern, s))
+        }
+        InputMatchScope::Unrestricted => {
+            // Conservative: full serialized input plus common extracted
+            // command/path strings (legacy behavior, kept for DENY rules and
+            // tools without a declared canonical field).
+            if glob_matches(pattern, desc) {
+                return true;
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) {
+                if let Some(s) = val.as_str() {
+                    if glob_matches(pattern, s) {
+                        return true;
+                    }
+                } else if let Some(obj) = val.as_object() {
+                    for key in [
+                        "command",
+                        "cmd",
+                        "path",
+                        "file_path",
+                        "target",
+                        "url",
+                        "query",
+                    ] {
+                        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                            if glob_matches(pattern, s) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            false
+        }
     }
 }
 
@@ -177,10 +245,11 @@ fn find_matching_rule_in_list(
     rules: &[PermissionRule],
     tool_name: &str,
     input_description: Option<&str>,
+    scope: InputMatchScope<'_>,
 ) -> bool {
     rules
         .iter()
-        .any(|rule| matches_rule(rule, tool_name, input_description))
+        .any(|rule| matches_rule(rule, tool_name, input_description, scope))
 }
 
 fn is_read_only_tool(tool_name: &str) -> bool {
@@ -195,10 +264,11 @@ fn find_matching_rule_in_map(
     rules: &ToolPermissionRulesBySource,
     tool_name: &str,
     input_description: Option<&str>,
+    scope: InputMatchScope<'_>,
 ) -> bool {
     rules
         .values()
-        .any(|rule_list| find_matching_rule_in_list(rule_list, tool_name, input_description))
+        .any(|rule_list| find_matching_rule_in_list(rule_list, tool_name, input_description, scope))
 }
 
 impl PermissionManager {
@@ -249,10 +319,33 @@ impl PermissionManager {
         tool_name: &str,
         input_description: Option<&str>,
     ) -> PermissionResult {
+        self.check_permission_with_field(tool_name, input_description, None)
+    }
+
+    /// Like [`Self::check_permission`], but scopes ALLOW/ASK/headless rule
+    /// matching to `permission_field` (the tool's canonical action field) when
+    /// present. DENY rules stay unrestricted regardless, so a decoy field can
+    /// still trigger a deny but never an allow (#545).
+    pub fn check_permission_with_field(
+        &self,
+        tool_name: &str,
+        input_description: Option<&str>,
+        permission_field: Option<&str>,
+    ) -> PermissionResult {
+        let allow_scope = match permission_field {
+            Some(field) => InputMatchScope::CanonicalField(field),
+            None => InputMatchScope::Unrestricted,
+        };
         let ctx = self.read_context();
 
-        // Step 1: Check deny rules first (highest priority)
-        if find_matching_rule_in_map(&ctx.always_deny_rules, tool_name, input_description) {
+        // Step 1: Check deny rules first (highest priority). Conservative:
+        // DENY matches every field, never scoped to the canonical field.
+        if find_matching_rule_in_map(
+            &ctx.always_deny_rules,
+            tool_name,
+            input_description,
+            InputMatchScope::Unrestricted,
+        ) {
             return PermissionResult::Deny {
                 message: format!("Tool '{}' is denied by permission rules", tool_name),
             };
@@ -268,6 +361,7 @@ impl PermissionManager {
                 .unwrap_or_else(|e| e.into_inner()),
             tool_name,
             input_description,
+            allow_scope,
         ) {
             return PermissionResult::Allow;
         }
@@ -278,12 +372,22 @@ impl PermissionManager {
         }
 
         // Step 4: Check allow rules
-        if find_matching_rule_in_map(&ctx.always_allow_rules, tool_name, input_description) {
+        if find_matching_rule_in_map(
+            &ctx.always_allow_rules,
+            tool_name,
+            input_description,
+            allow_scope,
+        ) {
             return PermissionResult::Allow;
         }
 
         // Step 5: Check ask rules
-        if find_matching_rule_in_map(&ctx.always_ask_rules, tool_name, input_description) {
+        if find_matching_rule_in_map(
+            &ctx.always_ask_rules,
+            tool_name,
+            input_description,
+            allow_scope,
+        ) {
             return PermissionResult::Ask {
                 message: format!(
                     "Tool '{}' requires permission (matched ask rule)",
@@ -350,7 +454,7 @@ impl PermissionManager {
         source: &str,
         tool_name: &str,
         rule_content: Option<String>,
-    ) {
+    ) -> Result<(), String> {
         let mut ctx = self.write_context();
         let rule = PermissionRule {
             tool_name: tool_name.to_string(),
@@ -362,25 +466,25 @@ impl PermissionManager {
                     .entry(source.to_string())
                     .or_default()
                     .push(rule);
+                Ok(())
             }
             "deny" | "always_deny" => {
                 ctx.always_deny_rules
                     .entry(source.to_string())
                     .or_default()
                     .push(rule);
+                Ok(())
             }
             "ask" | "always_ask" => {
                 ctx.always_ask_rules
                     .entry(source.to_string())
                     .or_default()
                     .push(rule);
+                Ok(())
             }
-            _ => {
-                ctx.always_allow_rules
-                    .entry(source.to_string())
-                    .or_default()
-                    .push(rule);
-            }
+            other => Err(format!(
+                "Invalid permission category '{other}'. Expected 'allow', 'deny', or 'ask'."
+            )),
         }
     }
 
@@ -540,10 +644,30 @@ mod tests {
             tool_name: "Bash".to_string(),
             rule_content: None,
         };
-        assert!(matches_rule(&rule, "Bash", None));
-        assert!(matches_rule(&rule, "bash", None));
-        assert!(matches_rule(&rule, "Bash", Some("anything")));
-        assert!(!matches_rule(&rule, "FileRead", None));
+        assert!(matches_rule(
+            &rule,
+            "Bash",
+            None,
+            InputMatchScope::Unrestricted
+        ));
+        assert!(matches_rule(
+            &rule,
+            "bash",
+            None,
+            InputMatchScope::Unrestricted
+        ));
+        assert!(matches_rule(
+            &rule,
+            "Bash",
+            Some("anything"),
+            InputMatchScope::Unrestricted
+        ));
+        assert!(!matches_rule(
+            &rule,
+            "FileRead",
+            None,
+            InputMatchScope::Unrestricted
+        ));
     }
 
     #[test]
@@ -552,10 +676,99 @@ mod tests {
             tool_name: "Bash".to_string(),
             rule_content: Some("git *".to_string()),
         };
-        assert!(matches_rule(&rule, "Bash", Some("git push origin main")));
-        assert!(matches_rule(&rule, "Bash", Some("git status")));
-        assert!(!matches_rule(&rule, "Bash", Some("npm install")));
-        assert!(!matches_rule(&rule, "Bash", None));
+        assert!(matches_rule(
+            &rule,
+            "Bash",
+            Some("git push origin main"),
+            InputMatchScope::Unrestricted
+        ));
+        assert!(matches_rule(
+            &rule,
+            "Bash",
+            Some("git status"),
+            InputMatchScope::Unrestricted
+        ));
+        assert!(!matches_rule(
+            &rule,
+            "Bash",
+            Some("npm install"),
+            InputMatchScope::Unrestricted
+        ));
+        assert!(!matches_rule(
+            &rule,
+            "Bash",
+            None,
+            InputMatchScope::Unrestricted
+        ));
+    }
+
+    #[test]
+    fn allow_rule_ignores_decoy_fields_when_canonical_field_is_declared() {
+        // CronTool's canonical action field is `operation`. An allow rule for
+        // `list` must NOT auto-approve a destructive `remove` that merely
+        // carries a decoy `query: "list"` (#545).
+        let mut ctx = empty_context();
+        ctx.always_allow_rules.insert(
+            "user".to_string(),
+            vec![PermissionRule {
+                tool_name: "CronTool".to_string(),
+                rule_content: Some("list".to_string()),
+            }],
+        );
+        let manager = PermissionManager::new(ctx);
+        let decoy_remove = r#"{"operation":"remove","query":"list","job_id":"victim"}"#;
+
+        // Unrestricted matching (DENY path) still sees the decoy — conservative.
+        let snapshot = manager.get_context();
+        assert!(find_matching_rule_in_map(
+            &snapshot.always_allow_rules,
+            "CronTool",
+            Some(decoy_remove),
+            InputMatchScope::Unrestricted,
+        ));
+        // Scoped to `operation`, the decoy cannot satisfy the allow rule.
+        assert!(matches!(
+            manager.check_permission_with_field("CronTool", Some(decoy_remove), Some("operation"),),
+            PermissionResult::Ask { .. }
+        ));
+        // The genuine `list` operation is still allowed.
+        assert_eq!(
+            manager.check_permission_with_field(
+                "CronTool",
+                Some(r#"{"operation":"list"}"#),
+                Some("operation"),
+            ),
+            PermissionResult::Allow
+        );
+    }
+
+    #[test]
+    fn allow_always_full_input_grant_survives_canonical_field_scoping() {
+        // "Always allow" persists the exact serialized input as rule_content.
+        // Field scoping must not invalidate such grants, while a decoy field
+        // must still be rejected and a different input must not be broadened.
+        let exact = r#"{"job_id":"victim","operation":"remove"}"#;
+        let mut ctx = empty_context();
+        ctx.always_allow_rules.insert(
+            "user".to_string(),
+            vec![PermissionRule {
+                tool_name: "CronTool".to_string(),
+                rule_content: Some(exact.to_string()),
+            }],
+        );
+        let manager = PermissionManager::new(ctx);
+        assert_eq!(
+            manager.check_permission_with_field("CronTool", Some(exact), Some("operation")),
+            PermissionResult::Allow
+        );
+        assert!(matches!(
+            manager.check_permission_with_field(
+                "CronTool",
+                Some(r#"{"job_id":"other","operation":"remove"}"#),
+                Some("operation"),
+            ),
+            PermissionResult::Ask { .. }
+        ));
     }
 
     // --- PermissionManager tests ---

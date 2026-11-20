@@ -266,12 +266,14 @@ pub fn build_entry(path: &Path, scope: TrustScope, via: TrustGrantVia) -> Truste
 /// Insert or replace an entry (keyed by `path_sha256`) in the config file at
 /// `config_path`, preserving every other config field.
 pub fn upsert_entry_to(config_path: &Path, entry: TrustedWorkspace) -> Result<(), std::io::Error> {
-    let mut cfg = crate::config::load_config_from(config_path);
-    cfg.trust_gate
-        .trusted_workspaces
-        .retain(|e| e.path_sha256 != entry.path_sha256);
-    cfg.trust_gate.trusted_workspaces.push(entry);
-    crate::config::save_config_to(&cfg, config_path)
+    crate::config::modify_config_file(config_path, |cfg| {
+        cfg.trust_gate
+            .trusted_workspaces
+            .retain(|e| e.path_sha256 != entry.path_sha256);
+        cfg.trust_gate.trusted_workspaces.push(entry);
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Remove the entry matching `path_or_sha` (a 64-hex digest, or any path
@@ -290,20 +292,19 @@ pub fn revoke_from(
     } else {
         path_sha256(&canonicalize(Path::new(path_or_sha)))
     };
-    let mut cfg = crate::config::load_config_from(config_path);
-    match cfg
-        .trust_gate
-        .trusted_workspaces
-        .iter()
-        .position(|e| e.path_sha256 == sha)
-    {
-        Some(idx) => {
-            let removed = cfg.trust_gate.trusted_workspaces.remove(idx);
-            crate::config::save_config_to(&cfg, config_path)?;
-            Ok(Some(removed))
+    let mut removed = None;
+    crate::config::modify_config_file(config_path, |cfg| {
+        if let Some(idx) = cfg
+            .trust_gate
+            .trusted_workspaces
+            .iter()
+            .position(|e| e.path_sha256 == sha)
+        {
+            removed = Some(cfg.trust_gate.trusted_workspaces.remove(idx));
         }
-        None => Ok(None),
-    }
+        Ok(())
+    })?;
+    Ok(removed)
 }
 
 #[cfg(test)]

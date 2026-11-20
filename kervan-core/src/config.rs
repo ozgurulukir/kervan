@@ -1458,6 +1458,17 @@ pub fn warn_unknown_config_keys(config: &KervanConfig) {
 
 /// Load configuration from a specific path (for testing).
 pub fn load_config_from(path: &std::path::Path) -> KervanConfig {
+    load_config_from_inner(path, true)
+}
+
+/// Load under an already-held `CONFIG_MUTEX`. Returns defaults on a missing
+/// file WITHOUT writing a default file — `save_default_config_to` would
+/// re-lock the non-reentrant mutex on the same thread and deadlock (#545).
+fn load_config_from_unlocked(path: &std::path::Path) -> KervanConfig {
+    load_config_from_inner(path, false)
+}
+
+fn load_config_from_inner(path: &std::path::Path, create_default_if_missing: bool) -> KervanConfig {
     let mut config = match std::fs::read_to_string(path) {
         Ok(content) => match serde_json::from_str::<KervanConfig>(&content) {
             Ok(config) => {
@@ -1474,13 +1485,15 @@ pub fn load_config_from(path: &std::path::Path) -> KervanConfig {
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // Create default config file
-            if let Err(write_err) = save_default_config_to(path) {
-                eprintln!(
-                    "Warning: could not create default config at {}: {}",
-                    path.display(),
-                    write_err
-                );
+            // Create default config file (skipped under the config mutex).
+            if create_default_if_missing {
+                if let Err(write_err) = save_default_config_to(path) {
+                    eprintln!(
+                        "Warning: could not create default config at {}: {}",
+                        path.display(),
+                        write_err
+                    );
+                }
             }
             KervanConfig::default()
         }
@@ -1612,8 +1625,12 @@ pub fn save_default_config_to(path: &std::path::Path) -> Result<(), std::io::Err
     save_config_to(&KervanConfig::default(), path)
 }
 
-/// Save a configuration to a specific path.
-pub fn save_config_to(config: &KervanConfig, path: &std::path::Path) -> Result<(), std::io::Error> {
+static CONFIG_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn save_config_to_unlocked(
+    config: &KervanConfig,
+    path: &std::path::Path,
+) -> Result<(), std::io::Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
         #[cfg(unix)]
@@ -1634,6 +1651,28 @@ pub fn save_config_to(config: &KervanConfig, path: &std::path::Path) -> Result<(
     }
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// Save a configuration to a specific path.
+pub fn save_config_to(config: &KervanConfig, path: &std::path::Path) -> Result<(), std::io::Error> {
+    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    save_config_to_unlocked(config, path)
+}
+
+/// Atomically modify the configuration file at `path` under process-wide mutual exclusion.
+/// Loads the freshest state from disk, applies `mutate`, and saves it back (#524).
+pub fn modify_config_file<F, T>(
+    path: &std::path::Path,
+    mutate: F,
+) -> Result<(KervanConfig, T), std::io::Error>
+where
+    F: FnOnce(&mut KervanConfig) -> Result<T, std::io::Error>,
+{
+    let _guard = CONFIG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let mut config = load_config_from_unlocked(path);
+    let result = mutate(&mut config)?;
+    save_config_to_unlocked(&config, path)?;
+    Ok((config, result))
 }
 
 /// Single source of truth (SSOT) allowlist of configuration keys that an
@@ -2388,12 +2427,66 @@ pub fn apply_config_mutation(
     Ok(value)
 }
 
-/// Reloads configuration from `path` into `current`.
-/// Validates JSON strictly, ignores non-reloadable changes (keeping active runtime state),
-/// updates atomics, and preserves live listeners.
+/// Apply Tier 3 (workspace `<cwd>/.kervan/config.json`) then Tier 4 (environment)
+/// overrides to a freshly loaded config, in the same order as the startup loader
+/// so environment variables win. `cwd` is the session/workspace cwd; `None`
+/// falls back to the process cwd.
+pub fn apply_project_and_env_overrides(config: &mut KervanConfig, cwd: Option<&std::path::Path>) {
+    let cwd = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => match std::env::current_dir() {
+            Ok(c) => c,
+            Err(_) => {
+                apply_env_override(config);
+                return;
+            }
+        },
+    };
+    let project_cfg_path = cwd.join(".kervan").join("config.json");
+    let global_path = config_path();
+    let is_same =
+        if let (Ok(p1), Ok(p2)) = (global_path.canonicalize(), project_cfg_path.canonicalize()) {
+            p1 == p2
+        } else {
+            global_path == project_cfg_path
+        };
+    if !is_same && project_cfg_path.exists() {
+        match std::fs::read_to_string(&project_cfg_path) {
+            Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
+                Ok(val) => config.merge_project_override(&val),
+                Err(e) => eprintln!(
+                    "[config] Warning: invalid JSON in project config at {}: {}",
+                    project_cfg_path.display(),
+                    e
+                ),
+            },
+            Err(e) => eprintln!(
+                "[config] Warning: could not read project config at {}: {}",
+                project_cfg_path.display(),
+                e
+            ),
+        }
+    }
+    apply_env_override(config);
+}
+
+/// Reloads configuration from `path` into `current`, using the process cwd for
+/// workspace overrides. See [`reload_config_from_path_with_cwd`] to supply the
+/// session cwd explicitly.
 pub fn reload_config_from_path(
     current: &mut KervanConfig,
     path: &std::path::Path,
+) -> Result<ReloadOutcome, ConfigReloadError> {
+    let cwd = std::env::current_dir().ok();
+    reload_config_from_path_with_cwd(current, path, cwd.as_deref())
+}
+
+/// Reloads configuration from `path` into `current`, applying workspace and
+/// environment overrides with an explicit `cwd` (test seam + daemon session cwd).
+pub fn reload_config_from_path_with_cwd(
+    current: &mut KervanConfig,
+    path: &std::path::Path,
+    cwd: Option<&std::path::Path>,
 ) -> Result<ReloadOutcome, ConfigReloadError> {
     if !path.exists() {
         return Err(ConfigReloadError::NotFound(path.display().to_string()));
@@ -2404,7 +2497,10 @@ pub fn reload_config_from_path(
     let mut new_cfg: KervanConfig = serde_json::from_str(&content)
         .map_err(|e| ConfigReloadError::InvalidJson(e.to_string()))?;
 
-    apply_env_override(&mut new_cfg);
+    // Tier 3 then Tier 4, in startup order: workspace overrides first, then
+    // environment overrides so env still wins after a reload (#545).
+    apply_project_and_env_overrides(&mut new_cfg, cwd);
+
     // Same finalization as the startup loader (issue #420): without
     // normalize_profiles + sync_profiles_to_legacy a profiles-only edit is
     // inert, and a profiles-only file without a top-level "model" resets
@@ -2651,6 +2747,112 @@ pub(crate) mod tests {
         match original {
             Some(v) => std::env::set_var("ANTHROPIC_MODEL", v),
             None => std::env::remove_var("ANTHROPIC_MODEL"),
+        }
+    }
+
+    #[test]
+    fn load_config_from_unlocked_does_not_write_default_file() {
+        let dir = TempDir::new().unwrap();
+        let path = config_in(dir.path());
+        // Under CONFIG_MUTEX, writing a default file would recursively lock the
+        // non-reentrant mutex and deadlock (#545).
+        let cfg = load_config_from_unlocked(&path);
+        assert_eq!(cfg.model, KervanConfig::default().model);
+        assert!(
+            !path.exists(),
+            "unlocked loader must not create a default file"
+        );
+    }
+
+    #[test]
+    fn modify_config_file_on_missing_path_persists_mutation() {
+        let dir = TempDir::new().unwrap();
+        let path = config_in(dir.path());
+        let (cfg, ()) = modify_config_file(&path, |c| {
+            c.max_turns = Some(3);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(cfg.max_turns, Some(3));
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn reload_applies_workspace_then_env_overrides_in_order() {
+        let _guard = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TempDir::new().unwrap();
+
+        // Workspace fixture (Tier 3): only overridable keys take effect.
+        let workspace_dir = dir.path().join("workspace");
+        std::fs::create_dir_all(workspace_dir.join(".kervan")).unwrap();
+        std::fs::write(
+            workspace_dir.join(".kervan").join("config.json"),
+            r#"{"model":"workspace-model","max_turns":7,"api_key":"must-not-apply"}"#,
+        )
+        .unwrap();
+
+        // Global config on disk (Tier 2).
+        let global_path = config_in(dir.path());
+        std::fs::write(&global_path, r#"{"model":"disk-model","max_turns":25}"#).unwrap();
+
+        let original_model = std::env::var("KERVAN_MODEL").ok();
+        let original_turns = std::env::var("KERVAN_MAX_TURNS").ok();
+        std::env::remove_var("KERVAN_MODEL");
+        std::env::remove_var("KERVAN_MAX_TURNS");
+
+        // Without env: workspace override wins over disk.
+        let mut cfg = KervanConfig::default();
+        reload_config_from_path_with_cwd(&mut cfg, &global_path, Some(&workspace_dir)).unwrap();
+        assert_eq!(cfg.model, "workspace-model");
+        assert_eq!(cfg.max_turns, Some(7));
+
+        // With env: env wins over workspace — precedence preserved on reload.
+        std::env::set_var("KERVAN_MODEL", "env-model");
+        std::env::set_var("KERVAN_MAX_TURNS", "99");
+        let mut cfg2 = KervanConfig::default();
+        reload_config_from_path_with_cwd(&mut cfg2, &global_path, Some(&workspace_dir)).unwrap();
+        assert_eq!(cfg2.model, "env-model");
+        assert_eq!(cfg2.max_turns, Some(99));
+
+        match original_model {
+            Some(v) => std::env::set_var("KERVAN_MODEL", v),
+            None => std::env::remove_var("KERVAN_MODEL"),
+        }
+        match original_turns {
+            Some(v) => std::env::set_var("KERVAN_MAX_TURNS", v),
+            None => std::env::remove_var("KERVAN_MAX_TURNS"),
+        }
+    }
+
+    #[test]
+    fn config_set_live_state_reapplies_workspace_and_env_overrides() {
+        let _guard = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = TempDir::new().unwrap();
+        let workspace_dir = dir.path().join("workspace");
+        std::fs::create_dir_all(workspace_dir.join(".kervan")).unwrap();
+        std::fs::write(
+            workspace_dir.join(".kervan").join("config.json"),
+            r#"{"model":"workspace-model","max_turns":7}"#,
+        )
+        .unwrap();
+
+        let original = std::env::var("KERVAN_MODEL").ok();
+        std::env::remove_var("KERVAN_MODEL");
+
+        // `scm_config_set` installs raw disk config + mutation as live state;
+        // re-applying the tiers must restore the effective values (#545).
+        let mut live = KervanConfig {
+            model: "disk-model".to_string(),
+            max_turns: Some(25),
+            ..Default::default()
+        };
+        apply_project_and_env_overrides(&mut live, Some(&workspace_dir));
+        assert_eq!(live.model, "workspace-model");
+        assert_eq!(live.max_turns, Some(7));
+
+        match original {
+            Some(v) => std::env::set_var("KERVAN_MODEL", v),
+            None => std::env::remove_var("KERVAN_MODEL"),
         }
     }
 

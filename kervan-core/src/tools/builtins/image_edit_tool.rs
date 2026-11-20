@@ -7,6 +7,7 @@ use crate::tools::trait_def::*;
 const IMAGE_API_TIMEOUT_SECS: u64 = 120;
 /// Timeout for downloading the generated image bytes.
 const IMAGE_DOWNLOAD_TIMEOUT_SECS: u64 = 60;
+const IMAGE_DOWNLOAD_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Image editing tool — combines vision understanding with CogView-4 regeneration
 pub struct ImageEditTool {
@@ -183,19 +184,38 @@ impl Tool for ImageEditTool {
                 ToolError::ExecutionFailed(format!("Unexpected API response format: {}", resp_json))
             })?;
 
-        let image_response = self
-            .http_client
-            .get(image_url)
-            .timeout(std::time::Duration::from_secs(IMAGE_DOWNLOAD_TIMEOUT_SECS))
-            .send()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to download image: {}", e)))?;
+        // Download the edited image through the shared SSRF guard: the provider
+        // URL is remote-influenceable on proxy/relay providers, so the scheme,
+        // host range, resolved addresses, and every redirect hop must be validated
+        // the same way as other outbound fetches (see net_guard — a single shared
+        // implementation for every outbound consumer) with a 32 MiB byte cap (#522).
+        if !image_url.starts_with("http://") && !image_url.starts_with("https://") {
+            return Err(ToolError::ExecutionFailed(
+                "Image URL must start with http:// or https://".into(),
+            ));
+        }
+        let image_response = crate::net_guard::guarded_fetch(
+            image_url,
+            std::time::Duration::from_secs(IMAGE_DOWNLOAD_TIMEOUT_SECS),
+            IMAGE_DOWNLOAD_MAX_BYTES,
+        )
+        .await
+        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to download image: {}", e)))?;
 
-        let image_bytes = image_response.bytes().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read image bytes: {}", e))
-        })?;
+        if !(200..300).contains(&image_response.status) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Image download failed with HTTP status {}",
+                image_response.status
+            )));
+        }
+        let image_bytes = image_response.body;
+        if image_bytes.is_empty() {
+            return Err(ToolError::ExecutionFailed(
+                "Image download returned empty response body".into(),
+            ));
+        }
 
-        let base64_data = base64_encode_bytes(&image_bytes);
+        let base64_data = base64_encode_bytes(&bytes::Bytes::from(image_bytes.clone()));
 
         let media_type = if image_bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
             "image/png"

@@ -11,9 +11,20 @@ pub async fn backup_file_before_write(path: &Path, cwd: &Path) -> Result<(), std
     let backup_dir = cwd.join(".kervan").join("backups");
     tokio::fs::create_dir_all(&backup_dir).await?;
 
-    let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%6f");
     let filename = path.file_name().unwrap_or_default().to_string_lossy();
-    let backup_path = backup_dir.join(format!("{}_{}", filename, timestamp));
+    let mut backup_path = backup_dir.join(format!("{}_{}_{}", filename, timestamp, seq));
+    if backup_path.exists() {
+        for i in 1..1000 {
+            let alt = backup_dir.join(format!("{}_{}_{}_{}", filename, timestamp, seq, i));
+            if !alt.exists() {
+                backup_path = alt;
+                break;
+            }
+        }
+    }
 
     tokio::fs::copy(path, &backup_path).await?;
     Ok(())

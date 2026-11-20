@@ -18,6 +18,10 @@ pub struct ApiClientConfig {
     pub api_path: Option<String>,
 }
 
+/// Hard cap on a single SSE frame buffer. A provider that never emits a frame
+/// separator must not grow this without bound (#525).
+const MAX_SSE_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 /// The Anthropic API client for streaming message creation.
 pub struct AnthropicClient {
     http_client: reqwest::Client,
@@ -226,6 +230,14 @@ impl Stream for SseStream {
                                 this.pending_bytes = bytes[valid_up_to + bad_len..].to_vec();
                             }
                         }
+                    }
+                    if this.buffer.len() > MAX_SSE_FRAME_BYTES {
+                        this.buffer.clear();
+                        this.pending_bytes.clear();
+                        return Poll::Ready(Some(Err(ApiError::ParseError(format!(
+                            "SSE frame buffer exceeded {} bytes",
+                            MAX_SSE_FRAME_BYTES
+                        )))));
                     }
                     // Loop back to try parsing again with new data
                 }

@@ -128,8 +128,10 @@ pub fn persist_context_to_config_at(
     path: &std::path::Path,
     ctx: &manager::ToolPermissionContext,
 ) -> Result<(), std::io::Error> {
-    let mut cfg = crate::config::load_config_from(path);
-    cfg.permissions = Some(ctx.clone());
-    cfg.extra.remove("permissions");
-    crate::config::save_config_to(&cfg, path)
+    crate::config::modify_config_file(path, |cfg| {
+        cfg.permissions = Some(ctx.clone());
+        cfg.extra.remove("permissions");
+        Ok(())
+    })?;
+    Ok(())
 }

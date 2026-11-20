@@ -57,7 +57,7 @@ pub struct MemoryCleanupScheduler {
     /// Memory archive for archived memories.
     archive: Arc<MemoryArchive>,
     /// Decay configuration.
-    config: DecayConfig,
+    config: std::sync::RwLock<DecayConfig>,
     /// Cleanup interval in seconds.
     interval_secs: u64,
     /// Cleanup state tracking.
@@ -82,7 +82,7 @@ impl MemoryCleanupScheduler {
         Self {
             memory_store,
             archive,
-            config,
+            config: std::sync::RwLock::new(config),
             interval_secs,
             state: Mutex::new(CleanupState::default()),
             shutdown: Mutex::new(false),
@@ -99,11 +99,21 @@ impl MemoryCleanupScheduler {
         Self {
             memory_store,
             archive,
-            config,
+            config: std::sync::RwLock::new(config),
             interval_secs,
             state: Mutex::new(CleanupState::default()),
             shutdown: Mutex::new(false),
         }
+    }
+
+    /// Update decay configuration dynamically on config reload (#517).
+    pub fn update_config(&self, config: DecayConfig) {
+        *self.config.write().unwrap() = config;
+    }
+
+    /// Read active decay configuration.
+    pub fn decay_config(&self) -> DecayConfig {
+        self.config.read().unwrap().clone()
     }
 
     /// Run a single cleanup cycle.
@@ -121,9 +131,10 @@ impl MemoryCleanupScheduler {
         eprintln!("Memory cleanup: starting maintenance run...");
 
         // Run maintenance on memory store
+        let config = self.decay_config();
         let result = self
             .memory_store
-            .run_maintenance(&self.archive, &self.config)
+            .run_maintenance(&self.archive, &config)
             .await;
 
         let duration_ms = start.elapsed().as_millis() as u64;

@@ -158,7 +158,7 @@ pub async fn update_session_memory_background(
                 }
                 Err(e) => {
                     eprintln!("Session memory background update stream error: {e}");
-                    break;
+                    return Err(format!("Stream error: {e}"));
                 }
                 _ => {}
             }

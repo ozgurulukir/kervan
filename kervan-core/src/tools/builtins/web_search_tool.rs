@@ -98,6 +98,10 @@ impl Tool for WebSearchTool {
         true
     }
 
+    fn is_concurrency_safe(&self, _input: &Value) -> bool {
+        true
+    }
+
     fn prompt(&self) -> String {
         "Search the web for information using Brave Search API.".to_string()
     }
