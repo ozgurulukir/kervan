@@ -7,20 +7,79 @@ use crate::engine::query_engine::{CachedRule, QueryLoopConfig, ThinkingConfig};
 use crate::engine::query_loop::validate_and_fix_tool_messages;
 use crate::models::message::{ContentBlock, Message, MessageContent, SystemSubtype};
 
-/// Load project instructions from KERVAN.md files.
+/// Load project instructions from AGENTS.md, .kervan/KERVAN.md, and KERVAN.md.
 ///
-/// Scans `.kervan/KERVAN.md` first, then `KERVAN.md` in the given directory.
-/// Returns the content of the first found non-empty file, or None.
+/// Combines all existing non-empty files without shadowing (#508). Each file block
+/// is labeled with its relative path and size, capped to prevent context explosion.
 pub fn load_project_instructions(cwd: &Path) -> Option<String> {
-    let paths = [cwd.join(".kervan").join("KERVAN.md"), cwd.join("KERVAN.md")];
-    for p in &paths {
-        if let Ok(content) = std::fs::read_to_string(p) {
-            if !content.trim().is_empty() {
-                return Some(content);
+    const MAX_FILE_BYTES: usize = 32 * 1024;
+    let candidates = [
+        ("AGENTS.md", cwd.join("AGENTS.md")),
+        (".kervan/KERVAN.md", cwd.join(".kervan").join("KERVAN.md")),
+        ("KERVAN.md", cwd.join("KERVAN.md")),
+    ];
+
+    let mut blocks = Vec::new();
+
+    for (label, path) in &candidates {
+        match std::fs::read_to_string(path) {
+            Ok(content) => {
+                let trimmed = content.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+
+                let byte_len = content.len();
+                let mtime_str = std::fs::metadata(path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| {
+                        let dt: chrono::DateTime<chrono::Utc> = t.into();
+                        format!(", modified {}", dt.format("%Y-%m-%d"))
+                    })
+                    .unwrap_or_default();
+
+                let body = if content.len() > MAX_FILE_BYTES {
+                    let mut end = MAX_FILE_BYTES;
+                    while !content.is_char_boundary(end) && end > 0 {
+                        end -= 1;
+                    }
+                    eprintln!(
+                        "[instructions] Truncating {} from {} bytes to {} bytes",
+                        label, byte_len, end
+                    );
+                    format!(
+                        "{}\n\n[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
+                        &content[..end],
+                        end,
+                        byte_len
+                    )
+                } else {
+                    content
+                };
+
+                blocks.push(format!(
+                    "## {} ({} bytes{})\n\n{}",
+                    label, byte_len, mtime_str, body
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Normal case: file simply not present
+            }
+            Err(e) => {
+                eprintln!(
+                    "[instructions] Failed to read instruction file {}: {}",
+                    label, e
+                );
             }
         }
     }
-    None
+
+    if blocks.is_empty() {
+        None
+    } else {
+        Some(blocks.join("\n\n---\n\n"))
+    }
 }
 
 /// A parsed rule file from `.kervan/rules/*.md`.
@@ -600,12 +659,9 @@ pub fn build_system_prompt(config: &QueryLoopConfig) -> Option<Vec<Value>> {
         config.cwd.display()
     ));
 
-    // 3. Project instructions from KERVAN.md (rarely changes mid-session)
+    // 3. Project instructions from AGENTS.md / KERVAN.md
     if let Some(instructions) = &config.project_instructions {
-        parts.push(format!(
-            "# Project Instructions (from KERVAN.md)\n\n{}",
-            instructions
-        ));
+        parts.push(format!("# Project Instructions\n\n{}", instructions));
     }
 
     // 4. Project rules from .kervan/rules/*.md (path-filtered from cache)

@@ -106,10 +106,10 @@ pub(super) async fn scm_spec_run(
 ) -> ScmFlow {
     let spec_engine = engine::spec_engine::SpecEngine::new(work_cwd.clone());
     let mut conn_guard = writer.lock().await;
-    let task = if let Some(_tid) = &task_id {
-        // Find specific task
-        match spec_engine.next_task(&feature_name) {
-            Ok(t) => t,
+    let task = if let Some(tid) = &task_id {
+        // Find specific task or error
+        match spec_engine.get_task(&feature_name, tid) {
+            Ok(t) => Some(t),
             Err(e) => {
                 let _ = conn_guard.send_error(Some(id), -32001, e.to_string()).await;
                 return ScmFlow::Continue;

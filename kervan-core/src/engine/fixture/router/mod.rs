@@ -62,7 +62,10 @@ pub(crate) use crate::brand::ARTIFACT_URN_PREFIX;
 const FIXTURE_CHAIN_PAYLOAD_KEY: &str = "fixture_chain_id";
 
 /// Write site of [`FIXTURE_CHAIN_PAYLOAD_KEY`]: stamps the originating
-/// run's chain id onto a delivery envelope's payload.
+/// run's chain id onto a delivery envelope's payload. Authentication is the
+/// envelope's own Ed25519 attestation (verified against the pinned sender on
+/// the receive path), so no separate symmetric tag is needed — and reusing
+/// the Ed25519 seed as an HMAC key could never validate across nodes.
 pub(super) fn stamp_chain(envelope: &mut MailboxEnvelope, chain: &str) {
     envelope.payload[FIXTURE_CHAIN_PAYLOAD_KEY] = serde_json::json!(chain);
 }
@@ -104,7 +107,10 @@ fn is_minted_chain(chain: &str) -> bool {
 /// values, or values outside the minted shapes) yields `None` — a fresh
 /// chain at the fire. A malformed value is skipped, not fatal: a corrupted
 /// payload must not blind the breaker to a legitimate fixture envelope
-/// behind it in the same batch.
+/// behind it in the same batch. Authentication is handled upstream by the
+/// receive path's Ed25519 attestation check against the pinned sender, so a
+/// remote chain stamped by a different node is accepted here just like a
+/// local one.
 pub(crate) fn fixture_chain_from_delivered(envelopes: &[MailboxEnvelope]) -> Option<String> {
     envelopes.iter().find_map(|e| {
         e.payload
@@ -287,9 +293,8 @@ async fn route_run_output(
     let RouteDecision::Deliver(mut envelope) = decision else {
         return;
     };
-    // Provenance stamp (issue #162): the producing run's chain id rides the
-    // payload so the receiving node's drain notify re-enters this chain and
-    // the hop breaker sees the fixture→fixture hop.
+    // Provenance stamp (issue #162, #519): the producing run's chain id rides
+    // the payload; the envelope's Ed25519 attestation authenticates it end to end.
     stamp_chain(&mut envelope, chain);
     let run = &spec.id;
     if let Err(e) = mailbox.send(*envelope).await {

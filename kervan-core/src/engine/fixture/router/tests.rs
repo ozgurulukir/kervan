@@ -414,6 +414,45 @@ fn chain_round_trip_survives_max_length_fixture_id() {
     );
 }
 
+#[test]
+fn chain_provenance_accepted_across_distinct_node_identities() {
+    // The old symmetric HMAC was stamped with the producer's identity secret
+    // but verified with the receiver's, so every remote-delivered chain was
+    // discarded. Authentication now rides the envelope's Ed25519 attestation
+    // (verified against the pinned producer on the receive path), and a
+    // legitimately stamped chain from a different node must be accepted.
+    let producer = NodeIdentity::generate(Some("producer".to_string()));
+    let receiver = NodeIdentity::generate(Some("receiver".to_string()));
+    assert_ne!(producer.node_id, receiver.node_id);
+
+    let mut envelope = MailboxEnvelope::new(
+        producer.node_urn.clone(),
+        receiver.node_urn.clone(),
+        MailboxMessageType::ContextHandoff,
+        serde_json::json!({ "text": "fixture output" }),
+    );
+    stamp_chain(&mut envelope, "sched:remote-brief:1700");
+
+    // The receive path verifies the sender's attestation against the pinned
+    // producer key — never the receiver's secret.
+    let signed = envelope.signed(&producer).expect("sign");
+    assert!(signed.verify_attestation(&producer.public_key_base64));
+
+    assert_eq!(
+        fixture_chain_from_delivered(&[signed]),
+        Some("sched:remote-brief:1700".to_string())
+    );
+
+    // An envelope with no chain key still yields no provenance (fresh chain).
+    let unstamped = MailboxEnvelope::new(
+        producer.node_urn.clone(),
+        receiver.node_urn.clone(),
+        MailboxMessageType::StatusPing,
+        serde_json::json!({ "text": "human mail" }),
+    );
+    assert_eq!(fixture_chain_from_delivered(&[unstamped]), None);
+}
+
 // ---------- slot integration (local loopback: no network) ----------
 
 /// The mapped envelope must land in the real mailbox with the right

@@ -108,6 +108,9 @@ pub struct TaskDocument {
 /// Spec 引擎错误类型
 #[derive(Debug, thiserror::Error)]
 pub enum SpecError {
+    #[error("Invalid feature name: {0}")]
+    InvalidFeatureName(String),
+
     #[error("Spec not found: {0}")]
     NotFound(String),
 
@@ -134,6 +137,25 @@ pub enum SpecError {
 
     #[error("Config parse error: {0}")]
     ConfigError(#[from] serde_json::Error),
+}
+
+/// Validate that a feature name is safe for filesystem paths (#514).
+pub fn validate_feature_name(name: &str) -> Result<(), SpecError> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.starts_with('.')
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(SpecError::InvalidFeatureName(format!(
+            "Feature name '{}' must contain only alphanumeric characters, dashes, and underscores without path traversal",
+            name
+        )));
+    }
+    Ok(())
 }
 
 // ─── TaskTracker ───────────────────────────────────────────────────────────────
@@ -385,6 +407,22 @@ impl TaskTracker {
         }
     }
 
+    pub fn find_task<'a>(doc: &'a TaskDocument, task_id: &str) -> Option<&'a TaskItem> {
+        Self::find_task_recursive(&doc.tasks, task_id)
+    }
+
+    fn find_task_recursive<'a>(tasks: &'a [TaskItem], task_id: &str) -> Option<&'a TaskItem> {
+        for task in tasks {
+            if task.id == task_id {
+                return Some(task);
+            }
+            if let Some(child) = Self::find_task_recursive(&task.children, task_id) {
+                return Some(child);
+            }
+        }
+        None
+    }
+
     fn find_next_pending(tasks: &[TaskItem]) -> Option<&TaskItem> {
         for task in tasks {
             if task.children.is_empty() {
@@ -441,24 +479,30 @@ impl SpecStore {
         Ok(())
     }
 
+    /// Get the validated path for a feature directory.
+    pub fn feature_dir(&self, feature_name: &str) -> Result<PathBuf, SpecError> {
+        validate_feature_name(feature_name)?;
+        Ok(self.base_dir.join(feature_name))
+    }
+
     /// Create a new spec directory.
     pub fn create_spec_dir(&self, feature_name: &str) -> Result<PathBuf, SpecError> {
-        let dir = self.base_dir.join(feature_name);
+        let dir = self.feature_dir(feature_name)?;
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
     }
 
     /// Check if a spec exists.
     pub fn spec_exists(&self, feature_name: &str) -> bool {
-        self.base_dir
-            .join(feature_name)
-            .join(".config.json")
-            .exists()
+        match self.feature_dir(feature_name) {
+            Ok(dir) => dir.join(".config.json").exists(),
+            Err(_) => false,
+        }
     }
 
     /// Read the spec config.
     pub fn read_config(&self, feature_name: &str) -> Result<SpecConfig, SpecError> {
-        let path = self.base_dir.join(feature_name).join(".config.json");
+        let path = self.feature_dir(feature_name)?.join(".config.json");
         if !path.exists() {
             return Err(SpecError::NotFound(feature_name.to_string()));
         }
@@ -469,7 +513,7 @@ impl SpecStore {
 
     /// Write the spec config.
     pub fn write_config(&self, feature_name: &str, config: &SpecConfig) -> Result<(), SpecError> {
-        let dir = self.base_dir.join(feature_name);
+        let dir = self.feature_dir(feature_name)?;
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(".config.json");
         let json = serde_json::to_string_pretty(config)?;
@@ -479,7 +523,7 @@ impl SpecStore {
 
     /// Read a document file (requirements.md, design.md, tasks.md).
     pub fn read_doc(&self, feature_name: &str, filename: &str) -> Result<String, SpecError> {
-        let path = self.base_dir.join(feature_name).join(filename);
+        let path = self.feature_dir(feature_name)?.join(filename);
         if !path.exists() {
             return Err(SpecError::NotFound(format!(
                 "{}/{}",
@@ -496,7 +540,7 @@ impl SpecStore {
         filename: &str,
         content: &str,
     ) -> Result<(), SpecError> {
-        let dir = self.base_dir.join(feature_name);
+        let dir = self.feature_dir(feature_name)?;
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(filename);
         std::fs::write(&path, content)?;
@@ -662,6 +706,15 @@ impl SpecEngine {
         let content = self.store.read_doc(feature_name, "tasks.md")?;
         let doc = TaskTracker::parse(&content)?;
         Ok(TaskTracker::next_pending(&doc).cloned())
+    }
+
+    /// Get a specific task by id, or error if not found (#514).
+    pub fn get_task(&self, feature_name: &str, task_id: &str) -> Result<TaskItem, SpecError> {
+        let content = self.store.read_doc(feature_name, "tasks.md")?;
+        let doc = TaskTracker::parse(&content)?;
+        TaskTracker::find_task(&doc, task_id)
+            .cloned()
+            .ok_or_else(|| SpecError::TaskNotFound(task_id.to_string()))
     }
 
     /// Update a task's status.

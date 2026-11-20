@@ -2076,28 +2076,42 @@ mod tests {
         let kervan_dir = dir.path().join(".kervan");
         std::fs::create_dir_all(&kervan_dir).unwrap();
         std::fs::write(kervan_dir.join("KERVAN.md"), "Use Rust conventions").unwrap();
-        let result = load_project_instructions(dir.path());
-        assert_eq!(result, Some("Use Rust conventions".to_string()));
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("## .kervan/KERVAN.md"));
+        assert!(result.contains("Use Rust conventions"));
     }
 
     #[test]
     fn test_load_project_instructions_root_file() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Root instructions").unwrap();
-        let result = load_project_instructions(dir.path());
-        assert_eq!(result, Some("Root instructions".to_string()));
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("## KERVAN.md"));
+        assert!(result.contains("Root instructions"));
+    }
+
+    #[test]
+    fn test_load_project_instructions_agents_md() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "Architecture guidelines").unwrap();
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("## AGENTS.md"));
+        assert!(result.contains("Architecture guidelines"));
     }
 
     #[test]
     fn test_load_project_instructions_priority() {
-        // .kervan/KERVAN.md takes priority over KERVAN.md
+        // Both .kervan/KERVAN.md and KERVAN.md are loaded without shadowing (#508)
         let dir = tempfile::tempdir().unwrap();
         let kervan_dir = dir.path().join(".kervan");
         std::fs::create_dir_all(&kervan_dir).unwrap();
         std::fs::write(kervan_dir.join("KERVAN.md"), "Priority content").unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Fallback content").unwrap();
-        let result = load_project_instructions(dir.path());
-        assert_eq!(result, Some("Priority content".to_string()));
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("Priority content"));
+        assert!(result.contains("Fallback content"));
+        assert!(result.contains("## .kervan/KERVAN.md"));
+        assert!(result.contains("## KERVAN.md"));
     }
 
     #[test]
@@ -2108,8 +2122,9 @@ mod tests {
         // Empty file in .kervan/ should be skipped
         std::fs::write(kervan_dir.join("KERVAN.md"), "").unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Fallback content").unwrap();
-        let result = load_project_instructions(dir.path());
-        assert_eq!(result, Some("Fallback content".to_string()));
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("Fallback content"));
+        assert!(!result.contains(".kervan/KERVAN.md"));
     }
 
     #[test]
@@ -2131,6 +2146,31 @@ mod tests {
         assert!(result.is_none());
     }
 
+    #[test]
+    fn test_load_project_instructions_truncates_at_multibyte_char_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        // Place a 3-byte character so it straddles byte 32768 (the 32 KiB
+        // cap): 32767 ASCII bytes, then '€' starting at byte 32767.
+        let mut content = "a".repeat(32 * 1024 - 1);
+        content.push('€');
+        content.push_str("tail after boundary");
+        let total = content.len();
+        std::fs::write(dir.path().join("AGENTS.md"), &content).unwrap();
+
+        // Must not panic slicing at a mid-character byte offset, and the
+        // warning must report the backed-off boundary plus the true size.
+        let result = load_project_instructions(dir.path()).expect("instructions load");
+        assert!(result.contains(&format!("## AGENTS.md ({} bytes", total)));
+        assert!(result.contains(&format!(
+            "[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
+            32 * 1024 - 1,
+            total
+        )));
+        // The straddling character and everything after it were cut off.
+        assert!(!result.contains('€'));
+        assert!(!result.contains("tail after boundary"));
+    }
+
     // --- build_system_prompt with project_instructions tests ---
 
     #[test]
@@ -2142,7 +2182,7 @@ mod tests {
         let system = build_system_prompt(&config);
         assert!(system.is_some());
         let text = system.unwrap()[0]["text"].as_str().unwrap().to_string();
-        assert!(text.contains("# Project Instructions (from KERVAN.md)"));
+        assert!(text.contains("# Project Instructions"));
         assert!(text.contains("Always use snake_case"));
     }
 
