@@ -10,7 +10,6 @@ describe("isRpcMethodAllowed", () => {
       "talkTail",
       "searchHistory",
       "projectsList",
-      "projectsNew",
       "config.model",
       "switchModel",
       "toolHealth",
@@ -18,20 +17,13 @@ describe("isRpcMethodAllowed", () => {
       "specNew",
       "specShow",
       "specStatus",
-      "specRun",
       "specEdit",
-      "gitCommit",
       "memoryList",
       "memoryAdd",
-      "memoryDelete",
       "cronList",
-      "cronAdd",
-      "cronToggle",
-      "cronRemove",
       "listMcpServers",
       "mcpRefresh",
       "taskList",
-      "taskCreate",
       "taskStop",
       "teamList",
       "catalogWhy",
@@ -61,6 +53,21 @@ describe("isRpcMethodAllowed", () => {
       42,
     ]) {
       assert.equal(isRpcMethodAllowed(m as never), false, String(m));
+    }
+  });
+
+  test("durable-state mutators are not reachable through the passthrough", () => {
+    for (const m of [
+      "cronAdd",
+      "cronToggle",
+      "cronRemove",
+      "taskCreate",
+      "specRun",
+      "gitCommit",
+      "memoryDelete",
+      "projectsNew",
+    ]) {
+      assert.equal(isRpcMethodAllowed(m), false, m);
     }
   });
 

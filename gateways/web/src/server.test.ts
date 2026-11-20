@@ -34,6 +34,71 @@ describe("server startup logging security", () => {
   });
 });
 
+describe("startup log redaction (#555)", () => {
+  const serverPath = fs.existsSync(path.resolve("gateways/web/src/server.ts"))
+    ? path.resolve("gateways/web/src/server.ts")
+    : path.resolve("src/server.ts");
+
+  test("the startup banner omits the token from every token source", async () => {
+    const { startupLogLines } = await import("./server.js");
+    const sources: Array<[string, string]> = [
+      ["KERVAN_WEB_TOKEN", "env-token-abcdef0123456789"],
+      ["cfg.web.token", "config-token-0123456789abcdef"],
+      ["generated hex", "9f8e7d6c5b4a39281706f5e4d3c2b1a0"],
+    ];
+    for (const [label, token] of sources) {
+      const output = startupLogLines(
+        "0.0.0.0",
+        8080,
+        token,
+        "/work",
+        42,
+        "/public",
+      ).join("\n");
+      assert.equal(output.includes(token), false, label);
+      assert.match(
+        output,
+        /http:\/\/localhost:8080\/\?token=\[REDACTED\]/,
+        label,
+      );
+      assert.match(output, /Address: localhost:8080/, label);
+    }
+  });
+
+  test("the operator-facing address survives the logger's redaction", async () => {
+    const { startupLogLines } = await import("./server.js");
+    const { redactSensitiveText } = await import("kervan-ipc/logger");
+    const logged = startupLogLines(
+      "0.0.0.0",
+      8080,
+      "secret-token-abcdef",
+      "/work",
+      42,
+      "/public",
+    )
+      .map(redactSensitiveText)
+      .join("\n");
+    assert.match(logged, /Address: localhost:8080/);
+    assert.equal(logged.includes("secret-token-abcdef"), false);
+  });
+
+  test("no logger call interpolates the expected token", () => {
+    const code = fs.readFileSync(serverPath, "utf-8");
+    assert.doesNotMatch(code, /logger\.\w+\([^)]*expectedToken/);
+    // The upgrade-path redaction stays in place alongside the banner fix.
+    assert.match(code, /\$1token=\[REDACTED\]/);
+  });
+
+  test("the message handler sends a fixed error instead of daemon detail", () => {
+    const code = fs.readFileSync(serverPath, "utf-8");
+    assert.match(code, /message: "Internal error; see gateway log\."/);
+    assert.doesNotMatch(
+      code,
+      /ws\.send\(JSON\.stringify\(\{ type: "error", message: err\.message \}\)\)/,
+    );
+  });
+});
+
 describe("assistant markdown sanitization", () => {
   test("app.js never assigns raw marked.parse output to innerHTML", () => {
     // Mutation guard for the XSS fix: every marked.parse call site must go

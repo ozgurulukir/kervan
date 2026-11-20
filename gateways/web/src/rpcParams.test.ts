@@ -48,20 +48,20 @@ describe("sanitizeRpcParams", () => {
       /'model' is required/,
     );
 
-    const wrongType = sanitizeRpcParams("gitCommit", { message: 42 });
+    const wrongType = sanitizeRpcParams("specShow", { feature_name: 42 });
     assert.equal(wrongType.ok, false);
     assert.match(
       wrongType.ok === false ? wrongType.error : "",
-      /'message' must be a string/,
+      /'feature_name' must be a string/,
     );
 
-    const empty = sanitizeRpcParams("memoryDelete", { id: "  " });
+    const empty = sanitizeRpcParams("specShow", { feature_name: "  " });
     assert.equal(empty.ok, false);
   });
 
   test("non-object params are rejected for object-schema methods", () => {
     for (const raw of [undefined, null, "string", 42, ["array"]]) {
-      const res = sanitizeRpcParams("gitCommit", raw);
+      const res = sanitizeRpcParams("specShow", raw);
       assert.equal(res.ok, false, String(raw));
       assert.match(
         res.ok === false ? res.error : "",
@@ -91,16 +91,7 @@ describe("sanitizeRpcParams", () => {
     assert.match(bad.ok === false ? bad.error : "", /'count' must be a number/);
   });
 
-  test("nullable string params accept null (specRun task_id, catalog at)", () => {
-    const res = sanitizeRpcParams("specRun", {
-      feature_name: "auth",
-      task_id: null,
-    });
-    assert.deepEqual(res.ok && res.params, {
-      feature_name: "auth",
-      task_id: null,
-    });
-
+  test("nullable string params accept null (catalog at)", () => {
     const str = sanitizeRpcParams("catalogWhy", {
       urn_or_path: "urn:kervan:artifact:x",
       at: "42",
@@ -110,7 +101,7 @@ describe("sanitizeRpcParams", () => {
       at: "42",
     });
 
-    const bad = sanitizeRpcParams("specRun", { feature_name: "a", task_id: 5 });
+    const bad = sanitizeRpcParams("catalogWhy", { urn_or_path: "u", at: 5 });
     assert.equal(bad.ok, false);
   });
 
@@ -121,19 +112,12 @@ describe("sanitizeRpcParams", () => {
       ["talkTail", { count: 100 }],
       ["searchHistory", { query: "q", max_results: 20 }],
       ["projectsList", undefined],
-      ["projectsNew", { cwd: "/p", description: "d" }],
       ["switchModel", { model: "m" }],
       ["specNew", { feature_name: "f", workflow: "requirements" }],
       ["specShow", { feature_name: "f" }],
-      ["specRun", { feature_name: "f", task_id: null }],
       ["specEdit", { feature_name: "f", phase: "requirements" }],
-      ["gitCommit", { message: "msg" }],
       ["memoryAdd", { content: "c" }],
-      ["memoryDelete", { id: "id" }],
-      ["cronAdd", { name: "n", schedule: "* * * * *", prompt: "p" }],
-      ["cronToggle", { id: "id" }],
       ["mcpRefresh", { server: "s" }],
-      ["taskCreate", { description: "d", prompt: "p" }],
       ["taskStop", { task_id: "id" }],
       ["catalogWhy", { urn_or_path: "u", at: "9" }],
       ["catalogHistory", { urn_or_path: "u", limit: 100 }],
@@ -145,21 +129,32 @@ describe("sanitizeRpcParams", () => {
     }
   });
 
-  test("a forged cronAdd cannot repoint the schedule at another cwd", () => {
-    // cwd is deliberately absent from the cronAdd schema (#468): the
-    // browser never sends it, and dropping it pins schedules to the
-    // session's own directory.
-    const res = sanitizeRpcParams("cronAdd", {
-      name: "n",
-      schedule: "* * * * *",
-      prompt: "p",
-      cwd: "/attacker/dir",
-    });
-    assert.deepEqual(res.ok && res.params, {
-      name: "n",
-      schedule: "* * * * *",
-      prompt: "p",
-    });
+  test("durable-state mutators are rejected by the allowlist and the schema map", () => {
+    for (const m of [
+      "cronAdd",
+      "cronToggle",
+      "cronRemove",
+      "taskCreate",
+      "specRun",
+      "gitCommit",
+      "memoryDelete",
+      "projectsNew",
+    ]) {
+      assert.equal(isRpcMethodAllowed(m), false, m);
+      const res = sanitizeRpcParams(m, {});
+      assert.equal(res.ok, false, m);
+      assert.match(res.ok === false ? res.error : "", /No param schema/, m);
+    }
+  });
+
+  test("no remaining passthrough schema accepts a cwd", () => {
+    const schemaPath = fs.existsSync(
+      path.resolve("gateways/web/src/rpcParams.ts"),
+    )
+      ? path.resolve("gateways/web/src/rpcParams.ts")
+      : path.resolve("src/rpcParams.ts");
+    const code = fs.readFileSync(schemaPath, "utf-8");
+    assert.doesNotMatch(code, /\bcwd\s*:/);
   });
 
   test("methods outside the allowlist have no schema (fail closed)", () => {
