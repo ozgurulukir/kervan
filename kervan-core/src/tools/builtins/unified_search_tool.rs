@@ -256,14 +256,18 @@ impl UnifiedSearchTool {
                         });
                     }
 
-                    // Enforce the shared LocalOnly decision on hybrid hits.
-                    let mut excluded = Vec::new();
-                    for h in &del_hits {
-                        if self.is_project_local_only(&h.project, local_project).await {
-                            excluded.push(h.project.clone());
+                    // Enforce LocalOnly on cross-project/federated hits only.
+                    // A local agent must still see its own deliverables even
+                    // when the store is configured LocalOnly.
+                    if cross_project {
+                        let mut excluded = Vec::new();
+                        for h in &del_hits {
+                            if self.is_project_local_only(&h.project, local_project).await {
+                                excluded.push(h.project.clone());
+                            }
                         }
+                        del_hits.retain(|h| !excluded.contains(&h.project));
                     }
-                    del_hits.retain(|h| !excluded.contains(&h.project));
                 }
             }
 
