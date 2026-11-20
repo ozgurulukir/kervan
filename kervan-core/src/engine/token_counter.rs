@@ -19,7 +19,7 @@ pub struct TokenBaseline {
 }
 
 /// Tracks input-token usage per session, calibrated against real API responses.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TokenCounter {
     /// Last known input token count from API (authoritative).
     last_known_input_tokens: Option<u64>,
@@ -174,9 +174,11 @@ impl TokenCounter {
 
     /// Persist the current calibration state to disk for fast recovery.
     ///
-    /// Writes to `~/.kervan/sessions/{session_id}.baseline.json`.
+    /// Writes to `~/.kervan/sessions/{session_id}.baseline.json` via a unique
+    /// temp file plus atomic rename, and awaits the write so shutdown cannot
+    /// drop a pending baseline and readers never observe a torn file.
     /// No-op if no calibration has been performed yet.
-    pub fn save_baseline(&self, session_id: &str) {
+    pub async fn save_baseline(&self, session_id: &str) {
         if let Some(tokens) = self.last_known_input_tokens {
             let baseline = TokenBaseline {
                 last_known_input_tokens: tokens,
@@ -184,12 +186,17 @@ impl TokenCounter {
             };
             if let Some(path) = Self::baseline_path(session_id) {
                 if let Ok(data) = serde_json::to_string(&baseline) {
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn(async move {
-                            let _ = tokio::fs::write(&path, data).await;
-                        });
-                    } else {
-                        let _ = std::fs::write(&path, data);
+                    // Reuse the canonical atomic writer (unique temp + rename,
+                    // symlink checks, secure perms) on the blocking pool and
+                    // await it so a shutdown cannot drop the baseline.
+                    let result = tokio::task::spawn_blocking(move || {
+                        crate::engine::session_persistence::atomic_write(&path, &data)
+                    })
+                    .await;
+                    if let Err(error) = result {
+                        eprintln!(
+                            "[token-counter] WARNING: baseline persistence task failed: {error}"
+                        );
                     }
                 }
             }

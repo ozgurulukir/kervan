@@ -520,10 +520,10 @@ impl QueryEngine {
     }
 
     /// Seed the new session's memory with a summary from a previous session.
-    pub fn seed_session_memory(&self, summary: &str) {
+    pub async fn seed_session_memory(&self, summary: &str) {
         if let Some(ref sm) = self.config.session_memory {
             if !summary.is_empty() {
-                sm.update(summary.to_string());
+                sm.update(summary.to_string()).await;
             }
         }
     }

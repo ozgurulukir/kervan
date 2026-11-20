@@ -211,7 +211,7 @@ pub async fn lc_restore_session_history(
                         let mut engine = session.engine_write().await;
                         engine.set_messages(messages);
                         engine.load_token_baseline(&rid).await;
-                        engine.seed_session_memory(&old_summary);
+                        engine.seed_session_memory(&old_summary).await;
 
                         eprintln!(
                             "Resumed session {} ({} entries → {} messages)",

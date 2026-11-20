@@ -7,6 +7,30 @@ import { describe } from "node:test";
 import { IpcClient } from "./client.js";
 import { unixSocketTest } from "./socketTestSupport.js";
 
+/** Write a frame in byte-exact pieces so each arrives as its own `data` event. */
+function writeChunks(socket: net.Socket, buf: Buffer, cuts: number[]): void {
+  let start = 0;
+  const pieces: Buffer[] = [];
+  for (const cut of cuts) {
+    pieces.push(buf.subarray(start, cut));
+    start = cut;
+  }
+  pieces.push(buf.subarray(start));
+  pieces.forEach((piece, i) => {
+    setTimeout(() => socket.write(piece), i * 10);
+  });
+}
+
+/** Build a JSON-RPC response frame whose `result.text` is the given raw bytes. */
+function textResponseFrame(id: unknown, textBytes: Buffer): Buffer {
+  const head = Buffer.from(
+    `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"text":"`,
+    "utf-8",
+  );
+  const tail = Buffer.from('"}}\n', "utf-8");
+  return Buffer.concat([head, textBytes, tail]);
+}
+
 async function withServer(
   handler: (socket: net.Socket, request: Record<string, unknown>) => void,
   run: (socketPath: string, server: net.Server) => Promise<void>,
@@ -278,28 +302,79 @@ describe("IpcClient connection hardening (#463)", () => {
   );
 
   unixSocketTest(
-    "preserves multibyte UTF-8 characters split across chunk boundaries (#539)",
+    "preserves a 3-byte character split across chunk boundaries (#539)",
     async () => {
       await withServer(
         (socket, request) => {
-          // Multibyte string (Chinese + emojis): "你好世界 🚀🎉"
-          const payload =
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: request.id,
-              result: { text: "你好世界 🚀🎉" },
-            }) + "\n";
-          const buf = Buffer.from(payload, "utf-8");
-          // Split mid-multibyte sequence
-          const mid = 42;
-          socket.write(buf.subarray(0, mid));
-          setTimeout(() => socket.write(buf.subarray(mid)), 10);
+          const text = Buffer.from("你好世界 🚀🎉", "utf-8");
+          const buf = textResponseFrame(request.id, text);
+          // The 42-byte head ends on the opening quote; byte 42 is 你's lead
+          // byte E4. Cut at 43 so chunk 1 ends on E4 and chunk 2 starts on
+          // the continuation bytes BD A0 — both halves are invalid UTF-8 on
+          // their own and per-chunk toString() corrupts them.
+          writeChunks(socket, buf, [43]);
         },
         async (socketPath) => {
           const client = new IpcClient({ requestTimeoutMs: 1000 });
           await client.connect(socketPath);
           const result = await client.request<{ text: string }>("ping");
           assert.equal(result.text, "你好世界 🚀🎉");
+          await client.disconnect();
+        },
+      );
+    },
+  );
+
+  unixSocketTest(
+    "reassembles a 4-byte emoji split across three chunks (#539)",
+    async () => {
+      await withServer(
+        (socket, request) => {
+          const text = Buffer.from("你好世界 🚀🎉", "utf-8");
+          const buf = textResponseFrame(request.id, text);
+          // The rocket 🚀 (F0 9F 9A 80) starts after "你好世界 " (13 bytes).
+          // Cut after each of its first three bytes so no chunk holds a
+          // complete codepoint.
+          const rocketStart = 42 + Buffer.byteLength("你好世界 ", "utf-8");
+          writeChunks(socket, buf, [
+            rocketStart + 1,
+            rocketStart + 2,
+            rocketStart + 3,
+          ]);
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 1000 });
+          await client.connect(socketPath);
+          const result = await client.request<{ text: string }>("ping");
+          assert.equal(result.text, "你好世界 🚀🎉");
+          await client.disconnect();
+        },
+      );
+    },
+  );
+
+  unixSocketTest(
+    "recovers after an invalid byte split before a multibyte char (#539)",
+    async () => {
+      await withServer(
+        (socket, request) => {
+          // "ok " + lone invalid byte 0xFF + 你 (E4 BD A0). The invalid byte
+          // must become U+FFFD without corrupting the following character,
+          // even when that character is itself split across chunks.
+          const text = Buffer.concat([
+            Buffer.from("ok ", "utf-8"),
+            Buffer.from([0xff]),
+            Buffer.from("你", "utf-8"),
+          ]);
+          const buf = textResponseFrame(request.id, text);
+          const invalidEnd = 42 + Buffer.byteLength("ok ", "utf-8") + 1;
+          writeChunks(socket, buf, [invalidEnd, invalidEnd + 1]);
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 1000 });
+          await client.connect(socketPath);
+          const result = await client.request<{ text: string }>("ping");
+          assert.equal(result.text, "ok \uFFFD你");
           await client.disconnect();
         },
       );

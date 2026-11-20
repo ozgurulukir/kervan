@@ -1925,6 +1925,11 @@ fn start_fixture_engine(shared: &SharedState) {
 pub(super) async fn graceful_stop(shared: &SharedState) {
     eprintln!("[daemon] graceful shutdown: persisting sessions...");
     shared.session_registry.persist_all().await;
+    // The mesh peer seq high-water marks are debounced in memory; flush the
+    // pending ones before exit so a restart does not replay processed events.
+    if let Some(ref bridge) = shared.mesh_bridge {
+        bridge.flush_peer_seqs().await;
+    }
     shared.mcp_manager.shutdown_all().await;
     eprintln!("[daemon] graceful shutdown: sessions persisted, MCP servers stopped");
 }

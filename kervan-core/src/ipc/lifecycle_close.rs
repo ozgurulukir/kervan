@@ -99,7 +99,7 @@ pub async fn lc_session_close(
                         ));
 
                         let summary = summary_parts.join("\n");
-                        sm.update(summary);
+                        sm.update(summary).await;
                         eprintln!("Session memory saved on close ({} chars)", sm.get().len());
                     }
                 }

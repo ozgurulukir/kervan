@@ -168,7 +168,7 @@ pub async fn update_session_memory_background(
     match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), round_trip).await {
         Ok(Ok(summary_text)) => {
             if !summary_text.trim().is_empty() {
-                session_memory.update(summary_text);
+                session_memory.update(summary_text).await;
                 session_memory.set_message_count(msg_count);
                 eprintln!(
                     "Session memory updated ({} chars, at msg #{})",
