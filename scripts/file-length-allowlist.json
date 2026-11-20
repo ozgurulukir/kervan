@@ -60,7 +60,10 @@
   "kervan-core/src/engine/catalog/events/mod.rs": 847,
   "kervan-core/src/engine/catalog/events/types.rs": 316,
   "kervan-core/src/engine/catalog/federation/mod.rs": 615,
-  "kervan-core/src/engine/catalog/freshness.rs": 905,
+  "kervan-core/src/engine/catalog/freshness.rs": {
+    "max": 389,
+    "reason": "extracted unit tests to tests/catalog_freshness_tests.rs (#509)"
+  },
   "kervan-core/src/engine/catalog/history/graph.rs": 451,
   "kervan-core/src/engine/catalog/layers/artifacts.rs": 303,
   "kervan-core/src/engine/catalog/layers/prompts.rs": 307,
