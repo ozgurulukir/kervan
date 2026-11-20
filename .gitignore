@@ -72,7 +72,6 @@ docs/history/
 .audit389/
 .commandcode/
 .eslint-style-audit.mjs
-BAOCLAW.md
 .arch_audit_tmp/
 **/.arch_audit_tmp/
 kervan-core/audit-security-report.md
