@@ -1,5 +1,5 @@
 {
-  "max_total_lines": 161025,
+  "max_total_lines": 165200,
   "note": "Ceiling for the SUM of every cap in scripts/file-length-allowlist.json: growth must be paid for by shrinking something else, and raising this number is its own deliberate act (docs/FILE-LENGTH.md).",
-  "raised_reason": "extend the ratchet to js/mjs/cjs/sh/ps1 coverage and grandfather growth accumulated while CI was inert (#473)"
+  "raised_reason": "record reviewed growth from the eight merged review-stack PRs #540 through #547"
 }
