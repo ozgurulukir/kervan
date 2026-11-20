@@ -19,7 +19,8 @@ Kervan is a personal coding-agent monorepo: a Rust daemon and CLI (`kervan-core`
 - `ts-ipc/` — TypeScript shared IPC client library (`kervan-ipc`), CLI (`cli.ts`), TUI, and Gateway SDK (`gateway/commandBridge.ts`).
 - `gateways/` — Chat surface gateways (`telegram/`, `feishu/`, `whatsapp/`, `web/`) connecting to the daemon over `$XDG_RUNTIME_DIR/kervan.sock`.
 - `docs/` — Canonical technical documentation (`INTERNALS.md`, `CONFIGURATION.md`, `TEAMS.md`, etc.; `README.zh-CN.md` mirrors).
-- `.kervan/skills/` — Domain skills loaded by the agent (e.g. `fleet-mesh`).
+- Instruction files, in load order: `AGENTS.md` (tracked) → `.kervan/KERVAN.md` (tracked, project notes) → `KERVAN.md` (gitignored, machine-local operator notes). All three are inlined for every agent, so put durable shared rules here and machine-specific paths, schedules, or credentials-adjacent notes in `KERVAN.md`.
+- `.kervan/skills/` — Domain skills, loaded on demand via `Skill(skill: "<name>")` (`__list__` prints the catalog). The runtime list is authoritative: check it before improvising a multi-stage workflow. `scripts/sync-skills-catalog.sh` regenerates the human-readable catalog inside the machine-local `KERVAN.md` between `<!-- KERVAN:SKILLS_REGISTRY_START/END -->` — run it after adding or renaming a skill.
 
 ---
 
@@ -39,6 +40,10 @@ Debian 13 (trixie), x86_64, Rust 1.97+, Bun 1.3+, Node 24 / npm 11.
   - Typecheck: `npm run typecheck` (from repo root)
   - Tests: `npm run test` (from repo root, runs Node/tsx test suites across all workspaces)
   - Prettier: `npx prettier --check <paths>` / `npx prettier --write <paths>`
+- **Team DAG runner** (`kervan-team`; `validate`/`dot` are offline, `run` needs the daemon):
+  - `kervan-team validate <dag.json>` — cycles, unsatisfied dependencies, schema drift; prints the execution plan.
+  - `kervan-team run <dag.json | "task">` — execute the DAG (falls back to offline).
+  - `kervan-team dot <dag.json>` — Graphviz rendering of the graph.
 - **Pre-commit gate**:
   - `lint-staged` runs automatically on `git commit`, executing Prettier, ESLint, `tsc`, `cargo clippy`, `cargo check`, and `rustfmt` on staged files.
 - **Deploy to live daemon**:
@@ -92,6 +97,7 @@ Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) 
 
 ## 4. Conventions & Testing
 
+- **Merge Gate**: no PR merges without an independent adversarial review by an agent that did not author it — the reviewer reads to refute, not to approve, and reports findings as `file:line` + severity + repro. A blocking finding is fixed inside the same PR and re-reviewed; the author never self-approves.
 - **Wire-or-remove**: Connect dead-but-useful code, delete the rest. No compensating hacks, no `#[allow(dead_code)]`.
 - **Documentation Parity**: Behavior changes must ship with documentation updates (`docs/INTERNALS.md`, `docs/README.zh-CN.md`, and relevant `.kervan/skills/`) in the same commit.
 - **Attribution Discipline**: Repo artifacts (docs, code comments, commit messages) must not name third-party projects as inspiration sources — describe the mechanism. Credits live only in `ATTRIBUTION.md`.
@@ -101,7 +107,30 @@ Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) 
 
 ---
 
-## 5. Gotchas & Edge Cases
+## 5. PR-Review Automation (`kervan-team` DAG cron)
+
+Two tracked DAG fixtures drive automated PR review:
+
+- `kervan-core/tests/fixtures/pr_review_renai_dag.json` — 6 agents, 3 waves: 4 parallel root reviewers → `decision_maker` → `executor`.
+- `kervan-core/tests/fixtures/pr_review_tandem_dag.json` — 7 agents, 3 waves: 5 parallel root reviewers (the four above plus `tooling_integrity`, which hunts rustfmt/clippy/ameba duplication) → `decision_maker` → `executor`. It targets a second repository, so extending this pattern elsewhere means a new fixture, not new code.
+- Drivers are operator-local, not repo content: `~/.kervan/cron/{renai,tandem}-pr-manager.sh` on crontab `0 */12 * * *`. Each run walks every open non-draft PR, `sed`-templates the fixture's `${PR_NUMBER}` placeholder into a temp file, runs `kervan-team validate` as a cheap schema-drift guard, then `kervan-team run`. One PR failing does not abort the loop.
+
+**DAG JSON schema.** A malformed file fails loudly (`Invalid DAG JSON: missing field \`created_at\``), so the fixture is the contract:
+
+- Top level: `id`, `name`, `task`, `mode: "dag"`, `status`, `agents[]`, `budget`, `shared_state`, `created_at`, `total_tokens`, `total_cost_usd`.
+- Per agent: `id`, `name`, `prompt`, `status`, `dependencies[]`, optional `output_file`.
+
+**Decision model.** `decision_maker` applies team approval with AND semantics — one objection blocks:
+
+- Merge only when no root reviewer returns `BLOCKING`. One `BLOCKING` ⇒ `REQUEST_CHANGES`; nits only ⇒ `APPROVE_WITH_NITS` (comment, no merge); all clean ⇒ `APPROVE` + merge via `gh pr merge <n> --squash --delete-branch`.
+- The verdict is machine-readable: `VERDICT` / `TEAM_APPROVED` / `JULES_AUTHORED` / `ACTION` (`MERGE` | `PING_JULES` | `COMMENT_ONLY` | `LEAVE_HUMAN`) / `NITS` / `BLOCKING`.
+- `executor` never merges without `TEAM_APPROVED=true`; on a conflict or a stale base it forces nothing and degrades to `LEAVE_HUMAN`; `@jules` feedback starts with `@jules` and every item carries `file:line` plus the fix.
+
+This automation is a convenience, not the merge gate of §4 — a cron verdict cannot override an independent human/agent review.
+
+---
+
+## 6. Gotchas & Edge Cases
 
 - Recording through `&QueryLoopConfig` needs interior mutability (`Mutex` + manual `Clone`).
 - One-shot CLI auto-allows permission asks; the user's live daemon may have Bash wildcard rules — isolate with a temp `XDG_RUNTIME_DIR` + `HOME`.
