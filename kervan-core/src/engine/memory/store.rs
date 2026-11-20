@@ -16,6 +16,15 @@ use crate::engine::memory::decay::{boost_on_recall, days_since_anchor, decay_sco
 use crate::engine::security::validate_memory_content;
 
 const MEMORY_FILE: &str = "memory.jsonl";
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Unique sibling temp path for a whole-file rewrite. Several processes own a
+/// store over the same file, so the name carries the pid and a counter — a
+/// fixed name lets one writer truncate and publish another's partial body.
+fn temp_path_for(path: &std::path::Path) -> std::path::PathBuf {
+    let suffix = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("jsonl.tmp.{}.{}", std::process::id(), suffix))
+}
 
 /// Quiet window for recall persistence. The first recall in a burst writes
 /// immediately; subsequent recalls coalesce into ONE trailing write so the
@@ -308,6 +317,7 @@ impl MemoryStore {
         path: &std::path::Path,
         entries: &[MemoryEntry],
     ) -> Result<(), MemoryError> {
+        use tokio::io::AsyncWriteExt;
         let lines: Vec<String> = entries
             .iter()
             .map(serde_json::to_string)
@@ -317,12 +327,35 @@ impl MemoryStore {
         } else {
             lines.join("\n") + "\n"
         };
-        // Write to a sibling temp file and rename: a crash mid-write must
-        // never leave a truncated active file (the reader would degrade to
-        // "empty memory" on the surviving partial line).
-        let tmp = path.with_extension("jsonl.tmp");
-        tokio::fs::write(&tmp, body.as_bytes()).await?;
-        tokio::fs::rename(&tmp, path).await?;
+        // Write to a unique sibling temp and rename: a crash mid-write must
+        // never leave a truncated active file, and a fixed temp name would let
+        // one process publish another's partial body (#561).
+        let tmp = temp_path_for(path);
+        let result = async {
+            let mut file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .await?;
+            file.write_all(body.as_bytes()).await?;
+            file.sync_all().await?;
+            drop(file);
+            tokio::fs::rename(&tmp, path).await?;
+            // Fsync the parent so the rename itself survives a crash. Windows
+            // has no portable directory fsync; the rename stays atomic there.
+            #[cfg(unix)]
+            if let Some(parent) = path.parent() {
+                if let Ok(dir) = tokio::fs::File::open(parent).await {
+                    let _ = dir.sync_all().await;
+                }
+            }
+            Ok::<(), std::io::Error>(())
+        }
+        .await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&tmp).await;
+        }
+        result?;
         ensure_private_perms_async(path).await;
         Ok(())
     }
@@ -1672,5 +1705,77 @@ mod tests {
             )
             .await;
         assert!(rejected.is_err());
+    }
+
+    #[test]
+    fn temp_path_is_unique_per_writer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("memory.jsonl");
+        let a = temp_path_for(&path);
+        let b = temp_path_for(&path);
+        assert_ne!(a, b, "each writer must get a distinct temp path");
+        let name = a.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("memory.jsonl.tmp."), "got {name}");
+        assert!(name.contains(&std::process::id().to_string()), "got {name}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_rewrites_never_publish_a_partial_body() {
+        // Two writers rewrite the same file concurrently (#561). Each body is
+        // internally complete; the published file must equal one whole body,
+        // never an interleaved or truncated mix.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("memory.jsonl");
+
+        for round in 0..8 {
+            let writer_a: Vec<MemoryEntry> = (0..40)
+                .map(|i| {
+                    entry(
+                        &format!("a{i}"),
+                        &format!("writer-a-{i}"),
+                        MemoryCategory::Fact,
+                        0.5,
+                    )
+                })
+                .collect();
+            let writer_b: Vec<MemoryEntry> = (0..40)
+                .map(|i| {
+                    entry(
+                        &format!("b{i}"),
+                        &format!("writer-b-{i}"),
+                        MemoryCategory::Fact,
+                        0.5,
+                    )
+                })
+                .collect();
+
+            let (ra, rb) = tokio::join!(
+                MemoryStore::write_all_async(&path, &writer_a),
+                MemoryStore::write_all_async(&path, &writer_b),
+            );
+            ra.expect("writer A must succeed");
+            rb.expect("writer B must succeed");
+
+            let content = std::fs::read_to_string(&path).expect("read published file");
+            let published: Vec<MemoryEntry> = content
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| {
+                    serde_json::from_str::<MemoryEntry>(line)
+                        .expect("every published line must be complete JSON")
+                })
+                .collect();
+            assert_eq!(
+                published.len(),
+                40,
+                "round {round}: published a partial body"
+            );
+            let all_a = published.iter().all(|e| e.content.starts_with("writer-a-"));
+            let all_b = published.iter().all(|e| e.content.starts_with("writer-b-"));
+            assert!(
+                all_a || all_b,
+                "round {round}: published an interleaved mix of two writers"
+            );
+        }
     }
 }

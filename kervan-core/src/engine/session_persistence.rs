@@ -12,6 +12,7 @@
 //! └── archive/               # archived sessions (>7 days inactive)
 //! ```
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -721,6 +722,130 @@ fn copy_directory(source: &Path, target: &Path) -> io::Result<()> {
 
 // ── Archive Stale Sessions ──
 
+fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
+    value.parse::<DateTime<Utc>>().ok().or_else(|| {
+        chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.fZ")
+            .ok()
+            .map(|ndt| DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc))
+    })
+}
+
+fn file_mtime(path: &Path) -> Option<DateTime<Utc>> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    Some(DateTime::<Utc>::from(modified))
+}
+
+/// Resolve a registry entry's activity time: `last_active`, then `created_at`,
+/// then the transcript's mtime. An unparseable timestamp must not exempt the
+/// row from retention forever (#562).
+fn resolve_last_active(entry: &RegistryEntry, sessions_dir: &Path) -> Option<DateTime<Utc>> {
+    if let Some(dt) = parse_timestamp(&entry.last_active) {
+        return Some(dt);
+    }
+    eprintln!(
+        "[session-persist] WARNING: unparseable last_active '{}' for session {}; trying created_at",
+        entry.last_active, entry.session_id
+    );
+    if let Some(dt) = parse_timestamp(&entry.created_at) {
+        return Some(dt);
+    }
+    eprintln!(
+        "[session-persist] WARNING: unparseable created_at '{}' for session {}; trying file mtime",
+        entry.created_at, entry.session_id
+    );
+    session_artifact_path(sessions_dir, &entry.session_id, "jsonl")
+        .ok()
+        .and_then(|p| file_mtime(&p))
+        .or_else(|| {
+            session_file_path(sessions_dir, &entry.session_id)
+                .ok()
+                .and_then(|p| file_mtime(&p))
+        })
+}
+
+/// Archive stale `*.jsonl` transcripts that have no registry row ("orphans"),
+/// using the file's mtime as the activity timestamp (#562). Returns the
+/// archived ids and their moves so the caller can roll them back atomically.
+fn archive_orphan_transcripts(
+    sessions_dir: &Path,
+    archive: &Path,
+    registry_ids: &HashSet<String>,
+    max_age_days: u64,
+    now: DateTime<Utc>,
+) -> (Vec<String>, Vec<(PathBuf, PathBuf)>) {
+    let mut archived = Vec::new();
+    let mut moved_artifacts = Vec::new();
+    let Ok(read_dir) = fs::read_dir(sessions_dir) else {
+        return (archived, moved_artifacts);
+    };
+    // Collect first: archiving renames files out of the directory we walk.
+    let paths: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).collect();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(session_id) = name.strip_suffix(".jsonl") else {
+            continue;
+        };
+        if registry_ids.contains(session_id) || !is_valid_session_id(session_id) {
+            continue;
+        }
+        let Some(modified) = file_mtime(&path) else {
+            continue;
+        };
+        if now.signed_duration_since(modified).num_days() <= max_age_days as i64 {
+            continue;
+        }
+        match archive_session_artifacts(sessions_dir, archive, session_id) {
+            Ok(mut moved) => {
+                archived.push(session_id.to_string());
+                moved_artifacts.append(&mut moved);
+            }
+            Err(error) => eprintln!(
+                "[session-persist] WARNING: failed to archive orphan session {session_id}: {error}"
+            ),
+        }
+    }
+    (archived, moved_artifacts)
+}
+
+/// Open the cross-session index that sits beside the sessions directory.
+/// Never creates a database: a missing index has nothing to prune, and
+/// falling back to the default path would touch the real `~/.kervan` from
+/// tests using an injected sessions dir.
+fn open_cross_session_db(
+    sessions_dir: &Path,
+) -> Option<crate::engine::cross_session_db::CrossSessionDb> {
+    let db_path = sessions_dir.parent()?.join("cross_session.db");
+    if !db_path.exists() {
+        return None;
+    }
+    match crate::engine::cross_session_db::CrossSessionDb::with_path(&db_path) {
+        Ok(db) => Some(db),
+        Err(e) => {
+            eprintln!("[session-persist] WARNING: could not open cross-session index: {e}");
+            None
+        }
+    }
+}
+
+/// Best-effort prune of archived sessions from the cross-session index (#562).
+fn prune_cross_session_index(sessions_dir: &Path, session_ids: &[String]) {
+    if session_ids.is_empty() {
+        return;
+    }
+    let Some(db) = open_cross_session_db(sessions_dir) else {
+        return;
+    };
+    for id in session_ids {
+        if let Err(e) = db.delete_session(id) {
+            eprintln!(
+                "[session-persist] WARNING: could not prune cross-session records for {id}: {e}"
+            );
+        }
+    }
+}
+
 /// Move sessions inactive for more than `max_age_days` to the archive/ subdirectory.
 ///
 /// This only operates on files on disk — in-memory sessions are not affected
@@ -747,19 +872,9 @@ fn archive_stale_sessions_unlocked(
             eprintln!("[session-persist] WARNING: skipped invalid session ID during archive");
             continue;
         }
-        // Parse last_active timestamp
-        let last_active = entry
-            .last_active
-            .parse::<DateTime<Utc>>()
-            .or_else(|_| {
-                chrono::NaiveDateTime::parse_from_str(&entry.last_active, "%Y-%m-%dT%H:%M:%S%.fZ")
-                    .map(|ndt| DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc))
-            })
-            .ok();
-
-        let last_active = match last_active {
-            Some(dt) => dt,
-            None => continue, // Skip unparseable timestamps
+        // last_active → created_at → file mtime; a bad row must not be exempt (#562).
+        let Some(last_active) = resolve_last_active(entry, sessions_dir) else {
+            continue;
         };
 
         let age = now.signed_duration_since(last_active);
@@ -794,6 +909,17 @@ fn archive_stale_sessions_unlocked(
         }
     }
 
+    // Transcripts with no registry row are otherwise never archived (#562).
+    let registry_ids: HashSet<String> = index
+        .sessions
+        .iter()
+        .map(|e| e.session_id.clone())
+        .collect();
+    let (orphans, mut orphan_moved) =
+        archive_orphan_transcripts(sessions_dir, &archive, &registry_ids, max_age_days, now);
+    archived.extend(orphans);
+    moved_artifacts.append(&mut orphan_moved);
+
     // Remove archived sessions from the registry index
     if !archived.is_empty() {
         let mut new_index = index;
@@ -805,6 +931,8 @@ fn archive_stale_sessions_unlocked(
             return Err(error);
         }
     }
+
+    prune_cross_session_index(sessions_dir, &archived);
 
     Ok(archived)
 }
@@ -908,10 +1036,27 @@ fn archive_team_sessions_unlocked(sessions_dir: &Path, team_id: &str) -> io::Res
         }
     }
 
+    // Sweep stale transcripts that never got a registry row (#562).
+    let registry_ids: HashSet<String> = index
+        .sessions
+        .iter()
+        .map(|e| e.session_id.clone())
+        .collect();
+    let (orphans, _orphan_moved) = archive_orphan_transcripts(
+        sessions_dir,
+        &archive,
+        &registry_ids,
+        DEFAULT_ARCHIVE_AGE_DAYS,
+        Utc::now(),
+    );
+    archived.extend(orphans);
+
     if !archived.is_empty() {
         index.sessions.retain(|e| !archived.contains(&e.session_id));
         save_registry_unlocked(sessions_dir, &index)?;
     }
+
+    prune_cross_session_index(sessions_dir, &archived);
 
     Ok(archived)
 }
@@ -977,21 +1122,7 @@ pub fn delete_session(sessions_dir: &Path, session_id: &str) -> io::Result<()> {
     let res = save_registry_unlocked(sessions_dir, &index);
 
     // Also clean up CrossSessionDb records (#513).
-    let db_path = sessions_dir
-        .parent()
-        .map(|p| p.join("cross_session.db"))
-        .filter(|p| p.exists());
-    let db_res = match db_path {
-        Some(p) => crate::engine::cross_session_db::CrossSessionDb::with_path(&p),
-        None => crate::engine::cross_session_db::CrossSessionDb::new(),
-    };
-    if let Ok(db) = db_res {
-        if let Err(e) = db.delete_session(session_id) {
-            eprintln!(
-                "[session-persist] WARNING: could not delete cross-session records for {session_id}: {e}"
-            );
-        }
-    }
+    prune_cross_session_index(sessions_dir, &[session_id.to_string()]);
 
     res
 }
@@ -1952,5 +2083,136 @@ mod tests {
         // Idempotency check: repeated calls do not error or overwrite custom changes
         let workspace_again = default_home_workspace_dir_in(&kervan_dir);
         assert_eq!(workspace_again, workspace);
+    }
+
+    fn set_file_mtime(path: &Path, modified: std::time::SystemTime) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+
+    fn old_time() -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)
+    }
+
+    #[test]
+    fn test_archive_sweeps_orphan_transcripts_by_mtime() {
+        let dir = make_test_dir();
+        let sessions_dir = dir.path().join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+
+        // A stale transcript with no registry row at all (#562).
+        let orphan = sessions_dir.join("orphan-session.jsonl");
+        fs::write(&orphan, "{\"event\":\"chunk\"}\n").unwrap();
+        set_file_mtime(&orphan, old_time());
+
+        // A recent orphan must be left alone.
+        let fresh = sessions_dir.join("fresh-orphan.jsonl");
+        fs::write(&fresh, "line\n").unwrap();
+
+        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        assert_eq!(archived, vec!["orphan-session".to_string()]);
+        assert!(sessions_dir
+            .join("archive")
+            .join("orphan-session.jsonl")
+            .exists());
+        assert!(fresh.exists(), "a recent orphan must not be archived");
+    }
+
+    #[test]
+    fn test_archive_unparseable_last_active_falls_back_to_created_at() {
+        let dir = make_test_dir();
+        let sessions_dir = dir.path().join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "bad-last-active",
+            "/tmp",
+            "2025-01-01T00:00:00Z", // created_at: stale
+            "not-a-timestamp",      // last_active: unparseable
+            SessionType::User,
+            None,
+        )
+        .unwrap();
+        fs::write(sessions_dir.join("bad-last-active.jsonl"), "line\n").unwrap();
+
+        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        assert_eq!(archived, vec!["bad-last-active".to_string()]);
+        assert!(sessions_dir
+            .join("archive")
+            .join("bad-last-active.jsonl")
+            .exists());
+    }
+
+    #[test]
+    fn test_archive_unparseable_timestamps_fall_back_to_file_mtime() {
+        let dir = make_test_dir();
+        let sessions_dir = dir.path().join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "bad-both",
+            "/tmp",
+            "garbage-created",
+            "garbage-active",
+            SessionType::User,
+            None,
+        )
+        .unwrap();
+        let path = sessions_dir.join("bad-both.jsonl");
+        fs::write(&path, "line\n").unwrap();
+        set_file_mtime(&path, old_time());
+
+        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        assert_eq!(archived, vec!["bad-both".to_string()]);
+        assert!(sessions_dir.join("archive").join("bad-both.jsonl").exists());
+    }
+
+    #[test]
+    fn test_archive_prunes_cross_session_index() {
+        use crate::engine::cross_session_db::{CrossSessionDb, SessionIndex};
+
+        let dir = make_test_dir();
+        let sessions_dir = dir.path().join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+        let db_path = dir.path().join("cross_session.db");
+        let db = CrossSessionDb::with_path(&db_path).unwrap();
+        db.index_session(SessionIndex {
+            id: "pruned-session".to_string(),
+            cwd: "/tmp".to_string(),
+            model: "test".to_string(),
+            started_at: "2025-01-01T00:00:00Z".to_string(),
+            ended_at: "2025-01-01T00:05:00Z".to_string(),
+            turn_count: 1,
+            cost_usd: 0.01,
+        })
+        .unwrap();
+        db.index_message("pruned-session", "user", "prune me", "2025-01-01T00:01:00Z")
+            .unwrap();
+        drop(db);
+
+        upsert_registry_entry_with_type(
+            &sessions_dir,
+            "pruned-session",
+            "/tmp",
+            "2025-01-01T00:00:00Z",
+            "2025-01-01T00:00:00Z",
+            SessionType::User,
+            None,
+        )
+        .unwrap();
+        fs::write(sessions_dir.join("pruned-session.jsonl"), "line\n").unwrap();
+
+        let archived = archive_stale_sessions(&sessions_dir, 7).unwrap();
+        assert_eq!(archived, vec!["pruned-session".to_string()]);
+
+        let reopened = CrossSessionDb::with_path(&db_path).unwrap();
+        assert!(
+            reopened.get_recent_sessions(10).is_empty(),
+            "archived session must be pruned from the cross-session index"
+        );
+        assert!(reopened.get_session_messages("pruned-session").is_empty());
     }
 }
