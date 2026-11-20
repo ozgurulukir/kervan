@@ -450,4 +450,149 @@ mod tests {
         assert!(snippet.chars().count() <= 201);
         assert!(snippet.ends_with('…'));
     }
+
+    use crate::api::client::ApiClientConfig;
+    use crate::api::openai_client::OpenAiSseStream;
+    use crate::api::unified::UnifiedClient;
+    use crate::engine::query_engine::{AdaptiveCompactTracker, MicroCompactConfig, ThinkingConfig};
+    use bytes::Bytes;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    fn make_test_config() -> QueryLoopConfig {
+        let (_abort_tx, abort_rx) = watch::channel(false);
+        QueryLoopConfig {
+            expanded_tools: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            api_client: Arc::new(UnifiedClient::new_anthropic(ApiClientConfig {
+                api_key: "test".to_string(),
+                base_url: None,
+                max_retries: None,
+                api_path: None,
+            })),
+            tools: vec![],
+            model: "test-model".to_string(),
+            max_turns: None,
+            cwd: PathBuf::from("/tmp"),
+            custom_system_prompt: None,
+            append_system_prompt: None,
+            project_instructions: None,
+            git_info: None,
+            thinking_config: ThinkingConfig::Disabled,
+            abort_rx,
+            session_id: None,
+            fallback_models: vec![],
+            max_retries_per_model: 2,
+            token_counter: Arc::new(tokio::sync::Mutex::new(
+                crate::engine::token_counter::TokenCounter::new(200_000, 0.7),
+            )),
+            parent_turn_id: None,
+            agent_label: None,
+            team_id: None,
+            task_id: None,
+            session_memory: None,
+            compact_fail_count: 0,
+            recent_messages_for_rules: vec![],
+            file_cache: None,
+            tool_result_store: None,
+            initial_budget: None,
+            cached_rules_raw: vec![],
+            adaptive_compact: AdaptiveCompactTracker::new(),
+            tool_health: Arc::new(crate::engine::tool_health::ToolHealthTracker::new()),
+            permission: None,
+            telemetry: None,
+            evolution: None,
+            max_budget_usd: None,
+            max_tokens_budget: None,
+            max_tokens: 16_384,
+            micro_compact: MicroCompactConfig::default(),
+            context_window: 200_000,
+            auto_compact_threshold_ratio: 0.7,
+            sessions_dir: None,
+            api_timeout_secs: 300,
+        }
+    }
+
+    fn openai_stream(frames: &[&str]) -> UnifiedStream {
+        let items: Vec<Result<Bytes, reqwest::Error>> = frames
+            .iter()
+            .map(|f| Ok(Bytes::from(format!("{f}\n\n"))))
+            .collect();
+        UnifiedStream::OpenAi(OpenAiSseStream::new(futures::stream::iter(items)))
+    }
+
+    const PARTIAL_FRAME: &str =
+        r#"data: {"choices":[{"delta":{"content":"partial answer"},"finish_reason":null}]}"#;
+
+    /// Regression (issue #560): an OpenAI-compatible stream that emits text
+    /// then closes without `[DONE]` must be classified as a retryable
+    /// truncation, never as a completed turn.
+    #[tokio::test]
+    async fn bare_eof_without_done_is_retryable_truncation() {
+        let stream = openai_stream(&[PARTIAL_FRAME]);
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::RetryableError(err) => assert_eq!(err.code, "stream_truncated"),
+            StreamIngest::Continue(_) => panic!("bare EOF reported as Complete"),
+            StreamIngest::Aborted => panic!("bare EOF reported as Aborted"),
+            StreamIngest::Fatal(_) => panic!("bare EOF reported as Fatal"),
+        }
+    }
+
+    /// The real `[DONE]` sentinel must still yield a completed turn.
+    #[tokio::test]
+    async fn real_done_yields_complete_turn() {
+        let stream = openai_stream(&[PARTIAL_FRAME, "data: [DONE]"]);
+        let (tx, _rx) = mpsc::channel(16);
+        let mut messages: Vec<Message> = Vec::new();
+        let config = make_test_config();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: None,
+            cache_read_input_tokens: None,
+        };
+        let mut cost = CostTracker::new();
+
+        let result = ingest_stream_events(
+            stream,
+            &mut messages,
+            &tx,
+            &config,
+            &mut usage,
+            &mut cost,
+            1,
+            std::time::Instant::now(),
+        )
+        .await;
+
+        match result {
+            StreamIngest::Continue(turn) => assert_eq!(turn.content_blocks.len(), 1),
+            StreamIngest::RetryableError(_) => panic!("real [DONE] reported as truncated"),
+            StreamIngest::Aborted => panic!("real [DONE] reported as Aborted"),
+            StreamIngest::Fatal(_) => panic!("real [DONE] reported as Fatal"),
+        }
+    }
 }

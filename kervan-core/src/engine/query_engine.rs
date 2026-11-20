@@ -2172,9 +2172,10 @@ mod tests {
         assert!(!result.contains("tail after boundary"));
     }
 
-    // Regression (issue #548): the total budget is spent in deterministic
+    // Regression (issue #548 / #560): the total budget is spent in deterministic
     // order (AGENTS.md → .kervan/KERVAN.md → KERVAN.md); later files are the
-    // first to be truncated when it runs out, with a visible warning.
+    // first to be truncated, and the FULL block (header + body + warning) is
+    // charged against the cap so the injected string never exceeds it.
     #[test]
     fn test_instruction_total_budget_truncates_later_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -2184,16 +2185,50 @@ mod tests {
         std::fs::write(kervan_dir.join("KERVAN.md"), "B".repeat(100)).unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "C".repeat(100)).unwrap();
 
+        let cap = 300;
         let result =
-            load_project_instructions_with_caps(dir.path(), 1000, 100).expect("instructions load");
-        // All three blocks are present; the first fits, the others are cut.
+            load_project_instructions_with_caps(dir.path(), 1000, cap).expect("instructions load");
+        assert!(
+            result.len() <= cap,
+            "injected instructions exceed cap: {result}"
+        );
         assert!(result.contains("## AGENTS.md (100 bytes"));
         assert!(result.contains("## .kervan/KERVAN.md (100 bytes"));
-        assert!(result.contains("## KERVAN.md (100 bytes"));
+        // The last file ran out of budget and was dropped entirely.
         assert!(
-            result.matches("[WARNING: Truncated").count() >= 2,
-            "later files must show a visible truncation warning: {result}"
+            !result.contains("## KERVAN.md"),
+            "later file must be cut first"
         );
+        // The middle file was cut mid-body and shows the visible warning.
+        assert!(
+            result.matches("[WARNING: Truncated").count() >= 1,
+            "truncated file must show a visible warning: {result}"
+        );
+    }
+
+    // Regression (issue #560): with three oversized files and a total cap
+    // smaller than a full block, the rendered string must never exceed the cap.
+    #[test]
+    fn test_instruction_total_budget_never_exceeds_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let kervan_dir = dir.path().join(".kervan");
+        std::fs::create_dir_all(&kervan_dir).unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "A".repeat(100)).unwrap();
+        std::fs::write(kervan_dir.join("KERVAN.md"), "B".repeat(100)).unwrap();
+        std::fs::write(dir.path().join("KERVAN.md"), "C".repeat(100)).unwrap();
+
+        let cap = 100;
+        let result =
+            load_project_instructions_with_caps(dir.path(), 1000, cap).expect("instructions load");
+        assert!(
+            result.len() <= cap,
+            "injected instructions exceed the {cap}-byte cap: {} bytes",
+            result.len()
+        );
+        // The first file wins the budget; the other two are dropped.
+        assert!(result.contains("## AGENTS.md (100 bytes"));
+        assert!(!result.contains("## .kervan/KERVAN.md"));
+        assert!(!result.contains("## KERVAN.md"));
     }
 
     // Regression (issue #548): a file far above the cap is read with a bounded

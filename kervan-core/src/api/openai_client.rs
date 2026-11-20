@@ -453,7 +453,9 @@ struct ToolCallState {
 }
 
 impl OpenAiSseStream {
-    fn new(stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static) -> Self {
+    pub(crate) fn new(
+        stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+    ) -> Self {
         Self {
             inner: Box::pin(stream),
             buffer: String::new(),
@@ -841,11 +843,13 @@ impl Stream for OpenAiSseStream {
                 }
                 Poll::Ready(None) => {
                     if !self.finished {
-                        // Stream ended without `[DONE]`: close every open
-                        // block so tool calls and trailing text are not lost.
+                        // Upstream EOF without `[DONE]` (issue #560): close
+                        // open blocks so buffered tool/text deltas are not
+                        // lost, but do NOT synthesize a terminal MessageStop.
+                        // Its absence is the signal the ingest loop uses to
+                        // classify the answer as truncated and retry it.
                         let mut closing = Vec::new();
                         self.close_open_blocks(&mut closing);
-                        closing.push(Ok(ApiStreamEvent::MessageStop));
                         self.finished = true;
                         self.pending_events.extend(closing);
                     }
@@ -1065,7 +1069,9 @@ mod tests {
     }
 
     /// Regression (issue #437): a stream that ends without `[DONE]` still
-    /// closes its open tool and text blocks.
+    /// closes its open tool and text blocks. Issue #560: bare EOF must NOT
+    /// synthesize the terminal MessageStop — its absence marks the answer as
+    /// truncated so the ingest loop retries it.
     #[test]
     fn stream_without_done_closes_tool_and_text_blocks() {
         let frames = vec![
@@ -1081,7 +1087,12 @@ mod tests {
             stops >= 2,
             "text and tool blocks must both be closed, got {stops}"
         );
-        assert!(matches!(events.last(), Some(ApiStreamEvent::MessageStop)));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ApiStreamEvent::MessageStop)),
+            "bare EOF must not synthesize a terminal MessageStop (issue #560)"
+        );
     }
 
     /// Regression (issue #437): `\n\n`, `\r\n\r\n` and `\r\r` separators all

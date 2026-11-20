@@ -41,6 +41,48 @@ fn read_instruction_file(path: &Path, max_bytes: usize) -> std::io::Result<(Stri
     Ok((content, file_size))
 }
 
+/// Separator injected between rendered instruction blocks.
+const BLOCK_SEPARATOR: &str = "\n\n---\n\n";
+
+/// Longest UTF-8-safe prefix of `s` that fits in `max_bytes`.
+fn truncate_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+/// Body of a truncated block: UTF-8-safe content plus the visible warning
+/// marker. The marker is kept whenever it fits; when the remaining budget is
+/// too small even for the marker, the content is still emitted so a tiny total
+/// cap does not drop the first file entirely.
+fn fit_truncated_body(content: String, byte_len: usize, body_budget: usize) -> String {
+    let mut body = content;
+    truncate_utf8(&mut body, body_budget);
+    loop {
+        let warning = format!(
+            "\n\n[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
+            body.len(),
+            byte_len
+        );
+        if body.len() + warning.len() <= body_budget {
+            body.push_str(&warning);
+            return body;
+        }
+        let overflow = body.len() + warning.len() - body_budget;
+        if overflow >= body.len() {
+            // Not enough room for the marker even with zero content.
+            return body;
+        }
+        let target = body.len() - overflow;
+        truncate_utf8(&mut body, target);
+    }
+}
+
 /// Caps-aware loader. Separate from the public entry point so tests can pin
 /// small budgets without touching process-wide config state.
 pub fn load_project_instructions_with_caps(
@@ -56,13 +98,51 @@ pub fn load_project_instructions_with_caps(
 
     let mut blocks: Vec<String> = Vec::new();
     let mut breakdown: Vec<String> = Vec::new();
+    // Count the FULL rendered block — header + body (+ warning) plus the
+    // separator between blocks — never just the body text (issue #560).
     let mut budget_used = 0usize;
 
     for (label, path) in &candidates {
-        let remaining = max_total_bytes.saturating_sub(budget_used);
-        let effective_cap = max_file_bytes.min(remaining);
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                eprintln!(
+                    "[instructions] Failed to read instruction file {}: {}",
+                    label, e
+                );
+                continue;
+            }
+        };
+        let byte_len = meta.len() as usize;
+        if byte_len == 0 {
+            continue; // truly empty file
+        }
 
-        let (content, byte_len) = match read_instruction_file(path, effective_cap) {
+        let mtime_str = meta
+            .modified()
+            .ok()
+            .map(|t| {
+                let dt: chrono::DateTime<chrono::Utc> = t.into();
+                format!(", modified {}", dt.format("%Y-%m-%d"))
+            })
+            .unwrap_or_default();
+        let header = format!("## {} ({} bytes{})\n\n", label, byte_len, mtime_str);
+
+        let sep_len = if blocks.is_empty() {
+            0
+        } else {
+            BLOCK_SEPARATOR.len()
+        };
+        let remaining = max_total_bytes.saturating_sub(budget_used.saturating_add(sep_len));
+        if remaining <= header.len() {
+            // No room for even the header; later files are truncated first.
+            continue;
+        }
+        let body_budget = remaining - header.len();
+        let effective_cap = max_file_bytes.min(body_budget);
+
+        let (content, _) = match read_instruction_file(path, effective_cap) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
@@ -73,42 +153,28 @@ pub fn load_project_instructions_with_caps(
                 continue;
             }
         };
-        if byte_len == 0 {
-            continue; // truly empty file
-        }
         if effective_cap > 0 && content.trim().is_empty() {
             continue; // whitespace-only file
         }
 
-        let mtime_str = std::fs::metadata(path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .map(|t| {
-                let dt: chrono::DateTime<chrono::Utc> = t.into();
-                format!(", modified {}", dt.format("%Y-%m-%d"))
-            })
-            .unwrap_or_default();
-
         let body = if byte_len > effective_cap {
-            let end = content.len();
             eprintln!(
                 "[instructions] Truncating {} from {} bytes to {} bytes",
-                label, byte_len, end
+                label,
+                byte_len,
+                content.len()
             );
-            format!(
-                "{}\n\n[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
-                &content[..end], end, byte_len
-            )
+            fit_truncated_body(content, byte_len, body_budget)
         } else {
             content
         };
 
-        budget_used = budget_used.saturating_add(body.len());
+        let block = format!("{}{}", header, body);
+        budget_used = budget_used
+            .saturating_add(sep_len)
+            .saturating_add(block.len());
         breakdown.push(format!("{} {}", label, byte_len));
-        blocks.push(format!(
-            "## {} ({} bytes{})\n\n{}",
-            label, byte_len, mtime_str, body
-        ));
+        blocks.push(block);
     }
 
     // One greppable line per load, on the happy path too (issue #548).
@@ -122,7 +188,7 @@ pub fn load_project_instructions_with_caps(
     if blocks.is_empty() {
         None
     } else {
-        Some(blocks.join("\n\n---\n\n"))
+        Some(blocks.join(BLOCK_SEPARATOR))
     }
 }
 
