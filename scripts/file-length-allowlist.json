@@ -206,8 +206,8 @@
     "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509)"
   },
   "kervan-core/src/ipc/server.rs": {
-    "max": 475,
-    "reason": "PR #498 ipc and git hardening"
+    "max": 499,
+    "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
   },
   "kervan-core/src/main.rs": {
     "max": 1565,
