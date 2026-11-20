@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::path::Path;
 
 use super::path_utils::resolve_and_validate_path;
 use crate::tools::trait_def::*;
@@ -123,6 +124,31 @@ impl Tool for GlobTool {
     }
 }
 
+/// A result is usable only when every component from `base_dir` down to it is
+/// a real entry (no symlinks) and the leaf is a regular file. The `glob` crate
+/// resolves symlinked directories and `Path::is_file` follows links, so either
+/// would otherwise leak paths outside the workspace.
+fn is_contained_regular_file(path: &Path, base_dir: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(base_dir) else {
+        return false;
+    };
+    if rel.as_os_str().is_empty() {
+        return false;
+    }
+    let mut current = base_dir.to_path_buf();
+    for component in rel.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.is_file())
+        .unwrap_or(false)
+}
+
 /// Core glob search function exposed for testing.
 ///
 /// Searches for files matching the given glob pattern under `base_dir`,
@@ -155,18 +181,19 @@ pub fn glob_search(
     let mut truncated = false;
 
     for path in entries.flatten() {
-        if path.is_file() {
-            if files.len() >= max_results {
-                truncated = true;
-                break;
-            }
-            let relative = path
-                .strip_prefix(cwd)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .to_string();
-            files.push(relative);
+        if !is_contained_regular_file(&path, base_dir) {
+            continue;
         }
+        if files.len() >= max_results {
+            truncated = true;
+            break;
+        }
+        let relative = path
+            .strip_prefix(cwd)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+        files.push(relative);
     }
 
     Ok(GlobResult { files, truncated })
@@ -450,5 +477,46 @@ mod tests {
                 pattern
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_glob_search_skips_escaping_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        std::fs::write(root.join("inside.txt"), "inside").unwrap();
+
+        // A symlinked directory points out of the workspace, and a symlinked
+        // file points straight at an outside file.
+        symlink(&outside, root.join("linked")).unwrap();
+        symlink(outside.join("secret.txt"), root.join("leak.txt")).unwrap();
+
+        let direct = glob_search("linked/*.txt", &root, &root, 100).unwrap();
+        assert!(
+            direct.files.is_empty(),
+            "symlinked directory must not be traversed: {:?}",
+            direct.files
+        );
+
+        let recursive = glob_search("**/*.txt", &root, &root, 100).unwrap();
+        assert!(
+            recursive.files.iter().any(|f| f.ends_with("inside.txt")),
+            "regular in-workspace file must still be listed: {:?}",
+            recursive.files
+        );
+        assert!(
+            !recursive
+                .files
+                .iter()
+                .any(|f| f.contains("secret") || f.contains("leak")),
+            "no path through a symlink may be listed: {:?}",
+            recursive.files
+        );
     }
 }
