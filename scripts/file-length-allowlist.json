@@ -41,8 +41,8 @@
   },
   "kervan-core/src/bin/kervan-team.rs": 1300,
   "kervan-core/src/config.rs": {
-    "max": 3167,
-    "reason": "mcp_allow_project_scope global-only config key (#458)"
+    "max": 3096,
+    "reason": "split serde and io tests into sub-200-line test modules (#509)"
   },
   "kervan-core/src/discovery/frontmatter.rs": 559,
   "kervan-core/src/discovery/mcp_config_tests.rs": 329,
