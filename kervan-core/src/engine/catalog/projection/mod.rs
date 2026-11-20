@@ -437,7 +437,11 @@ impl FreshnessProjection {
             }
             "EntryRemoved" | "catalog.entry_removed" => {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&event.payload) {
-                    let urn = val.get("urn").and_then(|v| v.as_str()).unwrap_or("");
+                    let urn = val
+                        .get("urn")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| event.stream_id.strip_prefix("entry/"))
+                        .unwrap_or("");
                     if !urn.is_empty() {
                         let mut graph = self.graph.write().await;
                         graph.remove_entry(urn);
@@ -449,7 +453,11 @@ impl FreshnessProjection {
             }
             "EntryInvalidated" | "catalog.entry_invalidated" => {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&event.payload) {
-                    let urn = val.get("urn").and_then(|v| v.as_str()).unwrap_or("");
+                    let urn = val
+                        .get("urn")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| event.stream_id.strip_prefix("entry/"))
+                        .unwrap_or("");
                     if !urn.is_empty() {
                         let downstream = {
                             let graph = self.graph.read().await;
@@ -471,7 +479,11 @@ impl FreshnessProjection {
             }
             "EntryRevalidated" | "catalog.entry_revalidated" => {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&event.payload) {
-                    let urn = val.get("urn").and_then(|v| v.as_str()).unwrap_or("");
+                    let urn = val
+                        .get("urn")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| event.stream_id.strip_prefix("entry/"))
+                        .unwrap_or("");
                     if !urn.is_empty() {
                         let mut verdicts = self.verdicts.write().await;
                         if let Some(v) = verdicts.get_mut(urn) {

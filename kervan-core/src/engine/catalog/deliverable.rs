@@ -289,6 +289,38 @@ pub fn reconcile_pointers(
         }
     }
 
+    // Also include versioned files recorded in catalog.jsonl snapshot (#510)
+    for jsonl_candidate in &[cwd.join("catalog.jsonl"), cwd.join(".kervan/catalog.jsonl")] {
+        if jsonl_candidate.exists() {
+            if let Ok(snapshot_entries) =
+                crate::engine::catalog::events::import_catalog_snapshot(jsonl_candidate)
+            {
+                for entry in snapshot_entries {
+                    if let Some(versions) =
+                        entry.metadata.get("versions").and_then(|v| v.as_array())
+                    {
+                        for v in versions {
+                            if let Some(vpath_str) =
+                                v.get("versioned_path").and_then(|s| s.as_str())
+                            {
+                                let vpath = PathBuf::from(vpath_str);
+                                // A tampered snapshot must not steer GC outside
+                                // the project tree via an absolute or `..` path.
+                                if fs_atomic::validate_in_tree_rel(&vpath).is_err() {
+                                    continue;
+                                }
+                                valid_versioned_files.insert(vpath.clone());
+                                if let Some(p) = cwd.join(&vpath).parent() {
+                                    artifact_parents.insert(p.to_path_buf());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut valid_pointer_files: HashSet<PathBuf> = HashSet::new();
     for stream_id in stream_records.keys() {
         let pointer_rel_str = stream_id.strip_prefix(&prefix).unwrap_or("");
@@ -326,26 +358,66 @@ pub fn reconcile_pointers(
         }
     }
 
+    /// Check if a filename matches the strict versioned-deliverable naming
+    /// form: `..._YYYYMMDDTHHMMSSZ...` (optionally followed by `_v<digits>`).
+    /// All slicing is done on byte slices obtained through `get`/`as_bytes` so
+    /// a multibyte filename can never panic on a non-char boundary. A bare
+    /// `_v<digit>` suffix is deliberately NOT enough: files like `notes_v2.md`
+    /// are user data, not deliverables.
+    fn is_versioned_deliverable_name(name: &str) -> bool {
+        let Some(t_idx) = name.find('T') else {
+            return false;
+        };
+        let bytes = name.as_bytes();
+
+        // `T` must be immediately preceded by an `_` and 8 ASCII date digits.
+        if t_idx < 9 || bytes.get(t_idx - 9) != Some(&b'_') {
+            return false;
+        }
+        let Some(date_part) = name.get(t_idx - 8..t_idx) else {
+            return false;
+        };
+        if !date_part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+
+        // `T` must be immediately followed by 6 ASCII time digits and `Z`.
+        let Some(time_part) = name.get(t_idx + 1..t_idx + 8) else {
+            return false;
+        };
+        let tb = time_part.as_bytes();
+        tb.len() == 7 && tb[..6].iter().all(|b| b.is_ascii_digit()) && tb[6] == b'Z'
+    }
+
     // 2. GC orphan files: scan directories containing artifacts and remove files not in valid_versioned_files
     for dir in artifact_parents {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let file_name = entry.file_name();
-                let is_temp_symlink = file_name.to_string_lossy().starts_with(".tmp_symlink_");
+                let name_str = file_name.to_string_lossy();
+                let is_temp_symlink = name_str.starts_with(".tmp_symlink_");
                 let is_symlink = entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false);
 
                 if is_temp_symlink {
                     if std::fs::remove_file(&path).is_ok() {
+                        eprintln!("[catalog] GC removed temporary symlink: {}", path.display());
                         report.orphans_removed += 1;
                     }
                 } else if path.is_file() {
                     let rel_path = path.strip_prefix(cwd).unwrap_or(&path).to_path_buf();
-                    if !valid_versioned_files.contains(&rel_path)
+                    // #510: Only GC files matching versioned deliverable naming pattern.
+                    // Never delete foreign or user-owned files in artifact directories.
+                    if is_versioned_deliverable_name(&name_str)
+                        && !valid_versioned_files.contains(&rel_path)
                         && !valid_pointer_files.contains(&rel_path)
                         && !is_symlink
                         && std::fs::remove_file(&path).is_ok()
                     {
+                        eprintln!(
+                            "[catalog] GC removed orphan deliverable: {}",
+                            path.display()
+                        );
                         report.orphans_removed += 1;
                     }
                 }

@@ -96,7 +96,7 @@ async fn find_by_path_in_store(
 /// Shared `history` tail: optional time-travel specifier resolved to a max
 /// sequence on the serving store, then the event records truncated to the
 /// limit.
-fn history_payload(
+async fn history_payload(
     store: &CatalogStore,
     urn: &str,
     at: Option<&str>,
@@ -112,7 +112,7 @@ fn history_payload(
         None => None,
     };
 
-    match store.history(urn, max_seq) {
+    match store.history(urn, max_seq).await {
         Ok(mut records) => {
             if limit > 0 && records.len() > limit {
                 records.truncate(limit);
@@ -276,7 +276,7 @@ async fn run_local_action(
                     })?
             };
 
-            let data = history_payload(catalog, &target_urn, at, limit)?;
+            let data = history_payload(catalog, &target_urn, at, limit).await?;
             Ok(ToolResult {
                 data,
                 is_error: false,
@@ -463,7 +463,7 @@ async fn run_cross_project_action(
                 (store, entry.urn)
             };
 
-            let data = history_payload(&store, &target_urn, at, limit)?;
+            let data = history_payload(&store, &target_urn, at, limit).await?;
             Ok(ToolResult {
                 data,
                 is_error: false,

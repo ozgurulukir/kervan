@@ -18,6 +18,10 @@ pub struct CatalogState {
     pub by_content_hash: HashMap<String, HashSet<String>>,
     pub dependents: HashMap<String, HashSet<String>>,
     pub inputs: HashMap<String, Vec<InputRef>>,
+    pub deliverable_versions: HashMap<
+        String,
+        Vec<crate::engine::catalog::events::types::DeliverableVersionRecordedPayload>,
+    >,
 }
 
 impl CatalogState {
@@ -49,7 +53,9 @@ pub fn apply(state: &mut CatalogState, event: &CatalogEventRecord) -> Result<(),
 
             // Clean up previous registration mappings if updating
             if let Some(prev) = state.entries.get(&urn) {
-                if prev.relative_path != rel {
+                if prev.relative_path != rel
+                    && state.by_path.get(&prev.relative_path).map(|s| s.as_str()) == Some(&urn)
+                {
                     state.by_path.remove(&prev.relative_path);
                 }
                 if prev.category != cat {
@@ -111,7 +117,9 @@ pub fn apply(state: &mut CatalogState, event: &CatalogEventRecord) -> Result<(),
                     if let Some(set) = state.by_category.get_mut(&entry.category) {
                         set.remove(urn);
                     }
-                    state.by_path.remove(&entry.relative_path);
+                    if state.by_path.get(&entry.relative_path).map(|s| s.as_str()) == Some(urn) {
+                        state.by_path.remove(&entry.relative_path);
+                    }
                     if let Some(set) = state.by_content_hash.get_mut(&entry.content_hash) {
                         set.remove(urn);
                         if set.is_empty() {
@@ -175,21 +183,53 @@ pub fn apply(state: &mut CatalogState, event: &CatalogEventRecord) -> Result<(),
                 }
             }
         }
+        "DeliverableVersionRecorded" => {
+            if let Ok(payload) = serde_json::from_str::<
+                crate::engine::catalog::events::types::DeliverableVersionRecordedPayload,
+            >(&event.payload)
+            {
+                if let Some(entry) = state.entries.get_mut(&payload.urn) {
+                    if let Some(obj) = entry.metadata.as_object_mut() {
+                        let versions = obj
+                            .entry("versions".to_string())
+                            .or_insert_with(|| serde_json::json!([]));
+                        if let Some(arr) = versions.as_array_mut() {
+                            let val = serde_json::to_value(&payload).unwrap_or_default();
+                            if !arr.contains(&val) {
+                                arr.push(val);
+                            }
+                        }
+                    }
+                }
+                // The snapshot already seeds `deliverable_versions` from each
+                // entry's `metadata.versions`. Replaying the full log on top of
+                // it must not duplicate those records, so dedup by value here.
+                {
+                    let versions = state
+                        .deliverable_versions
+                        .entry(payload.urn.clone())
+                        .or_default();
+                    if !versions.contains(&payload) {
+                        versions.push(payload.clone());
+                    }
+                }
+                if event.stream_id != payload.urn {
+                    let versions = state
+                        .deliverable_versions
+                        .entry(event.stream_id.clone())
+                        .or_default();
+                    if !versions.contains(&payload) {
+                        versions.push(payload);
+                    }
+                }
+            }
+        }
         _ => {
             // Unknown event types are ignored forward-compatibly
         }
     }
 
     Ok(())
-}
-
-/// Replay a sequence of events from the beginning to reconstruct the full state.
-pub fn replay_events(records: &[CatalogEventRecord]) -> Result<CatalogState, CatalogError> {
-    let mut state = CatalogState::new();
-    for record in records {
-        apply(&mut state, record)?;
-    }
-    Ok(state)
 }
 
 #[cfg(test)]

@@ -412,3 +412,75 @@ async fn test_empty_query_and_zero_matches() {
         0
     );
 }
+
+/// Regression: a workspace marked LocalOnly (via its config override) must
+/// not leak its memory into cross-project unified search.
+#[tokio::test]
+async fn test_local_only_workspace_memory_excluded_from_cross_project_search() {
+    let tmp = tempdir().unwrap();
+    let proj_a = tmp.path().join("project_a");
+    let proj_b = tmp.path().join("project_b");
+    tokio::fs::create_dir_all(proj_a.join(".kervan"))
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(proj_b.join(".kervan"))
+        .await
+        .unwrap();
+
+    std::fs::write(
+        proj_b.join(".kervan").join("config.json"),
+        json!({"catalog": {"fleet_visibility": "local-only"}}).to_string(),
+    )
+    .unwrap();
+
+    let cat_a = Arc::new(
+        CatalogStore::open(&proj_a.join(".kervan").join("catalog.jsonl"))
+            .await
+            .unwrap(),
+    );
+
+    let mem_b = MemoryStore::load_with_path(proj_b.join(".kervan").join("memory.jsonl"));
+    mem_b
+        .add_with_importance(
+            "SECRETLOCALONLY: project_b private architectural decision".into(),
+            MemoryCategory::Decision,
+            "agent:b".into(),
+            0.9,
+        )
+        .await
+        .unwrap();
+
+    let registry = Arc::new(ProjectRegistry::new_with_path(
+        tmp.path().join("projects.json"),
+    ));
+    registry
+        .register(proj_a.to_string_lossy().to_string(), "Project A".into())
+        .await
+        .unwrap();
+    registry
+        .register(proj_b.to_string_lossy().to_string(), "Project B".into())
+        .await
+        .unwrap();
+
+    let mem_a = Arc::new(MemoryStore::load_with_path(
+        proj_a.join(".kervan").join("memory.jsonl"),
+    ));
+    let tool = UnifiedSearchTool::new(mem_a, Some(cat_a), Some(registry));
+    let ctx = make_test_context(proj_a.clone());
+
+    let res = tool
+        .call(
+            json!({ "query": "SECRETLOCALONLY", "scope": "all", "cross_project": true }),
+            &ctx,
+            &NoopProgress,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error);
+    let results = res.data.get("results").unwrap().as_array().unwrap();
+    assert!(
+        results.is_empty(),
+        "LocalOnly workspace memory must be excluded from cross-project search"
+    );
+}

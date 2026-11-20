@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::engine::catalog::federation::locate_catalog_db;
+use crate::engine::catalog::store::FleetVisibility;
 use crate::engine::catalog::CatalogStore;
 use crate::engine::memory::search::query_terms;
 use crate::engine::memory::{MemoryCategory, MemoryStore};
@@ -76,14 +77,16 @@ impl UnifiedSearchTool {
             let mut deliverable_hits = self
                 .search_deliverable_layer(&request.query, true, request.top_k, &local_project)
                 .await;
-            // #208 W7: a local-only workspace never serves its own entries
-            // to remote peers. Foreign local-only workspaces are already
-            // skipped inside the cross-project scan.
-            if self.catalog_store.as_ref().is_some_and(|c| {
-                c.fleet_visibility() == crate::engine::catalog::store::FleetVisibility::LocalOnly
-            }) {
-                deliverable_hits.retain(|h| h.project != local_project);
+            // A local-only workspace never serves its own entries to remote
+            // peers; foreign local-only workspaces are skipped inside the
+            // cross-project scan. Use the shared LocalOnly decision.
+            let mut excluded = Vec::new();
+            for h in &deliverable_hits {
+                if self.is_project_local_only(&h.project, &local_project).await {
+                    excluded.push(h.project.clone());
+                }
             }
+            deliverable_hits.retain(|h| !excluded.contains(&h.project));
             hits.extend(deliverable_hits);
         }
         hits.sort_by(|a, b| {
@@ -103,6 +106,38 @@ impl UnifiedSearchTool {
         } else {
             "local".to_string()
         }
+    }
+
+    /// Single source of truth for the LocalOnly decision across every search
+    /// surface. A project is local-only when the live catalog store (for the
+    /// local project) reports `LocalOnly` at runtime, or its workspace config
+    /// carries the opt-out override. This can only hide a project, never widen
+    /// its exposure.
+    async fn is_project_local_only(&self, project: &str, local_project: &str) -> bool {
+        if project.eq_ignore_ascii_case(local_project) {
+            if let Some(ref cat) = self.catalog_store {
+                if cat.fleet_visibility() == FleetVisibility::LocalOnly {
+                    return true;
+                }
+            }
+        }
+        if let Some(ref reg) = self.project_registry {
+            for p in reg.list().await {
+                let p_slug = PathBuf::from(&p.cwd)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&p.id)
+                    .to_string();
+                if (p_slug.eq_ignore_ascii_case(project) || p.id.eq_ignore_ascii_case(project))
+                    && crate::config::workspace_fleet_visibility_override(std::path::Path::new(
+                        &p.cwd,
+                    )) == Some(FleetVisibility::LocalOnly)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     async fn search_memory_layer(
@@ -145,6 +180,14 @@ impl UnifiedSearchTool {
                         .unwrap_or(&p.id)
                         .to_string();
                     if foreign_slug.eq_ignore_ascii_case(local_project) {
+                        continue;
+                    }
+                    // A LocalOnly workspace's memory must never leak into
+                    // cross-project search.
+                    if self
+                        .is_project_local_only(&foreign_slug, local_project)
+                        .await
+                    {
                         continue;
                     }
 
@@ -212,6 +255,19 @@ impl UnifiedSearchTool {
                             }),
                         });
                     }
+
+                    // Enforce LocalOnly on cross-project/federated hits only.
+                    // A local agent must still see its own deliverables even
+                    // when the store is configured LocalOnly.
+                    if cross_project {
+                        let mut excluded = Vec::new();
+                        for h in &del_hits {
+                            if self.is_project_local_only(&h.project, local_project).await {
+                                excluded.push(h.project.clone());
+                            }
+                        }
+                        del_hits.retain(|h| !excluded.contains(&h.project));
+                    }
                 }
             }
 
@@ -241,12 +297,12 @@ impl UnifiedSearchTool {
                     }
 
                     if let Some(db_path) = locate_catalog_db(&foreign_cwd) {
-                        // #208 W7: a foreign workspace's project-local
-                        // opt-out hides it from fleet surfaces — omni-search
-                        // cross-project federation included. Opt-out only:
-                        // the override can never widen exposure.
-                        if crate::config::workspace_fleet_visibility_override(&foreign_cwd)
-                            == Some(crate::engine::catalog::store::FleetVisibility::LocalOnly)
+                        // A foreign workspace's LocalOnly opt-out hides it
+                        // from every fleet surface, cross-project search
+                        // included (shared LocalOnly decision).
+                        if self
+                            .is_project_local_only(&foreign_slug, local_project)
+                            .await
                         {
                             continue;
                         }

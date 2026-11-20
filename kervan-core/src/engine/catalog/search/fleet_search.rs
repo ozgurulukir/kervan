@@ -36,6 +36,13 @@ pub async fn index_all_fleet_projects(
         };
 
         if let Ok(store) = store_res {
+            // #511 / #208 W7: A LocalOnly workspace must never be indexed for fleet search
+            if store.fleet_visibility() == crate::engine::catalog::store::FleetVisibility::LocalOnly
+                || crate::config::workspace_fleet_visibility_override(&cwd_path)
+                    == Some(crate::engine::catalog::store::FleetVisibility::LocalOnly)
+            {
+                continue;
+            }
             let entries = store.list_all().await;
             for entry in entries {
                 let status = store.check_freshness_local(&entry, &cwd_path, None).await;

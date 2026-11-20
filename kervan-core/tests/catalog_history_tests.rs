@@ -694,7 +694,7 @@ async fn test_remote_surface_history_and_why_contract() {
     assert!(why_json["chain"].is_array());
 
     // Verify history returns chronological records matching CatalogHistoryResult schema
-    let history = store.history(target_urn, None).unwrap();
+    let history = store.history(target_urn, None).await.unwrap();
     assert!(history.len() >= 2);
     let hist_json = serde_json::json!({
         "urn": target_urn,

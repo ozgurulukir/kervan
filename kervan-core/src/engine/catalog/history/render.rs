@@ -72,6 +72,13 @@ impl HistoryRecord {
                 "Entry removed from catalog".to_string(),
                 serde_json::Value::Null,
             ),
+            "DeliverableVersionRecorded" => {
+                let details = serde_json::from_str(&ev.payload).unwrap_or(serde_json::Value::Null);
+                (
+                    format!("Recorded deliverable version {}", ev.version),
+                    details,
+                )
+            }
             other => (format!("Event: {}", other), serde_json::Value::Null),
         };
 

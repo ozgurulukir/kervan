@@ -5,8 +5,8 @@ use tokio::sync::{broadcast, RwLock};
 
 use super::entry::{IndexCategory, IndexEntry};
 use super::events::{
-    apply, import_legacy_catalog_if_empty, replay_events, CatalogEventLog, CatalogState, InputRef,
-    Precondition, UncommittedEvent,
+    apply, import_legacy_catalog_if_empty, CatalogEventLog, CatalogState, InputRef, Precondition,
+    UncommittedEvent,
 };
 use super::export::{export_snapshot, DebouncedExporter};
 use super::freshness::FreshnessEngine;
@@ -141,6 +141,105 @@ pub struct CatalogStore {
     event_retention_days: Arc<StdRwLock<u32>>,
 }
 
+/// Helper to reconstruct catalog state from snapshot and event log (#510).
+fn restore_initial_state_with_log(
+    export_jsonl_path: Option<&Path>,
+    records: &[super::events::CatalogEventRecord],
+) -> Result<CatalogState, CatalogError> {
+    let mut initial_state = if let Some(path) = export_jsonl_path {
+        if path.exists() {
+            match super::events::import_catalog_snapshot(path) {
+                Ok(snapshot_entries) => {
+                    let mut st = CatalogState::new();
+                    for entry in snapshot_entries {
+                        let urn = entry.urn.clone();
+                        let cat = entry.category;
+                        let rel = entry.relative_path.clone();
+                        let hash = entry.content_hash.clone();
+
+                        if let Some(versions) =
+                            entry.metadata.get("versions").and_then(|v| v.as_array())
+                        {
+                            let mut payloads = Vec::new();
+                            for v in versions {
+                                if let Ok(p) = serde_json::from_value::<
+                                    super::events::DeliverableVersionRecordedPayload,
+                                >(v.clone())
+                                {
+                                    payloads.push(p);
+                                }
+                            }
+                            if !payloads.is_empty() {
+                                st.deliverable_versions.insert(urn.clone(), payloads);
+                            }
+                        }
+
+                        // Rebuild the dependency graph from the snapshot. Without
+                        // this, a pruned-log restart loses every `inputs`/`dependents`
+                        // edge and cascading invalidation silently stops.
+                        // Mirror `import_legacy_catalog_if_empty`.
+                        let mut inputs = Vec::new();
+                        if let Some(deps) = entry
+                            .metadata
+                            .get("dependencies")
+                            .and_then(|d| d.as_array())
+                        {
+                            for d in deps {
+                                if let Some(dep_urn) = d.as_str() {
+                                    let trimmed = dep_urn.trim();
+                                    if !trimmed.is_empty() {
+                                        inputs.push(InputRef {
+                                            urn: trimmed.to_string(),
+                                            version: 1,
+                                            content_hash: String::new(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        for input in &inputs {
+                            st.dependents
+                                .entry(input.urn.clone())
+                                .or_default()
+                                .insert(urn.clone());
+                        }
+                        if !inputs.is_empty() {
+                            st.inputs.insert(urn.clone(), inputs);
+                        }
+
+                        st.by_category.entry(cat).or_default().insert(urn.clone());
+                        st.by_path.insert(rel, urn.clone());
+                        if !hash.is_empty() {
+                            st.by_content_hash
+                                .entry(hash)
+                                .or_default()
+                                .insert(urn.clone());
+                        }
+                        st.entries.insert(urn, entry);
+                    }
+                    st
+                }
+                Err(e) => {
+                    return Err(CatalogError::Storage(format!(
+                        "Cannot restore catalog snapshot at {} because it is corrupt: {}. To fix, restore a valid snapshot or rebuild it from a complete event log.",
+                        path.display(),
+                        e
+                    )));
+                }
+            }
+        } else {
+            CatalogState::new()
+        }
+    } else {
+        CatalogState::new()
+    };
+
+    for record in records {
+        apply(&mut initial_state, record)?;
+    }
+    Ok(initial_state)
+}
+
 impl CatalogStore {
     /// Create a new CatalogStore rooted at the given file path.
     /// Derives the SQLite events database and reads/exports the JSONL snapshot.
@@ -158,7 +257,7 @@ impl CatalogStore {
         import_legacy_catalog_if_empty(&log, &export_jsonl_path)?;
 
         let records = log.read_all(None, None)?;
-        let initial_state = replay_events(&records)?;
+        let initial_state = restore_initial_state_with_log(Some(&export_jsonl_path), &records)?;
 
         let state = Arc::new(RwLock::new(initial_state));
         let (event_tx, _) = broadcast::channel(128);
@@ -243,7 +342,7 @@ impl CatalogStore {
 
         let log = CatalogEventLog::open_read_only(&events_db_path)?;
         let records = log.read_all(None, None)?;
-        let initial_state = replay_events(&records)?;
+        let initial_state = restore_initial_state_with_log(Some(&export_jsonl_path), &records)?;
 
         let state = Arc::new(RwLock::new(initial_state));
         let (event_tx, _) = broadcast::channel(128);
@@ -331,7 +430,14 @@ impl CatalogStore {
     /// Re-read and fold event log records from disk to sync with external writers.
     pub async fn refresh(&self) -> Result<(), CatalogError> {
         let records = self.log.read_all(None, None)?;
-        let new_state = replay_events(&records)?;
+        let export_path = match self.backend {
+            StoreBackend::File {
+                ref export_jsonl_path,
+                ..
+            } => Some(export_jsonl_path.as_path()),
+            StoreBackend::Memory => None,
+        };
+        let new_state = restore_initial_state_with_log(export_path, &records)?;
         let mut guard = self.state.write().await;
         *guard = new_state;
         Ok(())
@@ -466,7 +572,11 @@ impl CatalogStore {
         };
 
         let causal_path = {
-            let events = self.log.read_all(None, None).unwrap_or_default();
+            let events = self
+                .log
+                .read_all_async(None, None)
+                .await
+                .unwrap_or_default();
             if let Ok(g) = super::history::CausalityGraph::build_from_events(&events) {
                 let guard = self.state.read().await;
                 g.why(affected_urn, Some(&guard))
@@ -657,13 +767,12 @@ impl CatalogStore {
             .append_async(stream_id, Precondition::Unconditional, vec![event])
             .await?;
 
-        let entries_for_export = {
+        {
             let mut guard = self.state.write().await;
             for record in &committed {
                 apply(&mut guard, record)?;
             }
-            guard.entries.values().cloned().collect::<Vec<_>>()
-        };
+        }
 
         for record in &committed {
             let _ = self.projection.apply_event(record).await;
@@ -674,10 +783,16 @@ impl CatalogStore {
             ..
         } = self.backend
         {
-            let path = export_jsonl_path.clone();
-            tokio::task::spawn_blocking(move || export_snapshot(&path, &entries_for_export))
-                .await
-                .map_err(|e| CatalogError::Storage(format!("Export join error: {}", e)))??;
+            if !export_jsonl_path.exists() {
+                let path = export_jsonl_path.clone();
+                let entries: Vec<IndexEntry> =
+                    self.state.read().await.entries.values().cloned().collect();
+                let _ = tokio::task::spawn_blocking(move || export_snapshot(&path, &entries)).await;
+            }
+        }
+
+        if let Some(ref exporter) = self.exporter {
+            exporter.schedule_export();
         }
 
         let broadcast_event = if is_update {
@@ -929,10 +1044,8 @@ impl CatalogStore {
 
             for dep_urn in dependent_urns {
                 if !invalidated_urns.contains(&dep_urn) {
-                    invalidated_urns.push(dep_urn.clone());
-                    queue.push_back(dep_urn.clone());
-
                     let stream_id = format!("entry/{}", dep_urn);
+                    let mut append_succeeded = false;
                     if let Ok(event) = UncommittedEvent::entry_invalidated(
                         format!("Upstream dependency '{}' was invalidated", current_urn),
                         Some(current_urn.clone()),
@@ -948,26 +1061,35 @@ impl CatalogStore {
                             for record in &committed {
                                 let _ = apply(&mut guard, record);
                             }
+                            append_succeeded = true;
                         }
                     }
 
-                    self.emit_catalog_event(CatalogEvent::EntryInvalidated {
-                        urn: dep_urn.clone(),
-                        reason: format!("Upstream dependency '{}' was invalidated", current_urn),
-                    })
-                    .await;
+                    if append_succeeded {
+                        invalidated_urns.push(dep_urn.clone());
+                        queue.push_back(dep_urn.clone());
 
-                    if let Some(engine) = self.search_engine() {
-                        engine.update_freshness(&dep_urn, false).await;
+                        self.emit_catalog_event(CatalogEvent::EntryInvalidated {
+                            urn: dep_urn.clone(),
+                            reason: format!(
+                                "Upstream dependency '{}' was invalidated",
+                                current_urn
+                            ),
+                        })
+                        .await;
+
+                        if let Some(engine) = self.search_engine() {
+                            engine.update_freshness(&dep_urn, false).await;
+                        }
+
+                        self.record_staleness_incident(
+                            &current_urn,
+                            &dep_urn,
+                            &format!("Upstream dependency '{}' was invalidated", current_urn),
+                            crate::engine::memory::IncidentSeverity::Error,
+                        )
+                        .await;
                     }
-
-                    self.record_staleness_incident(
-                        &current_urn,
-                        &dep_urn,
-                        &format!("Upstream dependency '{}' was invalidated", current_urn),
-                        crate::engine::memory::IncidentSeverity::Error,
-                    )
-                    .await;
                 }
             }
         }
@@ -1202,16 +1324,68 @@ impl CatalogStore {
     }
 
     /// Retrieve event evolution history for a specific catalog entry URN.
-    pub fn history(
+    pub async fn history(
         &self,
         urn: &str,
         max_seq: Option<i64>,
     ) -> Result<Vec<super::history::HistoryRecord>, CatalogError> {
         let events = self.log.read_history_for_urn(urn, max_seq)?;
-        Ok(events
-            .iter()
-            .map(super::history::HistoryRecord::from_event)
-            .collect())
+        if !events.is_empty() {
+            return Ok(events
+                .iter()
+                .map(super::history::HistoryRecord::from_event)
+                .collect());
+        }
+
+        // Synthetic records produced from the snapshot use a 1-based index as
+        // their seq, so `max_seq` must be applied here just as it is in the
+        // event-log query above.
+        let within_max_seq = |idx: usize| max_seq.is_none_or(|m| (idx as i64 + 1) <= m);
+        let guard = self.state.read().await;
+        if let Some(versions) = guard.deliverable_versions.get(urn) {
+            let records: Vec<_> = versions
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| within_max_seq(*idx))
+                .map(|(idx, v)| super::history::HistoryRecord {
+                    seq: idx as i64 + 1,
+                    stream_id: format!("entry/{}", urn),
+                    version: idx as i64 + 1,
+                    event_type: "DeliverableVersionRecorded".to_string(),
+                    recorded_at: String::new(),
+                    causation_id: None,
+                    summary: format!("Recorded deliverable version {}", idx + 1),
+                    details: serde_json::to_value(v).unwrap_or_default(),
+                })
+                .collect();
+            if !records.is_empty() {
+                return Ok(records);
+            }
+        }
+        if let Some(entry) = guard.entries.get(urn) {
+            if let Some(versions) = entry.metadata.get("versions").and_then(|v| v.as_array()) {
+                let records: Vec<_> = versions
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| within_max_seq(*idx))
+                    .map(|(idx, v)| super::history::HistoryRecord {
+                        seq: idx as i64 + 1,
+                        stream_id: format!("entry/{}", urn),
+                        version: idx as i64 + 1,
+                        event_type: "DeliverableVersionRecorded".to_string(),
+                        recorded_at: String::new(),
+                        causation_id: None,
+                        summary: format!("Recorded deliverable version {}", idx + 1),
+                        details: v.clone(),
+                    })
+                    .collect();
+                if !records.is_empty() {
+                    return Ok(records);
+                }
+            }
+        }
+
+        Ok(Vec::new())
     }
 
     /// Explain the causal staleness chain locally without cross-project federation stitching.
@@ -1222,11 +1396,15 @@ impl CatalogStore {
     ) -> Result<super::history::WhyExplanation, CatalogError> {
         if let Some(spec) = at {
             let replay = self.state_at(spec)?;
-            let events = self.log.read_up_to_seq(replay.info.effective_seq)?;
+            let log = self.log.clone();
+            let effective_seq = replay.info.effective_seq;
+            let events = tokio::task::spawn_blocking(move || log.read_up_to_seq(effective_seq))
+                .await
+                .map_err(|e| CatalogError::Storage(format!("Join error: {}", e)))??;
             let graph = super::history::CausalityGraph::build_from_events(&events)?;
             graph.why(urn, Some(&replay.state))
         } else {
-            let events = self.log.read_all(None, None)?;
+            let events = self.log.read_all_async(None, None).await?;
             let graph = super::history::CausalityGraph::build_from_events(&events)?;
             let state = self.state.read().await;
             graph.why(urn, Some(&state))

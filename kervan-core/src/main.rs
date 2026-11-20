@@ -1070,10 +1070,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog_path = std::path::Path::new(&opts.cwd_str)
         .join(".kervan")
         .join("catalog.jsonl");
+    // A corrupt snapshot must not silently downgrade the daemon to a
+    // non-persistent in-memory catalog. Preserve the bad file for forensics,
+    // then reopen a persistent store rebuilt from the surviving event log.
     let catalog_store = Arc::new(
-        engine::catalog::CatalogStore::open(&catalog_path)
-            .await
-            .unwrap_or_else(|_| engine::catalog::CatalogStore::new_in_memory()),
+        match engine::catalog::CatalogStore::open(&catalog_path).await {
+            Ok(store) => store,
+            Err(err) => {
+                eprintln!(
+                "[catalog] ERROR: cannot open catalog at {}: {err}. Preserving the file and rebuilding a persistent catalog.",
+                catalog_path.display()
+            );
+                let backup = catalog_path.with_extension(format!("corrupt-{}", std::process::id()));
+                if let Err(rename_err) = tokio::fs::rename(&catalog_path, &backup).await {
+                    eprintln!("[catalog] ERROR: could not preserve corrupt catalog: {rename_err}");
+                }
+                engine::catalog::CatalogStore::open(&catalog_path)
+                    .await
+                    .unwrap_or_else(|fatal| {
+                        eprintln!("[catalog] FATAL: cannot create a persistent catalog: {fatal}");
+                        engine::catalog::CatalogStore::new_in_memory()
+                    })
+            }
+        },
     );
     // #330: the catalog's skill layer indexes project-scope skills, so it
     // honours the same workspace trust snapshot as the Skill tool.
