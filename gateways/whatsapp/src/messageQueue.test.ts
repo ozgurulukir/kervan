@@ -17,6 +17,17 @@ describe("MessageQueue", () => {
     assert.strictEqual(mq.dequeue("+1111"), null);
   });
 
+  test("peek returns next item without removing it", () => {
+    const mq = new MessageQueue();
+    assert.strictEqual(mq.peek("+1111"), null);
+    mq.enqueue("+1111", "first");
+    mq.enqueue("+1111", "second");
+    assert.strictEqual(mq.peek("+1111")?.text, "first");
+    assert.strictEqual(mq.peek("+1111")?.text, "first");
+    assert.strictEqual(mq.dequeue("+1111")?.text, "first");
+    assert.strictEqual(mq.peek("+1111")?.text, "second");
+  });
+
   test("tracks processing state", () => {
     const mq = new MessageQueue();
     assert.strictEqual(mq.isProcessing("+1111"), false);

@@ -606,7 +606,7 @@ describe("Gateway CommandBridge", () => {
     const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
     const runRes = await bridge.dispatch(
       "/team",
-      "run in backend parallel 3 Security audit",
+      "run --project backend parallel 3 Security audit",
     );
     assert.equal(requestedMethod, "teamSpawnAndRun");
     assert.equal(requestedParams.project, "backend");
@@ -1291,5 +1291,67 @@ describe("/export argument forwarding (#471)", () => {
 
     await bridge.dispatch("/export", "");
     assert.deepEqual(seenParams, {});
+  });
+
+  it("/mcp forwards refresh arguments (#527)", async () => {
+    let seenMethod = "";
+    let seenParams: unknown;
+    const mockClient = {
+      async request(method: string, params?: unknown) {
+        seenMethod = method;
+        seenParams = params;
+        if (method === "mcpRefresh") {
+          return { refreshed: ["fs-server"], error_count: 0 };
+        }
+        return { servers: [] };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    const out = await bridge.dispatch("/mcp", "refresh fs-server");
+    assert.equal(seenMethod, "mcpRefresh");
+    assert.deepEqual(seenParams, { server: "fs-server" });
+    assert.match(out ?? "", /MCP Refreshed/);
+  });
+
+  it("/team run does not strip the word 'in' from task prompt (#527)", async () => {
+    let seenParams: unknown;
+    const mockClient = {
+      async request(_method: string, params?: unknown) {
+        seenParams = params;
+        return {
+          team_id: "team_1",
+          status: "running",
+          member_count: 2,
+        };
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    await bridge.dispatch("/team", "run fix the bug in server.ts");
+    assert.deepEqual(seenParams, {
+      task: "fix the bug in server.ts",
+      mode: "parallel",
+      count: 2,
+      project: undefined,
+    });
+  });
+
+  it("project navigation failure does not corrupt lastProjectSession (#527)", async () => {
+    const mockClient = {
+      async request(method: string) {
+        if (method === "projectsSwitch") {
+          throw new Error("RPC failed");
+        }
+        return {};
+      },
+    };
+    const bridge = new GatewayCommandBridge(mockClient, markdownFormatter);
+    bridge.lastProjectSession = "initial_session";
+    bridge.currentSessionId = "current_session";
+
+    await assert.rejects(async () => {
+      await bridge.handleProjects("focus non_existent");
+    }, /RPC failed/);
+
+    assert.equal(bridge.lastProjectSession, "initial_session");
   });
 });

@@ -1,24 +1,29 @@
 /**
- * Per-chat message queue (one message at a time per chat).
+ * Per-chat message queue (one message at a time per chat) with attachment support (#471, #532).
  */
-export class ChatQueue {
-  private queues = new Map<number, string[]>();
+export interface QueuedTelegramMessage {
+  text: string;
+  attachments?: Record<string, unknown>[];
+}
+
+export class ChatQueue<T = string | QueuedTelegramMessage> {
+  private queues = new Map<number, T[]>();
   private processing = new Set<number>();
 
-  enqueue(chatId: number, text: string): void {
+  enqueue(chatId: number, item: T): void {
     const q = this.queues.get(chatId) ?? [];
-    q.push(text);
+    q.push(item);
     this.queues.set(chatId, q);
   }
 
-  dequeue(chatId: number): string | undefined {
+  dequeue(chatId: number): T | undefined {
     const q = this.queues.get(chatId);
     if (!q || q.length === 0) return undefined;
     return q.shift();
   }
 
   /** Read the next message without removing it (turn-ownership safety). */
-  peek(chatId: number): string | undefined {
+  peek(chatId: number): T | undefined {
     const q = this.queues.get(chatId);
     if (!q || q.length === 0) return undefined;
     return q[0];

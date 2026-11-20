@@ -115,7 +115,10 @@ describe("Gateway CatalogWatch Cursor", () => {
         }
         throw new Error(`Unexpected method: ${method}`);
       },
-      onNotification: (_method: string, _handler: (params: unknown) => void) => {
+      onNotification: (
+        _method: string,
+        _handler: (params: unknown) => void,
+      ) => {
         return () => {};
       },
     } as unknown as IpcClient;
@@ -140,6 +143,55 @@ describe("Gateway CatalogWatch Cursor", () => {
     assert.deepStrictEqual(checkpointsWritten, [
       { consumer: "gateway-telegram", seq: 50 },
     ]);
+
+    watcher.stop();
+  });
+
+  it("redelivers event after failed onEvent handler (#527)", async () => {
+    let notifHandler: ((params: unknown) => void) | null = null;
+    const mockClient = {
+      call: async () => ({ status: "watching" }),
+      onNotification: (_m: string, h: (params: unknown) => void) => {
+        notifHandler = h;
+        return () => {};
+      },
+    } as unknown as IpcClient;
+
+    let attempts = 0;
+    const successfulEvents: CatalogEventNotification[] = [];
+    const watcher = new CatalogWatch({
+      client: mockClient,
+      onEvent: (event) => {
+        attempts++;
+        if (attempts === 1) {
+          throw new Error("handler failure");
+        }
+        successfulEvents.push(event);
+      },
+    });
+
+    await watcher.start();
+    const event: CatalogEventNotification = {
+      seq: 10,
+      stream_id: "urn:kervan:doc:10",
+      version: 1,
+      event_type: "catalog.entry_created",
+      schema_ver: 1,
+      payload: "{}",
+      recorded_at: "2026-10-05T00:00:00Z",
+    };
+
+    notifHandler!(event);
+    await watcher.waitForPending();
+    // Failed on first attempt, lastDeliveredSeq should NOT have advanced to 10
+    assert.strictEqual(watcher.lastDeliveredSeq, -1);
+    assert.strictEqual(successfulEvents.length, 0);
+
+    // Redelivery
+    notifHandler!(event);
+    await watcher.waitForPending();
+    assert.strictEqual(successfulEvents.length, 1);
+    assert.strictEqual(watcher.lastDeliveredSeq, 10);
 
     watcher.stop();
   });

@@ -830,3 +830,55 @@ test("--api-key prints a one-line warning pointing to env/stdin", async () => {
     "expected the argv-visibility warning on stderr",
   );
 });
+
+test("runOnboard refuses to overwrite invalid config without --force (#528)", async () => {
+  const tmpDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "kervan-onboard-corrupt-"),
+  );
+  const configFile = path.join(tmpDir, "config.json");
+  fs.writeFileSync(configFile, "{ invalid json: ");
+  const savedConfigPath = process.env.KERVAN_CONFIG_PATH;
+  const savedLog = console.log;
+  const savedErr = console.error;
+  const errLines: string[] = [];
+  try {
+    process.env.KERVAN_CONFIG_PATH = configFile;
+    console.log = () => {};
+    console.error = (...args: unknown[]) => {
+      errLines.push(args.map(String).join(" "));
+    };
+
+    // Refuses without --force
+    const code = await runOnboard([
+      "--preset",
+      "anthropic",
+      "--model",
+      "claude-x",
+      "--no-probe",
+    ]);
+    assert.equal(code, 1);
+    assert.ok(
+      errLines.some((l) => l.includes("Refusing to overwrite without --force")),
+    );
+
+    // Overwrites with --force
+    const forceCode = await runOnboard([
+      "--preset",
+      "anthropic",
+      "--model",
+      "claude-x",
+      "--api-key",
+      "sk-ant-test-key",
+      "--no-probe",
+      "--force",
+    ]);
+    assert.equal(forceCode, 0);
+  } finally {
+    console.log = savedLog;
+    console.error = savedErr;
+    if (savedConfigPath !== undefined)
+      process.env.KERVAN_CONFIG_PATH = savedConfigPath;
+    else delete process.env.KERVAN_CONFIG_PATH;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

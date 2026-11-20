@@ -224,8 +224,16 @@ export function subscribeToEvents(
 
   // Error notification (direct)
   const unsubError = client.onNotification("error", (params) => {
-    const p = params as { message: string };
-    dispatch({ type: "SET_ERROR", payload: p.message });
+    const p = params as { message?: unknown; error?: unknown };
+    const errMsg =
+      typeof p.message === "string"
+        ? p.message
+        : typeof p.error === "string"
+          ? p.error
+          : typeof p === "string"
+            ? p
+            : JSON.stringify(p);
+    dispatch({ type: "SET_ERROR", payload: String(errMsg) });
   });
   handlers.push(unsubError);
 

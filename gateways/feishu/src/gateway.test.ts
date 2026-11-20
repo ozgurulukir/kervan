@@ -70,6 +70,25 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
       chatId: "oc_ok",
       decision: "allow",
     });
+
+    const userCardPayload = (userId: string) =>
+      JSON.stringify({
+        open_chat_id: "oc_ok",
+        operator: { open_id: userId },
+        action: { value: { perm_action: "allow" } },
+      });
+    assert.equal(
+      parseCardActionLine(userCardPayload("ou_evil"), ["oc_ok"], ["ou_ok"]),
+      null,
+    );
+    assert.deepEqual(
+      parseCardActionLine(userCardPayload("ou_ok"), ["oc_ok"], ["ou_ok"]),
+      {
+        chatId: "oc_ok",
+        decision: "allow",
+        senderId: "ou_ok",
+      },
+    );
   });
 
   test("parseIncomingEventLine filters non-message events, self-messages, empty content, and unallowlisted chats", () => {
@@ -141,5 +160,32 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
     );
     assert.equal(valid?.content, "hello");
     assert.equal(valid?.chat_id, "oc_ok");
+
+    assert.equal(
+      parseIncomingEventLine(
+        JSON.stringify({
+          type: "im.message.receive_v1",
+          sender_id: "ou_evil",
+          chat_id: "oc_ok",
+          content: "hello",
+        }),
+        botId,
+        allow,
+        ["ou_ok"],
+      ),
+      null,
+    );
+    const userValid = parseIncomingEventLine(
+      JSON.stringify({
+        type: "im.message.receive_v1",
+        sender_id: "ou_ok",
+        chat_id: "oc_ok",
+        content: "hello",
+      }),
+      botId,
+      allow,
+      ["ou_ok"],
+    );
+    assert.equal(userValid?.content, "hello");
   });
 });

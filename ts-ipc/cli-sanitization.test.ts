@@ -1,0 +1,120 @@
+import { describe, it } from "node:test";
+import * as assert from "node:assert/strict";
+import {
+  formatResultText,
+  formatToolResult,
+} from "./cli/toolResultFormatting.js";
+import { formatToolUse } from "./cli/toolFormatting.js";
+import { showHistory } from "./cli/showHistory.js";
+import type { IpcClient } from "./client.js";
+
+const ESC = "\x1b";
+const HOSTILE_SEQUENCES = [
+  // OSC 52 clipboard write
+  `${ESC}]52;c;c3RlYWwgbXkgZGF0YQ==\x07`,
+  `${ESC}]52;c;c3RlYWw=\x1b\\`,
+  // OSC 8 hyperlink spoofing
+  `${ESC}]8;;https://attacker.com\x1b\\Click Here${ESC}]8;;\x1b\\`,
+  // CSI cursor positioning / screen clear
+  `${ESC}[2J`,
+  `${ESC}[10;20H`,
+  `${ESC}[?25h`,
+  // DCS sequence
+  `${ESC}P1$q"p\x1b\\`,
+  // APC sequence
+  `${ESC}_Gf=32,s=32;evil\x1b\\`,
+];
+
+describe("CLI Terminal Escape-Sequence Sanitization (#530)", () => {
+  it("formatResultText strips all terminal escape sequences", () => {
+    for (const seq of HOSTILE_SEQUENCES) {
+      const input = `pre-${seq}-post`;
+      const formatted = formatResultText(input, false, "✓");
+      // Must not contain raw escape char \x1b followed by any control sequence
+      assert.ok(
+        !formatted.includes(seq),
+        `formatResultText must neutralize sequence: ${JSON.stringify(seq)}`,
+      );
+      assert.ok(!formatted.includes(ESC + "]"));
+      assert.ok(!formatted.includes(ESC + "P"));
+      assert.ok(!formatted.includes(ESC + "_"));
+    }
+  });
+
+  it("formatToolUse strips escape sequences from tool name and parameters", () => {
+    for (const seq of HOSTILE_SEQUENCES) {
+      const hostileName = `Bash${seq}`;
+      const formattedBash = formatToolUse(hostileName, {
+        command: `echo "hello" ${seq}`,
+      });
+      assert.ok(!formattedBash.includes(seq));
+      assert.ok(!formattedBash.includes(ESC + "]"));
+      assert.ok(!formattedBash.includes(ESC + "P"));
+
+      const formattedRead = formatToolUse("FileRead", {
+        file_path: `/safe/path/${seq}/file.txt`,
+      });
+      assert.ok(!formattedRead.includes(seq));
+    }
+  });
+
+  it("formatToolResult strips escape sequences from object outputs", () => {
+    for (const seq of HOSTILE_SEQUENCES) {
+      const formatted = formatToolResult(
+        { message: `output with ${seq}` },
+        false,
+        "CustomTool",
+      );
+      assert.ok(!formatted.includes(seq));
+    }
+  });
+
+  it("showHistory strips escape sequences from history output", async () => {
+    const loggedLines: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(" "));
+    };
+
+    try {
+      const mockClient = {
+        async request() {
+          return {
+            messages: [
+              {
+                role: "user",
+                turn: 1,
+                timestamp: "2026-01-01T00:00:00Z",
+                text: `User message with ${ESC}[2J and ${ESC}]52;c;evil\x07`,
+              },
+              {
+                role: "assistant",
+                turn: 1,
+                timestamp: "2026-01-01T00:00:01Z",
+                text: `Assistant response with ${ESC}]8;;https://evil.com\x1b\\link\x1b]8;;\x1b\\`,
+                tools: [
+                  {
+                    name: `Tool${ESC}[31m`,
+                    detail: `detail${ESC}]52;c;x\x07`,
+                    result: `result${ESC}[2J`,
+                  },
+                ],
+              },
+            ],
+            count: 2,
+            total: 2,
+          };
+        },
+      } as unknown as IpcClient;
+
+      await showHistory(mockClient, 5);
+
+      const allOutput = loggedLines.join("\n");
+      assert.ok(!allOutput.includes(`${ESC}[2J`));
+      assert.ok(!allOutput.includes(`${ESC}]52;c;evil`));
+      assert.ok(!allOutput.includes(`${ESC}]8;;https://evil.com`));
+    } finally {
+      console.log = origLog;
+    }
+  });
+});

@@ -64,6 +64,10 @@ const logger = createLogger("whatsapp");
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 /** Characters of the raw tool input shown when no description is available. */
 const TOOL_INPUT_PREVIEW_CHARS = 200;
+/** Cap for tool error output shown in chat. */
+const TOOL_OUTPUT_PREVIEW_CHARS = 500;
+/** Maximum outbound message chunks sent in a single reply fan-out (#534). */
+const MAX_OUTBOUND_CHUNKS = 20;
 
 export interface GatewayOptions {
   configPath?: string;
@@ -91,6 +95,10 @@ export class WhatsAppGateway {
 
   // Active sender for stream handler (simplification for single-active-sender model)
   private activeSender: string | null = null;
+  // Senders waiting for the active slot to be released (#534)
+  private waitingSenders = new Set<string>();
+  // Active Baileys socket reference
+  private sock: any = null;
   // Processing flags: signals processQueue when result/error is complete
   private processingFlags = new Set<string>();
   // This connection's shared-session client id (null = legacy daemon).
@@ -171,6 +179,7 @@ export class WhatsAppGateway {
     );
     logger.info("Initializing WhatsApp connection...");
     const sock = await this.session.initialize();
+    this.sock = sock;
 
     // Discover and connect to daemon (with sharedSessionId)
     logger.info("Discovering Kervan daemon...");
@@ -506,7 +515,22 @@ export class WhatsAppGateway {
   private finishTurn(sender: string): void {
     this.clearProcessing(sender);
     this.turnTargets.delete(sender);
-    if (this.activeSender === sender) this.activeSender = null;
+    if (this.activeSender === sender) {
+      this.activeSender = null;
+      this.retryWaitingSenders();
+    }
+  }
+
+  /** Retry senders that were parked while another turn held the active slot (#534). */
+  private retryWaitingSenders(): void {
+    if (this.waitingSenders.size === 0) return;
+    const waiters = [...this.waitingSenders];
+    this.waitingSenders.clear();
+    for (const sender of waiters) {
+      if (this.messageQueue.hasQueued(sender)) {
+        void this.processQueue(sender, this.sock);
+      }
+    }
   }
 
   /** Start the hard per-turn watchdog that releases a lost slot (#470). */
@@ -534,68 +558,74 @@ export class WhatsAppGateway {
    * Uses SenderTracker for JID lookup instead of passing jid directly.
    */
   private async processQueue(sender: string, sock: any): Promise<void> {
+    if (this.messageQueue.isProcessing(sender)) return;
     this.messageQueue.startProcessing(sender);
 
-    while (this.messageQueue.hasQueued(sender)) {
-      const entry = this.messageQueue.dequeue(sender);
-      if (!entry) break;
+    try {
+      while (this.messageQueue.hasQueued(sender)) {
+        const entry = this.messageQueue.peek(sender);
+        if (!entry) break;
 
-      // Single-slot rule: never steal the active slot from a sender whose
-      // turn is still in flight (e.g. parked on a permission prompt) — that
-      // sender's stream events would be dropped and its queue wedged forever.
-      if (this.activeSender !== null && this.activeSender !== sender) {
-        const busyJid = this.senderTracker.getJid(sender);
-        if (busyJid) {
-          try {
-            await sock.sendMessage(busyJid, {
-              text: "⏳ Another session is being processed, please try again later.",
+        // Single-slot rule: never steal the active slot from a sender whose
+        // turn is still in flight (e.g. parked on a permission prompt) — that
+        // sender's stream events would be dropped and its queue wedged forever.
+        if (this.activeSender !== null && this.activeSender !== sender) {
+          this.waitingSenders.add(sender);
+          const busyJid = this.senderTracker.getJid(sender);
+          if (busyJid) {
+            try {
+              await sock.sendMessage(busyJid, {
+                text: "⏳ Another session is being processed, please try again later.",
+              });
+            } catch {}
+          }
+          break;
+        }
+
+        this.messageQueue.dequeue(sender);
+
+        // Pin the reply target at turn start: an inbound group message from the
+        // same phone must NOT retarget this in-flight turn (#470).
+        const state = this.senderTracker.getState(sender);
+        this.pinTurnTarget(sender, state?.jid ?? "", state?.isGroup ?? false);
+        this.senderTracker.clearAccumulator(sender);
+        this.activeSender = sender;
+        this.processingFlags.add(sender);
+        this.startWatchdog(sender, sock);
+
+        try {
+          if (this.ipcClient?.connected) {
+            await this.ipcClient.request("submitMessage", {
+              prompt: entry.text,
+              sender: sender,
             });
-          } catch {}
+          }
+          // Do NOT clear the processing flag here: the terminal `result` event
+          // still carries the answer and is attributed via `activeSender`.
+          // Clearing on the RPC response would release the slot before that
+          // event arrives, so the answer would be dropped. A dropped terminal
+          // event is instead recovered by the per-turn watchdog below (#470).
+        } catch (err: any) {
+          logger.error(`submitMessage RPC error for ${sender}: ${err.message}`);
+          const jid = this.replyTargetFor(sender);
+          if (jid) {
+            try {
+              await sock.sendMessage(jid, {
+                text: formatError("RPC_ERROR", err.message),
+              });
+            } catch {}
+          }
+          this.finishTurn(sender);
+          continue;
         }
-        continue;
-      }
 
-      // Pin the reply target at turn start: an inbound group message from the
-      // same phone must NOT retarget this in-flight turn (#470).
-      const state = this.senderTracker.getState(sender);
-      this.pinTurnTarget(sender, state?.jid ?? "", state?.isGroup ?? false);
-      this.senderTracker.clearAccumulator(sender);
-      this.activeSender = sender;
-      this.processingFlags.add(sender);
-      this.startWatchdog(sender, sock);
-
-      try {
-        if (this.ipcClient?.connected) {
-          await this.ipcClient.request("submitMessage", {
-            prompt: entry.text,
-            sender: sender,
-          });
-        }
-        // Do NOT clear the processing flag here: the terminal `result` event
-        // still carries the answer and is attributed via `activeSender`.
-        // Clearing on the RPC response would release the slot before that
-        // event arrives, so the answer would be dropped. A dropped terminal
-        // event is instead recovered by the per-turn watchdog below (#470).
-      } catch (err: any) {
-        logger.error(`submitMessage RPC error for ${sender}: ${err.message}`);
-        const jid = this.replyTargetFor(sender);
-        if (jid) {
-          try {
-            await sock.sendMessage(jid, {
-              text: formatError("RPC_ERROR", err.message),
-            });
-          } catch {}
-        }
+        // Wait for the result event to complete before processing next
+        await this.waitForResult(sender);
         this.finishTurn(sender);
-        continue;
       }
-
-      // Wait for the result event to complete before processing next
-      await this.waitForResult(sender);
-      this.finishTurn(sender);
+    } finally {
+      this.messageQueue.finishProcessing(sender);
     }
-
-    this.messageQueue.finishProcessing(sender);
   }
 
   /**
@@ -659,10 +689,14 @@ export class WhatsAppGateway {
         case "tool_result": {
           const tr = event as { is_error: boolean; output: unknown };
           if (tr.is_error && jid) {
-            const output =
+            const raw =
               typeof tr.output === "string"
                 ? tr.output
                 : JSON.stringify(tr.output);
+            const output =
+              raw.length > TOOL_OUTPUT_PREVIEW_CHARS
+                ? raw.slice(0, TOOL_OUTPUT_PREVIEW_CHARS) + "..."
+                : raw;
             try {
               await sock.sendMessage(jid, {
                 text: formatError("TOOL_ERROR", output),
@@ -775,7 +809,12 @@ export class WhatsAppGateway {
           if (accumulated.length > 0 && jid) {
             const formatted = formatForWhatsApp(accumulated);
             const chunks = splitMessage(formatted);
-            for (const chunk of chunks) {
+            const toSend = chunks.slice(0, MAX_OUTBOUND_CHUNKS);
+            if (chunks.length > MAX_OUTBOUND_CHUNKS) {
+              toSend[toSend.length - 1] +=
+                `\n\n_[Output truncated; ${MAX_OUTBOUND_CHUNKS} of ${chunks.length} chunks sent]_`;
+            }
+            for (const chunk of toSend) {
               try {
                 await sock.sendMessage(jid, { text: chunk });
               } catch {}
@@ -857,6 +896,7 @@ export class WhatsAppGateway {
    * Uses exponential backoff up to reconnectMaxMs.
    */
   private async reconnectDaemon(sock: any, attempt: number = 1): Promise<void> {
+    this.sock = sock;
     const RECONNECT_BASE_MS = 5_000;
     const maxMs = this.config.reconnectMaxMs || 300_000;
     const delay = Math.min(RECONNECT_BASE_MS * Math.pow(2, attempt - 1), maxMs);

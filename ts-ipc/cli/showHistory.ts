@@ -16,6 +16,7 @@ import {
   FG_WHITE,
   RESET,
 } from "../colors.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 
 export async function showHistory(client: IpcClient, count: number) {
   try {
@@ -47,7 +48,7 @@ export async function showHistory(client: IpcClient, count: number) {
         const lines = text.split("\n");
         for (const line of lines) {
           if (line.trim()) {
-            console.log(`    ${FG_WHITE}${line}${RESET}`);
+            console.log(`    ${FG_WHITE}${sanitizeTerminalText(line)}${RESET}`);
           }
         }
       } else if (m.role === "assistant") {
@@ -75,15 +76,15 @@ export async function showHistory(client: IpcClient, count: number) {
         if (text.trim()) {
           const lines = text.split("\n");
           for (const line of lines) {
-            console.log(`    ${line}`);
+            console.log(`    ${sanitizeTerminalText(line)}`);
           }
         }
 
         // Show tool call details with results
         if (m.tools && m.tools.length > 0) {
           for (const t of m.tools) {
-            const toolName = t.name || "";
-            const detail = t.detail || "";
+            const toolName = sanitizeTerminalText(t.name || "");
+            const detail = sanitizeTerminalText(t.detail || "");
             console.log(
               `    ${FG_MAGENTA}├─ ${toolName}${RESET}${detail ? ` ${DIM}${detail}${RESET}` : ""}`,
             );
@@ -93,16 +94,17 @@ export async function showHistory(client: IpcClient, count: number) {
                 typeof t.result === "string"
                   ? t.result
                   : JSON.stringify(t.result, null, 2);
-              const resultLines = resultStr.split("\n").slice(0, 15); // Max 15 lines
+              const cleanResultStr = sanitizeTerminalText(resultStr);
+              const resultLines = cleanResultStr.split("\n").slice(0, 15); // Max 15 lines
               for (const rl of resultLines) {
                 console.log(`    ${FG_GRAY}│  ${rl.slice(0, 120)}${RESET}`);
               }
               if (
-                resultStr.split("\n").length > 15 ||
-                resultStr.length > 1800
+                cleanResultStr.split("\n").length > 15 ||
+                cleanResultStr.length > 1800
               ) {
                 console.log(
-                  `    ${FG_GRAY}│  ... (${resultStr.length} chars total)${RESET}`,
+                  `    ${FG_GRAY}│  ... (${cleanResultStr.length} chars total)${RESET}`,
                 );
               }
             }

@@ -36,7 +36,8 @@ import {
   workspaceUntrustedMessage,
 } from "kervan-ipc/trust";
 import { loadConfig } from "kervan-ipc/config";
-import { isAllowedChat } from "./authorization.js";
+import { isOwnStreamEvent } from "kervan-ipc/gateway";
+import { isAllowedChat, isAllowedSender } from "./authorization.js";
 import { logger, setLogLevel, setLogFile } from "./log.js";
 import {
   parseCommand,
@@ -102,6 +103,15 @@ function loadAllowedChatIds(): string[] {
   try {
     const cfg = loadConfig();
     return cfg.feishu?.allowedChatIds ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function loadAllowedUserIds(): string[] {
+  try {
+    const cfg = loadConfig();
+    return cfg.feishu?.allowedUserIds ?? [];
   } catch {
     return [];
   }
@@ -279,7 +289,12 @@ export async function sendPlainReply(
 export function parseCardActionLine(
   line: string,
   allowlist: string[],
-): { chatId: string; decision: "allow" | "allow_always" | "deny" } | null {
+  userAllowlist?: string[],
+): {
+  chatId: string;
+  decision: "allow" | "allow_always" | "deny";
+  senderId?: string;
+} | null {
   let raw: unknown;
   try {
     raw = JSON.parse(line.trim());
@@ -297,6 +312,12 @@ export function parseCardActionLine(
     );
     return null;
   }
+  if (!isAllowedSender(action.senderId, userAllowlist)) {
+    logger.warn(
+      `Rejected card action from unallowlisted sender ${action.senderId}`,
+    );
+    return null;
+  }
   return action;
 }
 
@@ -304,6 +325,7 @@ export function parseIncomingEventLine(
   line: string,
   botOpenId: string,
   allowlist: string[],
+  userAllowlist?: string[],
 ): FeishuEvent | null {
   let event: FeishuEvent;
   try {
@@ -316,6 +338,12 @@ export function parseIncomingEventLine(
   if (!event.content?.trim()) return null;
   if (!isAllowedChat(event.chat_id, allowlist)) {
     logger.warn(`Rejected message from unallowlisted chat ${event.chat_id}`);
+    return null;
+  }
+  if (!isAllowedSender(event.sender_id, userAllowlist)) {
+    logger.warn(
+      `Rejected message from unallowlisted sender ${event.sender_id}`,
+    );
     return null;
   }
   return event;
@@ -352,16 +380,18 @@ class DaemonBridge {
   private interactionError: Error | null = null;
   private processing = false;
   private permissionManager = new PermissionManager();
+  private ownClientId: number | null = null;
 
   async connect(): Promise<void> {
     const sharedSessionId = "feishu";
-    const { client, info } = await this.connector.discoverAndConnect(
+    const { client, info, clientId } = await this.connector.discoverAndConnect(
       30_000,
       3_000,
       sharedSessionId,
     );
     this.client = client;
     this.info = info;
+    this.ownClientId = clientId ?? null;
     // Abort must not wait behind an in-flight turn on the serial main
     // connection — deliver it via the dedicated control channel, joining
     // the same session the main connection just initialized.
@@ -385,12 +415,19 @@ class DaemonBridge {
       `Connected to daemon (pid=${info.pid}, session=${info.session_id}, cwd=${info.cwd})`,
     );
 
+    client.onNotification("client_id_changed", (params: unknown) => {
+      const next = (params as { client_id?: number })?.client_id ?? null;
+      this.ownClientId = next;
+    });
+
     client.onNotification("stream/event", (params: unknown) => {
-      this.handleStreamEvent(params as StreamEvent);
+      this.handleStreamEvent(params);
     });
   }
 
-  private handleStreamEvent(event: StreamEvent): void {
+  private handleStreamEvent(params: unknown): void {
+    if (!isOwnStreamEvent(params, this.ownClientId)) return;
+    const event = params as StreamEvent;
     if (!event?.type) return;
     const chatId = this.activeChat;
     if (!chatId) return;
@@ -730,6 +767,7 @@ async function handleMessage(event: FeishuEvent): Promise<void> {
 
 async function main() {
   const allowedChatIds = loadAllowedChatIds();
+  const allowedUserIds = loadAllowedUserIds();
   if (allowedChatIds.length === 0) {
     throw new Error(
       "Cannot start because no chat allowlist is configured. To fix, set feishu.allowedChatIds in config.json.",
@@ -794,7 +832,7 @@ async function main() {
       crlfDelay: Infinity,
     });
     cardRl.on("line", (line: string) => {
-      const action = parseCardActionLine(line, allowedChatIds);
+      const action = parseCardActionLine(line, allowedChatIds, allowedUserIds);
       if (!action) return;
       logger.info(`Card action: ${action.decision} in chat ${action.chatId}`);
       handleCardAction(action.chatId, action.decision).catch((err) => {
@@ -824,7 +862,12 @@ async function main() {
 
   // ── Process events ──
   rl.on("line", (line: string) => {
-    const event = parseIncomingEventLine(line, BOT_OPEN_ID, allowedChatIds);
+    const event = parseIncomingEventLine(
+      line,
+      BOT_OPEN_ID,
+      allowedChatIds,
+      allowedUserIds,
+    );
     if (!event) return;
 
     handleMessage(event).catch((err) => {

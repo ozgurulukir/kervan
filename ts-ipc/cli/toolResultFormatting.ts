@@ -8,6 +8,7 @@ import {
   RESET,
   UNDERLINE,
 } from "../colors.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 
 export function formatToolResult(
   output: unknown,
@@ -20,7 +21,7 @@ export function formatToolResult(
   if (typeof output === "string")
     return formatResultText(output, isError, prefix);
   if (typeof output !== "object" || output === null) {
-    return `  ${prefix} ${isError ? FG_RED : FG_GRAY}${String(output)}${RESET}`;
+    return `  ${prefix} ${isError ? FG_RED : FG_GRAY}${sanitizeTerminalText(output)}${RESET}`;
   }
 
   const o = output as Record<string, unknown>;
@@ -245,7 +246,10 @@ export function formatResultText(
   isError: boolean,
   prefix: string,
 ): string {
-  text = text.replace(/[A-Za-z0-9+/=]{500,}/g, "[binary data]");
+  text = sanitizeTerminalText(text).replace(
+    /[A-Za-z0-9+/=]{500,}/g,
+    "[binary data]",
+  );
   const color = isError ? FG_RED : FG_GRAY;
   let lines = text.split("\n");
   while (lines.length > 0 && !lines[lines.length - 1].trim()) lines.pop();

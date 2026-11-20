@@ -131,6 +131,14 @@ describe("safeDataPath", () => {
     fs.symlinkSync("/etc/passwd", feed);
     assert.equal(safeDataPath(root, feed), null);
   });
+
+  test("rejects an in-root symlink even when target stays inside root (#535)", () => {
+    const { root, feed } = makeRoot();
+    const target = path.join(root, "config.json");
+    fs.writeFileSync(target, '{"secret": "val"}');
+    fs.symlinkSync(target, feed);
+    assert.equal(safeDataPath(root, feed), null);
+  });
 });
 
 describe("parseDataFile", () => {
@@ -146,6 +154,15 @@ describe("parseDataFile", () => {
     const p = path.join(root, "bad.json");
     fs.writeFileSync(p, "{nope");
     await assert.rejects(() => parseDataFile(p));
+  });
+
+  test("rejects parsing a symlink via O_NOFOLLOW (#535)", async () => {
+    const { root } = makeRoot();
+    const target = path.join(root, "real.json");
+    fs.writeFileSync(target, '{"v": 1}');
+    const link = path.join(root, "link.json");
+    fs.symlinkSync(target, link);
+    await assert.rejects(() => parseDataFile(link));
   });
 
   test("parses .jsonl, tolerating unparseable lines", async () => {

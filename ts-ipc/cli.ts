@@ -1077,7 +1077,12 @@ async function executeOneShot(
 // Main
 // ═══════════════════════════════════════════════════════════════
 async function main() {
-  const binaryPath = resolveCoreBinary().path;
+  let binaryPath = "kervan-core";
+  try {
+    binaryPath = resolveCoreBinary().path;
+  } catch {
+    // Tolerated for commands like --help, doctor, or version that don't need a live core binary
+  }
 
   // Parse CLI flags
   const args = process.argv.slice(2);
@@ -2052,12 +2057,23 @@ async function main() {
   let pasteBuffer: string[] = [];
   let pasteTimer: ReturnType<typeof setTimeout> | null = null;
   let processingInput = false;
+  const inputQueue: string[] = [];
 
   async function handleInput(input: string) {
-    if (processingInput) return;
+    if (processingInput) {
+      inputQueue.push(input);
+      console.log(
+        `\n${FG_YELLOW}⏳ Queued (turn in flight):${RESET} ${input.slice(0, 60)}${input.length > 60 ? "…" : ""}`,
+      );
+      return;
+    }
     processingInput = true;
     try {
       await handleLine(input);
+      while (inputQueue.length > 0) {
+        const next = inputQueue.shift()!;
+        await handleLine(next);
+      }
     } finally {
       processingInput = false;
     }
@@ -2345,34 +2361,57 @@ async function main() {
       );
 
       // Start recording with arecord (Linux) or sox (cross-platform fallback)
-      let recProc: ChildProcess;
-      try {
-        // Try arecord first (ALSA, common on Linux)
-        recProc = spawn(
-          "arecord",
-          ["-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav", tmpWav],
-          {
-            stdio: ["pipe", "ignore", "ignore"],
-          },
-        );
-      } catch {
+      const recorderProc = await new Promise<ChildProcess | null>((resolve) => {
+        let settled = false;
         try {
-          // Fallback to sox/rec
-          recProc = spawn(
-            "rec",
-            ["-r", "16000", "-c", "1", "-b", "16", tmpWav],
+          const proc = spawn(
+            "arecord",
+            ["-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav", tmpWav],
             {
               stdio: ["pipe", "ignore", "ignore"],
             },
           );
+          proc.on("error", () => {
+            if (settled) return;
+            settled = true;
+            // Fallback to sox/rec
+            try {
+              const fallback = spawn(
+                "rec",
+                ["-r", "16000", "-c", "1", "-b", "16", tmpWav],
+                {
+                  stdio: ["pipe", "ignore", "ignore"],
+                },
+              );
+              fallback.on("error", () => resolve(null));
+              setTimeout(() => {
+                if (!fallback.killed && fallback.exitCode === null) {
+                  resolve(fallback);
+                }
+              }, 50);
+            } catch {
+              resolve(null);
+            }
+          });
+          setTimeout(() => {
+            if (!settled && !proc.killed && proc.exitCode === null) {
+              settled = true;
+              resolve(proc);
+            }
+          }, 50);
         } catch {
-          console.log(
-            `${FG_RED}No audio recorder found. Install arecord (alsa-utils) or sox.${RESET}\n`,
-          );
-          rl.prompt();
-          return;
+          resolve(null);
         }
+      });
+
+      if (!recorderProc) {
+        console.log(
+          `${FG_RED}No audio recorder found. Install arecord (alsa-utils) or sox.${RESET}\n`,
+        );
+        rl.prompt();
+        return;
       }
+      const recProc = recorderProc;
 
       // Wait for Enter to stop recording
       await new Promise<void>((resolve) => {

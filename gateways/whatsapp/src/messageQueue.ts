@@ -56,6 +56,15 @@ export class MessageQueue {
   }
 
   /**
+   * Peek at the next message for a sender without removing it from the queue.
+   */
+  peek(sender: string): QueueEntry | null {
+    const queue = this.queues.get(sender);
+    if (!queue || queue.length === 0) return null;
+    return queue[0];
+  }
+
+  /**
    * Dequeue the next message for a sender (FIFO).
    * Returns null if the queue is empty.
    */

@@ -48,6 +48,7 @@ import {
   isPermissionDecision,
 } from "./permissionGate.js";
 import { securityResponseHeaders } from "./securityHeaders.js";
+import { sanitizeAttachments } from "./attachments.js";
 
 /**
  * initialize response. The additive `client_id` is this connection's
@@ -774,7 +775,8 @@ async function main() {
             const submitParams: Record<string, unknown> = {
               prompt,
             };
-            if (msg.attachments) submitParams.attachments = msg.attachments;
+            const attachments = sanitizeAttachments(msg.attachments);
+            if (attachments) submitParams.attachments = attachments;
             // A submit spans a whole agent turn — no timeout (0 disables).
             pendingTurns.begin();
             try {
