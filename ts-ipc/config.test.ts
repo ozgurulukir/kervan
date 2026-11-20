@@ -67,14 +67,31 @@ test("loadConfig returns default configuration when file does not exist", () => 
   }
 });
 
-test("loadConfig throws loudly on corrupt JSON (#528)", () => {
+test("loadConfig falls back to defaults on corrupt JSON (#554)", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-test-"));
   try {
     const corruptFile = path.join(tmpDir, "corrupt.json");
     fs.writeFileSync(corruptFile, "{ bad json: ");
-    assert.throws(() => {
-      loadConfig(corruptFile);
-    }, SyntaxError);
+    const cfg = loadConfig(corruptFile);
+    assert.strictEqual(cfg.model, "claude-sonnet-4-20250514");
+    assert.strictEqual(cfg.api_type, "anthropic");
+    assert.strictEqual(cfg.max_parallel_tools, 8);
+
+    // A syntactically valid but non-object document is treated the same way.
+    fs.writeFileSync(corruptFile, "[]");
+    const cfgArray = loadConfig(corruptFile);
+    assert.strictEqual(cfgArray.model, "claude-sonnet-4-20250514");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("loadConfig strict mode throws on corrupt JSON for overwrite guards (#554)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-test-"));
+  try {
+    const corruptFile = path.join(tmpDir, "corrupt.json");
+    fs.writeFileSync(corruptFile, "{ bad json: ");
+    assert.throws(() => loadConfig(corruptFile, { strict: true }), SyntaxError);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

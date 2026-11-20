@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { redactSensitiveText } from "./logger.js";
+import { createLogger, redactSensitiveText } from "./logger.js";
 
 test("redacts credentials from diagnostic messages", () => {
   const result = redactSensitiveText(
@@ -9,6 +9,25 @@ test("redacts credentials from diagnostic messages", () => {
   assert.equal(result.includes("abc123"), false);
   assert.equal(result.includes("sk-test-secret"), false);
   assert.equal(result.includes("hunter2"), false);
+});
+
+test("diagnostic logs go to stderr, leaving stdout for program output (#553)", () => {
+  const savedLog = console.log;
+  const savedErr = console.error;
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  console.log = (...args: unknown[]) => stdout.push(args.map(String).join(" "));
+  console.error = (...args: unknown[]) =>
+    stderr.push(args.map(String).join(" "));
+  try {
+    createLogger("test").warn("corrupt config at /tmp/x");
+  } finally {
+    console.log = savedLog;
+    console.error = savedErr;
+  }
+  assert.deepEqual(stdout, []);
+  assert.equal(stderr.length, 1);
+  assert.match(stderr[0], /corrupt config at \/tmp\/x/);
 });
 
 /**

@@ -155,6 +155,51 @@ describe("IpcClient", () => {
   });
 });
 
+describe("IpcClient server-initiated frames (#554)", () => {
+  unixSocketTest(
+    "answers a frame carrying both id and method with -32601",
+    async () => {
+      let resolveReply: (msg: Record<string, any>) => void = () => {};
+      const reply = new Promise<Record<string, any>>((resolve) => {
+        resolveReply = resolve;
+      });
+      await withServer(
+        (socket, message) => {
+          if ("error" in message) {
+            resolveReply(message);
+            return;
+          }
+          // First frame from the client: send a server→client request frame.
+          socket.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 99,
+              method: "server/ask",
+              params: {},
+            }) + "\n",
+          );
+        },
+        async (socketPath) => {
+          const client = new IpcClient();
+          await client.connect(socketPath);
+          client.notify("ping"); // triggers the server to emit the request frame
+          const msg = await Promise.race([
+            reply,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("no -32601 reply")), 1000),
+            ),
+          ]);
+          assert.equal(msg.jsonrpc, "2.0");
+          assert.equal(msg.id, 99);
+          assert.equal(msg.error.code, -32601);
+          assert.match(msg.error.message, /server\/ask/);
+          await client.disconnect();
+        },
+      );
+    },
+  );
+});
+
 describe("IpcClient connection hardening (#463)", () => {
   unixSocketTest(
     "rejects pending requests and drops the connection on an unbounded frame",

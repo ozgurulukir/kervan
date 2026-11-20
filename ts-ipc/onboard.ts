@@ -576,7 +576,7 @@ export async function runOnboard(args: string[]): Promise<number> {
 
   let cfg: KervanConfig;
   try {
-    cfg = loadConfig(configPath());
+    cfg = loadConfig(configPath(), { strict: true });
   } catch (err) {
     if (!options.force) {
       console.error(
