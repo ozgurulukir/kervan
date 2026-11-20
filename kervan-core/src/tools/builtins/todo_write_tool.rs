@@ -43,11 +43,19 @@ impl Tool for TodoWriteTool {
             properties: Some(json!({
                 "operation": {
                     "type": "string",
-                    "enum": ["add", "complete", "remove", "list"]
+                    "enum": ["add", "complete", "remove", "list", "archive"]
                 },
                 "text": { "type": "string", "description": "TODO content (for add)" },
                 "index": { "type": "integer", "description": "TODO index (for complete/remove)" },
-                "priority": { "type": "string", "enum": ["high", "medium", "low"] }
+                "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+                "status": {
+                    "type": "string",
+                    "enum": ["open", "done", "all"],
+                    "description": "Filter by status for list (open, done, or all)"
+                },
+                "since": { "type": "string", "description": "RFC 3339 or YYYY-MM-DD date filter" },
+                "limit": { "type": "integer", "description": "Maximum number of items to return" },
+                "offset": { "type": "integer", "description": "Pagination offset" }
             })),
             required: Some(vec!["operation".to_string()]),
             description: Some("Manage project TODO list".to_string()),
@@ -55,7 +63,7 @@ impl Tool for TodoWriteTool {
     }
 
     fn prompt(&self) -> String {
-        "Manage a project TODO list. Supports add, complete, remove, and list operations."
+        "Manage a project TODO list. Supports add, complete, remove, list (with status/since/limit/offset filters), and archive operations."
             .to_string()
     }
 
@@ -165,7 +173,148 @@ impl Tool for TodoWriteTool {
                 json!({ "removed": removed, "total": items.len() })
             }
             "list" => {
-                json!({ "items": items, "total": items.len() })
+                let status_filter = input
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("all");
+                let since_filter = input.get("since").and_then(|v| v.as_str());
+                let parsed_since = since_filter.and_then(|s| {
+                    chrono::DateTime::parse_from_rfc3339(s)
+                        .map(|dt| dt.with_timezone(&chrono::Utc))
+                        .ok()
+                        .or_else(|| {
+                            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                                .ok()
+                                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                                .map(|dt| {
+                                    chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+                                        dt,
+                                        chrono::Utc,
+                                    )
+                                })
+                        })
+                });
+
+                let now = chrono::Utc::now();
+                let mut matching: Vec<Value> = Vec::new();
+
+                for (idx, item) in items.iter().enumerate() {
+                    let matches_status = match status_filter {
+                        "open" => !item.completed,
+                        "done" => item.completed,
+                        _ => true,
+                    };
+                    if !matches_status {
+                        continue;
+                    }
+
+                    if let Some(since_dt) = parsed_since {
+                        if let Ok(item_dt) = chrono::DateTime::parse_from_rfc3339(&item.created_at)
+                        {
+                            if item_dt.with_timezone(&chrono::Utc) < since_dt {
+                                continue;
+                            }
+                        }
+                    }
+
+                    let mut val = serde_json::to_value(item).map_err(|e| {
+                        ToolError::ExecutionFailed(format!("Failed to serialize item: {}", e))
+                    })?;
+                    val["index"] = json!(idx);
+                    if let Ok(created) = chrono::DateTime::parse_from_rfc3339(&item.created_at) {
+                        let age = (now - created.with_timezone(&chrono::Utc)).num_days();
+                        val["age_days"] = json!(age.max(0));
+                    }
+                    matching.push(val);
+                }
+
+                let total_all = items.len();
+                let total_matching = matching.len();
+                let offset = input.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let limit = input
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize);
+
+                let paged_items = if offset >= matching.len() {
+                    Vec::new()
+                } else {
+                    let end = match limit {
+                        Some(l) => std::cmp::min(offset + l, matching.len()),
+                        None => matching.len(),
+                    };
+                    matching[offset..end].to_vec()
+                };
+
+                let mut out = json!({
+                    "items": paged_items,
+                    "total": total_matching,
+                    "total_all": total_all,
+                });
+                if offset > 0 {
+                    out["offset"] = json!(offset);
+                }
+                if let Some(l) = limit {
+                    out["limit"] = json!(l);
+                }
+                out
+            }
+            "archive" => {
+                let (to_archive, remaining): (Vec<TodoItem>, Vec<TodoItem>) =
+                    items.into_iter().partition(|it| it.completed);
+                items = remaining;
+
+                if to_archive.is_empty() {
+                    json!({
+                        "archived": 0,
+                        "remaining": items.len(),
+                        "path": Value::Null,
+                    })
+                } else {
+                    tokio::fs::create_dir_all(&todo_dir).await.map_err(|e| {
+                        ToolError::ExecutionFailed(format!("Failed to create .kervan dir: {}", e))
+                    })?;
+
+                    let date_str = chrono::Utc::now().format("%Y%m%d").to_string();
+                    let archive_filename = format!("todo-archive-{}.json", date_str);
+                    let archive_path = todo_dir.join(&archive_filename);
+
+                    let mut existing_archive: Vec<TodoItem> = if archive_path.exists() {
+                        let content =
+                            tokio::fs::read_to_string(&archive_path)
+                                .await
+                                .map_err(|e| {
+                                    ToolError::ExecutionFailed(format!(
+                                        "Failed to read archive: {}",
+                                        e
+                                    ))
+                                })?;
+                        serde_json::from_str(&content).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    let archived_count = to_archive.len();
+                    existing_archive.extend(to_archive);
+
+                    let serialized =
+                        serde_json::to_string_pretty(&existing_archive).map_err(|e| {
+                            ToolError::ExecutionFailed(format!(
+                                "Failed to serialize archive: {}",
+                                e
+                            ))
+                        })?;
+                    tokio::fs::write(&archive_path, serialized)
+                        .await
+                        .map_err(|e| {
+                            ToolError::ExecutionFailed(format!("Failed to write archive: {}", e))
+                        })?;
+
+                    json!({
+                        "archived": archived_count,
+                        "remaining": items.len(),
+                        "path": archive_path.to_string_lossy(),
+                    })
+                }
             }
             other => {
                 return Err(ToolError::ExecutionFailed(format!(
@@ -414,5 +563,149 @@ mod tests {
 
         assert!(!tool.is_read_only(&json!({})));
         assert!(!tool.is_concurrency_safe(&json!({})));
+    }
+
+    #[tokio::test]
+    async fn test_filtered_list_preserves_indices_and_pagination() {
+        let tmp = TempDir::new().unwrap();
+        let tool = TodoWriteTool::new();
+        let ctx = make_context(tmp.path().to_path_buf());
+        let progress = NoopProgress;
+
+        // Add 4 tasks
+        for i in 0..4 {
+            tool.call(
+                json!({"operation": "add", "text": format!("Task {}", i)}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        }
+
+        // Complete task 1 and 3
+        tool.call(
+            json!({"operation": "complete", "index": 1}),
+            &ctx,
+            &progress,
+        )
+        .await
+        .unwrap();
+        tool.call(
+            json!({"operation": "complete", "index": 3}),
+            &ctx,
+            &progress,
+        )
+        .await
+        .unwrap();
+
+        // Filter open tasks
+        let res_open = tool
+            .call(
+                json!({"operation": "list", "status": "open"}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_open.data["total"], 2);
+        assert_eq!(res_open.data["total_all"], 4);
+        let open_items = res_open.data["items"].as_array().unwrap();
+        assert_eq!(open_items.len(), 2);
+        // Task 0 has index 0
+        assert_eq!(open_items[0]["index"], 0);
+        assert_eq!(open_items[0]["text"], "Task 0");
+        // Task 2 has index 2 (NOT renumbered to 1!)
+        assert_eq!(open_items[1]["index"], 2);
+        assert_eq!(open_items[1]["text"], "Task 2");
+
+        // Complete task 2 using its reported index 2
+        let complete_res = tool
+            .call(
+                json!({"operation": "complete", "index": open_items[1]["index"]}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert!(!complete_res.is_error);
+
+        // Pagination test: offset 1, limit 1 on open tasks (only Task 0 is open now)
+        let res_page = tool
+            .call(
+                json!({"operation": "list", "status": "all", "offset": 1, "limit": 2}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_page.data["total"], 4);
+        assert_eq!(res_page.data["total_all"], 4);
+        let page_items = res_page.data["items"].as_array().unwrap();
+        assert_eq!(page_items.len(), 2);
+        assert_eq!(page_items[0]["index"], 1);
+        assert_eq!(page_items[1]["index"], 2);
+    }
+
+    #[tokio::test]
+    async fn test_archive_operation() {
+        let tmp = TempDir::new().unwrap();
+        let tool = TodoWriteTool::new();
+        let ctx = make_context(tmp.path().to_path_buf());
+        let progress = NoopProgress;
+
+        // Add 3 tasks
+        for i in 0..3 {
+            tool.call(
+                json!({"operation": "add", "text": format!("Task {}", i)}),
+                &ctx,
+                &progress,
+            )
+            .await
+            .unwrap();
+        }
+
+        // Complete task 0 and 2
+        tool.call(
+            json!({"operation": "complete", "index": 0}),
+            &ctx,
+            &progress,
+        )
+        .await
+        .unwrap();
+        tool.call(
+            json!({"operation": "complete", "index": 2}),
+            &ctx,
+            &progress,
+        )
+        .await
+        .unwrap();
+
+        // Archive completed tasks
+        let res_archive = tool
+            .call(json!({"operation": "archive"}), &ctx, &progress)
+            .await
+            .unwrap();
+        assert_eq!(res_archive.data["archived"], 2);
+        assert_eq!(res_archive.data["remaining"], 1);
+        assert!(res_archive.data["path"].is_string());
+
+        // Verify remaining items in live todo.json
+        let res_list = tool
+            .call(json!({"operation": "list"}), &ctx, &progress)
+            .await
+            .unwrap();
+        assert_eq!(res_list.data["total"], 1);
+        assert_eq!(res_list.data["items"][0]["text"], "Task 1");
+        assert_eq!(res_list.data["items"][0]["completed"], false);
+
+        // Archiving again with nothing completed yields 0 archived
+        let res_archive_empty = tool
+            .call(json!({"operation": "archive"}), &ctx, &progress)
+            .await
+            .unwrap();
+        assert_eq!(res_archive_empty.data["archived"], 0);
+        assert_eq!(res_archive_empty.data["remaining"], 1);
+        assert!(res_archive_empty.data["path"].is_null());
     }
 }

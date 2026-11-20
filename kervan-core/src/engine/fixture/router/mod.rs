@@ -61,10 +61,51 @@ pub(crate) use crate::brand::ARTIFACT_URN_PREFIX;
 /// fire. Envelopes without the key (human/peer mail) notify with no chain.
 const FIXTURE_CHAIN_PAYLOAD_KEY: &str = "fixture_chain_id";
 
+/// Payload key holding the HMAC-SHA256 authentication tag for `fixture_chain_id`.
+const FIXTURE_CHAIN_AUTH_KEY: &str = "fixture_chain_auth";
+
+/// Computes HMAC-SHA256 of `chain` under `key`.
+pub(crate) fn compute_chain_auth_hmac(key: &[u8], chain: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        let digest = Sha256::digest(key);
+        k[..32].copy_from_slice(&digest);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(chain.as_bytes());
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let result = outer.finalize();
+
+    let mut hex = String::with_capacity(64);
+    for byte in result {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{:02x}", byte);
+    }
+    hex
+}
+
 /// Write site of [`FIXTURE_CHAIN_PAYLOAD_KEY`]: stamps the originating
-/// run's chain id onto a delivery envelope's payload.
-pub(super) fn stamp_chain(envelope: &mut MailboxEnvelope, chain: &str) {
+/// run's chain id onto a delivery envelope's payload, optionally authenticated with HMAC.
+pub(super) fn stamp_chain(envelope: &mut MailboxEnvelope, chain: &str, key: Option<&[u8]>) {
     envelope.payload[FIXTURE_CHAIN_PAYLOAD_KEY] = serde_json::json!(chain);
+    if let Some(k) = key {
+        envelope.payload[FIXTURE_CHAIN_AUTH_KEY] =
+            serde_json::json!(compute_chain_auth_hmac(k, chain));
+    }
 }
 
 /// Whether `chain` matches a chain id this engine mints —
@@ -105,13 +146,28 @@ fn is_minted_chain(chain: &str) -> bool {
 /// chain at the fire. A malformed value is skipped, not fatal: a corrupted
 /// payload must not blind the breaker to a legitimate fixture envelope
 /// behind it in the same batch.
-pub(crate) fn fixture_chain_from_delivered(envelopes: &[MailboxEnvelope]) -> Option<String> {
+pub(crate) fn fixture_chain_from_delivered(
+    envelopes: &[MailboxEnvelope],
+    auth_key: Option<&[u8]>,
+) -> Option<String> {
     envelopes.iter().find_map(|e| {
-        e.payload
+        let chain = e
+            .payload
             .get(FIXTURE_CHAIN_PAYLOAD_KEY)
             .and_then(|v| v.as_str())
-            .filter(|c| is_minted_chain(c))
-            .map(str::to_string)
+            .filter(|c| is_minted_chain(c))?;
+
+        if let Some(key) = auth_key {
+            let auth = e
+                .payload
+                .get(FIXTURE_CHAIN_AUTH_KEY)
+                .and_then(|v| v.as_str())?;
+            let expected = compute_chain_auth_hmac(key, chain);
+            if auth != expected {
+                return None;
+            }
+        }
+        Some(chain.to_string())
     })
 }
 
@@ -287,10 +343,13 @@ async fn route_run_output(
     let RouteDecision::Deliver(mut envelope) = decision else {
         return;
     };
-    // Provenance stamp (issue #162): the producing run's chain id rides the
-    // payload so the receiving node's drain notify re-enters this chain and
-    // the hop breaker sees the fixture→fixture hop.
-    stamp_chain(&mut envelope, chain);
+    // Provenance stamp (issue #162, #519): the producing run's chain id rides the
+    // payload authenticated by this node's identity secret key.
+    stamp_chain(
+        &mut envelope,
+        chain,
+        Some(&mailbox.identity().secret_key_bytes),
+    );
     let run = &spec.id;
     if let Err(e) = mailbox.send(*envelope).await {
         eprintln!("[fixture-router] WARN {run} run {run_id}: delivery failed: {e}");

@@ -1263,7 +1263,11 @@ impl AgentMailbox {
             // and a self-noop while the engine is disabled or uninstalled —
             // it never blocks or fails the drain.
             notify_mailbox_delivered(
-                crate::engine::fixture::fixture_chain_from_delivered(&delivered).as_deref(),
+                crate::engine::fixture::fixture_chain_from_delivered(
+                    &delivered,
+                    Some(&self.identity.secret_key_bytes),
+                )
+                .as_deref(),
             );
             self.fire_wake(&delivered).await;
         }

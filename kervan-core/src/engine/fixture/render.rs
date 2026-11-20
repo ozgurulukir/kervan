@@ -73,8 +73,22 @@ pub fn render_template(spec: &FixtureSpec, ctx: &FixtureContext) -> String {
         Utc::now().to_rfc3339()
     );
     let inbox = render_inbox_block(&ctx.mailbox_lines);
-    let body = spec
-        .template
+
+    // Resolve file: reference if present (#519)
+    let template_text = if let Some(path_str) = spec.template.strip_prefix("file:") {
+        let path = std::path::Path::new(path_str.trim());
+        match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(e) => {
+                eprintln!("[fixture-render] WARN failed to read template file '{path_str}': {e}");
+                spec.template.clone()
+            }
+        }
+    } else {
+        spec.template.clone()
+    };
+
+    let body = template_text
         .replace("{{date}}", &ctx.date)
         .replace("{{time}}", &ctx.time)
         .replace("{{mailbox.inbox_summary}}", &inbox);
@@ -226,6 +240,22 @@ mod tests {
         let rendered = render_template(&spec, &ctx);
         assert!(rendered.contains("Inbox: (inbox empty)"));
         assert!(!rendered.contains("```json"));
+    }
+
+    #[test]
+    fn render_template_file_reference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_path = tmp.path().join("brief.md");
+        std::fs::write(&file_path, "Content from file on {{date}}").unwrap();
+
+        let spec = render_spec(&format!("file:{}", file_path.display()));
+        let ctx = FixtureContext {
+            date: "2026-11-20".to_string(),
+            time: "10:00".to_string(),
+            mailbox_lines: Vec::new(),
+        };
+        let rendered = render_template(&spec, &ctx);
+        assert!(rendered.contains("Content from file on 2026-11-20"));
     }
 
     #[test]

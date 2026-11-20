@@ -197,7 +197,11 @@ mod tests {
             serde_json::json!({ "note": "fixture output" }),
         );
         stamped.message_id = "drain-site-stamped".to_string();
-        crate::engine::fixture::router::stamp_chain(&mut stamped, "sched:brief:1700");
+        crate::engine::fixture::router::stamp_chain(
+            &mut stamped,
+            "sched:brief:1700",
+            Some(&receiver.secret_key_bytes),
+        );
         assert!(
             mailbox
                 .accept_inbound(&director, &stamped.signed(&sender).expect("sign"))

@@ -270,14 +270,17 @@ fn chain_stamp_extract_round_trip_and_unstamped_is_none() {
         serde_json::json!({ "text": "hi" }),
     );
     // Unstamped (external) mail must not fabricate provenance.
-    assert_eq!(fixture_chain_from_delivered(&[envelope.clone()]), None);
-    stamp_chain(&mut envelope, "sched:morning-brief:1700");
+    assert_eq!(
+        fixture_chain_from_delivered(&[envelope.clone()], None),
+        None
+    );
+    stamp_chain(&mut envelope, "sched:morning-brief:1700", None);
     assert_eq!(
         envelope.payload[FIXTURE_CHAIN_PAYLOAD_KEY],
         serde_json::json!("sched:morning-brief:1700")
     );
     assert_eq!(
-        fixture_chain_from_delivered(&[envelope]),
+        fixture_chain_from_delivered(&[envelope], None),
         Some("sched:morning-brief:1700".to_string())
     );
 }
@@ -296,11 +299,11 @@ fn chain_extract_first_stamped_envelope_wins_in_mixed_batch() {
         MailboxMessageType::ContextHandoff,
         serde_json::json!({ "text": "fixture output" }),
     );
-    stamp_chain(&mut stamped, "trig:mailbox_delivered:7");
+    stamp_chain(&mut stamped, "trig:mailbox_delivered:7", None);
     // The batch coalesces into one notify: the first fixture-stamped
     // envelope supplies the chain.
     assert_eq!(
-        fixture_chain_from_delivered(&[plain, stamped]),
+        fixture_chain_from_delivered(&[plain, stamped], None),
         Some("trig:mailbox_delivered:7".to_string())
     );
 
@@ -313,20 +316,20 @@ fn chain_extract_first_stamped_envelope_wins_in_mixed_batch() {
         MailboxMessageType::ContextHandoff,
         serde_json::json!({ "text": "sched output" }),
     );
-    stamp_chain(&mut sched, "sched:brief:1700");
+    stamp_chain(&mut sched, "sched:brief:1700", None);
     let mut trig = MailboxEnvelope::new(
         "urn:a",
         "urn:b",
         MailboxMessageType::ContextHandoff,
         serde_json::json!({ "text": "trig output" }),
     );
-    stamp_chain(&mut trig, "trig:mailbox_delivered:9");
+    stamp_chain(&mut trig, "trig:mailbox_delivered:9", None);
     assert_eq!(
-        fixture_chain_from_delivered(&[sched.clone(), trig.clone()]),
+        fixture_chain_from_delivered(&[sched.clone(), trig.clone()], None),
         Some("sched:brief:1700".to_string())
     );
     assert_eq!(
-        fixture_chain_from_delivered(&[trig, sched]),
+        fixture_chain_from_delivered(&[trig, sched], None),
         Some("trig:mailbox_delivered:9".to_string())
     );
 }
@@ -360,14 +363,14 @@ fn chain_extract_refuses_values_outside_minted_shapes() {
         format!("sched:{}:1", "a".repeat(200)), // total length over 128
     ] {
         assert_eq!(
-            fixture_chain_from_delivered(&[envelope_with(serde_json::json!(bad))]),
+            fixture_chain_from_delivered(&[envelope_with(serde_json::json!(bad))], None),
             None,
             "must refuse non-minted chain {bad:?}"
         );
     }
     // A non-string payload value (number) is not provenance at all.
     assert_eq!(
-        fixture_chain_from_delivered(&[envelope_with(serde_json::json!(1700))]),
+        fixture_chain_from_delivered(&[envelope_with(serde_json::json!(1700))], None),
         None
     );
     // The exact minted shapes pass.
@@ -377,7 +380,7 @@ fn chain_extract_refuses_values_outside_minted_shapes() {
         format!("sched:{}:{}", "a".repeat(64), "9".repeat(19)),
     ] {
         assert_eq!(
-            fixture_chain_from_delivered(&[envelope_with(serde_json::json!(good))]),
+            fixture_chain_from_delivered(&[envelope_with(serde_json::json!(good))], None),
             Some(good.clone()),
             "minted chain {good:?} must pass"
         );
@@ -406,11 +409,45 @@ fn chain_round_trip_survives_max_length_fixture_id() {
         MailboxMessageType::ContextHandoff,
         serde_json::json!({ "text": "fixture output" }),
     );
-    stamp_chain(&mut envelope, &chain);
+    stamp_chain(&mut envelope, &chain, None);
     assert_eq!(
-        fixture_chain_from_delivered(&[envelope]),
+        fixture_chain_from_delivered(&[envelope], None),
         Some(chain.clone()),
         "drain extraction must recover the minted chain verbatim"
+    );
+}
+
+#[test]
+fn test_chain_provenance_stamp_authenticated_and_rejects_forged() {
+    let key = b"my-node-secret-key-32-bytes-long";
+    let bad_key = b"attacker-key-32-bytes-long------";
+
+    let mut envelope = MailboxEnvelope::new(
+        "urn:kervan:node:peer",
+        "urn:kervan:node:local",
+        MailboxMessageType::StatusPing,
+        serde_json::json!({ "text": "hello" }),
+    );
+
+    // 1. Peer sends envelope with forged chain and no auth tag
+    envelope.payload[FIXTURE_CHAIN_PAYLOAD_KEY] = serde_json::json!("sched:forged:1");
+    assert_eq!(
+        fixture_chain_from_delivered(&[envelope.clone()], Some(key)),
+        None
+    );
+
+    // 2. Peer sends envelope with forged auth tag signed with wrong key
+    stamp_chain(&mut envelope, "sched:forged:1", Some(bad_key));
+    assert_eq!(
+        fixture_chain_from_delivered(&[envelope.clone()], Some(key)),
+        None
+    );
+
+    // 3. Genuine envelope signed with local node key
+    stamp_chain(&mut envelope, "sched:valid:1", Some(key));
+    assert_eq!(
+        fixture_chain_from_delivered(&[envelope.clone()], Some(key)),
+        Some("sched:valid:1".to_string())
     );
 }
 

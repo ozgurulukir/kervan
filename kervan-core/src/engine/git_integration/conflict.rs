@@ -3,7 +3,7 @@
 //! Detects conflicts from ongoing merge or rebase operations,
 //! and provides resolution strategies (ours/theirs/abort).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::pr::GitIntegrationError;
 use super::types::ConflictInfo;
@@ -13,11 +13,6 @@ use crate::utils::command::run_command_async;
 pub struct ConflictResolver;
 
 impl ConflictResolver {
-    /// Ensure we are inside a git repository.
-    async fn ensure_git_repo() -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo_in(None).await
-    }
-
     /// #456: the repo check runs in the CALLER's workspace.
     async fn ensure_git_repo_in(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
         // #456: the repo check runs in the caller's session workspace.
@@ -54,10 +49,10 @@ impl ConflictResolver {
 
         let mut conflicts = Vec::new();
         for file in &files {
-            let ours = Self::get_conflict_content(file, "ours")
+            let ours = Self::get_conflict_content(file, "ours", cwd)
                 .await
                 .unwrap_or_default();
-            let theirs = Self::get_conflict_content(file, "theirs")
+            let theirs = Self::get_conflict_content(file, "theirs", cwd)
                 .await
                 .unwrap_or_default();
             conflicts.push(ConflictInfo {
@@ -72,12 +67,16 @@ impl ConflictResolver {
     }
 
     /// Get content of a specific side of a conflicted file.
-    async fn get_conflict_content(file: &str, stage: &str) -> Result<String, GitIntegrationError> {
+    async fn get_conflict_content(
+        file: &str,
+        stage: &str,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<String, GitIntegrationError> {
         let stage_num = if stage == "ours" { "2" } else { "3" };
 
         // Try `git show :<stage>:<file>` to get the staged version
         let show_arg = format!(":{}:{}", stage_num, file);
-        let output = run_command_async("git", &["show", &show_arg], None)
+        let output = run_command_async("git", &["show", &show_arg], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -86,16 +85,11 @@ impl ConflictResolver {
         }
 
         // Fallback: parse conflict markers from the working-tree file
-        Self::parse_conflict_markers(file, stage)
+        Self::parse_conflict_markers_async(file, stage, cwd).await
     }
 
-    /// Parse conflict markers (<<<<<<<, =======, >>>>>>>) to extract content.
-    fn parse_conflict_markers(file: &str, stage: &str) -> Result<String, GitIntegrationError> {
-        let path = Path::new(file);
-        if !path.exists() {
-            return Ok(String::new());
-        }
-        let content = std::fs::read_to_string(path).map_err(GitIntegrationError::IoError)?;
+    /// Parse conflict markers (<<<<<<<, =======, >>>>>>>) to extract content from text.
+    pub fn parse_conflict_text(content: &str, stage: &str) -> String {
         let mut result = String::new();
         let mut in_ours = false;
         let mut in_theirs = false;
@@ -128,15 +122,47 @@ impl ConflictResolver {
             }
         }
 
-        Ok(result)
+        result
+    }
+
+    /// Parse conflict markers (<<<<<<<, =======, >>>>>>>) to extract content.
+    pub fn parse_conflict_markers(file: &str, stage: &str) -> Result<String, GitIntegrationError> {
+        let path = Path::new(file);
+        if !path.exists() {
+            return Ok(String::new());
+        }
+        let content = std::fs::read_to_string(path).map_err(GitIntegrationError::IoError)?;
+        Ok(Self::parse_conflict_text(&content, stage))
+    }
+
+    /// Parse conflict markers (<<<<<<<, =======, >>>>>>>) to extract content asynchronously.
+    async fn parse_conflict_markers_async(
+        file: &str,
+        stage: &str,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<String, GitIntegrationError> {
+        let path = match cwd {
+            Some(dir) => dir.join(file),
+            None => PathBuf::from(file),
+        };
+        if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            return Ok(String::new());
+        }
+        let content = tokio::fs::read_to_string(&path)
+            .await
+            .map_err(GitIntegrationError::IoError)?;
+        Ok(Self::parse_conflict_text(&content, stage))
     }
 
     /// Resolve a conflict by choosing one side.
     ///
     /// # Arguments
     /// * `strategy` - "ours" to keep current branch changes, "theirs" to accept incoming changes
-    pub async fn resolve_strategy(strategy: &str) -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo().await?;
+    pub async fn resolve_strategy(
+        strategy: &str,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<(), GitIntegrationError> {
+        Self::ensure_git_repo_in(cwd).await?;
 
         let flag = match strategy {
             "ours" => "--ours",
@@ -150,7 +176,7 @@ impl ConflictResolver {
         };
 
         // Stage all conflicted files with the chosen strategy
-        let checkout = run_command_async("git", &["checkout", flag, "."], None)
+        let checkout = run_command_async("git", &["checkout", flag, "."], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -159,7 +185,7 @@ impl ConflictResolver {
         }
 
         // Add the resolved files
-        let add = run_command_async("git", &["add", "."], None)
+        let add = run_command_async("git", &["add", "."], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -171,11 +197,11 @@ impl ConflictResolver {
     }
 
     /// Abort an ongoing merge or rebase operation.
-    pub async fn abort_operation() -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo().await?;
+    pub async fn abort_operation(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
+        Self::ensure_git_repo_in(cwd).await?;
 
         // Try rebase abort first
-        let rebase = run_command_async("git", &["rebase", "--abort"], None)
+        let rebase = run_command_async("git", &["rebase", "--abort"], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -184,7 +210,7 @@ impl ConflictResolver {
         }
 
         // Try merge abort
-        let merge = run_command_async("git", &["merge", "--abort"], None)
+        let merge = run_command_async("git", &["merge", "--abort"], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -264,7 +290,7 @@ line5
 
     #[tokio::test]
     async fn test_resolve_strategy_invalid() {
-        let result = ConflictResolver::resolve_strategy("invalid").await;
+        let result = ConflictResolver::resolve_strategy("invalid", None).await;
         assert!(result.is_err());
     }
 

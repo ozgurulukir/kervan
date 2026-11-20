@@ -95,7 +95,7 @@ proptest! {
 
         // The system prompt must contain the project instructions header
         prop_assert!(
-            text.contains("# Project Instructions (from KERVAN.md)"),
+            text.contains("# Project Instructions"),
             "System prompt should contain the project instructions header"
         );
 
@@ -117,13 +117,13 @@ proptest! {
 
         let loaded = load_project_instructions(dir.path());
         prop_assert!(loaded.is_some(), "Should load non-empty file");
-        prop_assert_eq!(loaded.unwrap(), content);
+        prop_assert!(loaded.unwrap().contains(&content));
     }
 
-    /// Property 5 (priority): When both files exist with non-empty content,
-    /// .kervan/KERVAN.md always takes priority.
+    /// Property 5 (no shadowing): When both files exist with non-empty content,
+    /// both are loaded without shadowing (#508).
     #[test]
-    fn kervan_dir_takes_priority(
+    fn both_instructions_loaded_without_shadowing(
         priority_content in instruction_content_strategy(),
         fallback_content in instruction_content_strategy(),
     ) {
@@ -135,6 +135,8 @@ proptest! {
 
         let loaded = load_project_instructions(dir.path());
         prop_assert!(loaded.is_some());
-        prop_assert_eq!(loaded.unwrap(), priority_content);
+        let loaded_str = loaded.unwrap();
+        prop_assert!(loaded_str.contains(&priority_content));
+        prop_assert!(loaded_str.contains(&fallback_content));
     }
 }

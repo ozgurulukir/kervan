@@ -162,21 +162,36 @@ impl Template {
         command.starts_with(&self.trigger)
     }
 
-    /// Substitute ${variable} placeholders with actual values.
+    /// Substitute ${variable} placeholders with actual values using a deterministic single-pass scanner (#519).
     pub fn substitute(&self, text: &str, vars: &HashMap<String, String>) -> String {
-        let mut result = text.to_string();
-        for (key, value) in vars {
-            result = result.replace(&format!("${{{}}}", key), value);
-        }
-        // Handle step outputs: ${stepN.output} (N is 1-indexed)
-        for (key, value) in vars {
-            if let Some(step_key) = key.strip_prefix("step") {
-                if let Some(output_key) = step_key.strip_suffix(".output") {
-                    result = result.replace(&format!("${{step{}.output}}", output_key), value);
-                    result = result.replace(&format!("${{{}}}", key), value);
+        let mut result = String::with_capacity(text.len());
+        let mut i = 0;
+        let bytes = text.as_bytes();
+
+        while i < bytes.len() {
+            if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                if let Some(closing_rel) = text[i + 2..].find('}') {
+                    let closing_pos = i + 2 + closing_rel;
+                    let var_name = &text[i + 2..closing_pos];
+                    if let Some(value) = vars.get(var_name).or_else(|| {
+                        var_name
+                            .strip_suffix(".output")
+                            .and_then(|base| vars.get(base))
+                    }) {
+                        result.push_str(value);
+                    } else {
+                        result.push_str(&text[i..=closing_pos]);
+                    }
+                    i = closing_pos + 1;
+                    continue;
                 }
             }
+
+            let ch = text[i..].chars().next().unwrap();
+            result.push(ch);
+            i += ch.len_utf8();
         }
+
         result
     }
 
@@ -222,6 +237,17 @@ mod tests {
 
         let result = t.substitute("Analyze ${step1.output}", &vars);
         assert_eq!(result, "Analyze file1.rs\nfile2.rs");
+    }
+
+    #[test]
+    fn test_substitute_deterministic_with_nested_placeholders() {
+        let t = Template::new("Test", "/test");
+        let mut vars = HashMap::new();
+        vars.insert("a".to_string(), "${b}".to_string());
+        vars.insert("b".to_string(), "world".to_string());
+
+        let res = t.substitute("hello ${a} ${b}", &vars);
+        assert_eq!(res, "hello ${b} world");
     }
 
     #[test]

@@ -11,11 +11,6 @@ use crate::utils::command::run_command_async;
 pub struct BranchManager;
 
 impl BranchManager {
-    /// Ensure we are inside a git repository.
-    async fn ensure_git_repo() -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo_in(None).await
-    }
-
     /// #456: the repo check runs in the CALLER's workspace.
     async fn ensure_git_repo_in(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
         let output = run_command_async("git", &["rev-parse", "--is-inside-work-tree"], cwd)
@@ -27,20 +22,9 @@ impl BranchManager {
         Ok(())
     }
 
-    /// Run a git command and return its stdout as String.
-    async fn run_git(args: &[&str]) -> Result<String, GitIntegrationError> {
-        let output = run_command_async("git", args, None)
-            .await
-            .map_err(GitIntegrationError::IoError)?;
-        if !output.success() {
-            return Err(GitIntegrationError::CommandFailed(output.stderr));
-        }
-        Ok(output.stdout)
-    }
-
     /// Create a new branch and optionally switch to it.
     ///
-    /// Uses `git checkout -b <name>` or `git branch <name> <from>`.
+    /// Uses `git switch -c <name>` or `git switch -c <name> <from>`.
     pub async fn create_branch(
         name: &str,
         from: Option<&str>,
@@ -55,8 +39,7 @@ impl BranchManager {
         }
         Self::ensure_git_repo_in(cwd).await?;
 
-        // `--` separates refs from options (#456 finding 3).
-        let mut args = vec!["checkout", "-b", name, "--"];
+        let mut args = vec!["switch", "-c", name];
         if let Some(base) = from {
             args.push(base);
         }
@@ -75,7 +58,7 @@ impl BranchManager {
         name: &str,
         cwd: Option<&std::path::Path>,
     ) -> Result<(), GitIntegrationError> {
-        // #456 finding 3: hyphen rejection + `--` separation.
+        // #456 finding 3: hyphen rejection.
         if name.starts_with('-') {
             return Err(GitIntegrationError::CommandFailed(
                 "branch names must not begin with a hyphen (#456)".to_string(),
@@ -83,7 +66,7 @@ impl BranchManager {
         }
         Self::ensure_git_repo_in(cwd).await?;
 
-        let output = run_command_async("git", &["checkout", "--", name], cwd)
+        let output = run_command_async("git", &["switch", name], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -94,11 +77,11 @@ impl BranchManager {
     }
 
     /// Sync current branch with remote: fetch and rebase.
-    pub async fn sync_branch() -> Result<(), GitIntegrationError> {
-        Self::ensure_git_repo().await?;
+    pub async fn sync_branch(cwd: Option<&std::path::Path>) -> Result<(), GitIntegrationError> {
+        Self::ensure_git_repo_in(cwd).await?;
 
         // git fetch
-        let fetch = run_command_async("git", &["fetch"], None)
+        let fetch = run_command_async("git", &["fetch"], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
         if !fetch.success() {
@@ -106,7 +89,7 @@ impl BranchManager {
         }
 
         // git pull --rebase
-        let pull = run_command_async("git", &["pull", "--rebase"], None)
+        let pull = run_command_async("git", &["pull", "--rebase"], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
         if !pull.success() {
@@ -122,15 +105,19 @@ impl BranchManager {
 
     /// List merged branches and return their names.
     /// Does not actually delete them — just identifies candidates for cleanup.
-    pub async fn cleanup_branches() -> Result<Vec<String>, GitIntegrationError> {
-        Self::ensure_git_repo().await?;
+    pub async fn cleanup_branches(
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Vec<String>, GitIntegrationError> {
+        Self::ensure_git_repo_in(cwd).await?;
 
         // Get current branch to avoid including it
-        let current = Self::run_git(&["branch", "--show-current"]).await?;
-        let current = current.trim();
+        let current_out = run_command_async("git", &["branch", "--show-current"], cwd)
+            .await
+            .map_err(GitIntegrationError::IoError)?;
+        let current = current_out.stdout.trim().to_string();
 
         // List branches merged into HEAD (exclude current and main/master)
-        let output = run_command_async("git", &["branch", "--merged"], None)
+        let output = run_command_async("git", &["branch", "--merged"], cwd)
             .await
             .map_err(GitIntegrationError::IoError)?;
 
@@ -149,7 +136,7 @@ impl BranchManager {
             })
             .filter(|name| {
                 !name.is_empty()
-                    && name != current
+                    && name != &current
                     && name != "main"
                     && name != "master"
                     && name != "HEAD"
@@ -191,13 +178,17 @@ impl BranchManager {
                 if hash_part.len() >= 7 && hash_part.chars().all(|c| c.is_ascii_hexdigit()) {
                     last_commit = hash_part.to_string();
                 }
-                // Try to find [ahead X, behind Y] pattern
-                if let Some(bracket_start) = rest_str.find('[') {
-                    if let Some(end_offset) = rest_str[bracket_start..].find(']') {
-                        if end_offset > 1 {
-                            let bracket_content =
-                                &rest_str[bracket_start + 1..bracket_start + end_offset];
-                            // Support both "," and ":" as separators (e.g. "[origin/main: ahead 3]")
+                // Check for tracking bracket immediately following the commit hash
+                let after_hash = rest_str[hash_end..].trim_start();
+                if after_hash.starts_with('[') {
+                    if let Some(bracket_end) = after_hash.find(']') {
+                        let bracket_content = &after_hash[1..bracket_end];
+                        // Tracking info contains remote branch slash, ahead, behind, or gone
+                        if bracket_content.contains('/')
+                            || bracket_content.contains("ahead")
+                            || bracket_content.contains("behind")
+                            || bracket_content.contains("gone")
+                        {
                             for part in bracket_content.split([',', ':']) {
                                 let part = part.trim();
                                 if let Some(num_str) = part.strip_prefix("ahead ") {
@@ -206,19 +197,19 @@ impl BranchManager {
                                     behind = num_str.parse().unwrap_or(0);
                                 }
                             }
+                            last_commit_msg =
+                                after_hash[bracket_end + 1..].trim_start().to_string();
+                        } else {
+                            // Bracket does not contain upstream tracking info (e.g. [BUG] or [WIP] in commit message)
+                            last_commit_msg = after_hash.to_string();
                         }
+                    } else {
+                        // Unclosed bracket (e.g. commit message starting with "[weird"), never panic
+                        last_commit_msg = after_hash.to_string();
                     }
-                }
-                // Extract commit message (after the tracking info bracket)
-                // Format: "...] msg" or without bracket: "hash msg"
-                let after_tracking = if let Some(bracket_end) = rest_str.find("] ") {
-                    &rest_str[bracket_end + 2..]
-                } else if rest_str.len() > hash_end + 1 {
-                    &rest_str[hash_end + 1..]
                 } else {
-                    ""
-                };
-                last_commit_msg = after_tracking.to_string();
+                    last_commit_msg = after_hash.to_string();
+                }
             }
 
             branches.push(BranchInfo {
@@ -318,7 +309,7 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         std::env::set_current_dir(tmp.path()).unwrap();
 
-        let result = BranchManager::ensure_git_repo().await;
+        let result = BranchManager::ensure_git_repo_in(None).await;
         std::env::set_current_dir(&cwd).unwrap();
 
         match result {
@@ -343,5 +334,85 @@ mod tests {
         assert!(names.contains(&"old-branch"));
         assert!(names.contains(&"master"));
         assert!(names.contains(&"feature"));
+    }
+
+    #[test]
+    fn test_parse_branch_vv_unbalanced_and_custom_brackets() {
+        // #518: Unbalanced bracket in commit message must never panic
+        let output = "\
+* main       abc1234 [origin/main: ahead 1] [WIP unclosed bracket in commit
+  feat-one   def5678 [unclosed bracket at start
+  feat-two   9876543 [BUG] fixed error
+  feat-three 1111222 normal commit with [nested] info
+";
+        let branches = BranchManager::parse_branch_vv(output);
+        assert_eq!(branches.len(), 4);
+
+        assert_eq!(branches[0].name, "main");
+        assert_eq!(branches[0].ahead, 1);
+        assert_eq!(
+            branches[0].last_commit_msg,
+            "[WIP unclosed bracket in commit"
+        );
+
+        assert_eq!(branches[1].name, "feat-one");
+        assert_eq!(branches[1].ahead, 0);
+        assert_eq!(branches[1].last_commit_msg, "[unclosed bracket at start");
+
+        assert_eq!(branches[2].name, "feat-two");
+        assert_eq!(branches[2].ahead, 0);
+        assert_eq!(branches[2].last_commit_msg, "[BUG] fixed error");
+
+        assert_eq!(branches[3].name, "feat-three");
+        assert_eq!(branches[3].ahead, 0);
+        assert_eq!(
+            branches[3].last_commit_msg,
+            "normal commit with [nested] info"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_create_and_switch_branch_in_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path();
+
+        // Initialize git repo with initial commit
+        run_command_async("git", &["init", "-b", "main"], Some(path))
+            .await
+            .unwrap();
+        run_command_async("git", &["config", "user.name", "Tester"], Some(path))
+            .await
+            .unwrap();
+        run_command_async(
+            "git",
+            &["config", "user.email", "test@example.com"],
+            Some(path),
+        )
+        .await
+        .unwrap();
+        std::fs::write(path.join("file.txt"), "hello").unwrap();
+        run_command_async("git", &["add", "file.txt"], Some(path))
+            .await
+            .unwrap();
+        run_command_async("git", &["commit", "-m", "[init commit"], Some(path))
+            .await
+            .unwrap();
+
+        // #518: list_branches survives repo whose log contains unbalanced bracket
+        let branches = BranchManager::list_branches(Some(path)).await.unwrap();
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].name, "main");
+        assert_eq!(branches[0].last_commit_msg, "[init commit");
+
+        // #518: create_branch and switch_branch work
+        BranchManager::create_branch("feature-x", None, Some(path))
+            .await
+            .unwrap();
+        BranchManager::switch_branch("main", Some(path))
+            .await
+            .unwrap();
+        BranchManager::switch_branch("feature-x", Some(path))
+            .await
+            .unwrap();
     }
 }

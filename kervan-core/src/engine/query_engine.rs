@@ -2076,28 +2076,42 @@ mod tests {
         let kervan_dir = dir.path().join(".kervan");
         std::fs::create_dir_all(&kervan_dir).unwrap();
         std::fs::write(kervan_dir.join("KERVAN.md"), "Use Rust conventions").unwrap();
-        let result = load_project_instructions(dir.path());
-        assert_eq!(result, Some("Use Rust conventions".to_string()));
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("## .kervan/KERVAN.md"));
+        assert!(result.contains("Use Rust conventions"));
     }
 
     #[test]
     fn test_load_project_instructions_root_file() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Root instructions").unwrap();
-        let result = load_project_instructions(dir.path());
-        assert_eq!(result, Some("Root instructions".to_string()));
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("## KERVAN.md"));
+        assert!(result.contains("Root instructions"));
+    }
+
+    #[test]
+    fn test_load_project_instructions_agents_md() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "Architecture guidelines").unwrap();
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("## AGENTS.md"));
+        assert!(result.contains("Architecture guidelines"));
     }
 
     #[test]
     fn test_load_project_instructions_priority() {
-        // .kervan/KERVAN.md takes priority over KERVAN.md
+        // Both .kervan/KERVAN.md and KERVAN.md are loaded without shadowing (#508)
         let dir = tempfile::tempdir().unwrap();
         let kervan_dir = dir.path().join(".kervan");
         std::fs::create_dir_all(&kervan_dir).unwrap();
         std::fs::write(kervan_dir.join("KERVAN.md"), "Priority content").unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Fallback content").unwrap();
-        let result = load_project_instructions(dir.path());
-        assert_eq!(result, Some("Priority content".to_string()));
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("Priority content"));
+        assert!(result.contains("Fallback content"));
+        assert!(result.contains("## .kervan/KERVAN.md"));
+        assert!(result.contains("## KERVAN.md"));
     }
 
     #[test]
@@ -2108,8 +2122,9 @@ mod tests {
         // Empty file in .kervan/ should be skipped
         std::fs::write(kervan_dir.join("KERVAN.md"), "").unwrap();
         std::fs::write(dir.path().join("KERVAN.md"), "Fallback content").unwrap();
-        let result = load_project_instructions(dir.path());
-        assert_eq!(result, Some("Fallback content".to_string()));
+        let result = load_project_instructions(dir.path()).unwrap();
+        assert!(result.contains("Fallback content"));
+        assert!(!result.contains(".kervan/KERVAN.md"));
     }
 
     #[test]
@@ -2142,7 +2157,7 @@ mod tests {
         let system = build_system_prompt(&config);
         assert!(system.is_some());
         let text = system.unwrap()[0]["text"].as_str().unwrap().to_string();
-        assert!(text.contains("# Project Instructions (from KERVAN.md)"));
+        assert!(text.contains("# Project Instructions"));
         assert!(text.contains("Always use snake_case"));
     }
 

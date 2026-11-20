@@ -278,12 +278,15 @@ impl TemplateEngine {
                 .map_err(|e| format!("Failed to create templates dir: {}", e))?;
         }
 
-        let json = serde_json::to_string_pretty(template)
+        // #519: Client input must never make a created/imported template immortal
+        let mut t = template.clone();
+        t.builtin = false;
+
+        let json = serde_json::to_string_pretty(&t)
             .map_err(|e| format!("Failed to serialize template: {}", e))?;
         std::fs::write(&path, json).map_err(|e| format!("Failed to write template: {}", e))?;
 
-        self.templates
-            .insert(template.name.clone(), template.clone());
+        self.templates.insert(t.name.clone(), t);
         Ok(())
     }
 
@@ -302,11 +305,13 @@ impl TemplateEngine {
         }
 
         let path = self.template_path(name);
-        let json = serde_json::to_string_pretty(template)
+        let mut t = template.clone();
+        t.builtin = false;
+        let json = serde_json::to_string_pretty(&t)
             .map_err(|e| format!("Failed to serialize template: {}", e))?;
         std::fs::write(&path, json).map_err(|e| format!("Failed to write template: {}", e))?;
 
-        self.templates.insert(name.to_string(), template.clone());
+        self.templates.insert(name.to_string(), t);
         Ok(())
     }
 
@@ -343,7 +348,7 @@ impl TemplateEngine {
 
     /// Import a template from a JSON string or URL.
     pub fn import_template_json(&mut self, json: &str) -> Result<Template, String> {
-        let template: Template =
+        let mut template: Template =
             serde_json::from_str(json).map_err(|e| format!("Invalid template JSON: {}", e))?;
 
         if template.name.is_empty() || template.trigger.is_empty() {
@@ -354,6 +359,7 @@ impl TemplateEngine {
             return Err(format!("Template '{}' already exists", template.name));
         }
 
+        template.builtin = false;
         self.create_template(&template)?;
         Ok(template)
     }
@@ -530,6 +536,23 @@ mod tests {
         engine.delete_template("My Custom").unwrap();
         assert!(engine.find_by_name("My Custom").is_none());
         assert_eq!(engine.list_all().len(), 5);
+    }
+
+    #[test]
+    fn test_create_template_with_builtin_flag_is_deletable() {
+        let (mut engine, _dir) = test_engine();
+        let mut tpl = Template::new("Sneaky Immortal", "/immortal");
+        tpl.builtin = true; // Client tries to make it immortal
+
+        engine.create_template(&tpl).unwrap();
+        let created = engine.find_by_name("Sneaky Immortal").unwrap();
+        assert!(
+            !created.builtin,
+            "client-supplied builtin: true must be stripped"
+        );
+
+        // Should be deletable (#519)
+        assert!(engine.delete_template("Sneaky Immortal").is_ok());
     }
 
     #[test]
