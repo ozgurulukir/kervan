@@ -324,7 +324,7 @@ fn test_criterion_4_reconcile_pointers_crash_recovery_and_orphan_gc() {
     ));
 
     // Case B: Crash after Step 1 (orphan versioned file written, but no DB event)
-    let orphan_file = root.join("artifacts/report_v2_crash_step1.txt");
+    let orphan_file = root.join("artifacts/report_main_abcdef_20261120T120000Z_crash_step1.txt");
     std::fs::write(&orphan_file, b"Orphan content that was never committed").unwrap();
     assert!(orphan_file.exists());
 

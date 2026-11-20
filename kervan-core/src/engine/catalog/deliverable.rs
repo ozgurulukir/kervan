@@ -304,6 +304,11 @@ pub fn reconcile_pointers(
                                 v.get("versioned_path").and_then(|s| s.as_str())
                             {
                                 let vpath = PathBuf::from(vpath_str);
+                                // A tampered snapshot must not steer GC outside
+                                // the project tree via an absolute or `..` path.
+                                if fs_atomic::validate_in_tree_rel(&vpath).is_err() {
+                                    continue;
+                                }
                                 valid_versioned_files.insert(vpath.clone());
                                 if let Some(p) = cwd.join(&vpath).parent() {
                                     artifact_parents.insert(p.to_path_buf());
@@ -353,30 +358,35 @@ pub fn reconcile_pointers(
         }
     }
 
-    /// Check if a filename matches the versioned deliverable naming pattern:
-    /// `{project}_{branch}_{short_sha}_{timestamp}_{stem}.{ext}` where timestamp is `%Y%m%dT%H%M%SZ` (#510),
-    /// or contains an explicit version indicator like `_v<digit>`.
+    /// Check if a filename matches the strict versioned-deliverable naming
+    /// form: `..._YYYYMMDDTHHMMSSZ...` (optionally followed by `_v<digits>`).
+    /// All slicing is done on byte slices obtained through `get`/`as_bytes` so
+    /// a multibyte filename can never panic on a non-char boundary. A bare
+    /// `_v<digit>` suffix is deliberately NOT enough: files like `notes_v2.md`
+    /// are user data, not deliverables.
     fn is_versioned_deliverable_name(name: &str) -> bool {
-        if let Some(t_idx) = name.find('T') {
-            if t_idx >= 8 && t_idx + 8 <= name.len() {
-                let date_part = &name[t_idx - 8..t_idx];
-                let time_part = &name[t_idx + 1..t_idx + 8];
-                if date_part.chars().all(|c| c.is_ascii_digit())
-                    && time_part.starts_with(|c: char| c.is_ascii_digit())
-                    && time_part.ends_with('Z')
-                    && time_part[..6].chars().all(|c| c.is_ascii_digit())
-                {
-                    return true;
-                }
-            }
+        let Some(t_idx) = name.find('T') else {
+            return false;
+        };
+        let bytes = name.as_bytes();
+
+        // `T` must be immediately preceded by an `_` and 8 ASCII date digits.
+        if t_idx < 9 || bytes.get(t_idx - 9) != Some(&b'_') {
+            return false;
         }
-        if let Some(v_idx) = name.find("_v") {
-            let rest = &name[v_idx + 2..];
-            if rest.starts_with(|c: char| c.is_ascii_digit()) {
-                return true;
-            }
+        let Some(date_part) = name.get(t_idx - 8..t_idx) else {
+            return false;
+        };
+        if !date_part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
         }
-        false
+
+        // `T` must be immediately followed by 6 ASCII time digits and `Z`.
+        let Some(time_part) = name.get(t_idx + 1..t_idx + 8) else {
+            return false;
+        };
+        let tb = time_part.as_bytes();
+        tb.len() == 7 && tb[..6].iter().all(|b| b.is_ascii_digit()) && tb[6] == b'Z'
     }
 
     // 2. GC orphan files: scan directories containing artifacts and remove files not in valid_versioned_files

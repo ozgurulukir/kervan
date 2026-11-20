@@ -174,6 +174,39 @@ fn restore_initial_state_with_log(
                             }
                         }
 
+                        // Rebuild the dependency graph from the snapshot. Without
+                        // this, a pruned-log restart loses every `inputs`/`dependents`
+                        // edge and cascading invalidation silently stops.
+                        // Mirror `import_legacy_catalog_if_empty`.
+                        let mut inputs = Vec::new();
+                        if let Some(deps) = entry
+                            .metadata
+                            .get("dependencies")
+                            .and_then(|d| d.as_array())
+                        {
+                            for d in deps {
+                                if let Some(dep_urn) = d.as_str() {
+                                    let trimmed = dep_urn.trim();
+                                    if !trimmed.is_empty() {
+                                        inputs.push(InputRef {
+                                            urn: trimmed.to_string(),
+                                            version: 1,
+                                            content_hash: String::new(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        for input in &inputs {
+                            st.dependents
+                                .entry(input.urn.clone())
+                                .or_default()
+                                .insert(urn.clone());
+                        }
+                        if !inputs.is_empty() {
+                            st.inputs.insert(urn.clone(), inputs);
+                        }
+
                         st.by_category.entry(cat).or_default().insert(urn.clone());
                         st.by_path.insert(rel, urn.clone());
                         if !hash.is_empty() {
@@ -186,7 +219,13 @@ fn restore_initial_state_with_log(
                     }
                     st
                 }
-                Err(_) => CatalogState::new(),
+                Err(e) => {
+                    return Err(CatalogError::Storage(format!(
+                        "Cannot restore catalog snapshot at {} because it is corrupt: {}. To fix, restore a valid snapshot or rebuild it from a complete event log.",
+                        path.display(),
+                        e
+                    )));
+                }
             }
         } else {
             CatalogState::new()
@@ -1285,7 +1324,7 @@ impl CatalogStore {
     }
 
     /// Retrieve event evolution history for a specific catalog entry URN.
-    pub fn history(
+    pub async fn history(
         &self,
         urn: &str,
         max_seq: Option<i64>,
@@ -1298,43 +1337,50 @@ impl CatalogStore {
                 .collect());
         }
 
-        if let Ok(guard) = self.state.try_read() {
-            if let Some(versions) = guard.deliverable_versions.get(urn) {
-                if !versions.is_empty() {
-                    return Ok(versions
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, v)| super::history::HistoryRecord {
-                            seq: idx as i64 + 1,
-                            stream_id: format!("entry/{}", urn),
-                            version: idx as i64 + 1,
-                            event_type: "DeliverableVersionRecorded".to_string(),
-                            recorded_at: String::new(),
-                            causation_id: None,
-                            summary: format!("Recorded deliverable version {}", idx + 1),
-                            details: serde_json::to_value(v).unwrap_or_default(),
-                        })
-                        .collect());
-                }
+        // Synthetic records produced from the snapshot use a 1-based index as
+        // their seq, so `max_seq` must be applied here just as it is in the
+        // event-log query above.
+        let within_max_seq = |idx: usize| max_seq.is_none_or(|m| (idx as i64 + 1) <= m);
+        let guard = self.state.read().await;
+        if let Some(versions) = guard.deliverable_versions.get(urn) {
+            let records: Vec<_> = versions
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| within_max_seq(*idx))
+                .map(|(idx, v)| super::history::HistoryRecord {
+                    seq: idx as i64 + 1,
+                    stream_id: format!("entry/{}", urn),
+                    version: idx as i64 + 1,
+                    event_type: "DeliverableVersionRecorded".to_string(),
+                    recorded_at: String::new(),
+                    causation_id: None,
+                    summary: format!("Recorded deliverable version {}", idx + 1),
+                    details: serde_json::to_value(v).unwrap_or_default(),
+                })
+                .collect();
+            if !records.is_empty() {
+                return Ok(records);
             }
-            if let Some(entry) = guard.entries.get(urn) {
-                if let Some(versions) = entry.metadata.get("versions").and_then(|v| v.as_array()) {
-                    if !versions.is_empty() {
-                        return Ok(versions
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, v)| super::history::HistoryRecord {
-                                seq: idx as i64 + 1,
-                                stream_id: format!("entry/{}", urn),
-                                version: idx as i64 + 1,
-                                event_type: "DeliverableVersionRecorded".to_string(),
-                                recorded_at: String::new(),
-                                causation_id: None,
-                                summary: format!("Recorded deliverable version {}", idx + 1),
-                                details: v.clone(),
-                            })
-                            .collect());
-                    }
+        }
+        if let Some(entry) = guard.entries.get(urn) {
+            if let Some(versions) = entry.metadata.get("versions").and_then(|v| v.as_array()) {
+                let records: Vec<_> = versions
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| within_max_seq(*idx))
+                    .map(|(idx, v)| super::history::HistoryRecord {
+                        seq: idx as i64 + 1,
+                        stream_id: format!("entry/{}", urn),
+                        version: idx as i64 + 1,
+                        event_type: "DeliverableVersionRecorded".to_string(),
+                        recorded_at: String::new(),
+                        causation_id: None,
+                        summary: format!("Recorded deliverable version {}", idx + 1),
+                        details: v.clone(),
+                    })
+                    .collect();
+                if !records.is_empty() {
+                    return Ok(records);
                 }
             }
         }

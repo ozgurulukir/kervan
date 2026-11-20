@@ -430,7 +430,7 @@ pub(super) async fn scm_catalog_history(
         None => None,
     };
 
-    match catalog.history(&target_urn, max_seq) {
+    match catalog.history(&target_urn, max_seq).await {
         Ok(mut records) => {
             if limit > 0 && records.len() > limit {
                 records.truncate(limit);

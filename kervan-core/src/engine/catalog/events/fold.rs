@@ -201,17 +201,26 @@ pub fn apply(state: &mut CatalogState, event: &CatalogEventRecord) -> Result<(),
                         }
                     }
                 }
-                state
-                    .deliverable_versions
-                    .entry(payload.urn.clone())
-                    .or_default()
-                    .push(payload.clone());
+                // The snapshot already seeds `deliverable_versions` from each
+                // entry's `metadata.versions`. Replaying the full log on top of
+                // it must not duplicate those records, so dedup by value here.
+                {
+                    let versions = state
+                        .deliverable_versions
+                        .entry(payload.urn.clone())
+                        .or_default();
+                    if !versions.contains(&payload) {
+                        versions.push(payload.clone());
+                    }
+                }
                 if event.stream_id != payload.urn {
-                    state
+                    let versions = state
                         .deliverable_versions
                         .entry(event.stream_id.clone())
-                        .or_default()
-                        .push(payload);
+                        .or_default();
+                    if !versions.contains(&payload) {
+                        versions.push(payload);
+                    }
                 }
             }
         }
@@ -221,15 +230,6 @@ pub fn apply(state: &mut CatalogState, event: &CatalogEventRecord) -> Result<(),
     }
 
     Ok(())
-}
-
-/// Replay a sequence of events from the beginning to reconstruct the full state.
-pub fn replay_events(records: &[CatalogEventRecord]) -> Result<CatalogState, CatalogError> {
-    let mut state = CatalogState::new();
-    for record in records {
-        apply(&mut state, record)?;
-    }
-    Ok(state)
 }
 
 #[cfg(test)]
