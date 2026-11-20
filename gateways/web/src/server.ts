@@ -549,7 +549,7 @@ async function main() {
                 type: "trustError",
                 data: {
                   session,
-                  message: `trust.add failed: ${err?.message || err}`,
+                  message: "Trust grant failed; see gateway log.",
                   remediation: trustGrantRemediation(grantPath),
                 },
               }),
@@ -699,7 +699,7 @@ async function main() {
       ws.send(
         JSON.stringify({
           type: "error",
-          message: `Failed to connect to daemon: ${err.message}`,
+          message: "Failed to connect to daemon; see gateway log.",
         }),
       );
       ws.close();
@@ -744,7 +744,7 @@ async function main() {
         ws.send(
           JSON.stringify({
             type: "error",
-            message: `Daemon disconnected: ${err.message}`,
+            message: "Daemon disconnected; see gateway log.",
           }),
         );
         ws.close();
