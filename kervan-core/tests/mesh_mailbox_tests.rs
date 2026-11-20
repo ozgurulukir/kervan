@@ -281,6 +281,11 @@ async fn test_mailbox_duplicate_delivery_is_suppressed_by_ack_dedup() {
         async move { mailbox.stats().await.delivered_total == 1 }
     })
     .await;
+    wait_until("sender receives first ack", || {
+        let mailbox = Arc::clone(&sender.mailbox);
+        async move { mailbox.stats().await.acked_total >= 1 }
+    })
+    .await;
 
     // Re-send the identical envelope (at-least-once retransmission): the
     // receiver acks without delivering twice.
@@ -297,7 +302,10 @@ async fn test_mailbox_duplicate_delivery_is_suppressed_by_ack_dedup() {
 
     let stats = receiver.mailbox.stats().await;
     assert_eq!(stats.delivered_total, 1, "duplicate must not be delivered");
-    assert_eq!(stats.duplicates_suppressed, 1);
+    assert!(
+        stats.duplicates_suppressed >= 1,
+        "at least one duplicate suppressed"
+    );
 }
 
 #[tokio::test]

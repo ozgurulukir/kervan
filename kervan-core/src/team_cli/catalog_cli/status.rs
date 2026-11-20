@@ -15,26 +15,29 @@ pub async fn check_artifact_freshness(
         .unwrap_or_else(|_| ".".to_string());
 
     if catalog_path_override.is_none() {
-        let live_result: Result<serde_json::Value, String> = async {
-            let mut conn = connect_to_daemon().await?;
-            let params = serde_json::json!({
-                "urn_or_path": urn_or_path,
-                "cwd": current_dir,
-            });
-            conn.send_request("catalogFreshness", params, RequestId::Number(3))
-                .await
-                .map_err(|e| format!("IPC send error: {}", e))?;
-            let resp = conn
-                .recv_message()
-                .await
-                .map_err(|e| format!("IPC recv error: {}", e))?;
-            match resp {
-                JsonRpcMessage::Response(r) => Ok(r.result),
-                JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
-                _ => Err("Unexpected response from daemon".to_string()),
-            }
-        }
-        .await;
+        let live_result: Result<serde_json::Value, String> =
+            tokio::time::timeout(std::time::Duration::from_millis(5000), async {
+                let mut conn = connect_to_daemon().await?;
+                let params = serde_json::json!({
+                    "urn_or_path": urn_or_path,
+                    "cwd": current_dir,
+                });
+                conn.send_request("catalogFreshness", params, RequestId::Number(3))
+                    .await
+                    .map_err(|e| format!("IPC send error: {}", e))?;
+                let resp = conn
+                    .recv_message()
+                    .await
+                    .map_err(|e| format!("IPC recv error: {}", e))?;
+                match resp {
+                    JsonRpcMessage::Response(r) => Ok(r.result),
+                    JsonRpcMessage::ErrorResponse(e) => Err(e.error.message),
+                    _ => Err("Unexpected response from daemon".to_string()),
+                }
+            })
+            .await
+            .map_err(|_| "IPC timeout".to_string())
+            .and_then(|r| r);
 
         if let Ok(val) = live_result {
             return Some(val);

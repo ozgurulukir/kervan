@@ -3,11 +3,20 @@ name = "kervan-core"
 version = "2026.11.6"
 edition = "2021"
 rust-version = "1.96"
+default-run = "kervan-core"
 description = "Kervan — a personal AI coding agent daemon with persistent memory, team orchestration, and a Fleet Mesh, in Rust"
 repository  = "https://github.com/ozgurulukir/kervan"
 homepage    = "https://github.com/ozgurulukir/kervan"
 keywords    = ["ai", "agent", "llm", "cli", "daemon"]
 license     = "MIT"
+
+[[bin]]
+name = "kervan-core"
+path = "src/main.rs"
+
+[[bin]]
+name = "kervan-team"
+path = "src/bin/kervan-team.rs"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }

@@ -7,7 +7,7 @@
 #   ANTHROPIC_BASE_URL=https://your-proxy.com/v1
 #   ANTHROPIC_API_PATH=""              # empty = base_url IS the endpoint (no /messages appended)
 
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -15,7 +15,23 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 read_api_type() {
   local config="$HOME/.kervan/config.json"
   if [ -f "$config" ]; then
-    # Use sed to extract api_type value: "api_type": "openai"
+    if command -v node >/dev/null 2>&1; then
+      local val=$(node -e '
+        try {
+          const fs = require("fs");
+          const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+          const profile = c.primary_profile && c.model_profiles ? c.model_profiles[c.primary_profile] : null;
+          console.log(profile?.api_type || c.api_type || "anthropic");
+        } catch (_) {
+          console.log("anthropic");
+        }
+      ' "$config" 2>/dev/null)
+      if [ -n "$val" ]; then
+        echo "$val"
+        return
+      fi
+    fi
+    # Fallback to sed to extract api_type value: "api_type": "openai"
     local val=$(sed -n 's/.*"api_type"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$config" | head -1)
     if [ -n "$val" ]; then
       echo "$val"
@@ -29,7 +45,7 @@ API_TYPE=$(read_api_type)
 
 # Check API key based on api_type
 if [ "$API_TYPE" = "openai" ]; then
-  if [ -z "$OPENAI_API_KEY" ]; then
+  if [ -z "${OPENAI_API_KEY:-}" ]; then
     echo "╔══════════════════════════════════════════════╗"
     echo "║  OPENAI_API_KEY is not set.                  ║"
     echo "║  (api_type is 'openai' in config.json)       ║"
@@ -44,7 +60,7 @@ if [ "$API_TYPE" = "openai" ]; then
     exit 1
   fi
 else
-  if [ -z "$ANTHROPIC_API_KEY" ]; then
+  if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
     echo "╔══════════════════════════════════════════════╗"
     echo "║  ANTHROPIC_API_KEY is not set.               ║"
     echo "║  (api_type is 'anthropic' in config.json)    ║"
@@ -67,7 +83,10 @@ BINARY="$SCRIPT_DIR/kervan-core/target/release/kervan-core"
 if [ ! -f "$BINARY" ]; then
   echo "🔨 Building Rust core (first time, may take a minute)..."
   cd "$SCRIPT_DIR/kervan-core"
-  cargo build --release 2>&1 | tail -3
+  if ! cargo build --release; then
+    echo "❌ Build failed"
+    exit 1
+  fi
   cd "$SCRIPT_DIR"
   echo "✓ Build complete"
 fi

@@ -26,10 +26,10 @@ test-fast: ## Run unit tests only (skip slow integration tests)
 	cd kervan-core && cargo test --lib -- --test-threads=4
 
 check: ## Cargo check (fast compile verification)
-	cd kervan-core && cargo check
+	cd kervan-core && cargo check --all-targets --all-features
 
 clippy: ## Run clippy lints
-	cd kervan-core && cargo clippy -- -D warnings
+	cd kervan-core && cargo clippy --all-targets --all-features -- -D warnings
 
 fmt: ## Run rustfmt check
 	cd kervan-core && cargo fmt -- --check
@@ -47,7 +47,7 @@ check-all: check clippy fmt check-web ## All quality checks (no tests)
 # ======== Run ========
 
 run: ## Start the Kervan daemon
-	cd kervan-core && cargo run -- --daemon --cwd $(shell pwd)
+	cd kervan-core && cargo run --bin kervan-core -- --daemon --cwd $(shell pwd)
 
 tui: ## Start the TUI (requires daemon running)
 	@SOCK=$$( { [ -n "$$XDG_RUNTIME_DIR" ] && find "$$XDG_RUNTIME_DIR" -maxdepth 1 -name "kervan*.sock" 2>/dev/null; find /tmp -name "kervan*.sock" -user "$$USER" 2>/dev/null; } | head -1 ); \

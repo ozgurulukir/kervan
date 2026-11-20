@@ -34,35 +34,49 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(240);
 
 // ── fixture: isolated HOME with the real model profile ─────────────────────
 
-/// Copy the developer's primary model profile into an isolated fixture HOME
+/// Copy the developer's primary model profile (or synthetic fallback) into an isolated fixture HOME
 /// so the daemon makes real LLM calls without touching ~/.kervan state.
 fn write_fixture_config(home: &Path) -> Result<(), String> {
-    let real_home = std::env::var("HOME").map_err(|_| "HOME unset".to_string())?;
-    let real_path = PathBuf::from(real_home).join(".kervan/config.json");
-    let real: Value = serde_json::from_str(
-        &std::fs::read_to_string(&real_path)
-            .map_err(|e| format!("read {}: {e}", real_path.display()))?,
-    )
-    .map_err(|e| format!("parse config: {e}"))?;
-    let profile_name = real
-        .get("primary_profile")
-        .and_then(|v| v.as_str())
-        .ok_or("config has no primary_profile")?
-        .to_string();
-    let profile = real
-        .get("model_profiles")
-        .and_then(|p| p.get(&profile_name))
-        .ok_or("config has no model profile for primary_profile")?
-        .clone();
-    let fixture =
-        json!({"primary_profile": profile_name, "model_profiles": {profile_name: profile}});
+    let fixture = if let Ok(real_home) = std::env::var("HOME") {
+        let real_path = PathBuf::from(real_home).join(".kervan/config.json");
+        if let Ok(content) = std::fs::read_to_string(&real_path) {
+            if let Ok(real) = serde_json::from_str::<Value>(&content) {
+                if let Some(profile_name) = real.get("primary_profile").and_then(|v| v.as_str()) {
+                    if let Some(profile) =
+                        real.get("model_profiles").and_then(|p| p.get(profile_name))
+                    {
+                        json!({"primary_profile": profile_name, "model_profiles": {profile_name: profile.clone()}})
+                    } else {
+                        json!({"primary_profile": "mock", "model_profiles": {"mock": {"api_type": "anthropic", "api_key": "sk-mock-key"}}})
+                    }
+                } else {
+                    json!({"primary_profile": "mock", "model_profiles": {"mock": {"api_type": "anthropic", "api_key": "sk-mock-key"}}})
+                }
+            } else {
+                json!({"primary_profile": "mock", "model_profiles": {"mock": {"api_type": "anthropic", "api_key": "sk-mock-key"}}})
+            }
+        } else {
+            json!({"primary_profile": "mock", "model_profiles": {"mock": {"api_type": "anthropic", "api_key": "sk-mock-key"}}})
+        }
+    } else {
+        json!({"primary_profile": "mock", "model_profiles": {"mock": {"api_type": "anthropic", "api_key": "sk-mock-key"}}})
+    };
+
     let dir = home.join(".kervan");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let config_file = dir.join("config.json");
     std::fs::write(
-        dir.join("config.json"),
+        &config_file,
         serde_json::to_string_pretty(&fixture).unwrap(),
     )
     .map_err(|e| e.to_string())?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&config_file, std::fs::Permissions::from_mode(0o600));
+    }
+
     Ok(())
 }
 

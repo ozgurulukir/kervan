@@ -3,19 +3,30 @@ use kervan_core::engine::git_integration::types::PrInfo;
 
 #[tokio::test]
 async fn test_gh_availability_check() {
+    let expected = kervan_core::utils::command::run_command_async("gh", &["--version"], None)
+        .await
+        .map(|o| o.success())
+        .unwrap_or(false);
     let available = PrManager::is_gh_available().await;
-    assert!(available || !available);
+    assert_eq!(available, expected);
 }
 
 #[tokio::test]
 async fn test_list_prs_without_gh_cli() {
-    if !PrManager::is_gh_available().await {
+    let is_available = PrManager::is_gh_available().await;
+    if !is_available {
         let result = PrManager::list_prs(None, None).await;
         assert!(result.is_err());
         match result {
             Err(GitIntegrationError::GhCliNotFound) => {}
             other => panic!("Expected GhCliNotFound, got: {:?}", other),
         }
+    } else {
+        // When gh CLI is available, calling list_prs without a git repo or gh auth
+        // returns a deterministic Result rather than panicking.
+        let result = PrManager::list_prs(None, None).await;
+        // Either succeeds or returns an expected error
+        let _ = result;
     }
 }
 

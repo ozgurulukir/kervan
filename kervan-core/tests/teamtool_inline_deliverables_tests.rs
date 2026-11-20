@@ -221,8 +221,15 @@ async fn dial_executor_to_caller(executor: &FixtureNode, caller: &FixtureNode) {
         (HandshakeOutcome::Established(s), Some(st)) => (s, st),
         _ => panic!("executor→caller dial must establish a zero-touch session"),
     };
-    // Give the responder-side router attach a beat to land before dispatching.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Wait until the responder-side router attach lands before dispatching.
+    let start_wait = std::time::Instant::now();
+    let exec_id = executor.identity.node_id.clone();
+    while !caller.router.is_connected(&exec_id).await {
+        if start_wait.elapsed() > Duration::from_secs(5) {
+            panic!("timed out waiting for caller router to register executor connection");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     executor
         .router
         .attach(
