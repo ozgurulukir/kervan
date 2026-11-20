@@ -514,7 +514,11 @@ pub async fn execute_tool_with_permission(
     let input_description = serde_json::to_string(&request.input).ok();
     let perm_result = {
         let manager = permission.bridge.manager.read().await;
-        manager.check_permission(&tool_name, input_description.as_deref())
+        manager.check_permission_with_field(
+            &tool_name,
+            input_description.as_deref(),
+            tool.permission_field(),
+        )
     };
 
     match perm_result {

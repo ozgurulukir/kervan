@@ -201,18 +201,14 @@ pub async fn lc_validate_initialize(
     // #502: Validate client-supplied settings payload
     if !init_settings.is_null() {
         if let Some(obj) = init_settings.as_object() {
-            let unknown_keys: Vec<_> = obj
-                .keys()
-                .filter(|k| *k != "thinking" && *k != "model")
-                .cloned()
-                .collect();
+            let unknown_keys: Vec<_> = obj.keys().filter(|k| *k != "thinking").cloned().collect();
             if !unknown_keys.is_empty() {
                 let _ = conn
                     .send_error(
                         Some(init_id),
                         JSONRPC_INVALID_PARAMS,
                         format!(
-                            "Unsupported settings keys: '{}'. Supported settings: 'thinking'.",
+                            "Unsupported settings keys: '{}'. Supported settings: 'thinking'. Use the top-level 'model' field to select a model.",
                             unknown_keys.join(", ")
                         ),
                     )

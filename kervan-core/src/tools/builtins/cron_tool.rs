@@ -87,6 +87,10 @@ impl Tool for CronTool {
         "CronTool"
     }
 
+    fn permission_field(&self) -> Option<&str> {
+        Some("operation")
+    }
+
     fn aliases(&self) -> Vec<&str> {
         vec!["cron", "schedule", "reminder", "ScheduleTool"]
     }

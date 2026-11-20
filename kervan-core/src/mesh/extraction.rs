@@ -34,6 +34,32 @@ impl Default for ExtractionGuard {
     }
 }
 
+/// Canonicalize as much of `path` as exists, resolving symlinks on the
+/// existing prefix and appending the remaining (not-yet-created) components
+/// verbatim. A target export file usually does not exist yet, so a plain
+/// `canonicalize()` would fail; this still resolves symlinked intermediate
+/// directories, which the lexical normalization cannot see (#545).
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(&current) {
+            let mut result = canon;
+            for component in suffix.into_iter().rev() {
+                result.push(component);
+            }
+            return result;
+        }
+        match current.file_name() {
+            Some(name) => {
+                suffix.push(name.to_os_string());
+                current.pop();
+            }
+            None => return path.to_path_buf(),
+        }
+    }
+}
+
 impl ExtractionGuard {
     /// Creates a new ExtractionGuard configured with standard secret and prompt injection detectors.
     pub fn new() -> Self {
@@ -182,6 +208,18 @@ impl ExtractionGuard {
             });
         }
 
+        // Resolve symlinks (including symlinked intermediate directories) and
+        // re-check the prefix. The lexical pass above cannot detect a symlink
+        // that points outside the worktree (#545).
+        let base_canon = canonicalize_existing_prefix(base_worktree);
+        let target_canon = canonicalize_existing_prefix(&normalized);
+        if !target_canon.starts_with(&base_canon) {
+            return Err(ExtractionError::WorktreeEscape {
+                base: base_worktree.display().to_string(),
+                target: target_path.display().to_string(),
+            });
+        }
+
         Ok(normalized)
     }
 }
@@ -240,6 +278,27 @@ mod tests {
             guard.sanitize_prompt(bad2),
             Err(ExtractionError::PromptExfiltrationAttempt { .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_worktree_containment_rejects_symlinked_intermediate_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("workspace");
+        std::fs::create_dir_all(&base).unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // A symlinked intermediate directory inside the worktree pointing out.
+        let link = base.join("exports");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let target = link.join("secret.md");
+
+        let res = ExtractionGuard::assert_worktree_containment(&base, &target);
+        assert!(
+            matches!(res, Err(ExtractionError::WorktreeEscape { .. })),
+            "a symlinked intermediate dir escaping the worktree must be rejected"
+        );
     }
 
     #[test]

@@ -5,7 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 
 use crate::engine::memory::apply_decay;
 use crate::engine::memory::archive::{ArchiveResult, MemoryArchive};
@@ -13,6 +16,11 @@ use crate::engine::memory::decay::{boost_on_recall, days_since_anchor, decay_sco
 use crate::engine::security::validate_memory_content;
 
 const MEMORY_FILE: &str = "memory.jsonl";
+
+/// Quiet window for recall persistence. The first recall in a burst writes
+/// immediately; subsequent recalls coalesce into ONE trailing write so the
+/// final boost is never dropped (#545).
+const RECALL_PERSIST_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Errors that can occur during memory store operations.
 #[derive(Debug)]
@@ -132,17 +140,24 @@ pub struct AddOutcome {
 /// Persistent memory store backed by a JSONL file.
 /// Supports both global (~/.kervan/) and project-level (<cwd>/.kervan/) memory.
 pub struct MemoryStore {
-    entries: Mutex<Vec<MemoryEntry>>,
-    file_path: Mutex<PathBuf>,
+    /// `Arc` so the trailing recall-write task can read the latest snapshot at
+    /// fire time without borrowing `self` across `tokio::spawn` (#545).
+    entries: Arc<Mutex<Vec<MemoryEntry>>>,
+    file_path: Arc<Mutex<PathBuf>>,
     /// Serializes file mutations (appends and whole-file rewrites) against
     /// each other. Without it, a rewrite's entries snapshot could clobber a
     /// concurrently appended entry on disk (in-memory state would heal it
     /// only at the next rewrite — or lose it at process exit).
-    persist: Mutex<()>,
+    persist: Arc<Mutex<()>>,
     /// Active memory decay and budget configuration.
     decay_config: std::sync::RwLock<DecayConfig>,
     /// Timestamp of last record_recall file write for debouncing (#517).
-    last_recall_write: Mutex<Option<std::time::Instant>>,
+    last_recall_write: Arc<Mutex<Option<std::time::Instant>>>,
+    /// Bumped on `switch_project` to invalidate trailing writes scheduled for
+    /// the previous project (#545).
+    recall_generation: Arc<AtomicU64>,
+    /// The single coalesced trailing recall write currently scheduled, if any.
+    pending_recall_write: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MemoryStore {
@@ -163,11 +178,13 @@ impl MemoryStore {
             file_path.display()
         );
         Self {
-            entries: Mutex::new(entries),
-            file_path: Mutex::new(file_path),
-            persist: Mutex::new(()),
+            entries: Arc::new(Mutex::new(entries)),
+            file_path: Arc::new(Mutex::new(file_path)),
+            persist: Arc::new(Mutex::new(())),
             decay_config: std::sync::RwLock::new(DecayConfig::default()),
-            last_recall_write: Mutex::new(None),
+            last_recall_write: Arc::new(Mutex::new(None)),
+            recall_generation: Arc::new(AtomicU64::new(0)),
+            pending_recall_write: Mutex::new(None),
         }
     }
 
@@ -198,17 +215,27 @@ impl MemoryStore {
             file_path.display()
         );
         Self {
-            entries: Mutex::new(entries),
-            file_path: Mutex::new(file_path),
-            persist: Mutex::new(()),
+            entries: Arc::new(Mutex::new(entries)),
+            file_path: Arc::new(Mutex::new(file_path)),
+            persist: Arc::new(Mutex::new(())),
             decay_config: std::sync::RwLock::new(DecayConfig::default()),
-            last_recall_write: Mutex::new(None),
+            last_recall_write: Arc::new(Mutex::new(None)),
+            recall_generation: Arc::new(AtomicU64::new(0)),
+            pending_recall_write: Mutex::new(None),
         }
     }
 
     /// Switch to a different project's memory store.
     pub async fn switch_project(&self, cwd: &std::path::Path) {
         let _persist = self.persist.lock().await;
+        // Invalidate and cancel any trailing recall write scheduled for the
+        // previous project, and clear the debounce timestamp so a recall on
+        // the new project inside the quiet window is not skipped (#545).
+        self.recall_generation.fetch_add(1, Ordering::SeqCst);
+        *self.last_recall_write.lock().await = None;
+        if let Some(handle) = self.pending_recall_write.lock().await.take() {
+            handle.abort();
+        }
         let new_path = if cwd.join(".kervan").exists() {
             cwd.join(".kervan").join(MEMORY_FILE)
         } else {
@@ -794,12 +821,42 @@ impl MemoryStore {
             entries.clone()
         };
 
-        // Debounce whole-file rewrites: if a rewrite occurred within the last 500ms,
-        // skip this immediate write to avoid O(store) disk I/O on every search query (#517).
+        // Leading-edge write plus ONE coalesced trailing write (#545). A burst
+        // of recalls must not drop the final boost: the first recall writes
+        // immediately, and every later recall in the quiet window reschedules
+        // a single trailing write of the LATEST in-memory snapshot.
         let mut last_write = self.last_recall_write.lock().await;
         let now = std::time::Instant::now();
         if let Some(prev) = *last_write {
-            if now.duration_since(prev) < std::time::Duration::from_millis(500) {
+            let elapsed = now.duration_since(prev);
+            if elapsed < RECALL_PERSIST_DEBOUNCE {
+                let delay = RECALL_PERSIST_DEBOUNCE - elapsed;
+                let entries = Arc::clone(&self.entries);
+                let file_path = Arc::clone(&self.file_path);
+                let persist = Arc::clone(&self.persist);
+                let last_write_clock = Arc::clone(&self.last_recall_write);
+                let generation = self.recall_generation.load(Ordering::SeqCst);
+                let gen = Arc::clone(&self.recall_generation);
+
+                let mut pending = self.pending_recall_write.lock().await;
+                if let Some(handle) = pending.take() {
+                    handle.abort();
+                }
+                *pending = Some(tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _p = persist.lock().await;
+                    // A project switch while we slept invalidates this write:
+                    // never persist the old project's entries to the new file.
+                    if gen.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    let latest = entries.lock().await.clone();
+                    let fp = file_path.lock().await.clone();
+                    if let Err(e) = Self::write_all_async(&fp, &latest).await {
+                        eprintln!("ERROR: memory recall trailing persist failed: {}", e);
+                    }
+                    *last_write_clock.lock().await = Some(std::time::Instant::now());
+                }));
                 return;
             }
         }
@@ -1380,6 +1437,92 @@ mod tests {
         assert_eq!(persisted.len(), 1);
         assert!((persisted[0].importance - 0.6).abs() < f64::EPSILON);
         assert_eq!(persisted[0].recall_count, 1);
+    }
+
+    #[tokio::test]
+    async fn record_recall_trailing_write_persists_last_boost_in_burst() {
+        let (_dir, store) = temp_store("memory.jsonl");
+        let e = store
+            .add(
+                "Burst recall memory".to_string(),
+                MemoryCategory::Fact,
+                "auto".to_string(),
+            )
+            .await
+            .unwrap();
+        let id = e.entry.id.clone();
+
+        // First recall writes immediately (importance 0.5 -> 0.6).
+        store
+            .record_recall(std::slice::from_ref(&id), &DecayConfig::default())
+            .await;
+        // Second recall inside the quiet window is debounced; its boost
+        // (0.6 -> 0.7) must be persisted by the trailing write (#545).
+        store
+            .record_recall(std::slice::from_ref(&id), &DecayConfig::default())
+            .await;
+        assert!((store.list().await[0].importance - 0.7).abs() < 1e-9);
+
+        tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+        let reloaded = MemoryStore::load_with_path(_dir.path().join("memory.jsonl"));
+        let persisted = reloaded.list().await;
+        assert_eq!(
+            persisted[0].recall_count, 2,
+            "trailing write must persist the final recall of the burst"
+        );
+        assert!((persisted[0].importance - 0.7).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn switch_project_resets_recall_debounce() {
+        let (dir, store) = temp_store("memory.jsonl");
+        let first = store
+            .add(
+                "first project memory".to_string(),
+                MemoryCategory::Fact,
+                "auto".to_string(),
+            )
+            .await
+            .unwrap();
+        // Arms the debounce timestamp (immediate leading-edge write).
+        store
+            .record_recall(
+                std::slice::from_ref(&first.entry.id),
+                &DecayConfig::default(),
+            )
+            .await;
+
+        // A second project with its own memory file.
+        let new_project = dir.path().join("new-project");
+        std::fs::create_dir_all(new_project.join(".kervan")).unwrap();
+        let second = entry(
+            "second-id",
+            "second project memory",
+            MemoryCategory::Fact,
+            0.5,
+        );
+        std::fs::write(
+            new_project.join(".kervan").join("memory.jsonl"),
+            serde_json::to_string(&second).unwrap() + "\n",
+        )
+        .unwrap();
+
+        store.switch_project(&new_project).await;
+        // Immediately recall on the new project: must NOT be skipped by the
+        // debounce timestamp left over from the old project (#545).
+        store
+            .record_recall(&["second-id".to_string()], &DecayConfig::default())
+            .await;
+
+        tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+        let reloaded =
+            MemoryStore::load_with_path(new_project.join(".kervan").join("memory.jsonl"));
+        let persisted = reloaded.list().await;
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(
+            persisted[0].recall_count, 1,
+            "recall right after a project switch must not be skipped"
+        );
     }
 
     #[tokio::test]

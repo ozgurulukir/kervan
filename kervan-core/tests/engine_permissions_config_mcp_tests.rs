@@ -1,6 +1,6 @@
 use kervan_core::api::client::ApiClientConfig;
 use kervan_core::api::unified::UnifiedClient;
-use kervan_core::config::{modify_config_file, reload_config_from_path};
+use kervan_core::config::{modify_config_file, reload_config_from_path_with_cwd};
 use kervan_core::engine::api_builder::build_dynamic_reminder;
 use kervan_core::engine::cross_session_db::{CrossSessionDb, SessionIndex};
 use kervan_core::engine::git_info::GitInfo;
@@ -317,12 +317,41 @@ fn test_config_modify_atomicity_and_workspace_override_reload() {
     assert_eq!(updated_cfg.model, "updated-model");
     assert_eq!(updated_cfg.max_turns, Some(25));
 
-    // Reload preserving workspace overrides (#524)
+    // Real workspace config fixture (Tier 3) so the reload actually exercises
+    // override preservation rather than a no-op (#545).
+    let workspace_dir = dir.path().join("workspace");
+    std::fs::create_dir_all(workspace_dir.join(".kervan")).unwrap();
+    std::fs::write(
+        workspace_dir.join(".kervan").join("config.json"),
+        r#"{"model":"workspace-model","max_turns":7,"teams":{"max_subagents_per_team":3}}"#,
+    )
+    .unwrap();
+
+    // Env vars would otherwise outrank the workspace fixture; clear + restore.
+    let original_model = std::env::var("KERVAN_MODEL").ok();
+    let original_turns = std::env::var("KERVAN_MAX_TURNS").ok();
+    std::env::remove_var("KERVAN_MODEL");
+    std::env::remove_var("KERVAN_MAX_TURNS");
+
+    // Reload preserving workspace overrides (#524): project wins over disk.
     let mut current = updated_cfg.clone();
-    let outcome = reload_config_from_path(&mut current, &global_cfg_path).unwrap();
-    assert_eq!(current.model, "updated-model");
-    assert_eq!(current.max_turns, Some(25));
+    let outcome =
+        reload_config_from_path_with_cwd(&mut current, &global_cfg_path, Some(&workspace_dir))
+            .unwrap();
+    assert_eq!(current.model, "workspace-model");
+    assert_eq!(current.max_turns, Some(7));
+    // Env-immune key proves the workspace fixture was actually applied.
+    assert_eq!(current.teams.max_subagents_per_team, 3);
     assert!(outcome.non_reloadable_ignored.is_empty());
+
+    match original_model {
+        Some(v) => std::env::set_var("KERVAN_MODEL", v),
+        None => std::env::remove_var("KERVAN_MODEL"),
+    }
+    match original_turns {
+        Some(v) => std::env::set_var("KERVAN_MAX_TURNS", v),
+        None => std::env::remove_var("KERVAN_MAX_TURNS"),
+    }
 }
 
 #[test]

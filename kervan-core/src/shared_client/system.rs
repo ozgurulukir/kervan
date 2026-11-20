@@ -151,6 +151,20 @@ pub(super) async fn scm_config_show(shared: &SharedState, writer: WriterRef<'_>,
         .await;
 }
 
+/// Apply the memory-related config to all three live memory components.
+/// Shared by `config.reload` (and directly tested) so none is left on stale
+/// config after a reload (#545).
+fn apply_memory_config(
+    store: &kervan_core::engine::memory::MemoryStore,
+    archive: &kervan_core::engine::memory::MemoryArchive,
+    cleanup: &kervan_core::engine::memory::MemoryCleanupScheduler,
+    config: &kervan_core::engine::memory::DecayConfig,
+) {
+    store.set_decay_config(config.clone());
+    archive.set_max_entries(config.max_entries);
+    cleanup.update_config(config.clone());
+}
+
 /// Re-read the on-disk GLOBAL config into the daemon's live state and return
 /// the JSON-RPC response body (`config` masked).
 ///
@@ -163,7 +177,11 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
     let config_path = kervan_core::config::config_path();
     let (reload_result, updated_cfg) = {
         let mut cfg_guard = shared.kervan_config.write().unwrap();
-        let res = kervan_core::config::reload_config_from_path(&mut cfg_guard, &config_path);
+        let res = kervan_core::config::reload_config_from_path_with_cwd(
+            &mut cfg_guard,
+            &config_path,
+            Some(std::path::Path::new(&shared.workspace_cwd)),
+        );
         let cfg = if res.is_ok() {
             Some(cfg_guard.clone())
         } else {
@@ -176,9 +194,12 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
         Ok(outcome) => {
             let current_cfg = updated_cfg.expect("updated_cfg must be present on Ok");
             kervan_core::engine::cost_tracker::init_global_pricing(&current_cfg);
-            shared
-                .memory_store
-                .set_decay_config(current_cfg.memory.clone());
+            apply_memory_config(
+                &shared.memory_store,
+                &shared.memory_archive,
+                &shared.memory_cleanup,
+                &current_cfg.memory,
+            );
 
             {
                 // Apply the whole permissions block live — including its
@@ -270,9 +291,19 @@ pub(super) async fn scm_config_set(
         });
         match res {
             Ok((new_cfg, _)) => {
+                // `modify_config_file` returns the RAW global config + mutation.
+                // Re-apply the workspace + env tiers so the live effective
+                // model/max_turns/budget do not silently revert to disk values
+                // (#545). The on-disk file was already saved by
+                // modify_config_file; only the live state gets the overrides.
+                let mut live_cfg = new_cfg;
+                kervan_core::config::apply_project_and_env_overrides(
+                    &mut live_cfg,
+                    Some(std::path::Path::new(&shared.workspace_cwd)),
+                );
                 let mut cfg_guard = shared.kervan_config.write().unwrap();
-                *cfg_guard = new_cfg.clone();
-                (Ok(ret.unwrap()), Some(new_cfg))
+                *cfg_guard = live_cfg.clone();
+                (Ok(ret.unwrap()), Some(live_cfg))
             }
             Err(e) => {
                 if let Some(mutation_err) = err {
@@ -487,6 +518,34 @@ pub(crate) fn mask_secret_values(value: &mut serde_json::Value) {
 pub(crate) mod mask_tests {
     use super::mask_secret_values;
     use serde_json::json;
+
+    #[test]
+    fn memory_config_reload_updates_store_archive_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(kervan_core::engine::memory::MemoryStore::load_with_path(
+            dir.path().join("memory.jsonl"),
+        ));
+        let archive =
+            std::sync::Arc::new(kervan_core::engine::memory::MemoryArchive::load_with_path(
+                dir.path().join("memory_archive.jsonl"),
+            ));
+        let cleanup = kervan_core::engine::memory::MemoryCleanupScheduler::new(
+            std::sync::Arc::clone(&store),
+            std::sync::Arc::clone(&archive),
+            kervan_core::engine::memory::DecayConfig::default(),
+        );
+
+        let cfg = kervan_core::engine::memory::DecayConfig {
+            max_entries: 42,
+            cleanup_interval_hours: 7,
+            ..Default::default()
+        };
+        super::apply_memory_config(&store, &archive, &cleanup, &cfg);
+
+        assert_eq!(store.decay_config(), cfg);
+        assert_eq!(archive.max_entries(), 42);
+        assert_eq!(cleanup.decay_config(), cfg);
+    }
 
     #[test]
     fn test_masks_nested_extra_secrets() {

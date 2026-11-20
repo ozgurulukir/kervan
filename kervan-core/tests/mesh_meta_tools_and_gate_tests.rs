@@ -140,7 +140,9 @@ async fn test_remote_tool_proxy_cognitive_teachings_and_locality() {
         "gpu-box-01",
         &pubkey_bytes,
         schema,
-        RiskTier::Medium,
+        // Low risk auto-proceeds without a gate; Medium+ now fails closed when
+        // no gate is installed (#545). Gate approval is covered in test 4.
+        RiskTier::Low,
         false,
         dispatcher,
         None,
