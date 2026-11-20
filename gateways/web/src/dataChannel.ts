@@ -105,14 +105,27 @@ export function safeDataPath(root: string, p: unknown): string | null {
   const resolved = path.resolve(expanded);
   const base = path.resolve(root);
   if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;
+
+  // Refuse symlinks under base (#535)
+  let cur = base;
+  const parts = path.relative(base, resolved).split(path.sep);
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    cur = path.join(cur, part);
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink()) return null;
+    } catch {
+      break;
+    }
+  }
+
   let real: string;
   try {
     real = fs.realpathSync(resolved);
   } catch {
     // A dangling symlink (target missing) also makes realpath throw — fail
-    // closed there instead of trusting the lexical check, or a planted
-    // symlink could escape the root. Only a genuinely absent path may fall
-    // back to the lexical result ("not on disk yet").
+    // closed there instead of trusting the lexical check. Only a genuinely
+    // absent path may fall back to the lexical result ("not on disk yet").
     try {
       if (fs.lstatSync(resolved).isSymbolicLink()) return null;
     } catch {
@@ -120,7 +133,13 @@ export function safeDataPath(root: string, p: unknown): string | null {
     }
     return resolved;
   }
-  return real === base || real.startsWith(base + path.sep) ? resolved : null;
+  let realBase = base;
+  try {
+    realBase = fs.realpathSync(base);
+  } catch {}
+  return real === realBase || real.startsWith(realBase + path.sep)
+    ? resolved
+    : null;
 }
 
 /** Clamp the optional tail param to a sane N (1..1000); null when absent. */
@@ -134,11 +153,18 @@ export async function parseDataFile(
   p: string,
   tail?: number | null,
 ): Promise<unknown> {
-  const stat = await fsp.stat(p);
-  if (stat.size > MAX_DATA_FILE_BYTES) {
-    throw new Error(`file larger than the ${MAX_DATA_FILE_BYTES} byte cap`);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  const handle = await fsp.open(p, flags);
+  let raw: string;
+  try {
+    const stat = await handle.stat();
+    if (stat.size > MAX_DATA_FILE_BYTES) {
+      throw new Error(`file larger than the ${MAX_DATA_FILE_BYTES} byte cap`);
+    }
+    raw = await handle.readFile("utf8");
+  } finally {
+    await handle.close();
   }
-  const raw = await fsp.readFile(p, "utf8");
   if (p.endsWith(".jsonl")) {
     const rows = raw
       .split("\n")
@@ -208,7 +234,17 @@ export async function handleDataAction(
   reply({ op: "snapshot", path: resolved, body });
   if (registry.has(resolved)) return; // already watched — first tail wins
   registry.bind(resolved, async () => {
-    const update = await parseDataFile(resolved, tail);
+    const rechecked = safeDataPath(root, resolved);
+    if (!rechecked || !isDataPathAllowed(root, rechecked, opts.allowedFiles)) {
+      registry.unbind(resolved);
+      return;
+    }
+    let update: unknown;
+    try {
+      update = await parseDataFile(rechecked, tail);
+    } catch {
+      return;
+    }
     try {
       ws.send(
         JSON.stringify({

@@ -5,7 +5,7 @@
  */
 import * as readline from "readline";
 import * as path from "path";
-import { spawn, spawnSync, execFileSync, ChildProcess } from "child_process";
+import { spawn, spawnSync, execFileSync } from "child_process";
 import { getCliLogLevel } from "./logger.js";
 import { formatToolResult, formatToolUse } from "./cli/toolFormatting.js";
 import { renderMarkdown } from "./markdownRenderer.js";
@@ -45,6 +45,7 @@ import {
   wantsHelp,
 } from "./cli/oneShotCommands.js";
 import { applyPendingAttachments } from "./cli/pendingAttachments.js";
+import { startVoiceRecorder } from "./cli/voiceRecorder.js";
 import * as fs from "fs";
 import * as os from "os";
 import { loadConfig, resolveApiKey, configPath } from "./config.js";
@@ -1077,7 +1078,12 @@ async function executeOneShot(
 // Main
 // ═══════════════════════════════════════════════════════════════
 async function main() {
-  const binaryPath = resolveCoreBinary().path;
+  let binaryPath = "kervan-core";
+  try {
+    binaryPath = resolveCoreBinary().path;
+  } catch {
+    // Tolerated for commands like --help, doctor, or version that don't need a live core binary
+  }
 
   // Parse CLI flags
   const args = process.argv.slice(2);
@@ -2052,12 +2058,23 @@ async function main() {
   let pasteBuffer: string[] = [];
   let pasteTimer: ReturnType<typeof setTimeout> | null = null;
   let processingInput = false;
+  const inputQueue: string[] = [];
 
   async function handleInput(input: string) {
-    if (processingInput) return;
+    if (processingInput) {
+      inputQueue.push(input);
+      console.log(
+        `\n${FG_YELLOW}⏳ Queued (turn in flight):${RESET} ${input.slice(0, 60)}${input.length > 60 ? "…" : ""}`,
+      );
+      return;
+    }
     processingInput = true;
     try {
       await handleLine(input);
+      while (inputQueue.length > 0) {
+        const next = inputQueue.shift()!;
+        await handleLine(next);
+      }
     } finally {
       processingInput = false;
     }
@@ -2344,35 +2361,18 @@ async function main() {
         `\n${FG_ORANGE}${BOLD}🎤 Recording...${RESET} ${DIM}Press Enter to stop.${RESET}`,
       );
 
-      // Start recording with arecord (Linux) or sox (cross-platform fallback)
-      let recProc: ChildProcess;
-      try {
-        // Try arecord first (ALSA, common on Linux)
-        recProc = spawn(
-          "arecord",
-          ["-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav", tmpWav],
-          {
-            stdio: ["pipe", "ignore", "ignore"],
-          },
+      // Start recording with arecord (Linux) or sox/rec (fallback). A recorder
+      // that spawns then exits immediately (no device) is handled by the helper.
+      const recorderProc = await startVoiceRecorder(tmpWav);
+
+      if (!recorderProc) {
+        console.log(
+          `${FG_RED}No audio recorder found. Install arecord (alsa-utils) or sox.${RESET}\n`,
         );
-      } catch {
-        try {
-          // Fallback to sox/rec
-          recProc = spawn(
-            "rec",
-            ["-r", "16000", "-c", "1", "-b", "16", tmpWav],
-            {
-              stdio: ["pipe", "ignore", "ignore"],
-            },
-          );
-        } catch {
-          console.log(
-            `${FG_RED}No audio recorder found. Install arecord (alsa-utils) or sox.${RESET}\n`,
-          );
-          rl.prompt();
-          return;
-        }
+        rl.prompt();
+        return;
       }
+      const recProc = recorderProc;
 
       // Wait for Enter to stop recording
       await new Promise<void>((resolve) => {

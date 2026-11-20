@@ -76,26 +76,19 @@ export function formatForWhatsApp(markdown: string): string {
       markdown.startsWith("- [", i)
     ) {
       if (i + 5 < len && markdown[i + 3] === "x" && markdown[i + 4] === "]") {
-        result += "✅ " + markdown.slice(i + 5).replace(/^\s+/, "");
-        i += 5;
-        // Skip to end of line
-        const lineEnd = markdown.indexOf("\n", i);
-        if (lineEnd >= 0) {
-          i = lineEnd; // don't skip the \n, let the main loop handle it
-        } else {
-          i = len;
-        }
+        const lineEnd = markdown.indexOf("\n", i + 5);
+        const taskText =
+          lineEnd >= 0 ? markdown.slice(i + 5, lineEnd) : markdown.slice(i + 5);
+        result += "✅ " + taskText.replace(/^\s+/, "");
+        i = lineEnd >= 0 ? lineEnd : len;
         continue;
       }
       if (i + 5 < len && markdown[i + 3] === " " && markdown[i + 4] === "]") {
-        result += "☐ " + markdown.slice(i + 5).replace(/^\s+/, "");
-        i += 5;
-        const lineEnd = markdown.indexOf("\n", i);
-        if (lineEnd >= 0) {
-          i = lineEnd;
-        } else {
-          i = len;
-        }
+        const lineEnd = markdown.indexOf("\n", i + 5);
+        const taskText =
+          lineEnd >= 0 ? markdown.slice(i + 5, lineEnd) : markdown.slice(i + 5);
+        result += "☐ " + taskText.replace(/^\s+/, "");
+        i = lineEnd >= 0 ? lineEnd : len;
         continue;
       }
     }

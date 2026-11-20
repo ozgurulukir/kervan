@@ -36,7 +36,10 @@ function createMockSock() {
 }
 
 function createMockIpcClient() {
-  const notificationListeners: Record<string, ((...args: unknown[]) => unknown)[]> = {};
+  const notificationListeners: Record<
+    string,
+    ((...args: unknown[]) => unknown)[]
+  > = {};
   const requests: { method: string; params: any }[] = [];
   let shouldFailSubmit = false;
 
@@ -610,4 +613,105 @@ test("a lost terminal event triggers the watchdog, releases the slot and notifie
   assert.equal(mockSock.sentMessages.length, 1);
   assert.equal(mockSock.sentMessages[0].jid, dmJid);
   assert.match(mockSock.sentMessages[0].content.text, /lost|released|retry/i);
+});
+
+test("queued messages while slot is held are preserved and retried when slot frees (#534)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).sock = mockSock;
+  (gateway as any).config = { maxQueueSize: 10 };
+  (gateway as any).setupStreamHandler(mockSock);
+
+  const sender1 = "+1111111111";
+  const sender2 = "+2222222222";
+  (gateway as any).senderTracker.registerSender(
+    sender1,
+    "11111@s.whatsapp.net",
+  );
+  (gateway as any).senderTracker.registerSender(
+    sender2,
+    "22222@s.whatsapp.net",
+  );
+
+  // Sender 1 starts processing
+  (gateway as any).messageQueue.enqueue(sender1, "Msg 1 from S1", 10);
+  const p1 = (gateway as any).processQueue(sender1, mockSock);
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal((gateway as any).activeSender, sender1);
+
+  // Sender 2 enqueues messages while Sender 1 holds the slot
+  (gateway as any).messageQueue.enqueue(sender2, "Msg 1 from S2", 10);
+  (gateway as any).messageQueue.enqueue(sender2, "Msg 2 from S2", 10);
+
+  // processQueue for sender2 should see slot is busy, notify, park in waitingSenders, but NOT discard items!
+  await (gateway as any).processQueue(sender2, mockSock);
+
+  assert.equal((gateway as any).messageQueue.queueLength(sender2), 2);
+  assert.equal((gateway as any).waitingSenders.has(sender2), true);
+
+  // Sender 1 completes
+  mockIpc.emitNotification("stream/event", {
+    type: "assistant_chunk",
+    content: "Reply to S1",
+  });
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await p1;
+
+  // Sender 1 finishTurn should have triggered retryWaitingSenders for Sender 2
+  // Let Sender 2's first queued message be submitted
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal((gateway as any).activeSender, sender2);
+
+  // Complete Sender 2's first turn
+  mockIpc.emitNotification("stream/event", {
+    type: "assistant_chunk",
+    content: "Reply to S2-1",
+  });
+  mockIpc.emitNotification("stream/event", { type: "result" });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Complete Sender 2's second turn
+  mockIpc.emitNotification("stream/event", {
+    type: "assistant_chunk",
+    content: "Reply to S2-2",
+  });
+  mockIpc.emitNotification("stream/event", { type: "result" });
+
+  // Wait for queue to drain
+  for (let i = 0; i < 20; i++) {
+    if ((gateway as any).messageQueue.queueLength(sender2) === 0) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+
+  assert.equal((gateway as any).messageQueue.queueLength(sender2), 0);
+});
+
+test("tool_result truncates oversized error messages (#534)", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).activeSender = "+1234567890";
+  (gateway as any).senderTracker.registerSender(
+    "+1234567890",
+    "1234567890@s.whatsapp.net",
+  );
+  (gateway as any).setupStreamHandler(mockSock);
+
+  const hugeError = "E".repeat(2000);
+  mockIpc.emitNotification("stream/event", {
+    type: "tool_result",
+    is_error: true,
+    output: hugeError,
+  });
+
+  assert.equal(mockSock.sentMessages.length, 1);
+  const text = mockSock.sentMessages[0].content.text;
+  assert.ok(text.length < 650);
+  assert.match(text, /\.\.\.$/);
 });

@@ -201,11 +201,23 @@ export function resolveCoreBinary(
     });
   }
 
+  let verificationError: Error | null = null;
   for (const candidate of candidates) {
     if (stat(candidate.path)) {
-      verifyCoreBinary(candidate.path, { uid, stat });
-      return { path: candidate.path, source: candidate.source, found: true };
+      try {
+        verifyCoreBinary(candidate.path, { uid, stat });
+        return { path: candidate.path, source: candidate.source, found: true };
+      } catch (err) {
+        if (!verificationError) {
+          verificationError =
+            err instanceof Error ? err : new Error(String(err));
+        }
+      }
     }
+  }
+
+  if (verificationError) {
+    throw verificationError;
   }
 
   return {

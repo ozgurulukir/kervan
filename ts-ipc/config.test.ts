@@ -53,7 +53,7 @@ test("configPath respects precedence: customPath > KERVAN_CONFIG_PATH > KERVAN_H
   }
 });
 
-test("loadConfig returns default configuration when file does not exist or is corrupt", () => {
+test("loadConfig returns default configuration when file does not exist", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-test-"));
   try {
     const missingFile = path.join(tmpDir, "missing.json");
@@ -62,11 +62,19 @@ test("loadConfig returns default configuration when file does not exist or is co
     assert.strictEqual(cfg.api_type, "anthropic");
     assert.strictEqual(cfg.max_parallel_tools, 8);
     assert.strictEqual(cfg.whatsapp?.enabled, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
 
+test("loadConfig throws loudly on corrupt JSON (#528)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-test-"));
+  try {
     const corruptFile = path.join(tmpDir, "corrupt.json");
     fs.writeFileSync(corruptFile, "{ bad json: ");
-    const corruptCfg = loadConfig(corruptFile);
-    assert.strictEqual(corruptCfg.model, "claude-sonnet-4-20250514");
+    assert.throws(() => {
+      loadConfig(corruptFile);
+    }, SyntaxError);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -325,6 +333,67 @@ test("loadConfig maps telegram.escalationChatId with safe-integer validation", (
     // Absent knob defaults to null.
     fs.writeFileSync(filePath, JSON.stringify({ telegram: { token: "t" } }));
     assert.strictEqual(loadConfig(filePath).telegram?.escalationChatId, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("saveConfig writes with 0o600 mode immediately and leaves no temp files (#528)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-temp-"));
+  try {
+    const filePath = path.join(tmpDir, "config.json");
+    const cfg = createDefaultConfig();
+    saveConfig(cfg, filePath);
+
+    // Verify no leftover .tmp files
+    const remainingFiles = fs.readdirSync(tmpDir);
+    assert.deepStrictEqual(remainingFiles, ["config.json"]);
+
+    if (process.platform !== "win32") {
+      const stat = fs.statSync(filePath);
+      assert.strictEqual(stat.mode & 0o777, 0o600);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("loadConfig preserves a configured feishu.allowedUserIds allowlist", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-cfg-feishu-"));
+  try {
+    const filePath = path.join(tmpDir, "config.json");
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        feishu: {
+          appId: "cli_123",
+          appSecret: "secret",
+          allowedChatIds: ["oc_chat_1"],
+          // Non-string entries are dropped, matching the chat-id filter.
+          allowedUserIds: ["ou_user_1", "ou_user_2", 42],
+        },
+      }),
+    );
+
+    const cfg = loadConfig(filePath);
+    assert.deepStrictEqual(cfg.feishu?.allowedUserIds, [
+      "ou_user_1",
+      "ou_user_2",
+    ]);
+    // Empty list keeps the legacy "allow all" behavior.
+    assert.deepStrictEqual(createDefaultConfig().feishu?.allowedUserIds, []);
+
+    // A daemon save/load round trip must not drop the operator's allowlist.
+    saveConfig(cfg, filePath);
+    const reloaded = loadConfig(filePath);
+    assert.deepStrictEqual(reloaded.feishu?.allowedUserIds, [
+      "ou_user_1",
+      "ou_user_2",
+    ]);
+    assert.strictEqual(
+      reloaded.gateways.feishu?.allowedUserIds?.[0],
+      "ou_user_1",
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

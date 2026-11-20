@@ -168,22 +168,25 @@ export class CatalogWatch {
       return Promise.resolve();
     }
 
-    // Dedup: skip already seen or older sequence numbers
-    if (this._lastDeliveredSeq >= 0 && event.seq <= this._lastDeliveredSeq) {
-      return Promise.resolve();
-    }
-
-    this._lastDeliveredSeq = event.seq;
-
     this.processingQueue = this.processingQueue
       .then(async () => {
         if (!this._active) {
+          return;
+        }
+        // Dedup: skip already seen or older sequence numbers inside the serialized queue
+        if (
+          this._lastDeliveredSeq >= 0 &&
+          event.seq <= this._lastDeliveredSeq
+        ) {
           return;
         }
         await this.onEvent(event);
         if (this.autoCheckpoint && this.consumerName) {
           await this.checkpoint(event.seq);
         }
+        // Only advance the in-memory cursor once the checkpoint is durable.
+        // A failed checkpoint must leave the event eligible for redelivery.
+        this._lastDeliveredSeq = Math.max(this._lastDeliveredSeq, event.seq);
       })
       .catch((err) => {
         if (this.onError) {

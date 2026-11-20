@@ -732,7 +732,7 @@ function addToolCall(toolName, input, toolUseId) {
     "<summary>\u26A1 " +
     esc(s) +
     '</summary><div class="tool-body" id="tool-' +
-    toolUseId +
+    esc(toolUseId) +
     '">Running\u2026</div>';
   body.appendChild(d);
   getActiveState().pendingTools.set(toolUseId, {
@@ -2241,6 +2241,23 @@ $("panel-close").onclick = () => panelOverlay.classList.add("hidden");
 panelOverlay.addEventListener("click", (e) => {
   if (e.target === panelOverlay) panelOverlay.classList.add("hidden");
 });
+panelBody.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-action]");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  const id = btn.dataset.id;
+  if (action === "memory-delete") {
+    panelMemoryDelete(id);
+  } else if (action === "cron-toggle") {
+    panelCronToggle(id);
+  } else if (action === "cron-remove") {
+    panelCronRemove(id);
+  } else if (action === "mcp-refresh") {
+    panelMcpRefresh(parseInt(id, 10));
+  } else if (action === "task-stop") {
+    panelTaskStop(id);
+  }
+});
 
 function openPanel(title, contentHtml) {
   panelTitle.textContent = title;
@@ -2404,9 +2421,9 @@ function renderMemoryPanel(memories) {
         esc(m.id || "") +
         (m.category ? " · " + esc(m.category) : "") +
         "</div></div>" +
-        '<div class="panel-item-actions"><button class="btn-danger" onclick="panelMemoryDelete(\'' +
+        '<div class="panel-item-actions"><button class="btn-danger" data-action="memory-delete" data-id="' +
         esc(m.id) +
-        "')\">Delete</button></div></div>",
+        '">Delete</button></div></div>',
     )
     .join("");
   panelBody.innerHTML =
@@ -2450,13 +2467,13 @@ function renderCronPanel(jobs) {
         '</div><div class="panel-item-id" style="margin-top:2px">' +
         esc((j.prompt || "").slice(0, 60)) +
         "</div></div>" +
-        '<div class="panel-item-actions"><button class="btn-secondary" onclick="panelCronToggle(\'' +
+        '<div class="panel-item-actions"><button class="btn-secondary" data-action="cron-toggle" data-id="' +
         esc(j.id) +
-        "')\">" +
+        '">' +
         (j.enabled ? "Disable" : "Enable") +
-        '</button><button class="btn-danger" onclick="panelCronRemove(\'' +
+        '</button><button class="btn-danger" data-action="cron-remove" data-id="' +
         esc(j.id) +
-        "')\">Del</button></div></div>",
+        '">Del</button></div></div>',
     )
     .join("");
   panelBody.innerHTML =
@@ -2563,9 +2580,9 @@ function renderMcpPanel(data) {
       if (meta.length)
         h += '<div class="panel-item-id">' + esc(meta.join(" — ")) + "</div>";
       h +=
-        '</div><div class="panel-item-actions"><button class="btn-secondary" onclick="panelMcpRefresh(' +
+        '</div><div class="panel-item-actions"><button class="btn-secondary" data-action="mcp-refresh" data-id="' +
         i +
-        ')">Refresh</button></div></div>';
+        '">Refresh</button></div></div>';
       return h;
     })
     .join("");
@@ -2619,9 +2636,9 @@ function renderTasksPanel(tasks) {
         "</span></div></div>" +
         '<div class="panel-item-actions">' +
         (t.status === "running"
-          ? '<button class="btn-danger" onclick="panelTaskStop(\'' +
+          ? '<button class="btn-danger" data-action="task-stop" data-id="' +
             esc(t.id) +
-            "')\">Stop</button>"
+            '">Stop</button>'
           : "") +
         "</div></div>",
     )

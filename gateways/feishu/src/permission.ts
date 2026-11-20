@@ -141,16 +141,22 @@ export function parseCardActionValue(raw: unknown): PermissionDecision | null {
  */
 export function parseCardAction(
   raw: unknown,
-): { chatId: string; decision: PermissionDecision } | null {
+): { chatId: string; decision: PermissionDecision; senderId?: string } | null {
   const candidates = [raw, (raw as any)?.event, (raw as any)?.body];
   for (const c of candidates) {
     if (!c || typeof c !== "object") continue;
     const chatId: unknown =
       c.open_chat_id ?? c.chat_id ?? c.context?.open_chat_id;
+    const senderId: unknown =
+      c.open_id ?? c.user_id ?? c.operator?.open_id ?? c.context?.open_id;
     const value = c.action?.value ?? c.value;
     const decision = parseCardActionValue(value);
     if (typeof chatId === "string" && chatId && decision) {
-      return { chatId, decision };
+      return {
+        chatId,
+        decision,
+        ...(typeof senderId === "string" ? { senderId } : {}),
+      };
     }
   }
   return null;

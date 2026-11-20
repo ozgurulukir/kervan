@@ -40,6 +40,8 @@ function addMessage(state: TuiState, action: Action): TuiState {
   return {
     ...state,
     messages: [...state.messages, msg],
+    streamingContent: "",
+    thinkingContent: "",
   };
 }
 
@@ -48,7 +50,8 @@ function setStreaming(state: TuiState, action: Action): TuiState {
   return {
     ...state,
     isStreaming: isStarting,
-    streamingContent: "",
+    streamingContent: isStarting ? "" : state.streamingContent,
+    thinkingContent: isStarting ? "" : state.thinkingContent,
     currentTools: isStarting ? [] : state.currentTools,
     selectedToolIndex: 0,
   };

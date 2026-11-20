@@ -360,7 +360,6 @@ async function main() {
       thinkingAccumulators.delete(chatId);
     },
   });
-  const pendingAttachments = new Map<number, Record<string, unknown>[]>();
   let activeChatId: number | null = null;
   const waitingChats = new Set<number>();
 
@@ -686,15 +685,15 @@ async function main() {
         // late duplicate) must not spam the chat with ❌ noise.
         const resolver = resultResolvers.get(chatId);
         if (!resolver) break;
+        // Signal completion up-front so subsequent turns are never clobbered (#532)
+        resultResolvers.delete(chatId);
+        thinkingPreviews.endTurn(chatId);
         try {
           await sendMessage(
             chatId,
             `❌ [${err.code || "ERROR"}] ${err.message || "Unknown error"}`,
           );
         } catch {}
-        // Signal completion
-        resultResolvers.delete(chatId);
-        thinkingPreviews.endTurn(chatId);
         resolver();
         break;
       }
@@ -710,64 +709,68 @@ async function main() {
           thinkingPreviews.endTurn(chatId);
           break;
         }
+        // Capture and delete state owned by this turn up-front BEFORE awaiting network I/O (#532)
+        resultResolvers.delete(chatId);
         const accumulated = accumulators.get(chatId) ?? "";
-        if (accumulated.length > 0) {
-          // Extract and send base64 images as real photos
-          const { text, images } = extractBase64Images(accumulated);
-          if (images.length > 0) {
-            logger.info(
-              `Extracted ${images.length} image(s) from accumulated text (${accumulated.length} chars)`,
-            );
-          }
-          // Send text first
-          if (text.trim().length > 0) {
-            const chunks = splitMessage(text, MAX_TG_MSG);
-            for (const chunk of chunks) {
-              try {
-                await sendMessage(chatId, markdownToTelegramHtml(chunk), {
-                  parse_mode: "HTML",
-                });
-              } catch {
+        accumulators.delete(chatId);
+        thinkingAccumulators.delete(chatId);
+        thinkingPreviews.endTurn(chatId);
+
+        try {
+          if (accumulated.length > 0) {
+            // Extract and send base64 images as real photos
+            const { text, images } = extractBase64Images(accumulated);
+            if (images.length > 0) {
+              logger.info(
+                `Extracted ${images.length} image(s) from accumulated text (${accumulated.length} chars)`,
+              );
+            }
+            // Send text first
+            if (text.trim().length > 0) {
+              const chunks = splitMessage(text, MAX_TG_MSG);
+              for (const chunk of chunks) {
                 try {
-                  await sendMessage(chatId, chunk);
-                } catch (err) {
-                  logger.error(`Failed to send Telegram message: ${err}`);
+                  await sendMessage(chatId, markdownToTelegramHtml(chunk), {
+                    parse_mode: "HTML",
+                  });
+                } catch {
+                  try {
+                    await sendMessage(chatId, chunk);
+                  } catch (err) {
+                    logger.error(`Failed to send Telegram message: ${err}`);
+                  }
+                }
+              }
+            }
+            // Then send images
+            for (const img of images) {
+              const tmpFile = path.join(
+                os.tmpdir(),
+                `kervan-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
+              );
+              try {
+                fs.writeFileSync(tmpFile, img.buffer);
+                await sendPhoto(chatId, tmpFile, {
+                  caption: img.caption || undefined,
+                });
+              } catch (err) {
+                logger.error(
+                  `Failed to send photo (${img.buffer.length} bytes): ${err}`,
+                );
+              } finally {
+                // Always remove the temp file, even when the send failed,
+                // so failed sends do not leak temp PNGs.
+                try {
+                  fs.unlinkSync(tmpFile);
+                } catch {
+                  // Already gone or never written.
                 }
               }
             }
           }
-          // Then send images
-          for (const img of images) {
-            const tmpFile = path.join(
-              os.tmpdir(),
-              `kervan-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`,
-            );
-            try {
-              fs.writeFileSync(tmpFile, img.buffer);
-              await sendPhoto(chatId, tmpFile, {
-                caption: img.caption || undefined,
-              });
-            } catch (err) {
-              logger.error(
-                `Failed to send photo (${img.buffer.length} bytes): ${err}`,
-              );
-            } finally {
-              // Always remove the temp file, even when the send failed,
-              // so failed sends do not leak temp PNGs.
-              try {
-                fs.unlinkSync(tmpFile);
-              } catch {
-                // Already gone or never written.
-              }
-            }
-          }
+        } finally {
+          resolver();
         }
-        accumulators.delete(chatId);
-        thinkingAccumulators.delete(chatId);
-        thinkingPreviews.endTurn(chatId);
-        // Signal completion
-        resultResolvers.delete(chatId);
-        resolver();
         break;
       }
     }
@@ -904,15 +907,16 @@ async function main() {
       while (chatQueue.hasQueued(chatId)) {
         // Peek first: only remove the item once the slot is actually free, so
         // a busy chat's message is retried instead of silently dropped (#471).
-        const text = chatQueue.peek(chatId);
-        if (!text) break;
+        const item = chatQueue.peek(chatId);
+        if (!item) break;
         if (activeChatId !== null && activeChatId !== chatId) {
           waitingChats.add(chatId);
           break;
         }
-        const attachments = pendingAttachments.get(chatId);
         chatQueue.dequeue(chatId);
-        pendingAttachments.delete(chatId);
+        const text = typeof item === "string" ? item : item.text;
+        const attachments =
+          typeof item === "string" ? undefined : item.attachments;
         await processMessage(chatId, text, attachments);
       }
     } finally {
@@ -920,7 +924,7 @@ async function main() {
     }
   }
 
-  /** Enqueue with a length cap and an explicit notice when full (#471). */
+  /** Enqueue with a length cap and an explicit notice when full (#471, #532). */
   function enqueueWithCap(
     chatId: number,
     text: string,
@@ -933,10 +937,7 @@ async function main() {
       );
       return false;
     }
-    chatQueue.enqueue(chatId, text);
-    if (attachments && attachments.length > 0) {
-      pendingAttachments.set(chatId, attachments);
-    }
+    chatQueue.enqueue(chatId, { text, attachments });
     return true;
   }
 
@@ -978,6 +979,11 @@ async function main() {
         await sendMessage(chatId, `📄 Processing file: ${fileName}...`);
         const fileLink = await getFileLink(doc.file_id);
         const resp = await telegramFetch(fileLink);
+        if (!resp.ok) {
+          throw new Error(
+            `Download failed (HTTP ${resp.status} ${resp.statusText})`,
+          );
+        }
         const buffer = Buffer.from(await resp.arrayBuffer());
 
         // Route B: try native document block (PDF only)
@@ -1040,6 +1046,11 @@ async function main() {
         await sendMessage(chatId, "🖼️ Processing image...");
         const fileLink = await getFileLink(photo.file_id);
         const resp = await telegramFetch(fileLink);
+        if (!resp.ok) {
+          throw new Error(
+            `Download failed (HTTP ${resp.status} ${resp.statusText})`,
+          );
+        }
         const buffer = Buffer.from(await resp.arrayBuffer());
 
         // Detect mime type from file extension

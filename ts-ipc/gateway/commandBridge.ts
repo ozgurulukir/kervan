@@ -335,7 +335,7 @@ export class GatewayCommandBridge {
       case "/health":
         return this.handleHealth(args);
       case "/mcp":
-        return this.handleMcp();
+        return this.handleMcp(args);
       case "/skills":
         return this.handleSkills();
       case "/plugins":
@@ -1097,9 +1097,10 @@ export class GatewayCommandBridge {
           `Usage: ${this.formatter.code("/project focus <id|index>")}`,
         );
       }
-      if (this.currentSessionId !== "home") {
-        this.lastProjectSession = this.currentSessionId;
-      }
+      const prevSession =
+        this.currentSessionId !== "home"
+          ? this.currentSessionId
+          : this.lastProjectSession;
       const res = await this.client.request<{
         project?: {
           id: string;
@@ -1112,7 +1113,7 @@ export class GatewayCommandBridge {
       }>("projectsSwitch", { id_prefix: target });
       const resolvedProjId = res.project?.id ?? res.project_id ?? target;
       this.lastProjectId = resolvedProjId;
-      this.lastProjectSession = res.session_id;
+      this.lastProjectSession = prevSession;
       this.currentSessionId = res.session_id;
       return `📁 ${this.formatter.bold("Switched Project")}\n\nProject ID: ${this.formatter.code(resolvedProjId)}\nSession: ${this.formatter.code(res.session_id)}`;
     }
@@ -1126,15 +1127,16 @@ export class GatewayCommandBridge {
         );
       }
       const desc = parts.slice(2).join(" ") || undefined;
-      if (this.currentSessionId !== "home") {
-        this.lastProjectSession = this.currentSessionId;
-      }
+      const prevSession =
+        this.currentSessionId !== "home"
+          ? this.currentSessionId
+          : this.lastProjectSession;
       const res = await this.client.request<{
         project_id: string;
         session_id: string;
       }>("projectsNew", { cwd, description: desc });
       this.lastProjectId = res.project_id;
-      this.lastProjectSession = res.session_id;
+      this.lastProjectSession = prevSession;
       this.currentSessionId = res.session_id;
       return `📁 ${this.formatter.bold("Project Created & Switched")}\n\nProject ID: ${this.formatter.code(res.project_id)}\nSession: ${this.formatter.code(res.session_id)}`;
     }
@@ -1156,9 +1158,10 @@ export class GatewayCommandBridge {
     }
 
     // Otherwise treat as direct switch prefix
-    if (this.currentSessionId !== "home") {
-      this.lastProjectSession = this.currentSessionId;
-    }
+    const prevSession =
+      this.currentSessionId !== "home"
+        ? this.currentSessionId
+        : this.lastProjectSession;
     const res = await this.client.request<{
       project?: { id: string };
       project_id?: string;
@@ -1166,7 +1169,7 @@ export class GatewayCommandBridge {
     }>("projectsSwitch", { id_prefix: parts[0] });
     const resolvedProjId = res.project?.id ?? res.project_id ?? parts[0];
     this.lastProjectId = resolvedProjId;
-    this.lastProjectSession = res.session_id;
+    this.lastProjectSession = prevSession;
     this.currentSessionId = res.session_id;
     return `📁 ${this.formatter.bold("Switched Project")}\n\nProject ID: ${this.formatter.code(resolvedProjId)}\nSession: ${this.formatter.code(res.session_id)}`;
   }
@@ -1175,8 +1178,9 @@ export class GatewayCommandBridge {
     if (this.currentSessionId === "home") {
       return `🏠 ${this.formatter.bold("Already at Home HQ")}\n\nYou are in the central orchestrator session.`;
     }
-    this.lastProjectSession = this.currentSessionId;
+    const prevSession = this.currentSessionId;
     await this.client.request("projectsSwitch", { id_prefix: "home" });
+    this.lastProjectSession = prevSession;
     this.currentSessionId = "home";
     const returnTarget =
       this.lastProjectId ?? this.lastProjectSession ?? "previous project";
@@ -1594,9 +1598,9 @@ export class GatewayCommandBridge {
           let project: string | undefined = undefined;
           let workingStr = rest;
 
-          // Check for project targeting: in <project> or --project <project>
+          // Check for project targeting: --project <project> or -p <project>
           const projectMatch = workingStr.match(
-            /(?:^|\s)(?:in|--project)\s+([^\s]+)(?:\s+|$)/i,
+            /(?:^|\s)(?:--project|-p)\s+([^\s]+)(?:\s+|$)/i,
           );
           if (projectMatch) {
             project = projectMatch[1];

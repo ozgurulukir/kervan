@@ -93,6 +93,13 @@ describe("formatForWhatsApp", () => {
       );
     });
 
+    test("converts consecutive checkbox tasks without duplicating remainder", () => {
+      assert.strictEqual(
+        formatForWhatsApp("- [x] task 1\n- [ ] task 2\nTrailing line"),
+        "✅ task 1\n☐ task 2\nTrailing line",
+      );
+    });
+
     test("does not convert mid-line checkbox tasks", () => {
       assert.strictEqual(
         formatForWhatsApp("Note: - [x] not at start"),

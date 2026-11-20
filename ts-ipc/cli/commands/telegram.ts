@@ -147,21 +147,70 @@ export const telegramCommands: CliCommand[] = [
         } else {
           try {
             const pidData = JSON.parse(fs.readFileSync(tgPidFile, "utf-8"));
+            const pid = pidData.pid;
+            let isRunning = false;
             try {
-              process.kill(pidData.pid, "SIGTERM");
-              console.log(
-                `\n${FG_GREEN}Sent SIGTERM to Telegram gateway (pid=${pidData.pid}).${RESET}\n`,
-              );
+              process.kill(pid, 0);
+              isRunning = true;
             } catch {
+              isRunning = false;
+            }
+
+            if (!isRunning) {
               console.log(
-                `\n${FG_YELLOW}Process ${pidData.pid} not found. Cleaning up PID file.${RESET}\n`,
+                `\n${FG_YELLOW}Process ${pid} not running. Cleaning up stale PID file.${RESET}\n`,
               );
               try {
                 fs.unlinkSync(tgPidFile);
               } catch {}
+            } else {
+              // Verify process identity (check cmdline on Linux)
+              let verified = true;
+              if (process.platform === "linux") {
+                try {
+                  const cmdline = fs.readFileSync(
+                    `/proc/${pid}/cmdline`,
+                    "utf-8",
+                  );
+                  if (
+                    !cmdline.includes("telegram") &&
+                    !cmdline.includes("gateway")
+                  ) {
+                    verified = false;
+                  }
+                } catch {
+                  verified = false;
+                }
+              }
+
+              if (!verified) {
+                console.log(
+                  `\n${FG_YELLOW}Process ${pid} does not appear to be the Telegram gateway (recycled PID). Refusing to signal. Cleaning up PID file.${RESET}\n`,
+                );
+                try {
+                  fs.unlinkSync(tgPidFile);
+                } catch {}
+              } else {
+                try {
+                  process.kill(pid, "SIGTERM");
+                  console.log(
+                    `\n${FG_GREEN}Sent SIGTERM to Telegram gateway (pid=${pid}).${RESET}\n`,
+                  );
+                } catch (e: any) {
+                  console.log(
+                    `\n${FG_YELLOW}Failed to signal process ${pid}: ${e.message}${RESET}\n`,
+                  );
+                }
+                try {
+                  fs.unlinkSync(tgPidFile);
+                } catch {}
+              }
             }
           } catch {
             console.log(`\n${FG_RED}Invalid PID file.${RESET}\n`);
+            try {
+              fs.unlinkSync(tgPidFile);
+            } catch {}
           }
         }
       } else if (subCmd === "status") {

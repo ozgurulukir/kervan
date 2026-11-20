@@ -27,6 +27,7 @@ import {
 import { subscribeToEvents, sendMessage } from "../ipc.js";
 import { colors } from "../theme.js";
 import { ContentBlock, PendingPermission } from "../types.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 
 interface AppProps {
   client: IpcClient;
@@ -160,16 +161,26 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
 
   // Subscribe to IPC events
   useEffect(() => {
-    const unsubscribe = subscribeToEvents(client, dispatch);
+    const unsubscribe = subscribeToEvents(
+      client,
+      dispatch,
+      streamingContentRef,
+      thinkingContentRef,
+    );
     return unsubscribe;
   }, [client]);
 
   // Handle result event - add message only if streamingContent is non-empty
   useEffect(() => {
-    const handler = (_params: unknown) => {
+    const handler = (params: unknown) => {
+      const p = params as { type?: string; content?: string } | undefined;
       // Only add message if we have streaming content
-      const content = streamingContentRef.current.trim();
-      const thinking = thinkingContentRef.current.trim();
+      const content =
+        (typeof p?.content === "string" && p.content.trim()) ||
+        streamingContentRef.current.trim() ||
+        state.streamingContent.trim();
+      const thinking =
+        thinkingContentRef.current.trim() || state.thinkingContent.trim();
 
       if (content) {
         const blocks: ContentBlock[] = [{ type: "text", content }];
@@ -191,7 +202,22 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
       }
     });
     return unsub;
-  }, [client]);
+  }, [client, state.streamingContent, state.thinkingContent]);
+
+  useEffect(() => {
+    if (!state.isStreaming && state.streamingContent.trim()) {
+      const content = state.streamingContent.trim();
+      const thinking = state.thinkingContent.trim();
+      const blocks: ContentBlock[] = [{ type: "text", content }];
+      if (thinking) {
+        blocks.unshift({ type: "thinking", content: thinking });
+      }
+      dispatch({
+        type: "ADD_MESSAGE",
+        payload: createAssistantMessage(blocks),
+      });
+    }
+  }, [state.isStreaming, state.streamingContent, state.thinkingContent]);
 
   // Handle clipboard copy action
   const handleCopy = useCallback(() => {
@@ -220,6 +246,9 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
 
   const handleSubmit = useCallback(
     async (text: string) => {
+      // Clear any previous error on new turn
+      dispatch({ type: "CLEAR_ERROR" });
+
       // Add user message
       const userMsg = createUserMessage(text);
       dispatch({ type: "ADD_MESSAGE", payload: userMsg });
@@ -310,7 +339,9 @@ export const App: React.FC<AppProps> = ({ client, model, control }) => {
             borderColor={colors.status.error}
             padding={1}
           >
-            <Text color={colors.status.error}>Error: {state.error}</Text>
+            <Text color={colors.status.error}>
+              Error: {sanitizeTerminalText(state.error)}
+            </Text>
           </Box>
         )}
       </Box>

@@ -80,4 +80,16 @@ describe("vendored static assets (#468)", () => {
       assert.ok(html.includes(`src="${f}"`), `index.html must load ${f}`);
     }
   });
+
+  test("app.js emits no inline event handlers (onclick=) in HTML templates (#535)", () => {
+    const appJs = fs.readFileSync(path.join(publicDir, "app.js"), "utf-8");
+    const inlineHandlers = [...appJs.matchAll(/\bon[a-z]+\s*=\s*["']/gi)].map(
+      (m) => m[0],
+    );
+    assert.deepEqual(
+      inlineHandlers,
+      [],
+      "app.js must not contain inline event handler attributes like onclick= (blocked by CSP script-src 'self')",
+    );
+  });
 });

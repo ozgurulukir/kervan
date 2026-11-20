@@ -10,59 +10,73 @@ import {
   FG_YELLOW,
   RESET,
 } from "../colors.js";
+import { sanitizeTerminalText } from "../sanitize.js";
 
 export { formatResultText, formatToolResult } from "./toolResultFormatting.js";
 
 export function formatToolUse(toolName: string, input: unknown): string {
+  const safeToolName = sanitizeTerminalText(toolName);
   const inp =
     typeof input === "object" && input !== null
       ? (input as Record<string, unknown>)
       : {};
 
-  if (toolName === "Bash") {
-    const cmd = "command" in inp ? String(inp.command) : "";
+  if (safeToolName === "Bash") {
+    const cmd =
+      "command" in inp ? sanitizeTerminalText(String(inp.command)) : "";
     const preview = cmd.length > 120 ? cmd.slice(0, 120) + "…" : cmd;
     return `  ${FG_MAGENTA}❯${RESET} ${FG_WHITE}${BOLD}$ ${preview}${RESET}`;
   }
-  if (toolName === "FileRead" || toolName === "Read") {
-    const fp = "file_path" in inp ? String(inp.file_path) : "";
+  if (safeToolName === "FileRead" || safeToolName === "Read") {
+    const fp =
+      "file_path" in inp ? sanitizeTerminalText(String(inp.file_path)) : "";
     return `  ${FG_BLUE}📄${RESET} ${DIM}read${RESET}  ${FG_WHITE}${fp}${RESET}`;
   }
-  if (toolName === "FileWrite" || toolName === "Write") {
-    const fp = "file_path" in inp ? String(inp.file_path) : "";
+  if (safeToolName === "FileWrite" || safeToolName === "Write") {
+    const fp =
+      "file_path" in inp ? sanitizeTerminalText(String(inp.file_path)) : "";
     return `  ${FG_GREEN}✏️${RESET}  ${DIM}write${RESET} ${FG_WHITE}${fp}${RESET}`;
   }
-  if (toolName === "FileEdit" || toolName === "Edit") {
-    const fp = "file_path" in inp ? String(inp.file_path) : "";
+  if (safeToolName === "FileEdit" || safeToolName === "Edit") {
+    const fp =
+      "file_path" in inp ? sanitizeTerminalText(String(inp.file_path)) : "";
     return `  ${FG_YELLOW}✎${RESET}  ${DIM}edit${RESET}  ${FG_WHITE}${fp}${RESET}`;
   }
-  if (toolName === "Grep" || toolName === "GrepTool") {
-    const pattern = "pattern" in inp ? String(inp.pattern) : "";
-    const fp = "path" in inp ? ` ${DIM}in${RESET} ${String(inp.path)}` : "";
+  if (safeToolName === "Grep" || safeToolName === "GrepTool") {
+    const pattern =
+      "pattern" in inp ? sanitizeTerminalText(String(inp.pattern)) : "";
+    const fp =
+      "path" in inp
+        ? ` ${DIM}in${RESET} ${sanitizeTerminalText(String(inp.path))}`
+        : "";
     return `  ${FG_CYAN}🔍${RESET} ${DIM}grep${RESET}  ${FG_WHITE}/${pattern}/${RESET}${fp}`;
   }
-  if (toolName === "Glob" || toolName === "GlobTool") {
-    const pattern = "pattern" in inp ? String(inp.pattern) : "";
+  if (safeToolName === "Glob" || safeToolName === "GlobTool") {
+    const pattern =
+      "pattern" in inp ? sanitizeTerminalText(String(inp.pattern)) : "";
     return `  ${FG_CYAN}📂${RESET} ${DIM}glob${RESET}  ${FG_WHITE}${pattern}${RESET}`;
   }
-  if (toolName === "WebFetchTool" || toolName === "WebFetch") {
-    const url = "url" in inp ? String(inp.url) : "";
+  if (safeToolName === "WebFetchTool" || safeToolName === "WebFetch") {
+    const url = "url" in inp ? sanitizeTerminalText(String(inp.url)) : "";
     const short = url.length > 80 ? url.slice(0, 80) + "…" : url;
     return `  ${FG_BLUE}🌐${RESET} ${DIM}fetch${RESET} ${FG_WHITE}${short}${RESET}`;
   }
   if (
-    toolName === "WebSearchTool" ||
-    toolName === "Search" ||
-    toolName === "WebSearch"
+    safeToolName === "WebSearchTool" ||
+    safeToolName === "Search" ||
+    safeToolName === "WebSearch"
   ) {
-    const q = "query" in inp ? String(inp.query) : "";
+    const q = "query" in inp ? sanitizeTerminalText(String(inp.query)) : "";
     return `  ${FG_BLUE}🔎${RESET} ${DIM}search${RESET} ${FG_WHITE}${q}${RESET}`;
   }
-  if (toolName === "TodoWriteTool" || toolName === "TodoWrite") {
+  if (safeToolName === "TodoWriteTool" || safeToolName === "TodoWrite") {
     return `  ${FG_YELLOW}📝${RESET} ${DIM}todo${RESET}  ${FG_WHITE}updating todo list${RESET}`;
   }
-  if (toolName === "AgentTool" || toolName === "Agent") {
-    const prompt = "prompt" in inp ? String(inp.prompt).slice(0, 80) : "";
+  if (safeToolName === "AgentTool" || safeToolName === "Agent") {
+    const prompt =
+      "prompt" in inp
+        ? sanitizeTerminalText(String(inp.prompt)).slice(0, 80)
+        : "";
     return `  ${FG_ORANGE}🤖${RESET} ${DIM}agent${RESET} ${FG_WHITE}${prompt}${prompt.length >= 80 ? "…" : ""}${RESET}`;
   }
 
@@ -72,10 +86,10 @@ export function formatToolUse(toolName: string, input: unknown): string {
       ? paramKeys
           .slice(0, 3)
           .map((k) => {
-            const v = String(inp[k] ?? "");
-            return `${DIM}${k}=${RESET}${v.length > 40 ? v.slice(0, 40) + "…" : v}`;
+            const v = sanitizeTerminalText(String(inp[k] ?? ""));
+            return `${DIM}${sanitizeTerminalText(k)}=${RESET}${v.length > 40 ? v.slice(0, 40) + "…" : v}`;
           })
           .join(" ")
       : "";
-  return `  ${FG_MAGENTA}⚡${RESET} ${FG_WHITE}${BOLD}${toolName}${RESET} ${paramPreview}`;
+  return `  ${FG_MAGENTA}⚡${RESET} ${FG_WHITE}${BOLD}${safeToolName}${RESET} ${paramPreview}`;
 }

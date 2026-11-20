@@ -109,6 +109,7 @@ const ALL_SOURCE_FILES = [
   "security.ts",
   "toolHealth.ts",
   "search.ts",
+  "sanitize.ts",
 ];
 
 /**
@@ -131,6 +132,7 @@ const KNOWN_BARE_SPECIFIERS: Record<string, string[]> = {
   "security.ts": ["node:fs"],
   "toolHealth.ts": [],
   "search.ts": [],
+  "sanitize.ts": [],
 };
 
 /**

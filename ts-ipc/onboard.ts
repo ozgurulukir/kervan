@@ -10,6 +10,7 @@
 import * as readline from "node:readline";
 import {
   configPath,
+  createDefaultConfig,
   loadConfig,
   resolveApiKey,
   saveConfig,
@@ -180,6 +181,7 @@ export interface OnboardOptions {
   strictProbe: boolean;
   /** Explicit opt-in for plaintext loopback / private probe targets. */
   allowInsecure: boolean;
+  force: boolean;
   help: boolean;
 }
 
@@ -192,6 +194,7 @@ export function parseOnboardArgs(args: string[]): {
     noProbe: false,
     strictProbe: false,
     allowInsecure: false,
+    force: false,
     help: false,
   };
   const valueFlags = new Set([
@@ -207,6 +210,10 @@ export function parseOnboardArgs(args: string[]): {
     const arg = args[i];
     if (arg === "-h" || arg === "--help") {
       options.help = true;
+      continue;
+    }
+    if (arg === "-f" || arg === "--force") {
+      options.force = true;
       continue;
     }
     if (arg === "--no-probe") {
@@ -567,7 +574,18 @@ export async function runOnboard(args: string[]): Promise<number> {
     console.error(`${FG_YELLOW}${API_KEY_FLAG_WARNING}${RESET}`);
   }
 
-  const cfg = loadConfig(configPath());
+  let cfg: KervanConfig;
+  try {
+    cfg = loadConfig(configPath());
+  } catch (err) {
+    if (!options.force) {
+      console.error(
+        `${FG_RED}Error:${RESET} Existing configuration at ${configPath()} is invalid JSON: ${(err as Error).message}\nRefusing to overwrite without --force.`,
+      );
+      return 1;
+    }
+    cfg = createDefaultConfig();
+  }
   console.log(
     `\n${BOLD}Kervan Provider Setup${RESET} ${DIM}(config: ${configPath()})${RESET}`,
   );

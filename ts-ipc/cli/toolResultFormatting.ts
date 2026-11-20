@@ -8,6 +8,28 @@ import {
   RESET,
   UNDERLINE,
 } from "../colors.js";
+import { sanitizeTerminalText } from "../sanitize.js";
+
+/**
+ * Strip terminal escapes from every string in a tool result once, at the
+ * entry boundary. Every tool-specific branch below then interpolates only
+ * sanitized data, so no field (WebSearch title/url/snippet, FileEdit error
+ * or diff, Glob filename, ToolSearch name, …) can leak an OSC 52 / CSI
+ * sequence. The color codes added by this module are applied afterwards and
+ * therefore stay intact.
+ */
+function sanitizeOutput(value: unknown): unknown {
+  if (typeof value === "string") return sanitizeTerminalText(value);
+  if (Array.isArray(value)) return value.map(sanitizeOutput);
+  if (value && typeof value === "object") {
+    const clean: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value)) {
+      clean[key] = sanitizeOutput(v);
+    }
+    return clean;
+  }
+  return value;
+}
 
 export function formatToolResult(
   output: unknown,
@@ -15,12 +37,13 @@ export function formatToolResult(
   toolName?: string,
   _toolInput?: unknown,
 ): string {
+  output = sanitizeOutput(output);
   const prefix = isError ? `${FG_RED}✗${RESET}` : `${FG_GREEN}✓${RESET}`;
 
   if (typeof output === "string")
     return formatResultText(output, isError, prefix);
   if (typeof output !== "object" || output === null) {
-    return `  ${prefix} ${isError ? FG_RED : FG_GRAY}${String(output)}${RESET}`;
+    return `  ${prefix} ${isError ? FG_RED : FG_GRAY}${sanitizeTerminalText(output)}${RESET}`;
   }
 
   const o = output as Record<string, unknown>;
@@ -245,7 +268,10 @@ export function formatResultText(
   isError: boolean,
   prefix: string,
 ): string {
-  text = text.replace(/[A-Za-z0-9+/=]{500,}/g, "[binary data]");
+  text = sanitizeTerminalText(text).replace(
+    /[A-Za-z0-9+/=]{500,}/g,
+    "[binary data]",
+  );
   const color = isError ? FG_RED : FG_GRAY;
   let lines = text.split("\n");
   while (lines.length > 0 && !lines[lines.length - 1].trim()) lines.pop();

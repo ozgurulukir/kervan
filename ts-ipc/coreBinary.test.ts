@@ -99,6 +99,17 @@ describe("resolveCoreBinary candidate ordering (#462)", () => {
     assert.equal(result.path, devBin);
     assert.equal(result.source, "KERVAN_DEV_WORKSPACE_BIN");
   });
+
+  it("falls through to later candidate when an earlier candidate fails verification (#529)", () => {
+    const invalidTop = INSTALLED_BIN;
+    const packageBin = path.resolve(SCRIPT_DIR, "..", "bin", "kervan-core");
+    const result = resolveWith({
+      [invalidTop]: regularFile({ isSymbolicLink: () => true }),
+      [packageBin]: regularFile(),
+    });
+    assert.equal(result.path, packageBin);
+    assert.equal(result.found, true);
+  });
 });
 
 describe("core binary safety assertions (#462)", () => {

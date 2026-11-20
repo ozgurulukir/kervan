@@ -771,6 +771,15 @@ pub struct FeishuConfig {
     pub app_secret: Option<String>,
     #[serde(default, rename = "allowedChatIds", alias = "allowed_chat_ids")]
     pub allowed_chat_ids: Vec<String>,
+    /// Operator sender allowlist. Empty/None keeps the legacy "allow all"
+    /// behavior; a configured non-empty list is enforced by the gateway.
+    #[serde(
+        default,
+        rename = "allowedUserIds",
+        alias = "allowed_user_ids",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allowed_user_ids: Option<Vec<String>>,
     #[serde(default, alias = "botOpenId", skip_serializing_if = "Option::is_none")]
     pub bot_open_id: Option<String>,
 }
@@ -781,6 +790,7 @@ impl fmt::Debug for FeishuConfig {
             .field("app_id", &self.app_id)
             .field("app_secret", &RedactedSecret(&self.app_secret))
             .field("allowed_chat_ids", &self.allowed_chat_ids)
+            .field("allowed_user_ids", &self.allowed_user_ids)
             .field("bot_open_id", &self.bot_open_id)
             .finish()
     }

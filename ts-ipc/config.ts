@@ -40,6 +40,7 @@ export interface FeishuConfig {
   appId?: string;
   appSecret?: string;
   allowedChatIds: string[];
+  allowedUserIds?: string[];
 }
 
 export interface WhatsAppConfig {
@@ -291,6 +292,7 @@ export function createDefaultConfig(): KervanConfig {
     },
     feishu: {
       allowedChatIds: [],
+      allowedUserIds: [],
     },
     whatsapp: { ...DEFAULT_WHATSAPP_CONFIG },
     web: {
@@ -412,12 +414,9 @@ export function loadConfig(customPath?: string): KervanConfig {
   securePrivateFile(filePath);
 
   let raw: Record<string, any> = {};
-  try {
-    if (fs.existsSync(filePath)) {
-      raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
-    }
-  } catch {
-    return createDefaultConfig();
+  if (fs.existsSync(filePath)) {
+    const content = fs.readFileSync(filePath, "utf-8");
+    raw = JSON.parse(content);
   }
 
   const base = createDefaultConfig();
@@ -452,7 +451,9 @@ export function loadConfig(customPath?: string): KervanConfig {
         ? tg.token
         : (process.env.TELEGRAM_BOT_TOKEN ?? ""),
     allowedUserIds: Array.isArray(tg.allowedUserIds)
-      ? (tg.allowedUserIds as unknown[]).filter((n): n is number => typeof n === "number")
+      ? (tg.allowedUserIds as unknown[]).filter(
+          (n): n is number => typeof n === "number",
+        )
       : [],
     allowedChatIds: Array.isArray(tg.allowedChatIds)
       ? tg.allowedChatIds.filter(
@@ -472,6 +473,12 @@ export function loadConfig(customPath?: string): KervanConfig {
       typeof feishu.appSecret === "string" ? feishu.appSecret : undefined,
     allowedChatIds: Array.isArray(feishu.allowedChatIds)
       ? feishu.allowedChatIds.filter(
+          (id: unknown): id is string =>
+            typeof id === "string" && id.length > 0,
+        )
+      : [],
+    allowedUserIds: Array.isArray(feishu.allowedUserIds)
+      ? feishu.allowedUserIds.filter(
           (id: unknown): id is string =>
             typeof id === "string" && id.length > 0,
         )
@@ -564,14 +571,26 @@ export function saveConfig(config: KervanConfig, customPath?: string): void {
 
   const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   const json = JSON.stringify(config, null, 2);
-  fs.writeFileSync(tmp, json, "utf-8");
-  if (process.platform !== "win32") {
+  try {
+    fs.writeFileSync(tmp, json, {
+      encoding: "utf-8",
+      mode: process.platform !== "win32" ? 0o600 : undefined,
+    });
+    if (process.platform !== "win32") {
+      try {
+        fs.chmodSync(tmp, 0o600);
+      } catch {}
+    }
+    fs.renameSync(tmp, filePath);
+    securePrivateFile(filePath);
+  } catch (err) {
     try {
-      fs.chmodSync(tmp, 0o600);
+      if (fs.existsSync(tmp)) {
+        fs.unlinkSync(tmp);
+      }
     } catch {}
+    throw err;
   }
-  fs.renameSync(tmp, filePath);
-  securePrivateFile(filePath);
 }
 
 export function resolveApiKey(
