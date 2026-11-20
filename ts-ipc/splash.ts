@@ -6,10 +6,9 @@
  * terminal and the web surfaces agree on the brand.
  *
  * The wordmark is derived from `BRAND_NAME` (ADR #228) rather than inlined, so
- * consumers never hardcode the product name. `splash.test.ts` pins the literal
- * wordmark as a deliberate brand assertion (the same thing `brand.rs` does for
- * the Rust constants), so a rename touches `brand.ts` plus that single pin —
- * not every rendering site.
+ * no rendering site hardcodes the product name. A rename is `brand.ts` plus the
+ * deliberate literal pins in `splash.test.ts` (the same trick `brand.rs` uses
+ * for the Rust constants), never a sweep over every call site.
  */
 import { BOLD, FG_GRAY, FG_ORANGE, RESET } from "./colors.js";
 import { BRAND_NAME } from "./brand.js";
@@ -32,14 +31,20 @@ export const SPLASH_MARK = [
 const TAGLINES = ["AI Coding Assistant", "Powered by Rust"];
 
 /**
- * `kervan` -> `K e r v a n`: capitalised, letter-spaced wordmark. Internal
- * whitespace is collapsed so multi-word names stay single-spaced instead of
- * producing accidental double separators.
+ * `kervan` -> `K e r v a n`: capitalised, letter-spaced wordmark.
+ *
+ * Each word is capitalised, letters are separated by one space and words by
+ * three, so a multi-word name keeps its word boundaries
+ * (`my brand` -> `M y   B r a n d`) instead of running together into an
+ * unreadable block of letters.
  */
 export function renderWordmark(name: string = BRAND_NAME): string {
-  const squashed = name.replace(/\s+/g, "");
-  const capitalised = squashed.charAt(0).toUpperCase() + squashed.slice(1);
-  return [...capitalised].join(" ");
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  return words
+    .map((word) =>
+      [...(word.charAt(0).toUpperCase() + word.slice(1))].join(" "),
+    )
+    .join("   ");
 }
 
 /** Full splash as one string, colours already applied. */

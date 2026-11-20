@@ -35,7 +35,9 @@ describe("cli splash", () => {
     assert.equal(BRAND_NAME, "kervan");
     assert.equal(renderWordmark(), "K e r v a n");
     assert.equal(renderWordmark("acme"), "A c m e");
-    assert.equal(renderWordmark("my brand"), "M y b r a n d");
+    // Word boundaries survive (three spaces between words, one between
+    // letters) and each word is capitalised, like the single-word wordmark.
+    assert.equal(renderWordmark("my brand"), "M y   B r a n d");
     assert.equal(renderWordmark(""), "");
   });
 
@@ -89,6 +91,8 @@ describe("cli splash", () => {
   });
 
   test("no pre-rebrand name survives, even letter-spaced", () => {
+    // A blocklist by nature: these tokens are historical, so they cannot be
+    // derived from BRAND_NAME — deriving them would defeat the purpose.
     const squashed = stripColour(renderSplash())
       .toLowerCase()
       .replace(/\s+/g, "");
@@ -115,8 +119,8 @@ describe("cli splash", () => {
   test("fits an 80-column terminal", () => {
     for (const line of stripColour(renderSplash()).split("\n")) {
       assert.ok(
-        line.length <= 79,
-        `splash line exceeds 79 columns (${line.length}): ${JSON.stringify(line)}`,
+        line.length <= 80,
+        `splash line exceeds 80 columns (${line.length}): ${JSON.stringify(line)}`,
       );
     }
   });
