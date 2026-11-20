@@ -474,7 +474,8 @@ impl MeshDiscoveryManager {
         // 1. Broadcaster task
         let b_channel = channel.clone();
         let b_identity = self.identity.clone();
-        let b_port = self.config.listen_port;
+        let actual_port = self.transport_server.as_ref().map(|s| s.local_addr.port());
+        let b_port = beacon_port(self.config.listen_port, actual_port);
         // The operator's heartbeat knob, not a second literal (15s when the key is absent).
         let b_heartbeat_secs = self.config.heartbeat_interval_secs.max(1);
         let b_caps = detect_system_capabilities(&self.config.capabilities);

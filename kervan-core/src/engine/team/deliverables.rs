@@ -375,27 +375,29 @@ async fn is_blocked_by_authored_no_clobber(
         })
     });
     if let Some(target) = authored_target {
-        if let Ok(existing) = tokio::fs::read_to_string(target).await {
-            if existing != content {
-                eprintln!(
-                    "[team] No-clobber: deliverable already authored by agent '{}' at {}; \
-                     final message not persisted there",
-                    agent.id,
-                    target.display()
-                );
-                if let Some(ref tx) = event_tx {
-                    let _ = tx.send(TeamEvent::ArtifactConflict {
-                        team_id: team_id.to_string(),
-                        agent_id: agent.id.clone(),
-                        stream_id: target.display().to_string(),
-                        expected_version: None,
-                        actual_version: None,
-                        path: target.display().to_string(),
-                        policy: "no_clobber_agent_authored".to_string(),
-                    });
-                }
-                return true;
+        let is_different = match tokio::fs::read_to_string(target).await {
+            Ok(existing) => existing != content,
+            Err(_) => target.exists(), // unreadable/binary existing files must not be clobbered (#515)
+        };
+        if is_different {
+            eprintln!(
+                "[team] No-clobber: deliverable already authored by agent '{}' at {}; \
+                 final message not persisted there",
+                agent.id,
+                target.display()
+            );
+            if let Some(ref tx) = event_tx {
+                let _ = tx.send(TeamEvent::ArtifactConflict {
+                    team_id: team_id.to_string(),
+                    agent_id: agent.id.clone(),
+                    stream_id: target.display().to_string(),
+                    expected_version: None,
+                    actual_version: None,
+                    path: target.display().to_string(),
+                    policy: "no_clobber_agent_authored".to_string(),
+                });
             }
+            return true;
         }
     }
     false
@@ -932,6 +934,59 @@ mod tests {
             TeamEvent::ArtifactConflict { policy, path, .. } => {
                 assert_eq!(policy, "no_clobber_agent_authored");
                 assert!(path.ends_with("agent_report.md"));
+            }
+            _ => panic!("Expected ArtifactConflict event, got {:?}", event),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_maybe_persist_never_clobbers_binary_authored_deliverable() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let cwd = temp_dir.path();
+
+        let rel = "docs/history/binary_blob.bin";
+        let target = cwd.join(rel);
+        tokio::fs::create_dir_all(target.parent().unwrap())
+            .await
+            .unwrap();
+        // Non-UTF-8 bytes: read_to_string fails, so the no-clobber guard must
+        // fall back to target.exists() and refuse to overwrite (#515).
+        let binary = vec![0x00u8, 0xFF, 0xFE, 0x80, 0x41, 0x00];
+        tokio::fs::write(&target, &binary).await.unwrap();
+
+        let mut agent = SubAgent::new("synthesis-agent", "Write the audit").with_output_file(rel);
+        let final_message = "harvested placeholder text";
+        let (tx, mut rx) = tokio::sync::broadcast::channel(10);
+
+        maybe_persist_agent_artifact(
+            cwd,
+            &mut agent,
+            final_message,
+            &[rel.to_string()],
+            &Some(tx),
+            "team-test",
+            &None,
+            crate::engine::catalog::ConflictPolicy::KeepBoth,
+            &None,
+        )
+        .await;
+
+        let preserved = tokio::fs::read(&target).await.unwrap();
+        assert_eq!(
+            preserved, binary,
+            "non-UTF-8 binary deliverable must not be clobbered by the harvest"
+        );
+        assert!(
+            !agent.metadata.contains_key("saved_artifact"),
+            "skipped harvest must not record artifact metadata"
+        );
+        let event = rx
+            .try_recv()
+            .expect("ArtifactConflict warning event expected");
+        match event {
+            TeamEvent::ArtifactConflict { policy, path, .. } => {
+                assert_eq!(policy, "no_clobber_agent_authored");
+                assert!(path.ends_with("binary_blob.bin"));
             }
             _ => panic!("Expected ArtifactConflict event, got {:?}", event),
         }

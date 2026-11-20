@@ -115,10 +115,29 @@ impl Drop for PendingSearchGuard {
     }
 }
 
+/// Removes its pending call entry unless disarmed, preventing leaked slots
+/// when the caller future is dropped/cancelled mid-await (#521).
+struct PendingCallGuard<'a> {
+    pending: &'a Mutex<HashMap<String, PendingCall>>,
+    call_id: &'a str,
+    armed: bool,
+}
+
+impl<'a> Drop for PendingCallGuard<'a> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(self.call_id);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PeerConnection {
     pub(super) session: Arc<NoiseSession>,
-    tx: mpsc::Sender<MeshFrame>,
+    pub(super) tx: mpsc::Sender<MeshFrame>,
 }
 
 /// Per-connection stream multiplexer doubling as the production
@@ -147,7 +166,7 @@ pub struct MeshStreamRouter {
     pending_searches: Arc<Mutex<HashMap<String, PendingSearch>>>,
     pub(super) pending_cas: Mutex<HashMap<String, PendingCas>>,
     pub(super) connections: Mutex<HashMap<String, PeerConnection>>,
-    dial_lock: tokio::sync::Mutex<()>,
+    dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     shutdown_notify: Arc<Notify>,
 }
 
@@ -182,7 +201,7 @@ impl MeshStreamRouter {
             pending_searches: Arc::new(Mutex::new(HashMap::new())),
             pending_cas: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
-            dial_lock: tokio::sync::Mutex::new(()),
+            dial_locks: Mutex::new(HashMap::new()),
             shutdown_notify: Arc::new(Notify::new()),
         })
     }
@@ -403,6 +422,9 @@ impl MeshStreamRouter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(node_id);
+        // Keep the per-peer dial lock for the daemon's lifetime. Removing it
+        // here lets an in-flight dial on the old Arc race a fresh dial under a
+        // new lock, producing duplicate connections for one node (#521).
         let stale: Vec<String> = {
             let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending
@@ -1178,9 +1200,21 @@ impl MeshStreamRouter {
                 return;
             }
         };
+        let Some(permit) = self.claim_inbound_permit().await else {
+            eprintln!("[mesh-router] rejecting inbound MetaToolRpc: saturated (exceeded inbound permit concurrency)");
+            let _ = self
+                .send_attested_error(
+                    node_id,
+                    &request.call_id,
+                    "node saturated: inbound execution concurrency limit reached",
+                )
+                .await;
+            return;
+        };
         let r_self = self.clone();
         let exec_node = node_id.to_string();
         tokio::spawn(async move {
+            let _permit = permit;
             r_self.execute_inbound_request(&exec_node, request).await;
         });
     }
@@ -1394,42 +1428,37 @@ impl MeshStreamRouter {
                 },
             );
 
+        let mut guard = PendingCallGuard {
+            pending: &self.pending,
+            call_id: &request.call_id,
+            armed: true,
+        };
+
         let bytes =
             serde_json::to_vec(&request).map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
-        let send_res = self
-            .send_encrypted(
-                &node_id,
-                META_TOOL_STREAM_ID,
-                MeshFrameType::MetaToolRpc,
-                &bytes,
-            )
-            .await;
-        if let Err(e) = send_res {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&request.call_id);
-            return Err(e);
-        }
+        self.send_encrypted(
+            &node_id,
+            META_TOOL_STREAM_ID,
+            MeshFrameType::MetaToolRpc,
+            &bytes,
+        )
+        .await?;
 
         match tokio::time::timeout(timeout, orx).await {
-            Ok(Ok(res)) => res,
+            Ok(Ok(res)) => {
+                guard.armed = false;
+                res
+            }
             Ok(Err(_)) => Err(ToolError::ExecutionFailed(format!(
                 "mesh call '{}' to '{}' was cancelled locally",
                 request.call_id, target_node_urn
             ))),
-            Err(_) => {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&request.call_id);
-                Err(ToolError::ExecutionFailed(format!(
-                    "mesh call '{}' to node '{}' timed out after {}s",
-                    request.call_id,
-                    target_node_urn,
-                    timeout.as_secs()
-                )))
-            }
+            Err(_) => Err(ToolError::ExecutionFailed(format!(
+                "mesh call '{}' to node '{}' timed out after {}s",
+                request.call_id,
+                target_node_urn,
+                timeout.as_secs()
+            ))),
         }
     }
 
@@ -1462,6 +1491,14 @@ impl MeshStreamRouter {
         }
     }
 
+    fn get_peer_dial_lock(&self, node_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.dial_locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks
+            .entry(node_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
     /// Returns the registry node id for a peer, dialing an outbound connection
     /// through the router's own multiplexer when none is attached yet.
     async fn ensure_connection(
@@ -1486,8 +1523,10 @@ impl MeshStreamRouter {
             }
         }
 
-        // Serialize dials so concurrent first calls share one connection.
-        let _guard = self.dial_lock.lock().await;
+        // Serialize dials per peer so concurrent first calls share one connection (#521)
+        // without blocking dials to other healthy peers.
+        let peer_dial_lock = self.get_peer_dial_lock(&node_id);
+        let _guard = peer_dial_lock.lock().await;
         {
             let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             if conns.contains_key(&node_id) {
@@ -1571,16 +1610,23 @@ impl MeshStreamRouter {
         frame_type: MeshFrameType,
         plaintext: &[u8],
     ) -> Result<(), ToolError> {
-        let cipher = {
-            let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-            let conn = conns.get(node_id).ok_or_else(|| {
-                ToolError::ExecutionFailed(format!("no active mesh connection to '{node_id}'"))
-            })?;
-            conn.session
-                .encrypt(plaintext)
-                .map_err(|e| ToolError::ExecutionFailed(format!("mesh encryption failed: {e}")))?
-        };
-        self.send_frame(node_id, MeshFrame::new(stream_id, frame_type, cipher));
+        let conns = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = conns.get(node_id).ok_or_else(|| {
+            ToolError::ExecutionFailed(format!("no active mesh connection to '{node_id}'"))
+        })?;
+        // Serialize encrypt+enqueue under the session's shared send_lock (#521)
+        let _send_guard = conn
+            .session
+            .send_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let cipher = conn
+            .session
+            .encrypt(plaintext)
+            .map_err(|e| ToolError::ExecutionFailed(format!("mesh encryption failed: {e}")))?;
+        let _ = conn
+            .tx
+            .try_send(MeshFrame::new(stream_id, frame_type, cipher));
         Ok(())
     }
 
@@ -2076,6 +2122,123 @@ mod tests {
         assert!(router
             .gate_inbound_search(&worker_id.node_id, &worker, &allowed_req)
             .is_ok());
+    }
+
+    /// Router sends and bridge event forwarding share one `NoiseSession`;
+    /// their encrypt+enqueue sequences must be serialized by the session's
+    /// `send_lock` or the peer sees frames out of nonce order and AES-GCM
+    /// decryption desyncs (#521).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_router_and_bridge_encrypt_enqueue_share_send_lock() {
+        use crate::engine::catalog::event_bus::{CatalogEventEnvelope, FleetEventBus};
+        use crate::engine::catalog::CatalogEvent;
+
+        let router = test_router("order");
+        let peer = NodeIdentity::generate(Some("order-peer".to_string()));
+        let (local_session, remote_session) =
+            establish_in_memory_session_pair(&router.identity, &peer);
+        let local_session = Arc::new(local_session);
+        let remote_session = Arc::new(remote_session);
+
+        let (tx, mut rx) = mpsc::channel::<MeshFrame>(4096);
+        router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                peer.node_id.clone(),
+                PeerConnection {
+                    session: local_session.clone(),
+                    tx: tx.clone(),
+                },
+            );
+
+        // Bridge attached to the SAME session + channel as the router.
+        let bus = Arc::new(FleetEventBus::new(64));
+        let dir = std::env::temp_dir().join(format!("bridge-order-{}", uuid::Uuid::new_v4()));
+        let registry = Arc::new(RwLock::new(
+            PeerRegistry::load_or_create(dir).expect("registry"),
+        ));
+        let bridge = MeshEventBridge::start(router.identity.clone(), bus, registry);
+        bridge
+            .register_peer_channel(
+                peer.node_id.clone(),
+                local_session.clone(),
+                tx.clone(),
+                MeshSubscriptionFilter::all(),
+            )
+            .await;
+
+        const ROUTER_FRAMES: usize = 200;
+        const BRIDGE_FRAMES: usize = 200;
+
+        let r_router = router.clone();
+        let r_id = peer.node_id.clone();
+        let router_task = tokio::spawn(async move {
+            for i in 0..ROUTER_FRAMES {
+                let payload = format!("router-{i}");
+                let _ = r_router
+                    .send_encrypted(
+                        &r_id,
+                        META_TOOL_STREAM_ID,
+                        MeshFrameType::MetaToolRpc,
+                        payload.as_bytes(),
+                    )
+                    .await;
+            }
+        });
+
+        let r_bridge = bridge.clone();
+        let bridge_task = tokio::spawn(async move {
+            for i in 0..BRIDGE_FRAMES {
+                let envelope = CatalogEventEnvelope {
+                    seq: i as u64,
+                    timestamp: i as u64,
+                    source_project: "order-test".to_string(),
+                    urn: None,
+                    event: CatalogEvent::EntryRemoved {
+                        urn: format!("urn:kervan:artifact:order:{i}"),
+                    },
+                    origin_node: None,
+                    hop_count: 0,
+                    correlation_id: None,
+                };
+                r_bridge.forward_local_event(envelope).await;
+            }
+        });
+
+        router_task.await.expect("router task");
+        bridge_task.await.expect("bridge task");
+        bridge.shutdown();
+
+        // 2 startup frames from register_peer_channel + both concurrent bursts.
+        let expected = 2 + ROUTER_FRAMES + BRIDGE_FRAMES;
+        let mut router_seen = 0usize;
+        let mut event_seen = 0usize;
+        for _ in 0..expected {
+            let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("frame must arrive")
+                .expect("channel open");
+            // If encrypt and enqueue were not atomic under one shared lock,
+            // nonce order inverts and this decrypt fails or yields garbage.
+            let plaintext = remote_session
+                .decrypt(&frame.payload)
+                .expect("frame must decrypt in nonce order");
+            match frame.frame_type {
+                MeshFrameType::MetaToolRpc => {
+                    assert!(
+                        String::from_utf8_lossy(&plaintext).starts_with("router-"),
+                        "unexpected router frame payload"
+                    );
+                    router_seen += 1;
+                }
+                MeshFrameType::EventBroadcast => event_seen += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(router_seen, ROUTER_FRAMES);
+        assert_eq!(event_seen, BRIDGE_FRAMES);
     }
 
     /// Issue #448: inbound frames beyond the inbound concurrency cap are

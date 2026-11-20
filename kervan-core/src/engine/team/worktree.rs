@@ -201,8 +201,83 @@ impl WorktreeManager {
             let _ = tokio::fs::write(&gitignore_file, "*\n!.gitignore\n").await;
         }
 
-        // Clean up prior residue if branch or dir exists
-        let _ = Self::cleanup_worktree(repo_root, &worktree_dir, &branch_name).await;
+        // Clean up prior residue if branch or dir exists (#515). Preserve any
+        // residue that may hold agent work: uncommitted changes on disk OR
+        // commits on the worktree branch that were never merged elsewhere.
+        // A clean worktree can still carry committed-but-unmerged work, so a
+        // dirty-only check is not enough — re-running with the same ids must
+        // archive that branch instead of force-deleting it.
+        let dir_exists = worktree_dir.exists();
+        let dirty = if dir_exists {
+            Self::has_uncommitted_changes(&worktree_dir).await
+        } else {
+            WorktreeDirtyState::Clean
+        };
+        let unmerged_branch = Self::find_unmerged_worktree_branches(repo_root)
+            .await
+            .contains(&branch_name);
+        let branch_exists = Self::local_branch_tips(repo_root)
+            .await
+            .iter()
+            .any(|(name, _)| name == &branch_name);
+
+        if (dir_exists && dirty.must_preserve()) || unmerged_branch {
+            // Nanosecond timestamp + pid keeps archive names unique across
+            // rapid re-runs; a 1-second stamp collided and the rename/branch
+            // move silently failed, destroying the residue (#515).
+            let stamp = format!(
+                "{}_{}",
+                chrono::Utc::now().format("%Y%m%d_%H%M%S_%f"),
+                std::process::id()
+            );
+            if dir_exists {
+                let file_name = worktree_dir
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let archived_dir = parent_dir.join(format!("{}_archived_{stamp}", file_name));
+                eprintln!(
+                    "[team] Preserving worktree residue from '{}' to '{}' (dirty: {:?}, unmerged: {})",
+                    worktree_dir.display(),
+                    archived_dir.display(),
+                    dirty,
+                    unmerged_branch
+                );
+                if let Err(e) = tokio::fs::rename(&worktree_dir, &archived_dir).await {
+                    eprintln!(
+                        "[team] WARN: failed to archive worktree '{}' to '{}': {e}",
+                        worktree_dir.display(),
+                        archived_dir.display()
+                    );
+                }
+                if let Err(e) =
+                    run_command_async("git", &["worktree", "prune"], Some(repo_root)).await
+                {
+                    eprintln!("[team] WARN: git worktree prune failed: {e}");
+                }
+            }
+            // Rename the branch so its commits survive and the name is free
+            // for the fresh worktree that follows.
+            if branch_exists {
+                let archived_branch = format!("{branch_name}-archived-{stamp}");
+                match run_command_async(
+                    "git",
+                    &["branch", "-m", &branch_name, &archived_branch],
+                    Some(repo_root),
+                )
+                .await
+                {
+                    Ok(out) if out.success() => {}
+                    Ok(out) => eprintln!(
+                        "[team] WARN: failed to rename branch '{branch_name}' to '{archived_branch}': {}",
+                        out.stderr.trim()
+                    ),
+                    Err(e) => eprintln!("[team] WARN: git branch -m failed: {e}"),
+                }
+            }
+        } else {
+            let _ = Self::cleanup_worktree(repo_root, &worktree_dir, &branch_name).await;
+        }
 
         let base = base_ref.unwrap_or("HEAD");
         let path_str = worktree_dir.to_string_lossy().to_string();
@@ -983,6 +1058,67 @@ mod tests {
         assert!(wt_d.path.exists(), "dirty worktree must survive");
         assert!(branch_exists(&root, &wt_d.branch_name).await);
         assert!(std::fs::read_to_string(wt_d.path.join("d.txt")).unwrap() == "wip\n");
+    }
+
+    #[tokio::test]
+    async fn create_worktree_archives_committed_unmerged_work_on_rerun() {
+        // #515: a clean worktree can still hold committed-but-unmerged work.
+        // Re-running with the same ids must archive that branch and checkout,
+        // not force-delete them.
+        let (_dir, root) = init_repo().await;
+
+        let wt1 = WorktreeManager::create_worktree(&root, "team-rerun", "agent-y", None)
+            .await
+            .unwrap();
+        std::fs::write(
+            wt1.path.join("committed_work.txt"),
+            "unique committed agent work\n",
+        )
+        .unwrap();
+        WorktreeManager::commit_task(&wt1.path, "agent work", None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            WorktreeManager::has_uncommitted_changes(&wt1.path).await,
+            WorktreeDirtyState::Clean,
+            "commit_task leaves the worktree clean"
+        );
+
+        // Re-run with identical ids.
+        let wt2 = WorktreeManager::create_worktree(&root, "team-rerun", "agent-y", None)
+            .await
+            .unwrap();
+        assert!(wt2.path.exists(), "a fresh worktree must be created");
+
+        // The committed-but-unmerged branch survives under an archived name.
+        let tips = WorktreeManager::local_branch_tips(&root).await;
+        assert!(
+            tips.iter()
+                .any(|(name, _)| name.starts_with("kervan/worktree/team-rerun-agent-y-archived-")),
+            "unmerged branch must survive under an archived name: {tips:?}"
+        );
+
+        // The committed file also survives in an archived worktree directory.
+        let parent = root.join(".kervan").join("worktrees");
+        let mut found = false;
+        if let Ok(mut entries) = tokio::fs::read_dir(&parent).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                if path.is_dir() && path.to_string_lossy().contains("_archived_") {
+                    if let Ok(content) = std::fs::read_to_string(path.join("committed_work.txt")) {
+                        if content.contains("unique committed agent work") {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            found,
+            "committed-but-unmerged work must survive in an archived worktree"
+        );
     }
 
     #[test]

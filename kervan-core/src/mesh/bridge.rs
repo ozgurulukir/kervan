@@ -197,6 +197,15 @@ impl MeshEventBridge {
                 continue;
             }
 
+            // Tenant boundary check (#520): peer must be authorized for this project
+            if !peer
+                .session
+                .remote_peer
+                .allows_project(&envelope.source_project)
+            {
+                continue;
+            }
+
             // Subscription check
             if !peer.filter.matches(&envelope) {
                 continue;
@@ -206,6 +215,12 @@ impl MeshEventBridge {
             outbound.hop_count += 1;
 
             if let Ok(json_bytes) = serde_json::to_vec(&outbound) {
+                // Serialize encrypt+enqueue under the session's shared send_lock (#521)
+                let _send_guard = peer
+                    .session
+                    .send_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Ok(ciphertext) = peer.session.encrypt(&json_bytes) {
                     let frame = MeshFrame::new(
                         EVENT_BUS_STREAM_ID,
@@ -296,20 +311,27 @@ impl MeshEventBridge {
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
                 let hist = self.history.read().await;
-                let response = EventCatchupSync::generate_sync_response(
+                let response = EventCatchupSync::generate_sync_response_for_peer(
                     &self.identity.node_urn,
                     &request,
                     hist.iter(),
+                    Some(&session.remote_peer),
                 );
 
                 let resp_bytes = serde_json::to_vec(&response)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-                let ciphertext = session
-                    .encrypt(&resp_bytes)
-                    .map_err(|e| io::Error::other(e.to_string()))?;
 
                 let peers_guard = self.peers.read().await;
                 if let Some(peer) = peers_guard.get(peer_node_id) {
+                    // Hold the session's shared send_lock across encrypt+enqueue (#521)
+                    let _send_guard = peer
+                        .session
+                        .send_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let ciphertext = session
+                        .encrypt(&resp_bytes)
+                        .map_err(|e| io::Error::other(e.to_string()))?;
                     let _ = peer.tx.try_send(MeshFrame::new(
                         EVENT_BUS_STREAM_ID,
                         MeshFrameType::EventSyncResponse,
@@ -368,14 +390,13 @@ impl MeshEventBridge {
 
         // Transmit local subscription filter frame to peer
         if let Ok(filter_bytes) = serde_json::to_vec(&local_filter) {
+            let _send_guard = session.send_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(ciphertext) = session.encrypt(&filter_bytes) {
-                let _ = tx
-                    .send(MeshFrame::new(
-                        EVENT_BUS_STREAM_ID,
-                        MeshFrameType::SubscriptionFilter,
-                        ciphertext,
-                    ))
-                    .await;
+                let _ = tx.try_send(MeshFrame::new(
+                    EVENT_BUS_STREAM_ID,
+                    MeshFrameType::SubscriptionFilter,
+                    ciphertext,
+                ));
             }
         }
 
@@ -386,14 +407,13 @@ impl MeshEventBridge {
             local_filter,
         );
         if let Ok(req_bytes) = serde_json::to_vec(&sync_req) {
+            let _send_guard = session.send_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(ciphertext) = session.encrypt(&req_bytes) {
-                let _ = tx
-                    .send(MeshFrame::new(
-                        EVENT_BUS_STREAM_ID,
-                        MeshFrameType::EventSyncRequest,
-                        ciphertext,
-                    ))
-                    .await;
+                let _ = tx.try_send(MeshFrame::new(
+                    EVENT_BUS_STREAM_ID,
+                    MeshFrameType::EventSyncRequest,
+                    ciphertext,
+                ));
             }
         }
     }

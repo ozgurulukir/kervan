@@ -730,6 +730,7 @@ async fn handle_incoming_connection_inner(
         Ok(res) => res,
         Err(e) => {
             let err_text = e.to_string();
+            let scrubbed_err = state.scrubber.scrub_text(&err_text);
             eprintln!(
                 "[mesh] Responder rejected connection from '{}': {err_text}",
                 remote_hello.alias
@@ -738,7 +739,7 @@ async fn handle_incoming_connection_inner(
                 .send(MeshFrame::new(
                     0,
                     MeshFrameType::Error,
-                    err_text.as_bytes().to_vec(),
+                    scrubbed_err.as_bytes().to_vec(),
                 ))
                 .await;
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, err_text));
