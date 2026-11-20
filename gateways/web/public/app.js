@@ -1292,6 +1292,14 @@ function connectTab(cwd) {
       }
       renderTabBar();
     }
+    // A rejected RPC (allowlist / param / daemon error) carries data.error.
+    // Surface it visibly and skip every method-specific success handler so a
+    // failed mutator cannot masquerade as a no-op via a silent list reload.
+    const rpcErr = window.KervanRpcErrorGuard?.rpcResultError(msg);
+    if (rpcErr) {
+      showRpcError(rpcErr);
+      return;
+    }
     handleTabMessage(tab, msg);
   };
   w.onclose = () => {
@@ -2274,6 +2282,46 @@ function panelRpc(method, params) {
 }
 function panelError(msg) {
   return '<div class="panel-error">❌ ' + esc(msg) + "</div>";
+}
+
+// Visible feedback for rejected RPCs. The error text is untrusted (echoed
+// from the daemon / client), so both the banner and the in-panel notice are
+// built with textContent only — never innerHTML.
+function showRpcError(message) {
+  let banner = document.getElementById("rpc-error-banner");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "rpc-error-banner";
+    banner.setAttribute("role", "alert");
+    Object.assign(banner.style, {
+      position: "fixed",
+      top: "12px",
+      left: "50%",
+      transform: "translateX(-50%)",
+      zIndex: "1000",
+      maxWidth: "90vw",
+      padding: "10px 16px",
+      border: "1px solid var(--red)",
+      borderRadius: "8px",
+      background: "var(--bg-secondary)",
+      color: "var(--red)",
+      fontSize: "13px",
+      boxShadow: "0 4px 16px rgba(0,0,0,0.5)",
+      cursor: "pointer",
+    });
+    banner.addEventListener("click", () => banner.remove());
+    document.body.appendChild(banner);
+  }
+  banner.textContent = "Action failed: " + message;
+  // Replace the transient "Adding..."/"Deleting..." placeholder in an open
+  // panel so the operator is not left staring at a spinner that never ends.
+  if (panelOverlay && !panelOverlay.classList.contains("hidden") && panelBody) {
+    panelBody.textContent = "";
+    const notice = document.createElement("div");
+    notice.className = "panel-error";
+    notice.textContent = message;
+    panelBody.appendChild(notice);
+  }
 }
 
 // ── 7.1 Model Management Panel ──
