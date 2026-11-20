@@ -78,7 +78,14 @@ struct SharedState {
     skill_script_dirs: tools::builtins::SkillScriptDirs,
     /// Workspace cwd the reseed path re-runs gated skill discovery against.
     workspace_cwd: String,
-    memory_store: Arc<engine::memory::MemoryStore>,
+    /// Per-project memory stores. Each cwd resolves to its own store, so one
+    /// client's workspace switch never re-scopes another session's memory.
+    memory_stores: Arc<engine::memory::MemoryStoreRegistry>,
+    /// In-flight client connection tasks, awaited by graceful shutdown before
+    /// `process::exit` skips destructors.
+    client_tasks: ClientTaskTracker,
+    /// Daemon-wide rate bound on unauthenticated pre-handshake `config.reload`.
+    pre_handshake_reload_limiter: PreHandshakeReloadLimiter,
     user_profile: Arc<engine::user_profile::UserProfileManager>,
     /// Local telemetry recorder (None if the telemetry DB cannot be opened).
     telemetry: Option<Arc<engine::telemetry::collector::TelemetryCollector>>,
@@ -117,6 +124,93 @@ struct SharedState {
 impl SharedState {
     pub fn config(&self) -> KervanConfig {
         self.kervan_config.read().unwrap().clone()
+    }
+}
+
+/// Tracks spawned client connection tasks so graceful shutdown can wait for
+/// in-flight work before `process::exit` skips task destructors.
+#[derive(Clone, Default)]
+pub(crate) struct ClientTaskTracker {
+    handles: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl ClientTaskTracker {
+    pub(crate) fn track(&self, handle: tokio::task::JoinHandle<()>) {
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        handles.retain(|h| !h.is_finished());
+        handles.push(handle);
+    }
+
+    /// Wait for all in-flight client tasks. Tasks spawned while waiting are
+    /// picked up on the next pass; `graceful_stop` bounds the total wait.
+    pub(crate) async fn wait_all(&self) {
+        loop {
+            let pending: Vec<tokio::task::JoinHandle<()>> = {
+                let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+                handles.retain(|h| !h.is_finished());
+                // Drain the handles so each is awaited exactly once; tasks
+                // tracked during the await land in the vector for the next pass.
+                std::mem::take(&mut *handles)
+            };
+            if pending.is_empty() {
+                return;
+            }
+            for handle in pending {
+                let _ = handle.await;
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ReloadLimitState {
+    window_start: std::time::Instant,
+    count: usize,
+}
+
+/// Daemon-wide fixed-window rate limiter for unauthenticated pre-handshake
+/// recovery RPCs (`config.reload`). Without it one process could reconnect in
+/// a loop and churn config/trust reloads with no aggregate bound.
+#[derive(Clone)]
+pub(crate) struct PreHandshakeReloadLimiter {
+    state: Arc<std::sync::Mutex<ReloadLimitState>>,
+}
+
+impl Default for PreHandshakeReloadLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PreHandshakeReloadLimiter {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Arc::new(std::sync::Mutex::new(ReloadLimitState {
+                window_start: std::time::Instant::now(),
+                count: 0,
+            })),
+        }
+    }
+
+    /// Admit a reload unless the daemon-wide budget for the current window is
+    /// exhausted. `now` and the bounds are parameters so the windowing logic
+    /// is unit-testable without sleeping.
+    pub(crate) fn try_allow(
+        &self,
+        now: std::time::Instant,
+        max: usize,
+        window: std::time::Duration,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if now.saturating_duration_since(state.window_start) >= window {
+            state.window_start = now;
+            state.count = 0;
+        }
+        if state.count >= max {
+            return false;
+        }
+        state.count += 1;
+        true
     }
 }
 
@@ -249,6 +343,10 @@ fn build_shared_engine(
     };
 
     let cfg = shared.config();
+    // #571: bind this engine to the store for its own cwd before `cwd` moves
+    // into the config. Other sessions' stores are never touched. The registry
+    // folds cwds without a project `.kervan/` onto the single global store.
+    let session_memory_store = shared.memory_stores.store_for(&cwd);
     QueryEngine::new(QueryEngineConfig {
         cwd,
         tools,
@@ -279,7 +377,7 @@ fn build_shared_engine(
         max_tokens_budget: None,
         telemetry: shared.telemetry.clone(),
         evolution: Some(Arc::clone(&shared.evolution_engine)),
-        memory_store: Some(Arc::clone(&shared.memory_store)),
+        memory_store: Some(session_memory_store),
         parent_turn_id: None,
         agent_label: None,
         team_id: None,
@@ -462,7 +560,8 @@ async fn switch_shared_client(
     {
         eprintln!("client_id_changed notification failed: {e}");
     }
-    shared.memory_store.switch_project(&target_cwd).await;
+    // #571: do NOT re-scope a daemon-wide store here — the engine was built
+    // with the store for `target_cwd`; every other session keeps its own.
     if !is_target_home {
         shared
             .project_registry
@@ -506,6 +605,11 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
     // client needs exactly one (`kervan config reload` connects, sends one
     // reload, disconnects).
     const MAX_PRE_HANDSHAKE_RECOVERY_RPCS: usize = 8;
+    // The per-connection cap is not enough: one process can reconnect in a loop
+    // and churn config/trust reloads across many connections. Bound the aggregate
+    // across the whole daemon with a fixed window (#573 finding 3).
+    const MAX_DAEMON_PRE_HANDSHAKE_RELOADS: usize = 32;
+    const RELOAD_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
     // Without a read timeout a peer that connects and never sends anything parks
     // here forever while holding one of the 64 client permits, so 64 silent
     // sockets would lock every legitimate client out.
@@ -580,6 +684,25 @@ async fn handle_client(mut conn: IpcConnection, shared: SharedState) {
                             format!(
                                 "Exceeded {} pre-handshake recovery requests",
                                 MAX_PRE_HANDSHAKE_RECOVERY_RPCS
+                            ),
+                        )
+                        .await;
+                    return;
+                }
+                if !shared.pre_handshake_reload_limiter.try_allow(
+                    std::time::Instant::now(),
+                    MAX_DAEMON_PRE_HANDSHAKE_RELOADS,
+                    RELOAD_RATE_WINDOW,
+                ) {
+                    eprintln!("Refusing client: daemon-wide pre-handshake reload budget exhausted");
+                    let _ = conn
+                        .send_error(
+                            Some(req.id),
+                            JSONRPC_INVALID_REQUEST,
+                            format!(
+                                "Daemon-wide limit of {} pre-handshake reloads per {}s exceeded",
+                                MAX_DAEMON_PRE_HANDSHAKE_RELOADS,
+                                RELOAD_RATE_WINDOW.as_secs()
                             ),
                         )
                         .await;
@@ -1707,4 +1830,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(server);
     eprintln!("kervan-core shutdown complete");
     Ok(())
+}
+
+#[cfg(test)]
+mod daemon_limiter_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    #[test]
+    fn reload_limiter_enforces_daemon_wide_budget_then_resets() {
+        let limiter = PreHandshakeReloadLimiter::new();
+        let start = std::time::Instant::now();
+        let window = Duration::from_secs(60);
+        for _ in 0..3 {
+            assert!(limiter.try_allow(start, 3, window));
+        }
+        // 4th reload in the window is refused daemon-wide.
+        assert!(!limiter.try_allow(start, 3, window));
+        // A new window resets the budget.
+        assert!(limiter.try_allow(start + window, 3, window));
+    }
+
+    #[tokio::test]
+    async fn client_task_tracker_waits_for_tracked_tasks() {
+        let tracker = ClientTaskTracker::default();
+        let flag = Arc::new(AtomicBool::new(false));
+        let worker_flag = Arc::clone(&flag);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            worker_flag.store(true, Ordering::Relaxed);
+        });
+        tracker.track(handle);
+        tracker.wait_all().await;
+        assert!(flag.load(Ordering::Relaxed));
+    }
 }

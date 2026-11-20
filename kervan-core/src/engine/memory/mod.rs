@@ -15,6 +15,7 @@ pub mod cleanup;
 pub mod decay;
 pub mod extractor;
 pub mod incidents;
+pub mod registry;
 pub mod search;
 pub mod store;
 
@@ -28,5 +29,6 @@ pub use extractor::{
     ExtractedDecision,
 };
 pub use incidents::{EpisodicIncident, IncidentFlapFilter, IncidentSeverity, IncidentSynthesizer};
+pub use registry::MemoryStoreRegistry;
 pub use search::{entry_score, query_terms, score_entries};
 pub use store::{parse_category, MemoryCategory, MemoryEntry, MemoryStore};

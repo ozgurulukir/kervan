@@ -161,12 +161,12 @@ pub(super) async fn scm_config_show(shared: &SharedState, writer: WriterRef<'_>,
 /// Shared by `config.reload` (and directly tested) so none is left on stale
 /// config after a reload (#545).
 fn apply_memory_config(
-    store: &kervan_core::engine::memory::MemoryStore,
+    stores: &kervan_core::engine::memory::MemoryStoreRegistry,
     archive: &kervan_core::engine::memory::MemoryArchive,
     cleanup: &kervan_core::engine::memory::MemoryCleanupScheduler,
     config: &kervan_core::engine::memory::DecayConfig,
 ) {
-    store.set_decay_config(config.clone());
+    stores.set_decay_config_all(config.clone());
     archive.set_max_entries(config.max_entries);
     cleanup.update_config(config.clone());
 }
@@ -201,7 +201,7 @@ pub(crate) async fn reload_config(shared: &SharedState) -> Result<serde_json::Va
             let current_cfg = updated_cfg.expect("updated_cfg must be present on Ok");
             kervan_core::engine::cost_tracker::init_global_pricing(&current_cfg);
             apply_memory_config(
-                &shared.memory_store,
+                &shared.memory_stores,
                 &shared.memory_archive,
                 &shared.memory_cleanup,
                 &current_cfg.memory,
@@ -336,7 +336,9 @@ pub(super) async fn scm_config_set(
     match mutation_result {
         Ok(ret_val) => {
             if let Some(new_cfg) = updated_cfg {
-                shared.memory_store.set_decay_config(new_cfg.memory.clone());
+                shared
+                    .memory_stores
+                    .set_decay_config_all(new_cfg.memory.clone());
                 shared
                     .memory_archive
                     .set_max_entries(new_cfg.memory.max_entries);
@@ -553,7 +555,8 @@ pub(crate) mod mask_tests {
             cleanup_interval_hours: 7,
             ..Default::default()
         };
-        super::apply_memory_config(&store, &archive, &cleanup, &cfg);
+        let stores = kervan_core::engine::memory::MemoryStoreRegistry::new(store.clone());
+        super::apply_memory_config(&stores, &archive, &cleanup, &cfg);
 
         assert_eq!(store.decay_config(), cfg);
         assert_eq!(archive.max_entries(), 42);

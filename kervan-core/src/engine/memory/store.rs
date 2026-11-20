@@ -198,6 +198,13 @@ impl MemoryStore {
         *self.decay_config.write().unwrap() = config;
     }
 
+    /// The memory file this store currently reads and writes. Inspection seam
+    /// used by the per-session isolation test to assert a switch in one
+    /// session never retargets another session's store.
+    pub async fn file_path(&self) -> PathBuf {
+        self.file_path.lock().await.clone()
+    }
+
     /// Load project-level memories from <cwd>/.kervan/memory.jsonl.
     /// Falls back to global if project dir doesn't have .kervan/.
     pub fn load_for_project(cwd: &std::path::Path) -> Self {

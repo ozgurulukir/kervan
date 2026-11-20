@@ -346,25 +346,26 @@ pub(super) async fn handle_shared_client(
                             scm_task_stop(&shared, &writer, id, task_id).await;
                         }
                         ClientMethod::MemoryList => {
-                            scm_memory_list(&shared, &writer, id).await;
+                            scm_memory_list(&shared, &work_cwd, &writer, id).await;
                         }
                         ClientMethod::MemoryAdd { content, category } => {
-                            scm_memory_add(&shared, &writer, id, content, category).await;
+                            scm_memory_add(&shared, &work_cwd, &writer, id, content, category)
+                                .await;
                         }
                         ClientMethod::MemoryDelete { id: mem_id } => {
-                            scm_memory_delete(&shared, &writer, id, mem_id).await;
+                            scm_memory_delete(&shared, &work_cwd, &writer, id, mem_id).await;
                         }
                         ClientMethod::MemoryClear => {
-                            scm_memory_clear(&shared, &writer, id).await;
+                            scm_memory_clear(&shared, &work_cwd, &writer, id).await;
                         }
                         ClientMethod::MemoryStats => {
-                            scm_memory_stats(&shared, &writer, id).await;
+                            scm_memory_stats(&shared, &work_cwd, &writer, id).await;
                         }
                         ClientMethod::MemoryArchive { id: mem_id } => {
-                            scm_memory_archive(&shared, &writer, id, mem_id).await;
+                            scm_memory_archive(&shared, &work_cwd, &writer, id, mem_id).await;
                         }
                         ClientMethod::MemoryRestore { id: mem_id } => {
-                            scm_memory_restore(&shared, &writer, id, mem_id).await;
+                            scm_memory_restore(&shared, &work_cwd, &writer, id, mem_id).await;
                         }
                         ClientMethod::MemoryArchiveList => {
                             scm_memory_archive_list(&shared, &writer, id).await;
@@ -896,6 +897,7 @@ pub(super) async fn handle_shared_client(
                         } => {
                             scm_unified_search(
                                 &shared,
+                                &work_cwd,
                                 &writer,
                                 id,
                                 query,

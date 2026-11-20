@@ -907,6 +907,17 @@ impl WakeManager {
         let _ = crate::platform::perms::secure_file(&self.config_path);
         Ok(())
     }
+
+    /// Re-persist the current subscriptions under the sequencing lock so a
+    /// shutdown racing a mutation cannot leave a stale snapshot on disk
+    /// (#573 finding 4).
+    pub async fn flush(&self) {
+        let _persist = self.persist_lock.lock().await;
+        let subscriptions = self.subscriptions.lock().await.clone();
+        if let Err(error) = self.save_subscriptions_async(&subscriptions).await {
+            eprintln!("[wake] flush failed: {error}");
+        }
+    }
 }
 
 fn in_quiet_hours_is_parseable(window: &str) -> bool {
