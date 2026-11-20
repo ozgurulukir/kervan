@@ -13,24 +13,27 @@ export const MAX_TOTAL_ATTACHMENT_DATA_CHARS = 2 * MAX_ATTACHMENT_DATA_CHARS;
 
 const ALLOWED_ATTACHMENT_TYPES = new Set(["image", "document"]);
 
-/** Explicit MIME allowlist keyed by attachment type, consistent with `type`. */
-const ALLOWED_MEDIA_TYPES: Record<string, ReadonlySet<string>> = {
-  image: new Set([
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/bmp",
-  ]),
-  document: new Set([
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-    "text/markdown",
-    "text/csv",
-    "application/json",
-  ]),
-};
+/** Explicit document MIME allowlist, consistent with `type`. */
+const ALLOWED_DOCUMENT_MEDIA_TYPES = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
+]);
+
+/**
+ * The web UI accepts `image/*`, so allow the full image family while rejecting
+ * SVG (scriptable) and malformed values.
+ */
+function isAllowedImageMediaType(mediaType: string): boolean {
+  return (
+    mediaType.startsWith("image/") &&
+    !mediaType.startsWith("image/svg") &&
+    /^image\/[a-z0-9.+-]+$/.test(mediaType)
+  );
+}
 
 // Standard and URL-safe base64 charsets with at most two padding chars. A
 // trailing "..." truncation marker is tolerated for legacy clients/fixtures;
@@ -69,14 +72,12 @@ export function sanitizeAttachments(
     if (src.type !== "base64") continue;
 
     const mediaType = src.media_type;
-    const allowedMediaTypes = ALLOWED_MEDIA_TYPES[type];
-    if (
-      typeof mediaType !== "string" ||
-      !allowedMediaTypes ||
-      !allowedMediaTypes.has(mediaType)
-    ) {
-      continue;
-    }
+    const mediaTypeOk =
+      typeof mediaType === "string" &&
+      (type === "image"
+        ? isAllowedImageMediaType(mediaType)
+        : ALLOWED_DOCUMENT_MEDIA_TYPES.has(mediaType));
+    if (!mediaTypeOk) continue;
 
     const data = src.data;
     if (
