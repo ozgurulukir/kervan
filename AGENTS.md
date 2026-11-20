@@ -107,26 +107,17 @@ Every RPC method added to `kervan-core/src/ipc/router.rs` (`ClientMethod` enum) 
 
 ---
 
-## 5. PR-Review Automation (`kervan-team` DAG cron)
+## 5. PR-Review Automation (`kervan-team` DAG)
 
-Two tracked DAG fixtures drive automated PR review:
+PR review here runs as a DAG: parallel root reviewers → `decision_maker` → `executor`, driven by the `kervan-team` CLI (§2). DAG mechanics — dependency semantics, wave scheduling, `validate` output — are documented in `docs/TEAMS.md`; do not re-derive them.
 
-- `kervan-core/tests/fixtures/pr_review_renai_dag.json` — 6 agents, 3 waves: 4 parallel root reviewers → `decision_maker` → `executor`.
-- `kervan-core/tests/fixtures/pr_review_tandem_dag.json` — 7 agents, 3 waves: 5 parallel root reviewers (the four above plus `tooling_integrity`, which hunts rustfmt/clippy/ameba duplication) → `decision_maker` → `executor`. It targets a second repository, so extending this pattern elsewhere means a new fixture, not new code.
-- Drivers are operator-local, not repo content: `~/.kervan/cron/{renai,tandem}-pr-manager.sh` on crontab `0 */12 * * *`. Each run walks every open non-draft PR, `sed`-templates the fixture's `${PR_NUMBER}` placeholder into a temp file, runs `kervan-team validate` as a cheap schema-drift guard, then `kervan-team run`. One PR failing does not abort the loop.
+The DAG payloads are **operator-local, not repo content**: `kervan-core/tests/fixtures/.gitignore` ignores `pr_review_*.json` as "local session artifacts, not test fixtures", and the cron drivers under `~/.kervan/cron/` plus their crontab entry are machine state. Concrete payloads, repo targets, and the schedule therefore live in this machine's gitignored `KERVAN.md` (§1); everything needed to re-create them must be derivable from this section. What is repo law is the shape they must satisfy:
 
-**DAG JSON schema.** A malformed file fails loudly (`Invalid DAG JSON: missing field \`created_at\``), so the fixture is the contract:
+- **Mandatory fields.** Top level: `id`, `task`, `created_at` — everything else (`name`, `mode`, `status`, `agents[]`, `budget`, `shared_state`, `total_tokens`, `total_cost_usd`) is defaulted. Per agent: `id`, `name`, `prompt` mandatory; `status` and `dependencies[]` defaulted. A missing mandatory field fails loudly — `Invalid DAG JSON: missing field` plus the field name — so `kervan-team validate` before a run is the cheap schema-drift guard. It also rejects cycles and unsatisfied dependencies.
+- **Decision convention** (`decision_maker`, AND semantics — one objection blocks): merge only when no root reviewer returns `BLOCKING`; one `BLOCKING` ⇒ `REQUEST_CHANGES`, nits only ⇒ `APPROVE_WITH_NITS` (comment, no merge), all clean ⇒ `APPROVE` + merge. The verdict is machine-readable: `VERDICT` / `TEAM_APPROVED` / `JULES_AUTHORED` / `ACTION` (`MERGE` | `PING_JULES` | `COMMENT_ONLY` | `LEAVE_HUMAN`) / `NITS` / `BLOCKING`.
+- **Executor discipline.** No merge without `TEAM_APPROVED=true`; merge with `gh pr merge <n> --squash --delete-branch`; on a conflict or stale base force nothing — degrade to `LEAVE_HUMAN`. `@jules` feedback starts with `@jules` and every item carries `file:line` plus the fix.
 
-- Top level: `id`, `name`, `task`, `mode: "dag"`, `status`, `agents[]`, `budget`, `shared_state`, `created_at`, `total_tokens`, `total_cost_usd`.
-- Per agent: `id`, `name`, `prompt`, `status`, `dependencies[]`, optional `output_file`.
-
-**Decision model.** `decision_maker` applies team approval with AND semantics — one objection blocks:
-
-- Merge only when no root reviewer returns `BLOCKING`. One `BLOCKING` ⇒ `REQUEST_CHANGES`; nits only ⇒ `APPROVE_WITH_NITS` (comment, no merge); all clean ⇒ `APPROVE` + merge via `gh pr merge <n> --squash --delete-branch`.
-- The verdict is machine-readable: `VERDICT` / `TEAM_APPROVED` / `JULES_AUTHORED` / `ACTION` (`MERGE` | `PING_JULES` | `COMMENT_ONLY` | `LEAVE_HUMAN`) / `NITS` / `BLOCKING`.
-- `executor` never merges without `TEAM_APPROVED=true`; on a conflict or a stale base it forces nothing and degrades to `LEAVE_HUMAN`; `@jules` feedback starts with `@jules` and every item carries `file:line` plus the fix.
-
-This automation is a convenience, not the merge gate of §4 — a cron verdict cannot override an independent human/agent review.
+Automation is a convenience, never the gate of §4: a cron verdict cannot substitute for independent adversarial review.
 
 ---
 
