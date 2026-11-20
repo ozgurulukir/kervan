@@ -276,4 +276,33 @@ describe("IpcClient connection hardening (#463)", () => {
       }
     },
   );
+
+  unixSocketTest(
+    "preserves multibyte UTF-8 characters split across chunk boundaries (#539)",
+    async () => {
+      await withServer(
+        (socket, request) => {
+          // Multibyte string (Chinese + emojis): "你好世界 🚀🎉"
+          const payload =
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: request.id,
+              result: { text: "你好世界 🚀🎉" },
+            }) + "\n";
+          const buf = Buffer.from(payload, "utf-8");
+          // Split mid-multibyte sequence
+          const mid = 42;
+          socket.write(buf.subarray(0, mid));
+          setTimeout(() => socket.write(buf.subarray(mid)), 10);
+        },
+        async (socketPath) => {
+          const client = new IpcClient({ requestTimeoutMs: 1000 });
+          await client.connect(socketPath);
+          const result = await client.request<{ text: string }>("ping");
+          assert.equal(result.text, "你好世界 🚀🎉");
+          await client.disconnect();
+        },
+      );
+    },
+  );
 });

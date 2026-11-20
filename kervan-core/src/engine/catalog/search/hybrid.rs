@@ -71,7 +71,11 @@ pub fn reciprocal_rank_fusion(
 
             let snippet = doc.excerpt.as_ref().map(|exc| {
                 if exc.len() > 160 {
-                    format!("{}...", &exc[..157])
+                    let truncated =
+                        crate::tools::builtins::unified_search_types::truncate_to_char_boundary(
+                            exc, 157,
+                        );
+                    format!("{}...", truncated)
                 } else {
                     exc.clone()
                 }

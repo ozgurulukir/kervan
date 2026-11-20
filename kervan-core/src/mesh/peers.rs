@@ -146,6 +146,7 @@ pub struct PeerRegistry {
     peers: HashMap<String, MeshPeer>,
     last_mtime: Option<SystemTime>,
     blocked_keys: Vec<BlockedKeyRecord>,
+    last_persisted_seqs: HashMap<String, u64>,
 }
 
 /// Resolves the denylist file path sibling to a peer registry file.
@@ -168,6 +169,7 @@ impl PeerRegistry {
                 peers: map,
                 last_mtime,
                 blocked_keys,
+                last_persisted_seqs: HashMap::new(),
             })
         } else {
             let mut reg = Self {
@@ -175,6 +177,7 @@ impl PeerRegistry {
                 peers: HashMap::new(),
                 last_mtime: None,
                 blocked_keys,
+                last_persisted_seqs: HashMap::new(),
             };
             reg.save_to_disk()?;
             Ok(reg)
@@ -287,10 +290,19 @@ impl PeerRegistry {
         if let Some(peer) = self.peers.get_mut(node_id) {
             if seq > peer.last_seen_seq {
                 peer.last_seen_seq = seq;
-                self.save_to_disk()?;
+                let last = self.last_persisted_seqs.get(node_id).copied().unwrap_or(0);
+                if last == 0 || seq.saturating_sub(last) >= 50 {
+                    self.last_persisted_seqs.insert(node_id.to_string(), seq);
+                    self.save_to_disk()?;
+                }
             }
         }
         Ok(())
+    }
+
+    /// Flush any in-memory peer sequences to disk.
+    pub fn flush_peer_seqs(&mut self) -> Result<(), std::io::Error> {
+        self.save_to_disk()
     }
 
     /// Marks a peer as Untrusted (blocked), revoking its access immediately.

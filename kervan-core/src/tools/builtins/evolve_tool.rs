@@ -153,7 +153,7 @@ Guidelines for skill creation:
                         .join(".kervan")
                         .join("skills")
                 };
-                let _ = std::fs::create_dir_all(&skills_dir);
+                let _ = tokio::fs::create_dir_all(&skills_dir).await;
                 let skill_path = skills_dir.join(format!("{}.md", name));
 
                 // Add metadata header
@@ -164,9 +164,11 @@ Guidelines for skill creation:
                     content
                 );
 
-                std::fs::write(&skill_path, &full_content).map_err(|e| {
-                    ToolError::ExecutionFailed(format!("Failed to write skill: {}", e))
-                })?;
+                tokio::fs::write(&skill_path, &full_content)
+                    .await
+                    .map_err(|e| {
+                        ToolError::ExecutionFailed(format!("Failed to write skill: {}", e))
+                    })?;
 
                 Ok(ToolResult {
                     data: json!({
@@ -224,9 +226,11 @@ Guidelines for skill creation:
                     content
                 );
 
-                std::fs::write(&skill_path, &full_content).map_err(|e| {
-                    ToolError::ExecutionFailed(format!("Failed to write skill: {}", e))
-                })?;
+                tokio::fs::write(&skill_path, &full_content)
+                    .await
+                    .map_err(|e| {
+                        ToolError::ExecutionFailed(format!("Failed to write skill: {}", e))
+                    })?;
 
                 Ok(ToolResult {
                     data: json!({
@@ -291,16 +295,16 @@ Guidelines for skill creation:
 
                 // Also write to a file for easy access
                 let dir = context.cwd.join(".kervan").join(EVOLUTION_DIR);
-                let _ = std::fs::create_dir_all(&dir);
+                let _ = tokio::fs::create_dir_all(&dir).await;
                 let export_path = dir.join("training_export.jsonl");
-                if let Ok(mut f) = std::fs::File::create(&export_path) {
-                    use std::io::Write;
-                    for item in &data {
-                        if let Ok(line) = serde_json::to_string(item) {
-                            let _ = writeln!(f, "{}", line);
-                        }
+                let mut buf = Vec::new();
+                use std::io::Write;
+                for item in &data {
+                    if let Ok(line) = serde_json::to_string(item) {
+                        let _ = writeln!(buf, "{}", line);
                     }
                 }
+                let _ = tokio::fs::write(&export_path, buf).await;
 
                 Ok(ToolResult {
                     data: json!({

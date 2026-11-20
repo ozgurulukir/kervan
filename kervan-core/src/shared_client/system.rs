@@ -252,8 +252,7 @@ pub(super) async fn scm_config_set(
     confirm: bool,
 ) {
     let (mutation_result, updated_cfg) = {
-        let mut cfg_guard = shared.kervan_config.write().unwrap();
-        let mut cloned = cfg_guard.clone();
+        let mut cloned = shared.kervan_config.read().unwrap().clone();
         match kervan_core::config::apply_config_mutation(&mut cloned, &key, value.clone(), confirm)
         {
             Ok(ret_val) => {
@@ -265,6 +264,7 @@ pub(super) async fn scm_config_set(
                         None,
                     )
                 } else {
+                    let mut cfg_guard = shared.kervan_config.write().unwrap();
                     *cfg_guard = cloned.clone();
                     (Ok(ret_val), Some(cloned))
                 }

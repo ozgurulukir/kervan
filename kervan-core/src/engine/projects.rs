@@ -205,7 +205,9 @@ impl ProjectRegistry {
             last_accessed: Some(chrono::Utc::now().to_rfc3339()),
         };
         entries.push(entry.clone());
-        self.save(&entries);
+        let snapshot = entries.clone();
+        drop(entries);
+        self.save_atomic(&snapshot).await;
         Ok(entry)
     }
 
@@ -218,7 +220,9 @@ impl ProjectRegistry {
                 break;
             }
         }
-        self.save(&entries);
+        let snapshot = entries.clone();
+        drop(entries);
+        self.save_atomic(&snapshot).await;
     }
 
     /// Update description for a project.
@@ -238,7 +242,9 @@ impl ProjectRegistry {
             0 => Err("Project not found".to_string()),
             1 => {
                 entries[matches[0]].description = description;
-                self.save(&entries);
+                let snapshot = entries.clone();
+                drop(entries);
+                self.save_atomic(&snapshot).await;
                 Ok(())
             }
             _ => Err("Ambiguous prefix".to_string()),
@@ -279,9 +285,19 @@ impl ProjectRegistry {
         }
     }
 
-    fn save(&self, entries: &[ProjectEntry]) {
+    async fn save_atomic(&self, entries: &[ProjectEntry]) {
         if let Ok(json) = serde_json::to_string_pretty(entries) {
-            let _ = std::fs::write(&self.file_path, json);
+            let path = self.file_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+                if std::fs::write(&tmp, json.as_bytes()).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            })
+            .await;
         }
     }
 }

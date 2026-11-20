@@ -1,4 +1,5 @@
 import * as net from "net";
+import { StringDecoder } from "string_decoder";
 import type {
   DisconnectHandler,
   IpcClientOptions,
@@ -24,6 +25,7 @@ export class IpcClient {
   private socket: net.Socket | null = null;
   private disconnectHandled = true;
   private buffer = "";
+  private decoder = new StringDecoder("utf-8");
   private nextId = 1;
   private readonly defaultTimeoutMs: number;
   /**
@@ -65,6 +67,7 @@ export class IpcClient {
     this.socket = null;
     prevSocket?.destroy();
     this.buffer = "";
+    this.decoder = new StringDecoder("utf-8");
     return new Promise<void>((resolve, reject) => {
       const socket = net.createConnection(connectPath, () => {
         if (this.generation !== myGeneration) return;
@@ -259,7 +262,7 @@ export class IpcClient {
    * request instead of growing the buffer without bound (#463).
    */
   private handleData(data: Buffer): void {
-    this.buffer += data.toString("utf-8");
+    this.buffer += this.decoder.write(data);
 
     let newlineIdx: number;
     while ((newlineIdx = this.buffer.indexOf("\n")) !== -1) {
@@ -276,6 +279,7 @@ export class IpcClient {
       const socket = this.socket;
       this.socket = null;
       this.buffer = "";
+      this.decoder = new StringDecoder("utf-8");
       socket?.destroy(
         new Error(
           `Protocol error: peer sent ${len} bytes without a newline (frame cap ${MAX_FRAME_BYTES})`,

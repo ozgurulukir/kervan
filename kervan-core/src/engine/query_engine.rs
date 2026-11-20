@@ -506,9 +506,14 @@ impl QueryEngine {
 
     /// Load and apply a persisted token baseline for fast startup.
     pub async fn load_token_baseline(&self, session_id: &str) {
-        if let Some(baseline) =
-            crate::engine::token_counter::TokenCounter::load_baseline(session_id)
-        {
+        let sid = session_id.to_string();
+        let baseline = tokio::task::spawn_blocking(move || {
+            crate::engine::token_counter::TokenCounter::load_baseline(&sid)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(baseline) = baseline {
             let mut counter = self.token_counter.lock().await;
             counter.apply_baseline(baseline);
         }

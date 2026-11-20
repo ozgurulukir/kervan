@@ -400,7 +400,6 @@ impl EvolutionEngine {
     ///   store never holds a live credential (see the module header).
     pub async fn record_trajectory(&self, mut trajectory: Trajectory) {
         let dir = self.base_dir.clone();
-        let _ = std::fs::create_dir_all(&dir);
         let traj_path = dir.join(TRAJECTORY_FILE);
 
         // Zero-tool runs are noise, not training data. The task counter below
@@ -408,19 +407,24 @@ impl EvolutionEngine {
         if trajectory.tool_count > 0 {
             scrub_trajectory_secrets(&mut trajectory);
             if let Ok(line) = serde_json::to_string(&trajectory) {
-                use std::io::Write;
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&traj_path)
-                {
-                    let _ = writeln!(f, "{}", line);
-                }
-                compact_trajectories_if_needed(
-                    &traj_path,
-                    TRAJECTORY_MAX_RECORDS,
-                    TRAJECTORY_BYTE_BUDGET,
-                );
+                let dir_clone = dir.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::create_dir_all(&dir_clone);
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&traj_path)
+                    {
+                        let _ = writeln!(f, "{}", line);
+                    }
+                    compact_trajectories_if_needed(
+                        &traj_path,
+                        TRAJECTORY_MAX_RECORDS,
+                        TRAJECTORY_BYTE_BUDGET,
+                    );
+                })
+                .await;
             }
         }
 

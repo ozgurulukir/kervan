@@ -168,19 +168,29 @@ impl SessionMemory {
         } else {
             summary
         };
-        let mut guard = self.content.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = truncated;
+        let content_to_write = {
+            let mut guard = self.content.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = truncated;
+            guard.clone()
+        };
         if self.file_path.as_os_str().is_empty() {
             return;
         }
-        if let Err(error) =
-            crate::engine::session_persistence::atomic_write(&self.file_path, &guard)
-        {
-            eprintln!(
-                "[session-memory] WARNING: failed to persist {}: {}",
-                self.file_path.display(),
-                error
-            );
+        let file_path = self.file_path.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Err(error) =
+                    crate::engine::session_persistence::atomic_write(&file_path, &content_to_write)
+                {
+                    eprintln!(
+                        "[session-memory] WARNING: failed to persist {}: {}",
+                        file_path.display(),
+                        error
+                    );
+                }
+            });
+        } else {
+            let _ = crate::engine::session_persistence::atomic_write(&file_path, &content_to_write);
         }
     }
 

@@ -174,8 +174,11 @@ impl McpSender for StdioSender {
             let mut g = self.stdin.lock().await;
             *g = None; // dropping the pipe closes it
         }
-        let mut guard = self.child.lock().await;
-        if let Some(mut child) = guard.take() {
+        let child_opt = {
+            let mut guard = self.child.lock().await;
+            guard.take()
+        };
+        if let Some(mut child) = child_opt {
             match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
                 Ok(_) => {}
                 Err(_) => {

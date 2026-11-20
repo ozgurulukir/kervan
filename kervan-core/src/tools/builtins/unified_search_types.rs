@@ -25,6 +25,19 @@ pub struct UnifiedSearchHit {
     pub metadata: Value,
 }
 
+/// Truncate `s` to at most `max_bytes` without slicing inside a multi-byte UTF-8 character.
+pub fn truncate_to_char_boundary(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        s
+    } else {
+        let mut idx = max_bytes;
+        while idx > 0 && !s.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        &s[..idx]
+    }
+}
+
 /// Classify a memory entry into a typed hit with badges and snippet.
 pub fn classify_memory_entry(entry: &MemoryEntry, project: &str) -> UnifiedSearchHit {
     let (kind, badge) = if entry.category == MemoryCategory::Decision {
@@ -47,7 +60,7 @@ pub fn classify_memory_entry(entry: &MemoryEntry, project: &str) -> UnifiedSearc
         .to_string();
 
     let snippet = if entry.content.len() > 160 {
-        format!("{}...", &entry.content[..157])
+        format!("{}...", truncate_to_char_boundary(&entry.content, 157))
     } else {
         entry.content.clone()
     };
@@ -240,5 +253,26 @@ impl From<&UnifiedSearchHit> for crate::mesh::search::UnifiedSearchResultItem {
                 ),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate_to_char_boundary_multibyte() {
+        // CJK 3-byte characters
+        let s = "你好世界，这是一段很长的测试中文字符串用于验证边界截断不会产生恐慌。".repeat(10);
+        let truncated = truncate_to_char_boundary(&s, 157);
+        assert!(truncated.len() <= 157);
+        // Slicing must not panic
+        let _ = format!("{}...", truncated);
+
+        // 4-byte emojis
+        let emojis = "🚀🎉🦀✨🔥".repeat(40);
+        let truncated_emojis = truncate_to_char_boundary(&emojis, 157);
+        assert!(truncated_emojis.len() <= 157);
+        let _ = format!("{}...", truncated_emojis);
     }
 }

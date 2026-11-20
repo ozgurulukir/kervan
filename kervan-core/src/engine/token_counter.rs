@@ -184,7 +184,13 @@ impl TokenCounter {
             };
             if let Some(path) = Self::baseline_path(session_id) {
                 if let Ok(data) = serde_json::to_string(&baseline) {
-                    let _ = std::fs::write(&path, data);
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn(async move {
+                            let _ = tokio::fs::write(&path, data).await;
+                        });
+                    } else {
+                        let _ = std::fs::write(&path, data);
+                    }
                 }
             }
         }
