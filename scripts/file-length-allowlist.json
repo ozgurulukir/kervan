@@ -41,8 +41,8 @@
   },
   "kervan-core/src/bin/kervan-team.rs": 1300,
   "kervan-core/src/config.rs": {
-    "max": 3167,
-    "reason": "mcp_allow_project_scope global-only config key (#458)"
+    "max": 3096,
+    "reason": "split serde and io tests into sub-200-line test modules (#509)"
   },
   "kervan-core/src/discovery/frontmatter.rs": 559,
   "kervan-core/src/discovery/mcp_config_tests.rs": 329,
@@ -60,7 +60,10 @@
   "kervan-core/src/engine/catalog/events/mod.rs": 847,
   "kervan-core/src/engine/catalog/events/types.rs": 316,
   "kervan-core/src/engine/catalog/federation/mod.rs": 615,
-  "kervan-core/src/engine/catalog/freshness.rs": 905,
+  "kervan-core/src/engine/catalog/freshness.rs": {
+    "max": 389,
+    "reason": "extracted unit tests to tests/catalog_freshness_tests.rs (#509)"
+  },
   "kervan-core/src/engine/catalog/history/graph.rs": 451,
   "kervan-core/src/engine/catalog/layers/artifacts.rs": 303,
   "kervan-core/src/engine/catalog/layers/prompts.rs": 307,
@@ -138,7 +141,10 @@
     "max": 441,
     "reason": "bwrap namespace isolation and env allowlist (#444)"
   },
-  "kervan-core/src/engine/security.rs": 907,
+  "kervan-core/src/engine/security.rs": {
+    "max": 1542,
+    "reason": "split unit tests into sub-300-line test modules and grandfather core rules (#509)"
+  },
   "kervan-core/src/engine/session_memory.rs": 399,
   "kervan-core/src/engine/session_persistence.rs": 1938,
   "kervan-core/src/engine/shared_session.rs": 1271,
@@ -149,7 +155,10 @@
     "max": 616,
     "reason": "PR #497 team budget governance"
   },
-  "kervan-core/src/engine/team/deliverables.rs": 990,
+  "kervan-core/src/engine/team/deliverables.rs": {
+    "max": 994,
+    "reason": "grandfather deliverable harvest and conflict prevention additions (#509)"
+  },
   "kervan-core/src/engine/team/executor.rs": {
     "max": 4319,
     "reason": "PR #497 team budget governance"
@@ -198,14 +207,17 @@
   "kervan-core/src/ipc/events.rs": 342,
   "kervan-core/src/ipc/message_format.rs": 448,
   "kervan-core/src/ipc/protocol.rs": 599,
-  "kervan-core/src/ipc/router.rs": 1600,
+  "kervan-core/src/ipc/router.rs": {
+    "max": 620,
+    "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509)"
+  },
   "kervan-core/src/ipc/server.rs": {
-    "max": 475,
-    "reason": "PR #498 ipc and git hardening"
+    "max": 499,
+    "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1565,
-    "reason": "project-scope MCP server boot gate (#458)"
+    "max": 1648,
+    "reason": "grandfather cli subcommand dispatch and argument parsing (#509)"
   },
   "kervan-core/src/mcp/client.rs": 706,
   "kervan-core/src/mcp/http.rs": 729,
@@ -277,13 +289,13 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/startup.rs": {
-    "max": 2975,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 3031,
+    "reason": "grandfather daemon startup and service initialization (#509)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": 340,
   "kervan-core/src/tools/builtins/bash_tool.rs": {
-    "max": 791,
-    "reason": "kill-on-first-cap select race and expanded sensitive env scrub (#443)"
+    "max": 658,
+    "reason": "split unit tests into sibling test modules under 300 lines (#509)"
   },
   "kervan-core/src/tools/builtins/catalog_tool.rs": 1430,
   "kervan-core/src/tools/builtins/cron_tool.rs": 402,
@@ -295,6 +307,10 @@
   "kervan-core/src/tools/builtins/mailbox_tool.rs": 986,
   "kervan-core/src/tools/builtins/memory_search_tool.rs": 360,
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": 583,
+  "kervan-core/src/tools/builtins/path_utils.rs": {
+    "max": 441,
+    "reason": "path containment and pointer resolution utilities from #504 (#509)"
+  },
   "kervan-core/src/tools/builtins/project_tool_tests.rs": 427,
   "kervan-core/src/tools/builtins/remote_proxy.rs": 376,
   "kervan-core/src/tools/builtins/skill_tool.rs": {

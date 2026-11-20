@@ -63,6 +63,9 @@ else
   if printf '%s\n' "$files" | grep -qE 'Cargo\.(toml|lock)$'; then rust_changed=1; fi
 fi
 
+echo "pre-push: checking file-length ratchet…"
+node scripts/check-file-length.mjs || exit 1
+
 if [ "$rust_changed" = "0" ]; then
   echo "pre-push: no Rust changes in this push — tests not needed"
   exit 0
