@@ -141,7 +141,7 @@ async fn test_responder_rejects_non_handshake_first_frame() {
     let stream = tokio::net::TcpStream::connect(server_b.local_addr.to_string())
         .await
         .expect("Connect TCP");
-    let mut framed = Framed::new(stream, MeshFrameCodec);
+    let mut framed = Framed::new(stream, MeshFrameCodec::pre_auth());
 
     // A well-formed frame whose type is not Handshake — e.g. a Ping — must
     // never be fed into the handshake reader.

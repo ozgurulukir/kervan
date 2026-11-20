@@ -32,6 +32,13 @@ pub const HANDSHAKE_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 /// re-handshake. Pruned synchronously on every insert.
 pub const PENDING_CONSENT_TTL_SECS: u64 = 600;
 
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 /// Candidate peer awaiting operator Consent Gate approval.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PendingConsentItem {
@@ -182,6 +189,20 @@ impl MeshTransportServer {
         let item = item_opt.ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "No pending consent found for node")
         })?;
+
+        // Issue #569: expiry is enforced at approval too, not only on a later
+        // insert. The entry was already removed above, so a stale candidate is
+        // both dropped and refused; it must re-handshake to re-enter the gate.
+        let age = now_secs().saturating_sub(item.created_at);
+        if age >= self.state.pending_consent_ttl_secs {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "Pending consent for '{node_id}' expired (age {age}s >= TTL {}s); re-handshake required",
+                    self.state.pending_consent_ttl_secs
+                ),
+            ));
+        }
 
         let mut peer = item.candidate_peer;
         peer.trust_tier = trust_tier;
@@ -413,7 +434,7 @@ impl MeshClient {
                     format!("Connect timeout to '{endpoint}'"),
                 )
             })??;
-        let mut framed = Framed::new(stream, MeshFrameCodec);
+        let mut framed = Framed::new(stream, MeshFrameCodec::pre_auth());
 
         let mut initiator =
             build_initiator(identity).map_err(|e| io::Error::other(e.to_string()))?;
@@ -612,7 +633,7 @@ async fn handle_incoming_connection_inner(
     state: Arc<MeshServerState>,
 ) -> Result<(), io::Error> {
     eprintln!("[mesh] Handshake responder accepted incoming connection from {remote_addr}");
-    let mut framed = Framed::new(stream, MeshFrameCodec);
+    let mut framed = Framed::new(stream, MeshFrameCodec::pre_auth());
     let mut responder =
         build_responder(&state.identity).map_err(|e| io::Error::other(e.to_string()))?;
 
@@ -825,11 +846,7 @@ async fn handle_incoming_connection_inner(
         let stream = framed.into_inner();
         let router_opt = state.stream_router.read().await.clone();
         if let Some(router) = router_opt {
-            eprintln!(
-                "[mesh] Responder attaching router stream for peer '{}'",
-                peer.alias
-            );
-            router
+            let epoch = router
                 .attach(
                     peer.node_id.clone(),
                     session.clone(),
@@ -837,6 +854,10 @@ async fn handle_incoming_connection_inner(
                     super::bridge::MeshSubscriptionFilter::all(),
                 )
                 .await;
+            eprintln!(
+                "[mesh] Responder attached router stream for peer '{}' (epoch {epoch})",
+                peer.alias
+            );
         } else {
             eprintln!(
                 "[mesh] No stream router configured; established connection from peer '{}' carries no frame service",
@@ -969,6 +990,31 @@ fn try_acquire_connection_permit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hermetic Consent Gate state backed by a tempdir registry path.
+    fn test_gate() -> (tempfile::TempDir, MeshTransportServer, Arc<MeshServerState>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let registry =
+            PeerRegistry::load_or_create(dir.path().join("peers.json")).expect("registry");
+        let state = Arc::new(MeshServerState {
+            identity: NodeIdentity::generate(Some("gate".to_string())),
+            registry: Arc::new(RwLock::new(registry)),
+            scrubber: Arc::new(WireScrubber::new(&[])),
+            pending_consent: Arc::new(RwLock::new(PendingConsentMap::new())),
+            pending_consent_max: 32,
+            pending_consent_ttl_secs: PENDING_CONSENT_TTL_SECS,
+            active_sessions: Arc::new(RwLock::new(HashMap::new())),
+            event_bridge: Arc::new(RwLock::new(None)),
+            stream_router: Arc::new(RwLock::new(None)),
+            connection_permits: Arc::new(tokio::sync::Semaphore::new(1)),
+        });
+        let server = MeshTransportServer {
+            local_addr: "127.0.0.1:0".parse().expect("addr"),
+            state: state.clone(),
+            shutdown_notify: Arc::new(Notify::new()),
+        };
+        (dir, server, state)
+    }
 
     fn pending_item(node_id: &str, created_at: u64) -> (String, PendingConsentItem) {
         let candidate = MeshPeer {
@@ -1140,5 +1186,54 @@ mod tests {
 
         drop(first);
         assert!(try_acquire_connection_permit(&permits).is_ok());
+    }
+
+    /// Issue #569: a candidate that outlived its TTL is dropped and refused at
+    /// approval, even when no further handshake has pruned it.
+    #[tokio::test]
+    async fn approve_consent_refuses_expired_entry() {
+        let (_dir, server, state) = test_gate();
+        let expired_at = now_secs() - PENDING_CONSENT_TTL_SECS - 1;
+        let (key, item) = pending_item("expired-node", expired_at);
+        state
+            .pending_consent
+            .write()
+            .await
+            .insert(key.clone(), item);
+
+        let err = server
+            .approve_consent(&key, TrustTier::Director)
+            .await
+            .expect_err("expired consent refused");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("expired"), "{err}");
+        assert!(
+            state.pending_consent.read().await.is_empty(),
+            "expired entry is dropped, not left for a retry"
+        );
+        assert!(server
+            .approve_consent(&key, TrustTier::Director)
+            .await
+            .is_err());
+    }
+
+    /// The TTL check must not refuse a candidate still inside its window.
+    #[tokio::test]
+    async fn approve_consent_accepts_fresh_entry() {
+        let (_dir, server, state) = test_gate();
+        let (key, item) = pending_item("fresh-node", now_secs());
+        state
+            .pending_consent
+            .write()
+            .await
+            .insert(key.clone(), item);
+
+        let peer = server
+            .approve_consent(&key, TrustTier::Director)
+            .await
+            .expect("fresh consent approved");
+        assert_eq!(peer.node_id, key);
+        assert_eq!(peer.trust_tier, TrustTier::Director);
+        assert!(state.pending_consent.read().await.is_empty());
     }
 }

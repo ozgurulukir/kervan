@@ -424,7 +424,7 @@ impl MeshDiscoveryManager {
                                         let router_opt =
                                             srv_clone.state.stream_router.read().await.clone();
                                         if let Some(router) = router_opt {
-                                            router
+                                            let epoch = router
                                                 .attach(
                                                     n_id,
                                                     session_arc,
@@ -432,6 +432,10 @@ impl MeshDiscoveryManager {
                                                     super::bridge::MeshSubscriptionFilter::all(),
                                                 )
                                                 .await;
+                                            eprintln!(
+                                                "[mesh-discovery] Auto-attached peer '{}' stream (epoch {epoch})",
+                                                a_name
+                                            );
                                         }
                                     }
                                     eprintln!(

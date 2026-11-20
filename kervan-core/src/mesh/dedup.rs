@@ -4,17 +4,26 @@
 // This in-memory LRU ring buffer drops previously seen (origin_node, seq) tuples,
 // preventing duplicate execution and broadcast storms without unbounded memory growth.
 
+use super::mailbox::DEFAULT_MAILBOX_TTL_SECS;
 use std::collections::{HashSet, VecDeque};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Default capacity for deduplication cache (4,096 items).
 pub const DEFAULT_DEDUP_CAPACITY: usize = 4096;
 
 /// Bounded LRU cache of recently processed mesh event coordinates.
+///
+/// Eviction is TTL-aware before it is count-aware (issue #569), mirroring the
+/// mailbox id set: an entry older than the longest event validity window is
+/// purged before capacity pressure can evict it, so a coordinate cannot be
+/// replayed as fresh while its window is still open. Capacity is the backstop.
 #[derive(Debug, Clone)]
 pub struct DedupRingBuffer {
     seen_events: HashSet<(String, u64)>,
-    order: VecDeque<(String, u64)>,
+    /// (origin_node, seq, inserted_at), oldest first.
+    order: VecDeque<(String, u64, u64)>,
     capacity: usize,
+    ttl_secs: u64,
 }
 
 impl Default for DedupRingBuffer {
@@ -24,35 +33,58 @@ impl Default for DedupRingBuffer {
 }
 
 impl DedupRingBuffer {
-    /// Creates a new deduplication ring buffer with the given capacity ceiling.
+    /// Creates a ring buffer with the given capacity and the longest event
+    /// validity window as its retention TTL.
     pub fn new(capacity: usize) -> Self {
+        Self::with_ttl(capacity, DEFAULT_MAILBOX_TTL_SECS)
+    }
+
+    /// Creates a ring buffer with an explicit TTL (test/ops seam).
+    pub fn with_ttl(capacity: usize, ttl_secs: u64) -> Self {
         let cap = capacity.max(16);
         Self {
             seen_events: HashSet::with_capacity(cap),
             order: VecDeque::with_capacity(cap),
             capacity: cap,
+            ttl_secs,
         }
     }
 
-    /// Checks if the event coordinate (origin_node, seq) is fresh.
-    ///
-    /// Returns `true` if fresh (and records it in the ring buffer).
-    /// Returns `false` if already seen (indicating an echo or duplicate).
+    /// Checks if the event coordinate (origin_node, seq) is fresh, recording
+    /// it at wall-clock now.
     pub fn check_and_record(&mut self, origin_node: &str, seq: u64) -> bool {
+        self.check_and_record_at(origin_node, seq, now_secs())
+    }
+
+    /// Checks if the event coordinate is fresh at time `now`. Returns `true`
+    /// if fresh (recorded), `false` if already seen inside its validity window.
+    pub fn check_and_record_at(&mut self, origin_node: &str, seq: u64, now: u64) -> bool {
         let key = (origin_node.to_string(), seq);
         if self.seen_events.contains(&key) {
             return false;
         }
 
+        self.purge_expired(now);
         if self.order.len() >= self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.seen_events.remove(&oldest);
+            if let Some((origin, s, _)) = self.order.pop_front() {
+                self.seen_events.remove(&(origin, s));
             }
         }
 
-        self.order.push_back(key.clone());
+        self.order.push_back((key.0.clone(), key.1, now));
         self.seen_events.insert(key);
         true
+    }
+
+    /// Drops coordinates whose recorded time is older than the retention TTL.
+    fn purge_expired(&mut self, now: u64) {
+        while let Some((origin, seq, inserted_at)) = self.order.front() {
+            if now.saturating_sub(*inserted_at) < self.ttl_secs {
+                break;
+            }
+            self.seen_events.remove(&(origin.clone(), *seq));
+            self.order.pop_front();
+        }
     }
 
     /// Current count of tracked event coordinates.
@@ -75,6 +107,13 @@ impl DedupRingBuffer {
         self.seen_events.clear();
         self.order.clear();
     }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[cfg(test)]
@@ -123,5 +162,36 @@ mod tests {
 
         // But seq 17 is still present
         assert!(!dedup.check_and_record("urn:kervan:node:worker", 17));
+    }
+
+    /// Issue #569: expiry is age-based, not just count-based. A coordinate
+    /// reappearing after the validity window is fresh again, and TTL purge
+    /// runs BEFORE capacity eviction so a full-but-expired ring drains.
+    #[test]
+    fn test_dedup_ttl_eviction_precedes_capacity() {
+        let ttl = 100u64;
+        let mut dedup = DedupRingBuffer::with_ttl(16, ttl);
+        let t0 = 1_000_000u64;
+
+        // Fill the ring at t0.
+        for seq in 1..=16 {
+            assert!(dedup.check_and_record_at("urn:kervan:node:worker", seq, t0));
+        }
+        assert_eq!(dedup.len(), 16);
+
+        // A duplicate inside the window is still suppressed.
+        assert!(!dedup.check_and_record_at("urn:kervan:node:worker", 1, t0 + ttl - 1));
+
+        // At t0+ttl every entry is expired: the next insert purges all of them
+        // before considering capacity, so the ring holds exactly one entry.
+        assert!(dedup.check_and_record_at("urn:kervan:node:worker", 17, t0 + ttl));
+        assert_eq!(
+            dedup.len(),
+            1,
+            "TTL purge must run before capacity eviction"
+        );
+
+        // The previously-seen coordinate is fresh again after expiry.
+        assert!(dedup.check_and_record_at("urn:kervan:node:worker", 1, t0 + ttl));
     }
 }
