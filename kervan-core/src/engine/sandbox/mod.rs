@@ -258,7 +258,7 @@ impl SandboxConfig {
                 }
                 if !docker_image_exists(image) {
                     Some(format!(
-                        "Docker image '{}' not found. Build it with: docker build -t {} -f Dockerfile.sandbox .",
+                        "Docker image '{}' not found. Build it with: bash scripts/build-sandbox.sh (or docker build -t {} -f deploy/Dockerfile.sandbox .)",
                         image, image
                     ))
                 } else {

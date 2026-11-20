@@ -409,8 +409,14 @@ async fn test_end_to_end_two_daemon_mesh_event_bridge_zero_disk_writes() {
         )
         .await;
 
-    // Wait 200ms for duplex streams to stabilize
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Poll until duplex streams stabilize and bridge peer registration is active
+    let start_wait = std::time::Instant::now();
+    while bridge_a.stats().await.0 == 0 {
+        if start_wait.elapsed() > Duration::from_secs(5) {
+            panic!("timed out waiting for bridge_a peer registration");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     // Set up FederatedCatalog on Node B to test zero-disk-write reactive invalidation
     let b_proj_dir = tmp_b.path().join("local_proj");

@@ -249,7 +249,7 @@ fn test_crash_sigkill_durability_and_contiguous_versions() {
 
         let pid = child.id() as i32;
         // Let worker run briefly
-        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::thread::sleep(std::time::Duration::from_millis(50));
 
         // Send SIGKILL
         unsafe {
@@ -262,6 +262,11 @@ fn test_crash_sigkill_durability_and_contiguous_versions() {
     let reopened = CatalogEventLog::open(&db_path).expect("reopen after sigkill");
     let stream = "entry/urn:kervan:artifact:proj:crash_stream";
     let events = reopened.read_stream(stream).expect("read stream");
+
+    assert!(
+        !events.is_empty(),
+        "expected worker to commit at least one event before sigkill"
+    );
 
     // All committed events must have strictly contiguous versions 1..=N
     for (idx, ev) in events.iter().enumerate() {

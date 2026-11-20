@@ -156,6 +156,15 @@ fn test_legacy_migration_moves_identity_and_peers_intact() {
 
 #[test]
 fn test_migrate_legacy_mesh_state_never_reads_process_cwd() {
+    struct CwdGuard(std::path::PathBuf);
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = CWD_LOCK.lock().unwrap();
+
     let planted_cwd = TempDir::new().expect("planted cwd");
     let planted_dot = planted_cwd.path().join(".kervan");
     fs::create_dir_all(&planted_dot).unwrap();
@@ -163,10 +172,10 @@ fn test_migrate_legacy_mesh_state_never_reads_process_cwd() {
     PeerRegistry::load_or_create(planted_dot.join("mesh_peers.json")).unwrap();
 
     let global_home = TempDir::new().expect("global home");
-    let previous = std::env::current_dir().unwrap();
+    let _guard = CwdGuard(std::env::current_dir().unwrap());
     std::env::set_current_dir(planted_cwd.path()).unwrap();
     migrate_legacy_mesh_state(global_home.path());
-    std::env::set_current_dir(previous).unwrap();
+    // Guard will automatically restore cwd on exit or unwind
 
     let (target_id, target_peers) = mesh_state_paths(global_home.path());
     assert!(!target_id.exists());

@@ -259,6 +259,14 @@ impl MeshStreamRouter {
         self.inbound_permits.read().await.available_permits() > 0
     }
 
+    /// Returns true if a peer is attached and has an active duplex connection.
+    pub async fn is_connected(&self, peer_node_id: &str) -> bool {
+        self.connections
+            .lock()
+            .map(|c| c.contains_key(peer_node_id))
+            .unwrap_or(false)
+    }
+
     /// Binds the store-and-forward agent mailbox leg (Stream 0x04) and installs
     /// this router as its wire dispatcher, so queued envelopes flush and acks
     /// retire queue entries over live connections.

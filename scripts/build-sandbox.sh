@@ -44,7 +44,8 @@ echo "[3/5] Layer 1: 系统工具 + Python3 + xz..."
 docker rm -f kervan-builder 2>/dev/null || true
 docker run --name kervan-builder "$BASE_IMAGE" /bin/sh -c \
     'apt-get update && apt-get install -y --no-install-recommends \
-     ca-certificates curl git wget xz-utils jq gawk sed findutils procps python3 && \
+     ca-certificates curl git wget xz-utils jq gawk sed findutils procps python3 python3-pip python3-venv && \
+     pip3 install --break-system-packages uv && \
      rm -rf /var/lib/apt/lists/* && echo L1_OK'
 docker commit kervan-builder kervan-sandbox:step1
 docker rm kervan-builder
@@ -75,6 +76,8 @@ echo "--- npm ---"
 docker run --rm kervan-sandbox:latest npm --version
 echo "--- python3 ---"
 docker run --rm kervan-sandbox:latest python3 --version
+echo "--- uv ---"
+docker run --rm kervan-sandbox:latest uv --version
 echo "--- git ---"
 docker run --rm kervan-sandbox:latest git --version
 
