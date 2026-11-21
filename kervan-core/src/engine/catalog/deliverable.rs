@@ -409,6 +409,11 @@ pub fn reconcile_pointers(
                     // #510: Only GC files matching versioned deliverable naming pattern.
                     // Never delete foreign or user-owned files in artifact directories.
                     if is_versioned_deliverable_name(&name_str)
+                        // Conflict sidecars preserve content that lost a
+                        // version conflict. They share the versioned stem but
+                        // are not catalog entries, so the orphan rule would
+                        // delete the only copy (issue #565).
+                        && !name_str.ends_with(".sidecar")
                         && !valid_versioned_files.contains(&rel_path)
                         && !valid_pointer_files.contains(&rel_path)
                         && !is_symlink
@@ -509,6 +514,34 @@ mod tests {
             other => panic!("expected InvalidPath, got {:?}", other.map(|_| ())),
         }
         assert!(!outside.exists());
+    }
+
+    #[test]
+    fn reconcile_keeps_conflict_sidecars_but_still_removes_orphans() {
+        let dir = tempdir().unwrap();
+        let log = CatalogEventLog::open(dir.path().join("log.db")).unwrap();
+        record_deliverable(
+            params(
+                dir.path(),
+                Path::new("docs/latest.txt"),
+                Path::new("docs/artifacts/report_20260101T120000Z.md"),
+                b"v1",
+            ),
+            &log,
+        )
+        .unwrap();
+
+        let artifacts = dir.path().join("docs/artifacts");
+        let sidecar = artifacts.join("report_20260101T120000Z.md.conflict-deadbeef.sidecar");
+        std::fs::write(&sidecar, b"losing content").unwrap();
+        let orphan = artifacts.join("orphan_20260102T120000Z.md");
+        std::fs::write(&orphan, b"orphan").unwrap();
+
+        let report = reconcile_pointers(dir.path(), "proj", &log).unwrap();
+
+        assert!(sidecar.exists(), "conflict sidecar must survive GC");
+        assert!(!orphan.exists(), "genuine orphan must still be removed");
+        assert_eq!(report.orphans_removed, 1);
     }
 
     #[test]
