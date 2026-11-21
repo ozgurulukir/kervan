@@ -23,7 +23,19 @@ static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// fixed name lets one writer truncate and publish another's partial body.
 fn temp_path_for(path: &std::path::Path) -> std::path::PathBuf {
     let suffix = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    path.with_extension(format!("jsonl.tmp.{}.{}", std::process::id(), suffix))
+    // A crash can leave a temp behind and the OS can reuse the pid for a later
+    // writer. Include the wall clock so the first write after a restart cannot
+    // collide with that orphan and fail on `create_new`.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    path.with_extension(format!(
+        "jsonl.tmp.{}.{}.{}",
+        std::process::id(),
+        nanos,
+        suffix
+    ))
 }
 
 /// Quiet window for recall persistence. The first recall in a burst writes
@@ -1789,11 +1801,13 @@ mod tests {
     #[cfg(unix)]
     const CHILD_PATH_ENV: &str = "KERVAN_MEMORY_CHILD_PATH";
     #[cfg(unix)]
+    const CHILD_MODE_ENV: &str = "KERVAN_MEMORY_CHILD_MODE";
+    #[cfg(unix)]
     const CHILD_FILTER: &str = "child_writer_process";
 
-    /// Child half of `concurrent_writers_in_separate_processes_preserve_entries`.
-    /// Inert during a normal `cargo test` run; only the parent's re-exec sets the
-    /// sentinel. It never spawns anything, so it cannot recurse.
+    /// Child half of the two-process regressions below. Inert during a normal
+    /// `cargo test` run; only the parent's re-exec sets the sentinel. It never
+    /// spawns anything, so it cannot recurse.
     #[cfg(unix)]
     #[tokio::test]
     async fn child_writer_process() {
@@ -1802,6 +1816,23 @@ mod tests {
         }
         let tag = std::env::var(CHILD_TAG_ENV).expect("child tag");
         let path = std::path::PathBuf::from(std::env::var(CHILD_PATH_ENV).expect("child path"));
+        let mode = std::env::var(CHILD_MODE_ENV).unwrap_or_default();
+        if mode == "add" {
+            // Exercise the real append path two store instances take in
+            // production (daemon + CLI/team), not the whole-file rewriter.
+            let store = MemoryStore::load_with_path(path);
+            for i in 0..40 {
+                store
+                    .add(
+                        format!("writer-{tag}-{i}"),
+                        MemoryCategory::Fact,
+                        "test".to_string(),
+                    )
+                    .await
+                    .expect("child add must succeed");
+            }
+            return;
+        }
         let entries: Vec<MemoryEntry> = (0..40)
             .map(|i| {
                 entry(
@@ -1817,15 +1848,76 @@ mod tests {
             .expect("child write must succeed");
     }
 
-    /// Acceptance test for #561: two *distinct processes* rewrite the same
-    /// memory.jsonl concurrently. `tokio::join!` in one process shares a PID, so
-    /// it cannot catch a temp path that collides across PIDs. Each child writes
-    /// a complete, distinct 40-entry body via a whole-file rename; the published
-    /// file must be one whole body (last rename wins) — never a truncated line
-    /// or an interleaved mix of the two writers.
+    /// Regression for #561: two *distinct processes* append through `add` (the
+    /// production path for a daemon and a CLI/team run sharing one file). No
+    /// entry may be lost, so the published file must contain both writers'
+    /// entries — the union, 80 in total.
     #[cfg(unix)]
     #[tokio::test]
-    async fn concurrent_writers_in_separate_processes_preserve_entries() {
+    async fn concurrent_adds_from_separate_processes_lose_no_entry() {
+        if std::env::var(CHILD_ENV).is_ok() {
+            return;
+        }
+
+        let exe = std::env::current_exe().expect("test binary path");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("memory.jsonl");
+
+        let spawn_child = |tag: &str| {
+            std::process::Command::new(&exe)
+                .arg(CHILD_FILTER)
+                .env(CHILD_ENV, "1")
+                .env(CHILD_MODE_ENV, "add")
+                .env(CHILD_TAG_ENV, tag)
+                .env(CHILD_PATH_ENV, &path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn child writer")
+        };
+
+        let a = spawn_child("a");
+        let b = spawn_child("b");
+        let out_a = a.wait_with_output().expect("wait for child A");
+        let out_b = b.wait_with_output().expect("wait for child B");
+        assert!(
+            out_a.status.success(),
+            "child A failed: {}",
+            String::from_utf8_lossy(&out_a.stderr)
+        );
+        assert!(
+            out_b.status.success(),
+            "child B failed: {}",
+            String::from_utf8_lossy(&out_b.stderr)
+        );
+
+        let content = std::fs::read_to_string(&path).expect("read published file");
+        let published: Vec<MemoryEntry> = content
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str::<MemoryEntry>(line)
+                    .expect("every published line must be complete JSON")
+            })
+            .collect();
+        assert_eq!(published.len(), 80, "concurrent add lost an entry");
+        let contents: std::collections::HashSet<&str> =
+            published.iter().map(|e| e.content.as_str()).collect();
+        for tag in ["a", "b"] {
+            for i in 0..40 {
+                let expected = format!("writer-{tag}-{i}");
+                assert!(contents.contains(expected.as_str()), "lost {expected}");
+            }
+        }
+    }
+
+    /// A whole-file rewrite from two *distinct processes* must publish one
+    /// complete body (last rename wins) — never a truncated line or an
+    /// interleaved mix. `tokio::join!` in one process shares a PID, so it
+    /// cannot catch a temp path that collides across PIDs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_whole_file_rewrites_never_publish_a_torn_body() {
         // Never run the parent flow inside a re-exec'd child, even if a filter
         // mistake would otherwise select it.
         if std::env::var(CHILD_ENV).is_ok() {

@@ -111,8 +111,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
-    "max": 764,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 787,
+    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/evolution.rs": {
     "max": 2774,
@@ -161,8 +161,8 @@
   "kervan-core/src/engine/memory/decay.rs": 595,
   "kervan-core/src/engine/memory/extractor.rs": 794,
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1677,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1977,
+    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/model_router/budget.rs": 396,
   "kervan-core/src/engine/model_router/router.rs": 435,
@@ -198,8 +198,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/session_persistence.rs": {
-    "max": 1957,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2219,
+    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/shared_session.rs": {
     "max": 1278,
@@ -270,7 +270,10 @@
     "max": 331,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/engine/transcript.rs": 1060,
+  "kervan-core/src/engine/transcript.rs": {
+    "max": 1182,
+    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
+  },
   "kervan-core/src/engine/trust/registry.rs": {
     "max": 617,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
