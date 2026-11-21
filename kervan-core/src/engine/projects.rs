@@ -296,29 +296,52 @@ impl ProjectRegistry {
     }
 
     async fn save_atomic(&self, entries: &[ProjectEntry]) {
-        if let Ok(json) = serde_json::to_string_pretty(entries) {
-            let path = self.file_path.clone();
-            // Propagate the blocking result out of the worker: a failed
-            // write/rename used to vanish silently and the registry quietly
-            // reverted on restart (a rename failure also leaked the tmp file).
-            let result = tokio::task::spawn_blocking(move || {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-                std::fs::write(&tmp, json.as_bytes())?;
-                std::fs::rename(&tmp, &path)?;
-                Ok(())
-            })
-            .await
-            .unwrap_or_else(|error| Err(std::io::Error::other(error)));
-            if let Err(error) = result {
+        let json = match serde_json::to_string_pretty(entries) {
+            Ok(json) => json,
+            Err(error) => {
                 eprintln!(
-                    "[projects] WARNING: could not persist registry to {}: {}",
+                    "[projects] WARNING: could not serialize registry for {}: {}",
                     self.file_path.display(),
                     error
                 );
+                return;
             }
+        };
+        let path = self.file_path.clone();
+        // Propagate the blocking result out of the worker: a failed
+        // write/rename used to vanish silently and the registry quietly
+        // reverted on restart (a rename failure also leaked the tmp file).
+        let result = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+            let outcome = (|| -> std::io::Result<()> {
+                std::fs::write(&tmp, json.as_bytes())?;
+                #[cfg(unix)]
+                {
+                    // Owner-only, matching the cron/config writers.
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+                }
+                std::fs::rename(&tmp, &path)?;
+                Ok(())
+            })();
+            if outcome.is_err() {
+                // The tmp file is uuid-named and never reused: a failed save
+                // must not accumulate orphaned copies of the registry.
+                let _ = std::fs::remove_file(&tmp);
+            }
+            outcome
+        })
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)));
+        if let Err(error) = result {
+            eprintln!(
+                "[projects] WARNING: could not persist registry to {}: {}",
+                self.file_path.display(),
+                error
+            );
         }
     }
 

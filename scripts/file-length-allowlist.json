@@ -288,8 +288,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 436,
-    "reason": "project-registry persist propagates errors instead of discarding them (#596)"
+    "max": 459,
+    "reason": "project-registry persist propagates errors, owner-only tmp, no orphan tmp on failed save (#596)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
     "max": 419,
@@ -300,7 +300,7 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2436,
+    "max": 2437,
     "reason": "cross-session DB open + per-turn indexing run in awaited spawn_blocking off the runtime (#596)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
