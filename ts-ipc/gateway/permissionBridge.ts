@@ -7,6 +7,14 @@
 
 import type { ChannelFormatter } from "./formatters/index.js";
 import { plainFormatter } from "./formatters/plain.js";
+import { createLogger } from "../logger.js";
+
+const logger = createLogger("permission-bridge");
+
+/** Stringify an unknown thrown value for logging. */
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 export type PermissionDecision = "allow" | "allow_always" | "deny";
 
@@ -116,7 +124,9 @@ export class BasePermissionManager<
       try {
         onExpire(key, existing.tool_use_id, "superseded");
       } catch (err) {
-        console.error("[permission] error invoking supersede onExpire:", err);
+        logger.error(
+          `[permission] error invoking supersede onExpire: ${describeError(err)}`,
+        );
       }
     }
 
@@ -133,7 +143,9 @@ export class BasePermissionManager<
         try {
           onExpire(key, current.tool_use_id, "timeout");
         } catch (err) {
-          console.error("[permission] error invoking timeout onExpire:", err);
+          logger.error(
+            `[permission] error invoking timeout onExpire: ${describeError(err)}`,
+          );
         }
       }
     }, ms);
@@ -201,7 +213,9 @@ export class BasePermissionManager<
       });
       delivered = (res as { delivered?: boolean })?.delivered === true;
     } catch (err) {
-      console.error("[permission] failed to deliver permissionResponse:", err);
+      logger.error(
+        `[permission] failed to deliver permissionResponse: ${describeError(err)}`,
+      );
       delivered = false;
     }
 

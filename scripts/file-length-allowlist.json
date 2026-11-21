@@ -4,8 +4,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/feishu/src/gateway.ts": {
-    "max": 924,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 982,
+    "reason": "log discarded outbound-send rejections, teardown+exit on daemon loss, unhandledRejection handler (#591)"
   },
   "gateways/telegram/src/commands.ts": {
     "max": 516,
@@ -16,8 +16,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1271,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1294,
+    "reason": "register permission request even when the prompt send fails to stop keyword leak; log silent send/decision failures (#591)"
   },
   "gateways/telegram/src/handlers.ts": {
     "max": 772,
@@ -48,8 +48,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/whatsapp/src/gateway.ts": {
-    "max": 1019,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1067,
+    "reason": "contain upsert and stream/event handlers per message, chunk-send failure sentinel, stay-up process handlers (#591)"
   },
   "gateways/whatsapp/src/media.ts": {
     "max": 339,
@@ -776,8 +776,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "ts-ipc/client.ts": {
-    "max": 392,
-    "reason": "CLI contract, timeout, and redaction fixes (#553, #554)"
+    "max": 403,
+    "reason": "log swallowed notification-handler throws instead of silent catch (#591)"
   },
   "ts-ipc/config.ts": {
     "max": 699,

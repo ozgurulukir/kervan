@@ -149,3 +149,26 @@ test("formatPermissionRequest highlights the out-of-boundary target", () => {
   const plain = formatPermissionRequest("Bash", "{}", 300);
   assert.ok(!plain.includes("outside project dirs"));
 });
+
+test("registering without a prompt message id keeps the flow resolvable", () => {
+  // When the Telegram API send of the prompt fails, the gateway registers
+  // the request with message_id undefined so the expiry deny still fires
+  // and the pending entry still resolves. Keywords from the user stay
+  // unbound (isPromptBoundReply rejects them) instead of leaking as chat
+  // prompts — pin the state shape that contract relies on.
+  const mgr = new TelegramPermissionManager();
+  mgr.register(
+    42,
+    { tool_use_id: "tu-1", tool_name: "Bash", message_id: undefined },
+    () => {},
+    50,
+  );
+  const pending = mgr.get(42);
+  assert.ok(pending);
+  assert.equal(pending.tool_use_id, "tu-1");
+  assert.equal(pending.message_id, undefined);
+  const resolved = mgr.resolve(42);
+  assert.equal(resolved?.tool_use_id, "tu-1");
+  assert.equal(mgr.get(42), null);
+  mgr.cleanup();
+});

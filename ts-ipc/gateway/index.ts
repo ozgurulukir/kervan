@@ -9,3 +9,4 @@ export * from "./commandBridge.js";
 export * from "./sessionManager.js";
 export * from "./catalogWatch.js";
 export * from "./streamOwnership.js";
+export * from "./errorHandlers.js";

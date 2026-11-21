@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  handleDaemonDisconnect,
   parseCardActionLine,
   parseIncomingEventLine,
   sendPlainReply,
@@ -187,5 +188,22 @@ describe("feishu gateway chunk-send and consumer plumbing", () => {
       ["ou_ok"],
     );
     assert.equal(userValid?.content, "hello");
+  });
+});
+
+describe("handleDaemonDisconnect", () => {
+  test("logs operator-facing and tears down via cleanup", () => {
+    const errors: string[] = [];
+    let cleaned = false;
+    handleDaemonDisconnect(
+      { error: (message: string) => errors.push(message) },
+      () => {
+        cleaned = true;
+      },
+    );
+    assert.equal(cleaned, true);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /Daemon connection lost/);
+    assert.match(errors[0], /deploy\/systemd\/README\.md/);
   });
 });

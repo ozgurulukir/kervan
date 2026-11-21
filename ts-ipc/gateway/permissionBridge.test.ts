@@ -89,4 +89,41 @@ describe("Gateway PermissionBridge", () => {
     assert.equal(pm.getPending("chat-1")?.tool_use_id, "tu-new");
     pm.cleanup();
   });
+
+  it("a failing RPC target logs through the component logger, redacted", async () => {
+    const lines: string[] = [];
+    const originalError = console.error;
+    console.error = (line?: unknown) => {
+      lines.push(String(line));
+    };
+    try {
+      const target = {
+        async request() {
+          throw new Error(
+            "daemon unreachable token=123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          );
+        },
+      };
+      const pm = new BasePermissionManager<string>();
+      pm.registerPending(
+        "chat-x",
+        { tool_use_id: "tu-9", tool_name: "bash" },
+        () => {},
+        10,
+      );
+      const res = await pm.resolvePending("chat-x", "deny", target);
+      assert.deepEqual(res, { decision: "deny", delivered: false });
+    } finally {
+      console.error = originalError;
+    }
+    const joined = lines.join("\n");
+    assert.match(joined, /failed to deliver permissionResponse/);
+    // Gateway diagnostics can carry token-shaped error text; the component
+    // logger must scrub it instead of emitting it raw to stderr.
+    assert.doesNotMatch(
+      joined,
+      /123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/,
+    );
+    assert.match(joined, /REDACTED/);
+  });
 });

@@ -10,6 +10,9 @@ import type {
 } from "./protocol/types.js";
 import type { IpcMethodMap, IpcMethodName } from "./protocol/methods.js";
 import { toConnectPath } from "./platform.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("ipc-client");
 
 export type { IpcClientOptions };
 
@@ -361,8 +364,16 @@ export class IpcClient {
         for (const handler of handlers) {
           try {
             handler(parsed.params);
-          } catch {
-            // Notification handlers should not throw, but don't let one break others
+          } catch (err) {
+            // One broken handler must not break the others — but the
+            // failure stays visible (an async rejection inside the handler
+            // still escapes to process level and is the gateway's own
+            // process-handler concern).
+            logger.error(
+              `notification handler for ${parsed.method} threw: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
           }
         }
       }
