@@ -24,8 +24,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/public/app.js": {
-    "max": 4466,
-    "reason": "surface rejected RPC actions and guard RPC error messages (#578)"
+    "max": 4299,
+    "reason": "dead panels removed per allowlist contract test; esc() hardening ride-alongs (#589, #590)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2393,
@@ -36,8 +36,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "gateways/web/src/server.ts": {
-    "max": 1141,
-    "reason": "contain browser workspace roots and gate mutating RPC actions (#578)"
+    "max": 1149,
+    "reason": "resolved-path entry-document token gate closes the trailing-slash bypass (#589)"
   },
   "gateways/web/src/visualizer.ts": {
     "max": 375,

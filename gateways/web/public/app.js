@@ -343,7 +343,7 @@ function updateSessionInfo(tab, cwd) {
     tab.state.sessionId === "home";
   sessionInfoEl.innerHTML =
     "Session: <span>" +
-    (tab.state.sessionId || "?") +
+    esc(tab.state.sessionId || "?") +
     "</span><br>CWD: <span>" +
     esc(isHome ? "🏠 Home Base (~)" : cwd) +
     "</span><br>Messages: <span>" +
@@ -1673,33 +1673,6 @@ function sendMessage() {
       panelRpc("toolHealth");
       return;
     }
-    if (t.startsWith("/spec ") || t === "/spec") {
-      const parts = t.split(/\s+/);
-      const sub = parts[1] || "list";
-      const arg = parts[2] || "";
-      if (sub === "list") panelRpc("specList");
-      else if (sub === "new" && arg)
-        panelRpc("specNew", {
-          feature_name: arg,
-          workflow: parts[3] || "requirements",
-        });
-      else if (sub === "show" && arg)
-        panelRpc("specShow", { feature_name: arg });
-      else if (sub === "status" && arg)
-        panelRpc("specStatus", { feature_name: arg });
-      else if (sub === "run" && arg)
-        panelRpc("specRun", { feature_name: arg, task_id: parts[3] || null });
-      else if (sub === "edit" && arg)
-        panelRpc("specEdit", {
-          feature_name: arg,
-          phase: parts[3] || "requirements",
-        });
-      else
-        addSystemMessage(
-          "Usage: /spec [list|new|show|status|run|edit] <feature-name>",
-        );
-      return;
-    }
     // Unknown command — send as regular message
   }
   addUserMessage(
@@ -2094,7 +2067,7 @@ function handleTabTalkTail(msg, tab, cwd, s, isActive) {
     msg.data.total +
     ')</div><div style="margin-top:8px;border-left:2px solid var(--border);padding-left:10px">';
   for (const m of ms) {
-    const ts = m.timestamp ? m.timestamp.slice(11, 19) : "";
+    const ts = esc(m.timestamp ? m.timestamp.slice(11, 19) : "");
     const txt = (m.text || "").trim();
     if (m.role === "user")
       h +=
@@ -2119,7 +2092,7 @@ function handleTabTalkTail(msg, tab, cwd, s, isActive) {
         (txt
           ? esc(txt.slice(0, 200)) + (txt.length > 200 ? "\u2026" : "")
           : m.tools && m.tools.length
-            ? m.tools.join(", ")
+            ? esc(m.tools.join(", "))
             : "...") +
         "</div></div>";
   }
@@ -2254,13 +2227,7 @@ panelBody.addEventListener("click", (e) => {
   if (!btn) return;
   const action = btn.dataset.action;
   const id = btn.dataset.id;
-  if (action === "memory-delete") {
-    panelMemoryDelete(id);
-  } else if (action === "cron-toggle") {
-    panelCronToggle(id);
-  } else if (action === "cron-remove") {
-    panelCronRemove(id);
-  } else if (action === "mcp-refresh") {
+  if (action === "mcp-refresh") {
     panelMcpRefresh(parseInt(id, 10));
   } else if (action === "task-stop") {
     panelTaskStop(id);
@@ -2432,25 +2399,9 @@ function s_activeModelMatches(sel, data) {
   );
 }
 
-// ── 7.2 Git Integration Panel ──
-$("btn-git").onclick = () => {
-  openPanel(
-    "🔀 Git Commit",
-    '<div style="margin-bottom:8px"><label>Commit message:</label></div>' +
-      '<textarea id="panel-git-msg" rows="3" placeholder="feat: describe your changes"></textarea>' +
-      '<button id="panel-git-commit">Commit</button>' +
-      '<div id="panel-git-result"></div>',
-  );
-  $("panel-git-commit").onclick = () => {
-    const msg = $("panel-git-msg").value.trim();
-    if (!msg) return;
-    panelRpc("gitCommit", { message: msg });
-    $("panel-git-result").innerHTML =
-      '<div style="color:var(--text-dim)">Committing...</div>';
-  };
-};
-
 // ── 7.4 Memory Management Panel ──
+// List view only: memory mutations stay behind the operator-typed
+// slash-command bridge (/memory add|delete), never a page-reachable RPC.
 $("btn-memory").onclick = () => {
   openPanel(
     "🧠 Memory Management",
@@ -2468,33 +2419,15 @@ function renderMemoryPanel(memories) {
         '</div><div class="panel-item-id">' +
         esc(m.id || "") +
         (m.category ? " · " + esc(m.category) : "") +
-        "</div></div>" +
-        '<div class="panel-item-actions"><button class="btn-danger" data-action="memory-delete" data-id="' +
-        esc(m.id) +
-        '">Delete</button></div></div>',
+        "</div></div></div>",
     )
     .join("");
-  panelBody.innerHTML =
-    (items || '<div class="panel-empty">No memories</div>') +
-    '<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px">' +
-    '<input id="panel-memory-input" placeholder="New memory content...">' +
-    '<button id="panel-memory-add">Add Memory</button></div>';
-  const addBtn = $("panel-memory-add");
-  if (addBtn)
-    addBtn.onclick = () => {
-      const v = $("panel-memory-input").value.trim();
-      if (!v) return;
-      panelRpc("memoryAdd", { content: v });
-      $("panel-memory-input").value = "";
-      panelBody.innerHTML = '<div class="panel-empty">Adding...</div>';
-    };
+  panelBody.innerHTML = items || '<div class="panel-empty">No memories</div>';
 }
-window.panelMemoryDelete = function (id) {
-  panelRpc("memoryDelete", { id });
-  panelBody.innerHTML = '<div class="panel-empty">Deleting...</div>';
-};
 
 // ── 7.5 Cron Management Panel ──
+// List view only: cron mutations stay behind the operator-typed
+// slash-command bridge (/cron add|remove|toggle).
 $("btn-cron").onclick = () => {
   openPanel("⏰ Cron Jobs", '<div class="panel-empty">Loading...</div>');
   panelRpc("cronList");
@@ -2514,42 +2447,11 @@ function renderCronPanel(jobs) {
           : '<span style="color:var(--red)">disabled</span>') +
         '</div><div class="panel-item-id" style="margin-top:2px">' +
         esc((j.prompt || "").slice(0, 60)) +
-        "</div></div>" +
-        '<div class="panel-item-actions"><button class="btn-secondary" data-action="cron-toggle" data-id="' +
-        esc(j.id) +
-        '">' +
-        (j.enabled ? "Disable" : "Enable") +
-        '</button><button class="btn-danger" data-action="cron-remove" data-id="' +
-        esc(j.id) +
-        '">Del</button></div></div>',
+        "</div></div></div>",
     )
     .join("");
-  panelBody.innerHTML =
-    (items || '<div class="panel-empty">No cron jobs</div>') +
-    '<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px">' +
-    '<input id="panel-cron-name" placeholder="Job name" style="margin-bottom:4px">' +
-    '<input id="panel-cron-schedule" placeholder="Schedule (e.g. 0 9 * * *)" style="margin-bottom:4px">' +
-    '<input id="panel-cron-prompt" placeholder="Prompt to execute">' +
-    '<button id="panel-cron-add">Add Cron Job</button></div>';
-  const addBtn = $("panel-cron-add");
-  if (addBtn)
-    addBtn.onclick = () => {
-      const name = $("panel-cron-name").value.trim();
-      const schedule = $("panel-cron-schedule").value.trim();
-      const prompt = $("panel-cron-prompt").value.trim();
-      if (!name || !schedule || !prompt) return;
-      panelRpc("cronAdd", { name, schedule, prompt });
-      panelBody.innerHTML = '<div class="panel-empty">Adding...</div>';
-    };
+  panelBody.innerHTML = items || '<div class="panel-empty">No cron jobs</div>';
 }
-window.panelCronToggle = function (id) {
-  panelRpc("cronToggle", { id });
-  panelBody.innerHTML = '<div class="panel-empty">Toggling...</div>';
-};
-window.panelCronRemove = function (id) {
-  panelRpc("cronRemove", { id });
-  panelBody.innerHTML = '<div class="panel-empty">Removing...</div>';
-};
 
 // ── 7.6 MCP Servers Panel ──
 // Plain script: cannot import ts-ipc/mcp.ts — the state→color grouping
@@ -2660,6 +2562,8 @@ window.panelMcpRefresh = function (i) {
 };
 
 // ── 7.7 Background Tasks Panel ──
+// List view only: task creation stays behind the operator-typed
+// slash-command bridge (/task).
 $("btn-tasks").onclick = () => {
   openPanel("📋 Background Tasks", '<div class="panel-empty">Loading...</div>');
   panelRpc("taskList");
@@ -2692,18 +2596,7 @@ function renderTasksPanel(tasks) {
     )
     .join("");
   panelBody.innerHTML =
-    (items || '<div class="panel-empty">No background tasks</div>') +
-    '<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px">' +
-    '<input id="panel-task-desc" placeholder="Task description / prompt">' +
-    '<button id="panel-task-create">Create Task</button></div>';
-  const addBtn = $("panel-task-create");
-  if (addBtn)
-    addBtn.onclick = () => {
-      const desc = $("panel-task-desc").value.trim();
-      if (!desc) return;
-      panelRpc("taskCreate", { description: desc, prompt: desc });
-      panelBody.innerHTML = '<div class="panel-empty">Creating...</div>';
-    };
+    items || '<div class="panel-empty">No background tasks</div>';
 }
 window.panelTaskStop = function (id) {
   // Daemon schema is TaskStopParams {task_id} (#468 param validation
@@ -2711,36 +2604,6 @@ window.panelTaskStop = function (id) {
   panelRpc("taskStop", { task_id: id });
   panelBody.innerHTML = '<div class="panel-empty">Stopping...</div>';
 };
-
-// ── 7.8 Project Management (New Project button in sidebar) ──
-(function addNewProjectBtn() {
-  const section = projectListEl.parentElement;
-  if (!section) return;
-  const btn = document.createElement("button");
-  btn.className = "sidebar-btn";
-  btn.textContent = "➕ New Project";
-  btn.style.marginTop = "6px";
-  btn.onclick = () => {
-    openPanel(
-      "➕ New Project",
-      '<div style="margin-bottom:8px"><label>Project path:</label></div>' +
-        '<input id="panel-proj-path" placeholder="/path/to/project">' +
-        '<div style="margin:8px 0"><label>Description (optional):</label></div>' +
-        '<input id="panel-proj-desc" placeholder="My project">' +
-        '<button id="panel-proj-create">Create Project</button>' +
-        '<div id="panel-proj-result"></div>',
-    );
-    $("panel-proj-create").onclick = () => {
-      const path = $("panel-proj-path").value.trim();
-      if (!path) return;
-      const desc = $("panel-proj-desc").value.trim() || path.split("/").pop();
-      panelRpc("projectsNew", { cwd: path, description: desc });
-      $("panel-proj-result").innerHTML =
-        '<div style="color:var(--text-dim)">Creating...</div>';
-    };
-  };
-  section.appendChild(btn);
-})();
 
 // ── 7.9 Conversation History Panel ──
 $("btn-history").onclick = () => {
@@ -2873,35 +2736,15 @@ handleTabMessage = function (tab, msg) {
       }
     } else if (method === "config.model") {
       window.panelRenderModelConfig(data);
-    } else if (method === "gitCommit") {
-      const el = $("panel-git-result");
-      if (el) {
-        if (data.error) el.innerHTML = panelError(data.error);
-        else
-          el.innerHTML =
-            '<div style="color:var(--green)">✓ Committed: <code>' +
-            esc((data.hash || "").slice(0, 8)) +
-            "</code> " +
-            esc(data.message || "") +
-            "</div>";
-      }
     } else if (method === "memoryList") {
       renderMemoryPanel(data.memories || data.items || []);
-    } else if (method === "memoryAdd" || method === "memoryDelete") {
-      panelRpc("memoryList");
     } else if (method === "cronList") {
       renderCronPanel(data.jobs || data.items || []);
     } else if (method === "toolHealth") {
       renderHealthPanel(data);
-    } else if (
-      method === "cronAdd" ||
-      method === "cronRemove" ||
-      method === "cronToggle"
-    ) {
-      panelRpc("cronList");
     } else if (method === "taskList") {
       renderTasksPanel(data.tasks || data.items || []);
-    } else if (method === "taskCreate" || method === "taskStop") {
+    } else if (method === "taskStop") {
       panelRpc("taskList");
     } else if (method === "listMcpServers") {
       renderMcpPanel(data);
@@ -2912,16 +2755,6 @@ handleTabMessage = function (tab, msg) {
         if (data.error) st.innerHTML = panelError(data.error);
         else
           st.textContent = "Refresh requested — waiting for states to settle…";
-      }
-    } else if (method === "projectsNew") {
-      const el = $("panel-proj-result");
-      if (el) {
-        if (data.error) el.innerHTML = panelError(data.error);
-        else {
-          el.innerHTML =
-            '<div style="color:var(--green)">✓ Project created</div>';
-          loadProjects();
-        }
       }
     } else if (
       method === "talkTail" &&

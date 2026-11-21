@@ -48,20 +48,20 @@ describe("sanitizeRpcParams", () => {
       /'model' is required/,
     );
 
-    const wrongType = sanitizeRpcParams("specShow", { feature_name: 42 });
+    const wrongType = sanitizeRpcParams("catalogWhy", { urn_or_path: 42 });
     assert.equal(wrongType.ok, false);
     assert.match(
       wrongType.ok === false ? wrongType.error : "",
-      /'feature_name' must be a string/,
+      /'urn_or_path' must be a string/,
     );
 
-    const empty = sanitizeRpcParams("specShow", { feature_name: "  " });
+    const empty = sanitizeRpcParams("catalogWhy", { urn_or_path: "  " });
     assert.equal(empty.ok, false);
   });
 
   test("non-object params are rejected for object-schema methods", () => {
     for (const raw of [undefined, null, "string", 42, ["array"]]) {
-      const res = sanitizeRpcParams("specShow", raw);
+      const res = sanitizeRpcParams("catalogWhy", raw);
       assert.equal(res.ok, false, String(raw));
       assert.match(
         res.ok === false ? res.error : "",
@@ -113,10 +113,6 @@ describe("sanitizeRpcParams", () => {
       ["searchHistory", { query: "q", max_results: 20 }],
       ["projectsList", undefined],
       ["switchModel", { model: "m" }],
-      ["specNew", { feature_name: "f", workflow: "requirements" }],
-      ["specShow", { feature_name: "f" }],
-      ["specEdit", { feature_name: "f", phase: "requirements" }],
-      ["memoryAdd", { content: "c" }],
       ["mcpRefresh", { server: "s" }],
       ["taskStop", { task_id: "id" }],
       ["catalogWhy", { urn_or_path: "u", at: "9" }],
@@ -136,7 +132,13 @@ describe("sanitizeRpcParams", () => {
       "cronRemove",
       "taskCreate",
       "specRun",
+      "specList",
+      "specNew",
+      "specShow",
+      "specStatus",
+      "specEdit",
       "gitCommit",
+      "memoryAdd",
       "memoryDelete",
       "projectsNew",
     ]) {
