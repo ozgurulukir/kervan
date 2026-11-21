@@ -424,7 +424,10 @@ async fn prompt_and_resolve_ask(
         })
         .await;
 
-    let rx = permission.bridge.gate.request(&tool_use_id);
+    let rx = permission
+        .bridge
+        .gate
+        .request(&permission.bridge.session_id, &tool_use_id);
     let decision = match tokio::time::timeout(ask_timeout, rx).await {
         Ok(Ok(decision)) => decision,
         Ok(Err(_)) | Err(_) => PermissionDecision::Deny,
@@ -514,10 +517,11 @@ pub async fn execute_tool_with_permission(
     let input_description = serde_json::to_string(&request.input).ok();
     let perm_result = {
         let manager = permission.bridge.manager.read().await;
-        manager.check_permission_with_field(
+        manager.check_permission_with_read_only(
             &tool_name,
             input_description.as_deref(),
             tool.permission_field(),
+            tool.is_read_only(&request.input),
         )
     };
 
@@ -1495,6 +1499,7 @@ mod tests {
         let bridge = crate::permissions::PermissionBridge {
             manager: Arc::new(tokio::sync::RwLock::new(manager)),
             gate,
+            session_id: String::new(),
             granted_dirs: crate::permissions::GrantedSearchDirs::default(),
             granted_write_dirs: crate::permissions::GrantedWriteDirs::default(),
             interactive: true,
@@ -1546,7 +1551,7 @@ mod tests {
                 .expect("event channel closed");
             match event {
                 EngineEvent::PermissionRequest { tool_use_id, .. } => {
-                    gate.respond(&tool_use_id, PermissionDecision::Allow);
+                    gate.respond("", &tool_use_id, PermissionDecision::Allow);
                 }
                 other => panic!("unexpected event: {other:?}"),
             }
@@ -1576,7 +1581,7 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::Deny);
+                gate.respond("", &tool_use_id, PermissionDecision::Deny);
             }
         });
 
@@ -2167,6 +2172,7 @@ mod tests {
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
                 gate.respond(
+                    "",
                     &tool_use_id,
                     PermissionDecision::AllowAlways {
                         rule: Some("*".to_string()),
@@ -2389,7 +2395,7 @@ mod tests {
                 .expect("event channel closed");
             match event {
                 EngineEvent::PermissionRequest { tool_use_id, .. } => {
-                    gate.respond(&tool_use_id, PermissionDecision::Allow);
+                    gate.respond("", &tool_use_id, PermissionDecision::Allow);
                 }
                 other => panic!("unexpected event: {other:?}"),
             }
@@ -2450,7 +2456,11 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::AllowAlways { rule: None });
+                gate.respond(
+                    "",
+                    &tool_use_id,
+                    PermissionDecision::AllowAlways { rule: None },
+                );
             }
         });
 
@@ -2490,7 +2500,7 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::Deny);
+                gate.respond("", &tool_use_id, PermissionDecision::Deny);
             }
         });
 
@@ -2532,7 +2542,7 @@ mod tests {
                 } => {
                     // The prompt carries the resolved out-of-boundary target.
                     assert_eq!(target_path.as_deref(), Some("/etc/kervan-write-smoke.txt"));
-                    gate.respond(&tool_use_id, PermissionDecision::Allow);
+                    gate.respond("", &tool_use_id, PermissionDecision::Allow);
                 }
                 other => panic!("unexpected event: {other:?}"),
             }
@@ -2606,7 +2616,7 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(target_path.as_deref(), Some("/etc/kervan-read-smoke.txt"));
-                    gate.respond(&tool_use_id, PermissionDecision::Allow);
+                    gate.respond("", &tool_use_id, PermissionDecision::Allow);
                 }
                 other => panic!("unexpected event: {other:?}"),
             }
@@ -2670,7 +2680,11 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::AllowAlways { rule: None });
+                gate.respond(
+                    "",
+                    &tool_use_id,
+                    PermissionDecision::AllowAlways { rule: None },
+                );
             }
         });
 
@@ -2728,7 +2742,11 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate1.respond(&tool_use_id, PermissionDecision::AllowAlways { rule: None });
+                gate1.respond(
+                    "",
+                    &tool_use_id,
+                    PermissionDecision::AllowAlways { rule: None },
+                );
             } else {
                 panic!("unexpected event: {event:?}");
             }
@@ -2760,7 +2778,7 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::Deny);
+                gate.respond("", &tool_use_id, PermissionDecision::Deny);
             } else {
                 panic!("unexpected event: {event:?}");
             }
@@ -2823,7 +2841,7 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(target_path.as_deref(), Some("/etc/kervan-smoke.ipynb"));
-                    gate.respond(&tool_use_id, PermissionDecision::Allow);
+                    gate.respond("", &tool_use_id, PermissionDecision::Allow);
                 }
                 other => panic!("unexpected event: {other:?}"),
             }
@@ -2868,7 +2886,11 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::AllowAlways { rule: None });
+                gate.respond(
+                    "",
+                    &tool_use_id,
+                    PermissionDecision::AllowAlways { rule: None },
+                );
             }
         });
 
@@ -2925,7 +2947,7 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::Deny);
+                gate.respond("", &tool_use_id, PermissionDecision::Deny);
             }
         });
 
@@ -2962,7 +2984,11 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::AllowAlways { rule: None });
+                gate.respond(
+                    "",
+                    &tool_use_id,
+                    PermissionDecision::AllowAlways { rule: None },
+                );
             }
         });
 
@@ -3016,7 +3042,7 @@ mod tests {
                 .expect("timed out waiting for PermissionRequest")
                 .expect("event channel closed");
             if let EngineEvent::PermissionRequest { tool_use_id, .. } = event {
-                gate.respond(&tool_use_id, PermissionDecision::Deny);
+                gate.respond("", &tool_use_id, PermissionDecision::Deny);
             }
         });
 

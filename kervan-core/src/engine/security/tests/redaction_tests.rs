@@ -145,7 +145,7 @@ fn redaction_resolves_nesting_in_a_single_pass() {
         "secret=api_key=ghp_abcdefghijklmnopqrstuvwxyz0123456789 tail",
     ];
     for input in cases {
-        let (out, passes) = redact_with_pass_cap(input, MAX_REDACTION_PASSES);
+        let (out, passes, _) = redact_with_pass_cap(input, MAX_REDACTION_PASSES);
         assert_eq!(
             passes, 1,
             "nesting needed {passes} passes for {input:?}: {out}"
@@ -268,20 +268,30 @@ fn redaction_terminates_on_adversarial_input() {
         "x".repeat(10_000),
     ];
     for input in adversarial {
-        let (once, passes) = redact_with_pass_cap(&input, MAX_REDACTION_PASSES);
+        let (once, passes, _) = redact_with_pass_cap(&input, MAX_REDACTION_PASSES);
         assert!(
             passes <= MAX_REDACTION_PASSES,
             "pass cap exhausted ({passes} > {MAX_REDACTION_PASSES}) for {:?}",
             input.chars().take(40).collect::<String>()
         );
-        let (twice, again) = redact_with_pass_cap(&once, MAX_REDACTION_PASSES);
+        let (twice, again, _) = redact_with_pass_cap(&once, MAX_REDACTION_PASSES);
         assert_eq!(once, twice, "not a fixed point for {input:.40?}");
         assert!(again <= MAX_REDACTION_PASSES);
     }
 
     // A zero-pass budget must still return input unchanged (the cap is the
-    // only bound on the loop, so it must be honoured literally).
-    let (untouched, passes) = redact_with_pass_cap("api_key=s3cr3tValue", 0);
+    // only bound on the loop, so it must be honoured literally) and must
+    // report that redaction work remains.
+    let (untouched, passes, exhausted) = redact_with_pass_cap("api_key=s3cr3tValue", 0);
     assert_eq!(untouched, "api_key=s3cr3tValue");
     assert_eq!(passes, 0);
+    assert!(
+        exhausted,
+        "a capped-out input must surface the exhaustion flag"
+    );
+
+    // A normal input converges well within the cap and is not flagged.
+    let (clean, _, exhausted) = redact_with_pass_cap("api_key=s3cr3tValue", MAX_REDACTION_PASSES);
+    assert_eq!(clean, "[REDACTED]");
+    assert!(!exhausted);
 }

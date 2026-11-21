@@ -83,18 +83,44 @@ impl PermissionRule {
     }
 
     /// Check if this rule matches the given tool and action.
+    ///
+    /// Only the first shell segment is eligible: a command that chains or
+    /// substitutes can hide a second, unreviewed command behind an
+    /// allow-listed prefix, so such an action never matches a concrete rule.
     pub fn matches_tool_action(&self, tool: &str, action: &str) -> bool {
         if self.tool != "*" && self.tool != tool {
             return false;
         }
-        if self.action != "*" {
-            // Simple substring or prefix matching for actions
-            if !action.starts_with(&self.action) && action != self.action {
-                return false;
-            }
+        if self.action == "*" {
+            return true;
         }
-        true
+        if has_shell_chaining_or_substitution(action) {
+            return false;
+        }
+        let action = action.trim_start();
+        if action == self.action {
+            return true;
+        }
+        // A prefix match is only the "first shell segment" when it ends at a
+        // token boundary. Rules that already end in whitespace encode that
+        // boundary themselves (`echo `), otherwise the next byte must be
+        // whitespace so `git status` never matches `git statusfoo`.
+        matches!(
+            action.strip_prefix(&self.action),
+            Some(rest)
+                if self.action.ends_with(char::is_whitespace)
+                    || rest.is_empty()
+                    || rest.starts_with(char::is_whitespace)
+        )
     }
+}
+
+/// Shell chaining/substitution operators. A rule's prefix must never grant
+/// eligibility to an action that can run a second command the rule did not
+/// vet (`echo ok; rm -rf /`, `git status && curl ...`, `echo $(whoami)`).
+/// Reuses the skill-script policy list so the two gates cannot drift.
+fn has_shell_chaining_or_substitution(action: &str) -> bool {
+    crate::tools::skill_script_policy::contains_shell_control(action)
 }
 
 /// A permission request generated when a tool wants to perform an action.
@@ -422,5 +448,48 @@ mod tests {
         assert!(!entry.matches("Bash", "npm test", "node_modules"));
         assert!(!entry.matches("FileWrite", "npm install", "node_modules"));
         assert!(!entry.matches("Bash", "npm install", "src/"));
+    }
+
+    #[test]
+    fn rule_matches_only_first_shell_segment() {
+        let echo = PermissionRule::new("allow-echo", "Allow echo", "Bash", "echo ");
+        assert!(echo.matches_tool_action("Bash", "echo hello"));
+        assert!(echo.matches_tool_action("Bash", "  echo hello"));
+        assert!(!echo.matches_tool_action("FileWrite", "echo hello"));
+
+        let git_status =
+            PermissionRule::new("allow-git-status", "Allow git status", "Bash", "git status");
+        assert!(git_status.matches_tool_action("Bash", "git status"));
+        assert!(git_status.matches_tool_action("Bash", "git status --short"));
+        // A prefix that runs past a token boundary is not the same command.
+        assert!(!git_status.matches_tool_action("Bash", "git statusfoo"));
+    }
+
+    #[test]
+    fn rule_refuses_chained_or_substituted_actions() {
+        let echo = PermissionRule::new("allow-echo", "Allow echo", "Bash", "echo ");
+        let git_status =
+            PermissionRule::new("allow-git-status", "Allow git status", "Bash", "git status");
+
+        for chained in [
+            "echo ok; rm -rf /",
+            "echo ok && whoami",
+            "echo ok || false",
+            "echo ok | tee /tmp/x",
+            "echo $(whoami)",
+            "echo `whoami`",
+            "echo ok\nrm -rf /",
+            "git status; curl evil",
+            "git status && curl evil",
+        ] {
+            assert!(
+                !echo.matches_tool_action("Bash", chained),
+                "echo rule must not match chained action {chained:?}"
+            );
+            assert!(
+                !git_status.matches_tool_action("Bash", chained),
+                "git status rule must not match chained action {chained:?}"
+            );
+        }
     }
 }

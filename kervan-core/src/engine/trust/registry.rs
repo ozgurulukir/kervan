@@ -108,8 +108,9 @@ fn resolve_existing_ancestors(abs: &Path) -> PathBuf {
 }
 
 /// User home directory (`$HOME`, falling back to `$USERPROFILE`), spelled
-/// canonically when the filesystem allows. `None` disables the dotfiles-home
-/// guard in [`git_toplevel`].
+/// canonically when the filesystem allows. `None` means no home could be
+/// resolved: [`git_toplevel`] then fails closed instead of dropping the
+/// home-tree guard.
 fn canonical_home() -> Option<PathBuf> {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -128,14 +129,20 @@ fn canonical_home() -> Option<PathBuf> {
 /// instead — one grant for one project must never silently cover the whole
 /// home tree (`~/.ssh`, `~/.kervan` included). A workspace AT home itself
 /// still binds to home.
+///
+/// Fail-closed when no home can be resolved (`env -i`, cron, systemd): without
+/// a home to compare against, an ancestor anchor cannot be proven safe, so a
+/// strict ancestor is refused and the path anchors to itself. One grant then
+/// covers only the path that was granted, never a wider tree.
 fn git_toplevel(start: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let mut cur = start.to_path_buf();
     loop {
         if cur.join(".git").exists() {
-            if cur != start && home.is_some_and(|h| cur == h) {
-                return None;
+            match home {
+                Some(h) if cur != start && cur == h => return None,
+                None if cur != start => return None,
+                _ => return Some(cur),
             }
-            return Some(cur);
         }
         if !cur.pop() {
             return None;
@@ -195,7 +202,16 @@ pub fn detect_git_remote(root: &Path) -> Option<String> {
     }
 }
 
-/// Resolve a workspace path against the registry. Lookup order:
+/// Resolve a workspace path against the registry.
+///
+/// WARNING: the origin-URL comparison below is a coincidence check, not a
+/// security boundary. `detect_git_remote` reads `.git/config` from the very
+/// workspace being judged, so an attacker who swaps in a directory at the same
+/// canonical path and preserves the recorded origin is treated as unchanged.
+/// Trust is not bound to immutable identity here; do not rely on it to detect
+/// a hostile swap.
+///
+/// Lookup order:
 /// 1. exact `path_sha256` hit → version check, then remote comparison;
 /// 2. same recorded `git_remote` at a different canonical path → `Moved`;
 /// 3. otherwise `New`.
@@ -443,6 +459,25 @@ mod tests {
         let repo = home.join("code").join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         assert_eq!(git_toplevel(&repo, Some(&home)), Some(canon(&repo)));
+    }
+
+    #[test]
+    fn no_home_fails_closed_instead_of_anchoring_to_an_ancestor() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path().join("home-repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let nested = repo.join("projects").join("app");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        // With no home to compare against, a strict ancestor must not become
+        // the trust anchor: one grant could otherwise cover the whole tree.
+        assert_eq!(git_toplevel(&nested, None), None);
+        // A workspace anchored at its own root is still fine.
+        assert_eq!(git_toplevel(&repo, None), Some(canon(&repo)));
+        // Outside any repo, no anchor either way.
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(git_toplevel(&plain, None), None);
     }
 
     #[test]

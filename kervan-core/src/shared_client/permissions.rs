@@ -1,32 +1,48 @@
-use kervan_core::engine;
 use kervan_core::ipc::protocol::RequestId;
 use kervan_core::permissions;
 
 use super::WriterRef;
 use crate::SharedState;
 
-pub(super) async fn scm_permission_status(writer: WriterRef<'_>, id: RequestId) {
-    let gate = engine::permission_gate::gate::RuleBasedPermissionGate::new();
-    let rules = gate.list_rules();
-    let rule_list: Vec<serde_json::Value> = rules
-        .iter()
-        .map(|r| {
-            serde_json::json!({
-                "id": r.id,
-                "description": r.description,
-                "tool": r.tool,
-                "action": r.action,
-                "target_pattern": r.target_pattern,
-                "require_confirmation": r.require_confirmation,
-                "auto_deny": r.auto_deny,
-            })
-        })
-        .collect();
+/// Report the live enforcement state from the `PermissionManager` that the
+/// executor actually consults — not the static rule gate, whose auto-denies
+/// never fire (issue #558).
+pub(super) async fn scm_permission_status(
+    shared: &SharedState,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let ctx = shared.permission_manager.read().await.get_context();
+
+    let mut rule_list: Vec<serde_json::Value> = Vec::new();
+    for (category, rules) in [
+        ("allow", &ctx.always_allow_rules),
+        ("deny", &ctx.always_deny_rules),
+        ("ask", &ctx.always_ask_rules),
+    ] {
+        for (source, list) in rules {
+            for (idx, rule) in list.iter().enumerate() {
+                rule_list.push(serde_json::json!({
+                    "id": format!("{category}-{source}-{idx}"),
+                    "description": format!("{} rule for '{}' ({})", category, rule.tool_name, source),
+                    "tool": rule.tool_name,
+                    "action": rule.rule_content.as_deref().unwrap_or("*"),
+                    "target_pattern": rule.rule_content.as_deref(),
+                    "require_confirmation": category == "ask",
+                    "auto_deny": category == "deny",
+                    "category": category,
+                    "source": source,
+                }));
+            }
+        }
+    }
+    let count = rule_list.len();
+    let mode = serde_json::to_value(&ctx.mode).unwrap_or(serde_json::json!("default"));
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
         .send_response(
             id,
-            serde_json::json!({"rules": rule_list, "count": rule_list.len()}),
+            serde_json::json!({"rules": rule_list, "count": count, "mode": mode}),
         )
         .await;
 }

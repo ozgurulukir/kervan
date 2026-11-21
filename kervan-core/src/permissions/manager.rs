@@ -156,9 +156,31 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
 #[derive(Clone, Copy)]
 enum InputMatchScope<'a> {
     /// Match the full serialized input and every extracted command/path field.
+    /// Used for DENY rules, which stay conservative.
     Unrestricted,
+    /// Like [`Self::Unrestricted`], but shell commands containing chaining,
+    /// substitution, or redirection cannot satisfy the rule unless the grant
+    /// is the exact serialized input the operator approved. Used for
+    /// ALLOW/ASK/headless rules on tools without a canonical action field.
+    AllowLike,
     /// Match ONLY the value of this canonical action field.
     CanonicalField(&'a str),
+}
+
+/// The shell command a tool input carries, if any. A JSON object may name it
+/// `command` or `cmd`; a bare (non-JSON) description is treated as the command
+/// itself so direct callers cannot sidestep the chaining guard.
+fn extracted_shell_command(description: &str) -> Option<String> {
+    match serde_json::from_str::<serde_json::Value>(description) {
+        Ok(serde_json::Value::String(s)) => Some(s),
+        Ok(value) => value
+            .as_object()
+            .and_then(|obj| obj.get("command").or_else(|| obj.get("cmd")))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        Err(_) => Some(description.to_string()),
+    }
+    .filter(|s| !s.is_empty())
 }
 
 /// Check if a permission rule matches the given tool name and input description.
@@ -201,43 +223,77 @@ fn matches_rule(
             let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) else {
                 return false;
             };
-            val.get(field)
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| glob_matches(pattern, s))
+            val.get(field).and_then(|v| v.as_str()).is_some_and(|s| {
+                // A canonical shell command that chains or substitutes a
+                // second command must not ride an allow glob (#558).
+                if is_shell_field(field) && pattern.as_str() != s && has_shell_control(s) {
+                    return false;
+                }
+                glob_matches(pattern, s)
+            })
+        }
+        InputMatchScope::AllowLike => {
+            // An exact interactive grant approves these exact bytes, even if
+            // they chain — the operator saw the full command in the prompt.
+            if pattern.as_str() == desc {
+                return true;
+            }
+            // Otherwise an allow/ask glob must not authorize a compound shell
+            // command behind an allow-listed prefix (`git *` vs
+            // `git status; rm -rf /`) (#558).
+            if extracted_shell_command(desc).is_some_and(|cmd| has_shell_control(&cmd)) {
+                return false;
+            }
+            matches_unrestricted(pattern, desc)
         }
         InputMatchScope::Unrestricted => {
             // Conservative: full serialized input plus common extracted
-            // command/path strings (legacy behavior, kept for DENY rules and
-            // tools without a declared canonical field).
-            if glob_matches(pattern, desc) {
-                return true;
-            }
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) {
-                if let Some(s) = val.as_str() {
-                    if glob_matches(pattern, s) {
-                        return true;
-                    }
-                } else if let Some(obj) = val.as_object() {
-                    for key in [
-                        "command",
-                        "cmd",
-                        "path",
-                        "file_path",
-                        "target",
-                        "url",
-                        "query",
-                    ] {
-                        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                            if glob_matches(pattern, s) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-            false
+            // command/path strings. Kept for DENY rules, which must still
+            // match a compound command so a dangerous operation cannot hide
+            // behind chaining.
+            matches_unrestricted(pattern, desc)
         }
     }
+}
+
+/// A tool input field whose value is a shell command.
+fn is_shell_field(field: &str) -> bool {
+    field.eq_ignore_ascii_case("command") || field.eq_ignore_ascii_case("cmd")
+}
+
+/// Whether `command` contains a shell control operator (chaining, piping,
+/// substitution, redirection, escaping, brace expansion, or newline).
+fn has_shell_control(command: &str) -> bool {
+    crate::tools::skill_script_policy::contains_shell_control(command)
+}
+
+/// Legacy unrestricted matching: the serialized input, a bare string, or any
+/// of the common extracted command/path fields may satisfy the glob.
+fn matches_unrestricted(pattern: &str, desc: &str) -> bool {
+    if glob_matches(pattern, desc) {
+        return true;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) else {
+        return false;
+    };
+    if let Some(s) = val.as_str() {
+        return glob_matches(pattern, s);
+    }
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    [
+        "command",
+        "cmd",
+        "path",
+        "file_path",
+        "target",
+        "url",
+        "query",
+    ]
+    .iter()
+    .filter_map(|key| obj.get(*key).and_then(|v| v.as_str()))
+    .any(|s| glob_matches(pattern, s))
 }
 
 /// Whether any rule in a flat rule list matches (headless overlay lookup).
@@ -250,14 +306,6 @@ fn find_matching_rule_in_list(
     rules
         .iter()
         .any(|rule| matches_rule(rule, tool_name, input_description, scope))
-}
-
-fn is_read_only_tool(tool_name: &str) -> bool {
-    // "Read" is deliberately NOT a pattern: it would match FileRead, whose
-    // out-of-cwd reads must reach the interactive prompt even in Plan mode
-    // (a name-based Plan-mode allow cannot see the path).
-    let read_only_patterns = ["Grep", "Glob", "Search"];
-    read_only_patterns.iter().any(|p| tool_name.contains(p))
 }
 
 fn find_matching_rule_in_map(
@@ -311,15 +359,16 @@ impl PermissionManager {
     /// 2. Headless toolbelt overlay (runtime seeds; only a derived headless
     ///    manager ever carries entries)
     /// 3. Allow rules
-    /// 4. Ask rules
-    /// 5. Mode-specific defaults
-    /// 6. Default: Ask
+    /// 4. Ask rules (before bypass so configured asks cannot be skipped)
+    /// 5. Bypass mode
+    /// 6. Mode-specific defaults
+    /// 7. Default: Ask
     pub fn check_permission(
         &self,
         tool_name: &str,
         input_description: Option<&str>,
     ) -> PermissionResult {
-        self.check_permission_with_field(tool_name, input_description, None)
+        self.check_permission_with_read_only(tool_name, input_description, None, false)
     }
 
     /// Like [`Self::check_permission`], but scopes ALLOW/ASK/headless rule
@@ -332,9 +381,23 @@ impl PermissionManager {
         input_description: Option<&str>,
         permission_field: Option<&str>,
     ) -> PermissionResult {
+        self.check_permission_with_read_only(tool_name, input_description, permission_field, false)
+    }
+
+    /// Full check used by the executor. `is_read_only` is the tool's declared
+    /// property, so Plan mode never grants based on a tool-name substring: an
+    /// MCP tool named `...search_replace` is not read-only just because its
+    /// name contains "Search" (issue #558).
+    pub fn check_permission_with_read_only(
+        &self,
+        tool_name: &str,
+        input_description: Option<&str>,
+        permission_field: Option<&str>,
+        is_read_only: bool,
+    ) -> PermissionResult {
         let allow_scope = match permission_field {
             Some(field) => InputMatchScope::CanonicalField(field),
-            None => InputMatchScope::Unrestricted,
+            None => InputMatchScope::AllowLike,
         };
         let ctx = self.read_context();
 
@@ -366,12 +429,7 @@ impl PermissionManager {
             return PermissionResult::Allow;
         }
 
-        // Step 3: In BypassPermissions mode, allow all non-denied tools
-        if ctx.mode == PermissionMode::BypassPermissions {
-            return PermissionResult::Allow;
-        }
-
-        // Step 4: Check allow rules
+        // Step 3: Check allow rules
         if find_matching_rule_in_map(
             &ctx.always_allow_rules,
             tool_name,
@@ -381,7 +439,8 @@ impl PermissionManager {
             return PermissionResult::Allow;
         }
 
-        // Step 5: Check ask rules
+        // Step 4: Check ask rules before the bypass short-circuit — an
+        // explicitly configured ask must win even in BypassPermissions mode.
         if find_matching_rule_in_map(
             &ctx.always_ask_rules,
             tool_name,
@@ -396,9 +455,15 @@ impl PermissionManager {
             };
         }
 
-        // Step 6: Plan mode - allow read-only tools, ask for others
+        // Step 5: In BypassPermissions mode, allow all remaining non-denied,
+        // non-ask tools.
+        if ctx.mode == PermissionMode::BypassPermissions {
+            return PermissionResult::Allow;
+        }
+
+        // Step 6: Plan mode - allow only tools that declare themselves read-only.
         if ctx.mode == PermissionMode::Plan {
-            if is_read_only_tool(tool_name) {
+            if is_read_only {
                 return PermissionResult::Allow;
             }
             return PermissionResult::Ask {
@@ -703,6 +768,28 @@ mod tests {
     }
 
     #[test]
+    fn canonical_shell_field_ignores_a_chained_command() {
+        let rule = PermissionRule {
+            tool_name: "Bash".to_string(),
+            rule_content: Some("git *".to_string()),
+        };
+        let chained = serde_json::json!({ "command": "git status; rm -rf /" }).to_string();
+        assert!(!matches_rule(
+            &rule,
+            "Bash",
+            Some(&chained),
+            InputMatchScope::CanonicalField("command")
+        ));
+        let plain = serde_json::json!({ "command": "git status" }).to_string();
+        assert!(matches_rule(
+            &rule,
+            "Bash",
+            Some(&plain),
+            InputMatchScope::CanonicalField("command")
+        ));
+    }
+
+    #[test]
     fn allow_rule_ignores_decoy_fields_when_canonical_field_is_declared() {
         // CronTool's canonical action field is `operation`. An allow rule for
         // `list` must NOT auto-approve a destructive `remove` that merely
@@ -868,37 +955,59 @@ mod tests {
         ctx.mode = PermissionMode::Plan;
 
         let manager = PermissionManager::new(ctx);
+        let check =
+            |tool: &str, ro: bool| manager.check_permission_with_read_only(tool, None, None, ro);
 
-        // Grep/Glob/WebSearch are auto-allowed in Plan mode...
+        // Tools that declare themselves read-only are auto-allowed...
+        assert_eq!(check("GrepTool", true), PermissionResult::Allow);
+        assert_eq!(check("GlobTool", true), PermissionResult::Allow);
+        assert_eq!(check("WebSearch", true), PermissionResult::Allow);
+
+        // ...even a tool whose name says nothing about being read-only.
+        assert_eq!(check("CustomReader", true), PermissionResult::Allow);
+
+        // A mutating tool is asked even if its name looks read-only: the
+        // name is never consulted.
         assert_eq!(
-            manager.check_permission("GrepTool", None),
-            PermissionResult::Allow
-        );
-        assert_eq!(
-            manager.check_permission("GlobTool", None),
-            PermissionResult::Allow
-        );
-        assert_eq!(
-            manager.check_permission("WebSearch", None),
-            PermissionResult::Allow
-        );
-        // ...but FileRead deliberately is NOT: the Plan-mode allow is
-        // name-based and cannot see the path, so an out-of-cwd read would
-        // fail silently at the validator. FileRead goes to Ask instead —
-        // the executor's read-only branch auto-proceeds for in-cwd paths
-        // and prompts for out-of-cwd ones.
-        assert_eq!(
-            manager.check_permission("FileRead", None),
+            check("mcp__srv__search_replace", false),
             PermissionResult::Ask {
-                message: "Tool 'FileRead' requires permission in Plan mode".to_string()
+                message: "Tool 'mcp__srv__search_replace' requires permission in Plan mode"
+                    .to_string()
             }
         );
+        assert!(matches!(
+            check("GrepTool", false),
+            PermissionResult::Ask { .. }
+        ));
+        assert!(matches!(check("Bash", false), PermissionResult::Ask { .. }));
+        assert!(matches!(
+            check("FileWrite", false),
+            PermissionResult::Ask { .. }
+        ));
+    }
 
-        // Write tools should ask
-        let result = manager.check_permission("Bash", None);
-        assert!(matches!(result, PermissionResult::Ask { .. }));
-        let result = manager.check_permission("FileWrite", None);
-        assert!(matches!(result, PermissionResult::Ask { .. }));
+    #[test]
+    fn bypass_mode_still_honours_always_ask_rules() {
+        let mut ctx = empty_context();
+        ctx.mode = PermissionMode::BypassPermissions;
+        ctx.always_ask_rules.insert(
+            "system".to_string(),
+            vec![PermissionRule {
+                tool_name: "DeployTool".to_string(),
+                rule_content: None,
+            }],
+        );
+
+        let manager = PermissionManager::new(ctx);
+        assert!(matches!(
+            manager.check_permission("DeployTool", None),
+            PermissionResult::Ask { .. }
+        ));
+        // Unconfigured tools still bypass.
+        assert_eq!(
+            manager.check_permission("Bash", None),
+            PermissionResult::Allow
+        );
     }
 
     #[test]

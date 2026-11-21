@@ -257,6 +257,7 @@ pub(super) async fn handle_shared_client(
                                 &shared,
                                 &writer,
                                 id,
+                                &session_id,
                                 tool_use_id,
                                 decision,
                                 rule,
@@ -671,7 +672,7 @@ pub(super) async fn handle_shared_client(
 
                         // ── Permission Gate handlers ──
                         ClientMethod::PermissionStatus => {
-                            scm_permission_status(&writer, id).await;
+                            scm_permission_status(&shared, &writer, id).await;
                         }
                         ClientMethod::PermissionGrant {
                             tool,

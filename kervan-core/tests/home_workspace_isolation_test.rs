@@ -54,6 +54,7 @@ async fn test_home_workspace_write_boundary_enforcement() {
     let bridge = PermissionBridge {
         manager: Arc::new(tokio::sync::RwLock::new(PermissionManager::default())),
         gate: gate.clone(),
+        session_id: String::new(),
         granted_dirs: Arc::new(std::sync::RwLock::new(Vec::new())),
         granted_write_dirs,
         interactive: true,
@@ -95,6 +96,7 @@ async fn test_home_workspace_write_boundary_enforcement() {
             } = event
             {
                 gate_responder.respond(
+                    "",
                     &tool_use_id,
                     kervan_core::permissions::gate::PermissionDecision::Deny,
                 );

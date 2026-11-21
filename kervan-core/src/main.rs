@@ -292,6 +292,7 @@ fn build_shared_engine(
         permission: Some(PermissionBridge {
             manager: Arc::clone(&shared.permission_manager),
             gate: shared.permission_gate.clone(),
+            session_id: session_id.clone(),
             granted_dirs: Arc::clone(&shared.granted_dirs),
             granted_write_dirs,
             interactive: true,

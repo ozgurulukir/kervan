@@ -15,6 +15,12 @@
 //   home directory, subdirectories anchor to themselves — one grant must
 //   never silently cover the whole home tree.
 // - Trust is scoped (`full` vs `read-only`), not binary.
+// - SECURITY LIMITATION: the recorded `git_remote` is a COINCIDENCE CHECK, not
+//   a security boundary. It is read from `.git/config` inside the workspace
+//   being judged, so a directory swapped in at the same canonical path that
+//   preserves the origin URL passes the "unchanged" check. Bind entries to an
+//   immutable identity before treating trust as tamper-proof; until then the
+//   origin comparison only detects accidental moves, not a hostile swap.
 // - The safe choice is the prompt default: Enter, EOF and unknown input all
 //   exit instead of granting.
 //

@@ -1384,17 +1384,28 @@ static REDACTION_RULES: OnceLock<RedactionRules> = OnceLock::new();
 
 impl RedactionRules {
     fn build() -> Self {
-        let keyword = REDACTION_PATTERNS
-            .iter()
-            .position(|pat| *pat == KEYWORD_PATTERN)
-            .expect("the keyword rule is part of REDACTION_PATTERNS");
-        RedactionRules {
-            patterns: REDACTION_PATTERNS
-                .iter()
-                .filter_map(|pat| regex::Regex::new(pat).ok())
-                .collect(),
-            keyword,
+        let mut patterns = Vec::with_capacity(REDACTION_PATTERNS.len());
+        let mut keyword = None;
+        for (idx, pat) in REDACTION_PATTERNS.iter().enumerate() {
+            match regex::Regex::new(pat) {
+                Ok(re) => {
+                    if *pat == KEYWORD_PATTERN {
+                        keyword = Some(patterns.len());
+                    }
+                    patterns.push(re);
+                }
+                Err(e) => {
+                    // Never drop a credential class silently: a broken rule
+                    // must be visible instead of quietly leaking that shape.
+                    eprintln!(
+                        "[security] redaction pattern #{idx} failed to compile and was skipped: {e}"
+                    );
+                }
+            }
         }
+        let keyword =
+            keyword.expect("the keyword rule is part of REDACTION_PATTERNS and must compile");
+        RedactionRules { patterns, keyword }
     }
 }
 
@@ -1420,27 +1431,43 @@ impl RedactionRules {
 /// *single* pass (pinned by `redaction_resolves_nesting_in_a_single_pass`), so
 /// [`MAX_REDACTION_PASSES`] is a defensive bound, not the mechanism.
 pub fn redact_secrets(input: &str) -> String {
-    redact_with_pass_cap(input, MAX_REDACTION_PASSES).0
+    let (text, _passes, exhausted) = redact_with_pass_cap(input, MAX_REDACTION_PASSES);
+    if exhausted {
+        // A capped-out result is not proven secret-free. Fail closed: report
+        // the escalation loudly and hand back a fully masked value rather than
+        // presenting a partial scrub as complete redaction.
+        eprintln!(
+            "[security] redaction hit the {MAX_REDACTION_PASSES}-pass cap without reaching a fixed point; failing closed"
+        );
+        return REDACTION_MARKER.to_string();
+    }
+    text
 }
 
-/// The masking loop: returns the masked text and how many passes it consumed.
+/// The masking loop: returns the masked text, the passes consumed, and whether
+/// the cap was hit while the text was still changing (the escalation signal).
 /// Split out of [`redact_secrets`] so tests can assert the cap is respected
 /// rather than merely assumed.
-fn redact_with_pass_cap(input: &str, max_passes: usize) -> (String, usize) {
+fn redact_with_pass_cap(input: &str, max_passes: usize) -> (String, usize, bool) {
     let rules = REDACTION_RULES.get_or_init(RedactionRules::build);
     let mut text = input.to_string();
     let mut passes = 0usize;
-    while passes < max_passes {
+    loop {
+        if passes >= max_passes {
+            // Cap reached: exhausted only if a further pass would still change
+            // the text (otherwise the cap and a fixed point coincide).
+            let exhausted = mask_one_pass(&text, rules).is_some_and(|next| next != text);
+            return (text, passes, exhausted);
+        }
         let Some(masked) = mask_one_pass(&text, rules) else {
-            break; // nothing matched: already a fixed point
+            return (text, passes, false); // nothing matched: fixed point
         };
         passes += 1;
         if masked == text {
-            break; // matched, but the replacement is byte-identical
+            return (text, passes, false); // matched, but replacement was identical
         }
         text = masked;
     }
-    (text, passes)
 }
 
 /// One masking pass: collect the byte spans of every rule's matches, merge the
