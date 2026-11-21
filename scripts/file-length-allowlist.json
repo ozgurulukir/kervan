@@ -42,8 +42,8 @@
   },
   "kervan-core/src/api/fallback.rs": 369,
   "kervan-core/src/api/openai_client.rs": {
-    "max": 1135,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 1178,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/bin/kervan-team.rs": 1299,
   "kervan-core/src/brand.rs": {
@@ -51,8 +51,8 @@
     "reason": "home resolvers and their lifecycle tests grew (#588)"
   },
   "kervan-core/src/config.rs": {
-    "max": 3200,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 3254,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/discovery/frontmatter.rs": 558,
   "kervan-core/src/discovery/mcp_config_tests.rs": 328,
@@ -65,8 +65,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1156,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1329,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 532,
@@ -103,8 +103,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/compact/mod.rs": {
-    "max": 344,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 396,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/cost_tracker.rs": {
     "max": 325,
@@ -185,12 +185,12 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 2868,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2965,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2292,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 2396,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 440,
@@ -217,8 +217,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 435,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 614,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/task_manager.rs": 1007,
   "kervan-core/src/engine/team/budget.rs": {
@@ -273,8 +273,8 @@
   },
   "kervan-core/src/engine/tool_health.rs": 384,
   "kervan-core/src/engine/tool_loop.rs": {
-    "max": 302,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 325,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/tool_repair.rs": {
     "max": 330,
@@ -414,8 +414,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3224,
-    "reason": "memory registry wiring, all-store cleanup, once-only graceful stop (#588)"
+    "max": 3230,
+    "reason": "combined daemon lifecycle wiring (#588) and turn-loop completion (#582)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,
@@ -508,7 +508,7 @@
     "max": 370,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "ts-ipc/config.ts": 659,
+  "ts-ipc/config.ts": 663,
   "ts-ipc/daemon.ts": {
     "max": 359,
     "reason": "re-export daemonMeta validation helpers (#463)"

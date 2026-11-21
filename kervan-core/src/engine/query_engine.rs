@@ -2157,9 +2157,10 @@ mod tests {
         let total = content.len();
         std::fs::write(dir.path().join("AGENTS.md"), &content).unwrap();
 
-        // Must not panic slicing at a mid-character byte offset, and the
-        // warning must report the backed-off boundary plus the true size.
-        let result = load_project_instructions(dir.path()).expect("instructions load");
+        // Pin the per-file cap at 32 KiB and give the total budget headroom so
+        // this test keeps exercising the per-file UTF-8 boundary (issue #548).
+        let result = load_project_instructions_with_caps(dir.path(), 32 * 1024, 64 * 1024)
+            .expect("instructions load");
         assert!(result.contains(&format!("## AGENTS.md ({} bytes", total)));
         assert!(result.contains(&format!(
             "[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
@@ -2169,6 +2170,102 @@ mod tests {
         // The straddling character and everything after it were cut off.
         assert!(!result.contains('€'));
         assert!(!result.contains("tail after boundary"));
+    }
+
+    // Regression (issue #548 / #560): the total budget is spent in deterministic
+    // order (AGENTS.md → .kervan/KERVAN.md → KERVAN.md); later files are the
+    // first to be truncated, and the FULL block (header + body + warning) is
+    // charged against the cap so the injected string never exceeds it.
+    #[test]
+    fn test_instruction_total_budget_truncates_later_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let kervan_dir = dir.path().join(".kervan");
+        std::fs::create_dir_all(&kervan_dir).unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "A".repeat(100)).unwrap();
+        std::fs::write(kervan_dir.join("KERVAN.md"), "B".repeat(100)).unwrap();
+        std::fs::write(dir.path().join("KERVAN.md"), "C".repeat(100)).unwrap();
+
+        let cap = 300;
+        let result =
+            load_project_instructions_with_caps(dir.path(), 1000, cap).expect("instructions load");
+        assert!(
+            result.len() <= cap,
+            "injected instructions exceed cap: {result}"
+        );
+        assert!(result.contains("## AGENTS.md (100 bytes"));
+        assert!(result.contains("## .kervan/KERVAN.md (100 bytes"));
+        // The last file ran out of budget and was dropped entirely.
+        assert!(
+            !result.contains("## KERVAN.md"),
+            "later file must be cut first"
+        );
+        // The middle file was cut mid-body and shows the visible warning.
+        assert!(
+            result.matches("[WARNING: Truncated").count() >= 1,
+            "truncated file must show a visible warning: {result}"
+        );
+    }
+
+    // Regression (issue #560): with three oversized files and a total cap
+    // smaller than a full block, the rendered string must never exceed the cap.
+    #[test]
+    fn test_instruction_total_budget_never_exceeds_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let kervan_dir = dir.path().join(".kervan");
+        std::fs::create_dir_all(&kervan_dir).unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "A".repeat(100)).unwrap();
+        std::fs::write(kervan_dir.join("KERVAN.md"), "B".repeat(100)).unwrap();
+        std::fs::write(dir.path().join("KERVAN.md"), "C".repeat(100)).unwrap();
+
+        let cap = 100;
+        let result =
+            load_project_instructions_with_caps(dir.path(), 1000, cap).expect("instructions load");
+        assert!(
+            result.len() <= cap,
+            "injected instructions exceed the {cap}-byte cap: {} bytes",
+            result.len()
+        );
+        // The first file wins the budget; the other two are dropped.
+        assert!(result.contains("## AGENTS.md (100 bytes"));
+        assert!(!result.contains("## .kervan/KERVAN.md"));
+        assert!(!result.contains("## KERVAN.md"));
+    }
+
+    // Issue #560: a dropped file leaves a visible marker when the marker fits,
+    // so the model knows the file exists; it is omitted only when even that
+    // would overshoot the budget.
+    #[test]
+    fn instruction_omission_marker_respects_remaining_budget() {
+        use crate::engine::api_builder::omission_marker;
+        let marker = omission_marker("AGENTS.md", 64).expect("marker must fit in 64 bytes");
+        assert!(marker.contains("AGENTS.md") && marker.contains("omitted"));
+        assert!(omission_marker("AGENTS.md", 8).is_none());
+    }
+
+    // Regression (issue #548): a file far above the cap is read with a bounded
+    // take(), so content beyond the cap never reaches the injected instructions.
+    #[test]
+    fn test_instruction_oversized_file_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = format!("{}{}", "x".repeat(64 * 1024), "SENTINEL_AFTER_CAP");
+        std::fs::write(dir.path().join("AGENTS.md"), &content).unwrap();
+
+        let result =
+            load_project_instructions_with_caps(dir.path(), 1024, 1024).expect("instructions load");
+        assert!(!result.contains("SENTINEL_AFTER_CAP"));
+        assert!(result.contains(&format!("(total was {} bytes)", content.len())));
+    }
+
+    #[test]
+    fn test_default_instruction_caps() {
+        assert_eq!(
+            crate::config::default_project_instructions_max_total_bytes(),
+            16 * 1024
+        );
+        assert_eq!(
+            crate::config::default_project_instructions_max_file_bytes(),
+            32 * 1024
+        );
     }
 
     // --- build_system_prompt with project_instructions tests ---

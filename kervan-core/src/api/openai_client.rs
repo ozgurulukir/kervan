@@ -442,6 +442,10 @@ pub struct OpenAiSseStream {
     in_thinking: bool,
     text_started: bool,
     text_block_index: u32,
+    /// True once a chunk carried a non-null `finish_reason`. Some
+    /// OpenAI-compatible providers end the stream there without sending the
+    /// `[DONE]` sentinel; EOF must then be treated as terminal (#560).
+    finish_reason_seen: bool,
 }
 
 struct ToolCallState {
@@ -453,7 +457,9 @@ struct ToolCallState {
 }
 
 impl OpenAiSseStream {
-    fn new(stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static) -> Self {
+    pub(crate) fn new(
+        stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+    ) -> Self {
         Self {
             inner: Box::pin(stream),
             buffer: String::new(),
@@ -467,6 +473,7 @@ impl OpenAiSseStream {
             in_thinking: false,
             text_started: false,
             text_block_index: 0,
+            finish_reason_seen: false,
         }
     }
 
@@ -536,6 +543,9 @@ impl OpenAiSseStream {
 
     /// Handle the `[DONE]` sentinel: stop open blocks, then emit message_stop.
     fn handle_done(&mut self, events: &mut Vec<Result<ApiStreamEvent, ApiError>>) {
+        if self.finished {
+            return;
+        }
         self.close_open_blocks(events);
         events.push(Ok(ApiStreamEvent::MessageStop));
         self.finished = true;
@@ -741,6 +751,7 @@ impl OpenAiSseStream {
     ) {
         // Finish reason
         if let Some(reason) = finish_reason {
+            self.finish_reason_seen = true;
             // Close open thinking block
             if self.in_thinking {
                 events.push(Ok(ApiStreamEvent::ContentBlockStop { index: 0 }));
@@ -841,11 +852,18 @@ impl Stream for OpenAiSseStream {
                 }
                 Poll::Ready(None) => {
                     if !self.finished {
-                        // Stream ended without `[DONE]`: close every open
-                        // block so tool calls and trailing text are not lost.
+                        // Upstream EOF (issue #560). Close open blocks so
+                        // buffered deltas are not lost. A stream that already
+                        // reported a non-null `finish_reason` is complete even
+                        // when the provider omits `[DONE]`, so synthesize the
+                        // terminal stop there. A bare EOF with no finish
+                        // reason stays unterminated, which is the signal the
+                        // ingest loop uses to retry a truncated answer.
                         let mut closing = Vec::new();
                         self.close_open_blocks(&mut closing);
-                        closing.push(Ok(ApiStreamEvent::MessageStop));
+                        if self.finish_reason_seen {
+                            closing.push(Ok(ApiStreamEvent::MessageStop));
+                        }
                         self.finished = true;
                         self.pending_events.extend(closing);
                     }
@@ -1065,9 +1083,11 @@ mod tests {
     }
 
     /// Regression (issue #437): a stream that ends without `[DONE]` still
-    /// closes its open tool and text blocks.
+    /// closes its open tool and text blocks. A non-null `finish_reason` makes
+    /// the answer complete, so EOF must synthesize the terminal MessageStop
+    /// even when the provider omits `[DONE]` (issue #560).
     #[test]
-    fn stream_without_done_closes_tool_and_text_blocks() {
+    fn finish_reason_then_eof_synthesizes_message_stop() {
         let frames = vec![
             r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}"#.to_string() + "\n\n",
             r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"t","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#.to_string() + "\n\n",
@@ -1081,7 +1101,30 @@ mod tests {
             stops >= 2,
             "text and tool blocks must both be closed, got {stops}"
         );
-        assert!(matches!(events.last(), Some(ApiStreamEvent::MessageStop)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ApiStreamEvent::MessageStop)),
+            "a non-null finish_reason is terminal (issue #560)"
+        );
+    }
+
+    /// Issue #560: a provider that closes after content with no
+    /// `finish_reason` and no `[DONE]` is genuinely truncated — its absence
+    /// of MessageStop is what makes the ingest loop retry.
+    #[test]
+    fn bare_eof_without_finish_reason_is_not_terminal() {
+        let frames = vec![
+            r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}"#.to_string()
+                + "\n\n",
+        ];
+        let events = collect_events(frames.into_iter().map(|f| f.into_bytes()).collect());
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ApiStreamEvent::MessageStop)),
+            "bare EOF must not synthesize a terminal MessageStop (issue #560)"
+        );
     }
 
     /// Regression (issue #437): `\n\n`, `\r\n\r\n` and `\r\r` separators all

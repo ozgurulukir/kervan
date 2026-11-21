@@ -17,6 +17,12 @@ use crate::engine::query_engine::{
 };
 use crate::models::message::{Message, MessageContent};
 
+/// Length of history after replacing `old_count` old messages with one boundary.
+/// A one-message compaction keeps the count equal but still summarizes content.
+fn post_compaction_len(original_len: usize, old_count: usize) -> usize {
+    original_len.saturating_sub(old_count).saturating_add(1)
+}
+
 /// Compact messages in-place: summarize old messages via API and replace with a boundary.
 pub async fn compact_messages(
     messages: &mut Vec<Message>,
@@ -181,15 +187,19 @@ pub async fn compact_messages(
         },
     };
 
-    *messages = vec![boundary];
-    messages.extend(recent_messages);
-    if messages.len() >= original_len {
+    // Compute the post-compaction length BEFORE mutating history. A
+    // one-message compaction keeps the count equal but still summarizes a
+    // potentially large message, so only a strict increase is no-progress.
+    let compacted_len = post_compaction_len(original_len, old_count);
+    if compacted_len > original_len {
         return Err(EngineError {
             code: "compact_no_progress".to_string(),
             message: "Compaction made no progress: history did not shrink".to_string(),
             details: None,
         });
     }
+    *messages = vec![boundary];
+    messages.extend(recent_messages);
 
     let _ = tx.send(EngineEvent::Progress {
         tool_use_id: String::new(),
@@ -320,9 +330,27 @@ pub async fn context_overflow_compact(
                 eprintln!("Auto-compact done, {} messages remaining", messages.len());
             }
             Ok(_) | Err(_) => {
-                eprintln!("Auto-compact summary failed, truncating instead");
+                // Summary generation failed. The dropped prefix must leave an
+                // in-band marker so the model is not handed a history that
+                // begins mid-exchange with no signal (issue #560).
+                let dropped_count = split;
+                eprintln!(
+                    "Auto-compact summary failed, dropping {} messages with a boundary marker",
+                    dropped_count
+                );
                 let recent = messages[split..].to_vec();
                 messages.clear();
+                messages.push(Message {
+                    uuid: uuid::Uuid::new_v4().to_string(),
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    content: MessageContent::System {
+                        subtype: crate::models::message::SystemSubtype::CompactBoundary,
+                        content: format!(
+                            "[Conversation compacted: summary generation failed, {} earlier messages were dropped]",
+                            dropped_count
+                        ),
+                    },
+                });
                 messages.extend(recent);
 
                 if messages.len() > 10 {
@@ -341,4 +369,28 @@ pub async fn context_overflow_compact(
             tool_use_id: None,
         })
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Regression (issue #560): a one-message compaction keeps the count equal
+    // but must count as success, not compact_no_progress.
+    #[test]
+    fn one_message_compaction_counts_as_progress() {
+        let original = 2; // one old + one recent
+        let compacted = post_compaction_len(original, 1);
+        assert_eq!(compacted, original);
+        assert!(
+            compacted <= original,
+            "one-message compaction must be progress"
+        );
+    }
+
+    #[test]
+    fn multi_message_compaction_shrinks_history() {
+        let original = 10;
+        assert!(post_compaction_len(original, 5) < original);
+    }
 }

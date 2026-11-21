@@ -186,6 +186,13 @@ pub struct KervanConfig {
     /// Maximum chars before tool output is persisted to disk (default 200_000).
     #[serde(default = "default_tool_output_threshold_chars")]
     pub tool_output_threshold_chars: usize,
+    /// Total byte budget for all project instruction files combined (default 16 KB).
+    /// Applied in deterministic order: AGENTS.md → .kervan/KERVAN.md → KERVAN.md.
+    #[serde(default = "default_project_instructions_max_total_bytes")]
+    pub project_instructions_max_total_bytes: usize,
+    /// Per-file byte cap for one project instruction file (default 32 KB).
+    #[serde(default = "default_project_instructions_max_file_bytes")]
+    pub project_instructions_max_file_bytes: usize,
     /// Hard cap on agent turns per query. None (default) = unbounded — the
     /// loop runs until the model stops issuing tool calls. Headless engines
     /// set their own tighter limits regardless of this knob.
@@ -1216,6 +1223,14 @@ pub const fn default_tool_output_threshold_chars() -> usize {
     200_000
 }
 
+pub const fn default_project_instructions_max_total_bytes() -> usize {
+    16 * 1024
+}
+
+pub const fn default_project_instructions_max_file_bytes() -> usize {
+    32 * 1024
+}
+
 static TOOL_OUTPUT_THRESHOLD: AtomicUsize = AtomicUsize::new(default_tool_output_threshold_chars());
 
 /// Set the process-wide tool-output threshold.
@@ -1234,6 +1249,30 @@ pub fn init_tool_output_threshold(chars: usize) {
 /// so a tighter tool limit always wins.
 pub fn tool_output_threshold() -> usize {
     TOOL_OUTPUT_THRESHOLD.load(Ordering::Relaxed)
+}
+
+static PROJECT_INSTRUCTIONS_MAX_TOTAL_BYTES: AtomicUsize =
+    AtomicUsize::new(default_project_instructions_max_total_bytes());
+static PROJECT_INSTRUCTIONS_MAX_FILE_BYTES: AtomicUsize =
+    AtomicUsize::new(default_project_instructions_max_file_bytes());
+
+/// Initialize the instruction-injection caps from config (called once at boot).
+pub fn init_project_instruction_caps(total_bytes: usize, per_file_bytes: usize) {
+    set_project_instruction_caps(total_bytes, per_file_bytes);
+}
+
+/// Update the instruction-injection caps (config reload / live edit).
+pub fn set_project_instruction_caps(total_bytes: usize, per_file_bytes: usize) {
+    PROJECT_INSTRUCTIONS_MAX_TOTAL_BYTES.store(total_bytes, Ordering::Relaxed);
+    PROJECT_INSTRUCTIONS_MAX_FILE_BYTES.store(per_file_bytes, Ordering::Relaxed);
+}
+
+pub fn project_instructions_max_total_bytes() -> usize {
+    PROJECT_INSTRUCTIONS_MAX_TOTAL_BYTES.load(Ordering::Relaxed)
+}
+
+pub fn project_instructions_max_file_bytes() -> usize {
+    PROJECT_INSTRUCTIONS_MAX_FILE_BYTES.load(Ordering::Relaxed)
 }
 
 static BASH_MAX_TIMEOUT_MS: AtomicU64 = AtomicU64::new(default_bash_max_timeout_ms());
@@ -1375,6 +1414,8 @@ impl Default for KervanConfig {
             context_window: default_context_window(),
             auto_compact_threshold_ratio: default_compact_threshold(),
             tool_output_threshold_chars: default_tool_output_threshold_chars(),
+            project_instructions_max_total_bytes: default_project_instructions_max_total_bytes(),
+            project_instructions_max_file_bytes: default_project_instructions_max_file_bytes(),
             max_turns: None,
             max_budget_usd: None,
             max_tokens: default_max_tokens(),
@@ -2154,6 +2195,8 @@ pub fn is_allowed_config_key(key: &str) -> bool {
             | "auto_compact_threshold_ratio"
             | "max_retries_per_model"
             | "tool_output_threshold_chars"
+            | "project_instructions_max_total_bytes"
+            | "project_instructions_max_file_bytes"
             | "bash_max_timeout_ms"
             // Env pass-through for Bash children. Allowed so it is hot-reloadable
             // instead of needing a restart, but privileged below: it widens what
@@ -2419,6 +2462,13 @@ pub fn apply_config_mutation(
         set_bash_max_timeout_ms(new_cfg.bash_max_timeout_ms);
     } else if key == "tool_output_threshold_chars" {
         set_tool_output_threshold(new_cfg.tool_output_threshold_chars);
+    } else if key == "project_instructions_max_total_bytes"
+        || key == "project_instructions_max_file_bytes"
+    {
+        set_project_instruction_caps(
+            new_cfg.project_instructions_max_total_bytes,
+            new_cfg.project_instructions_max_file_bytes,
+        );
     } else if key == "bash_env_allowlist" {
         set_bash_env_allowlist(new_cfg.bash_env_allowlist.clone());
     }
@@ -2539,6 +2589,10 @@ pub fn reload_config_from_path_with_cwd(
     }
 
     set_tool_output_threshold(new_cfg.tool_output_threshold_chars);
+    set_project_instruction_caps(
+        new_cfg.project_instructions_max_total_bytes,
+        new_cfg.project_instructions_max_file_bytes,
+    );
     set_bash_max_timeout_ms(new_cfg.bash_max_timeout_ms);
     set_max_parallel_tools(new_cfg.max_parallel_tools);
     set_bash_env_allowlist(new_cfg.bash_env_allowlist.clone());

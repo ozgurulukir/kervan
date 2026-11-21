@@ -9,76 +9,207 @@ use crate::models::message::{ContentBlock, Message, MessageContent, SystemSubtyp
 
 /// Load project instructions from AGENTS.md, .kervan/KERVAN.md, and KERVAN.md.
 ///
-/// Combines all existing non-empty files without shadowing (#508). Each file block
-/// is labeled with its relative path and size, capped to prevent context explosion.
+/// Combines all existing non-empty files without shadowing (#508). Each block
+/// is labeled with its relative path, true size and modified date. A per-file
+/// cap and a cumulative total budget bound the injected size; candidate order
+/// is deterministic: AGENTS.md → .kervan/KERVAN.md → KERVAN.md, so the last
+/// files are the first to be truncated when the budget runs out.
 pub fn load_project_instructions(cwd: &Path) -> Option<String> {
-    const MAX_FILE_BYTES: usize = 32 * 1024;
+    load_project_instructions_with_caps(
+        cwd,
+        crate::config::project_instructions_max_file_bytes(),
+        crate::config::project_instructions_max_total_bytes(),
+    )
+}
+
+/// Read at most `max_bytes + 1` bytes so an oversized file is never fully
+/// loaded into RAM. Returns the (possibly truncated) body and the true file
+/// size from metadata. UTF-8 boundaries are respected so a multi-byte char at
+/// the cap is never sliced in half.
+fn read_instruction_file(path: &Path, max_bytes: usize) -> std::io::Result<(String, usize)> {
+    use std::io::Read;
+    let file_size = std::fs::metadata(path)?.len() as usize;
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut buf)?;
+    let mut end = buf.len().min(max_bytes);
+    while end > 0 && std::str::from_utf8(&buf[..end]).is_err() {
+        end -= 1;
+    }
+    let content = String::from_utf8_lossy(&buf[..end]).into_owned();
+    Ok((content, file_size))
+}
+
+/// Separator injected between rendered instruction blocks.
+const BLOCK_SEPARATOR: &str = "\n\n---\n\n";
+
+/// Longest UTF-8-safe prefix of `s` that fits in `max_bytes`.
+fn truncate_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+/// Body of a truncated block: UTF-8-safe content plus the visible warning
+/// marker. The marker is kept whenever it fits; when the remaining budget is
+/// too small even for the marker, the content is still emitted so a tiny total
+/// cap does not drop the first file entirely.
+fn fit_truncated_body(content: String, byte_len: usize, body_budget: usize) -> String {
+    let mut body = content;
+    truncate_utf8(&mut body, body_budget);
+    loop {
+        let warning = format!(
+            "\n\n[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
+            body.len(),
+            byte_len
+        );
+        if body.len() + warning.len() <= body_budget {
+            body.push_str(&warning);
+            return body;
+        }
+        let overflow = body.len() + warning.len() - body_budget;
+        if overflow >= body.len() {
+            // Not enough room for the marker even with zero content.
+            return body;
+        }
+        let target = body.len() - overflow;
+        truncate_utf8(&mut body, target);
+    }
+}
+
+/// Visible stand-in for a file that could not fit even its header. Returns
+/// `None` when the marker itself would exceed the remaining budget, so the
+/// caller never overshoots (issue #560).
+pub(crate) fn omission_marker(label: &str, remaining: usize) -> Option<String> {
+    let marker = format!("## {} — omitted: budget\n\n", label);
+    (marker.len() <= remaining).then_some(marker)
+}
+
+/// Caps-aware loader. Separate from the public entry point so tests can pin
+/// small budgets without touching process-wide config state.
+pub fn load_project_instructions_with_caps(
+    cwd: &Path,
+    max_file_bytes: usize,
+    max_total_bytes: usize,
+) -> Option<String> {
     let candidates = [
         ("AGENTS.md", cwd.join("AGENTS.md")),
         (".kervan/KERVAN.md", cwd.join(".kervan").join("KERVAN.md")),
         ("KERVAN.md", cwd.join("KERVAN.md")),
     ];
 
-    let mut blocks = Vec::new();
+    let mut blocks: Vec<String> = Vec::new();
+    let mut breakdown: Vec<String> = Vec::new();
+    // Count the FULL rendered block — header + body (+ warning) plus the
+    // separator between blocks — never just the body text (issue #560).
+    let mut budget_used = 0usize;
 
     for (label, path) in &candidates {
-        match std::fs::read_to_string(path) {
-            Ok(content) => {
-                let trimmed = content.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-
-                let byte_len = content.len();
-                let mtime_str = std::fs::metadata(path)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .map(|t| {
-                        let dt: chrono::DateTime<chrono::Utc> = t.into();
-                        format!(", modified {}", dt.format("%Y-%m-%d"))
-                    })
-                    .unwrap_or_default();
-
-                let body = if content.len() > MAX_FILE_BYTES {
-                    let mut end = MAX_FILE_BYTES;
-                    while !content.is_char_boundary(end) && end > 0 {
-                        end -= 1;
-                    }
-                    eprintln!(
-                        "[instructions] Truncating {} from {} bytes to {} bytes",
-                        label, byte_len, end
-                    );
-                    format!(
-                        "{}\n\n[WARNING: Truncated at {} bytes (total was {} bytes). Edit file to shorten.]",
-                        &content[..end],
-                        end,
-                        byte_len
-                    )
-                } else {
-                    content
-                };
-
-                blocks.push(format!(
-                    "## {} ({} bytes{})\n\n{}",
-                    label, byte_len, mtime_str, body
-                ));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Normal case: file simply not present
-            }
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
                 eprintln!(
                     "[instructions] Failed to read instruction file {}: {}",
                     label, e
                 );
+                continue;
             }
+        };
+        let byte_len = meta.len() as usize;
+        if byte_len == 0 {
+            continue; // truly empty file
         }
+
+        let mtime_str = meta
+            .modified()
+            .ok()
+            .map(|t| {
+                let dt: chrono::DateTime<chrono::Utc> = t.into();
+                format!(", modified {}", dt.format("%Y-%m-%d"))
+            })
+            .unwrap_or_default();
+        let header = format!("## {} ({} bytes{})\n\n", label, byte_len, mtime_str);
+
+        let sep_len = if blocks.is_empty() {
+            0
+        } else {
+            BLOCK_SEPARATOR.len()
+        };
+        let remaining = max_total_bytes.saturating_sub(budget_used.saturating_add(sep_len));
+        if remaining <= header.len() {
+            // No room for even the header. Tell the model the file exists but
+            // was dropped, so the omission is visible instead of silent
+            // (issue #560).
+            eprintln!(
+                "[instructions] Omitting {} ({} bytes): instruction budget exhausted",
+                label, byte_len
+            );
+            if let Some(marker) = omission_marker(label, remaining) {
+                budget_used = budget_used
+                    .saturating_add(sep_len)
+                    .saturating_add(marker.len());
+                breakdown.push(format!("{} omitted", label));
+                blocks.push(marker);
+            }
+            continue;
+        }
+        let body_budget = remaining - header.len();
+        let effective_cap = max_file_bytes.min(body_budget);
+
+        let (content, _) = match read_instruction_file(path, effective_cap) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                eprintln!(
+                    "[instructions] Failed to read instruction file {}: {}",
+                    label, e
+                );
+                continue;
+            }
+        };
+        if effective_cap > 0 && content.trim().is_empty() {
+            continue; // whitespace-only file
+        }
+
+        let body = if byte_len > effective_cap {
+            eprintln!(
+                "[instructions] Truncating {} from {} bytes to {} bytes",
+                label,
+                byte_len,
+                content.len()
+            );
+            fit_truncated_body(content, byte_len, body_budget)
+        } else {
+            content
+        };
+
+        let block = format!("{}{}", header, body);
+        budget_used = budget_used
+            .saturating_add(sep_len)
+            .saturating_add(block.len());
+        breakdown.push(format!("{} {}", label, byte_len));
+        blocks.push(block);
     }
+
+    // One greppable line per load, on the happy path too (issue #548).
+    eprintln!(
+        "project instructions: {} B from {} files ({})",
+        budget_used,
+        breakdown.len(),
+        breakdown.join(", ")
+    );
 
     if blocks.is_empty() {
         None
     } else {
-        Some(blocks.join("\n\n---\n\n"))
+        Some(blocks.join(BLOCK_SEPARATOR))
     }
 }
 
@@ -277,6 +408,23 @@ pub fn filter_cached_rules(cached: &[CachedRule], recent_file_paths: &[String]) 
         .collect()
 }
 
+/// Whether a string looks like a file path: it has a separator or a real
+/// extension. Used to pick path mentions out of tool-result text so bare
+/// filenames (`main.rs`) activate `paths:`-scoped rules too (issue #560).
+fn is_path_like(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if s.contains('/') || s.contains('\\') {
+        return true;
+    }
+    std::path::Path::new(s)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| !ext.is_empty())
+}
+
 /// Extract file paths mentioned in the most recent N messages.
 ///
 /// Looks for file_path, file, path, pattern, cwd, and directory fields in
@@ -294,7 +442,7 @@ pub fn extract_recent_file_paths(messages: &[Message], max_messages: usize) -> V
                         if let Some(content) = block.get("content").and_then(|c| c.as_str()) {
                             // Extract file paths that appear in tool results
                             for line in content.lines().take(50) {
-                                if line.contains('/') || line.contains("\\.") {
+                                if is_path_like(line) {
                                     paths.push(line.trim().to_string());
                                 }
                             }
@@ -426,7 +574,7 @@ pub fn build_api_request(messages: &[Message], config: &QueryLoopConfig) -> Crea
     // turns receive it: re-appending the reminder to every tool-result
     // continuation turn made the model re-acknowledge the same content
     // (e.g. the session memory summary) after each tool call.
-    if let Some(reminder) = build_dynamic_reminder(config) {
+    if let Some(reminder) = build_dynamic_reminder(config, messages.len()) {
         if api_messages.last().is_some_and(is_user_text_turn) {
             if let Some(last_msg) = api_messages.last_mut() {
                 // Append the reminder to the existing user message content
@@ -726,7 +874,10 @@ fn format_file_list(label: &str, files: &[String]) -> String {
 /// This content is kept out of the system prompt so that the cached prefix
 /// remains stable.  The reminder is appended as a user message — the model
 /// still sees it, but it doesn't invalidate the prompt cache.
-pub fn build_dynamic_reminder(config: &QueryLoopConfig) -> Option<String> {
+pub fn build_dynamic_reminder(
+    config: &QueryLoopConfig,
+    live_message_count: usize,
+) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
 
     // Git status — changes every turn as files are edited
@@ -761,7 +912,7 @@ pub fn build_dynamic_reminder(config: &QueryLoopConfig) -> Option<String> {
         let memory = sm.get();
         if !memory.is_empty() {
             parts.push(format!("# Session Memory\n\n{}", memory));
-            let age = sm.messages_since_update(config.recent_messages_for_rules.len());
+            let age = sm.messages_since_update(live_message_count);
             if let Some(note) = summary_freshness_note(age) {
                 parts.push(note);
             }
@@ -1152,5 +1303,27 @@ mod compact_boundary_tests {
             request.messages[0].get("content").and_then(|c| c.as_str()),
             Some("first part\n\nsecond part")
         );
+    }
+}
+
+#[cfg(test)]
+mod path_like_tests {
+    use super::is_path_like;
+
+    // Regression (issue #560): a bare filename with a real extension must be
+    // recognized as a path; the old `contains("\\.")` heuristic missed it.
+    #[test]
+    fn bare_filename_with_extension_is_path_like() {
+        assert!(is_path_like("main.rs"));
+        assert!(is_path_like("  notes.md  "));
+        assert!(is_path_like("src/lib.rs"));
+        assert!(is_path_like(".kervan/config.json"));
+    }
+
+    #[test]
+    fn prose_and_empty_strings_are_not_path_like() {
+        assert!(!is_path_like(""));
+        assert!(!is_path_like("   "));
+        assert!(!is_path_like("all done"));
     }
 }

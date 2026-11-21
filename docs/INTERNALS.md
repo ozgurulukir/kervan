@@ -214,7 +214,7 @@ The system prompt is split into **static** (cached) and **dynamic** (per-turn) p
 
 1. Core system prompt (or custom override)
 2. Working directory + "show full content" instruction
-3. Project instructions from `KERVAN.md`
+3. Project instructions from `AGENTS.md` → `.kervan/KERVAN.md` → `KERVAN.md`, in that order, under a combined `project_instructions_max_total_bytes` budget. Each file is cut at `min(project_instructions_max_file_bytes, remaining total)`; a cut file gets a visible truncation notice, and a file with no room for even its header is replaced by an omission marker so the model knows it exists.
 4. Project rules from `.kervan/rules/*.md` (path-filtered against recent files)
 5. Append system prompt = **skills** + **long-term memory** + **evolution prompt**
 
