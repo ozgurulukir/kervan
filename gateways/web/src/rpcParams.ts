@@ -10,9 +10,9 @@
  *
  * Schemas mirror `ts-ipc/protocol/payloads.ts` for exactly the methods in
  * rpcAllowlist.ts. A new allowlisted method MUST add its schema here —
- * `requireRpcSchema` fails closed for methods without one. Deliberate
- * omissions: cronAdd's optional `cwd` (the browser never sends it; dropping
- * it keeps a forged schedule pinned to the session's own directory).
+ * an unmapped method fails closed. Durable mutators have no schema at all,
+ * so even a forged direct call cannot reach the daemon. No remaining method
+ * accepts a `cwd`: path containment is enforced at the handshake instead.
  */
 
 type ParamSpec =
@@ -33,7 +33,6 @@ const RPC_PARAM_SCHEMAS: Readonly<
     max_results: { kind: "number?", min: 1, max: 100 },
   },
   projectsList: null,
-  projectsNew: { cwd: { kind: "string" }, description: { kind: "string?" } },
   // Model panel
   "config.model": null,
   switchModel: { model: { kind: "string" } },
@@ -47,31 +46,16 @@ const RPC_PARAM_SCHEMAS: Readonly<
   },
   specShow: { feature_name: { kind: "string" } },
   specStatus: { feature_name: { kind: "string" } },
-  specRun: {
-    feature_name: { kind: "string" },
-    task_id: { kind: "stringOrNull" },
-  },
   specEdit: { feature_name: { kind: "string" }, phase: { kind: "string" } },
   // Git / memory
-  gitCommit: { message: { kind: "string" } },
   memoryList: null,
   memoryAdd: { content: { kind: "string" }, category: { kind: "string?" } },
-  memoryDelete: { id: { kind: "string" } },
-  // Cron panel (see module comment for the omitted `cwd`)
   cronList: null,
-  cronAdd: {
-    name: { kind: "string" },
-    schedule: { kind: "string" },
-    prompt: { kind: "string" },
-  },
-  cronToggle: { id: { kind: "string" } },
-  cronRemove: { id: { kind: "string" } },
   // MCP panel
   listMcpServers: null,
   mcpRefresh: { server: { kind: "string?" } },
   // Tasks panel
   taskList: null,
-  taskCreate: { description: { kind: "string" }, prompt: { kind: "string" } },
   taskStop: { task_id: { kind: "string" } },
   // Graph & DAG panel
   teamList: null,

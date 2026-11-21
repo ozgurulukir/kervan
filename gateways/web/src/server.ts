@@ -49,6 +49,12 @@ import {
 } from "./permissionGate.js";
 import { securityResponseHeaders } from "./securityHeaders.js";
 import { sanitizeAttachments } from "./attachments.js";
+import {
+  ALLOWED_ROOTS_ENV,
+  canonicalizePath,
+  isAllowedWorkspace,
+  loadAllowedRoots,
+} from "./workspaceRoots.js";
 
 /**
  * initialize response. The additive `client_id` is this connection's
@@ -85,6 +91,32 @@ function loadExpectedToken(): string {
     }
   } catch {}
   return crypto.randomBytes(16).toString("hex");
+}
+
+/**
+ * Build the startup banner. `token` is a parameter so tests can prove that no
+ * source (env, config, generated) reaches a log line; it is never interpolated
+ * into the output. The operator supplies the token from their own config.
+ */
+export function startupLogLines(
+  host: string,
+  port: number,
+  token: string,
+  cwd: string,
+  daemonPid: number,
+  publicDir: string,
+): string[] {
+  const displayHost = host === "0.0.0.0" ? "localhost" : host;
+  void token;
+  return [
+    `\nKervan Web running at http://${displayHost}:${port}/?token=[REDACTED]`,
+    `   Address: ${displayHost}:${port}`,
+    "   Auth: set KERVAN_WEB_TOKEN or web.token in config, then append the token to the URL above",
+    `   Host: ${host} (localhost-only default; use --host 0.0.0.0 for LAN access)`,
+    `   CWD: ${cwd}`,
+    `   Daemon: pid=${daemonPid}`,
+    `   Public: ${publicDir}\n`,
+  ];
 }
 
 /**
@@ -285,6 +317,12 @@ async function main() {
       : (cfg.web?.port ?? DEFAULT_WEB_PORT);
   const cwd = process.cwd();
   const expectedToken = loadExpectedToken();
+  const allowedRoots = loadAllowedRoots(
+    process.env[ALLOWED_ROOTS_ENV],
+    cwd,
+    (message) => logger.warn(`[web] ${message}`),
+  );
+  logger.info(`Allowed workspace roots: ${allowedRoots.join(", ")}`);
 
   // ── Crash containment (#421) ──
   // One socket error or one malformed header must not kill the gateway and
@@ -448,7 +486,7 @@ async function main() {
   async function runTrustCardFlow(
     ws: WebSocket,
     daemonSocket: string,
-    wsCwd: string,
+    grantPath: string,
     session: string,
   ): Promise<void> {
     await new Promise<void>((resolve) => {
@@ -485,11 +523,11 @@ async function main() {
           const res = await grantWorkspaceTrust(new IpcClient(), {
             socketPath: daemonSocket,
             cwd,
-            path: wsCwd,
+            path: grantPath,
             scope: choice,
           });
           logger.info(
-            `[trust] granted ${choice} via web card (session=${session}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
+            `[trust] granted ${choice} via web card (session=${session}, path=${grantPath}, sha=${String(res?.entry?.path_sha256 || "").slice(0, 12)}…)`,
           );
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
@@ -511,8 +549,8 @@ async function main() {
                 type: "trustError",
                 data: {
                   session,
-                  message: `trust.add failed: ${err?.message || err}`,
-                  remediation: trustGrantRemediation(wsCwd),
+                  message: "Trust grant failed; see gateway log.",
+                  remediation: trustGrantRemediation(grantPath),
                 },
               }),
             );
@@ -543,10 +581,39 @@ async function main() {
     }
     const queryCwd = reqUrl.searchParams.get("cwd");
     const requestedSession = reqUrl.searchParams.get("session");
-    const isHome =
-      requestedSession === "home" || (!queryCwd && !requestedSession);
-    const wsCwd = queryCwd || cwd;
-    const sharedSessionId = requestedSession || (isHome ? "home" : "web");
+    // Session ids are gateway-issued. Only the shared `home` session may be
+    // requested explicitly; forwarding arbitrary ids would let one tab read
+    // another tab's shared session.
+    if (requestedSession !== null && requestedSession !== "home") {
+      logger.warn("[web-auth] rejected client-supplied session id");
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          message:
+            "Client-supplied session ids are not accepted; only the shared 'home' session may be requested.",
+        }),
+      );
+      ws.close();
+      return;
+    }
+    const canonicalCwd = canonicalizePath(queryCwd || cwd);
+    if (
+      canonicalCwd === null ||
+      !isAllowedWorkspace(canonicalCwd, allowedRoots)
+    ) {
+      logger.warn("[web-auth] rejected workspace outside the allowed roots");
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          message: "Workspace path is not in the gateway's allowed roots.",
+        }),
+      );
+      ws.close();
+      return;
+    }
+    const wsCwd = canonicalCwd;
+    const isHome = requestedSession === "home" || !queryCwd;
+    const sharedSessionId = isHome ? "home" : "web";
     logger.info(
       `WebSocket client connected (cwd: ${wsCwd}, session: ${sharedSessionId})`,
     );
@@ -588,51 +655,76 @@ async function main() {
       // interactive here: show the trust card and wait for the decision.
       const trustData = isWorkspaceUntrustedError(err);
       if (trustData) {
+        const cardPath =
+          typeof trustData.canonical_path === "string"
+            ? canonicalizePath(trustData.canonical_path)
+            : null;
+        if (cardPath === null || !isAllowedWorkspace(cardPath, allowedRoots)) {
+          logger.warn(
+            "[web-auth] refused trust card for an unvalidated workspace",
+          );
+          ws.send(
+            JSON.stringify({
+              type: "error",
+              message:
+                "Workspace is not in the gateway's allowed roots; no trust grant offered.",
+            }),
+          );
+          ws.close();
+          return;
+        }
         logger.warn(
-          `[trust] untrusted workspace (session=${sharedSessionId}, cwd=${wsCwd}): ${trustData.canonical_path}`,
+          `[trust] untrusted workspace (session=${sharedSessionId}, cwd=${wsCwd}): ${cardPath}`,
         );
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(
             JSON.stringify({
               type: "trustCard",
               data: {
-                canonical_path: trustData.canonical_path,
+                canonical_path: cardPath,
                 path_sha256: trustData.path_sha256,
                 reason: trustData.reason,
                 remediation: trustData.remediation,
-                message: err.message,
+                message: `Workspace trust is required for ${cardPath}.`,
                 cwd: wsCwd,
                 session: sharedSessionId,
               },
             }),
           );
         }
-        await runTrustCardFlow(ws, daemon.socket, wsCwd, sharedSessionId);
+        await runTrustCardFlow(ws, daemon.socket, cardPath, sharedSessionId);
         return;
       }
       logger.error(`IPC init failed: ${err.message}`);
       ws.send(
         JSON.stringify({
           type: "error",
-          message: `Failed to connect to daemon: ${err.message}`,
+          message: "Failed to connect to daemon; see gateway log.",
         }),
       );
       ws.close();
       return;
     }
 
-    // This connection's shared-session client id. null = legacy daemon that
-    // never assigned one (ownership filtering disabled, old accept-all
-    // behavior — mirrors the telegram gateway).
-    let ownClientId: number | null =
-      typeof initResult?.client_id === "number" ? initResult.client_id : null;
-    // Observability: knowing whether stream/event filtering is actually
-    // enforced saves an entire diagnosis session when foreign/other-tab
-    // events show up in a tab.
+    // A daemon that omits client_id cannot tell this tab's stream from
+    // another client's; the shared ownership gate would forward everything.
+    // Fail the connection closed instead of degrading to accept-all.
+    if (typeof initResult?.client_id !== "number") {
+      logger.warn(
+        "[web-auth] daemon initialize omitted client_id — refusing connection",
+      );
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          message: "Daemon did not issue a client id; connection refused.",
+        }),
+      );
+      ws.close();
+      return;
+    }
+    let ownClientId: number = initResult.client_id;
     logger.info(
-      ownClientId !== null
-        ? `Ownership gate ACTIVE (client_id=${ownClientId}, session=${sharedSessionId})`
-        : `Ownership gate INACTIVE (legacy daemon, no client_id, session=${sharedSessionId})`,
+      `Ownership gate ACTIVE (client_id=${ownClientId}, session=${sharedSessionId})`,
     );
     // This tab's in-flight turns (submit/compact RPCs not yet resolved) —
     // guards terminal stream events, mirroring telegram's pending-resolver
@@ -652,7 +744,7 @@ async function main() {
         ws.send(
           JSON.stringify({
             type: "error",
-            message: `Daemon disconnected: ${err.message}`,
+            message: "Daemon disconnected; see gateway log.",
           }),
         );
         ws.close();
@@ -985,7 +1077,13 @@ async function main() {
             );
         }
       } catch (err: any) {
-        ws.send(JSON.stringify({ type: "error", message: err.message }));
+        logger.error(`[web] message handler failed: ${err?.message || err}`);
+        ws.send(
+          JSON.stringify({
+            type: "error",
+            message: "Internal error; see gateway log.",
+          }),
+        );
       }
     });
 
@@ -1011,14 +1109,16 @@ async function main() {
   });
 
   server.listen(port, host, () => {
-    const displayUrl = `http://${host === "0.0.0.0" ? "localhost" : host}:${port}/?token=${expectedToken}`;
-    logger.info(`\n⛵ Kervan Web running at ${displayUrl}`);
-    logger.info(
-      `   Host: ${host} (localhost-only default; use --host 0.0.0.0 for LAN access)`,
-    );
-    logger.info(`   CWD: ${cwd}`);
-    logger.info(`   Daemon: pid=${daemon.pid}`);
-    logger.info(`   Public: ${PUBLIC_DIR}\n`);
+    for (const line of startupLogLines(
+      host,
+      port,
+      expectedToken,
+      cwd,
+      daemon.pid,
+      PUBLIC_DIR,
+    )) {
+      logger.info(line);
+    }
   });
 }
 

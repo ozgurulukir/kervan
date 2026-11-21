@@ -12,8 +12,8 @@
   },
   "gateways/telegram/src/handlers.ts": 772,
   "gateways/web/public/app.js": {
-    "max": 4418,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 4466,
+    "reason": "surface rejected RPC actions and guard RPC error messages (#578)"
   },
   "gateways/web/public/smartui.js": {
     "max": 2393,
@@ -21,8 +21,8 @@
   },
   "gateways/web/src/mailboxApi.ts": 428,
   "gateways/web/src/server.ts": {
-    "max": 1041,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1141,
+    "reason": "contain browser workspace roots and gate mutating RPC actions (#578)"
   },
   "gateways/web/src/visualizer.ts": 375,
   "gateways/whatsapp/src/commands.ts": 380,
