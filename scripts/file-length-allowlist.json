@@ -421,14 +421,20 @@
     "max": 428,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/glob_tool.rs": 455,
-  "kervan-core/src/tools/builtins/grep_tool.rs": 486,
+  "kervan-core/src/tools/builtins/glob_tool.rs": {
+    "max": 553,
+    "reason": "containment and output-bound tests for search tools (#570, #571)"
+  },
+  "kervan-core/src/tools/builtins/grep_tool.rs": {
+    "max": 566,
+    "reason": "containment and output-bound tests for search tools (#570, #571)"
+  },
   "kervan-core/src/tools/builtins/mailbox_tool.rs": 986,
   "kervan-core/src/tools/builtins/memory_search_tool.rs": 360,
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": 583,
   "kervan-core/src/tools/builtins/path_utils.rs": {
-    "max": 441,
-    "reason": "path containment and pointer resolution utilities from #504 (#509)"
+    "max": 445,
+    "reason": "containment and output-bound tests for search tools (#570, #571)"
   },
   "kervan-core/src/tools/builtins/project_tool_tests.rs": 427,
   "kervan-core/src/tools/builtins/remote_proxy.rs": {

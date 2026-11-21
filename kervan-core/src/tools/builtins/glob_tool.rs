@@ -124,29 +124,27 @@ impl Tool for GlobTool {
     }
 }
 
-/// A result is usable only when every component from `base_dir` down to it is
-/// a real entry (no symlinks) and the leaf is a regular file. The `glob` crate
-/// resolves symlinked directories and `Path::is_file` follows links, so either
-/// would otherwise leak paths outside the workspace.
-fn is_contained_regular_file(path: &Path, base_dir: &Path) -> bool {
+/// A result is usable when it lies under `base_dir` and its fully resolved
+/// target is still inside an allowed root (`cwd` or the granted base). The
+/// `glob` crate follows symlinks, so an in-workspace link is listed while a
+/// link that resolves outside the workspace is dropped — the same boundary
+/// rule the path validator applies.
+fn is_contained_regular_file(path: &Path, base_dir: &Path, cwd: &Path) -> bool {
     let Ok(rel) = path.strip_prefix(base_dir) else {
         return false;
     };
     if rel.as_os_str().is_empty() {
         return false;
     }
-    let mut current = base_dir.to_path_buf();
-    for component in rel.components() {
-        current.push(component);
-        match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => return false,
-            Ok(_) => {}
-            Err(_) => return false,
-        }
-    }
-    std::fs::symlink_metadata(path)
-        .map(|meta| meta.is_file())
-        .unwrap_or(false)
+    let Ok(resolved) = path.canonicalize() else {
+        return false;
+    };
+    resolved.is_file()
+        && crate::tools::builtins::path_utils::is_within_canonical_boundaries(
+            &resolved,
+            cwd,
+            &[base_dir.to_path_buf()],
+        )
 }
 
 /// Core glob search function exposed for testing.
@@ -181,7 +179,7 @@ pub fn glob_search(
     let mut truncated = false;
 
     for path in entries.flatten() {
-        if !is_contained_regular_file(&path, base_dir) {
+        if !is_contained_regular_file(&path, base_dir, cwd) {
             continue;
         }
         if files.len() >= max_results {
@@ -477,6 +475,38 @@ mod tests {
                 pattern
             );
         }
+    }
+
+    /// In-workspace symlinks stay usable: only links that resolve outside the
+    /// workspace are hidden.
+    #[cfg(unix)]
+    #[test]
+    fn test_glob_search_lists_in_workspace_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/report.txt"), "inside").unwrap();
+        symlink(root.join("docs"), root.join("alias")).unwrap();
+        symlink(root.join("docs/report.txt"), root.join("link.txt")).unwrap();
+
+        let by_alias = glob_search("alias/*.txt", &root, &root, 100).unwrap();
+        assert!(
+            by_alias
+                .files
+                .iter()
+                .any(|f| f.ends_with("alias/report.txt")),
+            "in-workspace symlinked directory must be listed: {:?}",
+            by_alias.files
+        );
+
+        let top = glob_search("*.txt", &root, &root, 100).unwrap();
+        assert!(
+            top.files.iter().any(|f| f.ends_with("link.txt")),
+            "in-workspace symlinked file must be listed: {:?}",
+            top.files
+        );
     }
 
     #[cfg(unix)]
