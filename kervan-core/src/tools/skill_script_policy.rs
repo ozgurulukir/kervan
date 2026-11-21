@@ -15,9 +15,19 @@ use serde_json::Value;
 /// `&&` / `||` are redundant now that `&` and `|` are listed; they stay as
 /// belt-and-braces so a future relaxation of the single-char entries cannot
 /// silently re-open chaining.
-const SKILL_SCRIPT_FORBIDDEN: [&str; 15] = [
+pub(crate) const SKILL_SCRIPT_FORBIDDEN: [&str; 15] = [
     ";", "|", "&", "&&", "||", "$", "$(", "`", ">", "<", "{", "}", "\\", "\n", "\r",
 ];
+
+/// True when `command` contains a sequence that can compose, redirect, or
+/// expand a second command (chaining, piping, substitution, redirection,
+/// brace expansion, escaping, or a second line). Shared with the permission
+/// rule matcher so an allow glob can never authorize a compound command.
+pub(crate) fn contains_shell_control(command: &str) -> bool {
+    SKILL_SCRIPT_FORBIDDEN
+        .iter()
+        .any(|needle| command.contains(needle))
+}
 
 /// `-c` is refused outright: `bash -c '<anything>'` hands an arbitrary program
 /// to a shell, which no path-prefix check can constrain. Shells accept CLUSTERED

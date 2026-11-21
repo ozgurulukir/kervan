@@ -141,8 +141,8 @@ pub enum PermissionResult {
 Step 1: deny rule check (highest priority)
   → match → return Deny
 
-Step 2: BypassPermissions mode
-  → return Allow (skips all subsequent checks)
+Step 2: headless toolbelt overlay (runtime seeds, headless only)
+  → match → return Allow
 
 Step 3: allow rule check
   → match → return Allow
@@ -150,14 +150,29 @@ Step 3: allow rule check
 Step 4: ask rule check
   → match → return Ask
 
-Step 5: Plan mode
-  → read-only tools (Read/Grep/Glob/Search) → Allow
+Step 5: BypassPermissions mode
+  → return Allow (deny and ask rules above still win)
+
+Step 6: Plan mode
+  → tools declaring `is_read_only` → Allow
   → everything else → Ask
 
-Step 6: default → Ask
+Step 7: default → Ask
 ```
 
-**Key design**: deny rules are always checked first, ensuring that even in BypassPermissions mode, dangerous operations are still blocked.
+**Key design**: deny rules are always checked first, and ask rules are checked
+before BypassPermissions, so neither a bypass mode nor a broad allow rule can
+skip a configured deny or ask. In Plan mode the decision uses the tool's
+declared `is_read_only` property, never a substring of its name.
+
+**Shell chaining**: an allow or ask rule whose content is a glob may only
+authorize the first shell segment. A command containing `;`, `&`, `|`, `$(...)`,
+backticks, process substitution, redirection (`>`, `<`), brace expansion,
+escaping, or a newline does not match the rule and falls through to the ask
+path. The only exception is an exact allow-always grant: it records the full
+serialized input the operator saw in the prompt, and that exact input is
+honored even when it chains. Deny rules are unrestricted, so a compound
+command cannot hide a denied operation.
 
 ### glob_matches() — wildcard matching
 
@@ -570,8 +585,8 @@ resolve:
   an _unrestricted_ headless run (no `allowed_tools`) can reach the seeded
   tool ungated.
 
-- `"bypass"` — everything not matched by a deny rule is allowed;
-  `always_ask` rules are skipped. The snapshot is taken at daemon startup
+- `"bypass"` — everything not matched by a deny or ask rule is allowed;
+  `always_ask` rules still apply (ask is checked before bypass). The snapshot is taken at daemon startup
   and never flips the interactive session's own mode. Being a copy, it does
   not see runtime rule changes — mid-session grants and denies reach team
   workers only in `inherit` mode. The out-of-cwd write boundary

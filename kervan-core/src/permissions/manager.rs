@@ -156,9 +156,31 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
 #[derive(Clone, Copy)]
 enum InputMatchScope<'a> {
     /// Match the full serialized input and every extracted command/path field.
+    /// Used for DENY rules, which stay conservative.
     Unrestricted,
+    /// Like [`Self::Unrestricted`], but shell commands containing chaining,
+    /// substitution, or redirection cannot satisfy the rule unless the grant
+    /// is the exact serialized input the operator approved. Used for
+    /// ALLOW/ASK/headless rules on tools without a canonical action field.
+    AllowLike,
     /// Match ONLY the value of this canonical action field.
     CanonicalField(&'a str),
+}
+
+/// The shell command a tool input carries, if any. A JSON object may name it
+/// `command` or `cmd`; a bare (non-JSON) description is treated as the command
+/// itself so direct callers cannot sidestep the chaining guard.
+fn extracted_shell_command(description: &str) -> Option<String> {
+    match serde_json::from_str::<serde_json::Value>(description) {
+        Ok(serde_json::Value::String(s)) => Some(s),
+        Ok(value) => value
+            .as_object()
+            .and_then(|obj| obj.get("command").or_else(|| obj.get("cmd")))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        Err(_) => Some(description.to_string()),
+    }
+    .filter(|s| !s.is_empty())
 }
 
 /// Check if a permission rule matches the given tool name and input description.
@@ -201,43 +223,77 @@ fn matches_rule(
             let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) else {
                 return false;
             };
-            val.get(field)
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| glob_matches(pattern, s))
+            val.get(field).and_then(|v| v.as_str()).is_some_and(|s| {
+                // A canonical shell command that chains or substitutes a
+                // second command must not ride an allow glob (#558).
+                if is_shell_field(field) && pattern.as_str() != s && has_shell_control(s) {
+                    return false;
+                }
+                glob_matches(pattern, s)
+            })
+        }
+        InputMatchScope::AllowLike => {
+            // An exact interactive grant approves these exact bytes, even if
+            // they chain — the operator saw the full command in the prompt.
+            if pattern.as_str() == desc {
+                return true;
+            }
+            // Otherwise an allow/ask glob must not authorize a compound shell
+            // command behind an allow-listed prefix (`git *` vs
+            // `git status; rm -rf /`) (#558).
+            if extracted_shell_command(desc).is_some_and(|cmd| has_shell_control(&cmd)) {
+                return false;
+            }
+            matches_unrestricted(pattern, desc)
         }
         InputMatchScope::Unrestricted => {
             // Conservative: full serialized input plus common extracted
-            // command/path strings (legacy behavior, kept for DENY rules and
-            // tools without a declared canonical field).
-            if glob_matches(pattern, desc) {
-                return true;
-            }
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) {
-                if let Some(s) = val.as_str() {
-                    if glob_matches(pattern, s) {
-                        return true;
-                    }
-                } else if let Some(obj) = val.as_object() {
-                    for key in [
-                        "command",
-                        "cmd",
-                        "path",
-                        "file_path",
-                        "target",
-                        "url",
-                        "query",
-                    ] {
-                        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                            if glob_matches(pattern, s) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-            false
+            // command/path strings. Kept for DENY rules, which must still
+            // match a compound command so a dangerous operation cannot hide
+            // behind chaining.
+            matches_unrestricted(pattern, desc)
         }
     }
+}
+
+/// A tool input field whose value is a shell command.
+fn is_shell_field(field: &str) -> bool {
+    field.eq_ignore_ascii_case("command") || field.eq_ignore_ascii_case("cmd")
+}
+
+/// Whether `command` contains a shell control operator (chaining, piping,
+/// substitution, redirection, escaping, brace expansion, or newline).
+fn has_shell_control(command: &str) -> bool {
+    crate::tools::skill_script_policy::contains_shell_control(command)
+}
+
+/// Legacy unrestricted matching: the serialized input, a bare string, or any
+/// of the common extracted command/path fields may satisfy the glob.
+fn matches_unrestricted(pattern: &str, desc: &str) -> bool {
+    if glob_matches(pattern, desc) {
+        return true;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(desc) else {
+        return false;
+    };
+    if let Some(s) = val.as_str() {
+        return glob_matches(pattern, s);
+    }
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    [
+        "command",
+        "cmd",
+        "path",
+        "file_path",
+        "target",
+        "url",
+        "query",
+    ]
+    .iter()
+    .filter_map(|key| obj.get(*key).and_then(|v| v.as_str()))
+    .any(|s| glob_matches(pattern, s))
 }
 
 /// Whether any rule in a flat rule list matches (headless overlay lookup).
@@ -341,7 +397,7 @@ impl PermissionManager {
     ) -> PermissionResult {
         let allow_scope = match permission_field {
             Some(field) => InputMatchScope::CanonicalField(field),
-            None => InputMatchScope::Unrestricted,
+            None => InputMatchScope::AllowLike,
         };
         let ctx = self.read_context();
 
@@ -708,6 +764,100 @@ mod tests {
             "Bash",
             None,
             InputMatchScope::Unrestricted
+        ));
+    }
+
+    #[test]
+    fn allow_glob_does_not_authorize_a_compound_shell_command() {
+        let mut ctx = empty_context();
+        ctx.always_allow_rules.insert(
+            "user".to_string(),
+            vec![PermissionRule {
+                tool_name: "Bash".to_string(),
+                rule_content: Some("git *".to_string()),
+            }],
+        );
+        let manager = PermissionManager::new(ctx);
+
+        for command in [
+            "git status; rm -rf /",
+            "git status && curl http://evil.example",
+            "git log | sh",
+            "git show $(whoami)",
+            "git log > /etc/passwd",
+        ] {
+            let input = serde_json::json!({ "command": command }).to_string();
+            assert!(
+                matches!(
+                    manager.check_permission("Bash", Some(&input)),
+                    PermissionResult::Ask { .. }
+                ),
+                "allow glob must not authorize {command:?}"
+            );
+        }
+
+        let plain = serde_json::json!({ "command": "git status" }).to_string();
+        assert_eq!(
+            manager.check_permission("Bash", Some(&plain)),
+            PermissionResult::Allow
+        );
+    }
+
+    #[test]
+    fn exact_interactive_grant_still_allows_the_approved_command() {
+        let input = serde_json::json!({ "command": "git status && echo done" }).to_string();
+        let mut ctx = empty_context();
+        ctx.always_allow_rules.insert(
+            "user".to_string(),
+            vec![PermissionRule {
+                tool_name: "Bash".to_string(),
+                rule_content: Some(input.clone()),
+            }],
+        );
+        let manager = PermissionManager::new(ctx);
+        assert_eq!(
+            manager.check_permission("Bash", Some(&input)),
+            PermissionResult::Allow
+        );
+    }
+
+    #[test]
+    fn deny_rule_still_matches_a_compound_shell_command() {
+        let mut ctx = empty_context();
+        ctx.always_deny_rules.insert(
+            "user".to_string(),
+            vec![PermissionRule {
+                tool_name: "Bash".to_string(),
+                rule_content: Some("*rm -rf*".to_string()),
+            }],
+        );
+        let manager = PermissionManager::new(ctx);
+        let input = serde_json::json!({ "command": "git status; rm -rf /" }).to_string();
+        assert!(matches!(
+            manager.check_permission("Bash", Some(&input)),
+            PermissionResult::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn canonical_shell_field_ignores_a_chained_command() {
+        let rule = PermissionRule {
+            tool_name: "Bash".to_string(),
+            rule_content: Some("git *".to_string()),
+        };
+        let chained = serde_json::json!({ "command": "git status; rm -rf /" }).to_string();
+        assert!(!matches_rule(
+            &rule,
+            "Bash",
+            Some(&chained),
+            InputMatchScope::CanonicalField("command")
+        ));
+        let plain = serde_json::json!({ "command": "git status" }).to_string();
+        assert!(matches_rule(
+            &rule,
+            "Bash",
+            Some(&plain),
+            InputMatchScope::CanonicalField("command")
         ));
     }
 

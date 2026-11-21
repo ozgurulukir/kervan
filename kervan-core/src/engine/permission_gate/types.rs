@@ -118,13 +118,9 @@ impl PermissionRule {
 /// Shell chaining/substitution operators. A rule's prefix must never grant
 /// eligibility to an action that can run a second command the rule did not
 /// vet (`echo ok; rm -rf /`, `git status && curl ...`, `echo $(whoami)`).
+/// Reuses the skill-script policy list so the two gates cannot drift.
 fn has_shell_chaining_or_substitution(action: &str) -> bool {
-    action
-        .bytes()
-        .any(|b| matches!(b, b';' | b'|' | b'&' | b'`' | b'\n' | b'\r'))
-        || action.contains("$(")
-        || action.contains("<(")
-        || action.contains(">(")
+    crate::tools::skill_script_policy::contains_shell_control(action)
 }
 
 /// A permission request generated when a tool wants to perform an action.
