@@ -6,17 +6,18 @@ use serde_json::Value;
 /// Characters/sequences that make a Bash command ineligible for the #334
 /// bundled-script allowance: no chaining, no piping, no backgrounding, no
 /// command/variable substitution, no escaping, no redirection, no brace
-/// expansion, no newline (a second command line). Conservative on purpose — a
-/// command that can compose a second command, feed a payload into a second
-/// interpreter, or expand into different bytes than the ones inspected can
-/// escape the skill directory, which is the only thing the allowance is scoped
-/// to.
+/// expansion, no subshell grouping, no newline (a second command line).
+/// Conservative on purpose — a command that can compose a second command,
+/// feed a payload into a second interpreter, or expand into different bytes
+/// than the ones inspected can escape the skill directory, which is the only
+/// thing the allowance is scoped to. A bare `(cmd)` subshell carries none of
+/// the other needles, so the parens are listed explicitly.
 ///
 /// `&&` / `||` are redundant now that `&` and `|` are listed; they stay as
 /// belt-and-braces so a future relaxation of the single-char entries cannot
 /// silently re-open chaining.
-pub(crate) const SKILL_SCRIPT_FORBIDDEN: [&str; 15] = [
-    ";", "|", "&", "&&", "||", "$", "$(", "`", ">", "<", "{", "}", "\\", "\n", "\r",
+pub(crate) const SKILL_SCRIPT_FORBIDDEN: [&str; 17] = [
+    ";", "|", "&", "&&", "||", "$", "$(", "`", ">", "<", "{", "}", "(", ")", "\\", "\n", "\r",
 ];
 
 /// True when `command` contains a sequence that can compose, redirect, or
@@ -125,8 +126,8 @@ pub(crate) fn skill_script_canonical(path: &std::path::Path) -> Option<std::path
 /// 2. the activated-directory cell is wired and non-empty;
 /// 3. the tool is exactly `Bash`;
 /// 4. `input.command` carries none of [`SKILL_SCRIPT_FORBIDDEN`] — no `;`,
-///    `|`, `&`, `&&`, `||`, `$`, `$(`, backtick, `>`, `<`, `{`, `}`, `\` or
-///    newline — and no `-c`-family / `--command` flag;
+///    `|`, `&`, `&&`, `||`, `$`, `$(`, backtick, `>`, `<`, `{`, `}`, `(`,
+///    `)`, `\` or newline — and no `-c`-family / `--command` flag;
 /// 5. at least one path-shaped token exists and EVERY such token is
 ///    ABSOLUTE (the `<skill_content>` wrapper hands the model the absolute
 ///    `Skill directory:` line, so relative paths are a contract violation);

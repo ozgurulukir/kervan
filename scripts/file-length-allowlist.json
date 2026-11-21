@@ -304,8 +304,8 @@
     "reason": "cross-session DB open + per-turn indexing run in awaited spawn_blocking off the runtime (#596)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
-    "max": 440,
-    "reason": "bwrap namespace isolation and env allowlist (#444)"
+    "max": 429,
+    "reason": "dead wrap_command helper removed; backend selection and mount wiring (#594)"
   },
   "kervan-core/src/engine/security.rs": {
     "max": 1568,
@@ -476,8 +476,8 @@
     "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1883,
-    "reason": "session store wiring and single-shot shutdown guard (#588)"
+    "max": 1885,
+    "reason": "shutdown-comment rewrite documents the signal-handler cleanup path accurately (#594)"
   },
   "kervan-core/src/mcp/client.rs": {
     "max": 816,

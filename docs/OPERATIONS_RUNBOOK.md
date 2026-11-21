@@ -6,7 +6,7 @@ on Windows.
 
 ## Installation Verification
 
-Install the prerequisites: Git, Rust 1.96 or newer, Node.js 22 or newer, npm, and
+Install the prerequisites: Git, Rust 1.97 or newer, Node.js 22 or newer, npm, and
 `jq` for state inspection.
 
 ```bash

@@ -176,7 +176,6 @@ Phase 2–4 新增特性，让 Kervan 更聪明、更安全、更快速：
 - 三种后端：**Bubblewrap**（Linux 命名空间）→ **Docker**（容器）→ 无沙箱（直接执行）
 - 启动时自动检测最佳可用后端
 - 可配置：读写挂载、网络隔离、内存/CPU 限制、超时
-- 一行 `wrap_command()` 调用即可沙箱化任意命令
 
 #### 🛡️ Prompt 注入检测（#14）
 
@@ -651,7 +650,7 @@ QueryEngine.submit_message_with_attachments()
 
 ### 前置条件
 
-- Rust (1.96+) — [rustup.rs](https://rustup.rs)
+- Rust (1.97+) — [rustup.rs](https://rustup.rs)
 - Node.js (22.19+) — [nodejs.org](https://nodejs.org)
 - LLM API Key（Anthropic、OpenRouter 或任意 OpenAI 兼容服务）
 

@@ -1835,11 +1835,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     startup::run_accept_loop(&server, &shared, &should_exit).await;
 
     // Cleanup. The RPC `shutdown` path reaches here by flipping should_exit
-    // (unlike SIGTERM, which process::exit(0)s from the signal handler), so
-    // it must run the same graceful cleanup before the runtime drop cancels
-    // every spawned task: persist_all + MCP shutdown (issue #419). The
-    // per-connection lc_session_close work is NOT replicated — completed
-    // turns are already durable via the per-turn snapshot writer.
+    // (SIGTERM/SIGINT run their own graceful_stop inside the handler task —
+    // installed by startup::start_background_tasks — then process::exit(0),
+    // so they never reach this block); cleanup_meta therefore serves only the
+    // RPC shutdown path, and must run the same graceful cleanup before the
+    // runtime drop cancels every spawned task: persist_all + MCP shutdown
+    // (issue #419). The per-connection lc_session_close work is NOT
+    // replicated — completed turns are already durable via the snapshot writer.
     cleanup_meta(&socket_path);
     startup::graceful_stop(&shared).await;
     drop(server);
