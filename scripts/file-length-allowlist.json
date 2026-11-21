@@ -321,15 +321,18 @@
   },
   "kervan-core/src/mesh/cas_publish.rs": 1343,
   "kervan-core/src/mesh/discovery.rs": {
-    "max": 692,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 696,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/events_feed.rs": 481,
   "kervan-core/src/mesh/extraction.rs": {
     "max": 337,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/mesh/framing.rs": 301,
+  "kervan-core/src/mesh/framing.rs": {
+    "max": 371,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
+  },
   "kervan-core/src/mesh/identity.rs": 425,
   "kervan-core/src/mesh/legacy_state.rs": 332,
   "kervan-core/src/mesh/mailbox.rs": {
@@ -345,14 +348,14 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 2309,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2501,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/search.rs": 311,
   "kervan-core/src/mesh/thread.rs": 1644,
   "kervan-core/src/mesh/transport.rs": {
-    "max": 1145,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1240,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/worker.rs": 534,
   "kervan-core/src/mesh_cli.rs": 814,
@@ -432,8 +435,8 @@
   },
   "kervan-core/src/tools/builtins/project_tool_tests.rs": 427,
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
-    "max": 419,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 438,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/tools/builtins/skill_tool.rs": {
     "max": 1764,

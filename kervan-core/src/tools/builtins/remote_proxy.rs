@@ -73,6 +73,9 @@ pub struct RemoteToolProxy {
     tool_name: String,
     remote_node_urn: String,
     remote_node_alias: String,
+    /// Tenant scope stamped into every outbound request. Inbound execution
+    /// rejects a request that omits `project_slug` (#568).
+    project_slug: String,
     owner_pubkey_hex: String,
     verifying_key: VerifyingKey,
     input_schema: JsonSchema,
@@ -90,6 +93,7 @@ impl RemoteToolProxy {
         tool_name: impl Into<String>,
         remote_node_urn: impl Into<String>,
         remote_node_alias: impl Into<String>,
+        project_slug: impl Into<String>,
         owner_pubkey_bytes: &[u8; 32],
         input_schema: JsonSchema,
         risk_tier: RiskTier,
@@ -105,6 +109,7 @@ impl RemoteToolProxy {
             tool_name: tool_name.into(),
             remote_node_urn: remote_node_urn.into(),
             remote_node_alias: remote_node_alias.into(),
+            project_slug: project_slug.into(),
             owner_pubkey_hex,
             verifying_key,
             input_schema,
@@ -197,8 +202,16 @@ impl Tool for RemoteToolProxy {
             )));
         }
 
-        // 2. Secret scrubbing on outbound arguments
-        let scrubbed_input = self.extraction_guard.scrub_value(&input);
+        // 2. Secret scrubbing on outbound arguments. Stamp the tenant scope
+        // last so a caller cannot widen it; inbound execution refuses a
+        // request without `project_slug` (#568).
+        let mut scrubbed_input = self.extraction_guard.scrub_value(&input);
+        if let Some(obj) = scrubbed_input.as_object_mut() {
+            obj.insert(
+                "project_slug".to_string(),
+                serde_json::json!(self.project_slug.clone()),
+            );
+        }
 
         // 3. Build RPC Request
         let call_id = format!("call-{}", uuid::Uuid::new_v4());
@@ -331,6 +344,7 @@ mod tests {
             "cuda_bench",
             &worker_id.node_urn,
             "gpu-node-01",
+            "proj",
             &worker_pub_bytes,
             JsonSchema {
                 schema_type: "object".to_string(),
@@ -363,6 +377,10 @@ mod tests {
 
         assert_eq!(call_res.data["benchmark"], "cuda_matrix_mult");
         assert_eq!(call_res.data["gflops"], 14200);
+        assert_eq!(
+            call_res.data["input_args"]["project_slug"], "proj",
+            "outbound requests must declare their tenant scope"
+        );
 
         // 3. Tampering detection: if payload is altered, attestation verification fails!
         *dispatcher.should_tamper.lock().await = true;
@@ -390,6 +408,7 @@ mod tests {
             "medium_risk_tool",
             &worker_id.node_urn,
             "gpu-node-01",
+            "proj",
             &worker_pub_bytes,
             JsonSchema {
                 schema_type: "object".to_string(),

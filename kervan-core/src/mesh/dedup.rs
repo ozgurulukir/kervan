@@ -60,11 +60,14 @@ impl DedupRingBuffer {
     /// if fresh (recorded), `false` if already seen inside its validity window.
     pub fn check_and_record_at(&mut self, origin_node: &str, seq: u64, now: u64) -> bool {
         let key = (origin_node.to_string(), seq);
+        // Purge first: an entry older than the validity window is no longer a
+        // duplicate, and checking the set before expiry would suppress a
+        // legitimate replay of the same coordinate (issue #569).
+        self.purge_expired(now);
         if self.seen_events.contains(&key) {
             return false;
         }
 
-        self.purge_expired(now);
         if self.order.len() >= self.capacity {
             if let Some((origin, s, _)) = self.order.pop_front() {
                 self.seen_events.remove(&(origin, s));
@@ -162,6 +165,20 @@ mod tests {
 
         // But seq 17 is still present
         assert!(!dedup.check_and_record("urn:kervan:node:worker", 17));
+    }
+
+    /// Issue #569: a coordinate that has outlived the TTL is fresh again even
+    /// when no other insert has run in between to trigger the purge.
+    #[test]
+    fn test_expired_coordinate_is_fresh_without_another_insert() {
+        let mut dedup = DedupRingBuffer::with_ttl(16, 10);
+        let t0 = 1_000u64;
+        assert!(dedup.check_and_record_at("urn:kervan:node:worker", 7, t0));
+        assert!(!dedup.check_and_record_at("urn:kervan:node:worker", 7, t0 + 9));
+        assert!(
+            dedup.check_and_record_at("urn:kervan:node:worker", 7, t0 + 10),
+            "an expired coordinate must be treated as fresh on replay"
+        );
     }
 
     /// Issue #569: expiry is age-based, not just count-based. A coordinate
