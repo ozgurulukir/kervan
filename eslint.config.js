@@ -24,6 +24,12 @@ export default [
   {
     ignores: ["node_modules/", ".husky/", "target/", "dist/"],
   },
+  // JS-family tooling scripts are linted too when lint-staged passes them
+  // explicitly (#577); no extra rules are imposed on them yet.
+  {
+    files: ["**/*.js", "**/*.mjs", "**/*.cjs"],
+    languageOptions: { ecmaVersion: "latest", sourceType: "module" },
+  },
   {
     files: ["**/*.ts", "**/*.tsx"],
     languageOptions: {

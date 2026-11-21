@@ -1,3 +1,16 @@
 # Vendored third-party bundles (#468) — upstream minified builds; prettier
 # must never reformat them.
 gateways/web/public/vendor/
+
+# Grandfathered pre-existing drift (#577): these files predate the CI
+# prettier gate. In particular scripts/check-file-length.mjs is pinned by the
+# file-length ratchet — prettier expands it past a cap that may only shrink.
+# New files are never grandfathered; clean these up in a dedicated pass.
+CHANGELOG.md
+docs/CONFIGURATION.md
+scripts/check-file-length.mjs
+ts-ipc/cli/completion.ts
+ts-ipc/cli/oneShotCommands.ts
+ts-ipc/completionCli.test.ts
+ts-ipc/oneShotCommands.test.ts
+ts-ipc/skillsCli.test.ts

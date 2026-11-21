@@ -409,7 +409,10 @@ describe("allowlist integrity — a cap is always a positive integer", () => {
     });
     const result = status.invoke([]);
     assert.equal(result.exitCode, 1);
-    assert.match(result.stderr, /free-lunch\.ts: entry must be a positive integer/);
+    assert.match(
+      result.stderr,
+      /free-lunch\.ts: entry must be a positive integer/,
+    );
   });
 
   test("rejects top-level shapes that are not one JSON object", () => {
@@ -514,7 +517,11 @@ describe("--override", () => {
   test('a bare issue ref is not a reason: "#999" is refused, prose is accepted', () => {
     assert.equal(isValidReason("#999"), false);
     assert.equal(reasonProse("#999"), "");
-    assert.equal(isValidReason("wait (#999)"), false, "7 chars of prose is too thin");
+    assert.equal(
+      isValidReason("wait (#999)"),
+      false,
+      "7 chars of prose is too thin",
+    );
     assert.equal(reasonProse("wait (#999)"), "wait()");
     assert.equal(isValidReason("split pending (#999)"), true);
     assert.ok(reasonProse("split pending (#999)").length >= MIN_REASON_PROSE);
@@ -721,15 +728,23 @@ describe("--raise-budget", () => {
     assert.equal(buildRaisedBudget({ note: "n" }, 2000, "#460"), null);
     assert.equal(buildRaisedBudget({ note: "n" }, 2000, "thin (#460)"), null);
     assert.equal(buildRaisedBudget({ note: "n" }, 2000, undefined), null);
-    assert.deepEqual(buildRaisedBudget({ note: "n" }, 2000, "gateway surface (#460)"), {
-      max_total_lines: 2000,
-      note: "n",
-      raised_reason: "gateway surface (#460)",
-    });
+    assert.deepEqual(
+      buildRaisedBudget({ note: "n" }, 2000, "gateway surface (#460)"),
+      {
+        max_total_lines: 2000,
+        note: "n",
+        raised_reason: "gateway surface (#460)",
+      },
+    );
 
     const status = setup({ allowlist: {}, budget: 1000 });
     const before = status.budgetText();
-    const result = status.invoke(["--raise-budget", "2000", "--reason", "#460"]);
+    const result = status.invoke([
+      "--raise-budget",
+      "2000",
+      "--reason",
+      "#460",
+    ]);
     assert.equal(result.exitCode, 2);
     assert.equal(status.budgetText(), before);
   });
@@ -804,12 +819,14 @@ describe("planning helpers", () => {
     assert.equal(status.ok, true);
   });
 
-  test("countLines counts a trailing newline the way the ratchet always has", () => {
+  test("countLines counts newline characters like wc -l", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kervan-fllen-count-"));
     tmpDirs.push(dir);
     const file = path.join(dir, "sample.ts");
     fs.writeFileSync(file, "a\nb\nc\n");
-    assert.equal(countLines(file), 4);
+    assert.equal(countLines(file), 3);
+    fs.writeFileSync(file, "a\nb\nc");
+    assert.equal(countLines(file), 2);
     fs.writeFileSync(file, "");
     assert.equal(countLines(file), 0);
   });

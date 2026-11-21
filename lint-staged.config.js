@@ -33,8 +33,15 @@ function typecheckCommands(filenames) {
 }
 
 export default {
-  "*.{js,jsx}": ["prettier --write", "eslint --fix"],
+  "*.{js,jsx,mjs,cjs}": ["prettier --write", "eslint --fix"],
   "*.{json,md,yml,yaml}": ["prettier --write"],
+  // Prettier has no shell parser; shellcheck is the gate for .sh (#577).
+  // A plain string command receives the staged paths from lint-staged's
+  // argv builder, so a crafted filename cannot inject shell metacharacters.
+  "*.sh": "shellcheck",
+  // .ps1 is deliberately not formatted: Prettier has no PowerShell parser and
+  // no PowerShell linter is installed here, so running it through a wrong
+  // parser would corrupt the script. It stays outside the format gate (#577).
   // Static strings receive staged paths safely via lint-staged's argv builder;
   // functions return whole-package/whole-crate commands with no filenames.
   "*.{ts,tsx}": [

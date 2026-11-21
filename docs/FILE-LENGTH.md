@@ -13,8 +13,9 @@ This is enforced in CI by `scripts/check-file-length.mjs`; the self-tests are
   `*.cjs`, `*.sh`, `*.ps1` file from `git ls-files` (#473: the gateway
   bundles and ops scripts were previously unbounded).
 - **Excluded:** `*.test.*` (any language), anything under
-  `kervan-core/tests/`, and `deploy/` — test fixtures are allowed to be
-  lists, and deploy scripts are ops artifacts tracked separately.
+  `kervan-core/tests/`, `deploy/` (ops artifacts tracked separately), and
+  `gateways/web/public/vendor/` (vendored third-party bundles). Test
+  fixtures are allowed to be lists.
 - **Grandfathered:** files already over 300 lines are pinned in
   `scripts/file-length-allowlist.json` with the size they had when they were
   pinned. A pinned file must not exceed its pinned number.
@@ -92,7 +93,7 @@ On an already-current tree it is a no-op.
 
 While any **unlisted** over-limit file exists, `--update` refuses the whole
 refresh, and that refusal is **atomic**: if even one tracked non-test source file
-is over 300 lines and has no allowlist entry, *nothing* is written — including
+is over 300 lines and has no allowlist entry, _nothing_ is written — including
 the pending lowerings and removals for entirely unrelated files. A partial write
 would be worse than no write: it would leave the baseline half-claimed, with some
 entries lowered, the rest still holding budget lines, and no record that the run
@@ -118,7 +119,7 @@ step.
 
 `--override` refuses without `--reason`, when the reason is a bare issue ref
 (`--reason "#999"`), when the path is not a tracked production file, and when
-the file is not actually over 300 lines. A reason is prose *plus* a ref: `#123`
+the file is not actually over 300 lines. A reason is prose _plus_ a ref: `#123`
 **and** at least 8 characters of explanation around it. It stores
 `{ "max": <lines>, "reason": "<why>" }`, prints `old -> new` and the budget
 delta, and — like `--update` — refuses to write a baseline that would break the
@@ -180,12 +181,14 @@ The budget never needs to be checked by hand: CI fails if the sum exceeds it.
 
 ## Known scope limits
 
-- The ratchet scans `*.rs`, `*.ts`, `*.tsx` only. `.mjs` tooling (including the
-  checker itself) and shell scripts are outside it — they are not counted and
-  not capped.
-- Line counts include a trailing newline as a line, which is why a 400-line
-  file is pinned at 401. The number is only ever compared with itself, so this
-  is stable; do not "fix" it, the baseline is calibrated to it.
+- The ratchet scans every tracked extension listed above, including `.mjs`
+  tooling (the checker itself), `.cjs`, `.sh` and `.ps1`. It skips `*.test.*`,
+  `kervan-core/tests/`, `deploy/` and `gateways/web/public/vendor/`.
+- Line counts follow `wc -l`: only `\n` characters count, so a
+  newline-terminated 400-line file measures 400, not 401. A file with no final
+  newline measures one less than its visible line count. The allowlist was
+  re-baselined under this rule; numbers are only ever compared with themselves,
+  so the change is stable.
 
 ## Local habits
 
@@ -200,5 +203,5 @@ The budget never needs to be checked by hand: CI fails if the sum exceeds it.
   leaves the sum under the budget: the total is the only thing that binds, so a
   hand-edited number is undetectable unless the total is already tight enough to
   go over. That is exactly why the `--override` ceremony exists — the reason is
-  what a reviewer can check, and the tight budget is what turns the *next*
+  what a reviewer can check, and the tight budget is what turns the _next_
   silent raise into a loud failure rather than nobody noticing at all.
