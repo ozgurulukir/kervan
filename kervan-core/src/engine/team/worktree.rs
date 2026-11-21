@@ -276,7 +276,7 @@ impl WorktreeManager {
                 }
             }
         } else {
-            let _ = Self::cleanup_worktree(repo_root, &worktree_dir, &branch_name).await;
+            let _ = Self::cleanup_worktree_force(repo_root, &worktree_dir, &branch_name).await;
         }
 
         let base = base_ref.unwrap_or("HEAD");
@@ -624,8 +624,48 @@ impl WorktreeManager {
         }
     }
 
-    /// Clean up a specific worktree and delete its ephemeral branch.
+    /// Clean up a worktree and its ephemeral branch only when provably safe:
+    /// the checkout has no uncommitted changes and the branch carries no
+    /// commits that were never merged elsewhere. Refuses without touching
+    /// anything otherwise. Callers that must force removal (after their own
+    /// preservation checks) use [`Self::cleanup_worktree_force`] explicitly.
     pub async fn cleanup_worktree(
+        repo_root: &Path,
+        worktree_path: &Path,
+        branch_name: &str,
+    ) -> Result<(), TeamError> {
+        if worktree_path.exists()
+            && Self::has_uncommitted_changes(worktree_path)
+                .await
+                .must_preserve()
+        {
+            return Err(TeamError::new(
+                "WORKTREE_DIRTY",
+                format!(
+                    "Refusing to clean worktree '{}': uncommitted or unreadable changes present",
+                    worktree_path.display()
+                ),
+            ));
+        }
+        if Self::find_unmerged_worktree_branches(repo_root)
+            .await
+            .contains(branch_name)
+        {
+            return Err(TeamError::new(
+                "WORKTREE_BRANCH_UNMERGED",
+                format!(
+                    "Refusing to clean worktree branch '{branch_name}': commits are not merged elsewhere"
+                ),
+            ));
+        }
+        Self::cleanup_worktree_force(repo_root, worktree_path, branch_name).await
+    }
+
+    /// Force-remove a worktree, force-delete its branch and drop the directory.
+    /// Destructive by design: callers must have already preserved any
+    /// uncommitted changes or unmerged commits. Prefer [`Self::cleanup_worktree`]
+    /// unless those checks were performed by the caller.
+    pub async fn cleanup_worktree_force(
         repo_root: &Path,
         worktree_path: &Path,
         branch_name: &str,
@@ -1189,6 +1229,31 @@ mod tests {
         assert!(
             wt.path.exists(),
             "broken-metadata worktree must be preserved, not force-deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_worktree_refuses_dirty_worktree() {
+        let (_dir, root) = init_repo().await;
+        let wt = WorktreeManager::create_worktree(&root, "team-dirty", "agent", None)
+            .await
+            .unwrap();
+
+        // Leave uncommitted work in the checkout.
+        std::fs::write(wt.path.join("wip.txt"), "uncommitted\n").unwrap();
+        assert_eq!(
+            WorktreeManager::has_uncommitted_changes(&wt.path).await,
+            WorktreeDirtyState::Dirty
+        );
+
+        let err = WorktreeManager::cleanup_worktree(&root, &wt.path, &wt.branch_name)
+            .await
+            .expect_err("checked cleanup must refuse a dirty worktree");
+        assert_eq!(err.code, "WORKTREE_DIRTY");
+        assert!(wt.path.exists(), "dirty worktree must not be removed");
+        assert!(
+            branch_exists(&root, &wt.branch_name).await,
+            "branch must not be deleted"
         );
     }
 }

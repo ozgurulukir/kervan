@@ -754,6 +754,51 @@ impl TeamExecutor {
         success
     }
 
+    /// Persist the current team snapshot so a wall-clock timeout (which drops
+    /// the execution future and its owned team) can still observe the terminal
+    /// states and results of agents that already finished.
+    async fn persist_team_snapshot(&self, team: &AgentTeam) {
+        self.teams
+            .write()
+            .await
+            .insert(team.id.clone(), team.clone());
+    }
+
+    /// Persist one finished agent into the stored snapshot by index. Sequence
+    /// mode holds an `iter_mut()` borrow of `team.agents` across the loop, so it
+    /// cannot borrow the whole team immutably to persist mid-run.
+    async fn persist_agent_snapshot(&self, team_id: &str, idx: usize, agent: &SubAgent) {
+        let mut teams = self.teams.write().await;
+        if let Some(slot) = teams.get_mut(team_id).and_then(|t| t.agents.get_mut(idx)) {
+            *slot = agent.clone();
+        }
+    }
+
+    /// Handle the wall-clock timeout arm of `execute`: read the latest
+    /// persisted snapshot (falling back to the pre-execution team), mark
+    /// still-running agents terminal, close the team and publish it. The
+    /// execution future was dropped on timeout, so it never reached
+    /// `finalize_team_result`; the mode runners persisted a snapshot as each
+    /// agent finished. Reading that snapshot keeps finished agents' results
+    /// and usage instead of reverting to the stale post-`start()` snapshot.
+    async fn close_timed_out_team(
+        &self,
+        team_id: &str,
+        fallback: AgentTeam,
+        error: &str,
+    ) -> AgentTeam {
+        let mut team = self.get_team_status(team_id).await.unwrap_or(fallback);
+        for agent in &mut team.agents {
+            if !agent.status.is_terminal() {
+                agent.fail(error.to_string());
+            }
+        }
+        team.calculate_totals();
+        self.close_team(&mut team, Some(error));
+        self.persist_team_snapshot(&team).await;
+        team
+    }
+
     /// Execute a team.
     ///
     /// The execution mode (parallel, sequence, dag) is determined by `team.mode`.
@@ -850,14 +895,10 @@ impl TeamExecutor {
                 Ok(res) => res,
                 Err(_) => {
                     let _ = abort_tx_clone.send(true);
-                    let mut timed_out_team =
-                        self.get_team_status(&team_id).await.unwrap_or(team_clone);
                     let err_msg = format!("Team execution timed out after {}s", secs);
-                    self.close_team(&mut timed_out_team, Some(&err_msg));
-                    self.teams
-                        .write()
-                        .await
-                        .insert(team_id, timed_out_team.clone());
+                    let timed_out_team = self
+                        .close_timed_out_team(&team_id, team_clone, &err_msg)
+                        .await;
                     TeamResult {
                         team: timed_out_team,
                         success: false,
@@ -1253,8 +1294,14 @@ impl TeamExecutor {
                     &self.kit.memory_store,
                 )
                 .await;
+                // A completed-but-failed agent still burned budget: fold its
+                // recorded usage/cost onto the agent so team totals and the
+                // rollup report the real spend (mirrors the Err arm).
+                let tokens = result.usage.as_ref().map(|u| u.total()).unwrap_or(0);
+                agent.tokens_used = agent.tokens_used.max(tokens);
+                agent.cost_usd = agent.cost_usd.max(result.cost_usd);
                 agent.fail(err_text);
-                (false, 0, result.duration_ms, None)
+                (false, tokens, result.duration_ms, None)
             }
             Err(e) => {
                 let err_text = e.message.clone();
@@ -1315,7 +1362,7 @@ impl TeamExecutor {
                     );
                     continue;
                 }
-                let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
+                let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree_force(
                     cwd, &wt_buf, &branch,
                 )
                 .await;
@@ -1335,7 +1382,7 @@ impl TeamExecutor {
                 | Ok(crate::engine::team::worktree::MergeOutcome::ThreeWaySuccess { .. })
                 | Ok(crate::engine::team::worktree::MergeOutcome::Squashed { .. })
                 | Ok(crate::engine::team::worktree::MergeOutcome::NoChanges) => {
-                    let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree(
+                    let _ = crate::engine::team::worktree::WorktreeManager::cleanup_worktree_force(
                         cwd, &wt_buf, &branch,
                     )
                     .await;
@@ -1673,6 +1720,7 @@ impl TeamExecutor {
                         any_failed = true;
                     }
                     self.emit_agent_completed(&team.id, &agent_id, success, tokens, duration);
+                    self.persist_team_snapshot(&team).await;
                     shared_state.write().await.set(
                         format!("agent_{agent_id}_complete"),
                         serde_json::json!(true),
@@ -1870,6 +1918,7 @@ impl TeamExecutor {
             }
 
             self.emit_agent_completed(&team_id, &agent.id, success, tokens, duration);
+            self.persist_agent_snapshot(&team_id, wave_idx, agent).await;
             self.emit_wave_completed(
                 &team_id,
                 wave_idx,
@@ -2291,6 +2340,7 @@ impl TeamExecutor {
                             self.emit_agent_completed(
                                 &team_id, &agent_id, success, tokens, duration,
                             );
+                            self.persist_team_snapshot(&team).await;
                         }
                         Err(_) => any_failed = true,
                     }
@@ -3736,6 +3786,79 @@ mod tests {
         assert_eq!(team.agents[0].tokens_used, 37);
         assert!((team.agents[0].cost_usd - 0.42).abs() < 1e-9);
         assert_eq!(team.agents[0].status, SubAgentStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn apply_agent_outcome_records_partial_spend_on_failed_result() {
+        let executor = make_executor();
+        let cwd = PathBuf::from("/tmp");
+        let mut team = AgentTeam::new("team-failed-result", "Task");
+        team.add_agent(SubAgent::new("worker", "Task"))
+            .expect("unique id");
+
+        let failed =
+            crate::engine::team::policy::AgentResult::failure("worker", "agent failed".to_string())
+                .with_usage(crate::engine::team::policy::AgentUsage::new(23, 14))
+                .with_cost(0.18)
+                .with_duration(250);
+        let (ok, tokens, duration, _) = executor
+            .apply_agent_outcome(
+                &cwd,
+                "team-failed-result",
+                &mut team.agents[0],
+                Ok(failed),
+                None,
+                false,
+            )
+            .await;
+
+        assert!(!ok);
+        assert_eq!(tokens, 37, "failed result must report its token usage");
+        assert_eq!(duration, 250);
+        assert_eq!(team.agents[0].tokens_used, 37);
+        assert!((team.agents[0].cost_usd - 0.18).abs() < 1e-9);
+        assert_eq!(team.agents[0].status, SubAgentStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn timed_out_team_publishes_finished_agent_states() {
+        let executor = make_executor();
+
+        // Simulate the snapshot the mode runners persist as agents finish:
+        // one completed with a result + usage, one still running, one pending.
+        let mut team = AgentTeam::new("team-timeout", "Task");
+        let mut finished = SubAgent::new("finished", "done");
+        finished.complete("the answer".to_string(), 42, 0.25);
+        let mut running = SubAgent::new("running", "in flight");
+        running.start();
+        let pending = SubAgent::new("pending", "not started");
+        team.agents = vec![finished, running, pending];
+        team.start();
+        executor.persist_team_snapshot(&team).await;
+
+        // The timeout arm reads that snapshot, not the stale post-start one.
+        let published = executor
+            .close_timed_out_team(
+                "team-timeout",
+                AgentTeam::new("team-timeout", "Task"),
+                "Team execution timed out after 1s",
+            )
+            .await;
+
+        assert_eq!(published.status, TeamStatus::Failed);
+        assert_eq!(published.agents[0].status, SubAgentStatus::Completed);
+        assert_eq!(published.agents[0].result.as_deref(), Some("the answer"));
+        assert_eq!(published.agents[0].tokens_used, 42);
+        assert!((published.agents[0].cost_usd - 0.25).abs() < 1e-9);
+        assert_eq!(published.agents[1].status, SubAgentStatus::Failed);
+        assert_eq!(published.agents[2].status, SubAgentStatus::Failed);
+        assert_eq!(published.total_tokens, 42);
+        assert!((published.total_cost_usd - 0.25).abs() < 1e-9);
+
+        // The published state is what get_team_status observes after close.
+        let stored = executor.get_team_status("team-timeout").await.unwrap();
+        assert_eq!(stored.status, TeamStatus::Failed);
+        assert_eq!(stored.agents[0].result.as_deref(), Some("the answer"));
     }
 }
 

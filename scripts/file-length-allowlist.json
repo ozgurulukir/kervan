@@ -69,8 +69,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
-    "max": 532,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 565,
+    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/catalog/event_bus.rs": 311,
   "kervan-core/src/engine/catalog/events/fold.rs": {
@@ -226,12 +226,12 @@
     "reason": "PR #497 team budget governance"
   },
   "kervan-core/src/engine/team/deliverables.rs": {
-    "max": 1048,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1227,
+    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/executor.rs": {
-    "max": 4363,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 4486,
+    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/team/policy.rs": 728,
   "kervan-core/src/engine/team/remote.rs": 330,
@@ -247,8 +247,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/team/worktree.rs": {
-    "max": 1194,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1259,
+    "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
   "kervan-core/src/engine/telemetry/collector.rs": {
     "max": 652,
