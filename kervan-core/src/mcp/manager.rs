@@ -144,6 +144,10 @@ pub enum McpCallError {
     },
     /// Connection died mid-call; the supervisor will reconnect.
     Lost,
+    /// The server replied with malformed JSON-RPC or its stream is poisoned.
+    /// Distinct from `Lost`: reconnecting will not fix a bad payload, so the
+    /// reason must reach the operator (#565).
+    Protocol(String),
     Timeout(u64),
     /// Abort was requested; the server was told notifications/cancelled.
     Cancelled,
@@ -400,6 +404,7 @@ impl ConnectionManager {
             Err(McpError::Remote { code, message }) => Err(McpCallError::Remote { code, message }),
             Err(McpError::Timeout(ms)) => Err(McpCallError::Timeout(ms)),
             Err(McpError::Cancelled) => Err(McpCallError::Cancelled),
+            Err(McpError::Protocol(message)) => Err(McpCallError::Protocol(message)),
             Err(_) => Err(McpCallError::Lost),
         }
     }

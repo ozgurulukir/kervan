@@ -301,15 +301,21 @@
     "max": 1711,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/mcp/client.rs": 706,
-  "kervan-core/src/mcp/http.rs": {
-    "max": 750,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+  "kervan-core/src/mcp/client.rs": {
+    "max": 817,
+    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
   },
-  "kervan-core/src/mcp/manager.rs": 960,
+  "kervan-core/src/mcp/http.rs": {
+    "max": 889,
+    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
+  },
+  "kervan-core/src/mcp/manager.rs": {
+    "max": 965,
+    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
+  },
   "kervan-core/src/mcp/transport.rs": {
-    "max": 444,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 448,
+    "reason": "MCP poisoning, timeout, and protocol-error propagation (#565)"
   },
   "kervan-core/src/mesh/bridge.rs": {
     "max": 597,
