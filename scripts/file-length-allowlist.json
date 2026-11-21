@@ -168,7 +168,10 @@
   "kervan-core/src/engine/model_router/router.rs": 435,
   "kervan-core/src/engine/model_router/types.rs": 320,
   "kervan-core/src/engine/permission_gate/gate.rs": 568,
-  "kervan-core/src/engine/permission_gate/types.rs": 427,
+  "kervan-core/src/engine/permission_gate/types.rs": {
+    "max": 496,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+  },
   "kervan-core/src/engine/projects.rs": {
     "max": 418,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -190,8 +193,8 @@
     "reason": "bwrap namespace isolation and env allowlist (#444)"
   },
   "kervan-core/src/engine/security.rs": {
-    "max": 1542,
-    "reason": "split unit tests into sub-300-line test modules and grandfather core rules (#509)"
+    "max": 1569,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/session_memory.rs": {
     "max": 435,
@@ -272,8 +275,8 @@
   },
   "kervan-core/src/engine/transcript.rs": 1060,
   "kervan-core/src/engine/trust/registry.rs": {
-    "max": 617,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 652,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/user_profile.rs": 688,
   "kervan-core/src/engine/wake.rs": {
@@ -298,8 +301,8 @@
     "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1711,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1712,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/mcp/client.rs": 706,
   "kervan-core/src/mcp/http.rs": {
@@ -363,8 +366,8 @@
   "kervan-core/src/models/task.rs": 507,
   "kervan-core/src/permissions/distributed_gate.rs": 328,
   "kervan-core/src/permissions/manager.rs": {
-    "max": 1202,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1311,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/shared_client/catalog.rs": 720,
   "kervan-core/src/shared_client/history.rs": {
@@ -373,15 +376,18 @@
   },
   "kervan-core/src/shared_client/mesh.rs": 1297,
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 976,
-    "reason": "PR #498 ipc and git hardening"
+    "max": 977,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
-    "max": 336,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 352,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/shared_client/projects.rs": 496,
-  "kervan-core/src/shared_client/session.rs": 403,
+  "kervan-core/src/shared_client/session.rs": {
+    "max": 407,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+  },
   "kervan-core/src/shared_client/system.rs": {
     "max": 648,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -468,8 +474,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/tools/executor.rs": {
-    "max": 3362,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 3388,
+    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/trust_gate.rs": 521,
   "scripts/check-file-length.mjs": {
