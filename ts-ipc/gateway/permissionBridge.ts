@@ -169,14 +169,27 @@ export class BasePermissionManager<
 
     const current = this.pending.get(key);
     if (!current) {
-      const last = this.lastResolved.get(key) ?? 0;
-      if (Date.now() - last <= LATE_REPLY_GRACE_MS) {
+      if (this.isRecentlyResolved(key)) {
         return "late";
       }
       return null;
     }
 
     return this.resolvePending(key, decision, target);
+  }
+
+  /**
+   * Whether the key's last permission request left the pending state within
+   * `graceMs` — a decision keyword arriving now is a late reply to that
+   * request, not a normal chat message. (Telegram, feishu and whatsapp each
+   * carried an identical copy of this predicate; it lives on the base now.)
+   */
+  isRecentlyResolved(
+    key: TKey,
+    graceMs: number = LATE_REPLY_GRACE_MS,
+  ): boolean {
+    const at = this.lastResolved.get(key);
+    return at !== undefined && Date.now() - at < graceMs;
   }
 
   /**

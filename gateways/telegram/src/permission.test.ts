@@ -12,6 +12,18 @@ import {
   parsePermissionReply,
 } from "./permission.js";
 
+/** Recording fake for the control-channel RPC target. */
+function makeFakeTarget(delivered = true) {
+  const calls: Array<{ method: string; params: any }> = [];
+  return {
+    calls,
+    async request(method: string, params?: unknown) {
+      calls.push({ method, params });
+      return { delivered };
+    },
+  };
+}
+
 test("parsePermissionReply keyword matrix", () => {
   const table: Array<[string, string | null]> = [
     ["y", "allow"],
@@ -50,14 +62,34 @@ test("buildPermissionKeyboard carries decision-only callback_data", () => {
   }
 });
 
-test("register stores pending; resolve returns and clears it", () => {
+test("registerPending stores pending; resolvePending forwards and clears it", async () => {
   const mgr = new TelegramPermissionManager();
-  mgr.register(1, { tool_use_id: "tu_1", tool_name: "Bash" }, () => {});
-  assert.equal(mgr.get(1)?.tool_use_id, "tu_1");
-  const resolved = mgr.resolve(1);
-  assert.equal(resolved?.tool_use_id, "tu_1");
-  assert.equal(mgr.get(1), null);
-  assert.equal(mgr.resolve(1), null);
+  const target = makeFakeTarget();
+  mgr.registerPending(1, { tool_use_id: "tu_1", tool_name: "Bash" }, () => {});
+  assert.equal(mgr.getPending(1)?.tool_use_id, "tu_1");
+  const resolved = await mgr.resolvePending(1, "allow", target);
+  assert.deepEqual(resolved, { decision: "allow", delivered: true });
+  assert.equal(mgr.getPending(1), null);
+  assert.equal(await mgr.resolvePending(1, "deny", target), null);
+  assert.deepEqual(target.calls, [
+    {
+      method: "permissionResponse",
+      params: { tool_use_id: "tu_1", decision: "allow" },
+    },
+  ]);
+});
+
+test("resolvePending derives the allow_always rule from the tool name", async () => {
+  const mgr = new TelegramPermissionManager();
+  const target = makeFakeTarget();
+  mgr.registerPending(
+    7,
+    { tool_use_id: "tu_2", tool_name: "FileWrite" },
+    () => {},
+  );
+  await mgr.resolvePending(7, "allow_always", target);
+  assert.equal(target.calls[0].params.rule, "FileWrite");
+  mgr.cleanup();
 });
 
 test("supersede invokes onExpire with the OLD id and reason 'superseded'", () => {
@@ -73,11 +105,21 @@ test("supersede invokes onExpire with the OLD id and reason 'superseded'", () =>
     fired.push({ id: toolUseId, reason });
   };
 
-  mgr.register(1, { tool_use_id: "tu_old", tool_name: "Bash" }, onExpire, 50);
-  mgr.register(1, { tool_use_id: "tu_new", tool_name: "Bash" }, onExpire, 50);
+  mgr.registerPending(
+    1,
+    { tool_use_id: "tu_old", tool_name: "Bash" },
+    onExpire,
+    50,
+  );
+  mgr.registerPending(
+    1,
+    { tool_use_id: "tu_new", tool_name: "Bash" },
+    onExpire,
+    50,
+  );
 
   assert.deepEqual(fired, [{ id: "tu_old", reason: "superseded" }]);
-  assert.equal(mgr.get(1)?.tool_use_id, "tu_new");
+  assert.equal(mgr.getPending(1)?.tool_use_id, "tu_new");
   // Supersede also marks the chat as recently resolved, so a late keyword
   // meant for the OLD prompt is acked instead of reaching the new state.
   assert.equal(mgr.isRecentlyResolved(1), true);
@@ -87,7 +129,7 @@ test("supersede invokes onExpire with the OLD id and reason 'superseded'", () =>
 test("expiry invokes onExpire with reason 'timeout' and clears pending", async () => {
   const mgr = new TelegramPermissionManager();
   const fired: Array<{ id: string; reason: string }> = [];
-  mgr.register(
+  mgr.registerPending(
     1,
     { tool_use_id: "tu_x", tool_name: "Bash" },
     (_c, toolUseId, reason) => {
@@ -97,13 +139,13 @@ test("expiry invokes onExpire with reason 'timeout' and clears pending", async (
   );
   await new Promise((r) => setTimeout(r, 60));
   assert.deepEqual(fired, [{ id: "tu_x", reason: "timeout" }]);
-  assert.equal(mgr.get(1), null);
+  assert.equal(mgr.getPending(1), null);
 });
 
 test("cleanup cancels pending timers so no expiry fires", async () => {
   const mgr = new TelegramPermissionManager();
   const fired: unknown[] = [];
-  mgr.register(
+  mgr.registerPending(
     1,
     { tool_use_id: "tu_1", tool_name: "Bash" },
     (...args) => {
@@ -114,21 +156,26 @@ test("cleanup cancels pending timers so no expiry fires", async () => {
   mgr.cleanup();
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(fired.length, 0);
-  assert.equal(mgr.get(1), null);
+  assert.equal(mgr.getPending(1), null);
 });
 
 test("isRecentlyResolved tracks resolution from expiry and explicit resolve", async () => {
   const mgr = new TelegramPermissionManager();
   assert.equal(mgr.isRecentlyResolved(1), false); // nothing ever resolved
 
-  mgr.register(1, { tool_use_id: "tu_1", tool_name: "Bash" }, () => {}, 20);
+  mgr.registerPending(
+    1,
+    { tool_use_id: "tu_1", tool_name: "Bash" },
+    () => {},
+    20,
+  );
   await new Promise((r) => setTimeout(r, 60)); // expiry fires
-  assert.equal(mgr.get(1), null);
+  assert.equal(mgr.getPending(1), null);
   assert.equal(mgr.isRecentlyResolved(1, 60_000), true);
   assert.equal(mgr.isRecentlyResolved(1, 20), false); // grace elapsed
 
-  mgr.register(1, { tool_use_id: "tu_2", tool_name: "Bash" }, () => {});
-  mgr.resolve(1);
+  mgr.registerPending(1, { tool_use_id: "tu_2", tool_name: "Bash" }, () => {});
+  await mgr.resolvePending(1, "allow", makeFakeTarget());
   assert.equal(mgr.isRecentlyResolved(1), true);
   mgr.cleanup();
   assert.equal(mgr.isRecentlyResolved(1), false); // shutdown wipes history
@@ -150,25 +197,25 @@ test("formatPermissionRequest highlights the out-of-boundary target", () => {
   assert.ok(!plain.includes("outside project dirs"));
 });
 
-test("registering without a prompt message id keeps the flow resolvable", () => {
+test("registering without a prompt message id keeps the flow resolvable", async () => {
   // When the Telegram API send of the prompt fails, the gateway registers
   // the request with message_id undefined so the expiry deny still fires
   // and the pending entry still resolves. Keywords from the user stay
   // unbound (isPromptBoundReply rejects them) instead of leaking as chat
   // prompts — pin the state shape that contract relies on.
   const mgr = new TelegramPermissionManager();
-  mgr.register(
+  mgr.registerPending(
     42,
     { tool_use_id: "tu-1", tool_name: "Bash", message_id: undefined },
     () => {},
     50,
   );
-  const pending = mgr.get(42);
+  const pending = mgr.getPending(42);
   assert.ok(pending);
   assert.equal(pending.tool_use_id, "tu-1");
   assert.equal(pending.message_id, undefined);
-  const resolved = mgr.resolve(42);
-  assert.equal(resolved?.tool_use_id, "tu-1");
-  assert.equal(mgr.get(42), null);
+  const resolved = await mgr.resolvePending(42, "deny", makeFakeTarget());
+  assert.equal(resolved?.decision, "deny");
+  assert.equal(mgr.getPending(42), null);
   mgr.cleanup();
 });

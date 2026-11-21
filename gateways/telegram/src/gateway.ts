@@ -370,26 +370,23 @@ async function main() {
    * Apply a user's decision to the chat's pending permission request: clear
    * the pending entry, forward the decision via the control channel (the
    * daemon's main loop is parked mid-turn), and replace the prompt message.
+   * `resolvePending` performs the decision RPC and stamps the late-reply
+   * grace window; the pending shape was captured first so the prompt
+   * message can still be replaced when delivery reports the gate was
+   * handled elsewhere.
    */
   async function applyPermissionDecision(
     chatId: number,
     decision: PermissionDecision,
   ): Promise<"none" | "applied" | "stale"> {
-    const pending = permissionManager.resolve(chatId);
+    const pending = permissionManager.getPending(chatId);
     if (!pending) return "none";
-    const rule = decision === "allow_always" ? pending.tool_name : undefined;
-    let delivered = false;
-    try {
-      const res = await control.request<{ delivered: boolean }>(
-        "permissionResponse",
-        { tool_use_id: pending.tool_use_id, decision, rule },
-      );
-      delivered = res?.delivered === true;
-    } catch (err) {
-      logger.debug(
-        `Failed to deliver permissionResponse: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    const result = await permissionManager.resolvePending(
+      chatId,
+      decision,
+      control,
+    );
+    const delivered = result?.delivered === true;
     const label =
       decision === "allow"
         ? "✅ Allowed"
@@ -488,7 +485,7 @@ async function main() {
             `Failed to send permission prompt: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
-        permissionManager.register(
+        permissionManager.registerPending(
           chatId,
           {
             tool_use_id: pr.tool_use_id || "",
@@ -1114,7 +1111,7 @@ async function main() {
     // through to commands/chat as usual.
     const permissionDecision = parsePermissionReply(msg.text);
     if (permissionDecision) {
-      const pendingAsk = permissionManager.get(chatId);
+      const pendingAsk = permissionManager.getPending(chatId);
       if (pendingAsk) {
         if (
           !isPromptBoundReply(

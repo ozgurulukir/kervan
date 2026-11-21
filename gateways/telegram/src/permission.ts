@@ -21,11 +21,13 @@
  */
 
 import {
+  BasePermissionManager,
   parsePermissionReply,
   escapeHtml,
   PERMISSION_TIMEOUT_MS,
   LATE_REPLY_GRACE_MS,
   LATE_PERMISSION_ACK,
+  type PendingPermissionRequest,
   type PermissionDecision,
 } from "kervan-ipc/gateway";
 
@@ -37,7 +39,7 @@ export {
   type PermissionDecision,
 };
 
-export interface PendingPermission {
+export interface PendingPermission extends PendingPermissionRequest {
   tool_use_id: string;
   tool_name: string;
   /** Message id of the prompt, so the decision can replace it. */
@@ -95,94 +97,14 @@ export function buildPermissionKeyboard(): Record<string, unknown> {
 /**
  * Manages pending permission requests on behalf of the Telegram Gateway.
  * One pending request per chat — a new request supersedes the previous one.
+ *
+ * The state machine (supersede, auto-expiry, late-reply grace via
+ * `isRecentlyResolved`, cleanup) lives in the shared `BasePermissionManager`;
+ * feishu and whatsapp extend the same base, so a permission-protocol fix
+ * lands on all three surfaces at once. Telegram adds only its channel shape:
+ * numeric chat ids and a pending request carrying the prompt's message id.
  */
-export class TelegramPermissionManager {
-  /** chatId → pending request. */
-  private pending = new Map<number, PendingPermission>();
-  /** chatId → expiry timer handle. */
-  private timers = new Map<number, ReturnType<typeof setTimeout>>();
-  /** chatId → when the pending request last left the pending state. */
-  private lastResolved = new Map<number, number>();
-
-  /**
-   * Register a prompt for `chatId`, superseding any pending one.
-   *
-   * @param onExpire Invoked with `"timeout"` when the window lapses or
-   *                 `"superseded"` when a newer request replaces this one.
-   *                 The caller must deny the request with the daemon.
-   */
-  register(
-    chatId: number,
-    request: PendingPermission,
-    onExpire: (
-      chatId: number,
-      toolUseId: string,
-      reason: "timeout" | "superseded",
-    ) => void,
-    timeoutMs: number = PERMISSION_TIMEOUT_MS,
-  ): void {
-    // Supersede: cancel the old timer, hand the OLD id to the caller.
-    const existing = this.pending.get(chatId);
-    if (existing) {
-      const oldTimer = this.timers.get(chatId);
-      if (oldTimer !== undefined) {
-        clearTimeout(oldTimer);
-        this.timers.delete(chatId);
-      }
-      this.lastResolved.set(chatId, Date.now());
-      onExpire(chatId, existing.tool_use_id, "superseded");
-    }
-
-    this.pending.set(chatId, request);
-    const timer = setTimeout(() => {
-      this.pending.delete(chatId);
-      this.timers.delete(chatId);
-      this.lastResolved.set(chatId, Date.now());
-      onExpire(chatId, request.tool_use_id, "timeout");
-    }, timeoutMs);
-    // Never keep the Node.js event loop alive just for an expiry timer.
-    timer.unref();
-    this.timers.set(chatId, timer);
-  }
-
-  /** Pending request for the chat, if any. */
-  get(chatId: number): PendingPermission | null {
-    return this.pending.get(chatId) ?? null;
-  }
-
-  /** Resolve and clear the chat's pending request; null when none pending. */
-  resolve(chatId: number): PendingPermission | null {
-    const request = this.pending.get(chatId) ?? null;
-    if (request) {
-      this.pending.delete(chatId);
-      this.lastResolved.set(chatId, Date.now());
-      const timer = this.timers.get(chatId);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        this.timers.delete(chatId);
-      }
-    }
-    return request;
-  }
-
-  /**
-   * Whether the chat's last permission request left the pending state within
-   * `graceMs` — i.e. a decision keyword arriving now is a late reply to that
-   * request, not a normal chat message.
-   */
-  isRecentlyResolved(
-    chatId: number,
-    graceMs: number = LATE_REPLY_GRACE_MS,
-  ): boolean {
-    const at = this.lastResolved.get(chatId);
-    return at !== undefined && Date.now() - at < graceMs;
-  }
-
-  /** Clear every pending request and timer (gateway shutdown). */
-  cleanup(): void {
-    for (const timer of this.timers.values()) clearTimeout(timer);
-    this.timers.clear();
-    this.pending.clear();
-    this.lastResolved.clear();
-  }
-}
+export class TelegramPermissionManager extends BasePermissionManager<
+  number,
+  PendingPermission
+> {}
