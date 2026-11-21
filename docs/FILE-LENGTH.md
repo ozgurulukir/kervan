@@ -24,29 +24,37 @@ Two files hold the baseline:
 
 | File                                 | Holds                                                        |
 | ------------------------------------ | ------------------------------------------------------------ |
-| `scripts/file-length-allowlist.json` | `{ "path": <max lines> }` per over-limit file                |
+| `scripts/file-length-allowlist.json` | `{ "path": {"max", "reason"} }` per over-limit file          |
 | `scripts/file-length-budget.json`    | `max_total_lines` — the ceiling for the **sum** of the above |
 
 ### Allowlist entry shapes
 
-Legacy entries are plain numbers. An entry that only exists because someone
-decided to allow growth carries its justification:
+Every entry is an object carrying its cap **and** its justification:
 
 ```json
 {
-  "kervan-core/src/config.rs": 3094,
+  "kervan-core/src/config.rs": {
+    "max": 3254,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
+  },
   "gateways/telegram/src/gateway.ts": {
-    "max": 1223,
-    "reason": "2026-11 extraction rewrites block the split (#412)"
+    "max": 1271,
+    "reason": "reviewed and merged growth from the PR stack #540 through #547"
   }
 }
 ```
 
-Both shapes are read through one accessor, so the 194 legacy numbers keep
-working and are never rewritten just to change their shape. An object entry
-must carry a `reason` that references an issue (`#123`) **and** says what it
-means — at least 8 characters of explanation besides the reference — CI checks
-both.
+The `reason` must reference an issue (`#123`) **and** say what it means — at
+least 8 characters of explanation besides the reference — and CI checks both.
+
+Plain numbers are still _read_, so an old tree keeps passing, but they are the
+one shape nobody justified; check mode counts them and prints how many are
+left. The checked-in allowlist was migrated to the single object shape in
+2026.11.7: 88 grandfathered caps became `{ "max": <unchanged>, "reason":
+"grandfathered cap carried over unchanged … (#433)" }`, and neither the caps
+nor the budget total (168,550 lines) moved. A self-test now asserts the file
+carries zero plain numbers, so the advisory can only ever mean a new
+unjustified entry.
 
 Either shape must carry a **positive** integer: `0` and negatives are malformed,
 not caps. A negative number would subtract from the allowlist total and quietly

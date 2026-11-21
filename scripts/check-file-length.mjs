@@ -104,6 +104,14 @@ export function getReason(entry) {
   return null;
 }
 
+/** Paths still on the legacy plain-number shape (cap, no reason) — see #433. */
+export function legacyNumberEntries(allowlist) {
+  return Object.entries(allowlist ?? {})
+    .filter(([, entry]) => typeof entry === "number")
+    .map(([file]) => file)
+    .sort();
+}
+
 /** Sum of every entry's cap, whichever shape it has. */
 export function sumMaxes(allowlist) {
   let total = 0;
@@ -840,6 +848,12 @@ export function runCli(argv = [], options = {}) {
       `${Object.keys(allowlist).length} allowlisted, ` +
       `${fmtNum(status.total)} / ${fmtNum(status.maxTotal)} budget lines).`,
   );
+  const legacy = legacyNumberEntries(allowlist);
+  if (legacy.length > 0)
+    stdout.push(
+      `note: ${legacy.length} allowlist ${legacy.length === 1 ? "entry is" : "entries are"} still ` +
+        `on the legacy plain-number shape — no reason recorded (docs/FILE-LENGTH.md).`,
+    );
   const stale = staleEntries({ allowlist, sourceFiles, maxLines: MAX_LINES });
   if (stale.length > 0) {
     // A stale entry can only ever free lines; a negative cap would print

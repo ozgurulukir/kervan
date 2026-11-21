@@ -20,6 +20,7 @@ import {
   getMax,
   getReason,
   isValidReason,
+  legacyNumberEntries,
   parseArgs,
   planUpdate,
   reasonProse,
@@ -853,5 +854,54 @@ describe("shipped baseline", () => {
       sumMaxes(allowlist) <= budget.max_total_lines,
       `allowlist total ${sumMaxes(allowlist)} exceeds budget ${budget.max_total_lines}`,
     );
+  });
+});
+
+describe("legacy plain-number entries (#433)", () => {
+  test("legacyNumberEntries names only the plain-number paths", () => {
+    assert.deepEqual(
+      legacyNumberEntries({
+        "a.rs": 400,
+        "b.ts": { max: 500, reason: "split blocked (#412)" },
+        "c.rs": 310,
+      }),
+      ["a.rs", "c.rs"],
+    );
+  });
+
+  test("check mode reports how many entries are still unjustified", () => {
+    const t = setup({
+      allowlist: { "legacy.ts": MAX_LINES + 50 },
+      files: [over("legacy.ts")],
+    });
+    const result = t.invoke([]);
+    assert.equal(result.exitCode, 0);
+    assert.match(
+      result.stdout,
+      /note: 1 allowlist entry is still on the legacy plain-number shape/,
+    );
+  });
+
+  test("check mode stays quiet once every entry carries a reason", () => {
+    const t = setup({
+      allowlist: {
+        "shaped.ts": { max: MAX_LINES + 50, reason: "split blocked by #412" },
+      },
+      files: [over("shaped.ts")],
+    });
+    const result = t.invoke([]);
+    assert.equal(result.exitCode, 0);
+    assert.doesNotMatch(result.stdout, /legacy plain-number shape/);
+  });
+
+  test("the checked-in allowlist carries no plain numbers", () => {
+    const allowlist = JSON.parse(
+      fs.readFileSync(
+        new URL("./file-length-allowlist.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    assert.ok(Object.keys(allowlist).length > 0);
+    assert.deepEqual(legacyNumberEntries(allowlist), []);
   });
 });

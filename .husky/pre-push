@@ -66,6 +66,12 @@ fi
 echo "pre-push: checking file-length ratchet…"
 node scripts/check-file-length.mjs || exit 1
 
+# The ratchet is the gate that decides whether a push may grow the tree, so
+# its own rules are self-tested here too: a checker that silently stops
+# refusing growth is worse than no checker, and this is what catches it
+# locally while CI is unavailable.
+node --test scripts/check-file-length.test.mjs || exit 1
+
 if [ "$rust_changed" = "0" ]; then
   echo "pre-push: no Rust changes in this push — tests not needed"
   exit 0

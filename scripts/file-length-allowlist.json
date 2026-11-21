@@ -1,16 +1,28 @@
 {
-  "gateways/feishu/src/commands.ts": 368,
+  "gateways/feishu/src/commands.ts": {
+    "max": 368,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "gateways/feishu/src/gateway.ts": {
     "max": 924,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "gateways/telegram/src/commands.ts": 516,
-  "gateways/telegram/src/escalations.ts": 320,
+  "gateways/telegram/src/commands.ts": {
+    "max": 516,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "gateways/telegram/src/escalations.ts": {
+    "max": 320,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "gateways/telegram/src/gateway.ts": {
     "max": 1271,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "gateways/telegram/src/handlers.ts": 772,
+  "gateways/telegram/src/handlers.ts": {
+    "max": 772,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "gateways/web/public/app.js": {
     "max": 4466,
     "reason": "surface rejected RPC actions and guard RPC error messages (#578)"
@@ -19,19 +31,34 @@
     "max": 2393,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "gateways/web/src/mailboxApi.ts": 428,
+  "gateways/web/src/mailboxApi.ts": {
+    "max": 428,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "gateways/web/src/server.ts": {
     "max": 1141,
     "reason": "contain browser workspace roots and gate mutating RPC actions (#578)"
   },
-  "gateways/web/src/visualizer.ts": 375,
-  "gateways/whatsapp/src/commands.ts": 380,
+  "gateways/web/src/visualizer.ts": {
+    "max": 375,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "gateways/whatsapp/src/commands.ts": {
+    "max": 380,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "gateways/whatsapp/src/gateway.ts": {
     "max": 1019,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "gateways/whatsapp/src/media.ts": 339,
-  "gateways/whatsapp/src/session.ts": 452,
+  "gateways/whatsapp/src/media.ts": {
+    "max": 339,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "gateways/whatsapp/src/session.ts": {
+    "max": 452,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "install.sh": {
     "max": 363,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
@@ -40,12 +67,18 @@
     "max": 921,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/api/fallback.rs": 369,
+  "kervan-core/src/api/fallback.rs": {
+    "max": 369,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/api/openai_client.rs": {
     "max": 1178,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
-  "kervan-core/src/bin/kervan-team.rs": 1299,
+  "kervan-core/src/bin/kervan-team.rs": {
+    "max": 1299,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/brand.rs": {
     "max": 310,
     "reason": "home resolvers and their lifecycle tests grew (#588)"
@@ -54,8 +87,14 @@
     "max": 3254,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
-  "kervan-core/src/discovery/frontmatter.rs": 558,
-  "kervan-core/src/discovery/mcp_config_tests.rs": 328,
+  "kervan-core/src/discovery/frontmatter.rs": {
+    "max": 558,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/discovery/mcp_config_tests.rs": {
+    "max": 328,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/discovery/skills.rs": {
     "max": 1196,
     "reason": "PR #496 skills discovery hardening"
@@ -72,32 +111,62 @@
     "max": 565,
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
-  "kervan-core/src/engine/catalog/event_bus.rs": 311,
+  "kervan-core/src/engine/catalog/event_bus.rs": {
+    "max": 311,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/catalog/events/fold.rs": {
     "max": 333,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/catalog/events/mod.rs": 845,
-  "kervan-core/src/engine/catalog/events/types.rs": 315,
-  "kervan-core/src/engine/catalog/federation/mod.rs": 614,
+  "kervan-core/src/engine/catalog/events/mod.rs": {
+    "max": 845,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/catalog/events/types.rs": {
+    "max": 315,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/catalog/federation/mod.rs": {
+    "max": 614,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/catalog/freshness.rs": {
     "max": 387,
     "reason": "extracted unit tests to tests/catalog_freshness_tests.rs (#509)"
   },
-  "kervan-core/src/engine/catalog/history/graph.rs": 450,
-  "kervan-core/src/engine/catalog/layers/artifacts.rs": 302,
-  "kervan-core/src/engine/catalog/layers/prompts.rs": 306,
-  "kervan-core/src/engine/catalog/layers/skills.rs": 334,
+  "kervan-core/src/engine/catalog/history/graph.rs": {
+    "max": 450,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/catalog/layers/artifacts.rs": {
+    "max": 302,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/catalog/layers/prompts.rs": {
+    "max": 306,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/catalog/layers/skills.rs": {
+    "max": 334,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/catalog/naming.rs": {
     "max": 460,
     "reason": "dot-segment, case-folding, and byte-budget hardening (#455)"
   },
-  "kervan-core/src/engine/catalog/projection/graph.rs": 379,
+  "kervan-core/src/engine/catalog/projection/graph.rs": {
+    "max": 379,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/catalog/projection/mod.rs": {
     "max": 633,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/catalog/search/bm25.rs": 336,
+  "kervan-core/src/engine/catalog/search/bm25.rs": {
+    "max": 336,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/catalog/store.rs": {
     "max": 2343,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -126,9 +195,18 @@
     "max": 379,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/engine/fixture/engine/mod.rs": 390,
-  "kervan-core/src/engine/fixture/engine/tests.rs": 678,
-  "kervan-core/src/engine/fixture/registry.rs": 367,
+  "kervan-core/src/engine/fixture/engine/mod.rs": {
+    "max": 390,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/fixture/engine/tests.rs": {
+    "max": 678,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/fixture/registry.rs": {
+    "max": 367,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/fixture/render.rs": {
     "max": 368,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -141,19 +219,34 @@
     "max": 525,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/fixture/spec.rs": 769,
-  "kervan-core/src/engine/fixture_dispatch.rs": 460,
-  "kervan-core/src/engine/git_info.rs": 340,
+  "kervan-core/src/engine/fixture/spec.rs": {
+    "max": 769,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/fixture_dispatch.rs": {
+    "max": 460,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/git_info.rs": {
+    "max": 340,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/git_integration/branch.rs": {
     "max": 418,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/git_integration/commit.rs": 331,
+  "kervan-core/src/engine/git_integration/commit.rs": {
+    "max": 331,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/git_integration/conflict.rs": {
     "max": 318,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/intent_predictor.rs": 642,
+  "kervan-core/src/engine/intent_predictor.rs": {
+    "max": 642,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/memory/archive.rs": {
     "max": 645,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -162,16 +255,34 @@
     "max": 409,
     "reason": "maintenance now iterates every per-project store (#588)"
   },
-  "kervan-core/src/engine/memory/decay.rs": 594,
-  "kervan-core/src/engine/memory/extractor.rs": 793,
+  "kervan-core/src/engine/memory/decay.rs": {
+    "max": 594,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/memory/extractor.rs": {
+    "max": 793,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/memory/store.rs": {
     "max": 1990,
     "reason": "combined per-session store wiring (#588) and concurrency-safe writes (#581)"
   },
-  "kervan-core/src/engine/model_router/budget.rs": 395,
-  "kervan-core/src/engine/model_router/router.rs": 434,
-  "kervan-core/src/engine/model_router/types.rs": 319,
-  "kervan-core/src/engine/permission_gate/gate.rs": 567,
+  "kervan-core/src/engine/model_router/budget.rs": {
+    "max": 395,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/model_router/router.rs": {
+    "max": 434,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/model_router/types.rs": {
+    "max": 319,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/permission_gate/gate.rs": {
+    "max": 567,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/permission_gate/types.rs": {
     "max": 495,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
@@ -220,7 +331,10 @@
     "max": 614,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
-  "kervan-core/src/engine/task_manager.rs": 1007,
+  "kervan-core/src/engine/task_manager.rs": {
+    "max": 1007,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/team/budget.rs": {
     "max": 615,
     "reason": "PR #497 team budget governance"
@@ -233,15 +347,30 @@
     "max": 4486,
     "reason": "conflict sidecar preservation and team execution guards (#565, #566)"
   },
-  "kervan-core/src/engine/team/policy.rs": 728,
-  "kervan-core/src/engine/team/remote.rs": 330,
-  "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": 1144,
-  "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": 538,
+  "kervan-core/src/engine/team/policy.rs": {
+    "max": 728,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/team/remote.rs": {
+    "max": 330,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/team/remote_dispatch/cas_return.rs": {
+    "max": 1144,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/team/remote_dispatch/dispatch.rs": {
+    "max": 538,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/team/scheduler.rs": {
     "max": 1754,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/engine/team/shared_state.rs": 945,
+  "kervan-core/src/engine/team/shared_state.rs": {
+    "max": 945,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/team/types.rs": {
     "max": 962,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -254,15 +383,30 @@
     "max": 652,
     "reason": "shutdown now flushes pending telemetry (#588)"
   },
-  "kervan-core/src/engine/telemetry/export.rs": 328,
-  "kervan-core/src/engine/telemetry/trends.rs": 414,
-  "kervan-core/src/engine/telemetry/types.rs": 370,
-  "kervan-core/src/engine/template/builtins.rs": 334,
+  "kervan-core/src/engine/telemetry/export.rs": {
+    "max": 328,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/telemetry/trends.rs": {
+    "max": 414,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/telemetry/types.rs": {
+    "max": 370,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/template/builtins.rs": {
+    "max": 334,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/template/engine.rs": {
     "max": 773,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/template/engine_tests.rs": 340,
+  "kervan-core/src/engine/template/engine_tests.rs": {
+    "max": 340,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/template/types.rs": {
     "max": 331,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -271,7 +415,10 @@
     "max": 333,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/tool_health.rs": 384,
+  "kervan-core/src/engine/tool_health.rs": {
+    "max": 384,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/tool_loop.rs": {
     "max": 325,
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
@@ -288,20 +435,38 @@
     "max": 651,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
-  "kervan-core/src/engine/user_profile.rs": 687,
+  "kervan-core/src/engine/user_profile.rs": {
+    "max": 687,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/engine/wake.rs": {
     "max": 1729,
     "reason": "shutdown now flushes the wake manager (#588)"
   },
-  "kervan-core/src/engine/wake_webhook.rs": 655,
-  "kervan-core/src/engine/warmup.rs": 826,
-  "kervan-core/src/ipc/events.rs": 341,
+  "kervan-core/src/engine/wake_webhook.rs": {
+    "max": 655,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/engine/warmup.rs": {
+    "max": 826,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/ipc/events.rs": {
+    "max": 341,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/ipc/lifecycle.rs": {
     "max": 316,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/ipc/message_format.rs": 447,
-  "kervan-core/src/ipc/protocol.rs": 598,
+  "kervan-core/src/ipc/message_format.rs": {
+    "max": 447,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/ipc/protocol.rs": {
+    "max": 598,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/ipc/router.rs": {
     "max": 619,
     "reason": "extracted parse tests to tests/ipc_router_tests.rs (#509)"
@@ -338,12 +503,18 @@
     "max": 830,
     "reason": "cargo fmt line alignment (#447)"
   },
-  "kervan-core/src/mesh/cas_publish.rs": 1342,
+  "kervan-core/src/mesh/cas_publish.rs": {
+    "max": 1342,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/mesh/discovery.rs": {
     "max": 695,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
-  "kervan-core/src/mesh/events_feed.rs": 480,
+  "kervan-core/src/mesh/events_feed.rs": {
+    "max": 480,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/mesh/extraction.rs": {
     "max": 336,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -352,8 +523,14 @@
     "max": 370,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
-  "kervan-core/src/mesh/identity.rs": 424,
-  "kervan-core/src/mesh/legacy_state.rs": 331,
+  "kervan-core/src/mesh/identity.rs": {
+    "max": 424,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/mesh/legacy_state.rs": {
+    "max": 331,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/mesh/mailbox.rs": {
     "max": 2890,
     "reason": "server-side MAX_MAILBOX_TTL_SECS clamp (#448)"
@@ -370,20 +547,38 @@
     "max": 2500,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
-  "kervan-core/src/mesh/search.rs": 310,
-  "kervan-core/src/mesh/thread.rs": 1643,
+  "kervan-core/src/mesh/search.rs": {
+    "max": 310,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/mesh/thread.rs": {
+    "max": 1643,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/mesh/transport.rs": {
     "max": 1239,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
-  "kervan-core/src/mesh/worker.rs": 533,
-  "kervan-core/src/mesh_cli.rs": 813,
+  "kervan-core/src/mesh/worker.rs": {
+    "max": 533,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/mesh_cli.rs": {
+    "max": 813,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/models/message.rs": {
     "max": 503,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/models/task.rs": 506,
-  "kervan-core/src/permissions/distributed_gate.rs": 327,
+  "kervan-core/src/models/task.rs": {
+    "max": 506,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "kervan-core/src/permissions/distributed_gate.rs": {
+    "max": 327,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/permissions/manager.rs": {
     "max": 1310,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
@@ -396,7 +591,10 @@
     "max": 384,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/shared_client/mesh.rs": 1296,
+  "kervan-core/src/shared_client/mesh.rs": {
+    "max": 1296,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/shared_client/mod.rs": {
     "max": 978,
     "reason": "lifecycle hardening added shutdown-path wiring (#588)"
@@ -405,7 +603,10 @@
     "max": 351,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
-  "kervan-core/src/shared_client/projects.rs": 495,
+  "kervan-core/src/shared_client/projects.rs": {
+    "max": 495,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/shared_client/session.rs": {
     "max": 406,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
@@ -418,7 +619,10 @@
     "max": 995,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/skills_cli.rs": 757,
+  "kervan-core/src/skills_cli.rs": {
+    "max": 757,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/skills_install.rs": {
     "max": 2327,
     "reason": "PR #496 skills discovery hardening"
@@ -435,12 +639,18 @@
     "max": 656,
     "reason": "split unit tests into sibling test modules under 300 lines (#509)"
   },
-  "kervan-core/src/tools/builtins/catalog_tool.rs": 1429,
+  "kervan-core/src/tools/builtins/catalog_tool.rs": {
+    "max": 1429,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/cron_tool.rs": {
     "max": 404,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/cron_tool_tests.rs": 584,
+  "kervan-core/src/tools/builtins/cron_tool_tests.rs": {
+    "max": 584,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/evolve_tool.rs": {
     "max": 343,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -457,17 +667,26 @@
     "max": 565,
     "reason": "containment and output-bound tests for search tools (#570, #571)"
   },
-  "kervan-core/src/tools/builtins/mailbox_tool.rs": 985,
+  "kervan-core/src/tools/builtins/mailbox_tool.rs": {
+    "max": 985,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/memory_search_tool.rs": {
     "max": 380,
     "reason": "searches resolve the calling session's memory store (#588)"
   },
-  "kervan-core/src/tools/builtins/notebook_edit_tool.rs": 582,
+  "kervan-core/src/tools/builtins/notebook_edit_tool.rs": {
+    "max": 582,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/path_utils.rs": {
     "max": 444,
     "reason": "containment and output-bound tests for search tools (#570, #571)"
   },
-  "kervan-core/src/tools/builtins/project_tool_tests.rs": 426,
+  "kervan-core/src/tools/builtins/project_tool_tests.rs": {
+    "max": 426,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
     "max": 437,
     "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
@@ -476,12 +695,18 @@
     "max": 1763,
     "reason": "PR #496 skills discovery hardening"
   },
-  "kervan-core/src/tools/builtins/subagent_task.rs": 814,
+  "kervan-core/src/tools/builtins/subagent_task.rs": {
+    "max": 814,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/task_tool.rs": {
     "max": 398,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/task_tool_tests.rs": 371,
+  "kervan-core/src/tools/builtins/task_tool_tests.rs": {
+    "max": 371,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/team_tool.rs": {
     "max": 2551,
     "reason": "PR #497 team budget governance"
@@ -490,7 +715,10 @@
     "max": 883,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/tool_search_tool.rs": 313,
+  "kervan-core/src/tools/builtins/tool_search_tool.rs": {
+    "max": 313,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/unified_search_tool.rs": {
     "max": 639,
     "reason": "unified search resolves the calling session's store (#588)"
@@ -499,7 +727,10 @@
     "max": 357,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/tools/builtins/web_fetch_tool.rs": 517,
+  "kervan-core/src/tools/builtins/web_fetch_tool.rs": {
+    "max": 517,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "kervan-core/src/tools/builtins/web_search_tool.rs": {
     "max": 337,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -508,18 +739,42 @@
     "max": 3387,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
-  "kervan-core/src/trust_gate.rs": 520,
-  "scripts/check-file-length.mjs": {
-    "max": 866,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+  "kervan-core/src/trust_gate.rs": {
+    "max": 520,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
-  "ts-ipc/cli.ts": 2764,
-  "ts-ipc/cli/commandTable.ts": 301,
-  "ts-ipc/cli/commands/meshActions.ts": 311,
-  "ts-ipc/cli/commands/model.ts": 446,
-  "ts-ipc/cli/commands/permissions.ts": 366,
-  "ts-ipc/cli/commands/project.ts": 435,
-  "ts-ipc/cli/commands/team.ts": 342,
+  "scripts/check-file-length.mjs": {
+    "max": 880,
+    "reason": "legacy-entry advisory makes the single-shape rule enforceable (#433)"
+  },
+  "ts-ipc/cli.ts": {
+    "max": 2764,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "ts-ipc/cli/commandTable.ts": {
+    "max": 301,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "ts-ipc/cli/commands/meshActions.ts": {
+    "max": 311,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "ts-ipc/cli/commands/model.ts": {
+    "max": 446,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "ts-ipc/cli/commands/permissions.ts": {
+    "max": 366,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "ts-ipc/cli/commands/project.ts": {
+    "max": 435,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "ts-ipc/cli/commands/team.ts": {
+    "max": 342,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "ts-ipc/client.ts": {
     "max": 392,
     "reason": "CLI contract, timeout, and redaction fixes (#553, #554)"
@@ -536,13 +791,22 @@
     "max": 2335,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "ts-ipc/markdownRenderer.ts": 309,
+  "ts-ipc/markdownRenderer.ts": {
+    "max": 309,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "ts-ipc/onboard.ts": {
     "max": 802,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "ts-ipc/protocol/methods.ts": 402,
-  "ts-ipc/protocol/payloads.ts": 1030,
+  "ts-ipc/protocol/methods.ts": {
+    "max": 402,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
+  "ts-ipc/protocol/payloads.ts": {
+    "max": 1030,
+    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+  },
   "ts-ipc/providerProbe.ts": {
     "max": 393,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
