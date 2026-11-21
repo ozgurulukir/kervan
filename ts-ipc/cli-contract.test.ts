@@ -278,10 +278,18 @@ describe("one-shot timeouts (#553)", () => {
     );
     assert.match(code, /ONE_SHOT_TURN_TIMEOUT_MS,/);
     assert.doesNotMatch(code, /new IpcClient\(\{ requestTimeoutMs: 0 \}\)/);
+    // Only a one-shot turn gets the 30-minute ceiling; interactive mode keeps
+    // the client default so a silent daemon is noticed quickly.
     assert.match(
       code,
-      /new IpcClient\(\{ requestTimeoutMs: ONE_SHOT_TURN_TIMEOUT_MS \}\)/,
+      /requestTimeoutMs:\s*isOneShot\s*\?\s*ONE_SHOT_TURN_TIMEOUT_MS\s*:\s*undefined/,
     );
+  });
+
+  it("lets piped stdout drain before exiting with a failure document", () => {
+    const code = readCliSource();
+    assert.match(code, /process\.exitCode = failed \? 1 : 0;/);
+    assert.doesNotMatch(code, /process\.exit\(failed \? 1 : 0\)/);
   });
 });
 

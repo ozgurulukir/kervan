@@ -1076,7 +1076,10 @@ async function executeOneShot(
     }
     await control.close().catch(() => {});
     await client.disconnect().catch(() => {});
-    process.exit(failed ? 1 : 0);
+    // Let stdout drain before the process ends: `process.exit` here can
+    // truncate a piped JSON document.
+    process.exitCode = failed ? 1 : 0;
+    return;
   } catch (err: any) {
     if (jsonMode) {
       emitJsonFailure(
@@ -1090,7 +1093,8 @@ async function executeOneShot(
     }
     await control.close().catch(() => {});
     await client.disconnect().catch(() => {});
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 }
 
@@ -1300,7 +1304,8 @@ async function main() {
         `${DIM}Option 3 — flags:${RESET} kervan init --profile primary --model <model> --api-key <key>`,
       );
     }
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   // Only clear screen and print logo in interactive mode
@@ -1345,9 +1350,12 @@ async function main() {
     socketPath = await startNewDaemon(binaryPath, sandboxMode);
   }
 
-  // Connect IPC. A finite default bounds a silent daemon; one-shot turns pass
-  // an explicit, generous per-call ceiling (see ONE_SHOT_TURN_TIMEOUT_MS).
-  const client = new IpcClient({ requestTimeoutMs: ONE_SHOT_TURN_TIMEOUT_MS });
+  // Connect IPC. Interactive mode keeps the client's short default so a
+  // silent daemon is noticed quickly; only a one-shot turn gets the generous
+  // per-call ceiling (see ONE_SHOT_TURN_TIMEOUT_MS).
+  const client = new IpcClient({
+    requestTimeoutMs: isOneShot ? ONE_SHOT_TURN_TIMEOUT_MS : undefined,
+  });
   if (!isOneShot) {
     startSpinner("Connecting to engine (loading MCP servers)...");
   }
@@ -2741,7 +2749,7 @@ async function main() {
     console.log(`\n${DIM}Disconnected (daemon stays running).${RESET}`);
     await control.close().catch(() => {});
     await client.disconnect();
-    process.exit(0);
+    process.exitCode = 0;
   });
 }
 
@@ -2752,5 +2760,5 @@ main().catch((err) => {
   } else {
     console.error(`${FG_RED}${BOLD}Fatal:${RESET} ${err.message}`);
   }
-  process.exit(1);
+  process.exitCode = 1;
 });

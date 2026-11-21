@@ -484,10 +484,13 @@
   "ts-ipc/cli/commands/project.ts": 436,
   "ts-ipc/cli/commands/team.ts": 343,
   "ts-ipc/client.ts": {
-    "max": 371,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 393,
+    "reason": "CLI contract, timeout, and redaction fixes (#553, #554)"
   },
-  "ts-ipc/config.ts": 676,
+  "ts-ipc/config.ts": {
+    "max": 696,
+    "reason": "CLI contract, timeout, and redaction fixes (#553, #554)"
+  },
   "ts-ipc/daemon.ts": {
     "max": 360,
     "reason": "re-export daemonMeta validation helpers (#463)"

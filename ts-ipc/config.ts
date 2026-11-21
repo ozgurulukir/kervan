@@ -440,8 +440,16 @@ export function loadConfig(
       // Onboard's overwrite guard needs to know the file is corrupt; every
       // other caller prefers resilience over a hard failure (#554).
       if (options.strict) throw err;
+      // A SyntaxError message quotes the offending input, which for this
+      // file is where the plaintext api_key lives. Report the class only.
+      const reason =
+        err instanceof SyntaxError
+          ? "invalid JSON syntax"
+          : err instanceof Error
+            ? err.message
+            : String(err);
       logger.warn(
-        `Failed to read config at ${filePath}; using defaults: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to read config at ${filePath}; using defaults: ${reason}`,
       );
       raw = {};
     }
