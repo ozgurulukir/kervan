@@ -510,15 +510,23 @@ impl CrossSessionDb {
     }
 
     /// Delete a session and all its messages (including FTS entries via triggers) from the database (#513).
+    ///
+    /// Both statements share one transaction so a crash cannot leave a
+    /// message-less `sessions` row behind (#562).
     pub fn delete_session(&self, session_id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute(
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| {
+            format!("Failed to begin delete transaction for session {session_id}: {e}")
+        })?;
+        tx.execute(
             "DELETE FROM messages WHERE session_id = ?1",
             params![session_id],
         )
         .map_err(|e| format!("Failed to delete messages for session {session_id}: {e}"))?;
-        conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+        tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
             .map_err(|e| format!("Failed to delete session {session_id}: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Failed to commit delete for session {session_id}: {e}"))?;
         Ok(())
     }
 }
@@ -759,5 +767,20 @@ mod tests {
         .unwrap();
         let hits = db.search("\"check bold tags\"", 10);
         assert_eq!(hits.len(), 1, "stripped text must be searchable");
+    }
+
+    #[test]
+    fn test_delete_session_removes_messages_and_session_together() {
+        let (db, _dir) = test_db();
+        db.index_session(summary("s-del")).unwrap();
+        db.index_message("s-del", "user", "delete me now", "2026-09-09T10:00:10Z")
+            .unwrap();
+        assert_eq!(db.search("delete me now", 10).len(), 1);
+
+        db.delete_session("s-del").unwrap();
+
+        assert!(db.get_session_messages("s-del").is_empty());
+        assert!(db.get_recent_sessions(10).is_empty());
+        assert!(db.search("delete me now", 10).is_empty());
     }
 }

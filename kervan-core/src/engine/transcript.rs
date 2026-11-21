@@ -92,10 +92,11 @@ impl TranscriptWriter {
         // Backwards scan window; a single JSONL line can exceed one window,
         // so keep widening until a newline is found or the file starts.
         const TAIL_SCAN_CHUNK: u64 = 64 * 1024;
-        let mut end = file.metadata().await?.len();
-        if end == 0 {
+        let original_len = file.metadata().await?.len();
+        if original_len == 0 {
             return Ok(());
         }
+        let mut end = original_len;
         loop {
             let start = end.saturating_sub(TAIL_SCAN_CHUNK);
             let mut buf = vec![0u8; (end - start) as usize];
@@ -103,15 +104,25 @@ impl TranscriptWriter {
             file.read_exact(&mut buf).await?;
             if let Some(pos) = buf.iter().rposition(|&b| b == b'\n') {
                 let keep = start + pos as u64 + 1;
-                if keep < end {
-                    file.set_len(keep).await?;
+                // Re-stat immediately before truncating: a concurrent append
+                // past the scanned window must not be cut off (#563).
+                if keep < original_len {
+                    if let Ok(meta) = file.metadata().await {
+                        if meta.len() == original_len {
+                            file.set_len(keep).await?;
+                        }
+                    }
                 }
                 return Ok(());
             }
             end = start;
             if end == 0 {
                 // No newline anywhere: the whole file is one torn tail.
-                file.set_len(0).await?;
+                if let Ok(meta) = file.metadata().await {
+                    if meta.len() == original_len {
+                        file.set_len(0).await?;
+                    }
+                }
                 return Ok(());
             }
         }
@@ -124,25 +135,44 @@ impl TranscriptWriter {
         file.set_len(len).await
     }
 
+    /// Roll back a failed append only while the file still has exactly the
+    /// length our payload would have produced. A different length means either
+    /// a short write or a concurrent append; truncating then would destroy the
+    /// other writer's bytes, so defer to the next open's torn-tail repair (#563).
+    async fn rollback_append_if_owned(path: &Path, pre_write_len: u64, payload_len: u64) {
+        let expected = pre_write_len + payload_len;
+        let current = match tokio::fs::metadata(path).await {
+            Ok(meta) => meta.len(),
+            Err(e) => {
+                eprintln!(
+                    "[transcript] WARNING: could not stat transcript for rollback: {e}; deferring to torn-tail repair"
+                );
+                return;
+            }
+        };
+        if current != expected {
+            eprintln!(
+                "[transcript] WARNING: skipped rollback — file length {current} != expected {expected}; deferring to torn-tail repair"
+            );
+            return;
+        }
+        if let Err(e) = Self::truncate_len(path, pre_write_len).await {
+            eprintln!("[transcript] WARNING: could not roll back torn append: {e}");
+        }
+    }
+
     /// Append a single entry as a JSON line + flush asynchronously.
     ///
-    /// On a write error the file is rolled back to its pre-write length so
-    /// a short write cannot leave a newline-less partial line behind that
-    /// would glue onto the next append (#424).
+    /// On a write error the file is rolled back to its pre-write length only
+    /// when no other writer has appended since; otherwise the tail is left
+    /// for the next open's torn-tail repair (#424, #563).
     pub async fn append(&mut self, entry: &TranscriptEntry) -> Result<(), std::io::Error> {
         let line = serde_json::to_string(entry)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let payload = format!("{}\n", line);
         let pre_write_len = self.file.metadata().await?.len();
         if let Err(e) = self.file.write_all(payload.as_bytes()).await {
-            // Roll back on a non-append handle — see truncate_torn_tail.
-            let truncate = Self::truncate_len(&self.path, pre_write_len).await;
-            if let Err(t) = truncate {
-                eprintln!(
-                    "[transcript] WARNING: could not roll back torn append: {}",
-                    t
-                );
-            }
+            Self::rollback_append_if_owned(&self.path, pre_write_len, payload.len() as u64).await;
             return Err(e);
         }
         self.file.flush().await
@@ -165,16 +195,35 @@ impl TranscriptWriter {
             crate::engine::session_persistence::session_artifact_path(dir, session_id, "jsonl")?;
         let file = std::fs::File::open(&path)?;
         let reader = std::io::BufReader::new(file);
-        let entries = reader
-            .lines()
-            .filter_map(|line_result| {
-                let line = line_result.ok()?;
-                if line.trim().is_empty() {
-                    return None;
+        let mut entries = Vec::new();
+        // Read failures (I/O, invalid UTF-8) must not be dropped: the caller
+        // would resume on a lossy transcript with no signal (#563).
+        let mut read_errors: Vec<(u64, std::io::Error)> = Vec::new();
+        let mut offset: u64 = 0;
+        for line_result in reader.lines() {
+            match line_result {
+                Ok(line) => {
+                    offset += line.len() as u64 + 1; // + newline delimiter
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    if let Ok(entry) = serde_json::from_str::<TranscriptEntry>(&line) {
+                        entries.push(entry);
+                    }
                 }
-                serde_json::from_str::<TranscriptEntry>(&line).ok()
-            })
-            .collect();
+                Err(e) => read_errors.push((offset, e)),
+            }
+        }
+        if !read_errors.is_empty() {
+            let count = read_errors.len();
+            let (byte_offset, error) = &read_errors[0];
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!(
+                    "transcript read failed at byte offset {byte_offset} ({count} unreadable line(s)): {error}"
+                ),
+            ));
+        }
         Ok(entries)
     }
 
@@ -1055,5 +1104,78 @@ mod tests {
             serde_json::to_value(&msg).unwrap(),
         )];
         assert!(rebuild_messages_from_transcript_limited(&entries, 0, Some("summary")).is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_rollback_does_not_truncate_concurrent_append() {
+        let dir = CanonTestDir::new();
+        let sessions_dir = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let path = sessions_dir.join("race-session.jsonl");
+
+        // Writer A's failed payload would have produced this exact length.
+        let base = b"{\"complete\":\"line\"}\n";
+        let payload = b"{\"partial\":\"write\"}\n";
+        std::fs::write(&path, [base.as_slice(), payload.as_slice()].concat()).unwrap();
+        let pre_write_len = base.len() as u64;
+
+        // Writer B appends a complete entry after A's failed write.
+        let other = b"{\"other\":\"writer\"}\n";
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(other).unwrap();
+        }
+
+        TranscriptWriter::rollback_append_if_owned(&path, pre_write_len, payload.len() as u64)
+            .await;
+
+        let content = std::fs::read(&path).unwrap();
+        let expected = [base.as_slice(), payload.as_slice(), other.as_slice()].concat();
+        assert_eq!(
+            content, expected,
+            "a concurrent append must survive another writer's rollback"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_rollback_removes_own_payload_when_unchanged() {
+        let dir = CanonTestDir::new();
+        let sessions_dir = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let path = sessions_dir.join("rollback-session.jsonl");
+
+        let base = b"{\"complete\":\"line\"}\n";
+        let payload = b"{\"partial\":\"write\"}\n";
+        std::fs::write(&path, [base.as_slice(), payload.as_slice()].concat()).unwrap();
+
+        TranscriptWriter::rollback_append_if_owned(&path, base.len() as u64, payload.len() as u64)
+            .await;
+
+        assert_eq!(std::fs::read(&path).unwrap(), base.to_vec());
+    }
+
+    #[test]
+    fn test_load_surfaces_invalid_utf8_read_error() {
+        let dir = CanonTestDir::new();
+        let sessions_dir = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let path = sessions_dir.join("bad-utf8.jsonl");
+
+        let valid = make_entry(TranscriptEntryType::UserMessage, json!({"content": "ok"}));
+        let mut bytes = serde_json::to_string(&valid).unwrap().into_bytes();
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"{\"bad\": \xff\xfe}\n"); // invalid UTF-8
+        std::fs::write(&path, bytes).unwrap();
+
+        let err = TranscriptWriter::load_from_dir("bad-utf8", &sessions_dir)
+            .expect_err("an unreadable line must surface as an error");
+        assert!(
+            err.to_string().contains("byte offset"),
+            "error should locate the bad line: {err}"
+        );
     }
 }

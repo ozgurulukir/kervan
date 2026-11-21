@@ -115,8 +115,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
-    "max": 763,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 786,
+    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/evolution.rs": {
     "max": 2773,
@@ -165,8 +165,8 @@
   "kervan-core/src/engine/memory/decay.rs": 594,
   "kervan-core/src/engine/memory/extractor.rs": 793,
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1690,
-    "reason": "explicit global/project memory path helpers and isolation tests (#588)"
+    "max": 1990,
+    "reason": "combined per-session store wiring (#588) and concurrency-safe writes (#581)"
   },
   "kervan-core/src/engine/model_router/budget.rs": 395,
   "kervan-core/src/engine/model_router/router.rs": 434,
@@ -205,8 +205,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/session_persistence.rs": {
-    "max": 1956,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2218,
+    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
   },
   "kervan-core/src/engine/shared_session.rs": {
     "max": 1277,
@@ -280,7 +280,10 @@
     "max": 330,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "kervan-core/src/engine/transcript.rs": 1059,
+  "kervan-core/src/engine/transcript.rs": {
+    "max": 1181,
+    "reason": "concurrency-safe writes and two-process regressions (#561, #562, #563)"
+  },
   "kervan-core/src/engine/trust/registry.rs": {
     "max": 651,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
