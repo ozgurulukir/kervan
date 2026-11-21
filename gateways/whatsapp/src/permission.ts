@@ -123,14 +123,6 @@ export class PermissionManager extends BasePermissionManager<
     return res;
   }
 
-  isRecentlyResolved(
-    phone: string,
-    graceMs: number = LATE_REPLY_GRACE_MS,
-  ): boolean {
-    const at = this.lastResolved.get(phone);
-    return at !== undefined && Date.now() - at < graceMs;
-  }
-
   override cleanup(): void {
     const activePhones = Array.from(this.pending.keys());
     super.cleanup();

@@ -188,12 +188,4 @@ export class PermissionManager extends BasePermissionManager<
       timeoutMs,
     );
   }
-
-  isRecentlyResolved(
-    chatId: string,
-    graceMs: number = LATE_REPLY_GRACE_MS,
-  ): boolean {
-    const at = this.lastResolved.get(chatId);
-    return at !== undefined && Date.now() - at < graceMs;
-  }
 }
