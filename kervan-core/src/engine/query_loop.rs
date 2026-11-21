@@ -592,8 +592,18 @@ pub async fn run_query_loop(
                 turn
             }
             Ok(StreamIngest::RetryableError(err)) => {
+                // If part of the answer already reached the client, retrying
+                // would stream a second, complete answer after the partial
+                // one instead of replacing it. Fail honestly so the user can
+                // decide to retry (#560).
+                let partial_output = err
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("partial_output"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 truncated_stream_retries = truncated_stream_retries.saturating_add(1);
-                if truncated_stream_retries > MAX_TRUNCATED_STREAM_RETRIES {
+                if partial_output || truncated_stream_retries > MAX_TRUNCATED_STREAM_RETRIES {
                     let _ = tx.send(EngineEvent::Error(err.clone())).await;
                     record_query_trajectory(
                         &config,

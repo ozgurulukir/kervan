@@ -2231,6 +2231,17 @@ mod tests {
         assert!(!result.contains("## KERVAN.md"));
     }
 
+    // Issue #560: a dropped file leaves a visible marker when the marker fits,
+    // so the model knows the file exists; it is omitted only when even that
+    // would overshoot the budget.
+    #[test]
+    fn instruction_omission_marker_respects_remaining_budget() {
+        use crate::engine::api_builder::omission_marker;
+        let marker = omission_marker("AGENTS.md", 64).expect("marker must fit in 64 bytes");
+        assert!(marker.contains("AGENTS.md") && marker.contains("omitted"));
+        assert!(omission_marker("AGENTS.md", 8).is_none());
+    }
+
     // Regression (issue #548): a file far above the cap is read with a bounded
     // take(), so content beyond the cap never reaches the injected instructions.
     #[test]

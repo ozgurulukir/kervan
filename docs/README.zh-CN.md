@@ -706,19 +706,19 @@ kervan
 
 简要概览：
 
-| 文件             | 位置              | 说明                                                              |
-| ---------------- | ----------------- | ----------------------------------------------------------------- |
-| `config.json`    | `~/.kervan/`      | 主配置（模型、API、Telegram token）                               |
-| `config.json`    | `<项目>/.kervan/` | 项目局部配置覆盖（白名单安全隔离：模型、profile、预算与轮数上限） |
-| `KERVAN.md`      | `<项目>/.kervan/` | 项目指令，注入系统提示词                                          |
-| `mcp.json`       | 两级都有          | MCP 服务器配置                                                    |
-| `mcp.local.json` | `<项目>/.kervan/` | 本地 MCP 覆盖（gitignore）                                        |
-| `memory.jsonl`   | 两级都有          | 记忆存储                                                          |
-| `cron.json`      | `~/.kervan/`      | 定时任务                                                          |
-| `skills/*.md`    | 两级都有          | 技能文件                                                          |
-| `todo.json`      | `<项目>/.kervan/` | 项目待办                                                          |
-| `evolution/`     | `~/.kervan/`      | 进化数据（轨迹、候选 skill）                                      |
-| `sessions/`      | `~/.kervan/`      | 会话记录（按项目）                                                |
+| 文件             | 位置              | 说明                                                                                                                                   |
+| ---------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.json`    | `~/.kervan/`      | 主配置（模型、API、Telegram token）                                                                                                    |
+| `config.json`    | `<项目>/.kervan/` | 项目局部配置覆盖（白名单安全隔离：模型、profile、预算与轮数上限）                                                                      |
+| `KERVAN.md`      | `<项目>/.kervan/` | 项目指令，注入系统提示词；`AGENTS.md` → `.kervan/KERVAN.md` → `KERVAN.md` 依次加载，受总字节预算限制，被截断或省略的文件会留下可见标记 |
+| `mcp.json`       | 两级都有          | MCP 服务器配置                                                                                                                         |
+| `mcp.local.json` | `<项目>/.kervan/` | 本地 MCP 覆盖（gitignore）                                                                                                             |
+| `memory.jsonl`   | 两级都有          | 记忆存储                                                                                                                               |
+| `cron.json`      | `~/.kervan/`      | 定时任务                                                                                                                               |
+| `skills/*.md`    | 两级都有          | 技能文件                                                                                                                               |
+| `todo.json`      | `<项目>/.kervan/` | 项目待办                                                                                                                               |
+| `evolution/`     | `~/.kervan/`      | 进化数据（轨迹、候选 skill）                                                                                                           |
+| `sessions/`      | `~/.kervan/`      | 会话记录（按项目）                                                                                                                     |
 
 环境变量：
 

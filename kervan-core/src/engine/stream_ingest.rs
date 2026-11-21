@@ -123,6 +123,10 @@ pub async fn ingest_stream_events(
     // the answer is truncated and must be retried, not reported as complete
     // (issue #560).
     let mut terminal_seen = false;
+    // Whether any visible assistant content was already streamed to the
+    // client. A retry after that would append a second answer to the
+    // partial one the user is already reading (#560).
+    let mut emitted_output = false;
     // Track what kind of block we're in: "text", "tool_use", "thinking", or ""
     let mut current_block_type = String::new();
 
@@ -199,6 +203,7 @@ pub async fn ingest_stream_events(
                         "text_delta" => {
                             if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
                                 current_text.push_str(text);
+                                emitted_output = true;
                                 // Emit AssistantChunk
                                 let _ = tx
                                     .send(EngineEvent::AssistantChunk {
@@ -218,6 +223,7 @@ pub async fn ingest_stream_events(
                         "thinking_delta" => {
                             if let Some(text) = delta.get("thinking").and_then(|v| v.as_str()) {
                                 current_thinking_text.push_str(text);
+                                emitted_output = true;
                                 // Emit ThinkingChunk to CLI
                                 let _ = tx
                                     .send(EngineEvent::ThinkingChunk {
@@ -386,7 +392,7 @@ pub async fn ingest_stream_events(
             message:
                 "Stream ended before the terminal MessageStop event; the response is incomplete"
                     .to_string(),
-            details: None,
+            details: Some(serde_json::json!({ "partial_output": emitted_output })),
         });
     }
 
@@ -554,7 +560,17 @@ mod tests {
         .await;
 
         match result {
-            StreamIngest::RetryableError(err) => assert_eq!(err.code, "stream_truncated"),
+            StreamIngest::RetryableError(err) => {
+                assert_eq!(err.code, "stream_truncated");
+                assert_eq!(
+                    err.details
+                        .as_ref()
+                        .and_then(|d| d.get("partial_output"))
+                        .and_then(|v| v.as_bool()),
+                    Some(true),
+                    "text was already streamed, so a retry must not duplicate it"
+                );
+            }
             StreamIngest::Continue(_) => panic!("bare EOF reported as Complete"),
             StreamIngest::Aborted => panic!("bare EOF reported as Aborted"),
             StreamIngest::Fatal(_) => panic!("bare EOF reported as Fatal"),

@@ -83,6 +83,14 @@ fn fit_truncated_body(content: String, byte_len: usize, body_budget: usize) -> S
     }
 }
 
+/// Visible stand-in for a file that could not fit even its header. Returns
+/// `None` when the marker itself would exceed the remaining budget, so the
+/// caller never overshoots (issue #560).
+pub(crate) fn omission_marker(label: &str, remaining: usize) -> Option<String> {
+    let marker = format!("## {} — omitted: budget\n\n", label);
+    (marker.len() <= remaining).then_some(marker)
+}
+
 /// Caps-aware loader. Separate from the public entry point so tests can pin
 /// small budgets without touching process-wide config state.
 pub fn load_project_instructions_with_caps(
@@ -136,7 +144,20 @@ pub fn load_project_instructions_with_caps(
         };
         let remaining = max_total_bytes.saturating_sub(budget_used.saturating_add(sep_len));
         if remaining <= header.len() {
-            // No room for even the header; later files are truncated first.
+            // No room for even the header. Tell the model the file exists but
+            // was dropped, so the omission is visible instead of silent
+            // (issue #560).
+            eprintln!(
+                "[instructions] Omitting {} ({} bytes): instruction budget exhausted",
+                label, byte_len
+            );
+            if let Some(marker) = omission_marker(label, remaining) {
+                budget_used = budget_used
+                    .saturating_add(sep_len)
+                    .saturating_add(marker.len());
+                breakdown.push(format!("{} omitted", label));
+                blocks.push(marker);
+            }
             continue;
         }
         let body_budget = remaining - header.len();

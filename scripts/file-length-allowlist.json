@@ -42,13 +42,13 @@
   },
   "kervan-core/src/api/fallback.rs": 370,
   "kervan-core/src/api/openai_client.rs": {
-    "max": 1136,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 1179,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/bin/kervan-team.rs": 1300,
   "kervan-core/src/config.rs": {
-    "max": 3201,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 3255,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/discovery/frontmatter.rs": 559,
   "kervan-core/src/discovery/mcp_config_tests.rs": 329,
@@ -61,8 +61,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/engine/api_builder.rs": {
-    "max": 1157,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1331,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/catalog/deliverable.rs": {
     "max": 533,
@@ -99,8 +99,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/compact/mod.rs": {
-    "max": 345,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 397,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/cost_tracker.rs": {
     "max": 326,
@@ -178,12 +178,12 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/query_engine.rs": {
-    "max": 2869,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2966,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2293,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 2397,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 441,
@@ -210,8 +210,8 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/stream_ingest.rs": {
-    "max": 436,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 615,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/task_manager.rs": 1008,
   "kervan-core/src/engine/team/budget.rs": {
@@ -263,8 +263,8 @@
   },
   "kervan-core/src/engine/tool_health.rs": 385,
   "kervan-core/src/engine/tool_loop.rs": {
-    "max": 303,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 326,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/tool_repair.rs": {
     "max": 331,
@@ -396,8 +396,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3038,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 3044,
+    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 342,
