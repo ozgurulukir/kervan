@@ -11,6 +11,7 @@ import {
   formatPermissionRequest,
   parsePermissionReply,
 } from "./permission.js";
+import { isPromptBoundReply } from "./authorization.js";
 
 /** Recording fake for the control-channel RPC target. */
 function makeFakeTarget(delivered = true) {
@@ -218,4 +219,12 @@ test("registering without a prompt message id keeps the flow resolvable", async 
   assert.equal(resolved?.decision, "deny");
   assert.equal(mgr.getPending(42), null);
   mgr.cleanup();
+  // The reply-binding guard is the load-bearing check that keeps decision
+  // keywords swallowed when the prompt never reached the chat: with no
+  // registered message id every reply is unbound, so the keyword must not
+  // resolve the gate and must not fall through to the chat queue.
+  assert.equal(isPromptBoundReply(undefined, undefined), false);
+  assert.equal(isPromptBoundReply(undefined, 123), false);
+  assert.equal(isPromptBoundReply(123, 123), true);
+  assert.equal(isPromptBoundReply(123, 456), false);
 });

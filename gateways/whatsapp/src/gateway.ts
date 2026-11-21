@@ -864,7 +864,11 @@ export class WhatsAppGateway {
               await sock.sendMessage(jid, {
                 text: `_[Failed to send ${sendFailures} of ${toSend.length} chunks]_`,
               });
-            } catch {}
+            } catch (err: any) {
+              logger.error(
+                `Failed to deliver chunk-loss sentinel: ${err?.message ?? err}`,
+              );
+            }
           }
         }
         // Check for file paths in the result

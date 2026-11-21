@@ -790,3 +790,33 @@ test("a throw inside inbound processing is contained and logged", async () => {
   assert.match(joined, /Inbound message handler error/);
   assert.match(joined, /simulated handler bug/);
 });
+
+test("a throw inside stream/event processing is contained and logged", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).handleStreamEvent = async () => {
+    throw new Error("simulated stream bug");
+  };
+
+  const lines: string[] = [];
+  const originalError = console.error;
+  console.error = (line?: unknown) => {
+    lines.push(String(line));
+  };
+  try {
+    mockIpc.emitNotification("stream/event", { type: "assistant_chunk" });
+    // The callback is invoked without awaiting; give the rejection a
+    // microtask to surface.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    console.error = originalError;
+  }
+
+  const joined = lines.join("\n");
+  assert.match(joined, /stream\/event handler error/);
+  assert.match(joined, /simulated stream bug/);
+});

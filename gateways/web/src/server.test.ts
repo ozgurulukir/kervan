@@ -247,6 +247,44 @@ describe("entry-page token gate (#468 finding 2)", () => {
     assert.deepEqual(served, ["/index.html"]);
   });
 
+  test("trailing-slash and encoded variants of the entry document stay gated", async () => {
+    // These pathnames skip a raw string compare against "/index.html" but
+    // resolve onto the same file in serveStatic (path.join collapses the
+    // trailing separator / dot segment), so each must hit the token gate.
+    const variants = [
+      "/index.html/",
+      "/index.html//",
+      "/index.html%2f",
+      "/index.html%2F",
+      "/index.html%2f%2e",
+    ];
+    for (const p of variants) {
+      const served: string[] = [];
+      const handler = makeHandler(served);
+      const res = makeRes();
+      handler(req(p), res.res);
+      assert.equal(res.state.status, 401, `${p} must be 401 without token`);
+      assert.deepEqual(served, [], `${p} must not reach serve`);
+
+      const ok = makeRes();
+      handler(req(p + "?token=sekrit"), ok.res);
+      assert.equal(ok.state.status, 0, `${p} passes with token`);
+    }
+  });
+
+  test("paths that merely resemble the entry document stay token-free", async () => {
+    // Controls: a dot-suffixed sibling name and ordinary subresources must
+    // not become gated by the resolved-path comparison.
+    const served: string[] = [];
+    const handler = makeHandler(served);
+    for (const p of ["/index.html.", "/app.js", "/smartui.js"]) {
+      const res = makeRes();
+      handler(req(p), res.res);
+      assert.equal(res.state.status, 0, `${p} must stay ungated`);
+    }
+    assert.deepEqual(served, ["/index.html.", "/app.js", "/smartui.js"]);
+  });
+
   test("subresources stay token-free (they carry no secret)", async () => {
     const served: string[] = [];
     const handler = makeHandler(served);

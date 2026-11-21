@@ -26,8 +26,10 @@ default.
 | Feishu   | log + stay up (own `uncaughtException`/`unhandledRejection` handlers)                                        | operator-facing log, kill lark-cli children, remove PID file, exit(1) — restart manually (`gateways/feishu/src/gateway.ts`) |
 
 The unsupervised surfaces stay up on an unexpected throw because nobody
-would restart them; a wedged turn is bounded by the per-turn watchdogs
-instead. Daemon loss is different: nothing reconnects the Feishu client, so
+would restart them. On WhatsApp a wedged turn is bounded by the per-turn
+watchdogs and the reconnect loop; Feishu has neither yet (#599), so its
+stay-up policy leans on per-throw containment rather than turn recovery.
+Daemon loss is different: nothing reconnects the Feishu client, so
 the gateway exits instead of turning every message into a raw error.
 
 ## Install
