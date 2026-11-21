@@ -10,6 +10,73 @@ encoding the break).
 
 ## [Unreleased]
 
+## [2026.11.7] — 2026-11-21
+
+### Changed (breaking)
+
+- refactor(tools)!: `ProjectNoteTool` is removed. Project guidance is written through the instruction-file affordance the loader actually reads (`AGENTS.md`, `.kervan/KERVAN.md`, `KERVAN.md`), so a toolbelt or skill that still names `project_note` must drop it (#506); the same wave states the KERVAN.md precedence rule instead of pretending the file is always injected, and records that the local `BAOCLAW.md` notes now live in `AGENTS.md` (#550)
+
+### Security & permissions
+
+- permissions: approvals are bound to the session that asked for them, allow-always rules are derived server-side instead of accepted from the wire, glob metacharacters are refused in derived rules, and the shell-chaining guard now covers live allow rules — the policy the CLI reports is the policy that runs (closes #558). A compound command can no longer inherit an allowance granted for its first word, and the refusal is tested (`kervan-core/tests/permission_chaining_tests.rs`)
+- trust/redaction: quoted and nested secrets are redacted on both the Rust and TypeScript surfaces (#485), and the bash child-env allowlist is operator-settable, hot-applied and no longer silent about what it dropped (#503)
+- ipc: peer credentials are proven at startup instead of failing silently later, the handshake is bounded, client slots are capped, and peer-facing errors are fixed strings rather than formatted internals (#500); git RPCs run in the session workspace (#498)
+- tools/sandbox: the dangerous-command blocklist is tokenized (no substring surprises, `--` and attached flags handled), the sandbox gets real namespace isolation, and the child-env allowlist is enforced before the prompt kill path (#499, #492)
+- path containment: symlinked ancestors now fail closed and writes land atomically (#488), and artifact pointers resolve through the link the workspace owns (#504)
+- web gateway: the auth token is redacted from startup logs, daemon error detail no longer reaches the browser, the workspace root a browser asks for is contained, and mutating RPC actions (`cronAdd`, `projectsNew`, `gitCommit`, …) are gated instead of proxied blindly (closes #555, #556, #557)
+- telegram: sender allowlists, DM-gated privileged commands, and approvals bound to the prompt that requested them (#495)
+- ts-ipc: assistant text, reasoning, tool names, tool results and history are sanitized at the render boundary through one shared implementation — OSC 52 clipboard writes, OSC 8 hyperlink forgery, CSI screen clears, DCS/APC and C0/C1 controls are stripped while newline and tab survive (closes #552); the exit-code, `--json` and stdin contracts hold on failure paths, a corrupt config no longer kills every command, and server-initiated frames are no longer dropped (closes #553, #554)
+- mesh: handshake identity is bound to the peer, CAS deliverables are tenant-bound, inbound execution honours project scoping instead of trusting an omitted `project_slug`, peer connections carry an epoch so an older socket cannot tear down a newer session, dedup TTLs are honoured before the duplicate check, and consent approvals honour their own TTL (closes #567, #568, #569)
+- mcp: unparsable replies and oversized SSE events surface as protocol errors instead of being reported as lost connections, streamable-http endpoints are pinned, the streaming body cap and URL origin check are enforced, and project-scope servers are gated (#565, #494)
+- skills: activation envelopes are neutralized, bundle copies are bounded, and user-scope precedence is protected (#496)
+
+### Engine & model
+
+- a chunk carrying `finish_reason` is treated as terminal, so a truncated stream is no longer reported as a complete answer; a bare-stream EOF is detected the same way (closes #560)
+- compaction accounting is corrected (the boundary it wrote is no longer immediately re-counted), and full instruction blocks are capped with dropped instructions made visible instead of disappearing (closes #560)
+- stream ingestion is hardened and retry loops are bounded so a misbehaving provider cannot spin the turn loop
+
+### Persistence & concurrency
+
+- memory: fixed temp-file paths are gone and appends are fsync'd, so concurrent writers can no longer destroy `memory.jsonl` — proven by a test that runs separate processes against one file (closes #561)
+- daemon: each session resolves its own `MemoryStore` through a registry instead of re-scoping one shared store, so one client's workspace switch no longer redirects every other session's memory (closes #571), and lazily-created stores pick up the configured decay settings
+- session retention: orphan transcripts are archived, unparseable timestamps are no longer exempt forever, and the index is pruned (closes #562)
+- transcript rollback no longer truncates another writer's appends, and unreadable lines are reported rather than dropped silently (closes #563)
+- todo, spec engine, git workflows and templates harden their persistence and provenance (#543)
+
+### Team, catalog, cron
+
+- team: a wall-clock timeout keeps the finished agents' results and usage instead of reverting to the stale snapshot, a failed agent reports the budget it burned instead of zero, and a conflicted deliverable is written where the operator can find it (closes #566); cost budgets are enforced mid-run, the background-task escape is closed, and unisolated parallel teams warn (#497, #546)
+- team worktree: cleanup refuses to remove a checkout with uncommitted changes or a branch with unmerged commits, and same-id residue is archived rather than force-deleted (the one remaining caller that bypasses this is tracked in #570)
+- catalog: deliverable stream identity is derived once, event history is retained, corrupt-snapshot recovery is persistent, `LocalOnly` is scoped to federated search, and conflict sidecars stay out of orphan GC (#486, #544)
+- cron: catch-up windows, a guarded job store and bounded fan-out (#489)
+
+### CLI / TUI / gateways
+
+- the stale BaoClaw splash is replaced by the Kervan mark and wordmark, with a test that proves it is wired rather than merely rendered (#549)
+- one-shot runs keep the long turn timeout and drain stdout; interactive runs do not inherit it
+- the web trust card completes the IPC handshake before sending `trust.add`, so granting trust from a browser is recorded and the dialog stops re-asking (#436)
+- the web gateway accepts the common image MIME types while still rejecting SVG attachments
+
+### Tooling, CI and release
+
+- file-length ratchet: `--update` is one-way (it may only lower or remove) and the allowlist total is capped by a global budget that only moves through a recorded `--raise-budget … --reason`, so the loophole that re-opened #433 is closed (#433); the red 10-file baseline #509 reported was cleared by extracting inline unit tests into exempt integration suites rather than buying cap, and the ratchet now runs in pre-push as well as CI (closes #509)
+- every allowlist entry now carries `{"max", "reason"}` with an issue reference: the 88 grandfathered plain numbers were migrated with their caps untouched (168,550 total unchanged), check mode counts any entry still on the old shape, and a self-test asserts the checked-in file carries none (#433)
+- release: the tag job ships both `kervan-core` and `kervan-team` and creates the GitHub Release the docs upload to (closes #574); `release-sync-version.sh --check` compares every workspace lockfile entry and refuses a missing version instead of passing (closes #576)
+- installer: launchers honour the install prefix instead of hardcoding `$HOME/.kervan`, and a systemd unit that points at another prefix is never rewritten (closes #575)
+- gates: shell and PowerShell scripts are covered by lint/format gates, the ratchet counts lines the same way `wc -l` does, and the version-sync job plus eslint rules are restored (closes #577, #483)
+
+### Dependencies
+
+- `rusqlite` 0.42, `rand` 0.10 (task-id generation migrated to the new API), `mdns-sd` 0.21.7, plus the npm minor-and-patch group (#475–#479)
+
+### Tests
+
+- TypeScript suites 395 → 493 (terminal-escape sanitization, the CLI contract, config recovery, daemon client frames, gateway redaction)
+- `cargo test --lib` 1,997 → 2,206 (permissions chaining, memory concurrency across processes, ratchet self-tests, mesh/mcp/team regressions)
+- the file-length checker's own self-tests grew to 49 and now run in pre-push
+
+
 ## [2026.11.6] — 2026-11-17
 
 ### Added
