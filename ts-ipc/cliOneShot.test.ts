@@ -157,7 +157,7 @@ describe("one-shot --json failure reporting (#422)", () => {
     // Partial text is preserved under its own field, never as `response`.
     assert.match(code, /emitJsonFailure\(/);
     assert.match(code, /partial_response: response/);
-    assert.match(code, /process\.exit\(failed \? 1 : 0\)/);
+    assert.match(code, /process\.exitCode = failed \? 1 : 0;/);
   });
 });
 
