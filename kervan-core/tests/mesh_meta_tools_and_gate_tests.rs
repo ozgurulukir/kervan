@@ -138,6 +138,7 @@ async fn test_remote_tool_proxy_cognitive_teachings_and_locality() {
         "tensor_train",
         &worker_id.node_urn,
         "gpu-box-01",
+        "proj",
         &pubkey_bytes,
         schema,
         // Low risk auto-proceeds without a gate; Medium+ now fails closed when
@@ -209,6 +210,7 @@ async fn test_cryptographic_attestation_and_anti_tampering() {
         "secure_compute",
         &worker_id.node_urn,
         "worker-node",
+        "proj",
         &pubkey_bytes,
         schema,
         RiskTier::Low,

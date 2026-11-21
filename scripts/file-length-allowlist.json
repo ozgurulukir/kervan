@@ -334,13 +334,17 @@
   },
   "kervan-core/src/mesh/cas_publish.rs": 1342,
   "kervan-core/src/mesh/discovery.rs": {
-    "max": 691,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 695,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/events_feed.rs": 480,
   "kervan-core/src/mesh/extraction.rs": {
     "max": 336,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
+  },
+  "kervan-core/src/mesh/framing.rs": {
+    "max": 370,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/identity.rs": 424,
   "kervan-core/src/mesh/legacy_state.rs": 331,
@@ -357,14 +361,14 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/mesh/router.rs": {
-    "max": 2308,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 2500,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/search.rs": 310,
   "kervan-core/src/mesh/thread.rs": 1643,
   "kervan-core/src/mesh/transport.rs": {
-    "max": 1144,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1239,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/mesh/worker.rs": 533,
   "kervan-core/src/mesh_cli.rs": 813,
@@ -453,8 +457,8 @@
   },
   "kervan-core/src/tools/builtins/project_tool_tests.rs": 426,
   "kervan-core/src/tools/builtins/remote_proxy.rs": {
-    "max": 418,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 437,
+    "reason": "mesh framing, discovery, tenant gating, and dedup TTL fixes (#568, #569)"
   },
   "kervan-core/src/tools/builtins/skill_tool.rs": {
     "max": 1763,

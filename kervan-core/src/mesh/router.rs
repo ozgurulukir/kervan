@@ -33,6 +33,7 @@ use futures::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -138,6 +139,9 @@ impl<'a> Drop for PendingCallGuard<'a> {
 pub(super) struct PeerConnection {
     pub(super) session: Arc<NoiseSession>,
     pub(super) tx: mpsc::Sender<MeshFrame>,
+    /// Monotonic connection generation. Only the reader task owning this
+    /// epoch may tear the slot down; a stale socket's exit is a no-op.
+    pub(super) epoch: u64,
 }
 
 /// Per-connection stream multiplexer doubling as the production
@@ -166,6 +170,8 @@ pub struct MeshStreamRouter {
     pending_searches: Arc<Mutex<HashMap<String, PendingSearch>>>,
     pub(super) pending_cas: Mutex<HashMap<String, PendingCas>>,
     pub(super) connections: Mutex<HashMap<String, PeerConnection>>,
+    /// Monotonic source of per-connection epochs (issue #567).
+    next_epoch: AtomicU64,
     dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     shutdown_notify: Arc<Notify>,
 }
@@ -201,6 +207,7 @@ impl MeshStreamRouter {
             pending_searches: Arc::new(Mutex::new(HashMap::new())),
             pending_cas: Mutex::new(HashMap::new()),
             connections: Mutex::new(HashMap::new()),
+            next_epoch: AtomicU64::new(0),
             dial_locks: Mutex::new(HashMap::new()),
             shutdown_notify: Arc::new(Notify::new()),
         })
@@ -308,14 +315,16 @@ impl MeshStreamRouter {
 
     /// Attaches an established duplex connection: registers the peer channel
     /// with the bridge, then spawns the single writer and the routing reader.
+    /// Returns the epoch owned by this connection's reader task (issue #567).
     pub async fn attach(
         self: &Arc<Self>,
         peer_node_id: String,
         session: Arc<NoiseSession>,
         stream: TcpStream,
         local_filter: MeshSubscriptionFilter,
-    ) {
+    ) -> u64 {
         let (tx, rx) = mpsc::channel::<MeshFrame>(1024);
+        let epoch = self.next_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.connections
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -324,6 +333,7 @@ impl MeshStreamRouter {
                 PeerConnection {
                     session: session.clone(),
                     tx: tx.clone(),
+                    epoch,
                 },
             );
 
@@ -349,7 +359,8 @@ impl MeshStreamRouter {
 
         self.flush_mailbox_on_connect(&peer_node_id).await;
 
-        self.spawn_conn_tasks(&peer_node_id, &session, rx, stream);
+        self.spawn_conn_tasks(&peer_node_id, &session, rx, stream, epoch);
+        epoch
     }
 
     /// Connect-time mailbox hook: retransmit the peer's queued envelopes
@@ -373,8 +384,9 @@ impl MeshStreamRouter {
         session: &Arc<NoiseSession>,
         rx: mpsc::Receiver<MeshFrame>,
         stream: TcpStream,
+        epoch: u64,
     ) {
-        let framed = Framed::new(stream, MeshFrameCodec);
+        let framed = Framed::new(stream, MeshFrameCodec::established());
         let (mut sink, mut reader) = framed.split();
 
         let w_notify = self.shutdown_notify.clone();
@@ -400,6 +412,7 @@ impl MeshStreamRouter {
         let r_self = self.clone();
         let r_id = node_id.to_string();
         let r_session = session.clone();
+        let r_epoch = epoch;
         let r_notify = self.shutdown_notify.clone();
         tokio::spawn(async move {
             loop {
@@ -413,15 +426,24 @@ impl MeshStreamRouter {
                     }
                 }
             }
-            r_self.handle_disconnect(&r_id).await;
+            r_self.handle_disconnect(&r_id, r_epoch).await;
         });
     }
 
-    async fn handle_disconnect(self: Arc<Self>, node_id: &str) {
-        self.connections
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(node_id);
+    async fn handle_disconnect(self: Arc<Self>, node_id: &str, epoch: u64) {
+        // Issue #567: only the reader task whose epoch is still stored may
+        // tear the slot down. A reconnect overwrites the slot with a newer
+        // epoch; the old socket's eventual exit must not fail its calls or
+        // unregister its bridge/scatter state.
+        {
+            let mut connections = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+            match connections.get(node_id) {
+                Some(conn) if conn.epoch == epoch => {
+                    connections.remove(node_id);
+                }
+                _ => return,
+            }
+        }
         // Keep the per-peer dial lock for the daemon's lifetime. Removing it
         // here lets an in-flight dial on the old Arc race a fresh dial under a
         // new lock, producing duplicate connections for one node (#521).
@@ -1325,13 +1347,15 @@ impl MeshStreamRouter {
         );
     }
 
-    /// Structural gate for every inbound execution (issue #412):
+    /// Structural gate for every inbound execution (issues #412, #568):
     /// 1. The caller must be a pinned peer whose trust tier reaches
     ///    [`MIN_INBOUND_EXECUTION_TIER`].
-    /// 2. A request that declares a `project_slug` (any tool) must be tenant-
-    ///    authorized for that project (`peer.allows_project`, fail-closed);
-    ///    `subagent_task` additionally requires the slug to be present, since
-    ///    its sandbox/publication contract is project-scoped.
+    /// 2. Every request must declare a `project_slug` — an omitted slug must
+    ///    not silently inherit the host's own project context. Only a peer
+    ///    explicitly granted `allowed_projects: ["*"]` may omit it.
+    /// 3. A declared slug must be tenant-authorized (`peer.allows_project`,
+    ///    fail-closed). `subagent_task` always requires the slug, since its
+    ///    sandbox/publication contract is project-scoped.
     async fn gate_inbound_execution(
         &self,
         caller_node_id: &str,
@@ -1349,6 +1373,13 @@ impl MeshStreamRouter {
                 .get("project_slug")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
+            let wildcard = peer.allowed_projects.iter().any(|p| p == "*");
+            if project.is_empty() && !wildcard {
+                return Err(
+                    "inbound execution request is missing required field 'project_slug'; refusing remote execution"
+                        .to_string(),
+                );
+            }
             if request.tool_name == "subagent_task" && project.is_empty() {
                 return Err(
                     "subagent_task request is missing 'project_slug'; refusing remote execution"
@@ -1564,6 +1595,7 @@ impl MeshStreamRouter {
         })?;
 
         let (tx, rx) = mpsc::channel::<MeshFrame>(1024);
+        let epoch = self.next_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.connections
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1572,9 +1604,10 @@ impl MeshStreamRouter {
                 PeerConnection {
                     session: session.clone(),
                     tx,
+                    epoch,
                 },
             );
-        self.spawn_conn_tasks(&node_id, &session, rx, stream);
+        self.spawn_conn_tasks(&node_id, &session, rx, stream, epoch);
 
         // Mirror attach(): outbound dials join the federated scatter too, so
         // a node that reaches peers via discovery auto-connect searches over
@@ -1875,6 +1908,22 @@ mod tests {
     #[tokio::test]
     async fn test_disconnect_fails_pending_searches_for_that_node() {
         let router = test_router("disconnect");
+        // A teardown only proceeds when the exiting reader owns the stored epoch.
+        let peer = NodeIdentity::generate(Some("gone-peer".to_string()));
+        let (session, _remote) = establish_in_memory_session_pair(&router.identity, &peer);
+        let (conn_tx, _conn_rx) = mpsc::channel::<MeshFrame>(1);
+        router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "gone".to_string(),
+                PeerConnection {
+                    session: Arc::new(session),
+                    tx: conn_tx,
+                    epoch: 7,
+                },
+            );
         let (tx_a, rx_a) = oneshot::channel();
         let (tx_b, mut rx_b) = oneshot::channel();
         {
@@ -1898,7 +1947,7 @@ mod tests {
             );
         }
 
-        router.clone().handle_disconnect("gone").await;
+        router.clone().handle_disconnect("gone", 7).await;
 
         let resp = rx_a.await.expect("dropped peer resolves its pending slot");
         assert_eq!(resp.peer_node_id, "gone");
@@ -1917,6 +1966,100 @@ mod tests {
             1,
             "only the disconnected node's slots are purged"
         );
+    }
+
+    /// Loopback TCP pair so `attach` can spawn its real reader/writer tasks.
+    async fn loopback_pair() -> (TcpStream, TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let client = TcpStream::connect(addr).await.expect("connect loopback");
+        let (server, _) = listener.accept().await.expect("accept loopback");
+        (server, client)
+    }
+
+    /// Issue #567: a reconnect overwrites the slot with a newer epoch. When the
+    /// older socket's reader exits, its teardown must be a no-op — the newer
+    /// connection's channel registration and pending calls must survive.
+    #[tokio::test]
+    async fn test_stale_epoch_disconnect_preserves_newer_connection() {
+        let router = test_router("epoch");
+        let peer = NodeIdentity::generate(Some("epoch-peer".to_string()));
+        let node_id = peer.node_id.clone();
+        let (session, _remote) = establish_in_memory_session_pair(&router.identity, &peer);
+        let session = Arc::new(session);
+
+        let (stream1, _peer_stream1) = loopback_pair().await;
+        let (stream2, _peer_stream2) = loopback_pair().await;
+        let epoch1 = router
+            .attach(
+                node_id.clone(),
+                session.clone(),
+                stream1,
+                MeshSubscriptionFilter::all(),
+            )
+            .await;
+        let epoch2 = router
+            .attach(
+                node_id.clone(),
+                session.clone(),
+                stream2,
+                MeshSubscriptionFilter::all(),
+            )
+            .await;
+        assert_eq!(epoch2, epoch1 + 1, "epochs are monotonically increasing");
+
+        // Pending call + search owned by this node survive the stale teardown.
+        let (call_tx, mut call_rx) = oneshot::channel();
+        router
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "call-1".to_string(),
+                PendingCall {
+                    tx: call_tx,
+                    node_id: node_id.clone(),
+                },
+            );
+        let (search_tx, mut search_rx) = oneshot::channel();
+        router
+            .pending_searches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "req-1".to_string(),
+                PendingSearch {
+                    tx: search_tx,
+                    node_id: node_id.clone(),
+                },
+            );
+
+        // Older reader exits: must be a no-op.
+        router.clone().handle_disconnect(&node_id, epoch1).await;
+        {
+            let conns = router.connections.lock().unwrap_or_else(|e| e.into_inner());
+            let conn = conns.get(&node_id).expect("newer connection survives");
+            assert_eq!(conn.epoch, epoch2);
+        }
+        assert!(matches!(
+            call_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            search_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+
+        // Newer reader exits: teardown proceeds and fails the pending call.
+        router.clone().handle_disconnect(&node_id, epoch2).await;
+        assert!(router
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty());
+        assert!(call_rx.await.expect("call resolved").is_err());
     }
 
     fn pinned_peer(id: &NodeIdentity, tier: TrustTier, projects: &[&str]) -> MeshPeer {
@@ -1997,9 +2140,14 @@ mod tests {
             &pinned_peer(&director, TrustTier::Director, &["proj"]),
         )
         .await;
+        // Issue #568: a slug is now mandatory for a scoped peer, so the
+        // tier-gate pass is asserted with an authorized project declared.
         assert!(
             router
-                .gate_inbound_execution(&director.node_id, &meta_request("dummy_echo", None))
+                .gate_inbound_execution(
+                    &director.node_id,
+                    &meta_request("dummy_echo", Some("proj"))
+                )
                 .await
                 .is_ok(),
             "director-tier peer passes the tier gate"
@@ -2041,7 +2189,7 @@ mod tests {
             .gate_inbound_execution(&peer_id.node_id, &meta_request("subagent_task", None))
             .await
             .unwrap_err();
-        assert!(err.contains("missing 'project_slug'"), "{err}");
+        assert!(err.contains("project_slug"), "{err}");
 
         // Scoped to an allowed project, the gate passes.
         let scoped = NodeIdentity::generate(Some("scoped-ok".to_string()));
@@ -2065,6 +2213,48 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("not authorized"), "{err}");
+    }
+
+    /// Issue #568: omitting `project_slug` must not fall back to the host's
+    /// project context. A scoped peer is refused with a structured error
+    /// naming the required field; only an explicit `["*"]` grant may omit it.
+    #[tokio::test]
+    async fn test_inbound_execution_requires_explicit_project_slug() {
+        let router = test_router("slug-gate");
+        let scoped = NodeIdentity::generate(Some("restricted-peer".to_string()));
+        pin_peer(
+            &router,
+            &pinned_peer(&scoped, TrustTier::Director, &["proj-x"]),
+        )
+        .await;
+
+        // A non-subagent tool with NO slug is refused, not silently allowed.
+        let err = router
+            .gate_inbound_execution(&scoped.node_id, &meta_request("bash", None))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("missing required field 'project_slug'"),
+            "refusal must name the required field: {err}"
+        );
+        // The refusal is surfaced as a structured ToolResult with an error key.
+        let result = ToolResult {
+            data: serde_json::json!({ "error": err, "output": err }),
+            is_error: true,
+        };
+        assert!(result.is_error);
+        assert!(result.data["error"]
+            .as_str()
+            .unwrap()
+            .contains("project_slug"));
+
+        // An explicit `*` grant is the only way to omit the slug.
+        let wild = NodeIdentity::generate(Some("wildcard-peer".to_string()));
+        pin_peer(&router, &pinned_peer(&wild, TrustTier::Director, &["*"])).await;
+        assert!(router
+            .gate_inbound_execution(&wild.node_id, &meta_request("bash", None))
+            .await
+            .is_ok());
     }
 
     /// Issue #448: the inbound federated-search gate refuses unpinned peers
@@ -2150,6 +2340,7 @@ mod tests {
                 PeerConnection {
                     session: local_session.clone(),
                     tx: tx.clone(),
+                    epoch: 1,
                 },
             );
 
@@ -2269,6 +2460,7 @@ mod tests {
                 PeerConnection {
                     session: local_session.clone(),
                     tx,
+                    epoch: 1,
                 },
             );
 

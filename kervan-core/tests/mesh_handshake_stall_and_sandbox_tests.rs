@@ -168,7 +168,7 @@ async fn test_stalled_responder_handshake_self_terminates_mid_flight() {
 
     // Connect raw TCP stream and send msg1, receive msg2, then stall (don't send msg3)
     let stream = TcpStream::connect(&endpoint_b).await.expect("Connect TCP");
-    let mut framed = Framed::new(stream, MeshFrameCodec);
+    let mut framed = Framed::new(stream, MeshFrameCodec::pre_auth());
 
     let id_mock = NodeIdentity::generate(Some("mock-initiator".to_string()));
     let mut initiator =
@@ -228,7 +228,7 @@ async fn test_stalled_initiator_handshake_self_terminates_on_hung_server() {
     tokio::spawn(async move {
         if let Ok((stream, _)) = listener.accept().await {
             // Read msg1 then hang
-            let mut framed = Framed::new(stream, MeshFrameCodec);
+            let mut framed = Framed::new(stream, MeshFrameCodec::pre_auth());
             let _ = framed.next().await;
             // Sleep past the step timeout
             tokio::time::sleep(Duration::from_secs(25)).await;

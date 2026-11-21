@@ -14,6 +14,12 @@ use tokio_util::codec::{Decoder, Encoder};
 /// Hard ceiling on maximum frame size (16 MB) to prevent OOM DOS attacks.
 pub const MAX_FRAME_PAYLOAD_SIZE: usize = 16 * 1024 * 1024;
 
+/// Ceiling on a single frame received BEFORE the Noise handshake completes.
+/// Handshake messages and the signed hello JSON are a few KiB at most; an
+/// unauthenticated peer must not drive a 16 MiB reservation from a length
+/// prefix alone. The full ceiling is only available once the session exists.
+pub const PRE_AUTH_FRAME_CEILING: usize = 64 * 1024;
+
 /// Logical stream identifier for the distributed fleet event bus (Plan 23C).
 pub const EVENT_BUS_STREAM_ID: u16 = 0x03;
 
@@ -125,9 +131,37 @@ impl MeshFrame {
     }
 }
 
-/// Tokios `LengthDelimitedCodec` compatible framing codec for `MeshFrame`.
-#[derive(Default)]
-pub struct MeshFrameCodec;
+/// Tokio's `LengthDelimitedCodec` compatible framing codec for `MeshFrame`.
+///
+/// The accepted `total_len` ceiling is phase-dependent: small before the
+/// Noise handshake (an unauthenticated peer must not drive a large
+/// reservation), full 16 MiB once the encrypted session is established.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshFrameCodec {
+    max_frame_len: usize,
+}
+
+impl Default for MeshFrameCodec {
+    fn default() -> Self {
+        Self::pre_auth()
+    }
+}
+
+impl MeshFrameCodec {
+    /// Codec for the unauthenticated handshake phase: a small frame ceiling.
+    pub fn pre_auth() -> Self {
+        Self {
+            max_frame_len: PRE_AUTH_FRAME_CEILING + 3,
+        }
+    }
+
+    /// Codec for an established Noise session: the full 16 MiB ceiling.
+    pub fn established() -> Self {
+        Self {
+            max_frame_len: MAX_FRAME_PAYLOAD_SIZE + 3,
+        }
+    }
+}
 
 impl Decoder for MeshFrameCodec {
     type Item = MeshFrame;
@@ -141,10 +175,13 @@ impl Decoder for MeshFrameCodec {
 
         // Peek length (first 4 bytes BE)
         let total_len = u32::from_be_bytes([src[0], src[1], src[2], src[3]]) as usize;
-        if total_len > MAX_FRAME_PAYLOAD_SIZE + 3 {
+        if total_len > self.max_frame_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Mesh frame size ({total_len} B) exceeds maximum ceiling"),
+                format!(
+                    "Mesh frame size ({total_len} B) exceeds ceiling of {} B",
+                    self.max_frame_len
+                ),
             ));
         }
 
@@ -199,14 +236,17 @@ impl Encoder<MeshFrame> for MeshFrameCodec {
     type Error = io::Error;
 
     fn encode(&mut self, item: MeshFrame, dst: &mut BytesMut) -> Result<(), Self::Error> {
-        if item.payload.len() > MAX_FRAME_PAYLOAD_SIZE {
+        let total_len = 3 + item.payload.len(); // 2 bytes stream_id + 1 byte type + payload
+        if total_len > self.max_frame_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Payload exceeds maximum frame size limit",
+                format!(
+                    "Payload exceeds frame ceiling of {} B",
+                    self.max_frame_len - 3
+                ),
             ));
         }
 
-        let total_len = 3 + item.payload.len(); // 2 bytes stream_id + 1 byte type + payload
         dst.reserve(4 + total_len);
         dst.put_u32(total_len as u32);
         dst.put_u16(item.stream_id);
@@ -222,7 +262,7 @@ mod tests {
 
     #[test]
     fn test_frame_encode_decode_roundtrip() {
-        let mut codec = MeshFrameCodec;
+        let mut codec = MeshFrameCodec::default();
         let mut buf = BytesMut::new();
 
         let original = MeshFrame {
@@ -240,7 +280,7 @@ mod tests {
 
     #[test]
     fn test_partial_frame_waits_for_data() {
-        let mut codec = MeshFrameCodec;
+        let mut codec = MeshFrameCodec::default();
         let mut buf = BytesMut::new();
 
         let original = MeshFrame::ping(1);
@@ -260,7 +300,7 @@ mod tests {
 
     /// Feed raw bytes to the codec and assert the decode outcome.
     fn decode_raw(bytes: &[u8]) -> io::Result<Option<MeshFrame>> {
-        let mut codec = MeshFrameCodec;
+        let mut codec = MeshFrameCodec::default();
         let mut buf = BytesMut::from(bytes);
         codec.decode(&mut buf)
     }
@@ -296,5 +336,35 @@ mod tests {
             .expect("minimal frame must decode")
             .expect("Some frame");
         assert_eq!(decoded, MeshFrame::ping(0));
+    }
+
+    /// Issue #569: a pre-auth length prefix above the small pre-handshake
+    /// ceiling is refused without growing the buffer. The same prefix is
+    /// accepted (buffered) once the session is established.
+    #[test]
+    fn test_pre_auth_frame_ceiling_rejects_large_length_prefix() {
+        let big = (PRE_AUTH_FRAME_CEILING + 1024) as u32; // well under 16 MiB
+        let poc = raw_frame(big, MeshFrameType::Handshake as u8);
+
+        // Pre-auth codec refuses before any reserve: capacity stays at input size.
+        let mut pre = MeshFrameCodec::pre_auth();
+        let mut buf = BytesMut::from(&poc[..]);
+        let err = pre
+            .decode(&mut buf)
+            .expect_err("oversized pre-auth frame refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            buf.capacity() <= poc.len(),
+            "no attacker-driven reserve: {}",
+            buf.capacity()
+        );
+
+        // Established codec buffers the same prefix waiting for the payload.
+        let mut established = MeshFrameCodec::established();
+        let mut buf2 = BytesMut::from(&poc[..]);
+        assert!(established
+            .decode(&mut buf2)
+            .expect("valid under full ceiling")
+            .is_none());
     }
 }
