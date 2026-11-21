@@ -298,16 +298,27 @@ impl ProjectRegistry {
     async fn save_atomic(&self, entries: &[ProjectEntry]) {
         if let Ok(json) = serde_json::to_string_pretty(entries) {
             let path = self.file_path.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            // Propagate the blocking result out of the worker: a failed
+            // write/rename used to vanish silently and the registry quietly
+            // reverted on restart (a rename failure also leaked the tmp file).
+            let result = tokio::task::spawn_blocking(move || {
                 if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    std::fs::create_dir_all(parent)?;
                 }
                 let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-                if std::fs::write(&tmp, json.as_bytes()).is_ok() {
-                    let _ = std::fs::rename(&tmp, &path);
-                }
+                std::fs::write(&tmp, json.as_bytes())?;
+                std::fs::rename(&tmp, &path)?;
+                Ok(())
             })
-            .await;
+            .await
+            .unwrap_or_else(|error| Err(std::io::Error::other(error)));
+            if let Err(error) = result {
+                eprintln!(
+                    "[projects] WARNING: could not persist registry to {}: {}",
+                    self.file_path.display(),
+                    error
+                );
+            }
         }
     }
 

@@ -180,8 +180,8 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 690,
-    "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
+    "max": 712,
+    "reason": "cron persist runs in spawn_blocking with join-error plumbing; async cwd canonicalize+metadata (#596)"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
     "max": 786,
@@ -288,8 +288,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 425,
-    "reason": "daemon lifecycle hardening touched project registry wiring (#588)"
+    "max": 436,
+    "reason": "project-registry persist propagates errors instead of discarding them (#596)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
     "max": 419,
@@ -300,8 +300,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/query_loop.rs": {
-    "max": 2396,
-    "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
+    "max": 2436,
+    "reason": "cross-session DB open + per-turn indexing run in awaited spawn_blocking off the runtime (#596)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
     "max": 440,
@@ -448,8 +448,8 @@
     "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
   },
   "kervan-core/src/engine/warmup.rs": {
-    "max": 826,
-    "reason": "grandfathered cap carried over unchanged by the entry-shape migration; the file was already over the limit when caps became explicit (#433)"
+    "max": 837,
+    "reason": "blocking stats persist moved off the runtime via spawn_blocking snapshot + tokio::fs swaps (#596)"
   },
   "kervan-core/src/ipc/events.rs": {
     "max": 341,
