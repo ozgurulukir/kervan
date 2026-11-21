@@ -5,6 +5,7 @@ import type {
   IpcClientOptions,
   JsonRpcNotification,
   JsonRpcRequest,
+  JsonRpcResponse,
   NotificationHandler,
 } from "./protocol/types.js";
 import type { IpcMethodMap, IpcMethodName } from "./protocol/methods.js";
@@ -304,6 +305,27 @@ export class IpcClient {
       parsed = JSON.parse(json);
     } catch {
       // Ignore malformed JSON lines
+      return;
+    }
+
+    // A frame carrying BOTH `id` and `method` is a server→client request, not
+    // a response. We expose no callable methods, so answer -32601 instead of
+    // silently dropping it (which would hang the caller forever).
+    if (
+      "id" in parsed &&
+      parsed.id != null &&
+      "method" in parsed &&
+      typeof parsed.method === "string"
+    ) {
+      const reply: JsonRpcResponse = {
+        jsonrpc: "2.0",
+        id: parsed.id as number | string,
+        error: {
+          code: -32601,
+          message: `Method not found: ${parsed.method}`,
+        },
+      };
+      this.socket?.write(JSON.stringify(reply) + "\n");
       return;
     }
 

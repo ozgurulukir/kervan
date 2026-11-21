@@ -413,14 +413,50 @@ function safeEscalationChatId(raw: unknown): number | null {
   return null;
 }
 
-export function loadConfig(customPath?: string): KervanConfig {
+export function loadConfig(
+  customPath?: string,
+  options: { strict?: boolean } = {},
+): KervanConfig {
   const filePath = configPath(customPath);
   securePrivateFile(filePath);
 
   let raw: Record<string, any> = {};
   if (fs.existsSync(filePath)) {
-    const content = fs.readFileSync(filePath, "utf-8");
-    raw = JSON.parse(content);
+    // A truncated or hand-edited config must not brick every command (#554).
+    // Warn with the offending path and fall back to defaults so recovery and
+    // missing-key guidance can still run.
+    try {
+      const content = fs.readFileSync(filePath, "utf-8");
+      const parsed = JSON.parse(content);
+      raw =
+        parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+          ? parsed
+          : {};
+      if (raw !== parsed) {
+        if (options.strict) {
+          throw new Error(`Config at ${filePath} is not a JSON object`);
+        }
+        logger.warn(
+          `Config at ${filePath} is not a JSON object; ignoring it and using defaults.`,
+        );
+      }
+    } catch (err) {
+      // Onboard's overwrite guard needs to know the file is corrupt; every
+      // other caller prefers resilience over a hard failure (#554).
+      if (options.strict) throw err;
+      // A SyntaxError message quotes the offending input, which for this
+      // file is where the plaintext api_key lives. Report the class only.
+      const reason =
+        err instanceof SyntaxError
+          ? "invalid JSON syntax"
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      logger.warn(
+        `Failed to read config at ${filePath}; using defaults: ${reason}`,
+      );
+      raw = {};
+    }
   }
 
   const base = createDefaultConfig();

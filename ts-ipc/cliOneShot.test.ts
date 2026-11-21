@@ -32,17 +32,22 @@ function extractFunction(source: string, signature: string): string {
   return match[0];
 }
 
-/** Build readAllStdin against a fake stdin, with an injectable idle timeout. */
-function loadReadAllStdin(idleMs: number, stderrWrites: string[]) {
+/** Build readAllStdin against a fake stdin, with injectable deadlines. */
+function loadReadAllStdin(
+  idleMs: number,
+  stderrWrites: string[],
+  firstChunkMs = 60_000,
+) {
   const fnSrc = extractFunction(
     readCliSource(),
-    "async function readAllStdin(): Promise<string> {",
+    "async function readAllStdin(): Promise<StdinRead> {",
   );
   // cli.ts is TypeScript; strip the annotations before evaluating.
   const fnJs = transformSync(fnSrc, { loader: "ts" }).code;
   const factory = new Function(
     "process",
     "STDIN_IDLE_TIMEOUT_MS",
+    "STDIN_FIRST_CHUNK_TIMEOUT_MS",
     `${fnJs}\nreturn readAllStdin;`,
   );
   const fakeStdin = new EventEmitter() as EventEmitter & {
@@ -57,7 +62,11 @@ function loadReadAllStdin(idleMs: number, stderrWrites: string[]) {
     stdin: fakeStdin,
     stderr: { write: (s: string) => stderrWrites.push(s) },
   };
-  const readAllStdin = factory(fakeProcess, idleMs) as () => Promise<string>;
+  const readAllStdin = factory(
+    fakeProcess,
+    idleMs,
+    firstChunkMs,
+  ) as () => Promise<{ text: string; truncated: boolean }>;
   return { readAllStdin, fakeStdin };
 }
 
@@ -79,7 +88,7 @@ describe("one-shot piped stdin (#422)", () => {
     fakeStdin.emit("data", " world");
     await sleep(20);
     fakeStdin.emit("end");
-    assert.equal(await pending, "hello world");
+    assert.deepEqual(await pending, { text: "hello world", truncated: false });
     assert.deepEqual(writes, []);
   });
 
@@ -95,7 +104,7 @@ describe("one-shot piped stdin (#422)", () => {
       pending,
       sleep(500).then(() => "<still pending>"),
     ]);
-    assert.equal(result, "partial");
+    assert.deepEqual(result, { text: "partial", truncated: true });
     assert.equal(writes.length, 1);
     assert.match(writes[0], /stdin idle/);
     assert.match(writes[0], /tail was discarded/);
@@ -108,14 +117,27 @@ describe("one-shot piped stdin (#422)", () => {
     await sleep(20);
     fakeStdin.emit("data", "truncated");
     fakeStdin.emit("error", new Error("EIO: pipe broke"));
-    assert.equal(await pending, "truncated");
+    assert.deepEqual(await pending, { text: "truncated", truncated: true });
     assert.match(writes.join("\n"), /stdin read error/);
+  });
+
+  test("a first-chunk deadline resolves a producer that never emits a byte", async () => {
+    const writes: string[] = [];
+    const { readAllStdin } = loadReadAllStdin(50, writes, 30);
+    const pending = readAllStdin();
+    // No 'data' ever arrives: the deadline armed at read start must settle it.
+    const result = await Promise.race([
+      pending,
+      sleep(500).then(() => "<still pending>"),
+    ]);
+    assert.deepEqual(result, { text: "", truncated: true });
+    assert.match(writes.join("\n"), /no data within/);
   });
 
   test("no bare wall-clock resolve exists in readAllStdin", () => {
     const fnSrc = extractFunction(
       readCliSource(),
-      "async function readAllStdin(): Promise<string> {",
+      "async function readAllStdin(): Promise<StdinRead> {",
     );
     // `resolve` may only be called from the shared `finish` helper — never
     // directly from a timer, which would reintroduce the silent truncation.
@@ -133,7 +155,8 @@ describe("one-shot --json failure reporting (#422)", () => {
     assert.match(code, /const failed = Boolean\(lastError\);/);
     assert.doesNotMatch(code, /Boolean\(lastError && !fullResponse\)/);
     // Partial text is preserved under its own field, never as `response`.
-    assert.match(code, /partial_response: fullResponse/);
+    assert.match(code, /emitJsonFailure\(/);
+    assert.match(code, /partial_response: response/);
     assert.match(code, /process\.exit\(failed \? 1 : 0\)/);
   });
 });

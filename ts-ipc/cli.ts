@@ -9,11 +9,13 @@ import { spawn, spawnSync, execFileSync } from "child_process";
 import { getCliLogLevel } from "./logger.js";
 import { formatToolResult, formatToolUse } from "./cli/toolFormatting.js";
 import { renderMarkdown } from "./markdownRenderer.js";
+import { sanitizeTerminalText } from "./sanitize.js";
 import { IpcClient } from "./client.js";
 import { attachControlChannel, type ControlChannel } from "./controlChannel.js";
 import {
   discoverDaemons,
   probeDaemonSocket,
+  selectNewestDaemon,
   resolveFixedSocket as fixedSocketPath,
 } from "./daemon.js";
 import {
@@ -688,7 +690,7 @@ async function runConfigCommand(args: string[]): Promise<number> {
   }
 }
 
-async function runDoctor(withProbe = false): Promise<void> {
+async function runDoctor(withProbe = false): Promise<boolean> {
   console.log(
     `\n${FG_ORANGE}${BOLD}Kervan System Diagnostics (doctor)${RESET}\n`,
   );
@@ -861,53 +863,94 @@ async function runDoctor(withProbe = false): Promise<void> {
       `  ${FG_RED}${BOLD}Status: Some essential checks failed. Please review errors above.${RESET}\n`,
     );
   }
+  return allGood;
 }
 
-/** Idle cutoff for piped stdin. Armed only AFTER the first chunk arrives and
- * reset on every subsequent chunk — never a fixed wall-clock timer from
- * process start (which silently truncated slow producers after 1.5s). */
+/** Idle cutoff for piped stdin, reset on every chunk after the first. */
 const STDIN_IDLE_TIMEOUT_MS = 1500;
+/** Deadline for the FIRST byte: a silent producer must not hang the CLI. */
+const STDIN_FIRST_CHUNK_TIMEOUT_MS = 10_000;
 
-async function readAllStdin(): Promise<string> {
+interface StdinRead {
+  text: string;
+  /** True when a deadline/error ended the read before the stream's `end`. */
+  truncated: boolean;
+}
+
+async function readAllStdin(): Promise<StdinRead> {
   if (process.stdin.isTTY) {
-    return "";
+    return { text: "", truncated: false };
   }
   return new Promise((resolve) => {
     let data = "";
     let timer: NodeJS.Timeout | null = null;
     let settled = false;
-    const finish = (value: string) => {
+    const finish = (value: StdinRead) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       resolve(value);
     };
-    const armIdleTimer = () => {
+    const armTimer = (ms: number, reason: string) => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        // The producer stalled mid-stream: resolve with what arrived and say
-        // so — the tail of the stream is never read.
-        process.stderr.write(
-          `[warn] stdin idle for ${STDIN_IDLE_TIMEOUT_MS}ms — continuing with the ${data.length} chars received so far; the tail was discarded (kill any slow producer or increase its throughput)\n`,
-        );
-        finish(data.trim());
-      }, STDIN_IDLE_TIMEOUT_MS);
+        // Deadline hit before `end`: the tail of the stream is never read.
+        const detail =
+          reason === "first-chunk"
+            ? `stdin produced no data within ${ms}ms — continuing without piped input`
+            : `stdin idle for ${ms}ms — continuing with the ${data.length} chars received so far; the tail was discarded (kill any slow producer or increase its throughput)`;
+        process.stderr.write(`[warn] ${detail}\n`);
+        finish({ text: data.trim(), truncated: true });
+      }, ms);
     };
 
     process.stdin.setEncoding("utf-8");
     process.stdin.on("data", (chunk) => {
       data += chunk;
-      armIdleTimer();
+      armTimer(STDIN_IDLE_TIMEOUT_MS, "idle");
     });
     process.stdin.on("end", () => {
-      finish(data.trim());
+      finish({ text: data.trim(), truncated: false });
     });
     process.stdin.on("error", (err: Error) => {
       process.stderr.write(`[warn] stdin read error: ${err?.message || err}\n`);
-      finish(data.trim());
+      finish({ text: data.trim(), truncated: true });
     });
+    // Arm immediately: a producer that never emits its first byte cannot hang
+    // forever. Once data flows this is replaced by the shorter idle timer.
+    armTimer(STDIN_FIRST_CHUNK_TIMEOUT_MS, "first-chunk");
     process.stdin.resume();
   });
+}
+
+/** Generous but finite ceiling for one-shot turns: a silent daemon fails CI
+ * instead of hanging it, while long legitimate agent runs still finish. */
+const ONE_SHOT_INIT_TIMEOUT_MS = 60_000;
+const ONE_SHOT_TURN_TIMEOUT_MS = 30 * 60_000;
+
+/** Single source for the --json failure document: stdout only, one shape. */
+function emitJsonFailure(
+  error: { code?: string; message?: string } | string,
+  response = "",
+  toolsUsed: Array<{ name: string; input?: unknown }> = [],
+  stdinTruncated = false,
+): void {
+  const normalized =
+    typeof error === "string" ? { message: error } : { ...error };
+  console.log(
+    JSON.stringify(
+      {
+        success: false,
+        error: normalized,
+        ...(response ? { partial_response: response } : {}),
+        response,
+        tools_used: toolsUsed,
+        ...(stdinTruncated ? { stdin_truncated: true } : {}),
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 async function executeOneShot(
@@ -917,8 +960,9 @@ async function executeOneShot(
   prompt: string,
   jsonMode: boolean,
   autoApprovePermissions: boolean,
+  stdinTruncated: boolean,
 ): Promise<void> {
-  await client.request("initialize", initParams);
+  await client.request("initialize", initParams, ONE_SHOT_INIT_TIMEOUT_MS);
 
   let fullResponse = "";
   const toolsUsed: Array<{ name: string; input?: unknown }> = [];
@@ -941,13 +985,13 @@ async function executeOneShot(
       // Current stream vocabulary (same as the interactive REPL and TUI).
       fullResponse += params.content;
       if (!jsonMode) {
-        process.stdout.write(params.content);
+        process.stdout.write(sanitizeTerminalText(params.content));
       }
     } else if (params.type === "text_delta" && params.text) {
       // Legacy event shape kept for older daemons.
       fullResponse += params.text;
       if (!jsonMode) {
-        process.stdout.write(params.text);
+        process.stdout.write(sanitizeTerminalText(params.text));
       }
     } else if (params.type === "tool_use" && params.tool_name) {
       toolsUsed.push({ name: params.tool_name, input: params.input });
@@ -992,33 +1036,39 @@ async function executeOneShot(
   });
 
   try {
-    const result = await client.request("submitMessage", {
-      prompt,
-    });
+    const result = await client.request(
+      "submitMessage",
+      { prompt },
+      ONE_SHOT_TURN_TIMEOUT_MS,
+    );
 
     // Any terminal error event means the turn failed — even if it streamed
     // partial text first (provider 5xx after "Let me look at…"). A CI wrapper
     // keying on exit code / success must never see a failed fix as success.
     const failed = Boolean(lastError);
     if (jsonMode) {
-      console.log(
-        JSON.stringify(
-          {
-            success: !failed,
-            ...(failed ? { error: lastError } : {}),
-            // Keep the partial text separately so consumers can salvage it
-            // without mistaking it for a complete answer.
-            ...(failed && fullResponse
-              ? { partial_response: fullResponse }
-              : {}),
-            response: fullResponse,
-            tools_used: toolsUsed,
-            raw_result: result,
-          },
-          null,
-          2,
-        ),
-      );
+      if (failed) {
+        emitJsonFailure(
+          lastError ?? { message: "Turn failed" },
+          fullResponse,
+          toolsUsed,
+          stdinTruncated,
+        );
+      } else {
+        console.log(
+          JSON.stringify(
+            {
+              success: true,
+              response: fullResponse,
+              tools_used: toolsUsed,
+              raw_result: result,
+              ...(stdinTruncated ? { stdin_truncated: true } : {}),
+            },
+            null,
+            2,
+          ),
+        );
+      }
     } else {
       if (!fullResponse.endsWith("\n")) {
         process.stdout.write("\n");
@@ -1026,18 +1076,25 @@ async function executeOneShot(
     }
     await control.close().catch(() => {});
     await client.disconnect().catch(() => {});
-    process.exit(failed ? 1 : 0);
+    // Let stdout drain before the process ends: `process.exit` here can
+    // truncate a piped JSON document.
+    process.exitCode = failed ? 1 : 0;
+    return;
   } catch (err: any) {
     if (jsonMode) {
-      console.error(
-        JSON.stringify({ success: false, error: err?.message || String(err) }),
+      emitJsonFailure(
+        err?.message || String(err),
+        fullResponse,
+        toolsUsed,
+        stdinTruncated,
       );
     } else {
       console.error(`${FG_RED}Error:${RESET} ${err?.message || err}`);
     }
     await control.close().catch(() => {});
     await client.disconnect().catch(() => {});
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 }
 
@@ -1089,8 +1146,7 @@ async function main() {
   }
 
   if (args[0] === "doctor") {
-    await runDoctor(args.includes("--probe"));
-    process.exit(0);
+    process.exit((await runDoctor(args.includes("--probe"))) ? 0 : 1);
   }
 
   if (args[0] === "health") {
@@ -1220,8 +1276,11 @@ async function main() {
   // Check if stdin is piped (e.g. `git diff | kervan "write commit"`)
   const isInputPiped = !process.stdin.isTTY;
   let pipedStdinContent = "";
+  let stdinTruncated = false;
   if (isInputPiped) {
-    pipedStdinContent = await readAllStdin();
+    const stdinRead = await readAllStdin();
+    pipedStdinContent = stdinRead.text;
+    stdinTruncated = stdinRead.truncated;
   }
 
   const finalPrompt = [pipedStdinContent, explicitPrompt]
@@ -1231,17 +1290,22 @@ async function main() {
 
   // Check API key
   if (!hasApiKey()) {
-    console.error(`${FG_RED}${BOLD}Error:${RESET} No API key found.`);
-    console.error(
-      `${DIM}Option 1 — wizard:${RESET} kervan init   (interactive provider setup)`,
-    );
-    console.error(
-      `${DIM}Option 2 — env:${RESET} export ANTHROPIC_API_KEY=sk-ant-...`,
-    );
-    console.error(
-      `${DIM}Option 3 — flags:${RESET} kervan init --profile primary --model <model> --api-key <key>`,
-    );
-    process.exit(1);
+    if (jsonMode) {
+      emitJsonFailure("No API key found.", "", [], stdinTruncated);
+    } else {
+      console.error(`${FG_RED}${BOLD}Error:${RESET} No API key found.`);
+      console.error(
+        `${DIM}Option 1 — wizard:${RESET} kervan init   (interactive provider setup)`,
+      );
+      console.error(
+        `${DIM}Option 2 — env:${RESET} export ANTHROPIC_API_KEY=sk-ant-...`,
+      );
+      console.error(
+        `${DIM}Option 3 — flags:${RESET} kervan init --profile primary --model <model> --api-key <key>`,
+      );
+    }
+    process.exitCode = 1;
+    return;
   }
 
   // Only clear screen and print logo in interactive mode
@@ -1275,8 +1339,8 @@ async function main() {
     if (!isOneShot)
       console.log(`${DIM}Connecting to daemon via fixed socket...${RESET}`);
   } else if (daemons.length > 0) {
-    // 2. Fallback: connect to the first discovered daemon
-    const daemon = daemons[0];
+    // 2. Fallback: connect to the most recently started discovered daemon
+    const daemon = selectNewestDaemon(daemons) ?? daemons[0];
     socketPath = daemon.socket;
     isReconnect = true;
     if (!isOneShot)
@@ -1286,9 +1350,12 @@ async function main() {
     socketPath = await startNewDaemon(binaryPath, sandboxMode);
   }
 
-  // Connect IPC. The old inline client had no timeouts; requestTimeoutMs: 0
-  // preserves that for the long submitMessage await.
-  const client = new IpcClient({ requestTimeoutMs: 0 });
+  // Connect IPC. Interactive mode keeps the client's short default so a
+  // silent daemon is noticed quickly; only a one-shot turn gets the generous
+  // per-call ceiling (see ONE_SHOT_TURN_TIMEOUT_MS).
+  const client = new IpcClient({
+    requestTimeoutMs: isOneShot ? ONE_SHOT_TURN_TIMEOUT_MS : undefined,
+  });
   if (!isOneShot) {
     startSpinner("Connecting to engine (loading MCP servers)...");
   }
@@ -1328,6 +1395,7 @@ async function main() {
       finalPrompt,
       jsonMode,
       autoApprove,
+      stdinTruncated,
     );
     return;
   }
@@ -1561,7 +1629,9 @@ async function main() {
           if (!debugFirstEventTime) debugFirstEventTime = now;
           if (!debugThinkingStartTime) debugThinkingStartTime = now;
         }
-        process.stdout.write(`${FG_GRAY}${content}${RESET}`);
+        process.stdout.write(
+          `${FG_GRAY}${sanitizeTerminalText(content)}${RESET}`,
+        );
         break;
       }
 
@@ -1582,7 +1652,9 @@ async function main() {
             process.stdout.write(
               `\n${turnPrefix()}${FG_ORANGE}${BOLD}Kervan${RESET}\n`,
             );
-            const renderedLines = renderMarkdown(currentText).split("\n");
+            const renderedLines = renderMarkdown(
+              sanitizeTerminalText(currentText),
+            ).split("\n");
             process.stdout.write(
               renderedLines.map((l) => turnPrefix() + l).join("\n"),
             );
@@ -1742,7 +1814,9 @@ async function main() {
         if (isStreaming) {
           // Render accumulated assistant text through Markdown renderer
           process.stdout.write(`\n${FG_ORANGE}${BOLD}Kervan${RESET}\n`);
-          process.stdout.write(renderMarkdown(currentText));
+          process.stdout.write(
+            renderMarkdown(sanitizeTerminalText(currentText)),
+          );
           process.stdout.write("\n");
           isStreaming = false;
         } else if (
@@ -2675,12 +2749,16 @@ async function main() {
     console.log(`\n${DIM}Disconnected (daemon stays running).${RESET}`);
     await control.close().catch(() => {});
     await client.disconnect();
-    process.exit(0);
+    process.exitCode = 0;
   });
 }
 
 main().catch((err) => {
   stopSpinner();
-  console.error(`${FG_RED}${BOLD}Fatal:${RESET} ${err.message}`);
-  process.exit(1);
+  if (process.argv.includes("--json")) {
+    emitJsonFailure(err instanceof Error ? err.message : String(err));
+  } else {
+    console.error(`${FG_RED}${BOLD}Fatal:${RESET} ${err.message}`);
+  }
+  process.exitCode = 1;
 });

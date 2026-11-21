@@ -497,7 +497,7 @@
     "max": 866,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
-  "ts-ipc/cli.ts": 2686,
+  "ts-ipc/cli.ts": 2764,
   "ts-ipc/cli/commandTable.ts": 301,
   "ts-ipc/cli/commands/meshActions.ts": 311,
   "ts-ipc/cli/commands/model.ts": 446,
@@ -505,10 +505,13 @@
   "ts-ipc/cli/commands/project.ts": 435,
   "ts-ipc/cli/commands/team.ts": 342,
   "ts-ipc/client.ts": {
-    "max": 370,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 392,
+    "reason": "CLI contract, timeout, and redaction fixes (#553, #554)"
   },
-  "ts-ipc/config.ts": 663,
+  "ts-ipc/config.ts": {
+    "max": 699,
+    "reason": "combined turn-loop redaction (#582) and CLI contract fixes (#579)"
+  },
   "ts-ipc/daemon.ts": {
     "max": 359,
     "reason": "re-export daemonMeta validation helpers (#463)"

@@ -135,8 +135,9 @@ function format(level: Level, component: string, msg: string): string {
 function write(level: Level, component: string, msg: string): void {
   if (LEVELS[level] < currentLevel) return;
   const line = format(level, component, redactSensitiveText(msg));
-  if (level === "ERROR") console.error(line);
-  else console.log(line);
+  // Logs belong on stderr; stdout is reserved for program output so `--json`
+  // consumers receive exactly one document (#553).
+  console.error(line);
   if (logFilePath) {
     const lineBytes = Buffer.byteLength(line) + 1;
     const currentBytes = fs.existsSync(logFilePath)
