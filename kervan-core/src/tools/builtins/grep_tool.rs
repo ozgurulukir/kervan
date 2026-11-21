@@ -11,6 +11,28 @@ use crate::tools::trait_def::*;
 /// Maximum number of grep results before truncation
 const MAX_RESULTS: usize = 500;
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// Cap on one content/context string; longer lines are cut and marked.
+const MAX_LINE_BYTES: usize = 4096;
+/// Cap on the sum of string bytes accumulated into a single result.
+const MAX_TOTAL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+/// Rough allowance per match for JSON keys, line numbers and structure.
+const MATCH_OVERHEAD_BYTES: usize = 64;
+const TRUNCATION_MARKER: &str = "...[truncated]";
+
+/// Cut a line to `MAX_LINE_BYTES` on a UTF-8 boundary and append a marker.
+fn truncate_line(line: &str) -> String {
+    if line.len() <= MAX_LINE_BYTES {
+        return line.to_string();
+    }
+    let mut end = MAX_LINE_BYTES;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + TRUNCATION_MARKER.len());
+    out.push_str(&line[..end]);
+    out.push_str(TRUNCATION_MARKER);
+    out
+}
 
 /// A single grep match result
 #[derive(Clone, Debug, Serialize)]
@@ -184,6 +206,7 @@ pub fn grep_search(
         .map_err(|e| ToolError::ExecutionFailed(format!("Invalid regex: {}", e)))?;
 
     let mut matches = Vec::new();
+    let mut accumulated_bytes = 0usize;
 
     let mut builder = WalkBuilder::new(search_path);
     builder.hidden(false).git_ignore(true).git_global(true);
@@ -233,29 +256,53 @@ pub fn grep_search(
 
         let lines: Vec<&str> = content.lines().collect();
         for (line_idx, line) in lines.iter().enumerate() {
-            if regex.is_match(line) {
-                // Hitting one match beyond the cap proves truncation happened.
-                if matches.len() == max_results {
+            if !regex.is_match(line) {
+                continue;
+            }
+
+            // Hitting one match beyond the cap proves truncation happened.
+            if matches.len() == max_results {
+                return Ok(GrepResult {
+                    matches,
+                    truncated: true,
+                });
+            }
+
+            let file = path.to_string_lossy().to_string();
+            let line_content = truncate_line(line);
+
+            // Budget this match before materializing context, so a huge
+            // caller-supplied context_lines cannot inflate the result either.
+            let mut match_bytes = line_content.len() + file.len() + MATCH_OVERHEAD_BYTES;
+            if accumulated_bytes + match_bytes > MAX_TOTAL_OUTPUT_BYTES {
+                return Ok(GrepResult {
+                    matches,
+                    truncated: true,
+                });
+            }
+
+            let start = line_idx.saturating_sub(context_lines);
+            let end = (line_idx + context_lines + 1).min(lines.len());
+            let mut context = Vec::new();
+            for (i, l) in lines[start..end].iter().enumerate() {
+                let ctx = truncate_line(&format!("{}: {}", start + i + 1, l));
+                if accumulated_bytes + match_bytes + ctx.len() > MAX_TOTAL_OUTPUT_BYTES {
                     return Ok(GrepResult {
                         matches,
                         truncated: true,
                     });
                 }
-                let start = line_idx.saturating_sub(context_lines);
-                let end = (line_idx + context_lines + 1).min(lines.len());
-                let context: Vec<String> = lines[start..end]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, l)| format!("{}: {}", start + i + 1, l))
-                    .collect();
-
-                matches.push(GrepMatch {
-                    file: path.to_string_lossy().to_string(),
-                    line_number: line_idx + 1,
-                    content: line.to_string(),
-                    context,
-                });
+                match_bytes += ctx.len();
+                context.push(ctx);
             }
+
+            accumulated_bytes += match_bytes;
+            matches.push(GrepMatch {
+                file,
+                line_number: line_idx + 1,
+                content: line_content,
+                context,
+            });
         }
     }
 
@@ -481,5 +528,38 @@ mod tests {
 
         let result = tool.validate_input(&json!({"pattern": ""}), &ctx).await;
         assert!(matches!(result, ValidationResult::Invalid { .. }));
+    }
+
+    #[test]
+    fn test_grep_search_bounds_output_over_many_large_lines() {
+        let dir = TempDir::new().unwrap();
+        // 500 files, each with one match surrounded by large lines: the shape
+        // that previously buffered hundreds of MB before any cap applied.
+        let filler = "x".repeat(8 * 1024);
+        let hit = format!("NEEDLE{}", "y".repeat(8 * 1024));
+        let body = format!("{filler}\n{filler}\n{hit}\n{filler}\n{filler}\n");
+        for i in 0..500 {
+            std::fs::write(dir.path().join(format!("f{i}.txt")), &body).unwrap();
+        }
+
+        // A high count cap so only the byte cap can stop the accumulation.
+        let results = grep_search("NEEDLE", dir.path(), None, 2, 100_000).unwrap();
+
+        assert!(results.truncated, "byte cap must mark output truncated");
+        assert!(
+            results.matches.len() < 500,
+            "byte cap must stop before all 500 matches were buffered"
+        );
+        let marker_len = TRUNCATION_MARKER.len();
+        let mut total = 0usize;
+        for m in &results.matches {
+            assert!(m.content.len() <= MAX_LINE_BYTES + marker_len);
+            for c in &m.context {
+                assert!(c.len() <= MAX_LINE_BYTES + marker_len);
+            }
+            total += m.content.len() + m.file.len();
+            total += m.context.iter().map(|c| c.len()).sum::<usize>();
+        }
+        assert!(total <= MAX_TOTAL_OUTPUT_BYTES, "accumulated {total} bytes");
     }
 }

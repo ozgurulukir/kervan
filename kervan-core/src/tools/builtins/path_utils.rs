@@ -201,7 +201,11 @@ fn boundary_root(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) -> Option
         .find(|root| path.starts_with(root))
 }
 
-fn is_within_canonical_boundaries(path: &Path, cwd: &Path, additional_dirs: &[PathBuf]) -> bool {
+pub(crate) fn is_within_canonical_boundaries(
+    path: &Path,
+    cwd: &Path,
+    additional_dirs: &[PathBuf],
+) -> bool {
     let roots = std::iter::once(cwd).chain(additional_dirs.iter().map(PathBuf::as_path));
     roots
         .filter_map(|root| root.canonicalize().ok())
