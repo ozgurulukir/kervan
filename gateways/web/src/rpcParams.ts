@@ -36,20 +36,10 @@ const RPC_PARAM_SCHEMAS: Readonly<
   // Model panel
   "config.model": null,
   switchModel: { model: { kind: "string" } },
-  // Tools / specs
+  // Tools
   toolHealth: null,
-  specList: null,
-  specNew: {
-    feature_name: { kind: "string" },
-    workflow: { kind: "string?" },
-    spec_type: { kind: "string?" },
-  },
-  specShow: { feature_name: { kind: "string" } },
-  specStatus: { feature_name: { kind: "string" } },
-  specEdit: { feature_name: { kind: "string" }, phase: { kind: "string" } },
-  // Git / memory
+  // Memory (list view only)
   memoryList: null,
-  memoryAdd: { content: { kind: "string" }, category: { kind: "string?" } },
   cronList: null,
   // MCP panel
   listMcpServers: null,

@@ -10,9 +10,13 @@
  * it reaches the daemon. New panels must add their methods explicitly.
  *
  * Durable-state mutators (cronAdd/Toggle/Remove, taskCreate, specRun,
- * gitCommit, memoryDelete, projectsNew) are deliberately absent: a rendering
- * slip in the browser origin must not become persistent prompt injection or
- * arbitrary-path project creation.
+ * gitCommit, memoryAdd, memoryDelete, projectsNew) and the spec
+ * management family are deliberately absent: a rendering slip in the
+ * browser origin must not become persistent prompt injection, arbitrary-
+ * path project creation, or spec mutation. Every removed operation stays
+ * operator-reachable through the server-side slash-command bridge
+ * (/commit, /memory, /cron, /task, /projects, /spec), which is typed by
+ * an operator and not reachable from page scripts.
  */
 export const RPC_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   // Session / tab plumbing
@@ -23,17 +27,11 @@ export const RPC_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   // Model panel
   "config.model",
   "switchModel",
-  // Tools / specs
+  // Tools
   "toolHealth",
-  "specList",
-  "specNew",
-  "specShow",
-  "specStatus",
-  "specEdit",
-  // Git / memory
+  // Memory (list view only)
   "memoryList",
-  "memoryAdd",
-  // Cron panel
+  // Cron panel (list view only)
   "cronList",
   // MCP panel
   "listMcpServers",
