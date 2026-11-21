@@ -204,7 +204,6 @@ issue; a few slices remain partial by design and say so.
 - Three backends: **Bubblewrap** (Linux namespaces) → **Docker** (containers) → None (direct)
 - Auto-detects best available backend at startup
 - Configurable: read-only/read-write mounts, network isolation, memory/CPU limits, timeouts
-- Wrap any command for sandboxed execution with a single `wrap_command()` call
 
 #### 🛡️ Prompt Injection Detection (#14)
 

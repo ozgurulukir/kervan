@@ -304,8 +304,8 @@
     "reason": "stream truncation, instruction budget, and persistence validation (#560, #562)"
   },
   "kervan-core/src/engine/sandbox/mod.rs": {
-    "max": 440,
-    "reason": "bwrap namespace isolation and env allowlist (#444)"
+    "max": 429,
+    "reason": "dead wrap_command helper removed; backend selection and mount wiring (#594)"
   },
   "kervan-core/src/engine/security.rs": {
     "max": 1568,

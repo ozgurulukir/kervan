@@ -27,7 +27,7 @@ IPC; the CLI/gateways and the service meet on a pinned rendezvous directory
 
 Prerequisites (elevated PowerShell for the service step):
 
-- Rust ≥ 1.96 ([rustup](https://rustup.rs))
+- Rust ≥ 1.97 ([rustup](https://rustup.rs))
 - Node.js ≥ 20 and npm
 - git
 

@@ -13,7 +13,7 @@ packages share one npm workspace root (single root lockfile).
 
 ## Prerequisites
 
-- **Rust** stable (1.96 or newer — the `rust-version` MSRV in
+- **Rust** stable (1.97 or newer — the `rust-version` MSRV in
   [`kervan-core/Cargo.toml`](kervan-core/Cargo.toml)) via [rustup](https://rustup.rs)
 - **Node.js** ≥ 22 (24 recommended) and **npm** ≥ 11
 - Linux, macOS, or Windows (native; WSL2 also works)
