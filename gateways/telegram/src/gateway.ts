@@ -385,7 +385,11 @@ async function main() {
         { tool_use_id: pending.tool_use_id, decision, rule },
       );
       delivered = res?.delivered === true;
-    } catch {}
+    } catch (err) {
+      logger.debug(
+        `Failed to deliver permissionResponse: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     const label =
       decision === "allow"
         ? "✅ Allowed"
@@ -440,7 +444,11 @@ async function main() {
           (event as { tool_name: string }).tool_name || "unknown";
         try {
           await sendMessage(chatId, `⚡ ${toolName}`);
-        } catch {}
+        } catch (err) {
+          logger.debug(
+            `Failed to send tool-use notice: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
         break;
       }
 
@@ -454,6 +462,12 @@ async function main() {
         };
         const preview = JSON.stringify(pr.input ?? {}).slice(0, PREVIEW_CHARS);
         const timeoutSecs = Math.max(1, pr.ask_timeout_secs ?? 300);
+        // Register even when the prompt send fails: skipping registration
+        // parked the turn until the daemon's auto-deny AND let a later
+        // "yes" reply leak into the model as a chat prompt. With no
+        // registered message_id the reply-binding check simply ignores
+        // unbound keywords, and the expiry deny below still fires.
+        let sentMessageId: number | undefined;
         try {
           const sent = await sendMessage(
             chatId,
@@ -468,32 +482,37 @@ async function main() {
               reply_markup: buildPermissionKeyboard(),
             },
           );
-          permissionManager.register(
-            chatId,
-            {
-              tool_use_id: pr.tool_use_id || "",
-              tool_name: pr.tool_name || "unknown",
-              message_id: (sent as { message_id?: number })?.message_id,
-            },
-            async (cid, toolUseId, reason) => {
-              try {
-                await control.request("permissionResponse", {
-                  tool_use_id: toolUseId,
-                  decision: "deny",
-                });
-              } catch {}
-              if (reason === "timeout") {
-                try {
-                  await sendMessage(
-                    cid,
-                    "⏰ Permission request timed out and was auto-denied.",
-                  );
-                } catch {}
-              }
-            },
-            timeoutSecs * 1000,
+          sentMessageId = (sent as { message_id?: number })?.message_id;
+        } catch (err) {
+          logger.error(
+            `Failed to send permission prompt: ${err instanceof Error ? err.message : String(err)}`,
           );
-        } catch {}
+        }
+        permissionManager.register(
+          chatId,
+          {
+            tool_use_id: pr.tool_use_id || "",
+            tool_name: pr.tool_name || "unknown",
+            message_id: sentMessageId,
+          },
+          async (cid, toolUseId, reason) => {
+            try {
+              await control.request("permissionResponse", {
+                tool_use_id: toolUseId,
+                decision: "deny",
+              });
+            } catch {}
+            if (reason === "timeout") {
+              try {
+                await sendMessage(
+                  cid,
+                  "⏰ Permission request timed out and was auto-denied.",
+                );
+              } catch {}
+            }
+          },
+          timeoutSecs * 1000,
+        );
         break;
       }
 
@@ -510,7 +529,11 @@ async function main() {
               : output;
           try {
             await sendMessage(chatId, `❌ Tool error: ${truncated}`);
-          } catch {}
+          } catch (err) {
+            logger.debug(
+              `Failed to send tool-error notice: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         } else {
           const outputStr =
             typeof tr.output === "string"

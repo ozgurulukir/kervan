@@ -492,7 +492,13 @@ class DaemonBridge {
                 targetPath,
               ),
             );
-        promptSend.catch(() => {});
+        // The rejection carries the lark-cli exit code + stderr — losing it
+        // hides a broken send path, so log instead of discarding.
+        promptSend.catch((err: unknown) => {
+          logger.error(
+            `Failed to send permission prompt: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
         this.permissionManager.registerRequest(
           chatId,
           event.tool_use_id || "",
@@ -507,12 +513,20 @@ class DaemonBridge {
                 tool_use_id: toolUseId,
                 decision: "deny",
               })
-              .catch(() => {});
+              .catch((err: unknown) => {
+                logger.error(
+                  `Failed to deliver permission deny: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              });
             if (reason === "timeout") {
               sendFeishuMessage(
                 cid,
                 "⏰ Permission request timed out, auto-denied.",
-              ).catch(() => {});
+              ).catch((err: unknown) => {
+                logger.error(
+                  `Failed to send timeout notice: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              });
             }
           },
           timeoutSecs * 1000,
@@ -528,7 +542,11 @@ class DaemonBridge {
           sendFeishuMessage(
             chatId,
             `⚠️ Tool error: ${out.slice(0, TOOL_OUTPUT_PREVIEW_CHARS)}`,
-          ).catch(() => {});
+          ).catch((err: unknown) => {
+            logger.error(
+              `Failed to send tool-error notice: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
         }
         break;
       }
@@ -594,6 +612,10 @@ class DaemonBridge {
   get controlChannel(): ControlChannel | null {
     return this.control;
   }
+  /** Register a daemon-loss callback (IpcClient supports multiple handlers). */
+  onDisconnect(handler: () => void): void {
+    this.client?.onDisconnect(handler);
+  }
   getReconnectCount(): number {
     return this.connector.reconnectCount;
   }
@@ -656,11 +678,21 @@ async function handleCardAction(
   }
   if (!reply.delivered) {
     await sendFeishuMessage(chatId, "⚠️ This request has expired.").catch(
-      () => {},
+      (err: unknown) => {
+        logger.error(
+          `Failed to send expiry notice: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      },
     );
     return;
   }
-  await sendFeishuMessage(chatId, ackFor(reply.decision)).catch(() => {});
+  await sendFeishuMessage(chatId, ackFor(reply.decision)).catch(
+    (err: unknown) => {
+      logger.error(
+        `Failed to send decision ack: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    },
+  );
 }
 
 // ── Message handling ───────────────────────────────────────────────────────
@@ -757,12 +789,25 @@ async function handleMessage(event: FeishuEvent): Promise<void> {
   }
 }
 
-// ── Inactivity checker ─────────────────────────────────────────────────────
+// ── Daemon loss ────────────────────────────────────────────────────────────
 
 /**
- * Every 30 seconds, if daemon is idle and consumer is connected,
- * send a heartbeat-like check to ensure event stream is alive.
+ * Operator-facing daemon-loss response. Nothing reconnects the Feishu
+ * client and nothing supervises this surface (see deploy/systemd/README.md),
+ * so limping along with a dead connection would turn every message into a
+ * raw error while the PID file and lark-cli children linger. Log
+ * operator-facing, then tear down via the caller's cleanup and exit.
  */
+export function handleDaemonDisconnect(
+  log: { error(message: string): void },
+  cleanup: () => void,
+): void {
+  log.error(
+    "Daemon connection lost — Feishu surface is down. This gateway has no reconnect loop; restart it (a systemd unit is not configured; see deploy/systemd/README.md).",
+  );
+  cleanup();
+}
+
 // ── Main ───────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -877,7 +922,7 @@ async function main() {
 
   // ── Graceful shutdown ──
   let cleaningUp = false;
-  function cleanup() {
+  function cleanup(exitCode = 0) {
     if (cleaningUp) return;
     cleaningUp = true;
     logger.info("Shutting down...");
@@ -885,14 +930,27 @@ async function main() {
     cardConsumer?.kill("SIGTERM");
     consumer.kill("SIGTERM");
     removePidFile();
-    process.exit(0);
+    process.exit(exitCode);
   }
 
-  process.on("SIGINT", cleanup);
-  process.on("SIGTERM", cleanup);
+  process.on("SIGINT", () => cleanup(0));
+  process.on("SIGTERM", () => cleanup(0));
   process.on("uncaughtException", (err) => {
     logger.error(`Uncaught exception: ${err.message}`);
     logger.debug(err.stack || "");
+  });
+  process.on("unhandledRejection", (reason) => {
+    logger.error(
+      `Unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`,
+    );
+  });
+
+  // Daemon loss: nothing reconnects and nothing supervises this surface, so
+  // limping along with a dead client just turns every message into an error.
+  // Log operator-facing, tear down children + PID file, and exit so a
+  // wrapper (or a human) restarts cleanly (see deploy/systemd/README.md).
+  bridge.onDisconnect(() => {
+    handleDaemonDisconnect(logger, () => cleanup(1));
   });
 
   logger.info("✅ Gateway ready — waiting for Feishu messages...");

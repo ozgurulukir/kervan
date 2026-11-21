@@ -36,6 +36,7 @@ import { IpcClient } from "kervan-ipc/client";
 import {
   attachControlChannel,
   buildDaemonInitParams,
+  installGatewayErrorHandlers,
   isOwnStreamEvent,
   type ControlChannel,
 } from "kervan-ipc";
@@ -249,6 +250,10 @@ export class WhatsAppGateway {
     // Write PID file (4.5)
     this.writePidFile();
 
+    // Last-resort containment: log unexpected throws/rejections and stay
+    // up (no systemd unit restarts this surface; see deploy/systemd).
+    installGatewayErrorHandlers(logger);
+
     // Set up graceful shutdown (4.4)
     this.setupShutdownHandlers(sock);
 
@@ -264,220 +269,234 @@ export class WhatsAppGateway {
       if (this.shuttingDown) return;
       const messages = m.messages || [];
 
+      // The event buffer invokes this listener without awaiting it, so a
+      // throw here becomes an unhandled rejection — one malformed payload
+      // must not take the whole gateway down. Each message is contained
+      // individually; the failure is logged and the rest of the batch is
+      // still processed.
       for (const msg of messages) {
-        // Dedup check
-        const msgId = msg.key?.id;
-        if (msgId && this.messageQueue.isDuplicate(msgId)) continue;
-
-        // Skip broadcasts only (allow fromMe for self-testing)
-        if (msg.key.remoteJid === "status@broadcast") continue;
-
-        // Baileys 7+ uses LID addressing by default. The real phone-number JID
-        // is in `remoteJidAlt` (for DMs) or `participantAlt` (for groups).
-        const rawJid = msg.key.remoteJid!;
-        // Use rawJid (LID) for sending replies — Baileys requires it.
-        const replyJid = rawJid;
-        const isGroup = rawJid.endsWith("@g.us");
-
-        // Policy check
-        if (isGroup && this.config.groupPolicy === "ignore") continue;
-        if (!isGroup && this.config.dmPolicy === "ignore") continue;
-
-        // Determine sender phone — prefer phone-number JID over LID for allowlist matching
-        const senderJid = isGroup
-          ? (msg.key as any).participantAlt || msg.key.participant || rawJid
-          : (msg.key as any).remoteJidAlt || rawJid;
-        const senderPhone = normalizeJid(senderJid);
-
-        // Trace inbound for diagnostics
-        const previewText =
-          msg.message?.conversation ??
-          msg.message?.extendedTextMessage?.text ??
-          "";
-        logger.info(
-          `📥 inbound: replyJid=${replyJid} senderJid=${senderJid} senderPhone=${senderPhone} group=${isGroup} text="${String(previewText).slice(0, 60)}"`,
-        );
-
-        // Allowlist check
-        if (!isAllowed(senderPhone, this.config.allowFrom)) {
-          logger.info(
-            `  ↳ rejected by allowlist (allowFrom=${JSON.stringify(this.config.allowFrom)})`,
-          );
-          continue;
-        }
-
-        // Rate limit check
-        if (!this.rateLimiter.tryConsume(senderPhone)) {
-          logger.info(`Rate limited: ${senderPhone}`);
-          try {
-            await sock.sendMessage(replyJid, {
-              text: "⏳ Rate limit exceeded. Please wait.",
-            });
-          } catch {}
-          continue;
-        }
-
-        // Register sender → JID mapping (use replyJid so outbound replies go to the right place)
-        this.senderTracker.registerSender(senderPhone, replyJid, isGroup);
-
-        // Mark message as read
-        if (msg.key && typeof sock.readMessages === "function") {
-          try {
-            await sock.readMessages([msg.key]);
-          } catch (err: any) {
-            logger.warn(`Failed to mark message as read: ${err.message}`);
-          }
-        }
-
-        // ── Document message handling ──
-        if (
-          msg.message?.documentMessage ||
-          msg.message?.documentWithCaptionMessage
-        ) {
-          if (this.config.mediaEnabled && this.ipcClient?.connected) {
-            try {
-              const docId = await this.mediaHandler.handleDocument(
-                sock,
-                msg,
-                this.ipcClient,
-              );
-              if (docId) {
-                // Document uploaded successfully, send docId as message text to daemon
-                this.messageQueue.enqueue(
-                  senderPhone,
-                  `[Document uploaded, id: ${docId}]`,
-                  this.config.maxQueueSize,
-                );
-                if (!this.messageQueue.isProcessing(senderPhone)) {
-                  this.processQueue(senderPhone, sock);
-                }
-              }
-            } catch (err: any) {
-              logger.error(`Document handling error: ${err.message}`);
-            }
-          }
-          continue;
-        }
-
-        // ── Image message handling ──
-        if (msg.message?.imageMessage) {
-          if (this.config.mediaEnabled) {
-            try {
-              const imagePath = await this.mediaHandler.handleImage(sock, msg);
-              if (imagePath) {
-                // Image downloaded, send path as message content
-                const caption =
-                  msg.message.imageMessage.caption ||
-                  "Please describe this image";
-                this.messageQueue.enqueue(
-                  senderPhone,
-                  `${caption}\n[Image path: ${imagePath}]`,
-                  this.config.maxQueueSize,
-                );
-                if (!this.messageQueue.isProcessing(senderPhone)) {
-                  this.processQueue(senderPhone, sock);
-                }
-              }
-            } catch (err: any) {
-              logger.error(`Image handling error: ${err.message}`);
-            }
-          }
-          continue;
-        }
-
-        // ── Text message ──
-        const text =
-          msg.message?.conversation ||
-          msg.message?.extendedTextMessage?.text ||
-          "";
-        if (!text) continue;
-
-        // Permission reply check (before command check). Right after a
-        // request resolved, a keyword is acknowledged as a late reply so it
-        // never leaks into the model as a chat prompt.
-        if (this.ipcClient?.connected) {
-          const permissionReply = await this.permissionManager.handleResponse(
-            senderPhone,
-            text,
-            // Via the control channel so the gate resolves mid-turn.
-            this.control!,
-          );
-          if (permissionReply === "late") {
-            try {
-              await sock.sendMessage(replyJid, { text: LATE_PERMISSION_ACK });
-            } catch {}
-            continue;
-          }
-          if (permissionReply) {
-            try {
-              await sock.sendMessage(replyJid, {
-                text: permissionReply.delivered
-                  ? "✅ Done."
-                  : "⚠️ This request has expired.",
-              });
-            } catch {}
-            continue;
-          }
-        }
-
-        // Command check
-        if (text.startsWith("/")) {
-          const parsed = parseCommand(text);
-          if (parsed && isRegisteredCommand(parsed.name)) {
-            try {
-              const result = await dispatchCommand({
-                ipcClient: this.ipcClient!,
-                control: this.control!,
-                args: text,
-                sender: senderPhone,
-                jid: replyJid,
-                sock,
-              });
-              if (result) {
-                const chunks = splitMessage(result);
-                for (const chunk of chunks) {
-                  try {
-                    await sock.sendMessage(replyJid, { text: chunk });
-                  } catch {}
-                }
-              }
-            } catch (err: any) {
-              try {
-                await sock.sendMessage(replyJid, {
-                  text: formatError("COMMAND_ERROR", err.message),
-                });
-              } catch {}
-            }
-            continue;
-          } else if (parsed) {
-            try {
-              await sock.sendMessage(replyJid, {
-                text: `❓ Unknown command ${parsed.name}\nSend /help to see all commands`,
-              });
-            } catch {}
-            continue;
-          }
-        }
-
-        // Normal message → queue
-        const enqueued = this.messageQueue.enqueue(
-          senderPhone,
-          text,
-          this.config.maxQueueSize,
-        );
-        if (!enqueued) {
-          try {
-            await sock.sendMessage(replyJid, {
-              text: "⚠️ Message queue is full, please try again later.",
-            });
-          } catch {}
-          continue;
-        }
-        if (!this.messageQueue.isProcessing(senderPhone)) {
-          this.processQueue(senderPhone, sock);
+        try {
+          await this.processIncomingMessage(sock, msg);
+        } catch (err: any) {
+          logger.error(`Inbound message handler error: ${err?.message ?? err}`);
         }
       }
     });
+  }
+
+  /** Dedup → policy → allowlist → rate limit → queue → submitMessage RPC. */
+  private async processIncomingMessage(sock: any, msg: any): Promise<void> {
+    // Dedup check
+    const msgId = msg.key?.id;
+    if (msgId && this.messageQueue.isDuplicate(msgId)) return;
+
+    // Skip broadcasts only (allow fromMe for self-testing)
+    if (msg.key?.remoteJid === "status@broadcast") return;
+
+    // Baileys 7+ uses LID addressing by default. The real phone-number JID
+    // is in `remoteJidAlt` (for DMs) or `participantAlt` (for groups).
+    const rawJid = msg.key?.remoteJid;
+    if (!rawJid) return;
+    // Use rawJid (LID) for sending replies — Baileys requires it.
+    const replyJid = rawJid;
+    const isGroup = rawJid.endsWith("@g.us");
+
+    // Policy check
+    if (isGroup && this.config.groupPolicy === "ignore") return;
+    if (!isGroup && this.config.dmPolicy === "ignore") return;
+
+    // Determine sender phone — prefer phone-number JID over LID for allowlist matching
+    const senderJid = isGroup
+      ? (msg.key as any).participantAlt || msg.key.participant || rawJid
+      : (msg.key as any).remoteJidAlt || rawJid;
+    const senderPhone = normalizeJid(senderJid);
+
+    // Trace inbound for diagnostics
+    const previewText =
+      msg.message?.conversation ?? msg.message?.extendedTextMessage?.text ?? "";
+    logger.info(
+      `📥 inbound: replyJid=${replyJid} senderJid=${senderJid} senderPhone=${senderPhone} group=${isGroup} text="${String(previewText).slice(0, 60)}"`,
+    );
+
+    // Allowlist check
+    if (!isAllowed(senderPhone, this.config.allowFrom)) {
+      logger.info(
+        `  ↳ rejected by allowlist (allowFrom=${JSON.stringify(this.config.allowFrom)})`,
+      );
+      return;
+    }
+
+    // Rate limit check
+    if (!this.rateLimiter.tryConsume(senderPhone)) {
+      logger.info(`Rate limited: ${senderPhone}`);
+      try {
+        await sock.sendMessage(replyJid, {
+          text: "⏳ Rate limit exceeded. Please wait.",
+        });
+      } catch {}
+      return;
+    }
+
+    // Register sender → JID mapping (use replyJid so outbound replies go to the right place)
+    this.senderTracker.registerSender(senderPhone, replyJid, isGroup);
+
+    // Mark message as read
+    if (msg.key && typeof sock.readMessages === "function") {
+      try {
+        await sock.readMessages([msg.key]);
+      } catch (err: any) {
+        logger.warn(`Failed to mark message as read: ${err.message}`);
+      }
+    }
+
+    // ── Document message handling ──
+    if (
+      msg.message?.documentMessage ||
+      msg.message?.documentWithCaptionMessage
+    ) {
+      if (this.config.mediaEnabled && this.ipcClient?.connected) {
+        try {
+          const docId = await this.mediaHandler.handleDocument(
+            sock,
+            msg,
+            this.ipcClient,
+          );
+          if (docId) {
+            // Document uploaded successfully, send docId as message text to daemon
+            this.messageQueue.enqueue(
+              senderPhone,
+              `[Document uploaded, id: ${docId}]`,
+              this.config.maxQueueSize,
+            );
+            if (!this.messageQueue.isProcessing(senderPhone)) {
+              this.processQueue(senderPhone, sock);
+            }
+          }
+        } catch (err: any) {
+          logger.error(`Document handling error: ${err.message}`);
+        }
+      }
+      return;
+    }
+
+    // ── Image message handling ──
+    if (msg.message?.imageMessage) {
+      if (this.config.mediaEnabled) {
+        try {
+          const imagePath = await this.mediaHandler.handleImage(sock, msg);
+          if (imagePath) {
+            // Image downloaded, send path as message content
+            const caption =
+              msg.message.imageMessage.caption || "Please describe this image";
+            this.messageQueue.enqueue(
+              senderPhone,
+              `${caption}\n[Image path: ${imagePath}]`,
+              this.config.maxQueueSize,
+            );
+            if (!this.messageQueue.isProcessing(senderPhone)) {
+              this.processQueue(senderPhone, sock);
+            }
+          }
+        } catch (err: any) {
+          logger.error(`Image handling error: ${err.message}`);
+        }
+      }
+      return;
+    }
+
+    // ── Text message ──
+    const text =
+      msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
+    if (!text) return;
+
+    // Permission reply check (before command check). Right after a
+    // request resolved, a keyword is acknowledged as a late reply so it
+    // never leaks into the model as a chat prompt.
+    if (this.ipcClient?.connected) {
+      const permissionReply = await this.permissionManager.handleResponse(
+        senderPhone,
+        text,
+        // Via the control channel so the gate resolves mid-turn.
+        this.control!,
+      );
+      if (permissionReply === "late") {
+        try {
+          await sock.sendMessage(replyJid, { text: LATE_PERMISSION_ACK });
+        } catch {}
+        return;
+      }
+      if (permissionReply) {
+        try {
+          await sock.sendMessage(replyJid, {
+            text: permissionReply.delivered
+              ? "✅ Done."
+              : "⚠️ This request has expired.",
+          });
+        } catch {}
+        return;
+      }
+    }
+
+    // Command check
+    if (text.startsWith("/")) {
+      const parsed = parseCommand(text);
+      if (parsed && isRegisteredCommand(parsed.name)) {
+        try {
+          const result = await dispatchCommand({
+            ipcClient: this.ipcClient!,
+            control: this.control!,
+            args: text,
+            sender: senderPhone,
+            jid: replyJid,
+            sock,
+          });
+          if (result) {
+            const chunks = splitMessage(result);
+            for (const chunk of chunks) {
+              try {
+                await sock.sendMessage(replyJid, { text: chunk });
+              } catch (err: any) {
+                logger.error(
+                  `Failed to send command-result chunk: ${err?.message ?? err}`,
+                );
+              }
+            }
+          }
+        } catch (err: any) {
+          try {
+            await sock.sendMessage(replyJid, {
+              text: formatError("COMMAND_ERROR", err.message),
+            });
+          } catch {}
+        }
+        return;
+      } else if (parsed) {
+        try {
+          await sock.sendMessage(replyJid, {
+            text: `❓ Unknown command ${parsed.name}\nSend /help to see all commands`,
+          });
+        } catch {}
+        return;
+      }
+    }
+
+    // Normal message → queue
+    const enqueued = this.messageQueue.enqueue(
+      senderPhone,
+      text,
+      this.config.maxQueueSize,
+    );
+    if (!enqueued) {
+      try {
+        await sock.sendMessage(replyJid, {
+          text: "⚠️ Message queue is full, please try again later.",
+        });
+      } catch {}
+      return;
+    }
+    if (!this.messageQueue.isProcessing(senderPhone)) {
+      this.processQueue(senderPhone, sock);
+    }
   }
 
   /** Track reassignment of this connection's client id on /project switch. */
@@ -655,184 +674,217 @@ export class WhatsAppGateway {
     if (!this.ipcClient) return;
 
     this.ipcClient.onNotification("stream/event", async (params: unknown) => {
-      // Shared session fans every run's stream to all clients: drop events
-      // stamped with another connection's id (#470).
-      if (!isOwnStreamEvent(params, this.ownClientId)) return;
-      const event = params as Record<string, unknown>;
-      if (!event || typeof event !== "object") return;
-
-      const sender = this.activeSender;
-      if (!sender) return;
-
-      // Use the reply target pinned at turn start, not the mutable sender
-      // record (an inbound group message can overwrite the tracker's jid).
-      const jid = this.replyTargetFor(sender);
-
-      switch (event.type) {
-        case "assistant_chunk": {
-          const content = (event as { content: string }).content || "";
-          this.senderTracker.accumulate(sender, content);
-          break;
-        }
-
-        case "tool_use": {
-          const toolName =
-            (event as { tool_name: string }).tool_name || "unknown";
-          if (jid) {
-            try {
-              await sock.sendMessage(jid, { text: formatToolUse(toolName) });
-            } catch {}
-          }
-          break;
-        }
-
-        case "tool_result": {
-          const tr = event as { is_error: boolean; output: unknown };
-          if (tr.is_error && jid) {
-            const raw =
-              typeof tr.output === "string"
-                ? tr.output
-                : JSON.stringify(tr.output);
-            const output =
-              raw.length > TOOL_OUTPUT_PREVIEW_CHARS
-                ? raw.slice(0, TOOL_OUTPUT_PREVIEW_CHARS) + "..."
-                : raw;
-            try {
-              await sock.sendMessage(jid, {
-                text: formatError("TOOL_ERROR", output),
-              });
-            } catch {}
-          }
-          // Detect file paths in tool output and send them
-          if (!tr.is_error && typeof tr.output === "string" && jid) {
-            const filePaths = this.mediaHandler.detectFilePaths(tr.output);
-            for (const fp of filePaths) {
-              try {
-                await this.mediaHandler.sendFile(sock, jid, fp);
-              } catch (err) {
-                logger.error(`Failed to send file ${fp}: ${err}`);
-              }
-            }
-          }
-          break;
-        }
-
-        case "permission_request": {
-          const pr = event as {
-            tool_use_id: string;
-            tool_name: string;
-            input?: unknown;
-            description?: string;
-            ask_timeout_secs?: number;
-            target_path?: string;
-          };
-          if (jid) {
-            // Mirror the daemon's exact auto-deny window for this ask
-            // (fallback = the daemon default, for malformed/old-daemon
-            // events).
-            const timeoutSecs = Math.max(1, pr.ask_timeout_secs ?? 300);
-            // The daemon event carries the raw tool `input`, not a
-            // description — render a truncated preview so the user isn't
-            // approving blind.
-            const desc =
-              pr.description ||
-              JSON.stringify(pr.input ?? {}).slice(0, TOOL_INPUT_PREVIEW_CHARS);
-            const text = this.permissionManager.formatPermissionRequest(
-              pr.tool_use_id,
-              pr.tool_name,
-              desc,
-              timeoutSecs,
-              pr.target_path,
-            );
-            try {
-              await sock.sendMessage(jid, { text });
-            } catch {}
-            this.permissionManager.registerRequest(
-              sender,
-              pr.tool_use_id,
-              pr.tool_name,
-              pr.description || "",
-              async (phone, toolUseId, reason) => {
-                // Timeout/supersede must deny with the daemon too — otherwise
-                // the gate stays parked until its own auto-deny and the
-                // turn hangs. The daemon's own auto-deny always fires first
-                // (its timer starts before ours), so notify the user for a
-                // real expiry regardless of whether the deny lands.
-                try {
-                  await this.control!.request("permissionResponse", {
-                    tool_use_id: toolUseId,
-                    decision: "deny",
-                  });
-                } catch {}
-                if (reason === "timeout") {
-                  const j = this.replyTargetFor(phone);
-                  if (j) {
-                    try {
-                      await sock.sendMessage(j, {
-                        text: "⏰ Permission request timed out, auto-denied.",
-                      });
-                    } catch {}
-                  }
-                }
-              },
-              timeoutSecs * 1000,
-            );
-          }
-          break;
-        }
-
-        case "error": {
-          const err = event as { code: string; message: string };
-          // Release the slot before any network I/O: a slow/failed send must
-          // never keep the single active slot wedged.
-          this.senderTracker.clearAccumulator(sender);
-          this.finishTurn(sender);
-          if (jid) {
-            try {
-              await sock.sendMessage(jid, {
-                text: formatError(
-                  err.code || "ERROR",
-                  err.message || "Unknown error",
-                ),
-              });
-            } catch {}
-          }
-          break;
-        }
-
-        case "result": {
-          const accumulated = this.senderTracker.getAccumulated(sender);
-          // Snapshot + release the slot before network I/O so a slow send
-          // cannot keep the turn wedged and drop later events.
-          this.senderTracker.clearAccumulator(sender);
-          this.finishTurn(sender);
-          if (accumulated.length > 0 && jid) {
-            const formatted = formatForWhatsApp(accumulated);
-            const chunks = splitMessage(formatted);
-            const toSend = chunks.slice(0, MAX_OUTBOUND_CHUNKS);
-            if (chunks.length > MAX_OUTBOUND_CHUNKS) {
-              toSend[toSend.length - 1] +=
-                `\n\n_[Output truncated; ${MAX_OUTBOUND_CHUNKS} of ${chunks.length} chunks sent]_`;
-            }
-            for (const chunk of toSend) {
-              try {
-                await sock.sendMessage(jid, { text: chunk });
-              } catch {}
-            }
-          }
-          // Check for file paths in the result
-          if (jid) {
-            const filePaths = this.mediaHandler.detectFilePaths(accumulated);
-            for (const fp of filePaths) {
-              try {
-                await this.mediaHandler.sendFile(sock, jid, fp);
-              } catch {}
-            }
-          }
-          break;
-        }
+      // Notification callbacks are invoked without awaiting, so a throw
+      // here becomes an unhandled rejection — contain the whole event and
+      // keep the gateway alive (mirrors the inbound-handler containment).
+      try {
+        await this.handleStreamEvent(sock, params);
+      } catch (err: any) {
+        logger.error(`stream/event handler error: ${err?.message ?? err}`);
       }
     });
+  }
+
+  /** Accumulate assistant_chunk → send WhatsApp on result (#470 slotting). */
+  private async handleStreamEvent(sock: any, params: unknown): Promise<void> {
+    // Shared session fans every run's stream to all clients: drop events
+    // stamped with another connection's id (#470).
+    if (!isOwnStreamEvent(params, this.ownClientId)) return;
+    const event = params as Record<string, unknown>;
+    if (!event || typeof event !== "object") return;
+
+    const sender = this.activeSender;
+    if (!sender) return;
+
+    // Use the reply target pinned at turn start, not the mutable sender
+    // record (an inbound group message can overwrite the tracker's jid).
+    const jid = this.replyTargetFor(sender);
+
+    switch (event.type) {
+      case "assistant_chunk": {
+        const content = (event as { content: string }).content || "";
+        this.senderTracker.accumulate(sender, content);
+        break;
+      }
+
+      case "tool_use": {
+        const toolName =
+          (event as { tool_name: string }).tool_name || "unknown";
+        if (jid) {
+          try {
+            await sock.sendMessage(jid, { text: formatToolUse(toolName) });
+          } catch {}
+        }
+        break;
+      }
+
+      case "tool_result": {
+        const tr = event as { is_error: boolean; output: unknown };
+        if (tr.is_error && jid) {
+          const raw =
+            typeof tr.output === "string"
+              ? tr.output
+              : JSON.stringify(tr.output);
+          const output =
+            raw.length > TOOL_OUTPUT_PREVIEW_CHARS
+              ? raw.slice(0, TOOL_OUTPUT_PREVIEW_CHARS) + "..."
+              : raw;
+          try {
+            await sock.sendMessage(jid, {
+              text: formatError("TOOL_ERROR", output),
+            });
+          } catch {}
+        }
+        // Detect file paths in tool output and send them
+        if (!tr.is_error && typeof tr.output === "string" && jid) {
+          const filePaths = this.mediaHandler.detectFilePaths(tr.output);
+          for (const fp of filePaths) {
+            try {
+              await this.mediaHandler.sendFile(sock, jid, fp);
+            } catch (err) {
+              logger.error(`Failed to send file ${fp}: ${err}`);
+            }
+          }
+        }
+        break;
+      }
+
+      case "permission_request": {
+        const pr = event as {
+          tool_use_id: string;
+          tool_name: string;
+          input?: unknown;
+          description?: string;
+          ask_timeout_secs?: number;
+          target_path?: string;
+        };
+        if (jid) {
+          // Mirror the daemon's exact auto-deny window for this ask
+          // (fallback = the daemon default, for malformed/old-daemon
+          // events).
+          const timeoutSecs = Math.max(1, pr.ask_timeout_secs ?? 300);
+          // The daemon event carries the raw tool `input`, not a
+          // description — render a truncated preview so the user isn't
+          // approving blind.
+          const desc =
+            pr.description ||
+            JSON.stringify(pr.input ?? {}).slice(0, TOOL_INPUT_PREVIEW_CHARS);
+          const text = this.permissionManager.formatPermissionRequest(
+            pr.tool_use_id,
+            pr.tool_name,
+            desc,
+            timeoutSecs,
+            pr.target_path,
+          );
+          try {
+            await sock.sendMessage(jid, { text });
+          } catch {}
+          this.permissionManager.registerRequest(
+            sender,
+            pr.tool_use_id,
+            pr.tool_name,
+            pr.description || "",
+            async (phone, toolUseId, reason) => {
+              // Timeout/supersede must deny with the daemon too — otherwise
+              // the gate stays parked until its own auto-deny and the
+              // turn hangs. The daemon's own auto-deny always fires first
+              // (its timer starts before ours), so notify the user for a
+              // real expiry regardless of whether the deny lands.
+              try {
+                await this.control!.request("permissionResponse", {
+                  tool_use_id: toolUseId,
+                  decision: "deny",
+                });
+              } catch {}
+              if (reason === "timeout") {
+                const j = this.replyTargetFor(phone);
+                if (j) {
+                  try {
+                    await sock.sendMessage(j, {
+                      text: "⏰ Permission request timed out, auto-denied.",
+                    });
+                  } catch {}
+                }
+              }
+            },
+            timeoutSecs * 1000,
+          );
+        }
+        break;
+      }
+
+      case "error": {
+        const err = event as { code: string; message: string };
+        // Release the slot before any network I/O: a slow/failed send must
+        // never keep the single active slot wedged.
+        this.senderTracker.clearAccumulator(sender);
+        this.finishTurn(sender);
+        if (jid) {
+          try {
+            await sock.sendMessage(jid, {
+              text: formatError(
+                err.code || "ERROR",
+                err.message || "Unknown error",
+              ),
+            });
+          } catch {}
+        }
+        break;
+      }
+
+      case "result": {
+        const accumulated = this.senderTracker.getAccumulated(sender);
+        // Snapshot + release the slot before network I/O so a slow send
+        // cannot keep the turn wedged and drop later events.
+        this.senderTracker.clearAccumulator(sender);
+        this.finishTurn(sender);
+        if (accumulated.length > 0 && jid) {
+          const formatted = formatForWhatsApp(accumulated);
+          const chunks = splitMessage(formatted);
+          const toSend = chunks.slice(0, MAX_OUTBOUND_CHUNKS);
+          if (chunks.length > MAX_OUTBOUND_CHUNKS) {
+            toSend[toSend.length - 1] +=
+              `\n\n_[Output truncated; ${MAX_OUTBOUND_CHUNKS} of ${chunks.length} chunks sent]_`;
+          }
+          let sendFailures = 0;
+          for (const chunk of toSend) {
+            try {
+              await sock.sendMessage(jid, { text: chunk });
+            } catch (err: any) {
+              sendFailures++;
+              logger.error(
+                `Failed to send result chunk: ${err?.message ?? err}`,
+              );
+            }
+          }
+          if (sendFailures > 0) {
+            // A silently gapped answer reads as a complete one — mark the
+            // loss on the last chunk that did get through.
+            try {
+              await sock.sendMessage(jid, {
+                text: `_[Failed to send ${sendFailures} of ${toSend.length} chunks]_`,
+              });
+            } catch (err: any) {
+              logger.error(
+                `Failed to deliver chunk-loss sentinel: ${err?.message ?? err}`,
+              );
+            }
+          }
+        }
+        // Check for file paths in the result
+        if (jid) {
+          const filePaths = this.mediaHandler.detectFilePaths(accumulated);
+          for (const fp of filePaths) {
+            try {
+              await this.mediaHandler.sendFile(sock, jid, fp);
+            } catch (err) {
+              logger.error(`Failed to send result file ${fp}: ${err}`);
+            }
+          }
+        }
+        break;
+      }
+    }
   }
 
   /**

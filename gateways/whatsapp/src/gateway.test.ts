@@ -715,3 +715,108 @@ test("tool_result truncates oversized error messages (#534)", async () => {
   assert.ok(text.length < 650);
   assert.match(text, /\.\.\.$/);
 });
+
+test("malformed inbound payloads are contained without crashing the handler", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+
+  (gateway as any).config = {
+    allowFrom: ["+1234567890"],
+    groupPolicy: "allow",
+    dmPolicy: "allow",
+    maxQueueSize: 10,
+  };
+  (gateway as any).setupInboundHandler(mockSock);
+
+  const lines: string[] = [];
+  const originalError = console.error;
+  console.error = (line?: unknown) => {
+    lines.push(String(line));
+  };
+  try {
+    // Message with no key at all, and a message whose key has no remoteJid —
+    // both used to throw inside the unawaited event callback.
+    mockSock.ev.emit("messages.upsert", {
+      messages: [{ message: { conversation: "hi" } }],
+    });
+    mockSock.ev.emit("messages.upsert", {
+      messages: [{ key: { id: "msg_nojid" }, message: { conversation: "hi" } }],
+    });
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(mockSock.sentMessages.length, 0);
+  assert.equal((gateway as any).messageQueue.hasQueued("+1234567890"), false);
+});
+
+test("a throw inside inbound processing is contained and logged", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+
+  (gateway as any).config = {
+    allowFrom: ["+1234567890"],
+    groupPolicy: "allow",
+    dmPolicy: "allow",
+    maxQueueSize: 10,
+  };
+  (gateway as any).setupInboundHandler(mockSock);
+  (gateway as any).processIncomingMessage = async () => {
+    throw new Error("simulated handler bug");
+  };
+
+  const lines: string[] = [];
+  const originalError = console.error;
+  console.error = (line?: unknown) => {
+    lines.push(String(line));
+  };
+  try {
+    mockSock.ev.emit("messages.upsert", {
+      messages: [
+        {
+          key: { id: "msg_1", remoteJid: "1234567890@s.whatsapp.net" },
+          message: { conversation: "hello" },
+        },
+      ],
+    });
+    // The throw surfaces through a microtask (the unawaited event callback
+    // awaits processIncomingMessage); give it a macrotask to land.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    console.error = originalError;
+  }
+
+  const joined = lines.join("\n");
+  assert.match(joined, /Inbound message handler error/);
+  assert.match(joined, /simulated handler bug/);
+});
+
+test("a throw inside stream/event processing is contained and logged", async () => {
+  const gateway = new WhatsAppGateway();
+  const mockSock = createMockSock();
+  const mockIpc = createMockIpcClient();
+
+  (gateway as any).ipcClient = mockIpc;
+  (gateway as any).setupStreamHandler(mockSock);
+  (gateway as any).handleStreamEvent = async () => {
+    throw new Error("simulated stream bug");
+  };
+
+  const lines: string[] = [];
+  const originalError = console.error;
+  console.error = (line?: unknown) => {
+    lines.push(String(line));
+  };
+  try {
+    mockIpc.emitNotification("stream/event", { type: "assistant_chunk" });
+    // The callback is invoked without awaiting; give the rejection a
+    // microtask to surface.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    console.error = originalError;
+  }
+
+  const joined = lines.join("\n");
+  assert.match(joined, /stream\/event handler error/);
+  assert.match(joined, /simulated stream bug/);
+});

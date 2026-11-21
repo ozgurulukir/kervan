@@ -11,6 +11,7 @@ import {
   formatPermissionRequest,
   parsePermissionReply,
 } from "./permission.js";
+import { isPromptBoundReply } from "./authorization.js";
 
 test("parsePermissionReply keyword matrix", () => {
   const table: Array<[string, string | null]> = [
@@ -148,4 +149,35 @@ test("formatPermissionRequest highlights the out-of-boundary target", () => {
   // No target → no target line.
   const plain = formatPermissionRequest("Bash", "{}", 300);
   assert.ok(!plain.includes("outside project dirs"));
+});
+
+test("registering without a prompt message id keeps the flow resolvable", () => {
+  // When the Telegram API send of the prompt fails, the gateway registers
+  // the request with message_id undefined so the expiry deny still fires
+  // and the pending entry still resolves. Keywords from the user stay
+  // unbound (isPromptBoundReply rejects them) instead of leaking as chat
+  // prompts — pin the state shape that contract relies on.
+  const mgr = new TelegramPermissionManager();
+  mgr.register(
+    42,
+    { tool_use_id: "tu-1", tool_name: "Bash", message_id: undefined },
+    () => {},
+    50,
+  );
+  const pending = mgr.get(42);
+  assert.ok(pending);
+  assert.equal(pending.tool_use_id, "tu-1");
+  assert.equal(pending.message_id, undefined);
+  const resolved = mgr.resolve(42);
+  assert.equal(resolved?.tool_use_id, "tu-1");
+  assert.equal(mgr.get(42), null);
+  mgr.cleanup();
+  // The reply-binding guard is the load-bearing check that keeps decision
+  // keywords swallowed when the prompt never reached the chat: with no
+  // registered message id every reply is unbound, so the keyword must not
+  // resolve the gate and must not fall through to the chat queue.
+  assert.equal(isPromptBoundReply(undefined, undefined), false);
+  assert.equal(isPromptBoundReply(undefined, 123), false);
+  assert.equal(isPromptBoundReply(123, 123), true);
+  assert.equal(isPromptBoundReply(123, 456), false);
 });

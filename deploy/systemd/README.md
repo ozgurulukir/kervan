@@ -16,6 +16,22 @@ The Feishu and WhatsApp gateways are on-demand surfaces — launch them with
 `kervan-feishu` / `kervan-whatsapp` when needed; they have no units by
 default.
 
+## Crash and daemon-loss policy per surface
+
+| Gateway  | Unexpected throw / rejection                                                                                 | Daemon connection lost                                                                                                      |
+| -------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| Telegram | log + exit(1) — the supervised unit restarts it                                                              | exit — same restart path (`gateways/telegram/src/gateway.ts`)                                                               |
+| Web      | log + stay up — documented decision; the browser surface degrades per connection                             | notify the browser and close the socket (`gateways/web/src/server.ts`)                                                      |
+| WhatsApp | log + stay up (`installGatewayErrorHandlers` in `ts-ipc/gateway`) — reconnect + watchdogs contain the damage | reconnect with exponential backoff (`gateways/whatsapp/src/gateway.ts`)                                                     |
+| Feishu   | log + stay up (own `uncaughtException`/`unhandledRejection` handlers)                                        | operator-facing log, kill lark-cli children, remove PID file, exit(1) — restart manually (`gateways/feishu/src/gateway.ts`) |
+
+The unsupervised surfaces stay up on an unexpected throw because nobody
+would restart them. On WhatsApp a wedged turn is bounded by the per-turn
+watchdogs and the reconnect loop; Feishu has neither yet (#599), so its
+stay-up policy leans on per-throw containment rather than turn recovery.
+Daemon loss is different: nothing reconnects the Feishu client, so
+the gateway exits instead of turning every message into a raw error.
+
 ## Install
 
 1. Build the daemon and install the tree (also produces the gateway
