@@ -134,12 +134,7 @@ pub(crate) fn same_root(a: &Path, b: &Path) -> bool {
 /// `brand::home()` yields a relative `./.kervan`, and discovery must add no
 /// user root at all rather than start scanning the process cwd.
 fn brand_home_from_env() -> Option<PathBuf> {
-    let override_set = std::env::var(brand::env("HOME"))
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false);
-    let user_home_set =
-        std::env::var_os("HOME").is_some() || std::env::var_os("USERPROFILE").is_some();
-    (override_set || user_home_set).then(brand::home)
+    brand::home_opt()
 }
 
 /// Raw user home (`$HOME`, else `$USERPROFILE`) — the legacy pre-#371 base

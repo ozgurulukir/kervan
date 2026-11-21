@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
-use crate::engine::memory::{DecayConfig, MemoryArchive, MemoryStore};
+use crate::engine::memory::{DecayConfig, MemoryArchive, MemoryStore, MemoryStoreRegistry};
 
 // DEFAULT_CLEANUP_INTERVAL_HOURS is now configured via DecayConfig.cleanup_interval_hours
 
@@ -52,8 +52,11 @@ pub struct CleanupState {
 /// Runs periodic maintenance on the memory store to decay old memories
 /// and archive low-importance ones. Runs in a background tokio task.
 pub struct MemoryCleanupScheduler {
-    /// Memory store to maintain.
+    /// Memory store to maintain when no registry is attached.
     memory_store: Arc<MemoryStore>,
+    /// Per-project stores to maintain. Set in the daemon so every session's
+    /// memory decays, not just the global store (#571).
+    stores: Option<Arc<MemoryStoreRegistry>>,
     /// Memory archive for archived memories.
     archive: Arc<MemoryArchive>,
     /// Decay configuration.
@@ -81,6 +84,7 @@ impl MemoryCleanupScheduler {
         let interval_secs = config.cleanup_interval_hours * 3600;
         Self {
             memory_store,
+            stores: None,
             archive,
             config: std::sync::RwLock::new(config),
             interval_secs,
@@ -98,12 +102,21 @@ impl MemoryCleanupScheduler {
     ) -> Self {
         Self {
             memory_store,
+            stores: None,
             archive,
             config: std::sync::RwLock::new(config),
             interval_secs,
             state: Mutex::new(CleanupState::default()),
             shutdown: Mutex::new(false),
         }
+    }
+
+    /// Maintain every live per-project store instead of the single store this
+    /// scheduler was built with. The daemon attaches the shared registry so a
+    /// session's project memory is decayed and archived like global memory.
+    pub fn with_stores(mut self, stores: Arc<MemoryStoreRegistry>) -> Self {
+        self.stores = Some(stores);
+        self
     }
 
     /// Update decay configuration dynamically on config reload (#517).
@@ -130,20 +143,31 @@ impl MemoryCleanupScheduler {
 
         eprintln!("Memory cleanup: starting maintenance run...");
 
-        // Run maintenance on memory store
-        let config = self.decay_config();
-        let result = self
-            .memory_store
-            .run_maintenance(&self.archive, &config)
-            .await;
+        // Run maintenance on every live store: the registry (when attached)
+        // covers the global store plus each project, so per-session memory is
+        // not left to accumulate forever.
+        let (stores, per_store_config) = match &self.stores {
+            Some(registry) => (registry.all_stores(), true),
+            None => (vec![Arc::clone(&self.memory_store)], false),
+        };
+        let mut archived_count = 0;
+        let mut deleted_count = 0;
+        for store in stores {
+            let config = if per_store_config {
+                store.decay_config()
+            } else {
+                self.decay_config()
+            };
+            let result = store.run_maintenance(&self.archive, &config).await;
+            archived_count += result.archived_ids.len();
+            deleted_count += result.deleted_count;
+        }
 
         let duration_ms = start.elapsed().as_millis() as u64;
 
         eprintln!(
             "Memory cleanup: complete ({} archived, {} deleted, {}ms)",
-            result.archived_ids.len(),
-            result.deleted_count,
-            duration_ms
+            archived_count, deleted_count, duration_ms
         );
 
         // Update state
@@ -151,13 +175,13 @@ impl MemoryCleanupScheduler {
             let mut state = self.state.lock().await;
             state.last_run = Some(timestamp.clone());
             state.run_count += 1;
-            state.total_archived += result.archived_ids.len();
-            state.total_deleted += result.deleted_count;
+            state.total_archived += archived_count;
+            state.total_deleted += deleted_count;
         }
 
         CleanupResult {
-            archived_count: result.archived_ids.len(),
-            deleted_count: result.deleted_count,
+            archived_count,
+            deleted_count,
             timestamp,
             duration_ms,
         }

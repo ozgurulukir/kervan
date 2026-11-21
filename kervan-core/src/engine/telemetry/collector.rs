@@ -73,6 +73,15 @@ impl TelemetryCollector {
         self.enabled.load(Ordering::Relaxed)
     }
 
+    /// Flush pending writes before shutdown. Writes autocommits, but a WAL
+    /// checkpoint makes the state durable on a `process::exit` path that skips
+    /// the connection's Drop (#573 finding 4).
+    pub fn flush(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+    }
+
     /// Initialize the database schema (idempotent).
     fn init_schema(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| format!("Lock error: {}", e))?;

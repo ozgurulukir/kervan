@@ -647,6 +647,7 @@ pub(super) async fn scm_catalog_unsubscribe(
 
 pub(super) async fn scm_unified_search(
     shared: &SharedState,
+    cwd: &std::path::Path,
     writer: WriterRef<'_>,
     id: RequestId,
     query: String,
@@ -661,7 +662,7 @@ pub(super) async fn scm_unified_search(
     // --mesh scatters to live peers exactly like the tool does (and fails
     // loud when mesh is off or no peers are connected).
     let mut tool = kervan_core::tools::builtins::UnifiedSearchTool::new(
-        shared.memory_store.clone(),
+        shared.memory_stores.store_for(cwd),
         shared.headless_kit.catalog.clone(),
         shared.headless_kit.project_registry.clone(),
     );

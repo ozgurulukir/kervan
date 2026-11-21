@@ -1,11 +1,18 @@
+use std::path::Path;
+
 use kervan_core::engine;
 use kervan_core::ipc::protocol::RequestId;
 
 use super::WriterRef;
 use crate::SharedState;
 
-pub(super) async fn scm_memory_list(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let entries = shared.memory_store.list().await;
+pub(super) async fn scm_memory_list(
+    shared: &SharedState,
+    cwd: &Path,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let entries = shared.memory_stores.store_for(cwd).list().await;
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard
         .send_response(
@@ -17,6 +24,7 @@ pub(super) async fn scm_memory_list(shared: &SharedState, writer: WriterRef<'_>,
 
 pub(super) async fn scm_memory_add(
     shared: &SharedState,
+    cwd: &Path,
     writer: WriterRef<'_>,
     id: RequestId,
     content: String,
@@ -24,7 +32,8 @@ pub(super) async fn scm_memory_add(
 ) {
     let cat = engine::memory::parse_category(&category);
     let result = shared
-        .memory_store
+        .memory_stores
+        .store_for(cwd)
         .add(content, cat, "user".to_string())
         .await;
     let mut conn_guard = writer.lock().await;
@@ -50,11 +59,12 @@ pub(super) async fn scm_memory_add(
 
 pub(super) async fn scm_memory_delete(
     shared: &SharedState,
+    cwd: &Path,
     writer: WriterRef<'_>,
     id: RequestId,
     mem_id: String,
 ) {
-    let result = shared.memory_store.delete(&mem_id).await;
+    let result = shared.memory_stores.store_for(cwd).delete(&mem_id).await;
     let mut conn_guard = writer.lock().await;
     match result {
         Ok(deleted) => {
@@ -71,8 +81,13 @@ pub(super) async fn scm_memory_delete(
     }
 }
 
-pub(super) async fn scm_memory_clear(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let result = shared.memory_store.clear().await;
+pub(super) async fn scm_memory_clear(
+    shared: &SharedState,
+    cwd: &Path,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let result = shared.memory_stores.store_for(cwd).clear().await;
     let mut conn_guard = writer.lock().await;
     match result {
         Ok(count) => {
@@ -89,20 +104,27 @@ pub(super) async fn scm_memory_clear(shared: &SharedState, writer: WriterRef<'_>
     }
 }
 
-pub(super) async fn scm_memory_stats(shared: &SharedState, writer: WriterRef<'_>, id: RequestId) {
-    let stats = shared.memory_store.stats().await;
+pub(super) async fn scm_memory_stats(
+    shared: &SharedState,
+    cwd: &Path,
+    writer: WriterRef<'_>,
+    id: RequestId,
+) {
+    let stats = shared.memory_stores.store_for(cwd).stats().await;
     let mut conn_guard = writer.lock().await;
     let _ = conn_guard.send_response(id, serde_json::json!(stats)).await;
 }
 
 pub(super) async fn scm_memory_archive(
     shared: &SharedState,
+    cwd: &Path,
     writer: WriterRef<'_>,
     id: RequestId,
     mem_id: String,
 ) {
     let archived = shared
-        .memory_store
+        .memory_stores
+        .store_for(cwd)
         .archive_by_id(&mem_id, &shared.memory_archive)
         .await;
     let mut conn_guard = writer.lock().await;
@@ -122,12 +144,14 @@ pub(super) async fn scm_memory_archive(
 
 pub(super) async fn scm_memory_restore(
     shared: &SharedState,
+    cwd: &Path,
     writer: WriterRef<'_>,
     id: RequestId,
     mem_id: String,
 ) {
     let restored = shared
-        .memory_store
+        .memory_stores
+        .store_for(cwd)
         .restore_from_archive(&mem_id, &shared.memory_archive)
         .await;
     let mut conn_guard = writer.lock().await;

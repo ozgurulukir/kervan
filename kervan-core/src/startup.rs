@@ -21,6 +21,15 @@ const SHUTDOWN_CHECK_INTERVAL_MS: u64 = 500;
 /// style preference (#457 finding 4b).
 const MAX_CONCURRENT_CLIENTS: usize = 64;
 
+/// Max time graceful shutdown waits for in-flight client tasks before exiting.
+const CLIENT_DRAIN_TIMEOUT_SECS: u64 = 10;
+
+/// Accept-error backoff bounds (#573 finding 1): a persistent accept failure
+/// must degrade to a slow retry, then terminate, never spin at 100% CPU.
+const ACCEPT_INITIAL_BACKOFF_MS: u64 = 10;
+const ACCEPT_MAX_BACKOFF_MS: u64 = 5_000;
+const ACCEPT_MAX_CONSECUTIVE_ERRORS: u32 = 100;
+
 use kervan_core::{api, config, engine, ipc, permissions, state, tools};
 
 use api::client::ApiClientConfig;
@@ -651,6 +660,7 @@ pub(super) async fn build_engine_registry(
     evolution_engine: &Arc<engine::evolution::EvolutionEngine>,
     kit: &engine::kit::HeadlessEngineKit,
     memory_store: &Arc<engine::memory::MemoryStore>,
+    memory_stores: &Arc<engine::memory::MemoryStoreRegistry>,
     mcp_manager: &Arc<kervan_core::mcp::ConnectionManager>,
     kervan_config: &crate::config::KervanConfig,
     granted_search_dirs: &permissions::GrantedSearchDirs,
@@ -712,9 +722,18 @@ pub(super) async fn build_engine_registry(
         Arc::new(TodoWriteTool::new()),
         // Memory tools share the daemon's long-lived store instance so saves
         // and recalls are immediately visible to the prompt fragment, the
-        // search tool and the IPC control plane.
-        Arc::new(MemoryTool::new(Arc::clone(memory_store))),
-        Arc::new(MemorySearchTool::new(Arc::clone(memory_store))),
+        // search tool and the IPC control plane. The registry makes each call
+        // resolve the calling session's own store (#571) — without it a save
+        // from one workspace would land in the global store the engine never
+        // reads.
+        Arc::new(
+            MemoryTool::new(Arc::clone(memory_store))
+                .with_store_registry(Arc::clone(memory_stores)),
+        ),
+        Arc::new(
+            MemorySearchTool::new(Arc::clone(memory_store))
+                .with_store_registry(Arc::clone(memory_stores)),
+        ),
         // 24B: agent-facing mesh mailbox (send/inbox/reply) — late-bound via
         // MeshHandleSet so handle binding order never matters.
         Arc::new(tools::builtins::MailboxTool::new(kit.mesh.clone())),
@@ -745,7 +764,8 @@ pub(super) async fn build_engine_registry(
         Arc::clone(memory_store),
         kit.catalog.clone(),
         Some(project_reg.clone()),
-    );
+    )
+    .with_store_registry(Arc::clone(memory_stores));
     if let Some(ref scatter) = kit.mesh_search_scatter {
         unified_search = unified_search.with_mesh_scatter(Arc::clone(scatter));
     }
@@ -1349,6 +1369,39 @@ pub(super) async fn build_team_permission_bridge(
     }
 }
 
+/// Seed the read/write allow-lists from the resolved brand home plus config
+/// grants. `home == None` (no `KERVAN_HOME`/`HOME`/`USERPROFILE`) seeds no home
+/// root at all — config grants still apply. Pure over its inputs so the
+/// HOME-unset case is testable without mutating process-wide env vars (#572).
+fn seed_granted_dirs(
+    home: Option<PathBuf>,
+    granted_dirs: &permissions::GrantedSearchDirs,
+    granted_write_dirs: &permissions::GrantedWriteDirs,
+    additional_search_dirs: &[String],
+    additional_write_dirs: &[String],
+) {
+    {
+        let mut dirs = granted_dirs.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref home) = home {
+            dirs.push(home.clone());
+        }
+        for d in additional_search_dirs {
+            dirs.push(PathBuf::from(d));
+        }
+    }
+    {
+        let mut dirs = granted_write_dirs
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(home) = home {
+            dirs.push(home);
+        }
+        for d in additional_write_dirs {
+            dirs.push(PathBuf::from(d));
+        }
+    }
+}
+
 /// Assemble the daemon [`SharedState`]: state manager, permission
 /// gate/manager, task manager, team executor, memory archive/cleanup, and all
 /// shared engine resources.
@@ -1364,6 +1417,9 @@ pub(super) async fn assemble_shared_state(
     tool_health: engine::tool_health::ToolHealthHandle,
     evolution_engine: Arc<engine::evolution::EvolutionEngine>,
     memory_store: Arc<engine::memory::MemoryStore>,
+    // #571: the same per-project registry the live tool registry resolves
+    // memory through, so cleanup and the tools share one store map.
+    memory_stores: Arc<engine::memory::MemoryStoreRegistry>,
     user_profile: Arc<engine::user_profile::UserProfileManager>,
     combined_append_prompt: Option<String>,
     // #329: the shared trust cell the live SkillTool reads, and the workspace
@@ -1408,7 +1464,15 @@ pub(super) async fn assemble_shared_state(
     if is_daemon {
         #[cfg(unix)]
         unsafe {
-            libc::setsid();
+            // #573 finding 2: setsid fails with EPERM when the process is
+            // already a group leader (manual/foreground starts). Report it
+            // instead of silently keeping the controlling terminal.
+            if libc::setsid() == -1 {
+                let err = std::io::Error::last_os_error();
+                eprintln!(
+                    "[daemon] setsid() failed: {err}; daemon may retain its controlling terminal"
+                );
+            }
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
         }
     }
@@ -1419,35 +1483,27 @@ pub(super) async fn assemble_shared_state(
     // BEFORE the tool registry: TeamTool clones the headless kit at
     // construction, so teams.tool_permissions resolution must happen first.
 
-    // Seed the search-dir allow-list: config (`permissions.additional_search_dirs`)
-    // plus the default ~/.kervan parity the file tools already get. Grown
-    // live by interactive "Always allow" grants in the executor.
+    // Seed both allow-lists from the same home resolver the rest of the daemon
+    // uses (#572). An empty environment resolves to None and seeds nothing —
+    // never a /tmp fallback that any local process could pre-create.
     let granted_dirs = Arc::clone(&granted_search_dirs);
     {
-        let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let mut dirs = granted_dirs.write().unwrap_or_else(|e| e.into_inner());
-        dirs.push(std::path::PathBuf::from(home_dir).join(".kervan"));
-        if let Ok(ctx) = permission_manager.try_read() {
-            for d in &ctx.get_context().additional_search_dirs {
-                dirs.push(std::path::PathBuf::from(d));
-            }
-        }
-    }
-    // Seed the write-dir allow-list the same way: ~/.kervan parity (the
-    // static roots FileWrite/FileEdit used to get) plus config
-    // (`permissions.additional_write_dirs`). Grown live by interactive
-    // "Always allow" grants in the executor.
-    {
-        let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        let mut dirs = granted_write_dirs
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        dirs.push(std::path::PathBuf::from(home_dir).join(".kervan"));
-        if let Ok(ctx) = permission_manager.try_read() {
-            for d in &ctx.get_context().additional_write_dirs {
-                dirs.push(std::path::PathBuf::from(d));
-            }
-        }
+        let (additional_search, additional_write) = if let Ok(ctx) = permission_manager.try_read() {
+            let c = ctx.get_context();
+            (
+                c.additional_search_dirs.clone(),
+                c.additional_write_dirs.clone(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        seed_granted_dirs(
+            kervan_core::brand::home_opt(),
+            &granted_dirs,
+            &granted_write_dirs,
+            &additional_search,
+            &additional_write,
+        );
     }
 
     // Kit assembly: the headless bundle is built by the caller (main) so
@@ -1462,11 +1518,14 @@ pub(super) async fn assemble_shared_state(
     let memory_archive = Arc::new(engine::memory::MemoryArchive::load_with_config(
         &memory_decay_config,
     ));
-    let memory_cleanup = Arc::new(engine::memory::MemoryCleanupScheduler::new(
-        Arc::clone(&memory_store),
-        Arc::clone(&memory_archive),
-        memory_decay_config,
-    ));
+    let memory_cleanup = Arc::new(
+        engine::memory::MemoryCleanupScheduler::new(
+            Arc::clone(&memory_store),
+            Arc::clone(&memory_archive),
+            memory_decay_config,
+        )
+        .with_stores(Arc::clone(&memory_stores)),
+    );
 
     let shared = SharedState {
         tool_registry,
@@ -1482,6 +1541,7 @@ pub(super) async fn assemble_shared_state(
         cli_thinking_config,
         _cli_resume_session_id: cli_resume_session_id,
         should_exit: Arc::clone(&should_exit),
+        shutdown_done: Arc::new(tokio::sync::OnceCell::new()),
         session_registry: Arc::new(engine::shared_session::SessionRegistry::new()),
         // #329: behind a lock so `reseed_skill_catalog` can swap the catalog
         // prompt in place after a config reload / trust mutation.
@@ -1489,7 +1549,9 @@ pub(super) async fn assemble_shared_state(
         skill_trust_cell,
         skill_script_dirs,
         workspace_cwd,
-        memory_store,
+        memory_stores,
+        client_tasks: crate::ClientTaskTracker::default(),
+        pre_handshake_reload_limiter: crate::PreHandshakeReloadLimiter::new(),
         user_profile,
         telemetry,
         memory_archive,
@@ -1549,6 +1611,7 @@ pub(super) fn build_headless_runner(
     model: String,
     thinking_config: ThinkingConfig,
     kit: engine::kit::HeadlessEngineKit,
+    default_cwd: PathBuf,
     label: &'static str,
     max_turns: u32,
     max_budget_usd: f64,
@@ -1560,15 +1623,16 @@ pub(super) fn build_headless_runner(
         let thinking_config = thinking_config.clone();
         let append_prompt = kit.append_system_prompt.clone();
         let headless_kit = kit.clone();
+        let default_cwd = default_cwd.clone();
 
         let job_session_id = format!("{label}-{}", &uuid::Uuid::new_v4().to_string()[..8]);
 
         tokio::spawn(async move {
-            let cwd_path = cwd.map(PathBuf::from).unwrap_or_else(|| {
-                std::env::var("HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|_| PathBuf::from("/tmp"))
-            });
+            // #573 finding 6: unattended jobs must run in the operator's
+            // configured workspace, not $HOME or /tmp.
+            let cwd_path = cwd
+                .map(PathBuf::from)
+                .unwrap_or_else(|| default_cwd.clone());
 
             let mut engine = QueryEngine::new(QueryEngineConfig {
                 cwd: cwd_path,
@@ -1665,6 +1729,7 @@ pub(super) async fn start_cron_scheduler(shared: &SharedState) {
             shared.kervan_config.read().unwrap().model.clone(),
             shared.cli_thinking_config.clone(),
             shared.headless_kit.clone(),
+            PathBuf::from(&shared.workspace_cwd),
             "cron",
             CRON_MAX_TURNS,
             CRON_MAX_BUDGET_USD,
@@ -1704,6 +1769,7 @@ pub(super) fn start_wake_system(shared: &SharedState) {
         model,
         shared.cli_thinking_config.clone(),
         shared.headless_kit.clone(),
+        PathBuf::from(&shared.workspace_cwd),
         "wake",
         // A zero turn budget or negative cost ceiling would silently disable
         // every wake session; clamp to usable floors like the manager knobs.
@@ -1913,19 +1979,51 @@ fn start_fixture_engine(shared: &SharedState) {
     }
 }
 
-/// Graceful shutdown work shared by every daemon exit path (issue #419):
-/// persist every live session snapshot, then tear down MCP child processes.
-/// Order matters — sessions are persisted first; MCP teardown happens last
-/// because `process::exit` paths skip destructors, so the manager's
-/// kill_on_drop never fires on those routes.
-///
-/// Note: this does NOT replicate the per-connection `lc_session_close` work
-/// (evolution `on_session_close`, telemetry, user-profile session stats,
-/// session-memory summary). Completed turns are already durable via the
-/// per-terminal-event snapshot writer; in-flight turns and out-of-turn
-/// state are covered by `persist_all`.
+/// Graceful shutdown work shared by every daemon exit path (issue #419, #573):
+/// stop accepting new work, wait for in-flight client tasks, flush every
+/// in-process subsystem, persist sessions, then tear down MCP children.
+/// Order matters — MCP teardown is last because `process::exit` paths skip
+/// destructors, so the manager's kill_on_drop never fires on those routes.
 pub(super) async fn graceful_stop(shared: &SharedState) {
-    eprintln!("[daemon] graceful shutdown: persisting sessions...");
+    // The SIGTERM/SIGINT handler and the main accept-loop exit can reach this
+    // at the same time (`should_exit` makes the accept loop return, while the
+    // signal task also calls it before `process::exit`). Run the flush exactly
+    // once; whoever loses the race waits for the winner instead of racing a
+    // second `persist_all` / MCP teardown over the same files.
+    shared
+        .shutdown_done
+        .get_or_init(|| async { graceful_stop_once(shared).await })
+        .await;
+}
+
+async fn graceful_stop_once(shared: &SharedState) {
+    eprintln!("[daemon] graceful shutdown: draining and flushing subsystems...");
+
+    // Stop the memory-cleanup scheduler and let in-flight client turns finish
+    // before we snapshot sessions, so no late write lands after persist_all.
+    shared.memory_cleanup.shutdown().await;
+    // Bounded so one stuck connection cannot hang shutdown forever; the
+    // signal paths exit immediately afterwards regardless.
+    if tokio::time::timeout(
+        std::time::Duration::from_secs(CLIENT_DRAIN_TIMEOUT_SECS),
+        shared.client_tasks.wait_all(),
+    )
+    .await
+    .is_err()
+    {
+        eprintln!("[daemon] client drain timed out; proceeding with shutdown");
+    }
+
+    // Flush every subsystem whose state is buffered in memory or whose Drop
+    // handler is skipped by `process::exit` (#573 finding 4).
+    if let Some(ref telemetry) = shared.telemetry {
+        telemetry.flush();
+    }
+    shared.user_profile.save();
+    shared.cron_manager.flush().await;
+    shared.wake_manager.flush().await;
+    shared.project_registry.flush().await;
+
     shared.session_registry.persist_all().await;
     // The mesh peer seq high-water marks are debounced in memory; flush the
     // pending ones before exit so a restart does not replay processed events.
@@ -1933,7 +2031,7 @@ pub(super) async fn graceful_stop(shared: &SharedState) {
         bridge.flush_peer_seqs().await;
     }
     shared.mcp_manager.shutdown_all().await;
-    eprintln!("[daemon] graceful shutdown: sessions persisted, MCP servers stopped");
+    eprintln!("[daemon] graceful shutdown: complete");
 }
 
 /// Start memory cleanup scheduler and install the graceful-shutdown signal
@@ -1982,6 +2080,9 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
             }
 
             eprintln!("[daemon] received shutdown signal, persisting sessions...");
+            // Stop the accept loop first so no new client is tracked while
+            // graceful_stop drains in-flight tasks (#573 finding 4).
+            shared.should_exit.store(true, Ordering::Relaxed);
             graceful_stop(&shared).await;
             eprintln!("[daemon] shutdown complete, exiting");
             std::process::exit(0);
@@ -2003,6 +2104,7 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 if crate::windows_service::is_shutdown_requested() {
                     eprintln!("[daemon] Windows SCM requested shutdown, persisting sessions...");
+                    shared.should_exit.store(true, Ordering::Relaxed);
                     graceful_stop(&shared).await;
                     eprintln!("[daemon] shutdown complete, exiting");
                     std::process::exit(0);
@@ -2010,6 +2112,15 @@ pub(super) fn start_background_tasks(shared: &SharedState) {
             }
         });
     }
+}
+
+/// Exponential backoff for consecutive accept errors, capped so a degraded
+/// daemon retries slowly instead of spinning on stderr (#573 finding 1).
+fn accept_backoff_ms(consecutive_errors: u32) -> u64 {
+    let shift = consecutive_errors.saturating_sub(1).min(20);
+    ACCEPT_INITIAL_BACKOFF_MS
+        .saturating_mul(1u64 << shift)
+        .min(ACCEPT_MAX_BACKOFF_MS)
 }
 
 /// Main accept loop — spawns a task per client connection.
@@ -2026,6 +2137,7 @@ pub(super) async fn run_accept_loop(
     // spawns broadcast, cron and wake subscribers, so an unbounded accept loop
     // is a resource-exhaustion path.
     let client_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CLIENTS));
+    let mut consecutive_errors: u32 = 0;
     loop {
         if should_exit.load(Ordering::Relaxed) {
             eprintln!("should_exit detected — breaking accept loop");
@@ -2053,7 +2165,8 @@ pub(super) async fn run_accept_loop(
                 eprintln!("should_exit watcher fired — breaking accept loop");
                 break;
             }
-            Some(Ok(conn)) => {
+            Some(Ok(mut conn)) => {
+                consecutive_errors = 0;
                 let permit = match Arc::clone(&client_slots).try_acquire_owned() {
                     Ok(permit) => permit,
                     Err(_) => {
@@ -2061,21 +2174,46 @@ pub(super) async fn run_accept_loop(
                             "Refusing client: {} connections already active (limit {})",
                             MAX_CONCURRENT_CLIENTS, MAX_CONCURRENT_CLIENTS
                         );
+                        // #573 finding 5: tell the client the real cause instead
+                        // of dropping the socket to a bare EOF.
+                        let _ = conn
+                            .send_error_with_data(
+                                None,
+                                -32000,
+                                "Daemon client limit reached".to_string(),
+                                serde_json::json!({
+                                    "error": "client_limit_reached",
+                                    "limit": MAX_CONCURRENT_CLIENTS,
+                                }),
+                            )
+                            .await;
                         drop(conn);
                         continue;
                     }
                 };
                 eprintln!("Client connected");
                 let client_shared = shared.clone();
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     // Held for the lifetime of the connection.
                     let _permit = permit;
                     crate::handle_client(conn, client_shared).await;
                 });
+                shared.client_tasks.track(handle);
             }
             Some(Err(e)) => {
-                eprintln!("Accept error: {}", e);
-                continue;
+                consecutive_errors += 1;
+                eprintln!("Accept error ({} consecutive): {}", consecutive_errors, e);
+                if consecutive_errors >= ACCEPT_MAX_CONSECUTIVE_ERRORS {
+                    eprintln!(
+                        "Too many consecutive accept errors ({}); stopping daemon",
+                        consecutive_errors
+                    );
+                    should_exit.store(true, Ordering::Relaxed);
+                    break;
+                }
+                let backoff =
+                    std::time::Duration::from_millis(accept_backoff_ms(consecutive_errors));
+                tokio::time::sleep(backoff).await;
             }
         }
     }
@@ -3032,6 +3170,55 @@ mod skill_catalog_reseed_tests {
         assert!(
             shown.contains(FIXTURE),
             "a trusted workspace must advertise its project skill: {shown}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod daemon_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn accept_backoff_escalates_then_caps() {
+        assert_eq!(accept_backoff_ms(1), 10);
+        assert_eq!(accept_backoff_ms(2), 20);
+        assert_eq!(accept_backoff_ms(3), 40);
+        assert_eq!(accept_backoff_ms(10), ACCEPT_MAX_BACKOFF_MS);
+        assert_eq!(accept_backoff_ms(u32::MAX), ACCEPT_MAX_BACKOFF_MS);
+    }
+
+    #[test]
+    fn seeding_with_no_home_adds_no_tmp_root() {
+        let search: permissions::GrantedSearchDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+        let write: permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+        // HOME unset → brand::home_opt() is None → no home root is seeded,
+        // and specifically no /tmp fallback (#572).
+        seed_granted_dirs(None, &search, &write, &[], &[]);
+        assert!(search.read().unwrap().is_empty());
+        assert!(write.read().unwrap().is_empty());
+        assert!(!search.read().unwrap().iter().any(|p| p.starts_with("/tmp")));
+        assert!(!write.read().unwrap().iter().any(|p| p.starts_with("/tmp")));
+    }
+
+    #[test]
+    fn seeding_uses_resolved_root_and_config_dirs() {
+        let search: permissions::GrantedSearchDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+        let write: permissions::GrantedWriteDirs = Arc::new(std::sync::RwLock::new(Vec::new()));
+        let home = PathBuf::from("/relocated/.kervan");
+        seed_granted_dirs(
+            Some(home.clone()),
+            &search,
+            &write,
+            &["/extra/search".into()],
+            &["/extra/write".into()],
+        );
+        assert_eq!(
+            search.read().unwrap().as_slice(),
+            &[home.clone(), PathBuf::from("/extra/search")]
+        );
+        assert_eq!(
+            write.read().unwrap().as_slice(),
+            &[home, PathBuf::from("/extra/write")]
         );
     }
 }

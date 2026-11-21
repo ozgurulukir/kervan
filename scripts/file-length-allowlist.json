@@ -46,6 +46,10 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/bin/kervan-team.rs": 1299,
+  "kervan-core/src/brand.rs": {
+    "max": 310,
+    "reason": "home resolvers and their lifecycle tests grew (#588)"
+  },
   "kervan-core/src/config.rs": {
     "max": 3200,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
@@ -107,7 +111,7 @@
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cron.rs": {
-    "max": 680,
+    "max": 690,
     "reason": "grandfathered at merge time: growth accumulated by merged PRs #480-#482 (or pre-existing size for the new js/sh/mjs coverage) while CI was inert; ratchet restored and extended under #473"
   },
   "kervan-core/src/engine/cross_session_db.rs": {
@@ -155,14 +159,14 @@
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/engine/memory/cleanup.rs": {
-    "max": 385,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 409,
+    "reason": "maintenance now iterates every per-project store (#588)"
   },
   "kervan-core/src/engine/memory/decay.rs": 594,
   "kervan-core/src/engine/memory/extractor.rs": 793,
   "kervan-core/src/engine/memory/store.rs": {
-    "max": 1676,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1690,
+    "reason": "explicit global/project memory path helpers and isolation tests (#588)"
   },
   "kervan-core/src/engine/model_router/budget.rs": 395,
   "kervan-core/src/engine/model_router/router.rs": 434,
@@ -173,8 +177,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/engine/projects.rs": {
-    "max": 417,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 425,
+    "reason": "daemon lifecycle hardening touched project registry wiring (#588)"
   },
   "kervan-core/src/engine/prompt_injection.rs": {
     "max": 419,
@@ -246,7 +250,10 @@
     "max": 1194,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
-  "kervan-core/src/engine/telemetry/collector.rs": 643,
+  "kervan-core/src/engine/telemetry/collector.rs": {
+    "max": 652,
+    "reason": "shutdown now flushes pending telemetry (#588)"
+  },
   "kervan-core/src/engine/telemetry/export.rs": 328,
   "kervan-core/src/engine/telemetry/trends.rs": 414,
   "kervan-core/src/engine/telemetry/types.rs": 370,
@@ -280,8 +287,8 @@
   },
   "kervan-core/src/engine/user_profile.rs": 687,
   "kervan-core/src/engine/wake.rs": {
-    "max": 1718,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 1729,
+    "reason": "shutdown now flushes the wake manager (#588)"
   },
   "kervan-core/src/engine/wake_webhook.rs": 655,
   "kervan-core/src/engine/warmup.rs": 826,
@@ -301,8 +308,8 @@
     "reason": "split unit and refusal tests into sub-300-line sibling modules (#509)"
   },
   "kervan-core/src/main.rs": {
-    "max": 1711,
-    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+    "max": 1883,
+    "reason": "session store wiring and single-shot shutdown guard (#588)"
   },
   "kervan-core/src/mcp/client.rs": 704,
   "kervan-core/src/mcp/http.rs": {
@@ -368,15 +375,18 @@
     "max": 1310,
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
-  "kervan-core/src/shared_client/catalog.rs": 719,
+  "kervan-core/src/shared_client/catalog.rs": {
+    "max": 720,
+    "reason": "unified search resolves the session store (#588)"
+  },
   "kervan-core/src/shared_client/history.rs": {
     "max": 384,
     "reason": "reviewed and merged growth from the PR stack #540 through #547"
   },
   "kervan-core/src/shared_client/mesh.rs": 1296,
   "kervan-core/src/shared_client/mod.rs": {
-    "max": 976,
-    "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
+    "max": 978,
+    "reason": "lifecycle hardening added shutdown-path wiring (#588)"
   },
   "kervan-core/src/shared_client/permissions.rs": {
     "max": 351,
@@ -388,8 +398,8 @@
     "reason": "session-bound approvals and shell-chaining guard add reviewed lines (#558, #559)"
   },
   "kervan-core/src/shared_client/system.rs": {
-    "max": 647,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 650,
+    "reason": "memory config reload updates per-project stores (#588)"
   },
   "kervan-core/src/shared_client/team.rs": {
     "max": 995,
@@ -401,8 +411,8 @@
     "reason": "PR #496 skills discovery hardening"
   },
   "kervan-core/src/startup.rs": {
-    "max": 3037,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 3224,
+    "reason": "memory registry wiring, all-store cleanup, once-only graceful stop (#588)"
   },
   "kervan-core/src/team_cli/catalog_cli/list.rs": {
     "max": 341,
@@ -429,7 +439,10 @@
   "kervan-core/src/tools/builtins/glob_tool.rs": 454,
   "kervan-core/src/tools/builtins/grep_tool.rs": 485,
   "kervan-core/src/tools/builtins/mailbox_tool.rs": 985,
-  "kervan-core/src/tools/builtins/memory_search_tool.rs": 359,
+  "kervan-core/src/tools/builtins/memory_search_tool.rs": {
+    "max": 380,
+    "reason": "searches resolve the calling session's memory store (#588)"
+  },
   "kervan-core/src/tools/builtins/notebook_edit_tool.rs": 582,
   "kervan-core/src/tools/builtins/path_utils.rs": {
     "max": 440,
@@ -460,8 +473,8 @@
   },
   "kervan-core/src/tools/builtins/tool_search_tool.rs": 313,
   "kervan-core/src/tools/builtins/unified_search_tool.rs": {
-    "max": 603,
-    "reason": "reviewed and merged growth from the PR stack #540 through #547"
+    "max": 639,
+    "reason": "unified search resolves the calling session's store (#588)"
   },
   "kervan-core/src/tools/builtins/wake_tool.rs": {
     "max": 357,

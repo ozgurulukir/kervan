@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::engine::catalog::federation::locate_catalog_db;
 use crate::engine::catalog::store::FleetVisibility;
 use crate::engine::catalog::CatalogStore;
 use crate::engine::memory::search::query_terms;
-use crate::engine::memory::{MemoryCategory, MemoryStore};
+use crate::engine::memory::{MemoryCategory, MemoryStore, MemoryStoreRegistry};
 use crate::engine::projects::ProjectRegistry;
 use crate::tools::trait_def::*;
 
@@ -24,6 +24,9 @@ pub struct UnifiedSearchTool {
     catalog_store: Option<Arc<CatalogStore>>,
     project_registry: Option<Arc<ProjectRegistry>>,
     mesh_scatter: Option<Arc<crate::mesh::search::FederatedSearchScatter>>,
+    /// When set, local memory search reads the store scoped to the calling
+    /// session's cwd (#571) instead of the daemon-wide store.
+    store_registry: Option<Arc<MemoryStoreRegistry>>,
 }
 
 impl UnifiedSearchTool {
@@ -37,6 +40,7 @@ impl UnifiedSearchTool {
             catalog_store,
             project_registry,
             mesh_scatter: None,
+            store_registry: None,
         }
     }
 
@@ -46,6 +50,20 @@ impl UnifiedSearchTool {
     ) -> Self {
         self.mesh_scatter = Some(scatter);
         self
+    }
+
+    /// Resolve local memory reads from the live per-project registry, keyed by
+    /// the calling session's cwd. Without a registry the fixed store is used.
+    pub fn with_store_registry(mut self, registry: Arc<MemoryStoreRegistry>) -> Self {
+        self.store_registry = Some(registry);
+        self
+    }
+
+    fn memory_store_for(&self, cwd: &Path) -> Arc<MemoryStore> {
+        match &self.store_registry {
+            Some(registry) if !cwd.as_os_str().is_empty() => registry.store_for(cwd),
+            _ => Arc::clone(&self.memory_store),
+        }
     }
 
     /// Executes the local search layers for an inbound federated query and
@@ -67,9 +85,18 @@ impl UnifiedSearchTool {
         let deliverable_wanted = wants(&["deliverable", "artifact"]);
 
         let mut hits = if memory_wanted {
-            self.search_memory_layer(&request.query, "all", true, request.top_k, &local_project)
-                .await
-                .0
+            // Inbound federated queries have no session cwd of their own; serve
+            // them from the daemon-wide store.
+            self.search_memory_layer(
+                &self.memory_store,
+                &request.query,
+                "all",
+                true,
+                request.top_k,
+                &local_project,
+            )
+            .await
+            .0
         } else {
             Vec::new()
         };
@@ -140,8 +167,10 @@ impl UnifiedSearchTool {
         false
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn search_memory_layer(
         &self,
+        store: &Arc<MemoryStore>,
         query: &str,
         scope: &str,
         cross_project: bool,
@@ -155,8 +184,7 @@ impl UnifiedSearchTool {
         };
         let incident_only = scope == "incident";
 
-        let local_scored = self
-            .memory_store
+        let local_scored = store
             .search_scored(query, cat_filter.clone(), incident_only, limit * 2)
             .await;
 
@@ -389,9 +417,10 @@ impl Tool for UnifiedSearchTool {
     async fn call(
         &self,
         input: Value,
-        _context: &ToolContext,
+        context: &ToolContext,
         _progress: &dyn ProgressSender,
     ) -> Result<ToolResult, ToolError> {
+        let memory_store = self.memory_store_for(&context.cwd);
         let query = input
             .get("query")
             .and_then(|v| v.as_str())
@@ -473,8 +502,15 @@ impl Tool for UnifiedSearchTool {
         // 1. Parallel execution: Memory Search, Deliverable Search, and Mesh Scatter Search
         let memory_fut = async {
             if search_memory {
-                self.search_memory_layer(query, scope, cross_project, limit, &local_project)
-                    .await
+                self.search_memory_layer(
+                    &memory_store,
+                    query,
+                    scope,
+                    cross_project,
+                    limit,
+                    &local_project,
+                )
+                .await
             } else {
                 (Vec::new(), Vec::new())
             }
@@ -579,8 +615,8 @@ impl Tool for UnifiedSearchTool {
             .collect();
 
         if !final_local_recalled.is_empty() {
-            let decay_cfg = self.memory_store.decay_config();
-            self.memory_store
+            let decay_cfg = memory_store.decay_config();
+            memory_store
                 .record_recall(&final_local_recalled, &decay_cfg)
                 .await;
         }

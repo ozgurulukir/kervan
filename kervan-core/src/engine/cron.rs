@@ -297,6 +297,16 @@ impl CronManager {
         })
     }
 
+    /// Re-persist the current job set under the sequencing lock so a shutdown
+    /// racing a mutation cannot leave a stale snapshot on disk (#573 finding 4).
+    pub async fn flush(&self) {
+        let _persist = self.persist_lock.lock().await;
+        let jobs = self.jobs.lock().await.clone();
+        if let Err(error) = self.save_jobs(&jobs) {
+            eprintln!("[cron] flush failed: {error}");
+        }
+    }
+
     /// Start the cron scheduler loop. Runs forever, checking jobs every 30 seconds.
     /// When a job fires, it calls the provided `run_fn` to execute the prompt
     /// and broadcasts the result to all subscribers.

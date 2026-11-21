@@ -310,6 +310,14 @@ impl ProjectRegistry {
             .await;
         }
     }
+
+    /// Re-persist the current registry under the save lock so a shutdown
+    /// racing a mutation cannot leave a stale snapshot on disk (#573 finding 4).
+    pub async fn flush(&self) {
+        let _save = self.save_lock.lock().await;
+        let entries = self.entries.lock().await.clone();
+        self.save_atomic(&entries).await;
+    }
 }
 
 #[cfg(test)]
