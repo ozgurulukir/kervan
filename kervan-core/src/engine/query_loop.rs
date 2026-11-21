@@ -88,6 +88,18 @@ fn transcript_entry_type(content: &MessageContent) -> Option<TranscriptEntryType
 
 pub use crate::engine::stream_ingest::send_terminal_result;
 
+/// Await an indexing `spawn_blocking` task, folding a worker panic/join
+/// failure into the task's own `Err(String)` channel with a warning. The
+/// indexing path is best-effort: failures log but never abort the turn.
+async fn await_index_task<T>(
+    task: tokio::task::JoinHandle<Result<T, String>>,
+) -> Result<T, String> {
+    task.await.unwrap_or_else(|error| {
+        eprintln!("[cross-session] WARNING: index task join failed: {}", error);
+        Err(format!("index task join failed: {}", error))
+    })
+}
+
 pub async fn run_query_loop(
     messages: &mut Vec<Message>,
     mut config: QueryLoopConfig,
@@ -168,8 +180,18 @@ pub async fn run_query_loop(
         None => None,
     };
 
-    // Open cross-session DB for indexing (errors are non-fatal)
-    let cross_db = crate::engine::cross_session_db::CrossSessionDb::new().ok();
+    // Open cross-session DB for indexing (errors are non-fatal). The rusqlite
+    // open + WAL pragma + schema DDL are blocking disk work, so they run off
+    // the async runtime; the handle is shared via Arc so per-turn indexing
+    // can move a clone into spawn_blocking too. The handle MUST be awaited:
+    // fire-and-forget indexing would reorder message rowids across turns and
+    // corrupt the prev/next join in cross-session search.
+    let cross_db = await_index_task(tokio::task::spawn_blocking(
+        crate::engine::cross_session_db::CrossSessionDb::new,
+    ))
+    .await
+    .ok()
+    .map(Arc::new);
 
     // Stub the session row before message indexing: index_message has a
     // foreign key on sessions(id), so without this row every insert fails.
@@ -186,7 +208,12 @@ pub async fn run_query_loop(
             turn_count: 0,
             cost_usd: 0.0,
         };
-        if let Err(e) = db.index_session(summary) {
+        let db = Arc::clone(db);
+        if let Err(e) = await_index_task(tokio::task::spawn_blocking(move || {
+            db.index_session(summary)
+        }))
+        .await
+        {
             eprintln!("[cross-session] WARNING: session not indexed: {}", e);
         }
     }
@@ -212,7 +239,14 @@ pub async fn run_query_loop(
                     serde_json::Value::String(s) => s.clone(),
                     _ => serde_json::to_string(&message.content).unwrap_or_default(),
                 };
-                if let Err(e) = db.index_message(sid, "user", &text, &last_msg.timestamp) {
+                let db = Arc::clone(db);
+                let sid = sid.clone();
+                let timestamp = last_msg.timestamp.clone();
+                if let Err(e) = await_index_task(tokio::task::spawn_blocking(move || {
+                    db.index_message(&sid, "user", &text, &timestamp)
+                }))
+                .await
+                {
                     eprintln!("[cross-session] WARNING: user message not indexed: {}", e);
                 }
             }
@@ -1248,7 +1282,7 @@ async fn record_assistant_turn(
     assistant_content_blocks: &[ContentBlock],
     config: &QueryLoopConfig,
     transcript_writer: &mut Option<TranscriptWriter>,
-    cross_db: &Option<crate::engine::cross_session_db::CrossSessionDb>,
+    cross_db: &Option<Arc<crate::engine::cross_session_db::CrossSessionDb>>,
     tx: &mpsc::Sender<EngineEvent>,
     cost_tracker: &CostTracker,
     total_usage: &Usage,
@@ -1276,7 +1310,14 @@ async fn record_assistant_turn(
             .collect::<Vec<_>>()
             .join(" ");
         if !text.is_empty() {
-            if let Err(e) = db.index_message(sid, "assistant", &text, &assistant_msg.timestamp) {
+            let db = Arc::clone(db);
+            let sid = sid.clone();
+            let timestamp = assistant_msg.timestamp.clone();
+            if let Err(e) = await_index_task(tokio::task::spawn_blocking(move || {
+                db.index_message(&sid, "assistant", &text, &timestamp)
+            }))
+            .await
+            {
                 eprintln!(
                     "[cross-session] WARNING: assistant message not indexed: {}",
                     e

@@ -1,6 +1,15 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { RPC_ALLOWED_METHODS, isRpcMethodAllowed } from "./rpcAllowlist.js";
+
+function appJsPath(): string {
+  const candidate = fs.existsSync(path.resolve("gateways/web/public/app.js"))
+    ? path.resolve("gateways/web/public/app.js")
+    : path.resolve("public/app.js");
+  return candidate;
+}
 
 describe("isRpcMethodAllowed", () => {
   test("allows every method the frontend sends", () => {
@@ -13,13 +22,7 @@ describe("isRpcMethodAllowed", () => {
       "config.model",
       "switchModel",
       "toolHealth",
-      "specList",
-      "specNew",
-      "specShow",
-      "specStatus",
-      "specEdit",
       "memoryList",
-      "memoryAdd",
       "cronList",
       "listMcpServers",
       "mcpRefresh",
@@ -63,7 +66,14 @@ describe("isRpcMethodAllowed", () => {
       "cronRemove",
       "taskCreate",
       "specRun",
+      // The spec management family stays bridge-only: no browser consumer.
+      "specList",
+      "specNew",
+      "specShow",
+      "specStatus",
+      "specEdit",
       "gitCommit",
+      "memoryAdd",
       "memoryDelete",
       "projectsNew",
     ]) {
@@ -74,5 +84,42 @@ describe("isRpcMethodAllowed", () => {
   test("allowlist entries are unique and non-empty", () => {
     assert.ok(RPC_ALLOWED_METHODS.size > 0);
     assert.equal(RPC_ALLOWED_METHODS.has(""), false);
+  });
+
+  test("every rpc method literal in public/app.js is allowlisted", () => {
+    // Contract guard against allowlist/frontend drift: any `panelRpc("X"`
+    // or `method: "X"` literal the page can send must be enumerated in
+    // RPC_ALLOWED_METHODS, or the daemon call hard-fails with
+    // "Unsupported rpc method". Re-adding a dead panel or a new RPC call
+    // without growing the allowlist must fail here.
+    const code = fs.readFileSync(appJsPath(), "utf-8");
+    const literals = new Set<string>();
+    for (const match of code.matchAll(/panelRpc\(\s*"([^"]+)"/g)) {
+      literals.add(match[1]);
+    }
+    for (const match of code.matchAll(/method:\s*"([^"]+)"/g)) {
+      literals.add(match[1]);
+    }
+    assert.ok(literals.size > 0, "expected rpc method literals in app.js");
+    for (const m of literals) {
+      assert.equal(
+        isRpcMethodAllowed(m),
+        true,
+        `app.js sends "${m}" but it is not in RPC_ALLOWED_METHODS`,
+      );
+    }
+  });
+
+  test("every allowlisted method is still sent by the frontend", () => {
+    // Inverse direction of the drift guard: an entry with no sender is
+    // dead allowlist surface and must be removed (wire-or-remove).
+    const code = fs.readFileSync(appJsPath(), "utf-8");
+    for (const m of RPC_ALLOWED_METHODS) {
+      const sent =
+        code.includes(`panelRpc("${m}"`) ||
+        code.includes(`panelRpc('${m}'`) ||
+        new RegExp(`method:\\s*"${m.replace(".", "\\.")}"`).test(code);
+      assert.ok(sent, `allowlisted "${m}" has no sender in app.js`);
+    }
   });
 });

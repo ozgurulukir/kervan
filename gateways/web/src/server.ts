@@ -199,6 +199,14 @@ function getPublicDir(): string {
 
 const PUBLIC_DIR = getPublicDir();
 
+// "/index.html/" and "/index.html%2f" skip a raw pathname compare but
+// resolve onto index.html (see serveStatic), so the token gate compares
+// resolved paths instead of the raw string.
+const resolvesToEntryDocument = (pathname: string): boolean =>
+  path.resolve(
+    path.join(PUBLIC_DIR, pathname === "/" ? "index.html" : pathname),
+  ) === path.resolve(path.join(PUBLIC_DIR, "index.html"));
+
 async function serveStatic(res: http.ServerResponse, urlPath: string) {
   const filePath = path.join(
     PUBLIC_DIR,
@@ -278,11 +286,11 @@ export function createHttpHandler(
     }
     // The entry document is token-gated (same check as the WS upgrade);
     // subresources are not — they carry no secret, and a browser fetches
-    // them without the entry URL's query parameter.
-    if (
-      opts.expectedToken &&
-      (pathname === "/" || pathname === "/index.html")
-    ) {
+    // them without the entry URL's query parameter. The gate compares
+    // resolved paths so trailing-slash or encoded variants that resolve
+    // onto index.html ("/index.html/", "/index.html%2f", "/index.html/.")
+    // cannot skip it.
+    if (opts.expectedToken && resolvesToEntryDocument(pathname)) {
       const token = new URL(
         req.url || "/",
         "http://localhost",
